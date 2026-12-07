@@ -54,6 +54,12 @@ export interface OutboundMessage {
   /** E.164 phone (`+573001234567`) or email address. */
   to: string;
   body?: string;
+  /**
+   * Email only: ready-made, already sanitized HTML (a campaign rendered from a
+   * library template). `body` stays the plain-text alternative. Absent means
+   * the provider builds the HTML from `body`.
+   */
+  html?: string;
   subject?: string;
   template?: OutboundTemplate;
   /** At most one attachment per message (WhatsApp sends one media per message). */

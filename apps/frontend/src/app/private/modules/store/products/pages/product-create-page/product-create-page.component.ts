@@ -93,7 +93,6 @@ import { ProductImageSourceModalComponent } from '../../components/product-image
 import { ProductImageAiEnhanceModalComponent } from '../../components/product-image-ai-enhance-modal.component';
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
-import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import {
   ProductReservationsComponent,
   resolveReservedIndicator,
@@ -199,6 +198,7 @@ import {
   SerialSummary,
 } from '../../../serial-numbers/services/serial-numbers.service';
 import { ProductSerialsManagerModalComponent } from '../../../serial-numbers/components/product-serials-manager-modal/product-serials-manager-modal.component';
+import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import { SaveRequirementsModalComponent } from '../../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../../shared/components/save-requirements-modal/save-requirements.interface';
 import { mapBackendErrorToRequirements } from '../../utils/product-save-requirements';
@@ -1647,9 +1647,6 @@ export class ProductCreatePageComponent {
    * variante es la excepción, no la norma.
    */
   readonly isVariantAccountingOpen = signal(false);
-  /** QUI-1132 — «Mensajes automáticos» section (template assignments). */
-  readonly isAutoMessagesOpen = signal(false);
-  private readonly templateAssignment = viewChild(TemplateAssignmentComponent);
 
   isSubmitting = signal(false);
   /**
@@ -1782,6 +1779,8 @@ export class ProductCreatePageComponent {
   readonly imagesTouched = signal(false);
   isStockDetailsOpen = false;
   private readonly reservationsPanel = viewChild(ProductReservationsComponent);
+  /** QUI-1131: plantilla de correo al comprar; en creación se guarda con el id nuevo. */
+  private readonly templateAssignment = viewChild(TemplateAssignmentComponent);
   /** QUI-575 (12C) — the panel's «Liberar todas» is running. */
   readonly isReleasingReservations = computed(
     () => this.reservationsPanel()?.releasingAll() ?? false,
@@ -3099,6 +3098,18 @@ export class ProductCreatePageComponent {
       this.productStationIds.set([]); // desmarcó "Todas"
     } else {
       this.productStationIds.set(next.filter((id) => id !== ALL));
+    }
+  }
+
+  /** Modo diferido: guarda la plantilla elegida con el id del producto recién creado. */
+  private async syncTemplateAssignment(productId: number | undefined): Promise<void> {
+    if (!productId || this.isEditMode()) return;
+    try {
+      await this.templateAssignment()?.saveFor(productId);
+    } catch {
+      this.toastService.warning(
+        'Producto guardado, pero no se pudo guardar la plantilla del mensaje. Elígela de nuevo desde el producto.',
+      );
     }
   }
 
@@ -6227,13 +6238,6 @@ export class ProductCreatePageComponent {
 
     request$.subscribe({
       next: (savedProduct: Product) => {
-        // QUI-1132: a new product has no id while the section is edited, so
-        // the pending assignment is saved now. Failure is non-fatal.
-        if (!this.isEditMode() && savedProduct?.id) {
-          void this.templateAssignment()
-            ?.saveFor(savedProduct.id)
-            .catch(() => undefined);
-        }
         // Sync per-product tier overrides only when multi-tier is enabled and
         // the user actually loaded/edited rows. Errors here are non-fatal —
         // we surface them as a toast but the product save itself succeeded.
@@ -6247,6 +6251,7 @@ export class ProductCreatePageComponent {
           Promise.all([
             this.syncIntakeTemplateLink(savedProduct?.id, isServiceType),
             this.syncProductStations(savedProduct?.id, isServiceType),
+            this.syncTemplateAssignment(savedProduct?.id),
           ]).then(() => {
             this.router.navigate(['/admin/products'], {
               queryParams: { page: returnPage },

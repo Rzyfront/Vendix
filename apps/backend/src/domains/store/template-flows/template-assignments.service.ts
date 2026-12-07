@@ -6,6 +6,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../common/errors/error-codes';
 import {
+  AUTOMATIC_EMAIL_KEYS,
   ORDER_TEMPLATE_EVENTS,
   TemplateAssignmentScope,
   TemplateChannel,
@@ -13,10 +14,10 @@ import {
 import { waTemplateSendBlocker } from '../customers/crm/templates/whatsapp-templates';
 import { waTemplateStoredFiles } from './carousel-media';
 
-/** `scope_ref` of a workflow node: `<definition_id>:<node_key>` (same as QUI-1131). */
+/** `scope_ref` of a workflow node: `<definition_id>:<node_key>`. */
 export const WORKFLOW_NODE_REF = /^\d{1,10}:[A-Za-z0-9_-]{1,60}$/;
 
-/** Whether `scopeRef` is a valid reference for `scope` (same rule as QUI-1131). */
+/** Whether `scopeRef` is a valid reference for `scope`. */
 export function isValidScopeRef(scope: TemplateAssignmentScope, scopeRef: string): boolean {
   switch (scope) {
     case 'product':
@@ -24,6 +25,8 @@ export function isValidScopeRef(scope: TemplateAssignmentScope, scopeRef: string
       return /^\d{1,10}$/.test(scopeRef);
     case 'order_event':
       return (ORDER_TEMPLATE_EVENTS as readonly string[]).includes(scopeRef);
+    case 'automatic_email':
+      return (AUTOMATIC_EMAIL_KEYS as readonly string[]).includes(scopeRef);
     case 'workflow_node':
       return WORKFLOW_NODE_REF.test(scopeRef);
     default:
@@ -92,11 +95,10 @@ export class TemplateAssignmentsService {
     await this.assertTemplateOwned(storeId, input.channel, input.template_id);
     const enabled = input.enabled ?? current?.enabled ?? false;
 
-    const templateId = input.template_id;
     const update = (id: number) =>
       this.prisma.template_assignments.update({
         where: { id },
-        data: { template_id: templateId, enabled, updated_at: new Date() },
+        data: { template_id: input.template_id!, enabled, updated_at: new Date() },
       });
     if (current) return update(current.id);
     try {
@@ -106,13 +108,13 @@ export class TemplateAssignmentsService {
           scope: input.scope,
           scope_ref: scopeRef,
           channel: input.channel,
-          template_id: templateId,
+          template_id: input.template_id,
           enabled,
         },
       });
     } catch (error) {
       // Two saves at once (double click): the unique index keeps one row and
-      // the loser updates it instead of answering 500 (same as QUI-1131).
+      // the loser updates it instead of answering 500.
       if ((error as { code?: string })?.code !== 'P2002') throw error;
       const winner = await this.prisma.template_assignments.findFirst({
         where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
@@ -176,7 +178,7 @@ export class TemplateAssignmentsService {
       throw new VendixHttpException(
         channel === 'whatsapp'
           ? ErrorCodes.CRM_WA_TEMPLATE_001
-          : ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID,
+          : ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND,
       );
     }
   }
@@ -185,10 +187,7 @@ export class TemplateAssignmentsService {
     return this.templateExists(storeId, channel, templateId, true);
   }
 
-  /**
-   * Channel template tables. WhatsApp (QUI-1132) adds its own lookup here;
-   * until then an unknown channel never resolves.
-   */
+  /** Channel template tables: email library templates and WhatsApp (QUI-1132). */
   private async templateExists(
     storeId: number,
     channel: TemplateChannel,
@@ -200,6 +199,7 @@ export class TemplateAssignmentsService {
         where: {
           id: templateId,
           store_id: storeId,
+          kind: 'library',
           ...(activeOnly && { is_active: true }),
         },
         select: { id: true },

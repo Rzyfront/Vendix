@@ -33,7 +33,8 @@ export class TemplateAssignmentsController {
   @Permissions('store:email_templates:write', 'store:social_sales:manage')
   async upsert(@Body() dto: UpsertTemplateAssignmentDto) {
     // A campaign's template and switch are saved with the campaign itself
-    // (`POST /store/crm/campaigns`), and are fixed once it is sent.
+    // (`POST /store/crm/campaigns`), and are fixed once it is sent: changing
+    // them here could turn a queued templated email into plain text.
     if (dto.scope === 'campaign') {
       throw new VendixHttpException(
         ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID,

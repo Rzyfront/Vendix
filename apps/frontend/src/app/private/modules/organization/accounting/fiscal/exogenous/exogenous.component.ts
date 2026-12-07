@@ -29,6 +29,7 @@ import {
 } from '../../../../store/exogenous/interfaces/exogenous.interface';
 import { OrgExogenousService } from './services/org-exogenous.service';
 import { ExogenousPreviewComponent } from '../../../../store/exogenous/preview/exogenous-preview.component';
+import { ExogenousConfigEditorComponent } from '../../../../store/exogenous/config/exogenous-config-editor.component';
 
 interface ExogenousFormat {
   readonly code: string;
@@ -52,6 +53,7 @@ interface ExogenousFormat {
     ResponsiveDataViewComponent,
     StatsComponent,
     ExogenousPreviewComponent,
+    ExogenousConfigEditorComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -163,7 +165,11 @@ interface ExogenousFormat {
       </app-card>
 
       <!-- FF2 (RF3.1): vista previa del motor nuevo desde el libro -->
-      <app-exogenous-preview scope="organization" [storeId]="storeId()" />
+      <!-- FF3 (QUI-1110): configurador por año -->
+      <app-exogenous-config-editor scope="organization" [storeId]="storeId()"
+        (changed)="onConfigChanged()" />
+
+      <app-exogenous-preview scope="organization" [storeId]="storeId()" [reloadToken]="configChanges()" />
 
       <app-card [responsive]="true" [padding]="false" class="mt-3 block">
         <div
@@ -201,6 +207,12 @@ interface ExogenousFormat {
   `,
 })
 export class OrgExogenousComponent {
+  /** FF3: sube cuando el configurador guarda; la vista previa recarga sus formatos. */
+  readonly configChanges = signal(0);
+
+  onConfigChanged(): void {
+    this.configChanges.update((n) => n + 1);
+  }
   private readonly service = inject(OrgExogenousService);
   private readonly errors = inject(ApiErrorService);
   private readonly currencyService = inject(CurrencyFormatService);

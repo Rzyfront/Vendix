@@ -54,6 +54,7 @@ const FINANZAS_ORDER = [
   'Operación fiscal',
   'Facturación',
   'Contabilidad',
+  'Cartera',
   'Nómina',
   'Asistente fiscal',
 ];
@@ -65,6 +66,7 @@ const OWNER_KEYS = [
   'fiscal_operations',
   'invoicing',
   'accounting',
+  'cartera_dashboard',
   'payroll',
   'settings',
   'settings_general',
@@ -351,6 +353,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         '/admin/fiscal',
         '/admin/invoicing',
         '/admin/accounting',
+        '/admin/cartera',
         '/admin/payroll',
         '/admin/fiscal/wizard',
       ]);
@@ -380,6 +383,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         'Operación fiscal',
         'Facturación',
         'Contabilidad',
+        'Cartera',
         'Nómina',
       ]);
       expect(labels).toContain('Asistente fiscal');
@@ -857,7 +861,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
           active: ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
         },
         beforeTabs: ['received-documents', 'invoice-data-requests'],
-        after: ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
+        after: ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Cartera', 'Nómina'],
         // The tabs whose backend asks for `invoicing:read` would answer 403.
         afterTabs: ['received-documents', 'invoice-data-requests'],
       },

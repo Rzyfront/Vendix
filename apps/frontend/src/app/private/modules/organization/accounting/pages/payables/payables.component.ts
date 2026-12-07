@@ -19,12 +19,17 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { OrgCarteraService } from '../../services/org-cartera.service';
+import { carteraOriginLabel } from '../../../../store/accounting/components/shared/cartera-origin.label';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   AccountPayable,
   ApQueryParams,
   CarteraDashboard,
+  ApBankExportResult,
 } from '../../../../store/accounting/interfaces/cartera.interface';
+import { bankExportSummary, downloadBankExport } from '../../../../store/accounting/utils/ap-bank-export.util';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
   CardComponent,
@@ -137,6 +142,7 @@ import type {
                 [filterValues]="filter_values()"
                 [actions]="dropdown_actions"
                 [isLoading]="is_loading()"
+                (actionClick)="onDropdownAction($event)"
                 (filterChange)="onFilterChange($event)"
                 (clearAllFilters)="onClearFilters()"
               ></app-options-dropdown>
@@ -205,7 +211,7 @@ import type {
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Origen</p>
-                <p class="text-sm">{{ d.source_type }} #{{ d.source_id }}</p>
+                <p class="text-sm">{{ originLabel(d) }}</p>
               </div>
             </div>
 
@@ -421,6 +427,9 @@ import type {
   `,
 })
 export class OrgPayablesComponent {
+  /** QUI-1112: origen en lenguaje de negocio, sin ids internos. */
+  readonly originLabel = carteraOriginLabel;
+
   private readonly destroyRef = inject(DestroyRef);
   private readonly service = inject(OrgCarteraService);
   private readonly currencyService = inject(CurrencyFormatService);
@@ -502,7 +511,12 @@ export class OrgPayablesComponent {
     },
   ];
 
-  dropdown_actions: DropdownAction[] = [];
+  private readonly auth = inject(AuthFacade);
+
+  // QUI-1113: archivo bancario para pagar a proveedores (exige una tienda).
+  dropdown_actions: DropdownAction[] = this.auth.hasPermission('organization:accounts_payable:export')
+    ? [{ label: 'Archivo bancario', icon: 'file-down', action: 'bank_export', variant: 'outline' }]
+    : [];
 
   columns: TableColumn[] = [
     { key: 'document_number', label: 'Documento', sortable: true, priority: 1, transform: (val: any) => val || '—' },
@@ -852,5 +866,41 @@ export class OrgPayablesComponent {
       cancelled: 'bg-[var(--color-surface-secondary)] text-text-secondary',
     };
     return classes[status] || 'bg-[var(--color-surface-secondary)] text-text-secondary';
+  }
+
+  // ─── ARCHIVO BANCARIO (QUI-1113) ───────────────────────────
+  onDropdownAction(action: string): void {
+    if (action === 'bank_export') this.generateBankExport();
+  }
+
+  generateBankExport(): void {
+    this.service
+      .batchExportAp(undefined, this.currentStoreId())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.handleBankExport(res.data),
+        error: (error) => {
+          const { errorCode, userMessage } = parseApiError(error);
+          this.toastService.error(errorCode ? userMessage : 'No se pudo generar el archivo bancario');
+        },
+      });
+  }
+
+  private handleBankExport(result: ApBankExportResult): void {
+    if (result.count === 0) {
+      this.toastService.warning(
+        result.skipped.length
+          ? 'Ninguna cuenta pendiente tiene la cuenta bancaria del proveedor registrada.'
+          : 'No hay cuentas por pagar pendientes para el archivo bancario.',
+      );
+      return;
+    }
+    downloadBankExport(result);
+    this.toastService.success(bankExportSummary(result, (v) => this.currencyService.format(v)));
+    if (result.skipped.length) {
+      this.toastService.warning(
+        `${result.skipped.length} cuenta(s) quedaron por fuera porque el proveedor no tiene cuenta bancaria registrada.`,
+      );
+    }
   }
 }

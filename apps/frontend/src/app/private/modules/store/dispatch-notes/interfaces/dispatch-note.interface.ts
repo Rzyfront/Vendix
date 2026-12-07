@@ -185,6 +185,70 @@ export interface DispatchNote {
       status: string;
     } | null;
   }>;
+  /**
+   * QUI-1127 fase 2 — original → devolución → reposición chain of a partial
+   * route delivery, and whether the return can ship a $0 replacement.
+   * null when the remisión is not part of that chain.
+   */
+  return_replacement?: ReturnReplacementView | null;
+}
+
+export interface ReturnReplacementNoteRef {
+  id: number;
+  dispatch_number: string;
+  status?: DispatchNoteStatus | string | null;
+}
+
+export type ReturnReplacementBlockCode =
+  | 'not_from_partial_delivery'
+  | 'collected_delivered_only'
+  | 'return_not_active'
+  | 'already_replaced'
+  | 'no_original_order';
+
+/** Where the replacement goes (Rafael, 7-dic). Default: `original_order`. */
+export type ReplacementDestination = 'original_order' | 'new_order' | 'standalone';
+
+export interface ReturnReplacementOrderRef {
+  id: number;
+  order_number: string;
+  state?: string | null;
+}
+
+export interface ReplacementDestinationOption {
+  available: boolean;
+  /** Lines at $0 (already paid) or at the normal price (regular sale). */
+  free_of_charge: boolean;
+  blocked_reason: ReturnReplacementBlockCode | null;
+  message: string | null;
+}
+
+export interface ReturnReplacementView {
+  role: 'original' | 'return' | 'replacement';
+  original: ReturnReplacementNoteRef | null;
+  return_note: ReturnReplacementNoteRef | null;
+  replacement: ReturnReplacementNoteRef | null;
+  /** Sales order the active replacement went to (annexed original or new). */
+  replacement_order?: ReturnReplacementOrderRef | null;
+  /** Order of the original remisión. */
+  original_order?: ReturnReplacementOrderRef | null;
+  /** True when at least one destination is available. */
+  can_create: boolean;
+  destinations?: Record<ReplacementDestination, ReplacementDestinationOption>;
+  blocked_reason: ReturnReplacementBlockCode | null;
+  /** User-facing reason when the $0 replacement is not possible. */
+  message: string | null;
+}
+
+export interface CreateReplacementResult {
+  destination: ReplacementDestination;
+  /** The $0 remisión (null when the destination is a new sales order). */
+  replacement: ReturnReplacementNoteRef | null;
+  /** Annexed original order, or the new sales order. */
+  order: ReturnReplacementOrderRef | null;
+  free_of_charge?: boolean;
+  return_note: ReturnReplacementNoteRef;
+  original: ReturnReplacementNoteRef | null;
 }
 
 export interface DispatchNoteStats {

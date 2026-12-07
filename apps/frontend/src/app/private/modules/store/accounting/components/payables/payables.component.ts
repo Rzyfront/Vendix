@@ -14,7 +14,11 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import {
   AccountPayable,
   ApQueryParams,
+  ApBankExportResult,
   CarteraDashboard} from '../../interfaces/cartera.interface';
+import { bankExportSummary, downloadBankExport } from '../../utils/ap-bank-export.util';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { PayablePaymentModalComponent } from './payable-payment-modal.component';
 import { PayableDetailModalComponent } from './payable-detail-modal.component';
 import {
@@ -111,8 +115,12 @@ private carteraService = inject(CarteraService);
       ]},
   ];
 
-  // Dropdown actions
-  dropdown_actions: DropdownAction[] = [];
+  private readonly auth = inject(AuthFacade);
+
+  // Dropdown actions (QUI-1113: archivo bancario para pagar a proveedores)
+  dropdown_actions: DropdownAction[] = this.auth.hasPermission('store:accounts_payable:export')
+    ? [{ label: 'Archivo bancario', icon: 'file-down', action: 'bank_export', variant: 'outline' }]
+    : [];
 
   // Table columns
   columns: TableColumn[] = [
@@ -389,5 +397,41 @@ loadPayables(): void {
       filterValues['status'] ||
       filterValues['priority']
     );
+  }
+
+  // ─── ARCHIVO BANCARIO (QUI-1113) ───────────────────────────
+  onDropdownAction(action: string): void {
+    if (action === 'bank_export') this.generateBankExport();
+  }
+
+  generateBankExport(): void {
+    this.carteraService
+      .batchExportAp()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.handleBankExport(res.data),
+        error: (error) => {
+          const { errorCode, userMessage } = parseApiError(error);
+          this.toastService.error(errorCode ? userMessage : 'No se pudo generar el archivo bancario');
+        },
+      });
+  }
+
+  private handleBankExport(result: ApBankExportResult): void {
+    if (result.count === 0) {
+      this.toastService.warning(
+        result.skipped.length
+          ? 'Ninguna cuenta pendiente tiene la cuenta bancaria del proveedor registrada.'
+          : 'No hay cuentas por pagar pendientes para el archivo bancario.',
+      );
+      return;
+    }
+    downloadBankExport(result);
+    this.toastService.success(bankExportSummary(result, (v) => this.currencyService.format(v)));
+    if (result.skipped.length) {
+      this.toastService.warning(
+        `${result.skipped.length} cuenta(s) quedaron por fuera porque el proveedor no tiene cuenta bancaria registrada.`,
+      );
+    }
   }
 }

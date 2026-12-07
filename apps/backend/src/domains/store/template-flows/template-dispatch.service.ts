@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { TemplateAssignmentsService } from './template-assignments.service';
 import {
+  AutomaticEmailKey,
   TemplateAssignmentScope,
   TemplateChannel,
   TemplateContextRefs,
@@ -25,6 +26,16 @@ export class TemplateDispatchService {
 
   registerSender(sender: TemplateSender): void {
     this.senders.set(sender.channel, sender);
+  }
+
+  /** Active assignment of a flow for one channel (contract `resolve`), or null. */
+  resolve(
+    storeId: number,
+    scope: TemplateAssignmentScope,
+    scopeRef: string | number,
+    channel: TemplateChannel,
+  ) {
+    return this.assignments.resolve(storeId, scope, scopeRef, channel);
   }
 
   hasSender(channel: TemplateChannel): boolean {
@@ -65,6 +76,7 @@ export class TemplateDispatchService {
     scopeRef: string | number;
     recipient: TemplateRecipient;
     context?: TemplateContextRefs;
+    required_tokens?: readonly string[];
   }): Promise<TemplateDispatchResult[]> {
     const rows = await this.assignments
       .resolveAll(params.storeId, params.scope, params.scopeRef)
@@ -82,9 +94,37 @@ export class TemplateDispatchService {
           recipient: params.recipient,
           context: params.context,
           source: `${params.scope}:${params.scopeRef}`,
+          required_tokens: params.required_tokens,
         }),
       );
     }
     return results;
+  }
+
+  /**
+   * Existing automatic customer emails (reminders, confirmations…): sends the
+   * template assigned to `automatic_email:<key>` when its switch is on.
+   * Returns true only when that template email actually went out; the caller
+   * then skips its fixed email. False (no assignment, switch off, template
+   * gone, send failed) → the caller sends its usual email, as always.
+   */
+  async dispatchAutomaticEmail(params: {
+    storeId: number;
+    key: AutomaticEmailKey;
+    recipient: TemplateRecipient;
+    context?: TemplateContextRefs;
+    /** See {@link TemplateDispatchRequest.required_tokens}. */
+    required_tokens?: readonly string[];
+  }): Promise<boolean> {
+    if (!params.storeId) return false;
+    const results = await this.dispatchAssigned({
+      storeId: params.storeId,
+      scope: 'automatic_email',
+      scopeRef: params.key,
+      recipient: params.recipient,
+      context: params.context,
+      required_tokens: params.required_tokens,
+    }).catch(() => [] as TemplateDispatchResult[]);
+    return results.some((result) => result.channel === 'email' && result.sent);
   }
 }

@@ -19,6 +19,7 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { OrgCarteraService } from '../../services/org-cartera.service';
+import { carteraOriginLabel } from '../../../../store/accounting/components/shared/cartera-origin.label';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   AccountReceivable,
@@ -26,6 +27,7 @@ import {
   CarteraDashboard,
 } from '../../../../store/accounting/interfaces/cartera.interface';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { ArCollectionPanelComponent } from '../../../../store/accounting/components/collection-activities/ar-collection-panel.component';
 import {
   CardComponent,
   StatsComponent,
@@ -56,6 +58,7 @@ import type {
   standalone: true,
   imports: [
     DatePipe,
+    ArCollectionPanelComponent,
     FormsModule,
     ReactiveFormsModule,
     CardComponent,
@@ -205,9 +208,16 @@ import type {
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Origen</p>
-                <p class="text-sm">{{ d.source_type }} #{{ d.source_id }}</p>
+                <p class="text-sm">{{ originLabel(d) }}</p>
               </div>
             </div>
+
+            <!-- QUI-1113: documento, dirección y gestiones de cobro (Ley 2300) -->
+            <vendix-ar-collection-panel
+              [receivable]="d"
+              scope="organization"
+              [storeId]="currentStoreId()"
+            ></vendix-ar-collection-panel>
 
             <div class="flex items-center gap-3">
               <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full" [class]="getStatusClass(d.status)">
@@ -367,6 +377,9 @@ import type {
   `,
 })
 export class OrgReceivablesComponent {
+  /** QUI-1112: origen en lenguaje de negocio, sin ids internos. */
+  readonly originLabel = carteraOriginLabel;
+
   private readonly destroyRef = inject(DestroyRef);
   private readonly service = inject(OrgCarteraService);
   private readonly currencyService = inject(CurrencyFormatService);
@@ -381,7 +394,7 @@ export class OrgReceivablesComponent {
     { initialValue: this.route.snapshot.queryParamMap },
   );
 
-  private currentStoreId(): string | null {
+  protected currentStoreId(): string | null {
     return this.storeId().get('store_id');
   }
 

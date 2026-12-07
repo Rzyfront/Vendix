@@ -9,6 +9,7 @@ import {
   ArchiveResolutionResult,
   CreateInvoiceDto,
   UpdateInvoiceDto,
+  CorrectRejectedInvoiceDto,
   CreateCreditNoteDto,
   CreateDebitNoteDto,
   CreateResolutionDto,
@@ -178,6 +179,17 @@ export class InvoicingService {
 
   updateInvoice(id: number, dto: UpdateInvoiceDto): Observable<ApiResponse<Invoice>> {
     return this.http.patch<ApiResponse<Invoice>>(this.getApiUrl(`${id}`), dto);
+  }
+
+  /** QUI-1114 — corrects a DIAN-rejected invoice before resending it. */
+  correctRejectedInvoice(
+    id: number,
+    dto: CorrectRejectedInvoiceDto,
+  ): Observable<ApiResponse<Invoice>> {
+    return this.http.patch<ApiResponse<Invoice>>(
+      this.getApiUrl(`${id}/correct-rejected`),
+      dto,
+    );
   }
 
   deleteInvoice(id: number): Observable<ApiResponse<null>> {

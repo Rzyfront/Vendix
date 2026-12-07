@@ -60,7 +60,7 @@ export class AccountingEffects {
           ),
           catchError((error) =>
             of(AccountingActions.createAccountFailure({
-              error: error.error?.message || error.message || 'Error creating account',
+              error: error.error?.message || 'No se pudo crear la cuenta. Intenta de nuevo.',
             })),
           ),
         ),
@@ -78,7 +78,7 @@ export class AccountingEffects {
           ),
           catchError((error) =>
             of(AccountingActions.updateAccountFailure({
-              error: error.error?.message || error.message || 'Error updating account',
+              error: error.error?.message || 'No se pudo guardar la cuenta. Intenta de nuevo.',
             })),
           ),
         ),
@@ -94,7 +94,7 @@ export class AccountingEffects {
           map(() => AccountingActions.deleteAccountSuccess({ id })),
           catchError((error) =>
             of(AccountingActions.deleteAccountFailure({
-              error: error.error?.message || error.message || 'Error deleting account',
+              error: error.error?.message || 'No se pudo eliminar la cuenta. Intenta de nuevo.',
             })),
           ),
         ),
@@ -179,7 +179,7 @@ export class AccountingEffects {
           ),
           catchError((error) =>
             of(AccountingActions.createEntryFailure({
-              error: error.error?.message || error.message || 'Error creating entry',
+              error: error.error?.message || 'No se pudo crear el asiento. Intenta de nuevo.',
             })),
           ),
         ),
@@ -264,6 +264,29 @@ export class AccountingEffects {
       this.actions$.pipe(
         ofType(AccountingActions.voidEntryFailure),
         tap(({ error }) => this.toast.error(error)),
+      ),
+    { dispatch: false },
+  );
+
+  // QUI-1112 (FQ7): an invalid mapping is rejected before saving; the backend
+  // message names the concept and the account, so show it as is.
+  accountingWriteFailure$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(
+          AccountingActions.saveAccountMappingsFailure,
+          AccountingActions.resetAccountMappingsFailure,
+          // Same for the PUC (e.g. code locked by movements) and new entries
+          // (e.g. «Nota de contabilidad» without concept): never fail silently.
+          AccountingActions.createAccountFailure,
+          AccountingActions.updateAccountFailure,
+          AccountingActions.deleteAccountFailure,
+          AccountingActions.createEntryFailure,
+        ),
+        // class-validator errors arrive as an array of messages.
+        tap(({ error }) =>
+          this.toast.error(Array.isArray(error) ? error.join('. ') : error),
+        ),
       ),
     { dispatch: false },
   );
@@ -450,7 +473,7 @@ export class AccountingEffects {
           ),
           catchError((error) =>
             of(AccountingActions.loadAccountMappingsFailure({
-              error: error.error?.message || error.message || 'Error loading account mappings',
+              error: error.error?.message || 'No se pudieron cargar los mapeos. Intenta de nuevo.',
             })),
           ),
         ),
@@ -469,7 +492,7 @@ export class AccountingEffects {
           ]),
           catchError((error) =>
             of(AccountingActions.saveAccountMappingsFailure({
-              error: error.error?.message || error.message || 'Error saving account mappings',
+              error: error.error?.message || 'No se pudieron guardar los mapeos. Intenta de nuevo.',
             })),
           ),
         ),
@@ -488,7 +511,7 @@ export class AccountingEffects {
           ]),
           catchError((error) =>
             of(AccountingActions.resetAccountMappingsFailure({
-              error: error.error?.message || error.message || 'Error resetting account mappings',
+              error: error.error?.message || 'No se pudieron restablecer los mapeos. Intenta de nuevo.',
             })),
           ),
         ),

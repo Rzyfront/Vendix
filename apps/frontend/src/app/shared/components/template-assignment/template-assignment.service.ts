@@ -8,7 +8,8 @@ export type TemplateAssignmentScope =
   | 'product'
   | 'order_event'
   | 'campaign'
-  | 'workflow_node';
+  | 'workflow_node'
+  | 'automatic_email';
 
 /** QUI-1131 · Same values as the backend `template_channel_enum`. */
 export type TemplateChannel = 'email' | 'whatsapp';
@@ -34,8 +35,8 @@ export interface TemplateOption {
 }
 
 /**
- * Where the templates of a channel come from. Email is built in; WhatsApp
- * (QUI-1132) calls `registerSource('whatsapp', …)` with its own list.
+ * Where the templates of a channel come from. Email (QUI-1131) and WhatsApp
+ * (QUI-1132) are registered here with `registerSource`.
  */
 export interface TemplateChannelSource {
   /** Switch text, e.g. «Enviar este correo». */

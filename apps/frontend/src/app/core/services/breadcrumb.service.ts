@@ -1246,6 +1246,12 @@ export class BreadcrumbService {
       parent: 'Marketing',
       icon: 'image',
     },
+    {
+      path: '/admin/marketing/email-templates',
+      title: 'Plantillas de correo',
+      parent: 'Marketing',
+      icon: 'mail',
+    },
 
     // Integraciones
     {
@@ -1614,25 +1620,24 @@ export class BreadcrumbService {
       icon: 'activity',
     },
     {
-      path: '/admin/accounting/cartera',
+      path: '/admin/cartera',
       title: 'Cartera',
-      parent: 'Contabilidad',
       icon: 'briefcase',
     },
     {
-      path: '/admin/accounting/cartera/receivables',
+      path: '/admin/cartera/receivables',
       title: 'Cuentas por Cobrar',
       parent: 'Cartera',
       icon: 'file-input',
     },
     {
-      path: '/admin/accounting/cartera/payables',
+      path: '/admin/cartera/payables',
       title: 'Cuentas por Pagar',
       parent: 'Cartera',
       icon: 'file-output',
     },
     {
-      path: '/admin/accounting/cartera/aging',
+      path: '/admin/cartera/aging',
       title: 'Cartera por Vencimiento',
       parent: 'Cartera',
       icon: 'bar-chart-2',

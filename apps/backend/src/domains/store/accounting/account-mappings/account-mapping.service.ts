@@ -3,7 +3,6 @@ import {
   Injectable,
   BadRequestException,
   Logger,
-  NotFoundException,
 } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
@@ -12,6 +11,7 @@ import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   string,
@@ -1335,7 +1335,7 @@ export class AccountMappingService {
       });
       if (!store) {
         throw new BadRequestException(
-          'Store does not belong to the current organization',
+          'La tienda elegida no pertenece a esta organización.',
         );
       }
       return store.id;
@@ -1349,7 +1349,7 @@ export class AccountMappingService {
     if (stores.length === 1) return stores[0].id;
 
     throw new BadRequestException(
-      'store_id is required when fiscal_scope is STORE',
+      'Elige la tienda: con contabilidad por tienda, los mapeos se configuran para cada una.',
     );
   }
 
@@ -1645,21 +1645,18 @@ export class AccountMappingService {
       });
     // Validate mapping_key
     if (!DEFAULT_ACCOUNT_MAPPINGS[mapping_key]) {
-      throw new BadRequestException(
-        `Invalid mapping_key '${mapping_key}'. Must be one of: ${Object.keys(DEFAULT_ACCOUNT_MAPPINGS).join(', ')}`,
+      throw new VendixHttpException(
+        ErrorCodes.ACC_MAPPING_002,
+        `El concepto «${mapping_key}» no existe en el catálogo de mapeos.`,
       );
     }
 
-    // Validate account_id exists in chart_of_accounts
-    const account = await this.prisma.chart_of_accounts.findFirst({
-      where: { id: account_id, accounting_entity_id: accountingEntity.id },
-    });
-
-    if (!account) {
-      throw new NotFoundException(
-        `Account with id ${account_id} not found in chart of accounts`,
-      );
-    }
+    // QUI-1112: the account must exist in this entity's PUC, be active and
+    // accept entries — otherwise the automatic entries would fail (or post to
+    // a grouping account) the next time the event fires.
+    await this.assertAccountsUsableForMapping(accountingEntity.id, [
+      { mapping_key, account_id },
+    ]);
 
     const base_client = this.prisma.withoutScope();
 
@@ -1700,6 +1697,69 @@ export class AccountMappingService {
   }
 
   /**
+   * QUI-1112 (FQ7): a mapping decides which account every automatic entry of
+   * its event posts to, so it is rejected *before* saving when the account is
+   * missing from the entity's PUC, inactive, or a grouping account that does
+   * not accept entries. The message names the concept and the account code
+   * (never internal ids) so the accountant knows which row to fix.
+   */
+  private async assertAccountsUsableForMapping(
+    accounting_entity_id: number,
+    mappings: Array<{ mapping_key: string; account_id: number }>,
+  ): Promise<void> {
+    const account_ids = [...new Set(mappings.map((m) => Number(m.account_id)))];
+    const accounts: Array<{
+      id: number;
+      code: string;
+      name: string;
+      is_active: boolean;
+      accepts_entries: boolean;
+    }> = await this.prisma.chart_of_accounts.findMany({
+      where: { id: { in: account_ids }, accounting_entity_id },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        is_active: true,
+        accepts_entries: true,
+      },
+    });
+    const by_id = new Map(accounts.map((a) => [a.id, a]));
+    const conceptLabel = (key: string) => {
+      const def = DEFAULT_ACCOUNT_MAPPINGS[key];
+      if (!def) return key;
+      const { event } = splitMappingKey(key);
+      return `${MAPPING_EVENT_LABELS[event] ?? event} · ${def.description}`;
+    };
+
+    const problems: string[] = [];
+    for (const m of mappings) {
+      const account = by_id.get(Number(m.account_id));
+      const concept = conceptLabel(m.mapping_key);
+      if (!account) {
+        problems.push(
+          `«${concept}»: la cuenta elegida no existe en el plan de cuentas de esta contabilidad`,
+        );
+      } else if (!account.is_active) {
+        problems.push(
+          `«${concept}»: la cuenta ${account.code} ${account.name} está inactiva`,
+        );
+      } else if (!account.accepts_entries) {
+        problems.push(
+          `«${concept}»: la cuenta ${account.code} ${account.name} es de agrupación y no acepta movimientos`,
+        );
+      }
+    }
+
+    if (problems.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_MAPPING_001,
+        `No se guardó ningún cambio. ${problems.join('; ')}. Elige una cuenta auxiliar activa del plan de cuentas.`,
+      );
+    }
+  }
+
+  /**
    * Bulk create/update mappings.
    */
   async bulkUpsertMappings(
@@ -1721,29 +1781,15 @@ export class AccountMappingService {
       (m) => !DEFAULT_ACCOUNT_MAPPINGS[m.mapping_key],
     );
     if (invalid_keys.length > 0) {
-      throw new BadRequestException(
-        `Invalid mapping_key(s): ${invalid_keys.map((k) => k.mapping_key).join(', ')}`,
+      throw new VendixHttpException(
+        ErrorCodes.ACC_MAPPING_002,
+        `Estos conceptos no existen en el catálogo de mapeos: ${invalid_keys.map((k) => k.mapping_key).join(', ')}.`,
       );
     }
 
-    // Validate all account_ids exist
-    const account_ids = [...new Set(mappings.map((m) => m.account_id))];
-    const existing_accounts = await this.prisma.chart_of_accounts.findMany({
-      where: {
-        id: { in: account_ids },
-        accounting_entity_id: accountingEntity.id,
-      },
-      select: { id: true },
-    });
-
-    const existing_ids = new Set(existing_accounts.map((a) => a.id));
-    const missing_ids = account_ids.filter((id) => !existing_ids.has(id));
-
-    if (missing_ids.length > 0) {
-      throw new NotFoundException(
-        `Account(s) not found in chart of accounts: ${missing_ids.join(', ')}`,
-      );
-    }
+    // QUI-1112: every account must exist in this entity's PUC, be active and
+    // accept entries. Nothing is written when one of them fails.
+    await this.assertAccountsUsableForMapping(accountingEntity.id, mappings);
 
     const base_client = this.prisma.withoutScope();
 

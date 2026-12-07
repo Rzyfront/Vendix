@@ -39,12 +39,12 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
-  // --- Plantillas en flujos y encabezado multimedia (20270226090100 y
-  // 20270226090300, QUI-1131/QUI-1132) ---
+  // --- Plantillas de WhatsApp: ciclo de vida y encabezado multimedia
+  // (20270301090000 y 20270301090100, QUI-1132) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
-  // plantillas de WhatsApp y los disparadores de órdenes dan 500.
+  // plantillas de WhatsApp y las campañas de WhatsApp dan 500.
+  'crm_message_templates.variable_bindings',
   'crm_message_templates.header_media',
-  'template_assignments.enabled',
   // --- Campañas prediseñadas y lanzamientos a varios segmentos (QUI-1133,
   // 20270223090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
@@ -52,6 +52,14 @@ const REQUIRED_COLUMNS = [
   'crm_campaigns.is_prepared',
   'crm_campaigns.launched_from_id',
   'crm_campaigns.segment_ids',
+  // --- Biblioteca de plantillas de correo (QUI-1131, 20270226090000 y 20270226090100) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, la
+  // pantalla de plantillas de correo da 500.
+  'email_templates.kind',
+  'email_templates.name',
+  'email_templates.design_json',
+  'template_assignments.enabled',
+  'crm_campaigns.coupon_id',
   // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // órdenes, la agenda y el checkout dan 500.
@@ -464,6 +472,10 @@ const REQUIRED_TABLES = [
   // QUI-1135 (migración 20270224090000): historial de segmentos del cliente;
   // agregar/quitar de un segmento y la línea de tiempo la usan.
   'crm_segment_member_events',
+  // QUI-1081 — historial del onboarding fiscal (20270227090000): el listener
+  // lo escribe en cada transición; sin la tabla el registro falla (sin romper
+  // el flujo, pero se pierde el historial en silencio).
+  'fiscal_onboarding_events',
   // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
   'late_withholdings',
   'fiscal_scope_audit_log',
@@ -505,6 +517,8 @@ const REQUIRED_TABLES = [
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).
   'cost_centers',
+  // QUI-1113 FQ8 — gestiones de cobro de cartera (20270228090000).
+  'ar_collection_activities',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

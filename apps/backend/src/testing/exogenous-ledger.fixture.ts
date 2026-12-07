@@ -198,6 +198,7 @@ export function buildLedger(options: LedgerOptions = {}): Record<string, Row[]> 
       dv?: string | null;
       type?: string | null;
       party_id?: number | null;
+      cost_center?: { code: string; name: string } | null;
     }>;
   }) => {
     const e = {
@@ -227,6 +228,7 @@ export function buildLedger(options: LedgerOptions = {}): Record<string, Row[]> 
         third_party_dv: l.dv ?? null,
         third_party_type: l.type ?? null,
         third_party_id: l.party_id ?? null,
+        cost_center: l.cost_center ?? null,
         entry: e,
         account: acc(l.account),
       });
@@ -238,7 +240,7 @@ export function buildLedger(options: LedgerOptions = {}): Record<string, Row[]> 
 
   // Tercero A: honorarios 1.000.000 y retención 110.000.
   entry({ date: '2026-03-01', reference: 'GA-1001', lines: [
-    { account: 1, debit: 1_000_000, ...A },
+    { account: 1, debit: 1_000_000, ...A, cost_center: { code: 'ADM', name: 'Administrativo' } },
     { account: 3, credit: 110_000, ...A },
   ] });
   // Tercero B: honorarios 500.000.

@@ -26,10 +26,13 @@
         <div>
           <p class="text-xs text-text-secondary">Origen</p>
           <p class="text-sm">
-            {{ d.source_type }} #{{ d.source_id }}
+            {{ originLabel(d) }}
           </p>
         </div>
       </div>
+
+      <!-- QUI-1113: documento, dirección y gestiones de cobro (Ley 2300) -->
+      <vendix-ar-collection-panel [receivable]="d" scope="store"></vendix-ar-collection-panel>
 
       <!-- Status -->
       <div class="flex items-center gap-3">

@@ -272,6 +272,7 @@ model users {
 
   // Accounts Receivable
   accounts_receivable_as_customer accounts_receivable[] @relation("ar_customer")
+  ar_collection_activities_created ar_collection_activities[] @relation("ar_collection_activity_creator")
 
   // Wallet
   wallets wallets[] @relation("wallet_owner")
@@ -910,6 +911,44 @@ model fiscal_scope_audit_log {
 
   @@index([organization_id, changed_at(sort: Desc)])
   @@map("fiscal_scope_audit_log")
+}
+
+/// Historial append-only del onboarding fiscal (QUI-1081, hijo de QUI-680).
+/// Cada fila es UNA transición ocurrida (configuración iniciada, certificado
+/// cargado, set de pruebas aprobado, habilitado en producción, resolución de
+/// producción cargada). NO es estado: el estado actual se deriva SIEMPRE de
+/// `FiscalConfigChecklistService` + `FiscalProductionReadinessService`.
+/// Triggers de la migración bloquean UPDATE/DELETE/TRUNCATE.
+/// Sin FKs a propósito (dato de correlación): el historial sobrevive al borrado
+/// de la configuración DIAN o de la resolución que lo originó, y nunca bloquea
+/// esos borrados.
+model fiscal_onboarding_events {
+  id                    Int               @id @default(autoincrement())
+  organization_id       Int
+  /// NULL cuando la transición es de una configuración de organización
+  /// (`fiscal_scope = ORGANIZATION` sin tienda asociada).
+  store_id              Int?
+  /// Alcance fiscal de la organización AL MOMENTO del evento.
+  fiscal_scope          fiscal_scope_enum
+  accounting_entity_id  Int?
+  /// Unión cerrada en TypeScript (`FiscalOnboardingEventType`):
+  /// configuration_started | certificate_uploaded | test_set_passed |
+  /// production_enabled | production_resolution_loaded.
+  event_type            String            @db.VarChar(50)
+  dian_configuration_id Int?
+  /// invoicing | support_document | payroll | equivalent_document ...
+  configuration_type    String?           @db.VarChar(50)
+  invoice_resolution_id Int?
+  actor_user_id         Int?
+  /// 'http' | 'job' | 'system' (`FiscalOnboardingEventSource`).
+  actor_source          String            @db.VarChar(20)
+  payload               Json?
+  created_at            DateTime          @default(now()) @db.Timestamp(6)
+
+  @@index([organization_id, created_at(sort: Desc)])
+  @@index([store_id, created_at(sort: Desc)])
+  @@index([dian_configuration_id])
+  @@index([event_type])
 }
 
 model fiscal_status_audit_log {
@@ -6225,6 +6264,7 @@ enum template_assignment_scope_enum {
   order_event
   campaign
   workflow_node
+  automatic_email
 }
 
 enum template_channel_enum {
@@ -10545,6 +10585,7 @@ model coupons {
   coupon_categories coupon_categories[]
   coupon_uses       coupon_uses[]
   orders            orders[]
+  crm_campaigns     crm_campaigns[]
 
   @@unique([store_id, code])
   @@index([store_id, is_active])
@@ -12417,10 +12458,40 @@ model accounts_receivable {
   customer           users                @relation("ar_customer", fields: [customer_id], references: [id])
   ar_payments        ar_payments[]
   payment_agreements payment_agreements[]
+  collection_activities ar_collection_activities[]
 
   @@index([store_id, customer_id])
   @@index([store_id, status])
   @@index([due_date, status])
+}
+
+/// QUI-1113 (FQ8) — Gestiones de cobro de una cuenta por cobrar: quién
+/// contactó (o fue contactado), cuándo, por qué canal y con qué resultado.
+/// Solo inserciones: es el rastro de cobranza exigido por la Ley 2300 de 2023.
+/// `outside_legal_window` marca un contacto saliente registrado fuera del
+/// horario permitido o por encima de la frecuencia legal.
+model ar_collection_activities {
+  id                     Int       @id @default(autoincrement())
+  store_id               Int
+  organization_id        Int
+  accounts_receivable_id Int
+  channel                String    @db.VarChar(20)
+  direction              String    @default("outbound") @db.VarChar(10)
+  result                 String    @db.VarChar(30)
+  notes                  String?   @db.Text
+  promise_date           DateTime? @db.Date
+  promise_amount         Decimal?  @db.Decimal(12, 2)
+  contacted_at           DateTime  @db.Timestamp(6)
+  outside_legal_window   Boolean   @default(false)
+  legal_window_reason    String?   @db.VarChar(40)
+  created_by_user_id     Int
+  created_at             DateTime  @default(now()) @db.Timestamp(6)
+
+  accounts_receivable accounts_receivable @relation(fields: [accounts_receivable_id], references: [id], onDelete: Restrict)
+  created_by          users               @relation("ar_collection_activity_creator", fields: [created_by_user_id], references: [id], onDelete: Restrict)
+
+  @@index([store_id, contacted_at])
+  @@index([accounts_receivable_id, contacted_at])
 }
 
 model ar_payments {
@@ -13155,7 +13226,18 @@ enum booking_reschedule_request_status_enum {
 model email_templates {
   id         Int      @id @default(autoincrement())
   store_id   Int?
+  /// Automatic emails: the event key (`booking_confirmed`…). Library
+  /// templates (QUI-1131) carry a generated `library_<hex>` key so the
+  /// (store_id, event_type) uniqueness keeps holding.
   event_type String   @db.VarChar(50)
+  /// QUI-1131: `event` = automatic email override; `library` = reusable
+  /// template designed in Marketing → Plantillas de correo.
+  kind       String   @default("event") @db.VarChar(20)
+  /// QUI-1131: display name of a library template.
+  name       String?  @db.VarChar(150)
+  /// QUI-1131: visual designer source (GrapesJS project with the MJML tree).
+  /// The email always sends `body_html`; this only reopens the designer.
+  design_json Json?
   subject    String   @db.VarChar(255)
   body_html  String   @db.Text
   body_text  String?  @db.Text
@@ -13168,6 +13250,7 @@ model email_templates {
 
   @@unique([store_id, event_type])
   @@index([event_type, is_active])
+  @@index([store_id, kind])
 }
 
 // ============================================
@@ -17184,6 +17267,9 @@ model crm_campaigns {
   /// Segments of the send (QUI-1133). Empty on rows created before it: their
   /// only segment is `segment_id`. `segment_id` keeps the first one.
   segment_ids        Int[]                    @default([])
+  /// QUI-1131: coupon whose data fills the `{{promotion.*}}` tokens of an
+  /// email template campaign.
+  coupon_id          Int?
   created_by_user_id Int?
   created_at         DateTime                 @default(now()) @db.Timestamp(6)
   updated_at         DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
@@ -17193,10 +17279,12 @@ model crm_campaigns {
   created_by     users?          @relation("crm_campaigns_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   launched_from  crm_campaigns?  @relation("crm_campaign_launches", fields: [launched_from_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   launches       crm_campaigns[] @relation("crm_campaign_launches")
+  coupon         coupons?        @relation(fields: [coupon_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages       crm_messages[]
 
   @@index([store_id, status])
   @@index([launched_from_id])
+  @@index([coupon_id])
 }
 
 /// Caché local de plantillas aprobadas en Meta.

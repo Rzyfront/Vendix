@@ -781,6 +781,13 @@ export const storeAdminRoutes: Routes = [
               ),
           },
           {
+            path: 'email-templates',
+            loadChildren: () =>
+              import('../../private/modules/store/marketing/email-templates/email-templates.routes').then(
+                (m) => m.emailTemplatesRoutes,
+              ),
+          },
+          {
             // Legacy URL: WhatsApp connection moved to Integraciones → Canales.
             path: 'social-sales',
             redirectTo: '/admin/integrations/channels',
@@ -1130,6 +1137,14 @@ export const storeAdminRoutes: Routes = [
         loadChildren: () =>
           import('../../private/modules/store/accounting/accounting.routes').then(
             (m) => m.accountingRoutes,
+          ),
+      },
+      // Cartera Routes (own Finanzas module; formerly accounting/cartera)
+      {
+        path: 'cartera',
+        loadChildren: () =>
+          import('../../private/modules/store/cartera/cartera.routes').then(
+            (m) => m.carteraRoutes,
           ),
       },
       // Payroll Routes

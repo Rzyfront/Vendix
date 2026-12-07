@@ -12,6 +12,7 @@ import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentInput } from './dto/register-ar-payment.dto';
+import { AR_CUSTOMER_SELECT, projectArCustomer } from './utils/ar-customer.projection';
 
 /**
  * QUI-979 — marca de la fila de `ar_payments` que asienta la cuota inicial de
@@ -64,6 +65,9 @@ export class AccountsReceivableService {
             last_name: { contains: search, mode: 'insensitive' },
           },
         },
+        // QUI-1113: clientes jurídicos (razón social) y búsqueda por documento.
+        { customer: { legal_name: { contains: search, mode: 'insensitive' } } },
+        { customer: { document_number: { contains: search, mode: 'insensitive' } } },
       ];
     }
 
@@ -77,15 +81,7 @@ export class AccountsReceivableService {
       this.prisma.accounts_receivable.findMany({
         where,
         include: {
-          customer: {
-            select: {
-              id: true,
-              first_name: true,
-              last_name: true,
-              email: true,
-              phone: true,
-            },
-          },
+          customer: { select: AR_CUSTOMER_SELECT },
           ar_payments: {
             orderBy: { payment_date: 'desc' },
           },
@@ -102,14 +98,7 @@ export class AccountsReceivableService {
 
     const data = raw_data.map((r) => ({
       ...r,
-      customer: r.customer
-        ? {
-            id: r.customer.id,
-            name: `${r.customer.first_name ?? ''} ${r.customer.last_name ?? ''}`.trim(),
-            email: r.customer.email,
-            phone: r.customer.phone,
-          }
-        : null,
+      customer: projectArCustomer(r.customer),
     }));
 
     return {
@@ -128,15 +117,7 @@ export class AccountsReceivableService {
     const ar = await this.prisma.accounts_receivable.findFirst({
       where: { id },
       include: {
-        customer: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            email: true,
-            phone: true,
-          },
-        },
+        customer: { select: AR_CUSTOMER_SELECT },
         ar_payments: {
           orderBy: { payment_date: 'desc' },
         },
@@ -168,14 +149,7 @@ export class AccountsReceivableService {
     return {
       ...ar,
       order_installments,
-      customer: ar.customer
-        ? {
-            id: ar.customer.id,
-            name: `${ar.customer.first_name ?? ''} ${ar.customer.last_name ?? ''}`.trim(),
-            email: ar.customer.email,
-            phone: ar.customer.phone,
-          }
-        : null,
+      customer: projectArCustomer(ar.customer),
     };
   }
 

@@ -59,7 +59,7 @@ export class SesEmailMessagingProvider implements MessagingProvider {
     const result = await this.email.sendEmail(
       to,
       subject,
-      toHtml(body),
+      message.html?.trim() || toHtml(body),
       body,
       // `EmailService` keeps the platform address in `From` and turns this
       // email into `Reply-To` (dropped when empty or malformed).

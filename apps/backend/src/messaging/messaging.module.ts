@@ -13,6 +13,7 @@ import { EmailModule } from '../email/email.module';
 import { CRM_OUTBOUND_QUEUE } from './queue/crm-outbound.constants';
 import { CrmOutboundQueue } from './queue/crm-outbound.queue';
 import { CrmOutboundProcessor } from './queue/crm-outbound.processor';
+import { CampaignEmailRendererRegistry } from './queue/campaign-email-renderer.registry';
 import { CrmInboxEventsService } from './events/crm-inbox-events.service';
 
 @Global()
@@ -34,11 +35,13 @@ import { CrmInboxEventsService } from './events/crm-inbox-events.service';
     CrmOutboundQueue,
     CrmOutboundProcessor,
     CrmInboxEventsService,
+    CampaignEmailRendererRegistry,
   ],
   exports: [
     MessagingService,
     CrmOutboundQueue,
     CrmInboxEventsService,
+    CampaignEmailRendererRegistry,
     SmsSpendService,
     MessagingPricesService,
   ],

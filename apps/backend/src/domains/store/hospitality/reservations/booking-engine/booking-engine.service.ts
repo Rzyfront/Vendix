@@ -1,4 +1,5 @@
-import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -179,6 +180,7 @@ export class LodgingBookingEngineService {
     private readonly email: EmailService,
     private readonly eventEmitter: EventEmitter2,
     private readonly storeContextRunner: StoreContextRunner,
+    @Optional() private readonly templates?: TemplateDispatchService,
   ) {}
 
   // ------------------------------------------------------------------ hotel
@@ -1107,12 +1109,25 @@ export class LodgingBookingEngineService {
       select: {
         id: true,
         reservation_number: true,
+        customer_id: true,
         customer: { select: { email: true, first_name: true } },
         store: { select: { name: true } },
       },
     });
     const to = reservation?.customer?.email;
     if (!reservation || !to) return;
+    // QUI-1131: template assigned and switched on → it replaces the fixed email.
+    const templated = await this.templates?.dispatchAutomaticEmail({
+      storeId: event.store_id,
+      key: 'lodging_receipt_rejected',
+      recipient: { customer_id: reservation.customer_id, email: to },
+      context: {
+        customer_id: reservation.customer_id,
+        lodging_reservation_id: reservation.id,
+        extra: { booking: { number: reservation.reservation_number } },
+      },
+    });
+    if (templated) return;
     const [timezone, domain] = await Promise.all([
       resolveStoreTimezone(this.prisma, event.store_id),
       findGuestDomain(this.prisma, event.store_id),
@@ -1148,6 +1163,7 @@ export class LodgingBookingEngineService {
           arrival_date: true,
           departure_date: true,
           total_amount: true,
+          customer_id: true,
           customer: { select: { email: true, first_name: true } },
           store: { select: { name: true } },
           rooms: {
@@ -1166,6 +1182,24 @@ export class LodgingBookingEngineService {
       if (!reservation || !to) return;
       const arrival = reservation.arrival_date.toISOString().slice(0, 10);
       const departure = reservation.departure_date.toISOString().slice(0, 10);
+      // QUI-1131: template assigned and switched on → it replaces the fixed email.
+      const templated = await this.templates?.dispatchAutomaticEmail({
+        storeId: store_id,
+        key: 'lodging_booking_confirmation',
+        recipient: { customer_id: reservation.customer_id, email: to },
+        context: {
+          customer_id: reservation.customer_id,
+          lodging_reservation_id: reservation_id,
+          extra: {
+            booking: {
+              number: reservation.reservation_number,
+              service: reservation.rooms.map((r) => r.unit_type.name).join(', '),
+              date: arrival,
+            },
+          },
+        },
+      });
+      if (templated) return;
       const total = Number(reservation.total_amount);
       const room = reservation.rooms[0];
       const message = bookingConfirmationEmail({

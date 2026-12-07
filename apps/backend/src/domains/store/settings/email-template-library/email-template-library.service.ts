@@ -1,0 +1,430 @@
+import { Injectable } from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { Prisma, email_templates } from '@prisma/client';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { S3Service } from '@common/services/s3.service';
+import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
+import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
+import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { EmailService } from '../../../../email/email.service';
+import { TemplateTokenResolver } from '../../template-flows/template-token-resolver.service';
+import { EmailAssetUrlService } from '../../template-flows/email-asset-url.service';
+import { sanitizeEmailHtml } from '../../../../email/services/email-html-sanitizer';
+import {
+  EMAIL_TEMPLATE_VARIABLE_GROUPS,
+  buildSampleEmailTemplateData,
+  extractEmailTemplateVariables,
+  renderEmailTemplate,
+} from '../../../../email/services/email-template-variables';
+import {
+  CreateEmailTemplateDto,
+  EMAIL_TEMPLATE_MJML_MAX_LENGTH,
+  PreviewEmailTemplateDto,
+  QueryEmailTemplatesDto,
+  UpdateEmailTemplateDto,
+} from './email-template-library.dto';
+
+export const EMAIL_TEMPLATE_LIBRARY_KIND = 'library';
+const LIBRARY_EVENT_PREFIX = 'library_';
+
+export { sanitizeEmailHtml };
+
+/**
+ * S3 keys of a template may only point to an image inside its own store folder
+ * (`organizations/{slug}-{org_id}/stores/{slug}-{store_id}/…`, or the legacy
+ * `organizations/{org_id}/stores/{store_id}/…`). Anything else (another store,
+ * an organization-level document, a non-image file) is never converted into
+ * a key nor signed.
+ */
+export function ownKeyPattern(
+  organizationId: number | undefined,
+  storeId: number | undefined,
+): RegExp | null {
+  if (!organizationId || !storeId) return null;
+  return new RegExp(
+    `^organizations/(?:[^/]*-)?${organizationId}/stores/(?:[^/]*-)?${storeId}/[^?#]*\\.(?:png|jpe?g|gif|webp)$`,
+    'i',
+  );
+}
+
+/**
+ * Presigned URLs expire, so an uploaded image is stored by its S3 key and
+ * signed again every time the template is read. URLs of other hosts, other
+ * buckets or other organizations stay as they are.
+ */
+export function imageSourcesToKeys(
+  html: string,
+  ownKey: RegExp | null,
+  bucketName?: string,
+): string {
+  return (html ?? '').replace(
+    /(\bsrc\s*=\s*)(["'])(https?:\/\/[^"']+)\2/gi,
+    (match, prefix: string, quote: string, url: string) => {
+      if (!ownKey) return match;
+      const key = extractS3KeyFromUrl(url.replace(/&amp;/g, '&'), bucketName);
+      if (!key || key === url || !ownKey.test(key)) return match;
+      return `${prefix}${quote}${key}${quote}`;
+    },
+  );
+}
+
+type EmailTemplateRow = email_templates;
+
+/** Visual design stored in `email_templates.design_json`. */
+export interface EmailTemplateDesign {
+  mjml: string;
+}
+
+/**
+ * Test emails per user per hour. In-memory on purpose: it only protects the
+ * mail provider from accidental loops, each instance counts on its own and a
+ * restart resets it (a durable counter is not worth a table for this).
+ */
+export const TEST_SEND_MAX_PER_HOUR = 10;
+const TEST_SEND_WINDOW_MS = 60 * 60 * 1000;
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Real values win over the sample ones; empty values keep the sample. */
+export function mergeOverSample(
+  real: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged = buildSampleEmailTemplateData() as Record<
+    string,
+    Record<string, string>
+  >;
+  for (const [group, values] of Object.entries(real ?? {})) {
+    if (!values || typeof values !== 'object') continue;
+    merged[group] = { ...(merged[group] ?? {}) };
+    for (const [field, value] of Object.entries(values as object)) {
+      if (value !== undefined && value !== null && String(value) !== '') {
+        merged[group][field] = String(value);
+      }
+    }
+  }
+  return merged;
+}
+
+@Injectable()
+export class EmailTemplateLibraryService {
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly s3Service: S3Service,
+    private readonly tokens: TemplateTokenResolver,
+    private readonly assets: EmailAssetUrlService,
+    private readonly email: EmailService,
+    private readonly globalPrisma: GlobalPrismaService,
+  ) {}
+
+  private readonly testSends = new Map<number, number[]>();
+
+  getVariableCatalog() {
+    return EMAIL_TEMPLATE_VARIABLE_GROUPS;
+  }
+
+  async findAll(query: QueryEmailTemplatesDto) {
+    const search = query.search?.trim();
+    const rows = await this.prisma.email_templates.findMany({
+      where: {
+        kind: EMAIL_TEMPLATE_LIBRARY_KIND,
+        ...(search
+          ? {
+              OR: [
+                { name: { contains: search, mode: 'insensitive' } },
+                { subject: { contains: search, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { updated_at: 'desc' },
+    });
+    return rows.map((row) => this.toSummary(row));
+  }
+
+  async findOne(id: number) {
+    const row = await this.getOwned(id);
+    return this.toDetail(row);
+  }
+
+  async create(dto: CreateEmailTemplateDto) {
+    const row = await this.prisma.email_templates.create({
+      data: {
+        store_id: this.storeId(),
+        kind: EMAIL_TEMPLATE_LIBRARY_KIND,
+        event_type: this.newLibraryKey(),
+        name: dto.name.trim(),
+        subject: dto.subject.trim(),
+        body_html: this.normalizeHtml(dto.body_html),
+        body_text: dto.body_text ?? null,
+        variables: this.usedVariables(dto.subject, dto.body_html),
+        ...(dto.design_json !== undefined && {
+          design_json: this.normalizeDesign(dto.design_json) as never,
+        }),
+      },
+    });
+    return this.toDetail(row);
+  }
+
+  async update(id: number, dto: UpdateEmailTemplateDto) {
+    const current = await this.getOwned(id);
+    const subject = dto.subject?.trim() ?? current.subject;
+    const bodyHtml =
+      dto.body_html !== undefined
+        ? this.normalizeHtml(dto.body_html)
+        : current.body_html;
+
+    const row = await this.prisma.email_templates.update({
+      where: { id: current.id },
+      data: {
+        ...(dto.name !== undefined && { name: dto.name.trim() }),
+        subject,
+        body_html: bodyHtml,
+        ...(dto.body_text !== undefined && { body_text: dto.body_text }),
+        ...(dto.is_active !== undefined && { is_active: dto.is_active }),
+        ...(dto.design_json !== undefined && {
+          design_json: this.normalizeDesign(dto.design_json) as never,
+        }),
+        variables: this.usedVariables(subject, bodyHtml),
+        updated_at: new Date(),
+      },
+    });
+    return this.toDetail(row);
+  }
+
+  async duplicate(id: number) {
+    const source = await this.getOwned(id);
+    const row = await this.prisma.email_templates.create({
+      data: {
+        store_id: this.storeId(),
+        kind: EMAIL_TEMPLATE_LIBRARY_KIND,
+        event_type: this.newLibraryKey(),
+        name: `${source.name ?? 'Plantilla'} (copia)`.slice(0, 150),
+        subject: source.subject,
+        body_html: source.body_html,
+        body_text: source.body_text,
+        design_json:
+          (source.design_json as Prisma.InputJsonValue | null) ??
+          Prisma.JsonNull,
+        variables:
+          (source.variables as Prisma.InputJsonValue | null) ?? Prisma.JsonNull,
+        is_active: source.is_active,
+      },
+    });
+    return this.toDetail(row);
+  }
+
+  async remove(id: number) {
+    const current = await this.getOwned(id);
+    await this.prisma.email_templates.delete({ where: { id: current.id } });
+  }
+
+  /** Renders the draft with sample data, exactly as the recipient sees it. */
+  async preview(dto: PreviewEmailTemplateDto) {
+    const html = await this.signImageKeys(
+      this.normalizeHtml(dto.body_html),
+    );
+    if (!dto.customer_id) {
+      return {
+        ...renderEmailTemplate(
+          { subject: dto.subject, body_html: html },
+          buildSampleEmailTemplateData(),
+        ),
+        customer_found: false,
+      };
+    }
+    const { data, found } = await this.dataFor(dto.customer_id);
+    return {
+      ...renderEmailTemplate({ subject: dto.subject, body_html: html }, data),
+      customer_found: found,
+    };
+  }
+
+  /**
+   * Sends the SAVED template to the e-mail of the current user, rendered with
+   * the data of `customerId` (or sample data), subject prefixed «[Prueba] ».
+   */
+  async testSend(id: number, customerId?: number) {
+    const row = await this.getOwned(id);
+    if (!row.is_active) {
+      throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_INACTIVE);
+    }
+    const context = RequestContextService.getContext();
+    const userId = context?.user_id;
+    const user = userId
+      ? await this.globalPrisma.users.findFirst({
+          where: { id: userId },
+          select: { email: true },
+        })
+      : null;
+    const to = (user?.email ?? '').trim();
+    if (!to || !EMAIL_PATTERN.test(to)) {
+      throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_NO_TEST_RECIPIENT);
+    }
+    this.consumeTestQuota(userId as number);
+
+    const { data } = await this.dataFor(customerId);
+    const published = this.assets.publishImageKeys(
+      row.body_html,
+      this.ownKeyPattern(),
+    );
+    const rendered = renderEmailTemplate(
+      { subject: row.subject, body_html: published, body_text: row.body_text },
+      data,
+    );
+    const result = await this.email.sendEmail(
+      to,
+      `[Prueba] ${rendered.subject}`,
+      rendered.body_html,
+      rendered.body_text,
+    );
+    if (!result.success) {
+      throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_TEST_SEND_FAILED);
+    }
+    return { sent_to: to };
+  }
+
+  private async dataFor(customerId?: number) {
+    if (!customerId) {
+      return { data: buildSampleEmailTemplateData(), found: false };
+    }
+    const real = await this.tokens.resolve(this.storeId(), {
+      customer_id: customerId,
+    });
+    const customer = (real.customer ?? {}) as Record<string, unknown>;
+    return {
+      data: mergeOverSample(real as Record<string, unknown>),
+      found: Object.keys(customer).length > 0,
+    };
+  }
+
+  private consumeTestQuota(userId: number): void {
+    const now = Date.now();
+    const recent = (this.testSends.get(userId) ?? []).filter(
+      (at) => now - at < TEST_SEND_WINDOW_MS,
+    );
+    if (recent.length >= TEST_SEND_MAX_PER_HOUR) {
+      this.testSends.set(userId, recent);
+      throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_TEST_RATE_LIMITED);
+    }
+    recent.push(now);
+    this.testSends.set(userId, recent);
+  }
+
+  /** Validates `{ mjml }` and stores image keys instead of signed URLs. */
+  private normalizeDesign(design: unknown): EmailTemplateDesign {
+    const mjml = (design as { mjml?: unknown } | null)?.mjml;
+    if (
+      !design ||
+      typeof design !== 'object' ||
+      Array.isArray(design) ||
+      typeof mjml !== 'string' ||
+      mjml.length > EMAIL_TEMPLATE_MJML_MAX_LENGTH
+    ) {
+      throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_DESIGN_INVALID);
+    }
+    // Only the MJML source is stored: GrapesJS rebuilds its project from it,
+    // so no signed URL can hide in a project JSON.
+    return {
+      mjml: imageSourcesToKeys(
+        mjml,
+        this.ownKeyPattern(),
+        this.s3Service.getBucketName(),
+      ),
+    };
+  }
+
+  private async getOwned(id: number): Promise<EmailTemplateRow> {
+    const row = await this.prisma.email_templates.findFirst({
+      where: { id, kind: EMAIL_TEMPLATE_LIBRARY_KIND },
+    });
+    if (!row) throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND);
+    return row;
+  }
+
+  private storeId(): number {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    return storeId;
+  }
+
+  private newLibraryKey(): string {
+    return `${LIBRARY_EVENT_PREFIX}${randomBytes(8).toString('hex')}`;
+  }
+
+  private normalizeHtml(html: string): string {
+    return imageSourcesToKeys(
+      sanitizeEmailHtml(html),
+      this.ownKeyPattern(),
+      this.s3Service.getBucketName(),
+    );
+  }
+
+  private ownKeyPattern(): RegExp | null {
+    const context = RequestContextService.getContext();
+    return ownKeyPattern(context?.organization_id, context?.store_id);
+  }
+
+  private usedVariables(subject: string, html: string): string[] {
+    return extractEmailTemplateVariables(`${subject}\n${html}`);
+  }
+
+  private async signImageKeys(html: string): Promise<string> {
+    const ownKey = this.ownKeyPattern();
+    if (!ownKey) return html;
+    const pattern = /(\bsrc\s*=\s*)(["'])(organizations\/[^"']+)\2/gi;
+    const keys = [
+      ...new Set(
+        [...html.matchAll(pattern)]
+          .map((m) => m[3])
+          .filter((key) => ownKey.test(key)),
+      ),
+    ];
+    if (!keys.length) return html;
+
+    const signed = new Map<string, string>();
+    await Promise.all(
+      keys.map(async (key) => {
+        const url = await this.s3Service.signUrl(key).catch(() => undefined);
+        if (url) signed.set(key, url);
+      }),
+    );
+    return html.replace(
+      pattern,
+      (match, prefix: string, quote: string, key: string) => {
+        const url = signed.get(key);
+        return url ? `${prefix}${quote}${url}${quote}` : match;
+      },
+    );
+  }
+
+  private toSummary(row: EmailTemplateRow) {
+    return {
+      id: row.id,
+      name: row.name ?? row.subject,
+      subject: row.subject,
+      is_active: row.is_active,
+      variables: Array.isArray(row.variables) ? row.variables : [],
+      has_design: !!(row.design_json as { mjml?: unknown } | null)?.mjml,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  private async toDetail(row: EmailTemplateRow) {
+    const stored = row.design_json as { mjml?: unknown } | null;
+    const design =
+      stored && typeof stored.mjml === 'string'
+        ? { mjml: await this.signImageKeys(stored.mjml) }
+        : null;
+    return {
+      ...this.toSummary(row),
+      design_json: design,
+      body_html: await this.signImageKeys(row.body_html),
+      body_text: row.body_text,
+    };
+  }
+}

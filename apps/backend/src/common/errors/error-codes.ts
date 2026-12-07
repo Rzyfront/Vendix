@@ -17,6 +17,16 @@ export const ErrorCodes = {
   EMAIL_RECEPTION_PAUSED: { code: 'EMAIL_RECEPTION_PAUSED', httpStatus: 409, devMessage: 'La recepción por correo está pausada.' },
   EMAIL_RECEPTION_NOT_FOUND: { code: 'EMAIL_RECEPTION_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la configuración de recepción por correo.' },
   EMAIL_RECEPTION_VERSION_CONFLICT: { code: 'EMAIL_RECEPTION_VERSION_CONFLICT', httpStatus: 409, devMessage: 'La configuración cambió. Vuelve a cargarla antes de guardar.' },
+  // QUI-1131 · Biblioteca de plantillas de correo de la tienda.
+  EMAIL_TEMPLATE_NOT_FOUND: { code: 'EMAIL_TEMPLATE_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la plantilla de correo.' },
+  EMAIL_TEMPLATE_INACTIVE: { code: 'EMAIL_TEMPLATE_INACTIVE', httpStatus: 409, devMessage: 'La plantilla de correo está inactiva.' },
+  EMAIL_TEMPLATE_DESIGN_INVALID: { code: 'EMAIL_TEMPLATE_DESIGN_INVALID', httpStatus: 400, devMessage: 'El diseño de la plantilla no es válido.' },
+  EMAIL_TEMPLATE_NO_TEST_RECIPIENT: { code: 'EMAIL_TEMPLATE_NO_TEST_RECIPIENT', httpStatus: 400, devMessage: 'Tu usuario no tiene un correo para recibir la prueba.' },
+  EMAIL_TEMPLATE_TEST_RATE_LIMITED: { code: 'EMAIL_TEMPLATE_TEST_RATE_LIMITED', httpStatus: 429, devMessage: 'Alcanzaste el límite de 10 correos de prueba por hora. Inténtalo más tarde.' },
+  EMAIL_TEMPLATE_TEST_SEND_FAILED: { code: 'EMAIL_TEMPLATE_TEST_SEND_FAILED', httpStatus: 502, devMessage: 'No se pudo enviar el correo de prueba. Inténtalo de nuevo.' },
+  // QUI-1131 · Asignación de plantillas a flujos (producto, orden, campaña, workflow).
+  TEMPLATE_ASSIGNMENT_INVALID: { code: 'TEMPLATE_ASSIGNMENT_INVALID', httpStatus: 400, devMessage: 'La asignación de plantilla no es válida.' },
+  CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID: { code: 'CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID', httpStatus: 400, devMessage: 'La plantilla de correo elegida no existe o está inactiva.' },
 
 
   // Pedidos programados (venta por encargo)
@@ -3262,6 +3272,15 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Cannot modify invoice in current state',
   },
+  // QUI-1114 — a DIAN-rejected invoice only accepts corrections that keep the
+  // amount charged (acquirer data, codes, descriptions); anything else is
+  // void + re-invoice.
+  INVOICING_REJECTED_CORRECTION_001: {
+    code: 'INVOICING_REJECTED_CORRECTION_001',
+    httpStatus: 400,
+    devMessage:
+      'A rejected invoice only accepts acquirer, code and description corrections',
+  },
   INVOICING_RESOLUTION_001: {
     code: 'INVOICING_RESOLUTION_001',
     httpStatus: 400,
@@ -4902,17 +4921,17 @@ export const ErrorCodes = {
   ACC_FIND_001: {
     code: 'ACC_FIND_001',
     httpStatus: 404,
-    devMessage: 'Account not found',
+    devMessage: 'La cuenta no existe en el plan de cuentas.',
   },
   ACC_FIND_002: {
     code: 'ACC_FIND_002',
     httpStatus: 404,
-    devMessage: 'Journal entry not found',
+    devMessage: 'No encontramos ese asiento contable.',
   },
   ACC_FIND_003: {
     code: 'ACC_FIND_003',
     httpStatus: 404,
-    devMessage: 'Fiscal period not found',
+    devMessage: 'No encontramos ese periodo fiscal.',
   },
   ACC_ENTRY_FAILURE_NOT_FOUND: {
     code: 'ACC_ENTRY_FAILURE_NOT_FOUND',
@@ -4923,7 +4942,7 @@ export const ErrorCodes = {
   ACC_VALIDATE_001: {
     code: 'ACC_VALIDATE_001',
     httpStatus: 400,
-    devMessage: 'Accounting validation failed',
+    devMessage: 'Los datos contables no son válidos. Revisa el formulario.',
   },
   ACC_SOURCE_DOC_001: {
     code: 'ACC_SOURCE_DOC_001',
@@ -4937,20 +4956,45 @@ export const ErrorCodes = {
     devMessage:
       'No encontramos ese documento en esta tienda. Vuelve a la lista y ábrelo de nuevo.',
   },
+  // QUI-1112 (FQ7): mapeos, PUC y asientos manuales con mensajes claros.
+  ACC_MAPPING_001: {
+    code: 'ACC_MAPPING_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta elegida no se puede usar en un mapeo: elige una cuenta auxiliar activa (las cuentas de agrupación no reciben asientos).',
+  },
+  ACC_MAPPING_002: {
+    code: 'ACC_MAPPING_002',
+    httpStatus: 400,
+    devMessage: 'El concepto del mapeo no existe en el catálogo.',
+  },
+  ACC_ACCOUNT_CODE_LOCKED: {
+    code: 'ACC_ACCOUNT_CODE_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'No se puede cambiar el código de una cuenta que ya tiene movimientos contables. Puedes cambiar su nombre, o desactivarla y crear una cuenta nueva con el código que necesitas.',
+  },
+  ACC_NOTE_CONCEPT_REQUIRED: {
+    code: 'ACC_NOTE_CONCEPT_REQUIRED',
+    httpStatus: 400,
+    devMessage:
+      'Una nota de contabilidad (asiento sin documento origen) necesita un concepto que explique el ajuste.',
+    field: 'description',
+  },
   ACC_VALIDATE_002: {
     code: 'ACC_VALIDATE_002',
     httpStatus: 400,
-    devMessage: 'Invalid date range',
+    devMessage: 'El rango de fechas no es válido.',
   },
   ACC_CONFLICT_001: {
     code: 'ACC_CONFLICT_001',
     httpStatus: 409,
-    devMessage: 'Accounting resource conflict',
+    devMessage: 'La operación contable choca con datos existentes.',
   },
   ACC_PERM_001: {
     code: 'ACC_PERM_001',
     httpStatus: 403,
-    devMessage: 'Access denied to accounting resource',
+    devMessage: 'No tienes permiso para este recurso contable.',
   },
   CHART_ALREADY_SEEDED: {
     code: 'CHART_ALREADY_SEEDED',
@@ -5669,6 +5713,19 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Una de las reglas del concepto no es válida.',
   },
+  // FF3 (QUI-1110): copiar la configuración de otro año.
+  EXOGENOUS_COPY_SAME_YEAR: {
+    code: 'EXOGENOUS_COPY_SAME_YEAR',
+    httpStatus: 422,
+    devMessage:
+      'Elige un año de origen distinto al año que estás configurando.',
+  },
+  EXOGENOUS_COPY_SOURCE_EMPTY: {
+    code: 'EXOGENOUS_COPY_SOURCE_EMPTY',
+    httpStatus: 404,
+    devMessage:
+      'El año de origen no tiene formatos configurados para copiar.',
+  },
   EXOGENOUS_FISCAL_ENTITY_MISSING: {
     code: 'EXOGENOUS_FISCAL_ENTITY_MISSING',
     httpStatus: 409,
@@ -6094,6 +6151,15 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'A customer return dispatch note requires related_dispatch_id pointing to the original outbound dispatch',
+  },
+  // QUI-1127 fase 2 — the return cannot be reused for a free replacement
+  // (not from a partial stop, collected only the delivered part, voided, or
+  // already replaced) or a replacement draft edit tried to charge money.
+  DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED: {
+    code: 'DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED',
+    httpStatus: 400,
+    devMessage:
+      'The customer return cannot be reused for a no-charge replacement shipment',
   },
   DISPATCH_NOTE_RECEIPT_REQUIRES_SUPPLIER: {
     code: 'DISPATCH_NOTE_RECEIPT_REQUIRES_SUPPLIER',

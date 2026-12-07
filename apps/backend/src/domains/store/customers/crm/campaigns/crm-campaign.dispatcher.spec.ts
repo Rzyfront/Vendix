@@ -40,12 +40,27 @@ function setup(options: {
   template?: Record<string, unknown> | null;
   assignment?: { enabled: boolean } | null;
   active?: { template_id: number } | null;
+  emailAssignment?: { template_id: number } | null;
+  emailTemplate?: { id: number } | null;
 } = {}) {
   const row = options.row === undefined ? campaign() : options.row;
   let nextMessage = 100;
   let nextConversation = 50;
   const created: number[] = [];
   const prisma = {
+    // Email (QUI-1131) and WhatsApp (QUI-1132) campaign assignments, by channel.
+    template_assignments: {
+      findFirst: jest.fn().mockImplementation((args: { where?: { channel?: string } }) =>
+        Promise.resolve(
+          args?.where?.channel === 'email' ? (options.emailAssignment ?? null) : (options.assignment ?? null),
+        ),
+      ),
+    },
+    email_templates: {
+      findFirst: jest
+        .fn()
+        .mockResolvedValue(options.emailTemplate === undefined ? { id: 8 } : options.emailTemplate),
+    },
     crm_campaigns: {
       findUnique: jest.fn().mockResolvedValue(row),
       findMany: jest.fn().mockResolvedValue([]),
@@ -69,9 +84,6 @@ function setup(options: {
     },
     crm_message_templates: {
       findFirst: jest.fn().mockResolvedValue(options.template ?? null),
-    },
-    template_assignments: {
-      findFirst: jest.fn().mockResolvedValue(options.assignment ?? null),
     },
   };
   const assignments = {
@@ -414,6 +426,47 @@ describe('CrmCampaignDispatcher', () => {
     expect(data.subject).toBe('Ana, esto es para ti');
     expect(data.body).toMatch(
       /^Promo de Tienda Sol\n\n—\nSi no quieres recibir más correos de esta tienda, date de baja aquí: https:\/\/vendix\.com\/api\/public\/crm\/unsubscribe\?t=[\w%.-]+$/,
+    );
+  });
+
+  it('with an email template: one message per eligible recipient, still with the plain-text unsubscribe footer (never sent without it)', async () => {
+    // The segment has 3 customers, one opted out: the audience only has 2.
+    const mail = setup({
+      row: campaign({ channel: 'email', subject: 'Hola', body: 'Plantilla Octubre' }),
+      recipients: [
+        { ...eligible[0], address: 'ana@shop.co' },
+        { ...eligible[1], address: 'luis@shop.co' },
+      ],
+      emailAssignment: { template_id: 8 },
+      env: { CRM_PUBLIC_API_URL: 'https://vendix.com/api' },
+    });
+    await mail.dispatcher.dispatch(30, NOW);
+    expect(mail.prisma.template_assignments.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ scope: 'campaign', scope_ref: '30', channel: 'email', enabled: true }),
+      }),
+    );
+    expect(mail.prisma.crm_messages.create).toHaveBeenCalledTimes(2);
+    for (const [call] of mail.prisma.crm_messages.create.mock.calls) {
+      expect(call.data.body).toMatch(
+        /^Plantilla Octubre\n\n—\nSi no quieres recibir más correos de esta tienda, date de baja aquí: https:\/\/vendix\.com\/api\/public\/crm\/unsubscribe\?t=/,
+      );
+      expect(call.data.subject).toBe('Hola');
+    }
+    expect(mail.outbound.enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails the campaign when its email template is gone or inactive', async () => {
+    const mail = setup({
+      row: campaign({ channel: 'email', subject: 'Hola', body: 'Plantilla Octubre' }),
+      recipients: [{ ...eligible[0], address: 'ana@shop.co' }],
+      emailAssignment: { template_id: 8 },
+      emailTemplate: null,
+    });
+    await mail.dispatcher.dispatch(30, NOW);
+    expect(mail.prisma.crm_messages.create).not.toHaveBeenCalled();
+    expect(mail.prisma.crm_campaigns.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'failed' }) }),
     );
   });
 

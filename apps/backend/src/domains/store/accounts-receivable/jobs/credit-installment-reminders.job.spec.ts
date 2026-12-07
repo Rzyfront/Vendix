@@ -1,6 +1,7 @@
 import {
   CreditInstallmentRemindersJob,
   addDaysToCivilDate,
+  customerCatchUpDays,
 } from './credit-installment-reminders.job';
 
 // 2026-11-30 10:00 en Bogotá (UTC-5).
@@ -17,6 +18,7 @@ function installment(id: number, dueDate: string, email: string | null = 'ana@ex
       id: 100 + id,
       order_number: `POS-${id}`,
       remaining_balance: '20000',
+      customer_id: 7,
       users: { first_name: 'Ana', last_name: 'Pérez', email },
       order_installments: [{ id: 1 }, { id: 2 }, { id: 3 }],
     },
@@ -26,6 +28,7 @@ function installment(id: number, dueDate: string, email: string | null = 'ana@ex
 function build(opts: {
   enabled?: boolean;
   installments: ReturnType<typeof installment>[];
+  priorContacts?: { contacted_at: Date; channel: string }[];
 }) {
   const logs = new Set<string>();
   const db = {
@@ -63,11 +66,15 @@ function build(opts: {
     },
   };
   const eventEmitter = { emit: jest.fn() };
+  const collectionActivities = {
+    priorOutboundContacts: jest.fn().mockResolvedValue(opts.priorContacts ?? []),
+  };
   const job = new CreditInstallmentRemindersJob(
     { withoutScope: () => db } as any,
     eventEmitter as any,
+    collectionActivities as any,
   );
-  return { job, db, eventEmitter };
+  return { job, db, eventEmitter, collectionActivities };
 }
 
 const emitted = (eventEmitter: { emit: jest.Mock }) =>
@@ -158,6 +165,82 @@ describe('CreditInstallmentRemindersJob', () => {
         orders: { store_id: 1, payment_form: '2', state: { not: 'cancelled' } },
       }),
     );
+  });
+});
+
+describe('CreditInstallmentRemindersJob · Ley 2300 (QUI-1113)', () => {
+  it('el domingo avisa a la tienda pero no escribe al cliente', async () => {
+    // Domingo 6 de diciembre de 2026, 10:00 en Bogotá.
+    const { job, eventEmitter } = build({ installments: [installment(1, '2026-12-09')] });
+
+    await job.run(new Date('2026-12-06T15:00:00.000Z'));
+
+    expect(emitted(eventEmitter)).toEqual(['POS-1:staff:3']);
+  });
+
+  it('el siguiente día hábil recupera el correo del domingo con los días que faltan', async () => {
+    // Lunes 7 de diciembre de 2026, 10:00: cubre el lunes y el domingo anterior.
+    const { job, eventEmitter } = build({ installments: [installment(1, '2026-12-09')] });
+
+    await job.run(new Date('2026-12-07T15:00:00.000Z'));
+
+    // La campana del domingo no se repite; el correo sale con 2 días restantes.
+    expect(emitted(eventEmitter)).toEqual(['POS-1:customer:2']);
+  });
+
+  it('fuera del horario legal (20:00 entre semana) solo avisa a la tienda', async () => {
+    const { job, eventEmitter } = build({ installments: [installment(1, '2026-12-03')] });
+
+    await job.run(new Date('2026-12-01T01:00:00.000Z')); // lunes 30/11 20:00 Bogotá
+
+    expect(emitted(eventEmitter)).toEqual(['POS-1:staff:3']);
+  });
+
+  it('no escribe al cliente que ya fue contactado hoy', async () => {
+    const { job, eventEmitter, collectionActivities } = build({
+      installments: [installment(1, '2026-12-03')],
+      priorContacts: [{ contacted_at: new Date('2026-11-30T13:00:00.000Z'), channel: 'phone_call' }],
+    });
+
+    await job.run(NOW);
+
+    expect(collectionActivities.priorOutboundContacts).toHaveBeenCalledWith(1, 7, NOW, 'America/Bogota');
+    expect(emitted(eventEmitter)).toEqual(['POS-1:staff:3']);
+  });
+
+  it('un solo correo por cliente en la misma ejecución aunque tenga varias cuotas por avisar', async () => {
+    // Dos órdenes del mismo cliente (customer_id 7) con cuota en 3 días.
+    const { job, eventEmitter } = build({
+      installments: [installment(1, '2026-12-03'), installment(2, '2026-12-03')],
+    });
+
+    await job.run(NOW);
+
+    expect(emitted(eventEmitter)).toEqual([
+      'POS-1:staff:3',
+      'POS-1:customer:3',
+      'POS-2:staff:3',
+    ]);
+  });
+
+  it('no escribe por correo si esta semana se le contactó por otro canal', async () => {
+    const { job, eventEmitter } = build({
+      installments: [installment(1, '2026-12-04')],
+      // WhatsApp del lunes 30/11: misma semana, otro canal.
+      priorContacts: [{ contacted_at: new Date('2026-11-30T12:30:00.000Z'), channel: 'whatsapp' }],
+    });
+
+    await job.run(new Date('2026-12-01T15:00:00.000Z')); // martes 1/12
+
+    expect(emitted(eventEmitter)).toEqual(['POS-1:staff:3']);
+  });
+
+  it('recupera domingos y festivos seguidos', () => {
+    // Martes 8/12/2026 es festivo: el miércoles cubre miércoles y martes;
+    // el martes no es día hábil, el lunes sí (corta ahí).
+    expect(customerCatchUpDays(2026, 12, 9)).toEqual(['2026-12-09', '2026-12-08']);
+    expect(customerCatchUpDays(2026, 12, 7)).toEqual(['2026-12-07', '2026-12-06']);
+    expect(customerCatchUpDays(2026, 12, 2)).toEqual(['2026-12-02']);
   });
 });
 

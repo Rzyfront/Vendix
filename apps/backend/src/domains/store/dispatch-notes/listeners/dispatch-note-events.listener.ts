@@ -21,6 +21,7 @@ import {
   PURCHASE_ORDER_RECEIVE_BATCH_SIZE,
 } from '../../orders/purchase-orders/purchase-order-receive-queue.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveLineStockUnits } from '../../products/services/packaging.util';
 
@@ -361,15 +362,41 @@ export class DispatchNoteEventsListener {
   }
 
   // ─── CONFIRMED ──────────────────────────────────────────────
+  /**
+   * QUI-1127 fase 2 — a replacement remisión annexed to the ORIGINAL order
+   * (destination `original_order`) carries `order_id` only so the order detail
+   * lists it. It ships goods the customer already paid, at $0, and its lines
+   * are not order lines: reservation, stock commit + COGS, order-line stamps,
+   * kitchen projection, order reconcile, COD collection and the void release
+   * must all treat it as STANDALONE. Returning the note with `order_id: null`
+   * routes every branch below through the standalone path.
+   */
+  private async detachAnnexedReplacement<
+    T extends {
+      id: number;
+      order_id: number | null;
+      reason?: string | null;
+      related_dispatch_id?: number | null;
+    },
+  >(note: T | null): Promise<T | null> {
+    if (!note?.order_id) return note;
+    // Cheap prefilter: only a replacement related to another remisión can be one.
+    if (note.reason !== 'replacement_shipment' || !note.related_dispatch_id) {
+      return note;
+    }
+    if (!(await isAnnexedReplacementNote(this.prisma, note.id))) return note;
+    return { ...note, order_id: null };
+  }
+
   @OnEvent('dispatch_note.confirmed')
   async handleConfirmed(event: DispatchNoteEvent) {
     try {
-      const dispatch_note = await this.prisma.dispatch_notes.findFirst({
+      const dispatch_note = await this.detachAnnexedReplacement(await this.prisma.dispatch_notes.findFirst({
         where: { id: event.dispatch_note_id },
         include: {
           dispatch_note_items: true,
         },
-      });
+      }));
 
       if (!dispatch_note) {
         this.logger.warn(
@@ -589,12 +616,12 @@ export class DispatchNoteEventsListener {
   @OnEvent('dispatch_note.delivered')
   async handleDelivered(event: DispatchNoteEvent) {
     try {
-      const dispatch_note = await this.prisma.dispatch_notes.findFirst({
+      const dispatch_note = await this.detachAnnexedReplacement(await this.prisma.dispatch_notes.findFirst({
         where: { id: event.dispatch_note_id },
         include: {
           dispatch_note_items: true,
         },
-      });
+      }));
 
       if (!dispatch_note) {
         this.logger.warn(
@@ -817,12 +844,12 @@ export class DispatchNoteEventsListener {
   @OnEvent('dispatch_note.voided')
   async handleVoided(event: DispatchNoteVoidedEvent) {
     try {
-      const dispatch_note = await this.prisma.dispatch_notes.findFirst({
+      const dispatch_note = await this.detachAnnexedReplacement(await this.prisma.dispatch_notes.findFirst({
         where: { id: event.dispatch_note_id },
         include: {
           dispatch_note_items: true,
         },
-      });
+      }));
 
       if (!dispatch_note) {
         this.logger.warn(
@@ -1216,15 +1243,17 @@ export class DispatchNoteEventsListener {
   @OnEvent('dispatch_note.invoiced')
   async handleInvoiced(event: DispatchNoteInvoicedEvent) {
     try {
-      const dispatch_note = await this.prisma.dispatch_notes.findFirst({
+      const dispatch_note = await this.detachAnnexedReplacement(await this.prisma.dispatch_notes.findFirst({
         where: { id: event.dispatch_note_id },
         select: {
           id: true,
           sales_order_id: true,
           order_id: true,
           dispatch_number: true,
+          reason: true,
+          related_dispatch_id: true,
         },
-      });
+      }));
 
       if (!dispatch_note) {
         this.logger.warn(

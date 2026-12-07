@@ -16,6 +16,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { EntrySource, JournalEntry } from '../../interfaces/accounting.interface';
 import { selectOpenFiscalPeriods } from '../../state/selectors/accounting.selectors';
+import { carteraOriginLabel } from '../shared/cartera-origin.label';
 
 /**
  * FT1 · RT1.2-RT1.5: el asiento muestra su documento origen con enlace,
@@ -224,16 +225,87 @@ describe('Asiento manual · origen de la lista (FT1 RT1.5)', () => {
     }
   });
 
-  it('sin documento elegido el asiento va sin origen («Manual»)', () => {
+  it('sin documento elegido el asiento va sin origen (nota de contabilidad con concepto)', () => {
     const { component } = build();
     const store = TestBed.inject(Store);
     const dispatch = spyOn(store, 'dispatch');
-    component.form.patchValue({ fiscal_period_id: 3, entry_date: '2026-03-10' });
+    component.form.patchValue({ fiscal_period_id: 3, entry_date: '2026-03-10', description: 'Ajuste de caja' });
     component.lines.at(0).patchValue({ account_id: 1, debit_amount: 100 });
     component.lines.at(1).patchValue({ account_id: 2, credit_amount: 100 });
     component.onSubmit();
     const dto = (dispatch.calls.mostRecent().args[0] as any).entry;
+    expect(dto.description).toBe('Ajuste de caja');
     expect(dto.source_document_type).toBeUndefined();
     expect(dto.source_document_id).toBeUndefined();
+  });
+
+  it('QUI-1112: sin documento y sin concepto no se envía (concepto obligatorio)', () => {
+    const { component } = build();
+    const store = TestBed.inject(Store);
+    const dispatch = spyOn(store, 'dispatch');
+    component.form.patchValue({ fiscal_period_id: 3, entry_date: '2026-03-10', description: '   ' });
+    component.lines.at(0).patchValue({ account_id: 1, debit_amount: 100 });
+    component.lines.at(1).patchValue({ account_id: 2, credit_amount: 100 });
+    expect(component.form.controls.description.invalid).toBeTrue();
+    component.onSubmit();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1112: con documento de la lista el concepto es opcional', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date(2026, 2, 10));
+    try {
+      const { component } = build();
+      component.onSourceTypeChange('invoice');
+      component.onSourceSearch('ACME');
+      jasmine.clock().tick(300);
+      component.onSourceDocumentChange(1045);
+      expect(component.form.controls.description.valid).toBeTrue();
+      component.onSourceTypeChange(null);
+      expect(component.form.controls.description.invalid).toBeTrue();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('QUI-1112: tras crear un asiento con documento y reabrir, el concepto vuelve a ser obligatorio', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date(2026, 2, 10));
+    try {
+      const { component } = build();
+      const store = TestBed.inject(Store);
+      const dispatch = spyOn(store, 'dispatch');
+      component.onSourceTypeChange('invoice');
+      component.onSourceSearch('ACME');
+      jasmine.clock().tick(300);
+      component.onSourceDocumentChange(1045);
+      component.form.patchValue({ fiscal_period_id: 3, entry_date: '2026-03-10', description: '' });
+      component.lines.at(0).patchValue({ account_id: 1, debit_amount: 100 });
+      component.lines.at(1).patchValue({ account_id: 2, credit_amount: 100 });
+      component.onSubmit();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+
+      // Reopened form, no source document: «Crear» must stay disabled.
+      expect(component.source_document_id()).toBeNull();
+      expect(component.form.controls.description.invalid).toBeTrue();
+      component.form.patchValue({ fiscal_period_id: 3 });
+      component.lines.at(0).patchValue({ account_id: 1, debit_amount: 100 });
+      component.lines.at(1).patchValue({ account_id: 2, credit_amount: 100 });
+      expect(component.form.invalid).toBeTrue();
+      component.onSubmit();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+});
+
+describe('Cartera · origen en lenguaje de negocio (QUI-1112)', () => {
+  it('muestra el tipo en español y el número, nunca el tipo técnico ni el id', () => {
+    expect(carteraOriginLabel({ source_type: 'credit_sale', document_number: 'ORD-77' })).toBe('Venta a crédito ORD-77');
+    expect(carteraOriginLabel({ source_type: 'purchase_order', document_number: ' OC-12 ' })).toBe('Orden de compra OC-12');
+    expect(carteraOriginLabel({ source_type: 'expense', document_number: null })).toBe('Gasto');
+    expect(carteraOriginLabel({ source_type: 'tipo_raro', document_number: '' })).toBe('Documento');
+    expect(carteraOriginLabel({})).toBe('Documento');
   });
 });

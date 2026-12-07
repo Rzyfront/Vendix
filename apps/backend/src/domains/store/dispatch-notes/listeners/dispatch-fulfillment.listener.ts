@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { dispatch_fulfillment_enum } from '@prisma/client';
+import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 
 /**
@@ -60,6 +61,11 @@ export class DispatchFulfillmentListener {
     // Isolated: a recompute failure must never break the emitter chain (stock
     // deduction, accounting, notifications all ride the same events).
     try {
+      // QUI-1127 fase 2 — a replacement annexed to the original order only
+      // shows there; it never moves the order's fulfillment.
+      if (await isAnnexedReplacementNote(this.prisma, event.dispatch_note_id)) {
+        return;
+      }
       await this.recomputeOrderFulfillment(event.order_id, event.store_id);
     } catch (error: any) {
       this.logger.error(
@@ -145,6 +151,19 @@ export class DispatchFulfillmentListener {
       WHERE dn.order_id = $1
         AND dn.status <> 'voided'
         AND dn.store_id = $2
+        -- QUI-1127 fase 2: a replacement annexed to the order is not fulfillment.
+        AND NOT (
+          dn.subtype = 'customer_delivery'
+          AND dn.reason IS NOT DISTINCT FROM 'replacement_shipment'
+          AND EXISTS (
+            SELECT 1 FROM dispatch_notes r
+            WHERE r.id = dn.related_dispatch_id AND r.subtype = 'customer_return'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM dispatch_note_items li
+            WHERE li.dispatch_note_id = dn.id AND li.sales_order_item_id IS NOT NULL
+          )
+        )
       `,
       order_id,
       store_id,

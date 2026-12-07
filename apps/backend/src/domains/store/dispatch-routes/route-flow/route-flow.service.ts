@@ -59,6 +59,7 @@ import {
 } from '../utils/carrier-route-guard';
 import { refreshDispatchRouteTotals } from '../utils/release-note-stops';
 import { activeStopWhere, isActiveStop } from '../utils/active-stop';
+import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
 
 /**
@@ -69,6 +70,9 @@ import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-
 const SETTLE_STOP_INCLUDE = {
   dispatch_note: {
     select: {
+      // QUI-1127 fase 2: spot a $0 replacement annexed to its order.
+      reason: true,
+      related_dispatch_id: true,
       id: true,
       dispatch_number: true,
       grand_total: true,
@@ -233,6 +237,9 @@ const ROUTE_INCLUDE = {
       return_dispatch_note: STOP_RETURN_NOTE_SELECT,
       dispatch_note: {
         select: {
+          // QUI-1127 fase 2: spot a $0 replacement annexed to its order.
+          reason: true,
+          related_dispatch_id: true,
           id: true,
           dispatch_number: true,
           customer_id: true,
@@ -398,6 +405,39 @@ export interface ConfirmableNote {
 
 @Injectable()
 export class RouteFlowService {
+  /**
+   * Order the route must reconcile for this stop, or null. A $0 replacement
+   * annexed to the original order (QUI-1127 fase 2) never moves that order.
+   */
+  private async reconcilableOrderId(stop: {
+    dispatch_note_id: number;
+    dispatch_note?: {
+      order_id?: number | null;
+      reason?: string | null;
+      related_dispatch_id?: number | null;
+    } | null;
+  }): Promise<number | null> {
+    const oid = stop.dispatch_note?.order_id;
+    if (typeof oid !== 'number') return null;
+    if (await this.isAnnexedReplacementStop(stop)) return null;
+    return oid;
+  }
+
+  /** Cheap prefilter on the loaded note, then the exact query. */
+  private async isAnnexedReplacementStop(
+    stop: {
+      dispatch_note_id: number;
+      dispatch_note?: { reason?: string | null; related_dispatch_id?: number | null } | null;
+    },
+    client: Parameters<typeof isAnnexedReplacementNote>[0] = this.prisma,
+  ): Promise<boolean> {
+    const note = stop.dispatch_note;
+    if (note?.reason !== 'replacement_shipment' || !note.related_dispatch_id) {
+      return false;
+    }
+    return isAnnexedReplacementNote(client, stop.dispatch_note_id);
+  }
+
   private readonly logger = new Logger(RouteFlowService.name);
 
   constructor(
@@ -762,7 +802,7 @@ export class RouteFlowService {
     // source of truth: no direct `orders.state` write from the route.
     const dispatchedOrderIds: number[] = [];
     for (const stop of updated.stops) {
-      const oid = stop.dispatch_note?.order_id;
+      const oid = await this.reconcilableOrderId(stop);
       if (typeof oid === 'number' && !dispatchedOrderIds.includes(oid)) {
         dispatchedOrderIds.push(oid);
       }
@@ -940,6 +980,12 @@ export class RouteFlowService {
     // DERIVED prepaid for this stop from the live note/order payment state.
     // Never trust the persisted (frozen) stop.is_prepaid for the COD logic.
     const stopIsPrepaid = deriveStopIsPrepaid(stop);
+    // QUI-1127 fase 2 — a stop that owes nothing (a $0 replacement remisión:
+    // no order, no invoice, grand_total 0) is treated like a prepaid one for
+    // the withholding guard and the partial collection choice: there is no
+    // payment to withhold from nor a value to split. Only a $0 note reaches
+    // here as non-prepaid with nothing pending.
+    const stopOwesNothing = stopIsPrepaid || derivePendingAmount(stop) <= 0;
 
     // Withholding-agent guard: if the customer is a retenedor, the operator
     // must register the breakdown (retefuente / reteiva / reteica) and the
@@ -966,7 +1012,7 @@ export class RouteFlowService {
     if (
       isWithholdingAgent &&
       (dto.result === 'delivered' || dto.result === 'partial') &&
-      !stopIsPrepaid
+      !stopOwesNothing
     ) {
       if (withholdingAmount <= 0 || !breakdown || breakdownSum <= 0) {
         throw new BadRequestException(
@@ -999,7 +1045,7 @@ export class RouteFlowService {
     // QUI-1127: validate the undelivered lines and value the return.
     const partial =
       dto.result === 'partial'
-        ? this.preparePartial(dto, stop, stopIsPrepaid)
+        ? this.preparePartial(dto, stop, stopOwesNothing)
         : null;
 
     // Ya pagada: no se cobra NADA sobre ella, sea cual sea el resultado
@@ -1338,7 +1384,9 @@ export class RouteFlowService {
       plan.partial?.collection_mode === 'delivered_only' &&
       returnNote &&
       !plan.stopIsPrepaid &&
-      orderId != null
+      orderId != null &&
+      // QUI-1127 fase 2: a $0 replacement annexed to the order owes nothing.
+      !(await this.isAnnexedReplacementStop(stop, tx))
     ) {
       await this.orderFlowService.writeOffUndeliveredBalanceInTx(tx, {
         orderId,
@@ -2164,7 +2212,7 @@ export class RouteFlowService {
     for (const stop of updated.stops) {
       // QUI-1127: a partial stop delivered goods too.
       if (stop.result !== 'delivered' && stop.result !== 'partial') continue;
-      const oid = stop.dispatch_note?.order_id;
+      const oid = await this.reconcilableOrderId(stop);
       if (typeof oid === 'number' && !finishedOrderIds.includes(oid)) {
         finishedOrderIds.push(oid);
       }

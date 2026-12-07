@@ -4,6 +4,7 @@ import { AccountsReceivableService } from './accounts-receivable.service';
 import { ArAgingService } from './services/ar-aging.service';
 import { ArCollectionService } from './services/ar-collection.service';
 import { PaymentAgreementService } from './services/payment-agreement.service';
+import { ArCollectionActivityService } from './services/ar-collection-activity.service';
 import { ArEventsListener } from './listeners/ar-events.listener';
 import { CreditInstallmentRemindersJob } from './jobs/credit-installment-reminders.job';
 import { CreditInstallmentReminderEmailListener } from './listeners/credit-installment-reminder-email.listener';
@@ -30,10 +31,13 @@ import {
   DEFAULT_STORE_TIMEZONE,
   resolveStoreTimezone,
 } from '../../../common/utils/store-timezone.util';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 
 @Module({
   // EmailModule: recordatorio de cuota al cliente por correo.
   imports: [
+    // QUI-1131: existing automatic emails can send a store template instead.
+    TemplateFlowsModule,
     PrismaModule,
     ResponseModule,
     AccountsPayableModule,
@@ -48,11 +52,12 @@ import {
     ArAgingService,
     ArCollectionService,
     PaymentAgreementService,
+    ArCollectionActivityService,
     ArEventsListener,
     CreditInstallmentRemindersJob,
     CreditInstallmentReminderEmailListener,
   ],
-  exports: [AccountsReceivableService],
+  exports: [AccountsReceivableService, ArCollectionActivityService],
 })
 export class AccountsReceivableModule implements OnModuleInit {
   constructor(

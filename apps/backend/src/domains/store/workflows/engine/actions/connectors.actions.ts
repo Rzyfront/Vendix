@@ -4,9 +4,8 @@ import { ModuleRef } from '@nestjs/core';
 import { EmailService } from '../../../../../email/email.service';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import { OneShotEmissionService } from '../../../invoicing/one-shot-emission.service';
-import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
 import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
+import { OneShotEmissionService } from '../../../invoicing/one-shot-emission.service';
 import {
   CONNECTOR_LIMITS,
   ConnectorInputError,
@@ -66,12 +65,12 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     // `InvoicingModule` does not export the one-shot service and sits in a
     // module cycle with orders/payments: it is resolved lazily by token.
     private readonly moduleRef: ModuleRef,
-    private readonly templateAssignments: TemplateAssignmentsService,
-    private readonly templateDispatch: TemplateDispatchService,
+    private readonly templates: TemplateDispatchService,
   ) {}
 
   readonly handlers: WorkflowActionHandlerMap = {
     'vendix.email.send': (ctx) => this.sendEmail(ctx),
+    'vendix.email.send_template': (ctx) => this.sendTemplateEmail(ctx),
     'vendix.whatsapp.send': (ctx) => this.sendWhatsapp(ctx),
     'vendix.whatsapp.send_template': (ctx) => this.sendWhatsappTemplate(ctx),
     'vendix.invoice.emit_order': (ctx) => this.emitOrder(ctx),
@@ -109,6 +108,84 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
         throw new Error(`No se pudo enviar el correo: ${firstError}`);
       }
       // Part of the recipients already got it: retrying would duplicate it.
+      throw new WorkflowActionInputError(
+        `El correo salió a ${sent} destinatario(s) pero falló para: ${failed.join(', ')}.`,
+      );
+    }
+    return { record_id: null };
+  }
+
+  /**
+   * QUI-1131: «Enviar correo con plantilla». Per the shared templates
+   * contract the node resolves its `template_assignments` row (scope
+   * `workflow_node`, `<definition_id>:<node_key>`) and dispatches it. Switch
+   * off, no template or a template of another store → nothing is sent and the
+   * action succeeds (same as a flow without this node).
+   */
+  private async sendTemplateEmail(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.email.send_template', ctx.map);
+    const { nodeKey, recipients, customerId, orderId, bookingId } = permanent(() => ({
+      nodeKey: i.text('node_key', 60),
+      recipients: parseRecipients(must(i.text('to', 2000), 'to')),
+      customerId: i.id('customer_id'),
+      orderId: i.id('order_id'),
+      bookingId: i.id('booking_id'),
+    }));
+    if (!nodeKey) {
+      throw new WorkflowActionInputError(
+        'El nodo «Enviar correo con plantilla» no tiene plantilla configurada: ábrelo en el editor de Flujos y elige la plantilla.',
+      );
+    }
+    const scopeRef = `${ctx.instance.definition_id}:${nodeKey}`;
+    const assignment = await this.templates.resolve(
+      ctx.instance.store_id,
+      'workflow_node',
+      scopeRef,
+      'email',
+    );
+    if (!assignment) return { record_id: null };
+    const templateId = assignment.template_id;
+
+    const failed: string[] = [];
+    let firstReason = 'unknown';
+    let sent = 0;
+    for (const to of recipients) {
+      const result = await this.templates.dispatch({
+        storeId: ctx.instance.store_id,
+        channel: 'email',
+        templateId,
+        recipient: { email: to, customer_id: customerId ?? null },
+        // The resolver filters every record by the flow's store_id.
+        context: {
+          customer_id: customerId ?? null,
+          order_id: orderId ?? null,
+          booking_id: bookingId ?? null,
+        },
+        source: `workflow:${ctx.instance.id}`,
+      });
+      if (result.sent) {
+        sent += 1;
+        continue;
+      }
+      const reason = result.reason ?? firstReason;
+      if (reason === 'template_not_found' || reason === 'template_inactive') {
+        throw new WorkflowActionInputError(
+          reason === 'template_inactive'
+            ? 'La plantilla de correo está inactiva.'
+            : 'La plantilla de correo no existe en esta tienda.',
+        );
+      }
+      if (reason === 'no_recipient_email') {
+        throw new WorkflowActionInputError(`"${to}" no es un correo válido.`);
+      }
+      failed.push(to);
+      if (sent === 0 && failed.length === 1) firstReason = reason;
+    }
+    if (failed.length > 0) {
+      if (sent === 0) {
+        // Nothing left the platform: a retry is safe.
+        throw new Error(`No se pudo enviar el correo: ${firstReason}`);
+      }
       throw new WorkflowActionInputError(
         `El correo salió a ${sent} destinatario(s) pero falló para: ${failed.join(', ')}.`,
       );
@@ -172,7 +249,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     const phone = input.to ? permanent(() => normalizePhone(input.to as string)) : undefined;
 
     const scopeRef = `${ctx.instance.definition_id}:${input.nodeKey}`;
-    const assignment = await this.templateAssignments.resolve(
+    const assignment = await this.templates.resolve(
       ctx.instance.store_id,
       'workflow_node',
       scopeRef,
@@ -180,7 +257,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     );
     if (!assignment || assignment.template_id === null) return { record_id: null };
 
-    const result = await this.templateDispatch.dispatch({
+    const result = await this.templates.dispatch({
       storeId: ctx.instance.store_id,
       channel: 'whatsapp',
       templateId: assignment.template_id,

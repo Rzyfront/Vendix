@@ -17,6 +17,7 @@ import {
   HttpStatus,
   forwardRef,
   Optional,
+  Req,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -27,6 +28,12 @@ import type { ReceiptScanJob } from './receipt-scan-job.interface';
 import { memoryStorage } from 'multer';
 import type { Response } from 'express';
 import { DispatchNotesService } from './dispatch-notes.service';
+import { ReturnReplacementService } from './return-replacement.service';
+import { CreateReplacementDto } from './dto/create-replacement.dto';
+import {
+  ReplacementRequestUser,
+  userMayCreateOrders,
+} from './utils/return-replacement.util';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 // ADR-15 §4 (CP-pos-exclusive-tax-double-charge, unificación
 // remisión-gateway) — `POST /:id/pdf` ya no llama a `DispatchNotePdfService`
@@ -73,6 +80,7 @@ export class DispatchNotesController {
   constructor(
     private readonly dispatchNotesService: DispatchNotesService,
     private readonly dispatchNoteFlowService: DispatchNoteFlowService,
+    private readonly returnReplacementService: ReturnReplacementService,
     // ADR-15 §4 — cruza el ciclo `DispatchNotesModule` ↔ `PrintFormatsModule`
     // (ver `dispatch-notes.module.ts`); `forwardRef` también en el punto de
     // inyección, como exige Nest para dependencias circulares de módulos.
@@ -344,9 +352,45 @@ export class DispatchNotesController {
   @Permissions('store:dispatch_notes:read:one')
   async findOne(@Param('id', ParseIntPipe) id: number) {
     const result = await this.dispatchNotesService.findOne(id);
+    // QUI-1127 fase 2 — original → devolución → reposición, and whether the
+    // return can still be reused for a $0 replacement shipment.
+    const return_replacement =
+      await this.returnReplacementService.describe(result);
     return this.responseService.success(
-      result,
+      { ...result, return_replacement },
       'Remisión obtenida exitosamente',
+    );
+  }
+
+  /**
+   * QUI-1127 fase 2 — create the replacement of a partial-delivery return.
+   * `:id` may be the return or the original remisión. `destination`:
+   * `original_order` (default: $0 draft remisión annexed to the original
+   * order), `new_order` (new sales order of the customer) or `standalone`
+   * ($0 draft remisión linked only to the return).
+   * 400 DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED when the destination is blocked.
+   */
+  @Post(':id/replacement')
+  @Permissions('store:dispatch_notes:create')
+  async createReplacement(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateReplacementDto,
+    @Req() req: { user?: ReplacementRequestUser },
+  ) {
+    const destination = dto?.destination ?? 'original_order';
+    // A new sales order is an order: it also needs the order-create permission.
+    if (
+      destination === 'new_order' &&
+      !userMayCreateOrders(req?.user)
+    ) {
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+    }
+    const result = await this.returnReplacementService.create(id, destination);
+    return this.responseService.created(
+      result,
+      result.destination === 'new_order'
+        ? 'Orden de venta de reposición creada exitosamente'
+        : 'Envío de reposición creado exitosamente',
     );
   }
 

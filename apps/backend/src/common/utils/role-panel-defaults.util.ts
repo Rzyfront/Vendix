@@ -58,6 +58,7 @@ export const ROLE_DEFAULT_PANEL_UI_KEYS: Record<
       'marketing_promotions',
       'marketing_coupons',
       'marketing_anuncios',
+      'marketing_email_templates',
       'marketing_social_sales',
       'analytics',
       'analytics_sales',

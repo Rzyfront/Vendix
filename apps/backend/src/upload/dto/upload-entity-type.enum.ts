@@ -11,4 +11,6 @@ export enum UploadEntityType {
   BANK_ACCOUNT_LOGOS = 'bank_account_logos',
   // Hospitality Suite (H0.4) — room type photos.
   LODGING = 'lodging',
+  // QUI-1131 — images of the store email templates (logo, banners…).
+  EMAIL_TEMPLATES = 'email_templates',
 }

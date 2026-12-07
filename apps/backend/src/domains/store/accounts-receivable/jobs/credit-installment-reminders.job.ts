@@ -4,6 +4,12 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { localCivil, resolveTimezoneCascade } from '../../../../common/utils/store-timezone.util';
 import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
+import { ArCollectionActivityService } from '../services/ar-collection-activity.service';
+import {
+  evaluateContactFrequency,
+  evaluateContactWindow,
+  isLegalContactDay,
+} from '../utils/ley-2300-contact-policy.util';
 
 /**
  * Hora local de la tienda desde la que se envían los avisos del día. El cron
@@ -41,6 +47,26 @@ function pad(n: number) {
   return String(n).padStart(2, '0');
 }
 
+/** Días civiles entre dos `YYYY-MM-DD` (to - from). */
+function civilDaysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+/**
+ * QUI-1113 · Ley 2300: el correo al cliente no sale domingos ni festivos. Un
+ * aviso de esos días se recupera el siguiente día hábil: hoy cubre su propia
+ * fecha y la de los días sin contacto inmediatamente anteriores.
+ */
+export function customerCatchUpDays(year: number, month: number, day: number): string[] {
+  const days = [addDaysToCivilDate(year, month, day, 0)];
+  for (let back = 1; back <= 7; back++) {
+    const d = new Date(Date.UTC(year, month - 1, day - back));
+    if (isLegalContactDay(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate())) break;
+    days.push(addDaysToCivilDate(year, month, day, -back));
+  }
+  return days;
+}
+
 /** `YYYY-MM-DD` de (hoy local + días). Aritmética en UTC sobre la fecha civil. */
 export function addDaysToCivilDate(year: number, month: number, day: number, days: number): string {
   const d = new Date(Date.UTC(year, month - 1, day + days));
@@ -54,6 +80,12 @@ export function addDaysToCivilDate(year: number, month: number, day: number, day
  * (`payment_form = '2'`) no canceladas cuyo vencimiento es hoy local +
  * `days_before`, y emite `credit_installment.reminder` UNA sola vez por regla
  * y canal: el log tiene índice único (installment_id, rule_key, channel).
+ *
+ * QUI-1113 · Ley 2300 (solo el canal `customer`; la campana interna no es
+ * contacto con el deudor): el correo sale únicamente en horario legal (lunes a
+ * viernes 7:00-19:00, sábados 8:00-15:00, nunca domingos ni festivos), nunca
+ * si el cliente ya fue contactado hoy (tampoco dos veces en la misma ejecución), ni si esta semana se le contactó por
+ * otro canal. Lo de domingos y festivos se recupera el siguiente día hábil.
  */
 @Injectable()
 export class CreditInstallmentRemindersJob {
@@ -62,6 +94,7 @@ export class CreditInstallmentRemindersJob {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly collectionActivities: ArCollectionActivityService,
   ) {}
 
   @Cron('0 * * * *')
@@ -92,83 +125,118 @@ export class CreditInstallmentRemindersJob {
       );
       const today = localCivil(now, timezone);
       if (today.hour < CREDIT_REMINDER_SEND_HOUR) continue;
+      const todayStr = addDaysToCivilDate(today.year, today.month, today.day, 0);
+      const customerAllowedNow = evaluateContactWindow(now, timezone).allowed;
+      // Hoy y, si hoy se puede contactar, los días sin contacto anteriores.
+      const coveredDays = customerAllowedNow
+        ? customerCatchUpDays(today.year, today.month, today.day)
+        : [todayStr];
+      // Ley 2300 · un contacto por día: el log recién creado tiene `sent_at`
+      // posterior a `now`, así que `priorOutboundContacts` no lo ve dentro de
+      // esta misma ejecución. Se lleva aquí a quién ya se le escribió.
+      const emailedThisRun = new Set<number>();
 
       for (const rule of settings.reminders ?? []) {
-        if (!rule.enabled || !(rule.days_before >= 0)) continue;
-        const channels: CreditReminderChannel[] = [
-          ...(rule.notify_staff ? (['staff'] as const) : []),
-          ...(rule.notify_customer ? (['customer'] as const) : []),
-        ];
-        if (!channels.length) continue;
+        for (const coveredDay of coveredDays) {
+          const isToday = coveredDay === todayStr;
+          if (!rule.enabled || !(rule.days_before >= 0)) continue;
+          const channels: CreditReminderChannel[] = [
+            // La campana es del día; la recuperación es solo para el cliente.
+            ...(rule.notify_staff && isToday ? (['staff'] as const) : []),
+            ...(rule.notify_customer && customerAllowedNow ? (['customer'] as const) : []),
+          ];
+          if (!channels.length) continue;
 
-        const dueDate = addDaysToCivilDate(today.year, today.month, today.day, rule.days_before);
-        const installments = await db.order_installments.findMany({
-          where: {
-            state: { in: [...REMINDABLE_STATES] },
-            // `@db.Date`: Prisma lo materializa como medianoche UTC.
-            due_date: new Date(`${dueDate}T00:00:00.000Z`),
-            orders: {
-              store_id: row.store_id,
-              payment_form: '2',
-              state: { not: 'cancelled' },
+          const dueDate = addDaysToCivilDate(
+            Number(coveredDay.slice(0, 4)),
+            Number(coveredDay.slice(5, 7)),
+            Number(coveredDay.slice(8, 10)),
+            rule.days_before,
+          );
+          const installments = await db.order_installments.findMany({
+            where: {
+              state: { in: [...REMINDABLE_STATES] },
+              // `@db.Date`: Prisma lo materializa como medianoche UTC.
+              due_date: new Date(`${dueDate}T00:00:00.000Z`),
+              orders: {
+                store_id: row.store_id,
+                payment_form: '2',
+                state: { not: 'cancelled' },
+              },
             },
-          },
-          include: {
-            orders: {
-              select: {
-                id: true,
-                order_number: true,
-                remaining_balance: true,
-                users: { select: { first_name: true, last_name: true, email: true } },
-                order_installments: {
-                  where: { state: { not: 'cancelled' } },
-                  select: { id: true },
+            include: {
+              orders: {
+                select: {
+                  id: true,
+                  order_number: true,
+                  remaining_balance: true,
+                  customer_id: true,
+                  users: { select: { first_name: true, last_name: true, email: true } },
+                  order_installments: {
+                    where: { state: { not: 'cancelled' } },
+                    select: { id: true },
+                  },
                 },
               },
             },
-          },
-        });
+          });
 
-        for (const inst of installments) {
-          const order = inst.orders;
-          const customer = order.users;
-          for (const channel of channels) {
-            if (channel === 'customer' && !customer?.email) continue;
-            // Dedupe atómico por el índice único: si ya existe, count = 0.
-            const created = await db.credit_installment_reminder_logs.createMany({
-              data: [
-                {
-                  store_id: row.store_id,
-                  installment_id: inst.id,
-                  rule_key: `${rule.days_before}d`,
-                  channel: channel === 'staff' ? 'bell' : 'email',
-                },
-              ],
-              skipDuplicates: true,
-            });
-            if (created.count === 0) continue;
+          for (const inst of installments) {
+            const order = inst.orders;
+            const customer = order.users;
+            for (const channel of channels) {
+              if (channel === 'customer' && !customer?.email) continue;
+              if (channel === 'customer') {
+                if (!order.customer_id) continue;
+                if (emailedThisRun.has(order.customer_id)) continue;
+                const prior = await this.collectionActivities.priorOutboundContacts(
+                  row.store_id,
+                  order.customer_id,
+                  now,
+                  timezone,
+                );
+                if (!evaluateContactFrequency(prior, now, timezone, 'email').allowed) continue;
+              }
+              // Dedupe atómico por el índice único: si ya existe, count = 0.
+              const created = await db.credit_installment_reminder_logs.createMany({
+                data: [
+                  {
+                    store_id: row.store_id,
+                    installment_id: inst.id,
+                    rule_key: `${rule.days_before}d`,
+                    channel: channel === 'staff' ? 'bell' : 'email',
+                  },
+                ],
+                skipDuplicates: true,
+              });
+              if (created.count === 0) continue;
+              if (channel === 'customer' && order.customer_id) {
+                emailedThisRun.add(order.customer_id);
+              }
 
-            const event: CreditInstallmentReminderEvent = {
-              store_id: row.store_id,
-              store_name: row.stores?.name ?? '',
-              installment_id: inst.id,
-              installment_number: inst.installment_number,
-              installments_total: order.order_installments.length,
-              order_id: order.id,
-              order_number: order.order_number,
-              channel,
-              days_before: rule.days_before,
-              due_date: dueDate,
-              amount: Number(inst.amount),
-              installment_balance: Number(inst.remaining_balance),
-              credit_balance: Math.max(Number(order.remaining_balance ?? 0), 0),
-              customer_name: customer
-                ? `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim() || null
-                : null,
-              customer_email: customer?.email ?? null,
-            };
-            this.eventEmitter.emit('credit_installment.reminder', event);
-            sent++;
+              const event: CreditInstallmentReminderEvent = {
+                store_id: row.store_id,
+                store_name: row.stores?.name ?? '',
+                installment_id: inst.id,
+                installment_number: inst.installment_number,
+                installments_total: order.order_installments.length,
+                order_id: order.id,
+                order_number: order.order_number,
+                channel,
+                // Un aviso recuperado dice los días que de verdad faltan.
+                days_before: isToday ? rule.days_before : civilDaysBetween(todayStr, dueDate),
+                due_date: dueDate,
+                amount: Number(inst.amount),
+                installment_balance: Number(inst.remaining_balance),
+                credit_balance: Math.max(Number(order.remaining_balance ?? 0), 0),
+                customer_name: customer
+                  ? `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim() || null
+                  : null,
+                customer_email: customer?.email ?? null,
+              };
+              this.eventEmitter.emit('credit_installment.reminder', event);
+              sent++;
+            }
           }
         }
       }

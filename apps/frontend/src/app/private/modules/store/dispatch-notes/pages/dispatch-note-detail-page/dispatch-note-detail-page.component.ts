@@ -1,5 +1,5 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
@@ -24,6 +24,7 @@ import {
 import { CourierNameModalComponent } from '../../../orders/components/courier-name-modal/courier-name-modal.component';
 import { AssignRouteModalComponent } from '../../components/assign-route-modal/assign-route-modal.component';
 import { VoidModalComponent } from '../../components/void-modal/void-modal.component';
+import { ReplacementDestinationModalComponent } from '../../components/replacement-destination-modal/replacement-destination-modal.component';
 import { InvoiceModalComponent } from '../../components/invoice-modal/invoice-modal.component';
 import {
   DispatchNoteSerialsModalComponent,
@@ -32,6 +33,7 @@ import {
 import {
   DispatchNote,
   ConfirmDispatchNoteItemSerialsDto,
+  ReplacementDestination,
 } from '../../interfaces/dispatch-note.interface';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
@@ -45,6 +47,7 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
     CourierNameModalComponent,
     AssignRouteModalComponent,
     VoidModalComponent,
+    ReplacementDestinationModalComponent,
     InvoiceModalComponent,
     DispatchNoteSerialsModalComponent,
   ],
@@ -70,6 +73,8 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
           (printAction)="handlePrint($event)"
           (addressSaved)="onAddressSaved()"
           (editCourierAction)="openCourierModal()"
+          (createReplacementAction)="handleCreateReplacement($event)"
+          (openDispatchNoteAction)="openDispatchNote($event)"
         ></app-dispatch-note-detail>
       }
 
@@ -95,6 +100,16 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
           [dispatchNote]="dispatch_note()!"
           (assigned)="onRouteAssigned()"
         ></app-assign-route-modal>
+
+        @if (dispatch_note()!.return_replacement; as rr) {
+          <app-replacement-destination-modal
+            [isOpen]="showReplacementModal()"
+            (isOpenChange)="showReplacementModal.set($event)"
+            [replacement]="rr"
+            [loading]="creatingReplacement()"
+            (confirmed)="onReplacementDestination($event)"
+          ></app-replacement-destination-modal>
+        }
 
         <app-void-modal
           [isOpen]="showVoidModal()"
@@ -144,6 +159,7 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 })
 export class DispatchNoteDetailPageComponent {
   private route = inject(ActivatedRoute);
+  private router = inject(Router);
   private dispatchNotesService = inject(DispatchNotesService);
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
@@ -172,11 +188,19 @@ export class DispatchNoteDetailPageComponent {
   showSerialsModal = signal(false);
   serialLines = signal<DispatchNoteSerialLine[]>([]);
 
+  /** QUI-1127 fase 2: destination picker of «Enviar reposición». */
+  showReplacementModal = signal(false);
+  creatingReplacement = signal(false);
+
   constructor() {
-    const id = Number(this.route.snapshot.paramMap.get('id'));
-    if (id) {
-      this.loadDispatchNote(id);
-    }
+    // Follow the route param, not just the snapshot: opening another remisión
+    // of the chain (or «Atrás» in the browser) reuses this component.
+    this.route.paramMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const id = Number(params.get('id'));
+        if (id && id !== this.dispatch_note()?.id) this.loadDispatchNote(id);
+      });
   }
 
   loadDispatchNote(id: number): void {
@@ -193,6 +217,56 @@ export class DispatchNoteDetailPageComponent {
           this.is_loading.set(false);
         },
       });
+  }
+
+  /**
+   * QUI-1127 fase 2 (Rafael, 7-dic) — «Enviar reposición» asks WHERE the
+   * replacement goes (annexed to the original order by default, a new sales
+   * order, or a standalone $0 remisión).
+   */
+  handleCreateReplacement(dn: DispatchNote): void {
+    if (!dn.return_replacement?.can_create) return;
+    this.showReplacementModal.set(true);
+  }
+
+  onReplacementDestination(destination: ReplacementDestination): void {
+    const dn = this.dispatch_note();
+    if (!dn?.return_replacement?.can_create || this.creatingReplacement()) return;
+    this.creatingReplacement.set(true);
+
+    this.dispatchNotesService.createReplacement(dn.id, destination)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.creatingReplacement.set(false);
+          this.showReplacementModal.set(false);
+          if (result.replacement) {
+            const annex = result.order ? ` Quedó anexada a la orden ${result.order.order_number}.` : '';
+            this.toastService.success(
+              `Reposición ${result.replacement.dispatch_number} creada.${annex} Confírmela y asígnela a una ruta.`,
+            );
+            this.openDispatchNote(result.replacement.id);
+          } else if (result.order) {
+            this.toastService.success(
+              result.free_of_charge
+                ? `Orden ${result.order.order_number} creada con los productos en $0.`
+                : `Orden ${result.order.order_number} creada: se cobra como una venta normal.`,
+            );
+            this.router.navigate(['/admin/orders', result.order.id]);
+          }
+        },
+        error: (err: Error) => {
+          this.creatingReplacement.set(false);
+          this.toastService.error(
+            extractApiError(err).message || 'Error al crear la reposición',
+          );
+        },
+      });
+  }
+
+  /** Open another remisión of the chain (the `paramMap` subscription reloads it). */
+  openDispatchNote(id: number): void {
+    this.router.navigate(['/admin/orders/dispatch-notes', id]);
   }
 
   async handleConfirm(dn: DispatchNote): Promise<void> {

@@ -38,6 +38,7 @@ import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { PrintFormatsModule } from '../print-formats/print-formats.module';
 import { AiIngestModule } from '../../../common/ai-ingest/ai-ingest.module';
 import { ReceiptScanReaderService } from './receipt-scan-reader.service';
+import { ReturnReplacementService } from './return-replacement.service';
 
 @Module({
   imports: [
@@ -68,6 +69,8 @@ import { ReceiptScanReaderService } from './receipt-scan-reader.service';
     DispatchNoteFlowService,
     DispatchNumberGenerator,
     RouteNumberGenerator,
+    // QUI-1127 fase 2 — $0 replacement shipment from a partial-delivery return.
+    ReturnReplacementService,
     DispatchNoteEventsListener,
     // Bug C — recomputes orders.dispatch_fulfillment on confirm/deliver/void
     // so a fully-remitida order stops showing as despachable.

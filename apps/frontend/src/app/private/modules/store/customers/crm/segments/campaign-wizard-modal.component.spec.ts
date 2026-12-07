@@ -1,0 +1,178 @@
+import { Signal, WritableSignal, provideZonelessChangeDetection } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
+import { ToastService } from '../../../../../../shared/components';
+import { CrmSegmentsService } from '../shared/crm-segments.service';
+import { CampaignChannel, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';
+import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
+
+const ESTIMATE: CampaignEstimate = {
+  segment_id: 4,
+  segment_ids: [4],
+  channel: 'email',
+  segment_total: 3,
+  segments_overlap: 0,
+  recipients: 2,
+  excluded_no_consent: 1,
+  excluded_no_address: 0,
+  excluded_duplicate: 0,
+  estimated_cost: 0.002,
+  currency: 'USD',
+  spend_remaining: null,
+  exceeds_spend_limit: false,
+  max_recipients: 5000,
+  exceeds_max_recipients: false,
+  template_verified: null,
+  sample: null,
+};
+
+const TEMPLATES = [
+  { id: 8, name: 'Bienvenida', subject: 'Hola {{customer.first_name}}', is_active: true },
+  { id: 9, name: 'Oferta', subject: 'Mira esto', is_active: true },
+];
+
+/** What the specs drive; the template markup is not under test here. */
+interface WizardInternals {
+  channel: WritableSignal<CampaignChannel>;
+  name: WritableSignal<string>;
+  subject: WritableSignal<string>;
+  body: WritableSignal<string>;
+  emailMode: Signal<'text' | 'template'>;
+  templateId: WritableSignal<number | null>;
+  couponId: WritableSignal<number | null>;
+  coupons: Signal<Array<{ id: number; code: string; name: string }>>;
+  contentValid: Signal<boolean>;
+  onTemplateAssignment(values: Array<{ channel: 'email'; template_id: number | null; enabled: boolean }>): void;
+  sendTest(): Promise<void>;
+  goToReview(): Promise<void>;
+}
+
+describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
+  let api: jasmine.SpyObj<CrmSegmentsService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let fixture: ComponentFixture<CampaignWizardModalComponent>;
+
+  const wizard = () => fixture.componentInstance as unknown as WizardInternals;
+  const settle = async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  };
+
+  beforeEach(async () => {
+    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', [
+      'emailTemplates',
+      'sendCampaignTestEmail',
+      'estimateCampaign',
+      'activeCoupons',
+    ]);
+    api.activeCoupons.and.returnValue(of([{ id: 77, code: 'NAVIDAD20', name: 'Navidad' }]));
+    api.emailTemplates.and.returnValue(of(TEMPLATES));
+    api.sendCampaignTestEmail.and.returnValue(of({ sent_to: 'owner@shop.co' }));
+    api.estimateCampaign.and.returnValue(of(ESTIMATE));
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+    await TestBed.configureTestingModule({
+      imports: [CampaignWizardModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
+        provideRouter([]),
+        { provide: CrmSegmentsService, useValue: api },
+        { provide: ToastService, useValue: toast },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(CampaignWizardModalComponent);
+    fixture.componentRef.setInput('segment', { id: 4, name: 'VIP' } as CrmSegment);
+    fixture.componentRef.setInput('isOpen', true);
+    await settle();
+    wizard().channel.set('email');
+    wizard().name.set('Octubre');
+  });
+
+  it('keeps the plain text email as the default and does not load templates', async () => {
+    wizard().subject.set('Hola');
+    wizard().body.set('Texto');
+    await settle();
+    expect(wizard().emailMode()).toBe('text');
+    expect(wizard().contentValid()).toBeTrue();
+    expect(api.emailTemplates).not.toHaveBeenCalled();
+    await wizard().goToReview();
+    expect(api.estimateCampaign).toHaveBeenCalledWith({
+      segment_id: 4,
+      channel: 'email',
+      body: 'Texto',
+      subject: 'Hola',
+    });
+  });
+
+  const choose = (template_id: number | null, enabled: boolean) =>
+    wizard().onTemplateAssignment([{ channel: 'email', template_id, enabled }]);
+
+  it('uses the shared <app-template-assignment> with its switch for the campaign template', async () => {
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="template-assignment"]')).not.toBeNull();
+    expect(el.textContent).toContain('Plantilla de correo');
+  });
+
+  it('switch on: prefills the editable subject, offers the coupon and estimates with the template, switch and coupon', async () => {
+    choose(8, true);
+    await settle();
+    expect(api.emailTemplates).toHaveBeenCalledTimes(1);
+    expect(wizard().emailMode()).toBe('template');
+    expect(wizard().subject()).toBe('Hola {{customer.first_name}}');
+    expect(wizard().contentValid()).toBeTrue();
+    expect(wizard().coupons().map((c) => c.code)).toEqual(['NAVIDAD20']);
+    wizard().subject.set('Tu bienvenida');
+    wizard().couponId.set(77);
+
+    await wizard().goToReview();
+    expect(api.estimateCampaign).toHaveBeenCalledWith({
+      segment_id: 4,
+      channel: 'email',
+      email_template_id: 8,
+      email_template_enabled: true,
+      subject: 'Tu bienvenida',
+      coupon_id: 77,
+    });
+    await settle();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Bienvenida');
+  });
+
+  it('template chosen but switch off: the campaign sends its plain text, as before', async () => {
+    choose(8, false);
+    await settle();
+    expect(wizard().emailMode()).toBe('text');
+    wizard().subject.set('Hola');
+    expect(wizard().contentValid()).toBeFalse();
+    wizard().body.set('Texto');
+    expect(wizard().contentValid()).toBeTrue();
+    await wizard().goToReview();
+    expect(api.estimateCampaign).toHaveBeenCalledWith({
+      segment_id: 4,
+      channel: 'email',
+      email_template_id: 8,
+      email_template_enabled: false,
+      subject: 'Hola',
+      body: 'Texto',
+    });
+  });
+
+  it('«Enviarme una prueba» sends the chosen template and tells where it went', async () => {
+    await wizard().sendTest();
+    expect(api.sendCampaignTestEmail).not.toHaveBeenCalled();
+
+    choose(9, true);
+    await settle();
+    await wizard().sendTest();
+    expect(api.sendCampaignTestEmail).toHaveBeenCalledWith(9);
+    expect(toast.success).toHaveBeenCalledWith(jasmine.stringContaining('owner@shop.co'));
+  });
+});

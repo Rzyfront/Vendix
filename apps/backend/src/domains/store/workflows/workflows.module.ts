@@ -13,7 +13,6 @@ import { ResponseModule } from '@common/responses/response.module';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { DocumentsModule } from '../documents/documents.module';
-import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 import { CustomerCrmModule } from '../customers/crm/customer-crm.module';
 import { PurchaseOrdersModule } from '../orders/purchase-orders/purchase-orders.module';
 import { EncryptionService } from '../../../common/services/encryption.service';
@@ -112,6 +111,7 @@ import { InvoicingModule } from '../invoicing/invoicing.module';
 import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.module';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { OrdersModule } from '../orders/orders.module';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 import { DocumentEmailMimeService } from '../../received-documents/services/document-email-mime.service';
 import { WorkflowInboundController } from './inbound/workflow-inbound.controller';
 import { WorkflowInboundHooksService } from './inbound/workflow-inbound-hooks.service';
@@ -164,7 +164,6 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     // P1.3: los mismos servicios aplican el efecto de un candado resuelto.
     PurchaseOrdersModule,
     CustomerCrmModule,
-    TemplateFlowsModule,
     ExpensesModule,
     AccountsPayableModule,
     CustomersModule,
@@ -177,6 +176,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     InvoiceDeliveryModule,
     OrderFlowModule,
     OrdersModule,
+    // QUI-1131/QUI-1132: nodos «Enviar correo/WhatsApp con plantilla» (TemplateDispatchService).
+    TemplateFlowsModule,
     // P7.1 / P7.2: shared with DocumentsModule (storage limit, download audit).
     WorkflowLimitsModule,
     WorkflowAuditModule,

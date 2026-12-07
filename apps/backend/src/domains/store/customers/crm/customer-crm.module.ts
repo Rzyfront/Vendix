@@ -47,6 +47,9 @@ import { WaTemplateDesignService } from './templates/vex-design/wa-template-desi
 import { AIChatModule } from '../../ai-chat/ai-chat.module';
 import { TemplateFlowsModule } from '../../template-flows/template-flows.module';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
+import { CrmOpenTrackingController } from './campaigns/crm-open-tracking.controller';
+import { CrmCampaignEmailService } from './campaigns/crm-campaign-email.service';
+import { EmailModule } from '../../../../email/email.module';
 
 /**
  * Customer 360, tags, tasks, sales pipeline, segments and campaigns of the
@@ -67,6 +70,7 @@ import { PlanFeatureGateService } from '../../subscriptions/services/plan-featur
     AIChatModule,
     // QUI-1132: datos de la tienda en las campañas (TemplateTokenResolver).
     TemplateFlowsModule,
+    EmailModule,
   ],
   controllers: [
     CustomerCrmController,
@@ -80,6 +84,7 @@ import { PlanFeatureGateService } from '../../subscriptions/services/plan-featur
     CrmUnsubscribeController,
     WhatsappTemplatesController,
     WaTemplateDesignController,
+    CrmOpenTrackingController,
   ],
   providers: [
     CustomerCrmService,
@@ -101,6 +106,7 @@ import { PlanFeatureGateService } from '../../subscriptions/services/plan-featur
     WhatsappTemplatesService,
     WhatsappTemplatesGraphClient,
     WaTemplateDesignService,
+    CrmCampaignEmailService,
     StoreBootstrapHelper,
   ],
   // Flujos (bloque 13): la acción `vendix.crm_task.create` crea tareas por aquí.

@@ -285,6 +285,13 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.organizations;
   }
 
+  // QUI-1081: historial append-only del onboarding fiscal. Lo escribe el
+  // listener (también desde jobs, sin contexto de tienda) con organization_id
+  // y store_id explícitos.
+  get fiscal_onboarding_events() {
+    return this.baseClient.fiscal_onboarding_events;
+  }
+
   get subscription_plans() {
     return this.baseClient.subscription_plans;
   }
@@ -879,6 +886,17 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.crm_campaigns;
   }
 
+  // QUI-1131: the campaign email renderer (outbound worker, no request) reads
+  // the campaign segment name and the token resolver the campaign coupon,
+  // both filtered by store_id explicitly.
+  get crm_segments() {
+    return this.baseClient.crm_segments;
+  }
+
+  get coupons() {
+    return this.baseClient.coupons;
+  }
+
   get crm_message_templates() {
     return this.baseClient.crm_message_templates;
   }
@@ -1076,6 +1094,12 @@ export class GlobalPrismaService extends BasePrismaService {
   // token, outside any store context; callers filter by store_id/unit_id.
   get lodging_units() {
     return this.baseClient.lodging_units;
+  }
+
+  // QUI-1131: template tokens (`stay.*`) read the hotel reservation of a
+  // store; the resolver always filters by store_id.
+  get lodging_reservations() {
+    return this.baseClient.lodging_reservations;
   }
 
   // Apps: the public booking page counts active room types by store_id

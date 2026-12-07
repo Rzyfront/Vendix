@@ -7,8 +7,8 @@ import { ReceiptsSettingsForm } from '../components/receipts-settings-form/recei
 import { ScheduledOrdersSettingsForm } from '../components/scheduled-orders-settings-form/scheduled-orders-settings-form.component';
 import { CreditRemindersSettingsForm } from '../components/credit-reminders-settings-form/credit-reminders-settings-form.component';
 import { PromotionsSettingsForm } from '../components/promotions-settings-form/promotions-settings-form.component';
+import { OrderEmailTemplatesSettingsComponent } from '../components/order-email-templates-settings/order-email-templates-settings.component';
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
-import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { GeneralSettingsStore } from '../services/general-settings.store';
 
@@ -25,12 +25,12 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
     RouterLink,
     IconComponent,
     SettingsSectionComponent,
-    TemplateAssignmentComponent,
     PosSettingsForm,
     ReceiptsSettingsForm,
     PromotionsSettingsForm,
     ScheduledOrdersSettingsForm,
     CreditRemindersSettingsForm,
+    OrderEmailTemplatesSettingsComponent,
   ],
   template: `
     <div class="settings-page">
@@ -119,24 +119,13 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
           (posAutoPrintChange)="store.onPosAutoPrintChange($event)" />
       </app-settings-section>
 
-      <!-- QUI-1132: Mensajes por evento de la orden (plantillas en flujos) -->
+      <!-- QUI-1131/QUI-1132: correo y WhatsApp de la orden con plantilla (asignaciones, no store_settings) -->
       <app-settings-section
-        anchorId="section-order-messages"
-        icon="message-circle"
-        iconTone="green"
-        title="Mensajes por evento de la orden"
-        hint="Elige la plantilla que recibe el cliente en cada momento de su orden. Cada mensaje está apagado hasta que lo actives.">
-        <div class="flex flex-col gap-4">
-          @for (event of orderEvents; track event.value) {
-            <!-- QUI-1131 (PR #1727) will add 'email' to this list. -->
-            <app-template-assignment
-              scope="order_event"
-              [scopeRef]="event.value"
-              [channels]="['whatsapp']"
-              [label]="event.label"
-              [description]="event.hint" />
-          }
-        </div>
+        anchorId="correos-orden"
+        icon="mail"
+        title="Mensajes de la orden"
+        hint="Elige qué correo y qué WhatsApp recibe el cliente en cada momento de su orden. Cada mensaje está apagado hasta que lo actives.">
+        <app-order-email-templates-settings />
       </app-settings-section>
 
       <!-- Formatos de Impresión — Centralizados en el Hub -->
@@ -167,15 +156,6 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
   styleUrls: ['./_settings-page.scss'],
 })
 export class SalesSettingsPage {
-  protected readonly orderEvents = [
-    { value: 'created', label: 'Orden creada', hint: 'Cuando se registra la orden.' },
-    { value: 'paid', label: 'Orden pagada', hint: 'Cuando la orden queda pagada por completo.' },
-    { value: 'shipped', label: 'Orden enviada', hint: 'Cuando la orden sale hacia el cliente.' },
-    { value: 'delivered', label: 'Orden entregada', hint: 'Cuando el cliente recibe la orden.' },
-    { value: 'cancelled', label: 'Orden cancelada', hint: 'Cuando la orden se cancela.' },
-    { value: 'refunded', label: 'Orden reembolsada', hint: 'Cuando se devuelve el dinero de la orden.' },
-  ] as const;
-
   protected readonly store = inject(GeneralSettingsStore);
   private readonly menuFilter = inject(MenuFilterService);
   /**

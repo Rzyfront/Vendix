@@ -2309,6 +2309,16 @@
                         <p class="text-xs text-text-secondary">
                           {{ dispatchNoteStatusLabel(note) }}
                         </p>
+                        @if (isReplacementNote(note)) {
+                          <span
+                            class="mt-1 inline-flex items-center gap-1 rounded-full bg-[var(--color-background)] px-2 py-0.5 text-[10px] font-bold text-text-secondary"
+                            title="Envío sin cobro de los productos de una entrega parcial: no cambia los totales, pagos ni estado de esta orden."
+                            data-testid="replacement-note-pill"
+                          >
+                            <app-icon name="repeat" [size]="12" />
+                            Reposición sin cobro
+                          </span>
+                        }
                         @if (note.courier_name && note.courier_name.trim()) {
                           <p class="text-xs text-text-secondary">
                             Domiciliario: {{ note.courier_name.trim() }}

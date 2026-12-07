@@ -52,6 +52,21 @@ describe('SesEmailMessagingProvider', () => {
     });
   });
 
+  it('sends the ready-made HTML as is when the message carries one (library template)', async () => {
+    const { provider, email } = setup();
+    await provider.send(
+      message({ html: '<table><tr><td>Hola Ana</td></tr></table>', body: 'Hola Ana' }),
+      channel(),
+    );
+    expect(email.sendEmail).toHaveBeenCalledWith(
+      'cliente@example.com',
+      'Mensaje de Tienda Centro',
+      '<table><tr><td>Hola Ana</td></tr></table>',
+      'Hola Ana',
+      expect.any(Object),
+    );
+  });
+
   it('defaults the sender to the store name and keeps a custom subject on one line', async () => {
     const { provider, email } = setup();
     await provider.send(message({ subject: 'Tu\r\npedido' }), channel());

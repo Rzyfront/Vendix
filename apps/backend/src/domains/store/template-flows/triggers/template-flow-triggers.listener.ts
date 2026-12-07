@@ -107,7 +107,11 @@ export class TemplateFlowTriggersListener {
       scope: 'order_event',
       scopeRef: name,
       recipient: this.recipient(order),
-      context: { order_id: event.order_id, customer_id: order.customer_id },
+      context: {
+        order_id: event.order_id,
+        customer_id: order.customer_id,
+        booking_id: order.bookings?.[0]?.id ?? null,
+      },
     });
   }
 
@@ -134,6 +138,7 @@ export class TemplateFlowTriggersListener {
           order_id: event.order_id,
           product_id: productId,
           customer_id: order.customer_id,
+          booking_id: order.bookings?.find((b) => b.product_id === productId)?.id ?? null,
         },
       });
     }
@@ -156,6 +161,12 @@ export class TemplateFlowTriggersListener {
         total_paid: true,
         remaining_balance: true,
         order_items: { select: { product_id: true } },
+        // QUI-1131: an order that booked a service fills `booking.*` too.
+        bookings: {
+          where: { store_id: event.store_id },
+          select: { id: true, product_id: true },
+          orderBy: { id: 'asc' },
+        },
       },
     }) as Promise<LoadedOrder | null>;
   }
@@ -205,4 +216,6 @@ interface LoadedOrder {
   total_paid: unknown;
   remaining_balance: unknown;
   order_items: { product_id: number | null }[];
+  /** Bookings of the same store tied to the order (service sales). */
+  bookings?: { id: number; product_id: number | null }[];
 }
