@@ -8,6 +8,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -175,6 +176,15 @@ export class GeneralSettingsForm implements OnInit {
    */
   readonly markTouchedRequest = input<number>(0);
 
+  /**
+   * QUI-1149 — the parent increments it when the owner cancels the slug-change
+   * confirmation: the field goes back to `originalSlug`. Only changes after
+   * mount count, so a value left by an earlier cancel never overwrites the
+   * draft when the form is mounted again.
+   */
+  readonly slugResetRequest = input<number>(0);
+  private lastSlugResetRequest: number | null = null;
+
   private currencyService = inject(CurrencyService);
   private storeSettingsService = inject(StoreSettingsService);
   private currencyFormatService = inject(CurrencyFormatService);
@@ -282,6 +292,18 @@ export class GeneralSettingsForm implements OnInit {
     effect(() => {
       if (this.markTouchedRequest() === 0) return;
       this.markAllAsTouched(this.form);
+    });
+
+    effect(() => {
+      const request = this.slugResetRequest();
+      const previous = this.lastSlugResetRequest;
+      this.lastSlugResetRequest = request;
+      if (previous === null || request === previous) return;
+      untracked(() => {
+        this.slugControl.setValue(this.originalSlug() ?? '');
+        this.slugControl.markAsPristine();
+        this.emitFormValidity();
+      });
     });
 
     // Propagate changes from the services sub-form up to the parent's

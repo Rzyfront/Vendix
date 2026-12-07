@@ -30,6 +30,7 @@
       [markTouchedRequest]="store.markTouchedRequest()"
       [showSlug]="true"
       [originalSlug]="store.persistedSlug()"
+      [slugResetRequest]="store.slugResetRequest()"
       (settingsChange)="store.onSectionChange('general', $event)"
       (panelUiChange)="store.onSectionChange('panel_ui', $event)"
       (servicesValueChange)="store.setServicesValue($event)"
