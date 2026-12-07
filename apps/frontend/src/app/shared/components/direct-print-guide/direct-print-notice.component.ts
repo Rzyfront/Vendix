@@ -8,7 +8,8 @@ import { DirectPrintGuideModalComponent } from './direct-print-guide-modal.compo
  * Notice shown where the cashier prints (QUI-951): once this device was seen
  * printing through the browser dialog, it links to the direct-printing guide.
  * Hidden on devices that already print directly, on devices never measured,
- * and on this device after "No volver a mostrar".
+ * and on this device after "No volver a mostrar". Unless the device already
+ * prints directly, a discreet link to the guide always stays in its place.
  */
 @Component({
   selector: 'app-direct-print-notice',
@@ -45,6 +46,16 @@ import { DirectPrintGuideModalComponent } from './direct-print-guide-modal.compo
           <app-icon name="x" [size]="14"></app-icon>
         </button>
       </div>
+    } @else if (detector.mode() !== 'direct') {
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 text-xs text-text-secondary hover:text-text-primary underline"
+        (click)="guideOpen.set(true)"
+        data-testid="direct-print-guide-link"
+      >
+        <app-icon name="printer" [size]="12"></app-icon>
+        Imprimir sin el cuadro de impresión
+      </button>
     }
 
     @if (guideOpen()) {

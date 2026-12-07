@@ -65,4 +65,46 @@ describe('Direct print guide (QUI-951)', () => {
     expect(notice()).toBeNull();
     expect(localStorage.getItem(PRINT_DIALOG_HINT_DISMISSED_KEY)).toBe('1');
   });
+
+  it('keeps a discreet link to the guide unless the device already prints directly', () => {
+    TestBed.configureTestingModule({ imports: [DirectPrintNoticeComponent] });
+    const fixture = TestBed.createComponent(DirectPrintNoticeComponent);
+    const host: HTMLElement = fixture.nativeElement;
+    const link = (): HTMLButtonElement | null =>
+      host.querySelector('[data-testid="direct-print-guide-link"]');
+    const detector = TestBed.inject(PrintDialogDetectorService);
+
+    fixture.detectChanges();
+    expect(link()?.textContent).toContain('Imprimir sin el cuadro de impresión');
+
+    detector.recordPrintDuration(DIALOG_PRINT_MIN_MS + 1);
+    fixture.detectChanges();
+    expect(link()).toBeNull();
+
+    detector.dismissDialogWarning();
+    fixture.detectChanges();
+    expect(link()).not.toBeNull();
+
+    link()!.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.guideOpen()).toBeTrue();
+    fixture.componentInstance.guideOpen.set(false);
+    fixture.detectChanges();
+
+    detector.recordPrintDuration(100);
+    fixture.detectChanges();
+    expect(link()).toBeNull();
+  });
+
+  it('warns in the guide that kiosk printing affects everything printed from that Chrome', () => {
+    TestBed.configureTestingModule({ imports: [DirectPrintGuideModalComponent] });
+    const fixture = TestBed.createComponent(DirectPrintGuideModalComponent);
+    fixture.componentInstance.isOpen.set(true);
+    fixture.detectChanges();
+
+    const text = (document.body.textContent ?? '') + (fixture.nativeElement.textContent ?? '');
+    expect(text).toContain('Afecta todo lo que imprimas desde ese Chrome');
+    expect(text).toContain('--user-data-dir');
+    expect(text).toContain('⌘Q');
+  });
 });

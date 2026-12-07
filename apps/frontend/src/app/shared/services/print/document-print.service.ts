@@ -569,7 +569,11 @@ export class DocumentPrintService {
       parts.body,
       () => `${parts.opening}${this.composeBlocks(blocks, 1)}${parts.closing}`,
     );
-    await this.sendToPrinter(this.withGatewayPrintGuard(combined));
+    // A bulk job can block print() for seconds while Chrome lays out hundreds
+    // of pages even with kiosk printing, so it would misread as "dialog".
+    await this.sendToPrinter(this.withGatewayPrintGuard(combined), {
+      detectDialog: false,
+    });
     return { printedIds, failedIds };
   }
 
@@ -729,8 +733,14 @@ export class DocumentPrintService {
   /**
    * Writes a full print document into a hidden iframe and sends it to the
    * printer, waiting for the document and its images first.
+   *
+   * `detectDialog: false` skips the dialog/direct reading (QUI-951) for jobs
+   * whose print() can block long without any dialog (bulk printing).
    */
-  private async sendToPrinter(documentHtml: string): Promise<void> {
+  private async sendToPrinter(
+    documentHtml: string,
+    options: { detectDialog?: boolean } = {},
+  ): Promise<void> {
     const iframe = window.document.createElement('iframe');
     iframe.style.position = 'fixed';
     iframe.style.width = '0';
@@ -765,7 +775,12 @@ export class DocumentPrintService {
     // dialog or prints directly (kiosk printing) — QUI-951.
     const startedAt = performance.now();
     view.print();
-    this.printDialogDetector.recordPrintDuration(performance.now() - startedAt);
+    if (options.detectDialog === false) return;
+    try {
+      this.printDialogDetector.recordPrintDuration(performance.now() - startedAt);
+    } catch {
+      // The reading is a hint for the cashier; it never fails a print job.
+    }
   }
 
   /**

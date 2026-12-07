@@ -65,6 +65,22 @@ export function buildMacCommand(posUrl: string): string {
           los márgenes que ya define Vendix en Formatos de impresión.
         </p>
 
+        <div
+          class="flex items-start gap-3 p-3 rounded-xl border border-amber-500/30 bg-amber-500/10"
+          data-testid="direct-print-scope-warning"
+        >
+          <app-icon name="triangle-alert" [size]="18" class="shrink-0 mt-0.5"></app-icon>
+          <p>
+            <strong>Afecta todo lo que imprimas desde ese Chrome.</strong> Facturas en hoja
+            carta, cotizaciones, reportes y también otras páginas web saldrán sin cuadro en la
+            impresora predeterminada, es decir, en la del tiquete. Si en esta caja también
+            imprimes en hoja carta, usa otro navegador para eso o abre el POS con un perfil
+            aparte agregando <code class="px-1 rounded bg-surface-secondary">--user-data-dir</code>
+            (por ejemplo <code class="px-1 rounded bg-surface-secondary">--user-data-dir="C:\\VendixPOS"</code>):
+            así el Chrome normal sigue mostrando el cuadro (en ese perfil nuevo repite el paso 2).
+          </p>
+        </div>
+
         <section class="space-y-2">
           <h3 class="font-semibold">1. Deja la impresora del tiquete como predeterminada</h3>
           <ul class="list-disc pl-5 space-y-1 text-text-secondary">
@@ -93,8 +109,9 @@ export function buildMacCommand(posUrl: string): string {
         <section class="space-y-2">
           <h3 class="font-semibold">3. Abre el POS con impresión directa</h3>
           <p class="text-text-secondary">
-            Cierra todas las ventanas de Chrome antes (en Windows, revisa también el ícono
-            junto al reloj: Chrome no debe quedar en segundo plano).
+            Antes, sal de Chrome por completo: en Windows cierra todas sus ventanas y revisa el
+            ícono junto al reloj (Chrome no debe quedar en segundo plano); en macOS cerrar las
+            ventanas no basta, usa Chrome › Salir de Google Chrome (⌘Q).
           </p>
 
           <p class="font-medium">Windows: crea un acceso directo</p>
@@ -147,7 +164,8 @@ export function buildMacCommand(posUrl: string): string {
           <h3 class="font-semibold">Para volver al cuadro de impresión</h3>
           <p class="text-text-secondary">
             Abre Chrome normalmente o quita <code class="px-1 rounded bg-surface-secondary">{{ flag }}</code>
-            del acceso directo. Para cambiar de impresora, cambia la predeterminada del equipo.
+            del acceso directo. Para cambiar de impresora, cambia la predeterminada del equipo:
+            con esta opción Chrome no deja elegir impresora por documento.
           </p>
         </section>
       </div>
