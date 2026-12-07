@@ -346,7 +346,8 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
               Todos los planes ven todos los módulos. Con un interruptor apagado la función se ve,
               y al usarla aparece el aviso de mejorar el plan. Los flujos automatizados con IA
               (nodos de IA y Vex en el editor de flujos) se encienden con el ítem «Flujos
-              Automatizados impulsados con IA» de la pestaña «Incluye».
+              Automatizados impulsados con IA» de la pestaña «Incluye»; Vex en el editor de
+              flujos además necesita «Vex en los editores de diseño».
             </p>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div class="flex items-start gap-2">
@@ -357,7 +358,7 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 <div class="flex flex-col">
                   <span class="text-sm text-text-primary">Vex en los editores de diseño</span>
                   <span class="text-xs text-text-secondary">
-                    Diseñar apps y páginas conversando con Vex.
+                    Diseñar apps, páginas y flujos conversando con Vex.
                   </span>
                 </div>
               </div>

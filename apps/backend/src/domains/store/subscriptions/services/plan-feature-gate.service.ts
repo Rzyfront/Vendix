@@ -3,6 +3,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import {
   PLAN_FEATURE_SWITCH,
   PlanFeature,
+  PlanSwitches,
   planModuleFamily,
 } from '../../../../common/access/plan-modules';
 import {
@@ -20,7 +21,7 @@ const DENIAL_MESSAGES: Record<
   ai_workflow_nodes: (planName, options) =>
     `Tu plan ${planName} no incluye los flujos automatizados impulsados con IA (nodos de IA y Vex en el editor de flujos). Tus flujos se conservan y sus pasos de IA quedan en pausa; para publicarlos o ejecutarlos, cambia a un plan que los incluya${options}.`,
   vex_editor: (planName, options) =>
-    `Tu plan ${planName} no incluye Vex en los editores de diseño de apps y páginas. Para diseñar con Vex, cambia a un plan que lo incluya${options}.`,
+    `Tu plan ${planName} no incluye Vex en los editores de diseño de apps, páginas y flujos. Para diseñar con Vex, cambia a un plan que lo incluya${options}.`,
   auto_accounting: (planName, options) =>
     `Tu plan ${planName} no incluye la contabilidad automática. Puedes seguir registrando tus asientos a mano; para que se generen solos, cambia a un plan que la incluya${options}.`,
 };
@@ -98,8 +99,25 @@ export class PlanFeatureGateService {
     feature: PlanFeature,
     storeId: number | null | undefined,
   ): Promise<void> {
-    const { enabled, current } = await this.resolve(feature, storeId);
-    if (enabled) return;
+    return this.assertIncludesAll([feature], storeId);
+  }
+
+  /**
+   * Several switches with ONE plan lookup: throws the 403 of the first
+   * feature, in the given order, whose switch is off (QUI-1094: «Diseñar con
+   * Vex» in workflows needs `ai_workflow_nodes` and `vex_editor`). Same
+   * fail-open rules as `assertIncludes`.
+   */
+  async assertIncludesAll(
+    features: readonly PlanFeature[],
+    storeId: number | null | undefined,
+  ): Promise<void> {
+    if (!features.length) return;
+    const { switches, current } = await this.resolveSwitches(features, storeId);
+    const feature = features.find(
+      (candidate) => switches?.[PLAN_FEATURE_SWITCH[candidate]] === false,
+    );
+    if (!feature) return;
     const denial = await this.denialFor(feature, current);
     const names = [
       ...new Set(denial.required_plans.map((offer) => offer.name).filter(Boolean)),
@@ -119,22 +137,28 @@ export class PlanFeatureGateService {
     feature: PlanFeature,
     storeId: number | null | undefined,
   ): Promise<{ enabled: boolean; current: CurrentPlan | null }> {
-    if (!storeId) return { enabled: true, current: null };
+    const { switches, current } = await this.resolveSwitches([feature], storeId);
+    return {
+      enabled: switches?.[PLAN_FEATURE_SWITCH[feature]] !== false,
+      current,
+    };
+  }
+
+  /** `switches: null` = no store or plan not resolvable (fail-open). */
+  private async resolveSwitches(
+    features: readonly PlanFeature[],
+    storeId: number | null | undefined,
+  ): Promise<{ switches: PlanSwitches | null; current: CurrentPlan | null }> {
+    if (!storeId) return { switches: null, current: null };
     try {
-      const { current, switches } = await this.planAccess.switchesForStore(
-        Number(storeId),
-      );
-      return {
-        enabled: switches[PLAN_FEATURE_SWITCH[feature]] !== false,
-        current,
-      };
+      return await this.planAccess.switchesForStore(Number(storeId));
     } catch (error) {
       this.logger.warn(
-        `plan feature gate fail-open feature=${feature} store=${storeId}: ${
+        `plan feature gate fail-open feature=${features.join(',')} store=${storeId}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
-      return { enabled: true, current: null };
+      return { switches: null, current: null };
     }
   }
 

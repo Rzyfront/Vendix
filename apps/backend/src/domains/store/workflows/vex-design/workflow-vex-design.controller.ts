@@ -33,6 +33,7 @@ import { VexFlowDiscardDto } from './workflow-vex-design.dto';
 import { WorkflowVexDesignService } from './workflow-vex-design.service';
 import {
   VEX_FLOW_DESIGN_CONVERSATION_SURFACE,
+  VEX_FLOW_DESIGN_PLAN_FEATURES,
   VEX_FLOW_DESIGN_TOOL_NAMES,
   VEX_FLOW_DESIGN_USAGE_PURPOSE,
   VexFlowDesignState,
@@ -302,10 +303,11 @@ export class WorkflowVexDesignController {
   }
 
   private async planDenial(storeId: number): Promise<VendixHttpException | null> {
-    // Una sola consulta: `assertIncludes` solo lanza (con el detalle del
-    // paywall) cuando el switch es `false`; `null` o error al resolver permiten.
+    // Una sola consulta del plan para los dos interruptores (nodos de IA y Vex
+    // en los editores): solo lanza (con el detalle del paywall del primero
+    // apagado) cuando un switch es `false`; `null` o error al resolver permiten.
     try {
-      await this.planFeatures?.assertIncludes('ai_workflow_nodes', storeId);
+      await this.planFeatures?.assertIncludesAll(VEX_FLOW_DESIGN_PLAN_FEATURES, storeId);
       return null;
     } catch (error) {
       if (error instanceof VendixHttpException) return error;

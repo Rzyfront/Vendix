@@ -172,9 +172,10 @@ export interface SubscriptionPlan {
    */
   electronic_emission_enabled: boolean | null;
   /**
-   * QUI-1092: Vex integrated in the design editors (apps and pages). The AI
-   * workflow switch is the `feature_matrix` item
-   * `flujos-automatizados-impulsados-con-ia`, not a field.
+   * QUI-1092: Vex integrated in the design editors (apps, pages and the
+   * workflow editor). The AI workflow switch is the `feature_matrix` item
+   * `flujos-automatizados-impulsados-con-ia`, not a field; «Diseñar con Vex»
+   * in workflows needs both (QUI-1094).
    */
   vex_editor_enabled: boolean;
   /** QUI-1092: automatic journal entries of the business flows. */

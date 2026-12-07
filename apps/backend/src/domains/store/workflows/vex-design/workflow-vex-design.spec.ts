@@ -7,6 +7,7 @@ import { firstValueFrom, toArray } from 'rxjs';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors';
 import { createVexFlowDesignTools } from '../../../../ai-engine/tools/domains/vex-flow-design.tools';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { WorkflowVexDesignController } from './workflow-vex-design.controller';
 import { WorkflowVexDesignService } from './workflow-vex-design.service';
 import {
@@ -45,6 +46,35 @@ function definitionsDouble(valid = true) {
 }
 
 const inContext = <T>(fn: () => Promise<T>) => RequestContextService.run(ctx, fn);
+
+type Switch = boolean | null;
+
+/**
+ * Gate REAL de plan (`PlanFeatureGateService`) sobre un plan con estos dos
+ * switches; solo se dobla la lectura del plan. `switchesForStore` cuenta las
+ * consultas del plan.
+ */
+const planGate = (aiNodes: Switch, vexEditor: Switch) => {
+  const planAccess = {
+    switchesForStore: jest.fn().mockResolvedValue({
+      current: { code: 'emprendedor', name: 'Emprendedor', cycle: 'monthly' },
+      switches: {
+        electronic_emission_enabled: null,
+        ai_workflow_nodes_enabled: aiNodes,
+        vex_editor_enabled: vexEditor,
+        auto_accounting_enabled: null,
+      },
+    }),
+    featureDenial: jest.fn(async (feature: string) => ({
+      module: feature,
+      module_name: null,
+      current_plan: null,
+      required_plans: [],
+      upgrade_url: '/admin/subscription',
+    })),
+  };
+  return { planFeatures: new PlanFeatureGateService(planAccess as any), planAccess };
+};
 
 describe('WorkflowVexDesignService (borrador de «Diseñar con Vex»)', () => {
   it('aplica solo definiciones que acepta el validador del editor y conserva schema/key', async () => {
@@ -152,29 +182,17 @@ describe('WorkflowVexDesignService (borrador de «Diseñar con Vex»)', () => {
 });
 
 describe('vex_flow_* tools', () => {
-  const tools = (allowed: boolean | null = true) => {
+  const tools = (aiNodes: Switch = true, vexEditor: Switch = true) => {
     const service = new WorkflowVexDesignService(definitionsDouble() as any);
-    // Como el gate real: solo `false` lanza el 403; `null` permite.
-    const planFeatures = {
-      assertIncludes:
-        allowed === false
-          ? jest.fn().mockRejectedValue(
-              new VendixHttpException(
-                { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
-                'Tu plan no incluye nodos de IA.',
-                { module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes', required_plans: [] },
-              ),
-            )
-          : jest.fn().mockResolvedValue(undefined),
-    };
+    const { planFeatures, planAccess } = planGate(aiNodes, vexEditor);
     const byName = Object.fromEntries(
       createVexFlowDesignTools({ design: service, planFeatures }).map((t) => [t.name, t]),
     );
-    return { service, byName, planFeatures };
+    return { service, byName, planAccess };
   };
 
   it('sin el switch ai_workflow_nodes_enabled (false) las tres herramientas fallan con el detalle del gate', async () => {
-    const { service, byName, planFeatures } = tools(false);
+    const { service, byName, planAccess } = tools(false);
     await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
     const context = { store_id: 22, conversation_id: 1 } as any;
 
@@ -185,20 +203,43 @@ describe('vex_flow_* tools', () => {
     ] as const) {
       const out = JSON.parse((await byName[name].handler!(args as any, context)) as string);
       expect(out.tool).toBe(name);
-      expect(out.error).toBe('Tu plan no incluye nodos de IA.');
+      expect(out.error).toContain('no incluye los flujos automatizados impulsados con IA');
       expect(out.error_code).toBe('PLAN_MODULE_NOT_INCLUDED');
       expect(out.details).toEqual(
         expect.objectContaining({ module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes' }),
       );
     }
-    // Una sola consulta del plan por llamada (sin `aiNodesAllowed` previo).
-    expect(planFeatures.assertIncludes).toHaveBeenCalledTimes(3);
-    expect(planFeatures.assertIncludes).toHaveBeenCalledWith('ai_workflow_nodes', 22);
+    // Una sola consulta del plan por llamada, aunque se validen dos switches.
+    expect(planAccess.switchesForStore).toHaveBeenCalledTimes(3);
+    expect(planAccess.switchesForStore).toHaveBeenCalledWith(22);
     expect((await service.getState(22, 1))?.definition).toEqual(flow());
   });
 
-  it('con el switch sin definir (null) las herramientas siguen permitidas (fail-open)', async () => {
-    const { service, byName } = tools(null);
+  it('con nodos de IA pero sin «Vex en los editores de diseño» (false) las tres herramientas fallan con el paywall de ese switch', async () => {
+    const { service, byName, planAccess } = tools(true, false);
+    await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
+    const context = { store_id: 22, conversation_id: 1 } as any;
+
+    for (const [name, args] of [
+      ['vex_flow_read', {}],
+      ['vex_flow_apply', { definition: flow(3), summary: 'x' }],
+      ['vex_flow_discard', {}],
+    ] as const) {
+      const out = JSON.parse((await byName[name].handler!(args as any, context)) as string);
+      expect(out.tool).toBe(name);
+      expect(out.error).toContain('no incluye Vex en los editores de diseño de apps, páginas y flujos');
+      expect(out.error_code).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(out.details).toEqual(
+        expect.objectContaining({ module: 'vex_editor', reason: 'vex_editor' }),
+      );
+      expect(JSON.stringify(out)).toContain('«Vex en los editores de diseño»');
+    }
+    expect(planAccess.switchesForStore).toHaveBeenCalledTimes(3);
+    expect((await service.getState(22, 1))?.definition).toEqual(flow());
+  });
+
+  it('con los dos switches sin definir (null) las herramientas siguen permitidas (fail-open)', async () => {
+    const { service, byName } = tools(null, null);
     await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
 
     const out = JSON.parse(
@@ -252,7 +293,7 @@ describe('vex_flow_* tools', () => {
 });
 
 describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
-  const build = (allowed: boolean | null) => {
+  const build = (aiNodes: Switch, vexEditor: Switch = true) => {
     const service = new WorkflowVexDesignService(definitionsDouble() as any);
     const chatService = {
       createConversation: jest.fn().mockResolvedValue({ id: 901 }),
@@ -263,18 +304,7 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
       createDesignStreamIntent: jest.fn().mockResolvedValue('stream-xyz'),
       sendMessageStream: jest.fn(),
     };
-    const planFeatures = {
-      assertIncludes:
-        allowed === false
-          ? jest.fn().mockRejectedValue(
-              new VendixHttpException(
-                { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
-                'x',
-                { module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes', required_plans: [] },
-              ),
-            )
-          : jest.fn().mockResolvedValue(undefined),
-    };
+    const { planFeatures, planAccess } = planGate(aiNodes, vexEditor);
     const ai = { recordUsage: jest.fn().mockResolvedValue(undefined) };
     const access = { assertCanDesign: jest.fn().mockResolvedValue(undefined) };
     const responseService = { success: jest.fn((data: unknown) => ({ success: true, data })) };
@@ -284,13 +314,13 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
       ai as any,
       access as any,
       responseService as any,
-      planFeatures as any,
+      planFeatures,
     );
-    return { controller, chatService, ai, access, planFeatures };
+    return { controller, chatService, ai, access, planAccess };
   };
 
   it('sin el switch ai_workflow_nodes_enabled responde 403 con el detalle del paywall de IA', async () => {
-    const { controller, chatService, planFeatures } = build(false);
+    const { controller, chatService, planAccess } = build(false);
 
     const error = await inContext(() =>
       controller.createStreamIntent(7, { content: 'Agrega un paso de IA' } as any),
@@ -305,7 +335,42 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
       }),
     );
     expect(chatService.createDesignStreamIntent).not.toHaveBeenCalled();
-    expect(planFeatures.assertIncludes).toHaveBeenCalledTimes(1);
+    // Una sola consulta del plan para los dos switches.
+    expect(planAccess.switchesForStore).toHaveBeenCalledTimes(1);
+  });
+
+  it('con nodos de IA pero sin «Vex en los editores de diseño» responde 403 con el paywall de ese switch', async () => {
+    const { controller, chatService, planAccess } = build(true, false);
+
+    const error = await inContext(() =>
+      controller.createStreamIntent(7, { content: 'Agrega una etapa' } as any),
+    ).catch((e) => e);
+
+    expect(error).toBeInstanceOf(VendixHttpException);
+    expect(error.getStatus()).toBe(403);
+    expect(error.getResponse()).toEqual(
+      expect.objectContaining({
+        error_code: 'PLAN_MODULE_NOT_INCLUDED',
+        details: expect.objectContaining({ module: 'vex_editor', reason: 'vex_editor' }),
+      }),
+    );
+    expect(chatService.createDesignStreamIntent).not.toHaveBeenCalled();
+    expect(planAccess.switchesForStore).toHaveBeenCalledTimes(1);
+  });
+
+  it('con los dos switches apagados manda el paywall de IA Business (nodos de IA), como antes', async () => {
+    const { controller } = build(false, false);
+
+    const error = await inContext(() =>
+      controller.createStreamIntent(7, { content: 'Agrega una etapa' } as any),
+    ).catch((e) => e);
+
+    expect(error.getStatus()).toBe(403);
+    expect(error.getResponse()).toEqual(
+      expect.objectContaining({
+        details: expect.objectContaining({ reason: 'ai_workflow_nodes' }),
+      }),
+    );
   });
 
   it('crea el hilo de Vex ligado al flujo y acota el turno a las herramientas vex_flow_*', async () => {
@@ -331,8 +396,8 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
     expect(res.data).toEqual(expect.objectContaining({ conversation_id: 901, stream_id: 'stream-xyz' }));
   });
 
-  it('con el switch sin definir (null) permite Diseñar con Vex (fail-open)', async () => {
-    const { controller, chatService } = build(null);
+  it('con los dos switches sin definir (null) permite Diseñar con Vex (fail-open)', async () => {
+    const { controller, chatService } = build(null, null);
 
     await inContext(() =>
       controller.createStreamIntent(7, { content: 'Agrega una etapa', draft: flow() } as any),

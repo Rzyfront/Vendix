@@ -243,11 +243,12 @@ export class CreatePlanDto {
   electronic_emission_enabled?: boolean | null;
 
   /**
-   * QUI-1092: Vex integrated in the design editors (apps and pages only).
-   * `false` keeps the button visible but answers 403 (reason 'vex_editor').
-   * Omitted on create = column default (`true`); omitted on update keeps the
-   * value. Workflows are NOT governed here: they follow the `feature_matrix`
-   * key `flujos-automatizados-impulsados-con-ia`.
+   * QUI-1092: Vex integrated in the design editors (apps, pages and the
+   * workflow editor). `false` keeps the button visible but answers 403
+   * (reason 'vex_editor'). Omitted on create = column default (`true`);
+   * omitted on update keeps the value. The AI nodes of workflows follow the
+   * `feature_matrix` key `flujos-automatizados-impulsados-con-ia`; «Diseñar
+   * con Vex» in workflows needs both (QUI-1094).
    */
   @IsOptional()
   @IsBoolean()

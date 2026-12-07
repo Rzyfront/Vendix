@@ -17,11 +17,21 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
     auto_accounting_enabled: value,
   });
 
-  const build = (opts: { value?: boolean | null; error?: Error; offersError?: Error } = {}) => {
+  const build = (
+    opts: {
+      value?: boolean | null;
+      switches?: Partial<ReturnType<typeof switchesOf>>;
+      error?: Error;
+      offersError?: Error;
+    } = {},
+  ) => {
     const planAccess: any = {
       switchesForStore: jest.fn(async () => {
         if (opts.error) throw opts.error;
-        return { current: impulsa, switches: switchesOf(opts.value ?? null) };
+        return {
+          current: impulsa,
+          switches: { ...switchesOf(opts.value ?? null), ...opts.switches },
+        };
       }),
       featureDenial: jest.fn(async (feature: string, current: unknown) => {
         if (opts.offersError) throw opts.offersError;
@@ -69,13 +79,60 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
     await expect(gate.isEnabled('ai_workflow_nodes', 10)).resolves.toBe(false);
   });
 
-  it('vex_editor off ⇒ 403 with its own message (Vex, apps and pages only)', async () => {
+  it('vex_editor off ⇒ 403 with its own message (Vex in apps, pages and flows)', async () => {
     const { gate } = build({ value: false });
     const error = await caught(gate.assertIncludes('vex_editor', 10));
     const message = (error!.getResponse() as any).message as string;
-    expect(message).toContain('no incluye Vex en los editores de diseño de apps y páginas');
-    expect(message).not.toMatch(/vexi|flujo/i);
+    expect(message).toContain('no incluye Vex en los editores de diseño de apps, páginas y flujos');
+    expect(message).not.toMatch(/vexi/i);
     expect((error!.getResponse() as any).details.reason).toBe('vex_editor');
+  });
+
+  describe('assertIncludesAll (QUI-1094: «Diseñar con Vex» in flows)', () => {
+    const both = ['ai_workflow_nodes', 'vex_editor'] as const;
+
+    it('only vex_editor off ⇒ 403 of vex_editor, with ONE plan lookup', async () => {
+      const { gate, planAccess } = build({
+        switches: { ai_workflow_nodes_enabled: true, vex_editor_enabled: false },
+      });
+      const error = await caught(gate.assertIncludesAll(both, 10));
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error!.getStatus()).toBe(403);
+      expect((error!.getResponse() as any).details).toMatchObject({
+        module: 'vex_editor',
+        reason: 'vex_editor',
+      });
+      expect(planAccess.switchesForStore).toHaveBeenCalledTimes(1);
+      expect(planAccess.featureDenial).toHaveBeenCalledWith('vex_editor', impulsa);
+    });
+
+    it('both off ⇒ 403 of the first feature in the given order', async () => {
+      const { gate } = build({ value: false });
+      const first = await caught(gate.assertIncludesAll(both, 10));
+      expect((first!.getResponse() as any).details.reason).toBe('ai_workflow_nodes');
+      const reversed = await caught(gate.assertIncludesAll(['vex_editor', 'ai_workflow_nodes'], 10));
+      expect((reversed!.getResponse() as any).details.reason).toBe('vex_editor');
+    });
+
+    it.each([
+      [true, true],
+      [null, null],
+      [true, null],
+    ])('ai_workflow_nodes %p + vex_editor %p ⇒ allowed with one lookup', async (ai, vex) => {
+      const { gate, planAccess } = build({
+        switches: { ai_workflow_nodes_enabled: ai, vex_editor_enabled: vex },
+      });
+      await expect(gate.assertIncludesAll(both, 10)).resolves.toBeUndefined();
+      expect(planAccess.switchesForStore).toHaveBeenCalledTimes(1);
+    });
+
+    it('no store, empty list or plan resolution failure ⇒ fail-open', async () => {
+      const { gate, planAccess } = build({ error: new Error('redis down') });
+      await expect(gate.assertIncludesAll(both, 10)).resolves.toBeUndefined();
+      await expect(gate.assertIncludesAll(both, null)).resolves.toBeUndefined();
+      await expect(gate.assertIncludesAll([], 10)).resolves.toBeUndefined();
+      expect(planAccess.switchesForStore).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('auto_accounting off ⇒ isEnabled false; manual accounting stays in the message', async () => {
