@@ -33,6 +33,7 @@ import { StoreFiscalTaxCreditAvailabilityController } from './store-fiscal-tax-c
 import { OrganizationFiscalTaxCreditAvailabilityController } from './organization-fiscal-tax-credit-availability.controller';
 import { FiscalCalendarRemindersService } from './services/fiscal-calendar-reminders.service';
 import { FiscalCalendarSettingsListener } from './listeners/fiscal-calendar-settings.listener';
+import { FiscalOnboardingEventsListener } from './listeners/fiscal-onboarding-events.listener';
 import { FiscalCalendarRemindersJob } from './jobs/fiscal-calendar-reminders.job';
 import {
   OrganizationFiscalCalendarController,
@@ -76,6 +77,8 @@ import {
     // Calendario tributario → bitácora (F1-F5).
     FiscalCalendarRemindersService,
     FiscalCalendarSettingsListener,
+    // Historial append-only del onboarding fiscal (QUI-1081).
+    FiscalOnboardingEventsListener,
     FiscalCalendarRemindersJob,
   ],
   exports: [

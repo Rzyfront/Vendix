@@ -14,6 +14,10 @@ import {
 import { CreateDianConfigDto } from './dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from './dto/update-dian-config.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import {
+  emitFiscalOnboardingTransition,
+  FiscalOnboardingEventType,
+} from '@common/constants/fiscal-onboarding-events';
 import { CertificateValidationResult } from './certificates/certificate-issuer.interface';
 import {
   certificateNitMatches,
@@ -148,6 +152,32 @@ export class DianConfigService {
   private invalidatePending(organization_id: number | null | undefined): void {
     if (organization_id == null) return;
     void this.emissionPending?.invalidate(Number(organization_id));
+  }
+
+  /**
+   * QUI-1081: registra una transición REAL del onboarding fiscal en el
+   * historial append-only. Nunca lanza (ver `emitFiscalOnboardingTransition`).
+   */
+  private recordOnboardingTransition(
+    event_type: FiscalOnboardingEventType,
+    config: {
+      id: number;
+      organization_id: number;
+      store_id: number | null;
+      accounting_entity_id?: number | null;
+      configuration_type?: string | null;
+    },
+    payload?: Record<string, unknown>,
+  ): void {
+    emitFiscalOnboardingTransition(this.events, {
+      event_type,
+      organization_id: config.organization_id,
+      store_id: config.store_id,
+      accounting_entity_id: config.accounting_entity_id ?? null,
+      dian_configuration_id: config.id,
+      configuration_type: config.configuration_type ?? null,
+      payload: payload ?? null,
+    });
   }
 
   private getContext() {
@@ -558,6 +588,17 @@ export class DianConfigService {
     );
     this.invalidatePending(organization_id);
 
+    this.recordOnboardingTransition('configuration_started', config, {
+      environment: config.environment,
+      operation_mode: config.operation_mode,
+    });
+    if (inheritable) {
+      this.recordOnboardingTransition('certificate_uploaded', config, {
+        certificate_source: 'inherited',
+        inherited_from_dian_configuration_id: inheritable.source.id,
+      });
+    }
+
     return {
       ...this.maskSensitiveFields(config),
       inherited_certificate: inheritable !== null,
@@ -798,6 +839,10 @@ export class DianConfigService {
 
     this.logger.log(`Certificate updated for DIAN config ${id}`);
     this.invalidatePending(config.organization_id);
+    this.recordOnboardingTransition('certificate_uploaded', updated, {
+      certificate_source: 'manual_upload_validated',
+      replaced_previous: Boolean(config.certificate_s3_key),
+    });
 
     return this.maskSensitiveFields(updated);
   }
@@ -851,13 +896,34 @@ export class DianConfigService {
       }
     }
 
-    return this.prisma.dian_configurations.update({
+    const updated = await this.prisma.dian_configurations.update({
       where: { id },
       data: {
         enablement_status: status,
         enabled_at: status === 'enabled' ? new Date() : null,
       },
     });
+
+    // Solo transiciones hacia adelante que de verdad cambian el estado.
+    const previous = config.enablement_status;
+    if (status === 'enabled' && previous !== 'enabled') {
+      this.recordOnboardingTransition('production_enabled', updated, {
+        previous_status: previous,
+        environment: updated.environment,
+        via: 'status_update',
+      });
+    } else if (
+      status === 'test_set_passed' &&
+      previous !== 'test_set_passed' &&
+      previous !== 'enabled'
+    ) {
+      this.recordOnboardingTransition('test_set_passed', updated, {
+        previous_status: previous,
+        via: 'status_update',
+      });
+    }
+
+    return updated;
   }
 
   /**
@@ -1315,7 +1381,12 @@ export class DianConfigService {
     // presence, so the stored values are judged here, on the way to production.
     const stored = await this.prisma.dian_configurations.findFirst({
       where: { id },
-      select: { software_id: true, test_set_id: true },
+      select: {
+        software_id: true,
+        test_set_id: true,
+        environment: true,
+        enablement_status: true,
+      },
     });
     assertProductionDianUuids('production', stored ?? {});
 
@@ -1331,6 +1402,18 @@ export class DianConfigService {
     this.logger.log(
       `DIAN config ${id} promoted to production (enablement_status=enabled)`,
     );
+
+    if (
+      stored?.environment !== 'production' ||
+      stored?.enablement_status !== 'enabled'
+    ) {
+      this.recordOnboardingTransition('production_enabled', updated, {
+        previous_status: stored?.enablement_status ?? null,
+        previous_environment: stored?.environment ?? null,
+        environment: 'production',
+        via: 'promote_to_production',
+      });
+    }
 
     return this.maskSensitiveFields(updated);
   }
@@ -1623,6 +1706,18 @@ export class DianConfigService {
 
     this.logger.log(
       `DIAN config ${id} inherited enablement (status=${source_status}) from config ${source.id}`,
+    );
+
+    // Sin el id de la fila origen: es de otro tenant (misma regla que la
+    // proyección de abajo).
+    this.recordOnboardingTransition(
+      is_enabled ? 'production_enabled' : 'test_set_passed',
+      updated,
+      {
+        previous_status: target.enablement_status,
+        environment: updated.environment,
+        via: 'inherited_enablement',
+      },
     );
 
     // Proyección explícita: ni la evidencia ni el id de la fila origen (otro
@@ -2507,6 +2602,9 @@ export class DianConfigService {
       dian_configuration_id: config_id,
       organization_id: updated.organization_id,
       store_id: updated.store_id,
+    });
+    this.recordOnboardingTransition('certificate_uploaded', updated, {
+      certificate_source: 'issuer_adapter',
     });
 
     this.logger.log(

@@ -458,6 +458,10 @@ const REQUIRED_TABLES = [
   // QUI-1135 (migración 20270224090000): historial de segmentos del cliente;
   // agregar/quitar de un segmento y la línea de tiempo la usan.
   'crm_segment_member_events',
+  // QUI-1081 — historial del onboarding fiscal (20270227090000): el listener
+  // lo escribe en cada transición; sin la tabla el registro falla (sin romper
+  // el flujo, pero se pierde el historial en silencio).
+  'fiscal_onboarding_events',
   // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
   'late_withholdings',
   'fiscal_scope_audit_log',

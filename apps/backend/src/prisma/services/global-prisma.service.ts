@@ -285,6 +285,13 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.organizations;
   }
 
+  // QUI-1081: historial append-only del onboarding fiscal. Lo escribe el
+  // listener (también desde jobs, sin contexto de tienda) con organization_id
+  // y store_id explícitos.
+  get fiscal_onboarding_events() {
+    return this.baseClient.fiscal_onboarding_events;
+  }
+
   get subscription_plans() {
     return this.baseClient.subscription_plans;
   }

@@ -4,7 +4,10 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { emitProductionResolutionLoaded } from '@common/constants/fiscal-onboarding-events';
 
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -119,6 +122,9 @@ export class OrgInvoiceResolutionsService {
     // mismo dato con distinto contrato es cómo un control de seguridad se apaga
     // por el lado que nadie mira.
     private readonly technicalKeyVault: TechnicalKeyVaultService,
+    // QUI-1081: historial del onboarding fiscal. Opcional para no romper a
+    // quien construye el servicio a mano (specs).
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   private requireOrganizationId(): number {
@@ -369,6 +375,7 @@ export class OrgInvoiceResolutionsService {
     this.logger.log(
       `Org invoice resolution ${resolution.id} created for org ${organization_id}, entity ${accounting_entity.id}`,
     );
+    emitProductionResolutionLoaded(this.events, resolution, 'manual');
     if (deactivated_resolution_ids.length > 0) {
       this.logger.log(
         `Org invoice resolution ${resolution.id} (${document_type}) activated: deactivated previous active series ${deactivated_resolution_ids.join(', ')}`,
