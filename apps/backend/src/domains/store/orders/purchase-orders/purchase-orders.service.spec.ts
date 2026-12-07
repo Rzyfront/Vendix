@@ -4648,6 +4648,20 @@ describe('decorateWithNextPaymentDate — QUI-711', () => {
     expect(row.next_payment_due_in_days).toBeNull();
   });
 
+  it('QUI-1087 (D13): una OC cancelada con cuota pendiente no tiene próximo pago', async () => {
+    const futureDate = new Date(Date.now() + 30 * 86_400_000);
+    prismaService.$queryRawUnsafe.mockResolvedValue([
+      { purchase_order_id: 3, scheduled_date: futureDate },
+    ]);
+
+    const [row] = await (service as any).decorateWithNextPaymentDate([
+      { id: 3, status: 'cancelled', payment_status: 'unpaid' },
+    ]);
+
+    expect(row.next_payment_date).toBeNull();
+    expect(row.next_payment_due_in_days).toBeNull();
+  });
+
   it("una OC 'partial' con cuota planned conserva fecha y días (sin regresión)", async () => {
     prismaService.$queryRawUnsafe.mockResolvedValue([
       { purchase_order_id: 2, scheduled_date: pastDate() },
