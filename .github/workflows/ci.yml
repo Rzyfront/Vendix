@@ -844,6 +844,7 @@ jobs:
           --include='**/products/utils/sale-uom-principal.util.spec.ts'
           --include='**/shared/utils/production-site.util.spec.ts'
           --include='**/products/utils/sale-unit-form.util.spec.ts'
+          --include='**/products/utils/unit-cost.util.spec.ts'
           --include='**/products/utils/service-agenda-visibility.util.spec.ts'
           --include='**/products/components/sale-unit-section/*.spec.ts'
           --include='**/shared/services/pricing/price-resolver.service.spec.ts'

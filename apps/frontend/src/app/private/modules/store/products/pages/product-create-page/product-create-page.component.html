@@ -1311,6 +1311,44 @@
                       dimensión (peso, volumen, longitud o conteo).
                     </p>
                   }
+
+                  <!-- QUI-1007: costo registrado del insumo, en modo lectura. -->
+                  @if (ingredientCost(); as cost) {
+                    <div
+                      class="flex items-start gap-2 border-t border-border pt-3"
+                    >
+                      <app-icon
+                        name="dollar-sign"
+                        size="14"
+                        class="text-primary-600 shrink-0 mt-0.5"
+                      ></app-icon>
+                      <div class="min-w-0 space-y-0.5">
+                        <p
+                          class="text-[10px] text-text-muted uppercase font-bold tracking-wider"
+                        >
+                          Costo registrado
+                        </p>
+                        @if (cost.perUnit) {
+                          <p class="text-sm font-bold text-text-primary">
+                            {{ cost.perUnit }}
+                          </p>
+                          @if (cost.purchaseEquivalent) {
+                            <p class="text-xs text-text-secondary">
+                              Equivale a {{ cost.purchaseEquivalent }}
+                              (presentación de compra).
+                            </p>
+                          }
+                        } @else {
+                          <p class="text-sm text-text-secondary">
+                            Sin costo registrado.
+                          </p>
+                        }
+                        <p class="text-xs text-text-muted">
+                          Costo promedio: se actualiza con cada compra recibida.
+                        </p>
+                      </div>
+                    </div>
+                  }
                 </div>
               }
 
