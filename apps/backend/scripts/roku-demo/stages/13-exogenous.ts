@@ -3,6 +3,11 @@
  *
  * Creates 2 exogenous_reports (format 1001 compras, 1007 ventas) for
  * fiscal year 2025, with lines per counterparty.
+ *
+ * They are legacy-engine reports (`generation_number` NULL): their uniqueness
+ * is the partial index `exogenous_reports_legacy_org_year_format_key`
+ * (organization, year, format WHERE generation_number IS NULL), which Prisma
+ * cannot express, so re-runs look them up with `findFirst`.
  */
 
 import { Prisma } from '@prisma/client';
@@ -29,8 +34,8 @@ export const stage13Exogenous: Stage = {
     out('  · Creating 2 exogenous_reports (1001, 1007) for FY2025');
 
     // Format 1001 — Purchases (skip lines on re-run: lines have no unique key)
-    const existing1001 = await prisma.exogenous_reports.findUnique({
-      where: { organization_id_fiscal_year_format_code: { organization_id: orgId, fiscal_year: 2025, format_code: '1001' } },
+    const existing1001 = await prisma.exogenous_reports.findFirst({
+      where: { organization_id: orgId, fiscal_year: 2025, format_code: '1001', generation_number: null },
     });
     const report1001 = existing1001 ? null : await prisma.exogenous_reports.create({
       data: {
@@ -70,8 +75,8 @@ export const stage13Exogenous: Stage = {
     }
 
     // Format 1007 — Sales (skip lines on re-run: lines have no unique key)
-    const existing1007 = await prisma.exogenous_reports.findUnique({
-      where: { organization_id_fiscal_year_format_code: { organization_id: orgId, fiscal_year: 2025, format_code: '1007' } },
+    const existing1007 = await prisma.exogenous_reports.findFirst({
+      where: { organization_id: orgId, fiscal_year: 2025, format_code: '1007', generation_number: null },
     });
     const report1007 = existing1007 ? null : await prisma.exogenous_reports.create({
       data: {

@@ -75,9 +75,11 @@ services:
       # Saltos de proxy propios delante del backend, para que `req.ip` sea la
       # IP real del cliente y los rate limits dejen de compartir una sola
       # cubeta global. Acá la cadena es navegador -> nginx -> backend, o sea 1.
-      # En producción hay CloudFront delante de nginx: ese entorno debe fijar
-      # TRUST_PROXY_HOPS=2 en /opt/vendix/.env. Verificable con
-      # `curl .../api/health` -> campo `client_ip`. Ver client-ip.util.ts.
+      # Producción fija su propio valor (topología y sonda en el skill
+      # vendix-trust-proxy-chain). Verificable con
+      # `curl -H "x-health-token: $HEALTH_DETAILS_TOKEN" '.../api/health?detail=1'`
+      # -> campo `client_ip` (sin token ni `?detail=1` solo responde
+      # `{status, timestamp}`). Ver client-ip.util.ts y health-payload.util.ts.
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
     depends_on:
       - db

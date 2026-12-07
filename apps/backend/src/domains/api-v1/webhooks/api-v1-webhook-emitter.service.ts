@@ -35,6 +35,31 @@ export class ApiV1WebhookEmitter {
 
   constructor(private readonly prisma: StorePrismaService) {}
 
+  /**
+   * Whether the store has at least one active subscription of `environment`
+   * to any of `types`. Lets callers skip building the payload (re-reading the
+   * document) for the many stores that never subscribed to anything.
+   */
+  async hasSubscribers(
+    store_id: number,
+    environment: ApiKeyEnvironment,
+    types: ApiV1WebhookEvent[],
+  ): Promise<boolean> {
+    const hit = await this.prisma
+      .withoutScope()
+      .api_webhook_subscriptions.findFirst({
+        where: {
+          store_id,
+          environment,
+          is_active: true,
+          deleted_at: null,
+          event_types: { hasSome: types },
+        },
+        select: { id: true },
+      });
+    return !!hit;
+  }
+
   async publish(args: PublishArgs, now = new Date()): Promise<number> {
     try {
       const db = this.prisma.withoutScope();

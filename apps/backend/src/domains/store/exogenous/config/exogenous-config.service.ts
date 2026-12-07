@@ -70,6 +70,12 @@ const SOURCE_LABEL: Record<ExogenousDataSource, string> = {
  * Modelo de la configuración de formatos de exógena por año gravable:
  * - La plantilla oficial (`exogenous_format_templates`, `is_system`) la publica
  *   Vendix por año y nunca se edita: un cambio publica una versión nueva.
+ *   Única excepción registrada: la migración 20270209090100 agregó la clave
+ *   `counts_for_minor_amount` a columnas de 1001/1007/1008/1009 del año 2026,
+ *   versión 1 (metadato aditivo de cálculo; códigos, nombres y orden de las
+ *   columnas no cambiaron). Ya está aplicada y no se revierte: revertirla
+ *   sería otra edición de datos publicados. Desde ahí, cualquier ajuste a una
+ *   plantilla publicada va en una versión nueva.
  * - Cada entidad fiscal trabaja sobre su copia (`exogenous_configs`) por año y
  *   formato. Cada cambio sube `version` y deja antes/después en el historial
  *   (`exogenous_config_audit`), que solo recibe inserciones.

@@ -109,17 +109,20 @@ aws secretsmanager put-secret-value --secret-id vendix/production/app --secret-s
 
 ### La sonda de dos curls (obligatoria tras cualquier cambio de topología)
 
-`/api/health` expone `client_ip` y `trust_proxy_hops` justamente para esto.
+`/api/health?detail=1` con la cabecera `x-health-token` igual a `HEALTH_DETAILS_TOKEN`
+expone `client_ip` y `trust_proxy_hops` justamente para esto. Sin token o sin
+`?detail=1` solo responde `{status, timestamp}` (QUI-1050), y la sonda imprime `None`.
 
 ```bash
 MI_IP=$(curl -s https://api.ipify.org)
+T="x-health-token: $HEALTH_DETAILS_TOKEN"
 
 # A — camino legítimo: debe devolver TU IP pública real
-curl -s https://api.vendix.online/api/health | python3 -c "import sys,json; print(json.load(sys.stdin).get('client_ip'))"
+curl -s -H "$T" 'https://api.vendix.online/api/health?detail=1' | python3 -c "import sys,json; print(json.load(sys.stdin).get('client_ip'))"
 # esperado: $MI_IP   → si devuelve la IP de nginx/gateway, el número está MUY BAJO
 
 # B — intento de falsificación por el camino legítimo: debe devolver TU IP igual
-curl -s -H 'X-Forwarded-For: 6.6.6.6' https://api.vendix.online/api/health | python3 -c "import sys,json; print(json.load(sys.stdin).get('client_ip'))"
+curl -s -H "$T" -H 'X-Forwarded-For: 6.6.6.6' 'https://api.vendix.online/api/health?detail=1' | python3 -c "import sys,json; print(json.load(sys.stdin).get('client_ip'))"
 # esperado: $MI_IP   → si devuelve 6.6.6.6, el número está MUY ALTO. Bajalo YA.
 ```
 
@@ -127,7 +130,7 @@ curl -s -H 'X-Forwarded-For: 6.6.6.6' https://api.vendix.online/api/health | pyt
 
 ### En local la sonda B NO significa lo mismo (trampa)
 
-Contra el backend de desarrollo, `curl -H 'X-Forwarded-For: 6.6.6.6' localhost:3000/api/health`
+Contra el backend de desarrollo, la sonda B (`-H 'X-Forwarded-For: 6.6.6.6'` sobre `localhost:3000/api/health?detail=1` con el token)
 **devuelve `6.6.6.6`, y eso está bien**. En macOS (Docker Desktop / Colima) todo lo que sale
 del host llega al contenedor SNAT'd por el gateway del bridge (`172.18.0.1`), que es una
 dirección **privada** — o sea, ocupa exactamente la posición de nginx. El predicado confía en
@@ -139,7 +142,7 @@ el host en macOS.** No lo intentes y no leas ese `6.6.6.6` como un agujero.
 Lo que SÍ discrimina en local es una cadena de **dos** entradas:
 
 ```bash
-curl -s -H 'X-Forwarded-For: 1.1.1.1, 2.2.2.2' localhost:3000/api/health \
+curl -s -H "x-health-token: $HEALTH_DETAILS_TOKEN" -H 'X-Forwarded-For: 1.1.1.1, 2.2.2.2' 'localhost:3000/api/health?detail=1' \
   | python3 -c "import sys,json; print(json.load(sys.stdin).get('client_ip'))"
 # esperado con hops=1: 2.2.2.2  (la ÚLTIMA entrada)
 # si devuelve 1.1.1.1 → el valor efectivo es `true`: el cliente manda. Emergencia.
