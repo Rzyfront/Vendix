@@ -52,6 +52,16 @@ describe('backfillLineStore', () => {
     expect(parseBackfillArgs(['--batch-size=999999']).batch_size).toBe(MAX_BATCH_SIZE);
   });
 
+  it('idempotente: una segunda corrida sin pendientes no escribe nada', async () => {
+    const { db, calls } = fakeDb([1, 2, 3], 3);
+    const first = await backfillLineStore(db, parseBackfillArgs(['--run']), async () => undefined);
+    expect(first).toEqual(expect.objectContaining({ updated: 3, pending_after: 0 }));
+    calls.length = 0;
+    const second = await backfillLineStore(db, parseBackfillArgs(['--run']), async () => undefined);
+    expect(calls).toHaveLength(0);
+    expect(second).toEqual(expect.objectContaining({ pending_before: 0, updated: 0, batches: 0, pending_after: 0 }));
+  });
+
   it('el UPDATE solo toca store_id NULL de asientos con tienda, dentro del rango', () => {
     expect(BATCH_UPDATE_SQL).toMatch(/SET store_id = e\.store_id/);
     expect(BATCH_UPDATE_SQL).toMatch(/l\.store_id IS NULL/);
