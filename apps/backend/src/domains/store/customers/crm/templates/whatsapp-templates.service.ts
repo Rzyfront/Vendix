@@ -1,8 +1,12 @@
+import { randomUUID } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { S3Service } from '@common/services/s3.service';
+import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { sanitizeUploadFileName } from '../../../data-collection/utils/file-name.util';
 import { resolveCrmViewer } from '../shared/crm-access';
 import {
   SaveWhatsappTemplateDto,
@@ -15,19 +19,27 @@ import {
   WhatsappTemplatesGraphClient,
 } from './whatsapp-templates-graph.client';
 import {
-  WA_TEMPLATE_BINDINGS,
   WA_TEMPLATE_EDITABLE_CATEGORIES,
   WA_TEMPLATE_EDITABLE_STATUSES,
   WA_TEMPLATE_LIMITS,
+  WA_TEMPLATE_MEDIA_RULES,
+  WaTemplateBindings,
   WaTemplateButton,
   WaTemplateCategory,
   WaTemplateDesign,
+  WaTemplateHeader,
+  WaTemplateHeaderFormat,
+  WaTemplateIssue,
   WaTemplateStatus,
   fromWaTemplateComponents,
+  normalizeWaTemplateBindings,
   normalizeWaTemplateStatus,
   toWaTemplateComponents,
   validateWaTemplate,
-  waTemplateCampaignBlocker,
+  waTemplateHeaderFormat,
+  waTemplateSendBlocker,
+  waTemplateToken,
+  waTemplateUnsupportedFormat,
 } from './whatsapp-templates';
 
 const TEMPLATE_SELECT = {
@@ -38,6 +50,7 @@ const TEMPLATE_SELECT = {
   status: true,
   components: true,
   variable_bindings: true,
+  header_media: true,
   rejection_reason: true,
   meta_template_id: true,
   submitted_at: true,
@@ -54,6 +67,35 @@ type TemplateRecord = Prisma.crm_message_templatesGetPayload<{
 const DRAFT_FIELDS = ['name', 'language', 'category'];
 const MAX_BINDINGS = 10;
 const STORED_CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'];
+/** Preview link of a media header (the sender signs its own, longer one). */
+const MEDIA_PREVIEW_TTL_SECONDS = 60 * 60;
+/** Meta returns at most 10 pages of 100: a full answer may be truncated. */
+const SYNC_COMPLETE_BELOW = 1000;
+const MEDIA_FORMATS = ['IMAGE', 'VIDEO', 'DOCUMENT'] as const;
+type MediaFormat = (typeof MEDIA_FORMATS)[number];
+
+/** File Vendix keeps for a media header (`crm_message_templates.header_media`). */
+interface StoredHeaderMedia {
+  format: MediaFormat;
+  s3_key: string;
+  filename: string | null;
+}
+
+export interface WaTemplateMetrics {
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+}
+
+const EMPTY_METRICS: WaTemplateMetrics = { sent: 0, delivered: 0, read: 0, failed: 0 };
+
+export interface UploadedMediaFile {
+  buffer: Buffer;
+  mimetype: string;
+  size: number;
+  originalname: string;
+}
 
 const str = (value: unknown): string =>
   typeof value === 'string' ? value : '';
@@ -69,6 +111,8 @@ export class WhatsappTemplatesService {
     private readonly prisma: StorePrismaService,
     private readonly messaging: MessagingService,
     private readonly graph: WhatsappTemplatesGraphClient,
+    private readonly s3: S3Service,
+    private readonly s3Path: S3PathHelper,
   ) {}
 
   async list(query: WhatsappTemplatesQueryDto) {
@@ -83,17 +127,23 @@ export class WhatsappTemplatesService {
       select: TEMPLATE_SELECT,
       orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
     });
-    return rows.map((row) => this.present(row));
+    const metrics = await this.metricsFor(rows);
+    return Promise.all(
+      rows.map((row) => this.present(row, metrics.get(metricsKey(row)))),
+    );
   }
 
   async get(id: number) {
-    return this.present(await this.findOrFail(id));
+    const row = await this.findOrFail(id);
+    const metrics = await this.metricsFor([row]);
+    return this.present(row, metrics.get(metricsKey(row)));
   }
 
   async create(dto: SaveWhatsappTemplateDto) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_WA_TEMPLATE_001);
     const design = this.normalizeDesign(dto.design);
     const bindings = this.validateDraft(design, dto.variable_bindings);
+    const headerMedia = await this.headerMediaOf(design);
     const channel = await this.findChannel();
     await this.assertUnique(channel.id, design.name, design.language);
 
@@ -106,7 +156,8 @@ export class WhatsappTemplatesService {
         category: design.category,
         status: 'DRAFT',
         components: toWaTemplateComponents(design) as Prisma.InputJsonValue,
-        variable_bindings: bindings,
+        variable_bindings: bindings as unknown as Prisma.InputJsonValue,
+        header_media: headerMedia ?? Prisma.DbNull,
       },
       select: TEMPLATE_SELECT,
     });
@@ -118,6 +169,7 @@ export class WhatsappTemplatesService {
     this.assertEditable(current);
     const design = this.normalizeDesign(dto.design);
     const bindings = this.validateDraft(design, dto.variable_bindings);
+    const headerMedia = await this.headerMediaOf(design);
 
     if (
       current.meta_template_id &&
@@ -148,7 +200,8 @@ export class WhatsappTemplatesService {
         language: design.language,
         category: design.category,
         components: toWaTemplateComponents(design) as Prisma.InputJsonValue,
-        variable_bindings: bindings,
+        variable_bindings: bindings as unknown as Prisma.InputJsonValue,
+        header_media: headerMedia ?? Prisma.DbNull,
       },
       select: TEMPLATE_SELECT,
     });
@@ -182,6 +235,8 @@ export class WhatsappTemplatesService {
         status: 'DRAFT',
         components: source.components as Prisma.InputJsonValue,
         variable_bindings: source.variable_bindings as Prisma.InputJsonValue,
+        // The copy points at the same file: the original keeps it too.
+        header_media: (source.header_media ?? Prisma.DbNull) as Prisma.InputJsonValue,
       },
       select: TEMPLATE_SELECT,
     });
@@ -191,7 +246,10 @@ export class WhatsappTemplatesService {
   async submit(id: number) {
     const current = await this.findOrFail(id);
     this.assertEditable(current);
-    const design = fromWaTemplateComponents(current, current.components);
+    const design = this.withStoredMedia(
+      fromWaTemplateComponents(current, current.components),
+      current.header_media,
+    );
     const issues = validateWaTemplate(design);
     if (issues.length) {
       throw new VendixHttpException(
@@ -203,6 +261,12 @@ export class WhatsappTemplatesService {
     const creds = await this.resolveCredentials();
     const components = toWaTemplateComponents(design);
 
+    // Marks the submit as in flight, so Meta's status webhook can find the
+    // row by name before Meta's answer arrives (see the inbound service).
+    await this.prisma.crm_message_templates.update({
+      where: { id },
+      data: { submitted_at: new Date() },
+    });
     let result;
     try {
       result = current.meta_template_id
@@ -217,25 +281,32 @@ export class WhatsappTemplatesService {
             components,
           });
     } catch (error) {
+      await this.prisma.crm_message_templates.update({
+        where: { id },
+        data: { submitted_at: current.submitted_at },
+      });
       throw this.graphFailure(error);
     }
 
     const category = (result.category ?? '').toUpperCase();
-    const row = await this.prisma.crm_message_templates.update({
+    await this.prisma.crm_message_templates.update({
       where: { id },
       data: {
         meta_template_id: result.id ?? current.meta_template_id,
-        status: result.status
-          ? normalizeWaTemplateStatus(result.status)
-          : 'PENDING',
         ...(STORED_CATEGORIES.includes(category) && { category }),
         components: components as Prisma.InputJsonValue,
         rejection_reason: null,
-        submitted_at: new Date(),
       },
-      select: TEMPLATE_SELECT,
     });
-    return this.present(row);
+    // Meta's status webhook may have landed while Meta answered (already
+    // APPROVED): the status only moves if nobody else moved it.
+    await this.prisma.crm_message_templates.updateMany({
+      where: { id, status: current.status },
+      data: {
+        status: result.status ? normalizeWaTemplateStatus(result.status) : 'PENDING',
+      },
+    });
+    return this.get(id);
   }
 
   /** Pulls every template of the WABA; local rows are upserted by name+language. */
@@ -251,14 +322,21 @@ export class WhatsappTemplatesService {
 
     const existing = await this.prisma.crm_message_templates.findMany({
       where: { social_channel_id: creds.channel_id },
-      select: { id: true, name: true, language: true },
+      select: {
+        id: true,
+        name: true,
+        language: true,
+        status: true,
+        meta_template_id: true,
+      },
     });
     const byKey = new Map(
-      existing.map((row) => [`${row.name}|${row.language}`, row.id]),
+      existing.map((row) => [`${row.name}|${row.language}`, row]),
     );
     const now = new Date();
     let created = 0;
     let updated = 0;
+    let conflicts = 0;
 
     for (const item of remote) {
       if (!item?.name || !item.language) continue;
@@ -275,10 +353,14 @@ export class WhatsappTemplatesService {
           status === 'REJECTED' && reason && reason !== 'NONE' ? reason : null,
         synced_at: now,
       };
-      const localId = byKey.get(`${item.name}|${item.language}`);
-      if (localId) {
+      const local = byKey.get(`${item.name}|${item.language}`);
+      if (local && local.status === 'DRAFT' && local.meta_template_id === null) {
+        // A local draft that was never sent shares its name with a template
+        // made in Meta: keep the draft (its content would be lost), report it.
+        conflicts++;
+      } else if (local) {
         await this.prisma.crm_message_templates.update({
-          where: { id: localId },
+          where: { id: local.id },
           data,
         });
         updated++;
@@ -310,7 +392,84 @@ export class WhatsappTemplatesService {
         }
       }
     }
-    return { created, updated };
+
+    // Deleted in Meta while no status webhook arrived: it can no longer be
+    // sent, so it leaves the pickers. Only with a complete answer from Meta.
+    let disabled = 0;
+    if (remote.length < SYNC_COMPLETE_BELOW) {
+      const remoteIds = new Set(
+        remote.map((item) => (item?.id ? String(item.id) : '')).filter(Boolean),
+      );
+      const gone = existing
+        .filter(
+          (row) =>
+            row.meta_template_id &&
+            !remoteIds.has(row.meta_template_id) &&
+            row.status !== 'DISABLED',
+        )
+        .map((row) => row.id);
+      if (gone.length) {
+        const result = await this.prisma.crm_message_templates.updateMany({
+          where: { id: { in: gone } },
+          data: { status: 'DISABLED', synced_at: now },
+        });
+        disabled = result.count;
+      }
+    }
+    return { created, updated, conflicts, disabled };
+  }
+
+  /**
+   * Media header file: kept in the store's S3 folder (sent with every message)
+   * and uploaded to Meta, whose handle is the example Meta reviews.
+   */
+  async uploadMedia(file: UploadedMediaFile | undefined, rawFormat: unknown) {
+    const format = String(rawFormat ?? '').toUpperCase() as MediaFormat;
+    if (!MEDIA_FORMATS.includes(format)) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_WA_TEMPLATE_007,
+        'Elige si el encabezado es una imagen, un video o un documento.',
+      );
+    }
+    const rule = WA_TEMPLATE_MEDIA_RULES[format];
+    if (!file?.buffer?.length) {
+      throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_007, 'Adjunta un archivo.');
+    }
+    if (!rule.mimes.includes(file.mimetype) || file.size > rule.max_bytes) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_WA_TEMPLATE_007,
+        `El archivo no sirve para este encabezado: ${rule.hint}.`,
+      );
+    }
+    const creds = await this.resolveCredentials();
+    const appId = await this.messaging.resolveMetaAppId();
+    if (!appId) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_WA_TEMPLATE_002,
+        'Falta configurar la app de Meta de la plataforma para subir archivos.',
+      );
+    }
+
+    const filename = sanitizeUploadFileName(file.originalname || 'archivo');
+    const key = `${await this.mediaFolder()}/${randomUUID()}-${filename}`;
+    await this.s3.uploadFile(file.buffer, key, file.mimetype);
+    let handle: string;
+    try {
+      handle = await this.graph.uploadMedia(creds, appId, {
+        buffer: file.buffer,
+        mimetype: file.mimetype,
+        filename,
+      });
+    } catch (error) {
+      throw this.graphFailure(error);
+    }
+    return {
+      format,
+      media_handle: handle,
+      media_key: key,
+      media_url: await this.signedMediaUrl(key),
+      filename,
+    };
   }
 
   async remove(id: number) {
@@ -344,11 +503,12 @@ export class WhatsappTemplatesService {
       );
     }
     // A template synced from Meta may use pieces this editor cannot represent
-    // yet (media header, carousel...); saving it from here would drop them.
-    if (hasUnsupportedComponents(row.components)) {
+    // (carousel, limited-time offer...); saving it from here would drop them.
+    const unsupported = waTemplateUnsupportedFormat(row.components);
+    if (unsupported) {
       throw new VendixHttpException(
         ErrorCodes.CRM_WA_TEMPLATE_004,
-        'Esta plantilla usa formatos que el editor de Vendix aún no admite (multimedia o carrusel). Edítala en Meta.',
+        `${unsupported} Edítala en Meta.`,
       );
     }
   }
@@ -421,19 +581,30 @@ export class WhatsappTemplatesService {
     throw error;
   }
 
-  /** Draft save: only name, language and category must be right. */
+  /**
+   * Draft save: only name, language and category must be right, plus the
+   * bindings: each one is a token of the closed catalog or fixed text.
+   */
   private validateDraft(
     design: WaTemplateDesign,
-    bindings: string[] | undefined,
-  ): string[] {
-    const issues = validateWaTemplate(design).filter((issue) =>
-      DRAFT_FIELDS.includes(issue.field),
+    rawBindings: unknown,
+  ): WaTemplateBindings {
+    const issues: WaTemplateIssue[] = validateWaTemplate(design).filter(
+      (issue) =>
+        DRAFT_FIELDS.includes(issue.field) || issue.field.startsWith('authentication'),
     );
-    const allowed = WA_TEMPLATE_BINDINGS.map((b) => b.token);
-    const list = bindings ?? [];
+    const bindings = normalizeWaTemplateBindings(rawBindings ?? {});
+    const shapeOk =
+      rawBindings === undefined ||
+      rawBindings === null ||
+      Array.isArray(rawBindings) ||
+      typeof rawBindings === 'object';
+    const all = [bindings.header, ...bindings.body, ...bindings.buttons];
     if (
-      list.length > MAX_BINDINGS ||
-      list.some((value) => value !== '' && !allowed.includes(value))
+      !shapeOk ||
+      bindings.body.length > MAX_BINDINGS ||
+      bindings.buttons.length > WA_TEMPLATE_LIMITS.BUTTONS_MAX ||
+      all.some((token) => token !== '' && !waTemplateToken(token))
     ) {
       issues.push({
         field: 'variable_bindings',
@@ -447,7 +618,7 @@ export class WhatsappTemplatesService {
         { issues },
       );
     }
-    return list;
+    return bindings;
   }
 
   /** Coerces the loosely validated body into a design the helpers can read. */
@@ -482,58 +653,159 @@ export class WhatsappTemplatesService {
         }
       })
       .filter((b: WaTemplateButton | null): b is WaTemplateButton => b !== null);
+    const category = str(d.category) as WaTemplateCategory;
+    if (category === 'AUTHENTICATION') {
+      const auth = (d.authentication ?? {}) as Record<string, unknown>;
+      const minutes = Number(auth.code_expiration_minutes);
+      return {
+        name: str(d.name),
+        language: str(d.language),
+        category,
+        header: null,
+        body: { text: '', examples: [] },
+        footer: null,
+        buttons: [],
+        authentication: {
+          security_recommendation: auth.security_recommendation === true,
+          code_expiration_minutes:
+            auth.code_expiration_minutes === null || auth.code_expiration_minutes === undefined
+              ? null
+              : Number.isFinite(minutes)
+                ? minutes
+                : NaN,
+          button_text: str(auth.button_text) || 'Copiar código',
+        },
+      };
+    }
+    let header: WaTemplateHeader | null = null;
+    if (d.header) {
+      const format = waTemplateHeaderFormat(d.header as WaTemplateHeader) as WaTemplateHeaderFormat;
+      header =
+        format === 'TEXT'
+          ? { format, text: str(d.header.text), example: str(d.header.example) }
+          : {
+              format,
+              media_handle: str(d.header.media_handle),
+              media_key: str(d.header.media_key),
+              filename: str(d.header.filename),
+            };
+    }
     return {
       name: str(d.name),
       language: str(d.language),
-      category: str(d.category) as WaTemplateCategory,
-      header: d.header
-        ? { text: str(d.header.text), example: str(d.header.example) }
-        : null,
+      category,
+      header,
       body: { text: str(d.body?.text), examples: examples.map(str) },
       footer: d.footer ? { text: str(d.footer.text) } : null,
       buttons,
     };
   }
 
-  private present(row: TemplateRecord) {
-    const { components, variable_bindings, ...rest } = row;
+  /**
+   * File of a media header as stored, or `null`. The key must be one Vendix
+   * gave this store (`uploadMedia`): another store's file is never sent.
+   */
+  private async headerMediaOf(design: WaTemplateDesign): Promise<StoredHeaderMedia | null> {
+    const format = waTemplateHeaderFormat(design.header);
+    if (!design.header || !format || format === 'TEXT') return null;
+    const key = str(design.header.media_key);
+    if (!key) return null;
+    if (!key.startsWith(`${await this.mediaFolder()}/`)) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_WA_TEMPLATE_007,
+        'Sube de nuevo el archivo del encabezado.',
+      );
+    }
+    return { format: format as MediaFormat, s3_key: key, filename: str(design.header.filename) || null };
+  }
+
+  /** Puts the stored file back into a design read from Meta components. */
+  private withStoredMedia(design: WaTemplateDesign, raw: unknown): WaTemplateDesign {
+    const media = storedMedia(raw);
+    const format = waTemplateHeaderFormat(design.header);
+    if (!design.header || !media || !format || format === 'TEXT') return design;
+    return {
+      ...design,
+      header: { ...design.header, media_key: media.s3_key, filename: media.filename ?? undefined },
+    };
+  }
+
+  /** `organizations/{org}/stores/{store}/whatsapp-templates`. */
+  private async mediaFolder(): Promise<string> {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_WA_TEMPLATE_001);
+    const store = await this.prisma.withoutScope().stores.findUnique({
+      where: { id: viewer.store_id },
+      select: { id: true, slug: true, organizations: { select: { id: true, slug: true } } },
+    });
+    if (!store) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
+    return `${this.s3Path.buildStorePath(store.organizations, store)}/whatsapp-templates`;
+  }
+
+  private signedMediaUrl(key: string): Promise<string | null> {
+    return this.s3.getPresignedUrl(key, MEDIA_PREVIEW_TTL_SECONDS).catch(() => null);
+  }
+
+  /** Funnel of every message sent with each template (by name + language). */
+  private async metricsFor(
+    rows: { name: string; language: string }[],
+  ): Promise<Map<string, WaTemplateMetrics>> {
+    const result = new Map<string, WaTemplateMetrics>();
+    if (!rows.length) return result;
+    const grouped = await this.prisma.crm_messages.groupBy({
+      by: ['template_name', 'template_language', 'status'],
+      where: {
+        channel: 'whatsapp',
+        direction: 'outbound',
+        template_name: { in: [...new Set(rows.map((row) => row.name))] },
+      },
+      _count: { _all: true },
+    });
+    for (const row of grouped) {
+      const key = `${row.template_name}|${row.template_language}`;
+      const current = result.get(key) ?? { ...EMPTY_METRICS };
+      const count = row._count._all;
+      if (row.status === 'read') current.read += count;
+      if (row.status === 'read' || row.status === 'delivered') current.delivered += count;
+      if (['read', 'delivered', 'sent'].includes(row.status)) current.sent += count;
+      if (row.status === 'failed') current.failed += count;
+      result.set(key, current);
+    }
+    return result;
+  }
+
+  private async present(row: TemplateRecord, metrics?: WaTemplateMetrics) {
+    const { components, variable_bindings, header_media, ...rest } = row;
+    const media = storedMedia(header_media);
+    const design = this.withStoredMedia(fromWaTemplateComponents(row, components), header_media);
+    if (design.header && media) {
+      design.header = { ...design.header, media_url: (await this.signedMediaUrl(media.s3_key)) ?? undefined };
+    }
+    /** Why Vendix cannot send it automatically (`null` = sendable once approved). */
+    const sendBlocker = waTemplateSendBlocker(components, { hasMediaFile: !!media });
     return {
       ...rest,
-      design: fromWaTemplateComponents(row, components),
-      /** Why campaigns cannot send it yet (`null` = usable once approved). */
-      campaign_blocker: waTemplateCampaignBlocker(components),
+      design,
+      send_blocker: sendBlocker,
+      /** Same rule, kept under its older name for the campaign picker. */
+      campaign_blocker: sendBlocker,
       /** False when Meta pieces the editor cannot hold would be lost (edit it in Meta). */
       editable_in_vendix:
-        !hasUnsupportedComponents(components) &&
+        !waTemplateUnsupportedFormat(components) &&
         WA_TEMPLATE_EDITABLE_CATEGORIES.includes(row.category as WaTemplateCategory),
-      variable_bindings: Array.isArray(variable_bindings)
-        ? variable_bindings
-        : [],
+      variable_bindings: normalizeWaTemplateBindings(variable_bindings),
+      metrics: metrics ?? { ...EMPTY_METRICS },
     };
   }
 }
 
-const SUPPORTED_COMPONENTS = ['HEADER', 'BODY', 'FOOTER', 'BUTTONS'];
-const SUPPORTED_BUTTONS = ['QUICK_REPLY', 'URL', 'PHONE_NUMBER', 'COPY_CODE'];
+function metricsKey(row: { name: string; language: string }): string {
+  return `${row.name}|${row.language}`;
+}
 
-/** True when the stored Meta components include something the design cannot hold. */
-export function hasUnsupportedComponents(components: unknown): boolean {
-  if (!Array.isArray(components)) return false;
-  return components.some((raw) => {
-    const item = (raw ?? {}) as Record<string, unknown>;
-    const type = str(item.type).toUpperCase();
-    if (!SUPPORTED_COMPONENTS.includes(type)) return true;
-    if (type === 'HEADER' && str(item.format || 'TEXT').toUpperCase() !== 'TEXT') {
-      return true;
-    }
-    if (type === 'BUTTONS' && Array.isArray(item.buttons)) {
-      return item.buttons.some(
-        (button) =>
-          !SUPPORTED_BUTTONS.includes(
-            str((button as Record<string, unknown>)?.type).toUpperCase(),
-          ),
-      );
-    }
-    return false;
-  });
+function storedMedia(raw: unknown): StoredHeaderMedia | null {
+  const value = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null;
+  const key = str(value?.s3_key);
+  const format = str(value?.format).toUpperCase() as MediaFormat;
+  if (!key || !MEDIA_FORMATS.includes(format)) return null;
+  return { format, s3_key: key, filename: str(value?.filename) || null };
 }

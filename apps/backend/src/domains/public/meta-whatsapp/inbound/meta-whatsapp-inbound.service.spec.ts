@@ -1199,6 +1199,8 @@ describe('MetaWhatsappInboundService', () => {
             social_channel_id: 5,
             name: 'promo_verano',
             language: 'es',
+            // A local draft never sent to Meta only shares the name (QUI-1132 P3-1).
+            NOT: { status: 'DRAFT', submitted_at: null },
           },
           data: {
             status: 'APPROVED',

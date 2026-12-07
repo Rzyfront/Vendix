@@ -1,14 +1,44 @@
 import { Transform } from 'class-transformer';
 import {
-  ArrayMaxSize,
-  IsArray,
   IsIn,
   IsObject,
   IsOptional,
   IsString,
   MaxLength,
+  Validate,
+  ValidatorConstraint,
+  ValidatorConstraintInterface,
 } from 'class-validator';
-import { WaTemplateDesign } from '../whatsapp-templates';
+import { WaTemplateBindings, WaTemplateDesign } from '../whatsapp-templates';
+
+const MAX_TOKEN_LENGTH = 60;
+const MAX_LIST = 10;
+
+const isTokenList = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.length <= MAX_LIST &&
+  value.every((item) => typeof item === 'string' && item.length <= MAX_TOKEN_LENGTH);
+
+/** Array (older shape) or `{ header?, body?, buttons? }` of short strings. */
+@ValidatorConstraint({ name: 'waTemplateBindings', async: false })
+class BindingsShape implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    if (isTokenList(value)) return true;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const { header, body, buttons, ...rest } = value as Record<string, unknown>;
+    return (
+      Object.keys(rest).length === 0 &&
+      (header === undefined ||
+        (typeof header === 'string' && header.length <= MAX_TOKEN_LENGTH)) &&
+      (body === undefined || isTokenList(body)) &&
+      (buttons === undefined || isTokenList(buttons))
+    );
+  }
+
+  defaultMessage(): string {
+    return 'Una variable solo puede ser un dato del negocio o texto fijo.';
+  }
+}
 
 export const WA_TEMPLATE_STATUS_FILTERS = [
   'DRAFT',
@@ -27,12 +57,19 @@ export class SaveWhatsappTemplateDto {
   @IsObject()
   design!: WaTemplateDesign;
 
+  /**
+   * `{ header, body[], buttons[] }`: the token that fills each parameter
+   * (`customer.first_name`…), `''` = fixed text. A plain array is the older
+   * body-only shape. The service checks every token against the catalog.
+   */
   @IsOptional()
-  @IsArray()
-  @ArrayMaxSize(10)
-  @IsString({ each: true })
-  @MaxLength(60, { each: true })
-  variable_bindings?: string[];
+  @Validate(BindingsShape)
+  variable_bindings?: WaTemplateBindings | string[];
+}
+
+export class UploadWhatsappTemplateMediaDto {
+  @IsIn(['IMAGE', 'VIDEO', 'DOCUMENT'])
+  format!: 'IMAGE' | 'VIDEO' | 'DOCUMENT';
 }
 
 export class WhatsappTemplatesQueryDto {

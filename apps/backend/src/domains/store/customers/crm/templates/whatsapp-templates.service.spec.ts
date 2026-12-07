@@ -40,6 +40,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   status: 'DRAFT',
   components: toWaTemplateComponents(design()),
   variable_bindings: ['{first_name}'],
+  header_media: null,
   rejection_reason: null,
   meta_template_id: null,
   submitted_at: null,
@@ -62,8 +63,17 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     delete: jest.fn().mockResolvedValue({}),
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   };
+  const stores = {
+    findUnique: jest.fn().mockResolvedValue({
+      id: STORE,
+      slug: 'tienda',
+      organizations: { id: 2, slug: 'org' },
+    }),
+  };
   const prisma = {
     crm_message_templates: templates,
+    crm_messages: { groupBy: jest.fn().mockResolvedValue([]) },
+    withoutScope: () => ({ stores }),
     social_channels: {
       findFirst: jest
         .fn()
@@ -77,6 +87,7 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
       access_token: 'token',
       graph_version: 'v23.0',
     }),
+    resolveMetaAppId: jest.fn().mockResolvedValue('app-1'),
   };
   const graph = {
     create: jest
@@ -84,13 +95,24 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
       .mockResolvedValue({ id: 'meta-1', status: 'PENDING', category: 'MARKETING' }),
     edit: jest.fn().mockResolvedValue({ id: null, status: null, category: null }),
     list: jest.fn().mockResolvedValue([]),
+    uploadMedia: jest.fn().mockResolvedValue('4::handle'),
+  };
+  const s3 = {
+    uploadFile: jest.fn().mockImplementation((_buffer, key) => Promise.resolve(key)),
+    getPresignedUrl: jest.fn().mockResolvedValue('https://s3/signed'),
+  };
+  const s3Path = {
+    buildStorePath: (org: { slug: string; id: number }, store: { slug: string; id: number }) =>
+      `organizations/${org.slug}-${org.id}/stores/${store.slug}-${store.id}`,
   };
   const service = new WhatsappTemplatesService(
     prisma as never,
     messaging as never,
     graph as unknown as WhatsappTemplatesGraphClient,
+    s3 as never,
+    s3Path as never,
   );
-  return { service, templates, prisma, graph, messaging };
+  return { service, templates, prisma, graph, messaging, s3 };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -121,10 +143,77 @@ describe('WhatsappTemplatesService', () => {
         store_id: STORE,
         social_channel_id: 5,
         status: 'DRAFT',
-        variable_bindings: ['{first_name}'],
+        // The older `{first_name}` binding is kept as its catalog token.
+        variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
         components: toWaTemplateComponents(design()),
       });
       expect(result.design.name).toBe('promo_verano');
+    });
+
+    it('saves which business data fills the header, each variable and each button', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      const bindings = { header: 'store.name', body: ['customer.first_name'], buttons: ['', 'promotion.code'] };
+      const result = await asStore(() => service.create({ design: design(), variable_bindings: bindings }));
+      expect(templates.create.mock.calls[0][0].data.variable_bindings).toEqual(bindings);
+      expect(result.variable_bindings).toEqual(bindings);
+
+      const bad = await failure(
+        asStore(() =>
+          service.create({ design: design(), variable_bindings: { header: 'customer.password', body: [], buttons: [] } }),
+        ),
+      );
+      expect(bad.errorCode).toBe('CRM_WA_TEMPLATE_007');
+    });
+
+    it('keeps the file of a media header only when Vendix gave it to this store', async () => {
+      const { service, templates } = setup();
+      const folder = 'organizations/org-2/stores/tienda-10/whatsapp-templates';
+      const media = (key: string) =>
+        design({ header: { format: 'IMAGE', media_handle: '4::h', media_key: key, filename: 'promo.png' } });
+      templates.findFirst.mockResolvedValueOnce(null);
+      await asStore(() => service.create({ design: media(`${folder}/a-promo.png`) }));
+      expect(templates.create.mock.calls[0][0].data.header_media).toEqual({
+        format: 'IMAGE',
+        s3_key: `${folder}/a-promo.png`,
+        filename: 'promo.png',
+      });
+
+      const foreign = await failure(
+        asStore(() => service.create({ design: media('organizations/x-1/stores/y-3/whatsapp-templates/a.png') })),
+      );
+      expect(foreign.errorCode).toBe('CRM_WA_TEMPLATE_007');
+    });
+
+    it('saves an authentication template with Meta\'s one-time-code preset', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      await asStore(() =>
+        service.create({
+          design: design({
+            name: 'codigo_acceso',
+            category: 'AUTHENTICATION',
+            authentication: { security_recommendation: true, code_expiration_minutes: 10, button_text: 'Copiar código' },
+          }),
+        }),
+      );
+      expect(templates.create.mock.calls[0][0].data.components).toEqual([
+        { type: 'BODY', add_security_recommendation: true },
+        { type: 'FOOTER', code_expiration_minutes: 10 },
+        { type: 'BUTTONS', buttons: [{ type: 'OTP', otp_type: 'COPY_CODE', text: 'Copiar código' }] },
+      ]);
+      const late = await failure(
+        asStore(() =>
+          service.create({
+            design: design({
+              name: 'codigo_acceso',
+              category: 'AUTHENTICATION',
+              authentication: { security_recommendation: false, code_expiration_minutes: 120, button_text: 'Copiar' },
+            }),
+          }),
+        ),
+      );
+      expect(late.errorCode).toBe('CRM_WA_TEMPLATE_007');
     });
 
     it('fails with a clear error when no channel is connected', async () => {
@@ -181,14 +270,14 @@ describe('WhatsappTemplatesService', () => {
   });
 
   describe('unsupported Meta formats', () => {
-    it('refuses to edit or submit a synced template with an image header', async () => {
+    it('refuses to edit or submit a synced template with a carousel', async () => {
       const { service, templates, graph } = setup();
       templates.findFirst.mockResolvedValue(
         row({
           status: 'REJECTED',
           components: [
-            { type: 'HEADER', format: 'IMAGE' },
             { type: 'BODY', text: 'Hola' },
+            { type: 'CAROUSEL', cards: [] },
           ],
         }),
       );
@@ -258,11 +347,41 @@ describe('WhatsappTemplatesService', () => {
           components: toWaTemplateComponents(design()),
         },
       );
-      expect(templates.update.mock.calls[0][0].data).toMatchObject({
+      // In flight before calling Meta, so the status webhook can find it.
+      expect(templates.update.mock.calls[0][0].data).toEqual({ submitted_at: expect.any(Date) });
+      expect(templates.update.mock.calls[1][0].data).toMatchObject({
         meta_template_id: 'meta-1',
-        status: 'PENDING',
         rejection_reason: null,
-        submitted_at: expect.any(Date),
+      });
+      expect(templates.updateMany).toHaveBeenCalledWith({
+        where: { id: 1, status: 'DRAFT' },
+        data: { status: 'PENDING' },
+      });
+    });
+
+    it('never moves back a status Meta\'s webhook already set while Meta answered', async () => {
+      const { service, templates } = setup();
+      // The webhook approved it first: the conditional write matches no row.
+      templates.updateMany.mockResolvedValueOnce({ count: 0 });
+      await asStore(() => service.submit(1));
+      expect(templates.update.mock.calls[1][0].data).not.toHaveProperty('status');
+      expect(templates.updateMany.mock.calls[0][0].where).toEqual({ id: 1, status: 'DRAFT' });
+    });
+
+    it('sends the media header with the handle Meta reviews', async () => {
+      const { service, templates, graph } = setup();
+      const withMedia = design({ header: { format: 'DOCUMENT', media_handle: '4::doc' } });
+      templates.findFirst.mockResolvedValue(
+        row({
+          components: toWaTemplateComponents(withMedia),
+          header_media: { format: 'DOCUMENT', s3_key: 'organizations/org-2/stores/tienda-10/whatsapp-templates/f.pdf', filename: 'f.pdf' },
+        }),
+      );
+      await asStore(() => service.submit(1));
+      expect(graph.create.mock.calls[0][1].components[0]).toEqual({
+        type: 'HEADER',
+        format: 'DOCUMENT',
+        example: { header_handle: ['4::doc'] },
       });
     });
 
@@ -278,10 +397,13 @@ describe('WhatsappTemplatesService', () => {
         'meta-1',
         { category: 'MARKETING', components: toWaTemplateComponents(design()) },
       );
-      expect(templates.update.mock.calls[0][0].data).toMatchObject({
+      expect(templates.update.mock.calls[1][0].data).toMatchObject({
         meta_template_id: 'meta-1',
-        status: 'PENDING',
         rejection_reason: null,
+      });
+      expect(templates.updateMany.mock.calls[0][0]).toEqual({
+        where: { id: 1, status: 'REJECTED' },
+        data: { status: 'PENDING' },
       });
     });
 
@@ -291,7 +413,12 @@ describe('WhatsappTemplatesService', () => {
       const error = await failure(asStore(() => service.submit(1)));
       expect(error.errorCode).toBe('CRM_WA_TEMPLATE_006');
       expect(error.message).toBe('Meta rechazó la plantilla: Contenido no permitido');
-      expect(templates.update).not.toHaveBeenCalled();
+      // Only the in-flight mark is undone; content and status stay as they were.
+      expect(templates.update.mock.calls.map(([call]) => call.data)).toEqual([
+        { submitted_at: expect.any(Date) },
+        { submitted_at: null },
+      ]);
+      expect(templates.updateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -322,7 +449,7 @@ describe('WhatsappTemplatesService', () => {
         },
       ]);
       const result = await asStore(() => service.sync());
-      expect(result).toEqual({ created: 1, updated: 1 });
+      expect(result).toEqual({ created: 1, updated: 1, conflicts: 0, disabled: 0 });
       const updateData = templates.update.mock.calls[0][0].data;
       expect(updateData).toMatchObject({
         meta_template_id: 'm1',
@@ -340,6 +467,74 @@ describe('WhatsappTemplatesService', () => {
     });
   });
 
+  describe('sync (local drafts and deleted templates)', () => {
+    it('keeps a local draft never sent to Meta that shares its name', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([
+        { id: 1, name: 'promo_verano', language: 'es', status: 'DRAFT', meta_template_id: null },
+      ]);
+      graph.list.mockResolvedValue([
+        { id: 'm1', name: 'promo_verano', language: 'es', category: 'MARKETING', status: 'APPROVED', components: [] },
+      ]);
+      const result = await asStore(() => service.sync());
+      expect(result).toEqual({ created: 0, updated: 0, conflicts: 1, disabled: 0 });
+      expect(templates.update).not.toHaveBeenCalled();
+    });
+
+    it('disables the templates deleted in Meta, so no picker offers them', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([
+        { id: 1, name: 'vieja', language: 'es', status: 'APPROVED', meta_template_id: 'gone' },
+        { id: 2, name: 'viva', language: 'es', status: 'APPROVED', meta_template_id: 'm2' },
+      ]);
+      graph.list.mockResolvedValue([
+        { id: 'm2', name: 'viva', language: 'es', category: 'MARKETING', status: 'APPROVED', components: [] },
+      ]);
+      const result = await asStore(() => service.sync());
+      expect(result.disabled).toBe(1);
+      expect(templates.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [1] } },
+        data: { status: 'DISABLED', synced_at: expect.any(Date) },
+      });
+    });
+  });
+
+  describe('uploadMedia', () => {
+    const file = (over: Record<string, unknown> = {}) => ({
+      buffer: Buffer.from('png'),
+      mimetype: 'image/png',
+      size: 3,
+      originalname: 'Promo Navidad.png',
+      ...over,
+    });
+
+    it('keeps the file in the store folder and uploads it to Meta for review', async () => {
+      const { service, graph, s3 } = setup();
+      const result = await asStore(() => service.uploadMedia(file(), 'image'));
+      const key = s3.uploadFile.mock.calls[0][1] as string;
+      expect(key.startsWith('organizations/org-2/stores/tienda-10/whatsapp-templates/')).toBe(true);
+      expect(graph.uploadMedia).toHaveBeenCalledWith(
+        expect.objectContaining({ waba_id: 'waba-1' }),
+        'app-1',
+        expect.objectContaining({ mimetype: 'image/png' }),
+      );
+      expect(result).toMatchObject({ format: 'IMAGE', media_handle: '4::handle', media_key: key, media_url: 'https://s3/signed' });
+    });
+
+    it('refuses a file Meta would not accept for that header', async () => {
+      const { service, s3 } = setup();
+      for (const [over, format] of [
+        [{ mimetype: 'image/gif' }, 'IMAGE'],
+        [{ size: 6 * 1024 * 1024 }, 'IMAGE'],
+        [{}, 'LOCATION'],
+      ] as const) {
+        const error = await failure(asStore(() => service.uploadMedia(file(over), format)));
+        expect(error.errorCode).toBe('CRM_WA_TEMPLATE_007');
+      }
+      expect(s3.uploadFile).not.toHaveBeenCalled();
+    });
+  });
+
   describe('sync (concurrency)', () => {
     it('updates instead of failing when a parallel sync created the row first (P2002)', async () => {
       const { service, templates, graph } = setup();
@@ -348,7 +543,7 @@ describe('WhatsappTemplatesService', () => {
       ]);
       templates.create.mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }));
       const result = await asStore(() => service.sync());
-      expect(result).toEqual({ created: 0, updated: 1 });
+      expect(result).toEqual({ created: 0, updated: 1, conflicts: 0, disabled: 0 });
       expect(templates.updateMany.mock.calls[0][0]).toMatchObject({
         where: { social_channel_id: 5, name: 'promo', language: 'es' },
         data: { status: 'APPROVED', meta_template_id: 'm3' },
@@ -357,24 +552,46 @@ describe('WhatsappTemplatesService', () => {
   });
 
   describe('present', () => {
-    it('flags templates campaigns cannot send and the ones the editor cannot hold', async () => {
+    it('flags templates Vendix cannot send and the ones the editor cannot hold', async () => {
       const { service, templates } = setup();
+      const imageHeader = [
+        { type: 'HEADER', format: 'IMAGE', example: { header_handle: ['h'] } },
+        { type: 'BODY', text: 'Hola {{1}}' },
+      ];
+      templates.findFirst.mockResolvedValueOnce(row({ status: 'APPROVED', components: imageHeader }));
+      const noFile = await asStore(() => service.get(1));
+      expect(noFile.send_blocker).toContain('multimedia');
+      expect(noFile.campaign_blocker).toBe(noFile.send_blocker);
+      expect(noFile.editable_in_vendix).toBe(true);
+
       templates.findFirst.mockResolvedValueOnce(
-        row({
-          status: 'APPROVED',
-          components: [
-            { type: 'HEADER', format: 'IMAGE' },
-            { type: 'BODY', text: 'Hola {{1}}' },
-          ],
-        }),
+        row({ status: 'APPROVED', components: imageHeader, header_media: { format: 'IMAGE', s3_key: 'k/p.png', filename: 'p.png' } }),
       );
-      const media = await asStore(() => service.get(1));
-      expect(media.campaign_blocker).toContain('multimedia');
-      expect(media.editable_in_vendix).toBe(false);
+      const withFile = await asStore(() => service.get(1));
+      expect(withFile.send_blocker).toBeNull();
+      expect(withFile.design.header).toMatchObject({ format: 'IMAGE', media_key: 'k/p.png', media_url: 'https://s3/signed' });
+
+      templates.findFirst.mockResolvedValueOnce(
+        row({ components: [{ type: 'BODY', text: 'Hola' }, { type: 'CAROUSEL', cards: [] }] }),
+      );
+      expect((await asStore(() => service.get(1))).editable_in_vendix).toBe(false);
 
       const plain = await asStore(() => service.get(1));
-      expect(plain.campaign_blocker).toBeNull();
+      expect(plain.send_blocker).toBeNull();
       expect(plain.editable_in_vendix).toBe(true);
+    });
+
+    it('reports sent, delivered, read and failed of each template', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_messages.groupBy.mockResolvedValue([
+        { template_name: 'promo_verano', template_language: 'es', status: 'read', _count: { _all: 2 } },
+        { template_name: 'promo_verano', template_language: 'es', status: 'delivered', _count: { _all: 3 } },
+        { template_name: 'promo_verano', template_language: 'es', status: 'sent', _count: { _all: 1 } },
+        { template_name: 'promo_verano', template_language: 'es', status: 'failed', _count: { _all: 4 } },
+        { template_name: 'promo_verano', template_language: 'en', status: 'read', _count: { _all: 9 } },
+      ]);
+      const result = await asStore(() => service.get(1));
+      expect(result.metrics).toEqual({ sent: 6, delivered: 5, read: 2, failed: 4 });
     });
   });
 

@@ -8,16 +8,24 @@ import {
   Patch,
   Post,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { WhatsappTemplatesService } from './whatsapp-templates.service';
 import {
   SaveWhatsappTemplateDto,
+  UploadWhatsappTemplateMediaDto,
   WhatsappTemplatesQueryDto,
 } from './dto/whatsapp-templates.dto';
+import { WA_TEMPLATE_MEDIA_RULES } from './whatsapp-templates';
+
+/** Largest file Meta admits in a header (a PDF document). */
+const MAX_MEDIA_BYTES = WA_TEMPLATE_MEDIA_RULES.DOCUMENT.max_bytes;
 
 /**
  * WhatsApp message templates (QUI-1132). Reads need `store:social_sales:read`
@@ -45,6 +53,20 @@ export class WhatsappTemplatesController {
     return this.response.success(
       await this.service.sync(),
       'Plantillas sincronizadas',
+    );
+  }
+
+  /** Media header file: stored by Vendix and uploaded to Meta for review. */
+  @Post('media')
+  @Permissions('store:social_sales:manage')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_MEDIA_BYTES } }))
+  async uploadMedia(
+    @Body() dto: UploadWhatsappTemplateMediaDto,
+    @UploadedFile() file: Express.Multer.File | undefined,
+  ) {
+    return this.response.success(
+      await this.service.uploadMedia(file, dto.format),
+      'Archivo subido',
     );
   }
 

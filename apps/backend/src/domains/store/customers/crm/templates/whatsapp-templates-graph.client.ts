@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 
 const GRAPH_BASE = 'https://graph.facebook.com';
 const GRAPH_TIMEOUT_MS = 20_000;
+/** A 100 MB document over a slow link still fits. */
+const GRAPH_UPLOAD_TIMEOUT_MS = 180_000;
 const MAX_SYNC_PAGES = 10;
+const GRAPH_HOST = 'graph.facebook.com';
 
 export interface WhatsappGraphCredentials {
   waba_id: string;
@@ -84,8 +87,50 @@ export class WhatsappTemplatesGraphClient {
       const data = Array.isArray(json?.data) ? json.data : [];
       rows.push(...(data as MetaTemplateRow[]));
       url = typeof json?.paging?.next === 'string' ? json.paging.next : null;
+      // The next page carries the token: only ever send it to Meta's Graph host.
+      if (url && !isGraphUrl(url)) url = null;
     }
     return rows;
+  }
+
+  /**
+   * Resumable Upload API: the media of a template header is reviewed by Meta
+   * through an upload handle (`header_handle`), not through a URL.
+   * 1) `POST /{app_id}/uploads` opens a session; 2) `POST /{session}` with the
+   * bytes returns the handle `h`.
+   */
+  async uploadMedia(
+    creds: WhatsappGraphCredentials,
+    appId: string,
+    file: { buffer: Buffer; mimetype: string; filename: string },
+  ): Promise<string> {
+    const params = new URLSearchParams({
+      file_name: file.filename,
+      file_length: String(file.buffer.length),
+      file_type: file.mimetype,
+    });
+    const session = await this.request(
+      creds,
+      `${GRAPH_BASE}/${creds.graph_version}/${appId}/uploads?${params.toString()}`,
+      { method: 'POST' },
+    );
+    const sessionId = typeof session?.id === 'string' ? session.id : '';
+    if (!sessionId.startsWith('upload:')) {
+      throw new WhatsappGraphError('Meta no abrió la sesión de carga del archivo.');
+    }
+    const uploaded = await this.request(
+      creds,
+      `${GRAPH_BASE}/${creds.graph_version}/${sessionId}`,
+      {
+        method: 'POST',
+        headers: { Authorization: `OAuth ${creds.access_token}`, file_offset: '0' },
+        body: file.buffer,
+      },
+      GRAPH_UPLOAD_TIMEOUT_MS,
+    );
+    const handle = typeof uploaded?.h === 'string' ? uploaded.h : '';
+    if (!handle) throw new WhatsappGraphError('Meta no devolvió el identificador del archivo.');
+    return handle;
   }
 
   private async submit(
@@ -108,17 +153,19 @@ export class WhatsappTemplatesGraphClient {
   private async request(
     creds: WhatsappGraphCredentials,
     url: string,
-    init: { method: string; headers?: Record<string, string>; body?: string },
+    init: { method: string; headers?: Record<string, string>; body?: string | Buffer },
+    timeoutMs = GRAPH_TIMEOUT_MS,
   ): Promise<any> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), GRAPH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
     try {
       response = await fetch(url, {
         ...init,
+        body: init.body as BodyInit | undefined,
         headers: {
-          ...(init.headers ?? {}),
           Authorization: `Bearer ${creds.access_token}`,
+          ...(init.headers ?? {}),
         },
         signal: controller.signal,
       });
@@ -140,5 +187,14 @@ export class WhatsappTemplatesGraphClient {
       );
     }
     return json;
+  }
+}
+
+function isGraphUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname === GRAPH_HOST;
+  } catch {
+    return false;
   }
 }

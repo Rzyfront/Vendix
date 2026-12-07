@@ -526,7 +526,10 @@ export class MetaWhatsappInboundService {
       if (count === 0 && typeof name === 'string' && typeof language === 'string') {
         count = (
           await this.prisma.crm_message_templates.updateMany({
-            where: { ...scope, name, language },
+            // A local draft never sent to Meta only shares the name: keep it.
+            // (`submit` stamps `submitted_at` before calling Meta, so a submit
+            // still waiting for Meta's answer does match.)
+            where: { ...scope, name, language, NOT: { status: 'DRAFT', submitted_at: null } },
             data: { ...data, ...(metaId && { meta_template_id: metaId }) },
           })
         ).count;
