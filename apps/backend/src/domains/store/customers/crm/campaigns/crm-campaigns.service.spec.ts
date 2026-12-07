@@ -93,7 +93,10 @@ function setup(options: {
       ),
       findMany: jest.fn().mockResolvedValue([{ id: 8, name: 'Plantilla Octubre' }]),
     },
-    template_assignments: { findMany: jest.fn().mockResolvedValue([]) },
+    template_assignments: {
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
     crm_message_templates: { findMany: jest.fn().mockResolvedValue(options.templates ?? []) },
     store_users: { count: jest.fn().mockResolvedValue(0) },
     social_channels: {
@@ -584,6 +587,25 @@ describe('CrmCampaignsService', () => {
       );
       expect(events.emit).toHaveBeenCalledWith(CRM_CAMPAIGN_DISPATCH_EVENT, { campaign_id: 61 });
       expect(prisma.crm_campaigns.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('a launch sends the same email template as its prepared campaign (QUI-1131)', async () => {
+      const { service, prisma, assignments } = setup();
+      prisma.template_assignments.findMany.mockResolvedValue([{ scope_ref: '50', template_id: 9 }]);
+      prisma.crm_campaigns.create.mockResolvedValueOnce({ id: 61 });
+      prisma.crm_campaigns.findFirst
+        .mockResolvedValueOnce(prepared())
+        .mockResolvedValue(draft({ id: 61, launched_from_id: 50, segment_id: 4, segment_ids: [4, 5] }));
+
+      await asStore(() => service.launch(50, { segment_ids: [4, 5], confirm_estimated_cost: 0.015 }));
+
+      expect(assignments.upsert).toHaveBeenCalledWith({
+        scope: 'campaign',
+        scope_ref: '61',
+        channel: 'email',
+        template_id: 9,
+        enabled: true,
+      });
     });
 
     it('schedules a launch for later, so it can still be cancelled before it leaves', async () => {
