@@ -1151,7 +1151,7 @@ export class ServiceSessionPageComponent {
       .subscribe({
         next: (prepared) => {
           if (prepared?.deposit_covers_all) {
-            // Nothing to collect: confirm closing the account with the deposit.
+            // Nothing to collect (P2-2): the modal keeps the session open unless the cashier confirms «Liquidar y cerrar».
             this.preparingCharge.set(false);
             this.showDepositCoversModal.set(true);
             return;

@@ -30,7 +30,8 @@ import {
 
 /**
  * "El anticipo cubre toda la cuenta" (S4): replaces the payment modal when `prepare-charge` says the
- * deposit pays everything. Confirming settles the deposit (leftover policy) and closes the session.
+ * deposit pays everything. It never closes on its own (P2-2): the cashier either keeps the session
+ * open («Seguir con la atención») or explicitly chooses «Liquidar y cerrar» and confirms it.
  */
 @Component({
   selector: 'app-session-deposit-covers-modal',
@@ -53,6 +54,10 @@ import {
         <div class="space-y-3">
           <p class="text-sm text-[var(--color-text-primary)]">
             El anticipo recibido alcanza para pagar la cuenta: no hay nada por cobrar.
+          </p>
+          <p class="text-xs text-[var(--color-text-secondary)]">
+            La atención sigue abierta. Si el cliente continúa, sigue con la atención y el anticipo cubrirá los
+            próximos consumos. Liquida y cierra solo cuando el cliente termina.
           </p>
           <p class="text-sm text-[var(--color-text-primary)]">
             Sobrante del anticipo: <strong class="font-mono">{{ leftover() | currency }}</strong>
@@ -85,11 +90,25 @@ import {
         </div>
       }
 
+      @if (confirming()) {
+        <div class="mt-3 p-3 rounded-lg border border-[var(--color-warning)] bg-[var(--color-surface)]">
+          <p class="text-sm font-semibold text-[var(--color-text-primary)]">¿Liquidar el anticipo y cerrar la atención?</p>
+          <p class="text-xs text-[var(--color-text-secondary)] mt-1">
+            La atención termina ahora y el sobrante se aplica como elegiste. Ya no se podrán agregar consumos.
+          </p>
+        </div>
+      }
+
       <div slot="footer" class="flex flex-wrap items-center justify-end gap-2.5">
-        <app-button variant="outline" [disabled]="submitting()" (clicked)="isOpen.set(false)">Volver</app-button>
-        <app-button variant="primary" [loading]="submitting()" [disabled]="loading() || !!error()" (clicked)="confirm()">
-          Cerrar la cuenta
-        </app-button>
+        @if (confirming()) {
+          <app-button variant="outline" [disabled]="submitting()" (clicked)="confirming.set(false)">No, volver</app-button>
+          <app-button variant="primary" [loading]="submitting()" (clicked)="confirm()">Sí, liquidar y cerrar</app-button>
+        } @else {
+          <app-button variant="outline" [disabled]="submitting()" (clicked)="isOpen.set(false)">Seguir con la atención</app-button>
+          <app-button variant="primary" [disabled]="loading() || !!error()" (clicked)="askConfirm()">
+            Liquidar y cerrar
+          </app-button>
+        }
       </div>
     </app-modal>
   `,
@@ -109,6 +128,8 @@ export class SessionDepositCoversModalComponent {
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
   readonly submitting = signal(false);
+  /** Second step of «Liquidar y cerrar»: nothing is settled or closed until the cashier confirms. */
+  readonly confirming = signal(false);
   private readonly preview = signal<SessionSettlementPreview | null>(null);
   readonly leftoverAction = signal<LeftoverAction>('credit');
   readonly methodId = signal<number | null>(null);
@@ -144,9 +165,19 @@ export class SessionDepositCoversModalComponent {
     if (action === 'refund') this.loadMethods();
   }
 
+  askConfirm(): void {
+    if (this.loading() || this.error() || !this.preview()) return;
+    const refund = this.choosesLeftover() && this.leftoverAction() === 'refund';
+    if (refund && !this.choices().some((c) => c.id === this.methodId())) {
+      this.toast.error('Selecciona el medio con el que se devuelve el sobrante.');
+      return;
+    }
+    this.confirming.set(true);
+  }
+
   confirm(): void {
     const preview = this.preview();
-    if (this.submitting() || !preview) return;
+    if (this.submitting() || !preview || !this.confirming()) return;
     // Already settled (a previous attempt settled but the close failed): only the close is left.
     if (preview.already_settled) {
       this.submitting.set(true);
@@ -184,6 +215,7 @@ export class SessionDepositCoversModalComponent {
       .subscribe({
         next: () => {
           this.submitting.set(false);
+          this.confirming.set(false);
           this.isOpen.set(false);
           this.closed.emit();
         },
@@ -197,6 +229,7 @@ export class SessionDepositCoversModalComponent {
   private open(): void {
     this.requestId = newDepositRequestId();
     this.preview.set(null);
+    this.confirming.set(false);
     this.error.set(null);
     this.leftoverAction.set('credit');
     this.methodId.set(null);
