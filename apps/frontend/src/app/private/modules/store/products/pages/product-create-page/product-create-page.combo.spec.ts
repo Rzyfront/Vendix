@@ -17,6 +17,7 @@ interface ComboRules {
     combo_items?: Array<{ product_id: number; quantity: number }>;
   };
   isUntouchedLegacyCombo(): boolean;
+  syncComboInventoryTracking(isCombo: boolean): void;
 }
 
 describe('ProductCreatePageComponent · combos (QUI-432)', () => {
@@ -63,5 +64,25 @@ describe('ProductCreatePageComponent · combos (QUI-432)', () => {
     expect(
       build({ restaurant: false, rows: [{ product_id: null, quantity: 1 }] }).isUntouchedLegacyCombo(),
     ).toBe(false);
+  });
+
+  it('unchecking «combo» gives back the «Controlar inventario» it had (P3-3)', () => {
+    let track = true;
+    const page = Object.create(ProductCreatePageComponent.prototype) as ComboRules;
+    Object.assign(page, {
+      isRestaurant: () => false,
+      trackInventoryBeforeCombo: null,
+      productForm: {
+        get: (name: string) =>
+          name === 'is_combo'
+            ? { dirty: true }
+            : { get value() { return track; }, setValue: (v: boolean) => (track = v) },
+      },
+    });
+
+    page.syncComboInventoryTracking(true);
+    expect(track).toBe(false);
+    page.syncComboInventoryTracking(false);
+    expect(track).toBe(true);
   });
 });

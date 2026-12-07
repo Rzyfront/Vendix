@@ -1274,6 +1274,105 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
     expect(row.order_items[0].inventory_committed).toBe(true);
   });
 
+  it('an online combo whose components were reserved at checkout is delivered consuming those reservations (no stall)', async () => {
+    setup();
+    // Checkout reserved 2 burgers + 4 sodas under ('order', 1): the available
+    // stock is 0 for both, but the reservation belongs to this very order.
+    levels = { [COMBO]: 0, [BURGER]: 0, [SODA]: 0 };
+    txMock.stock_reservations.findMany.mockImplementation(async ({ where }: any) =>
+      where.product_id === BURGER
+        ? [{ location_id: 3, quantity: 2 }]
+        : where.product_id === SODA
+          ? [{ location_id: 3, quantity: 4 }]
+          : [],
+    );
+    stockLevelManagerMock.releaseReservationQuantity.mockImplementation(
+      async (_t: string, _id: number, productId: number, _v: unknown, qty: number) => {
+        // Consuming the reservation frees the units for this commit.
+        if (productId === BURGER || productId === SODA) levels[productId] += qty;
+        return qty;
+      },
+    );
+
+    await expect(service.commitOrderDelivery(1, OPTS, txMock)).resolves.toMatchObject({
+      committedItemCount: 1,
+    });
+    expect(stockLevelManagerMock.releaseReservationQuantity).toHaveBeenCalledWith(
+      'order', 1, BURGER, null, 2, 'consumed', txMock, expect.anything(),
+    );
+    expect(stockLevelManagerMock.releaseReservationQuantity).toHaveBeenCalledWith(
+      'order', 1, SODA, null, 4, 'consumed', txMock, expect.anything(),
+    );
+    expect(deductions()).toEqual([
+      [BURGER, -2],
+      [SODA, -4],
+    ]);
+  });
+
+  describe('remisión (dispatch note)', () => {
+    const leafItem = (id: number, name: string, quantity: number) => ({
+      component_product_id: id, quantity, waste_percent: 0, waste_mode: 'percent', waste_absolute: 0,
+      component_product: {
+        id, name, track_inventory: true, product_type: 'physical', is_batch_produced: false,
+      },
+    });
+    const setupDispatch = (industries: string[]) => {
+      setup(industries);
+      txMock.stores = {
+        findUnique: jest.fn().mockResolvedValue({ industries }),
+        findFirst: jest.fn().mockResolvedValue({ industries }),
+      };
+      txMock.products.findMany = jest.fn(async ({ where }: any) => {
+        if (where.is_combo === true) return [{ id: COMBO }];
+        if (where.id.in.includes(COMBO)) {
+          return [{ id: COMBO, name: 'Combo desayuno', track_inventory: false, product_type: 'physical', is_combo: true }];
+        }
+        return [];
+      });
+      txMock.recipes.findMany = jest.fn(async ({ where }: any) =>
+        where.product_id.in.includes(COMBO)
+          ? [{
+              product_id: COMBO, yield_quantity: 1, waste_percent: 0,
+              items: [leafItem(BURGER, 'Hamburguesa', 1), leafItem(SODA, 'Gaseosa', 2)],
+            }]
+          : [],
+      );
+      txMock.product_variants = { findMany: jest.fn().mockResolvedValue([]) };
+    };
+    const note = {
+      id: 77, store_id: 7, order_id: 1, sales_order_id: null, dispatch_location_id: 3,
+      dispatch_note_items: [
+        { product_id: COMBO, product_variant_id: null, dispatched_quantity: 2, location_id: null },
+      ],
+    };
+
+    it('delivering a combo by remisión deducts its included products and claims the order line once', async () => {
+      setupDispatch(['retail']);
+
+      const result = await service.commitDispatchDelivery(note, OPTS, txMock);
+
+      expect(deductions()).toEqual([
+        [BURGER, -2],
+        [SODA, -4],
+      ]);
+      expect(result).toEqual({ totalCost: 10, committedItemCount: 1 });
+      expect(row.order_items[0].inventory_committed).toBe(true);
+
+      stockLevelManagerMock.updateStock.mockClear();
+      await service.commitDispatchDelivery(note, OPTS, txMock);
+      expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
+    });
+
+    it('restaurants keep today’s remisión behavior (the combo line is not exploded)', async () => {
+      setupDispatch(['restaurant']);
+
+      await service.commitDispatchDelivery(note, OPTS, txMock);
+
+      expect(txMock.recipes.findMany).not.toHaveBeenCalled();
+      expect(deductions()).toEqual([]);
+    });
+  });
+
   it('a second commit of the same combo never deducts the components twice', async () => {
     setup();
     await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });

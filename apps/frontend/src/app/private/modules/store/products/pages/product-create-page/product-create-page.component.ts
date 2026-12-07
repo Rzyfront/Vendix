@@ -772,6 +772,11 @@ export class ProductCreatePageComponent {
   /** Lo que se cargó del backend: en edición solo se reenvía si cambió. */
   private comboItemsSnapshot = '[]';
   /**
+   * QUI-432: «Controlar inventario» antes de que el usuario marcara «combo»,
+   * para devolverlo si lo desmarca. `null` = no hay nada que restaurar.
+   */
+  private trackInventoryBeforeCombo: boolean | null = null;
+  /**
    * Dónde se produce: visible para productos producidos en lote en tiendas
    * con manufactura. Restaurante puro no lo ve (todo va a Cocina, como antes).
    */
@@ -2545,17 +2550,7 @@ export class ProductCreatePageComponent {
     this.productForm
       .get('is_combo')
       ?.valueChanges.pipe(takeUntilDestroyed())
-      .subscribe((isCombo) => {
-        // Solo ante un cambio del usuario (control `dirty`): cargar un combo
-        // existente con `patchValue` nunca apaga su inventario en silencio.
-        if (
-          isCombo &&
-          !this.isRestaurant() &&
-          this.productForm.get('is_combo')?.dirty
-        ) {
-          this.productForm.get('track_inventory')?.setValue(false);
-        }
-      });
+      .subscribe((isCombo) => this.syncComboInventoryTracking(!!isCombo));
 
     // F4 — Gate "no responsable de IVA": si el comercio no es responsable y el
     // usuario agrega una categoría IVA, revertimos el cambio (emitEvent:false
@@ -5203,6 +5198,24 @@ export class ProductCreatePageComponent {
    * fuera de restaurante. En restaurante los componentes siguen viniendo de
    * Recetas (cocina, permisos `store:recipes:*`): nada cambia allí.
    */
+  /**
+   * QUI-432: fuera de restaurante, marcar «combo» apaga «Controlar inventario»
+   * (su stock son sus productos incluidos) y desmarcarlo lo devuelve como
+   * estaba. Solo ante un cambio del usuario (control `dirty`): cargar un combo
+   * existente con `patchValue` nunca toca su inventario.
+   */
+  syncComboInventoryTracking(isCombo: boolean): void {
+    if (this.isRestaurant() || !this.productForm.get('is_combo')?.dirty) return;
+    const trackInventory = this.productForm.get('track_inventory');
+    if (isCombo) {
+      this.trackInventoryBeforeCombo = trackInventory?.value !== false;
+      trackInventory?.setValue(false);
+    } else if (this.trackInventoryBeforeCombo !== null) {
+      trackInventory?.setValue(this.trackInventoryBeforeCombo);
+      this.trackInventoryBeforeCombo = null;
+    }
+  }
+
   usesComboEditor(formValue: { is_combo?: boolean; is_ingredient?: boolean }): boolean {
     return (
       !!formValue.is_combo &&

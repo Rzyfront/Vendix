@@ -8304,11 +8304,6 @@ export const ErrorCodes = {
       'Este producto se usa como insumo en una receta, así que no admite variantes. Quítalo de las recetas que lo consumen antes de variantizarlo.',
   },
   /**
-   * Recetas por variante (yield variantizado): si el producto tiene variantes,
-   * la receta EXIGE variante — nunca se crea sobre la base. Molde:
-   * `RECIPE_COMPONENT_HAS_VARIANTS` (misma mitad del invariante, lado yield).
-   */
-  /**
    * QUI-432: in restaurants a combo's components are its kitchen recipe and
    * are edited only from Recetas (recipes permissions + restaurant gate), never
    * through `combo_items` on the product endpoints.
@@ -8335,6 +8330,11 @@ export const ErrorCodes = {
     devMessage:
       'Un producto que exige número de serie no puede incluirse en un combo.',
   },
+  /**
+   * Recetas por variante (yield variantizado): si el producto tiene variantes,
+   * la receta EXIGE variante — nunca se crea sobre la base. Molde:
+   * `RECIPE_COMPONENT_HAS_VARIANTS` (misma mitad del invariante, lado yield).
+   */
   RECIPE_VARIANT_REQUIRED: {
     code: 'RECIPE_VARIANT_REQUIRED',
     httpStatus: 422,

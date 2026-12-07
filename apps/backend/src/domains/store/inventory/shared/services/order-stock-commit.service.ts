@@ -26,6 +26,7 @@ import {
   expandProduction,
 } from '../../../kitchen-fire/addon-consumption';
 import { StockValidatorService } from './stock-validator.service';
+import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
 
 /**
  * Options that drive a single delivery-commit run. The same contract is shared
@@ -841,10 +842,22 @@ export class OrderStockCommitService {
             track_inventory: true,
             product_type: true,
             name: true,
+            is_combo: true,
           },
         })
       : [];
     const productMap = new Map<number, any>(products.map((p) => [p.id, p]));
+
+    // QUI-432 — outside restaurants a combo delivered by remisión deducts the
+    // products it includes, exactly like the order commit does.
+    const comboLeavesById: Map<number, ComboLeaf[]> =
+      !isRestaurant && dispatchNote.store_id
+        ? await loadComboLeaves(
+            db,
+            dispatchNote.store_id,
+            products.filter((p: any) => p.is_combo === true).map((p: any) => p.id),
+          )
+        : new Map();
 
     // Batch-load variant tracking override/name — a variant can flip
     // effective tracking independently of its product (`vendix-product-variants`).
@@ -902,6 +915,25 @@ export class OrderStockCommitService {
           ? variantMap.get(item.product_variant_id)
           : undefined;
       const matched = orderItemMatcher ? orderItemMatcher(item) : undefined;
+
+      const comboLeaves = comboLeavesById.get(item.product_id);
+      if (comboLeaves) {
+        const combo = await this.commitDispatchComboLine(
+          item,
+          matched,
+          comboLeaves,
+          product?.name ?? null,
+          dispatchNote,
+          opts,
+          reservationRefType,
+          reservationRefId,
+          tx,
+        );
+        totalCost += combo.cost;
+        if (combo.committed) committedItemCount++;
+        continue;
+      }
+
       const effectiveTracking =
         variantRow?.track_inventory_override ??
         product?.track_inventory ??
@@ -961,6 +993,78 @@ export class OrderStockCommitService {
     );
 
     return { totalCost, committedItemCount };
+  }
+
+  /**
+   * QUI-432 — a combo line of a remisión (store that is not a restaurant):
+   * the linked order line is claimed once (`inventory_committed`), then each
+   * included product goes through {@link processLine} with the remisión's
+   * location and reservation reference, so a reservation taken at the online
+   * checkout is consumed and the oversell policy, allocation and costing are
+   * those of a normal line. A standalone remisión (no order line) keeps the
+   * listener-side idempotency, like any other line.
+   */
+  private async commitDispatchComboLine(
+    item: any,
+    matched: any,
+    leaves: ComboLeaf[],
+    comboName: string | null,
+    dispatchNote: any,
+    opts: CommitOpts,
+    reservationRefType: ReservationRefType,
+    reservationRefId: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{ cost: number; committed: boolean }> {
+    const skipped = { cost: 0, committed: false };
+    if (
+      matched &&
+      (matched.cancelled_at != null ||
+        matched.inventory_committed === true ||
+        matched.inventory_consumed_at_fire === true)
+    ) {
+      return skipped;
+    }
+    const units = resolveLineStockUnits(
+      item.dispatched_quantity,
+      matched?.quantity,
+      matched?.stock_units_consumed,
+    );
+    if (!(Number(units) > 0)) return skipped;
+
+    if (matched?.id != null) {
+      const db: any = tx ?? this.prisma;
+      const claimed = await db.order_items.updateMany({
+        where: { id: matched.id, inventory_committed: false },
+        data: { inventory_committed: true, inventory_committed_at: new Date() },
+      });
+      if (claimed.count === 0) return skipped;
+    }
+
+    let cost = 0;
+    for (const leaf of leaves) {
+      const res = await this.processLine(
+        {
+          product_id: leaf.product_id,
+          product_variant_id: undefined,
+          quantity: Number((leaf.quantity * Number(units)).toFixed(6)),
+          track_inventory: leaf.track_inventory,
+          product_type: leaf.product_type,
+          product_name: leaf.name,
+          order_item_id: matched?.id ?? null,
+          skip_claim: true,
+          location_id_override:
+            item.location_id ?? dispatchNote.dispatch_location_id ?? null,
+        },
+        { ...opts, reason: `${opts.reason} · combo ${comboName ?? item.product_id}` },
+        reservationRefType,
+        reservationRefId,
+        false,
+        dispatchNote.store_id,
+        tx,
+      );
+      cost += res.cost;
+    }
+    return { cost, committed: true };
   }
 
   // ─── PER-LINE ENGINE ────────────────────────────────────────
