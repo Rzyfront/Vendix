@@ -27,6 +27,7 @@ import type {
   TransferPickerRow,
   TransferProductSearchFn,
 } from './quick-move/transfer-draft';
+import { extractApiError } from '../../../../../shared/utils/http-error.util';
 import {
   StockTransfer,
   TransferStats,
@@ -264,7 +265,7 @@ loadStats(): void {
         },
         error: (err) => {
           this.toastService.error(
-            err.message || 'Error al mover el inventario',
+            extractApiError(err).message ?? 'Error al mover el inventario',
           );
           this.isSubmitting.set(false);
         },
@@ -348,7 +349,7 @@ loadStats(): void {
         },
         error: (err) => {
           this.isSubmitting.set(false);
-          this.toastService.error(err.message || 'Error al despachar');
+          this.toastService.error(extractApiError(err).message ?? 'Error al despachar');
         },
       });
   }
@@ -370,7 +371,7 @@ loadStats(): void {
         },
         error: (err) => {
           this.isSubmitting.set(false);
-          this.toastService.error(err.message || 'Error al cerrar como pérdida');
+          this.toastService.error(extractApiError(err).message ?? 'Error al cerrar como pérdida');
         },
       });
   }
@@ -395,7 +396,7 @@ loadStats(): void {
         },
         error: (err) => {
           this.toastService.error(
-            err.message || 'Error al crear transferencia',
+            extractApiError(err).message ?? 'Error al crear transferencia',
           );
           this.isSubmitting.set(false);
         }});
@@ -417,7 +418,7 @@ loadStats(): void {
         },
         error: (err) => {
           this.toastService.error(
-            err.message || 'Error al crear y completar transferencia',
+            extractApiError(err).message ?? 'Error al crear y completar transferencia',
           );
           this.isSubmitting.set(false);
         }});
@@ -443,7 +444,7 @@ loadStats(): void {
           this.refresh();
         },
         error: (err) => {
-          this.toastService.error(err.message || 'Error al aprobar');
+          this.toastService.error(extractApiError(err).message ?? 'Error al aprobar');
           this.isSubmitting.set(false);
         }});
   }
@@ -473,7 +474,7 @@ loadStats(): void {
           this.refresh();
         },
         error: (err) => {
-          this.toastService.error(err.message || 'Error al completar');
+          this.toastService.error(extractApiError(err).message ?? 'Error al completar');
           this.isSubmitting.set(false);
         }});
   }
@@ -497,7 +498,7 @@ loadStats(): void {
           this.refresh();
         },
         error: (err) =>
-          this.toastService.error(err.message || 'Error al cancelar')});
+          this.toastService.error(extractApiError(err).message ?? 'Error al cancelar')});
   }
 
   async onDelete(transfer: StockTransfer): Promise<void> {
@@ -518,7 +519,7 @@ loadStats(): void {
           this.refresh();
         },
         error: (err) =>
-          this.toastService.error(err.message || 'Error al eliminar')});
+          this.toastService.error(extractApiError(err).message ?? 'Error al eliminar')});
   }
 
   private refresh(): void {

@@ -164,6 +164,7 @@ import {
 import { PriceTierCacheService } from '../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../price-tiers/interfaces';
 import { formatPosDateTime } from './utils/pos-date-time.util';
+import { extractApiError } from '../../../../shared/utils/http-error.util';
 
 const DEFAULT_CART_SUMMARY: CartSummary = {
   subtotal: 0,
@@ -2355,7 +2356,7 @@ export class PosComponent {
       error: (err: any) => {
         this.loading.set(false);
         this.toastService.error(
-          err?.error?.message || 'Error al crear cotización',
+          extractApiError(err).message ?? 'Error al crear cotización',
         );
       },
     });

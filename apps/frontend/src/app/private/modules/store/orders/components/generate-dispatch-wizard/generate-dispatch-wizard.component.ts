@@ -41,6 +41,7 @@ import { FleetService } from '../../../fleet/services/fleet.service';
 import { LocationsService } from '../../../inventory/services/locations.service';
 import { Vehicle, CreateVehicleDto } from '../../../fleet/interfaces/vehicle.interface';
 import { VehicleFormModalComponent } from '../../../fleet/components/vehicle-form-modal/vehicle-form-modal.component';
+import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 
 /** Per-item editable row state for step 1. */
 interface DispatchItemRow {
@@ -470,7 +471,7 @@ export class GenerateDispatchWizardComponent {
         },
         error: (err) => {
           this.savingVehicle.set(false);
-          this.toast.error(err.message || 'Error al crear el vehículo');
+          this.toast.error(extractApiError(err).message ?? 'Error al crear el vehículo');
         },
       });
   }

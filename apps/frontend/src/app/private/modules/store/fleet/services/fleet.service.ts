@@ -28,9 +28,7 @@ export class FleetService {
     const url = `${this.apiUrl}/store/vehicles?${params.toString()}`;
     return this.http.get<any>(url).pipe(
       map((r) => r.data || r),
-      catchError((error) =>
-        throwError(() => new Error(this.extractErrorMessage(error))),
-      ),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -38,9 +36,7 @@ export class FleetService {
     const url = `${this.apiUrl}/store/vehicles/${id}`;
     return this.http.get<any>(url).pipe(
       map((r) => r.data || r),
-      catchError((error) =>
-        throwError(() => new Error(this.extractErrorMessage(error))),
-      ),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -48,9 +44,7 @@ export class FleetService {
     const url = `${this.apiUrl}/store/vehicles`;
     return this.http.post<any>(url, dto).pipe(
       map((r) => r.data || r),
-      catchError((error) =>
-        throwError(() => new Error(this.extractErrorMessage(error))),
-      ),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -58,9 +52,7 @@ export class FleetService {
     const url = `${this.apiUrl}/store/vehicles/${id}`;
     return this.http.patch<any>(url, dto).pipe(
       map((r) => r.data || r),
-      catchError((error) =>
-        throwError(() => new Error(this.extractErrorMessage(error))),
-      ),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -68,13 +60,7 @@ export class FleetService {
     const url = `${this.apiUrl}/store/vehicles/${id}`;
     return this.http.delete<any>(url).pipe(
       map(() => undefined),
-      catchError((error) =>
-        throwError(() => new Error(this.extractErrorMessage(error))),
-      ),
+      catchError((error) => throwError(() => error)),
     );
-  }
-
-  private extractErrorMessage(error: any): string {
-    return error?.error?.message || error?.message || 'Error desconocido';
   }
 }
