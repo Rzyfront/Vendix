@@ -5669,6 +5669,19 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Una de las reglas del concepto no es válida.',
   },
+  // FF3 (QUI-1110): copiar la configuración de otro año.
+  EXOGENOUS_COPY_SAME_YEAR: {
+    code: 'EXOGENOUS_COPY_SAME_YEAR',
+    httpStatus: 422,
+    devMessage:
+      'Elige un año de origen distinto al año que estás configurando.',
+  },
+  EXOGENOUS_COPY_SOURCE_EMPTY: {
+    code: 'EXOGENOUS_COPY_SOURCE_EMPTY',
+    httpStatus: 404,
+    devMessage:
+      'El año de origen no tiene formatos configurados para copiar.',
+  },
   EXOGENOUS_FISCAL_ENTITY_MISSING: {
     code: 'EXOGENOUS_FISCAL_ENTITY_MISSING',
     httpStatus: 409,

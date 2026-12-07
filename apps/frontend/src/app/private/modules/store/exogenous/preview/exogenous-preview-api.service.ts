@@ -9,6 +9,12 @@ import {
   ExogenousPreview,
   ExogenousPreviewScope,
 } from './exogenous-preview.interface';
+import {
+  ExogenousConfigDetail,
+  ExogenousCopyResult,
+  ExogenousHistoryEntry,
+  ExogenousRule,
+} from '../config/exogenous-config.interface';
 
 interface ApiEnvelope<T> {
   success: boolean;
@@ -57,6 +63,66 @@ export class ExogenousPreviewApiService {
     return this.http.post<ApiEnvelope<unknown>>(
       `${this.base(scope)}/config/${year}/${format_code}`,
       {},
+      { params: this.params(store_id) },
+    );
+  }
+
+  /** FF3 (QUI-1110): configuración del formato con su plantilla y sus reglas. */
+  getConfig(scope: ExogenousPreviewScope, year: number, format_code: string, store_id: string | null) {
+    return this.http.get<ApiEnvelope<ExogenousConfigDetail>>(
+      `${this.base(scope)}/config/${year}/${format_code}`,
+      { params: this.params(store_id) },
+    );
+  }
+
+  updateConcept(
+    scope: ExogenousPreviewScope,
+    year: number,
+    format_code: string,
+    concept_code: string,
+    rules: ExogenousRule[],
+    store_id: string | null,
+  ) {
+    return this.http.put<ApiEnvelope<unknown>>(
+      `${this.base(scope)}/config/${year}/${format_code}/concepts/${concept_code}`,
+      { rules },
+      { params: this.params(store_id) },
+    );
+  }
+
+  restoreConcept(
+    scope: ExogenousPreviewScope,
+    year: number,
+    format_code: string,
+    concept_code: string,
+    store_id: string | null,
+  ) {
+    return this.http.post<ApiEnvelope<unknown>>(
+      `${this.base(scope)}/config/${year}/${format_code}/concepts/${concept_code}/restore`,
+      {},
+      { params: this.params(store_id) },
+    );
+  }
+
+  restoreFormat(scope: ExogenousPreviewScope, year: number, format_code: string, store_id: string | null) {
+    return this.http.post<ApiEnvelope<unknown>>(
+      `${this.base(scope)}/config/${year}/${format_code}/restore`,
+      {},
+      { params: this.params(store_id) },
+    );
+  }
+
+  copyFromYear(scope: ExogenousPreviewScope, year: number, source_year: number, store_id: string | null) {
+    return this.http.post<ApiEnvelope<ExogenousCopyResult>>(
+      `${this.base(scope)}/config/${year}/copy-from/${source_year}`,
+      {},
+      { params: this.params(store_id) },
+    );
+  }
+
+  history(scope: ExogenousPreviewScope, year: number, format_code: string, store_id: string | null) {
+    return this.http.get<ApiEnvelope<ExogenousHistoryEntry[]>>(
+      `${this.base(scope)}/config/${year}/${format_code}/history`,
       { params: this.params(store_id) },
     );
   }
