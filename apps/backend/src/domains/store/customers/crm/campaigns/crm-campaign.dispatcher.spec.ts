@@ -192,7 +192,7 @@ describe('CrmCampaignDispatcher', () => {
     );
   });
 
-  it('with an email template: one message per eligible recipient and no plain-text footer (the worker adds the HTML one)', async () => {
+  it('with an email template: one message per eligible recipient, still with the plain-text unsubscribe footer (never sent without it)', async () => {
     // The segment has 3 customers, one opted out: the audience only has 2.
     const mail = setup({
       row: campaign({ channel: 'email', subject: 'Hola', body: 'Plantilla Octubre' }),
@@ -211,7 +211,9 @@ describe('CrmCampaignDispatcher', () => {
     );
     expect(mail.prisma.crm_messages.create).toHaveBeenCalledTimes(2);
     for (const [call] of mail.prisma.crm_messages.create.mock.calls) {
-      expect(call.data.body).toBe('Plantilla Octubre');
+      expect(call.data.body).toMatch(
+        /^Plantilla Octubre\n\n—\nSi no quieres recibir más correos de esta tienda, date de baja aquí: https:\/\/vendix\.com\/api\/public\/crm\/unsubscribe\?t=/,
+      );
       expect(call.data.subject).toBe('Hola');
     }
     expect(mail.outbound.enqueue).toHaveBeenCalledTimes(2);

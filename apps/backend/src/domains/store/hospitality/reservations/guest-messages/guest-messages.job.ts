@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
@@ -28,6 +29,7 @@ const RESERVATION_SELECT = {
   arrival_date: true,
   departure_date: true,
   precheckin_completed_at: true,
+  customer_id: true,
   customer: { select: { email: true, first_name: true, last_name: true } },
   store: { select: { name: true } },
   rooms: {
@@ -93,6 +95,7 @@ export class LodgingGuestMessagesJob {
     private readonly precheckin: LodgingPrecheckinService,
     private readonly stayReview: LodgingStayReviewService,
     private readonly storeContextRunner: StoreContextRunner,
+    @Optional() private readonly templates?: TemplateDispatchService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
@@ -307,6 +310,23 @@ export class LodgingGuestMessagesJob {
       const precheckin_url =
         key === 'pre_arrival' && !precheckin_done ? await this.precheckinUrl(reservation.id) : null;
       if (manual && !precheckin_url) throw new Error('online check-in link unavailable');
+      // QUI-1131: template assigned and switched on → it replaces the fixed email.
+      const templated = await this.templates?.dispatchAutomaticEmail({
+        storeId: store_id,
+        key: `lodging_guest_${key}`,
+        recipient: { customer_id: reservation.customer_id, email: to },
+        context: {
+          customer_id: reservation.customer_id,
+          extra: {
+            booking: {
+              number: reservation.reservation_number,
+              service: reservation.rooms.map((room) => room.unit_type.name).join(', '),
+              date: arrival,
+            },
+          },
+        },
+      });
+      if (templated) return 1;
       const message = guestMessageEmail(key, {
         guest_name: reservation.customer.first_name?.trim() || 'Hola',
         store_name: reservation.store?.name ?? 'el hotel',

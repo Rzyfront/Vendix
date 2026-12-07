@@ -41,11 +41,12 @@ interface WizardInternals {
   name: WritableSignal<string>;
   subject: WritableSignal<string>;
   body: WritableSignal<string>;
-  emailMode: WritableSignal<'text' | 'template'>;
+  emailMode: Signal<'text' | 'template'>;
   templateId: WritableSignal<number | null>;
+  couponId: WritableSignal<number | null>;
+  coupons: Signal<Array<{ id: number; code: string; name: string }>>;
   contentValid: Signal<boolean>;
-  setEmailMode(mode: 'text' | 'template'): void;
-  selectTemplate(id: number | null): void;
+  onTemplateAssignment(values: Array<{ channel: 'email'; template_id: number | null; enabled: boolean }>): void;
   sendTest(): Promise<void>;
   goToReview(): Promise<void>;
 }
@@ -68,7 +69,9 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
       'emailTemplates',
       'sendCampaignTestEmail',
       'estimateCampaign',
+      'activeCoupons',
     ]);
+    api.activeCoupons.and.returnValue(of([{ id: 77, code: 'NAVIDAD20', name: 'Navidad' }]));
     api.emailTemplates.and.returnValue(of(TEMPLATES));
     api.sendCampaignTestEmail.and.returnValue(of({ sent_to: 'owner@shop.co' }));
     api.estimateCampaign.and.returnValue(of(ESTIMATE));
@@ -109,35 +112,65 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
     });
   });
 
-  it('with «Plantilla de correo» it lists the templates, prefills the editable subject and estimates with the template id', async () => {
-    wizard().setEmailMode('template');
+  const choose = (template_id: number | null, enabled: boolean) =>
+    wizard().onTemplateAssignment([{ channel: 'email', template_id, enabled }]);
+
+  it('uses the shared <app-template-assignment> with its switch for the campaign template', async () => {
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="template-assignment"]')).not.toBeNull();
+    expect(el.textContent).toContain('Plantilla de correo');
+  });
+
+  it('switch on: prefills the editable subject, offers the coupon and estimates with the template, switch and coupon', async () => {
+    choose(8, true);
     await settle();
     expect(api.emailTemplates).toHaveBeenCalledTimes(1);
-    expect(wizard().contentValid()).toBeFalse();
-
-    wizard().selectTemplate(8);
+    expect(wizard().emailMode()).toBe('template');
     expect(wizard().subject()).toBe('Hola {{customer.first_name}}');
     expect(wizard().contentValid()).toBeTrue();
+    expect(wizard().coupons().map((c) => c.code)).toEqual(['NAVIDAD20']);
     wizard().subject.set('Tu bienvenida');
+    wizard().couponId.set(77);
 
     await wizard().goToReview();
     expect(api.estimateCampaign).toHaveBeenCalledWith({
       segment_id: 4,
       channel: 'email',
       email_template_id: 8,
+      email_template_enabled: true,
       subject: 'Tu bienvenida',
+      coupon_id: 77,
     });
     await settle();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Bienvenida');
   });
 
-  it('«Enviarme una prueba» sends the chosen template and tells where it went', async () => {
-    wizard().setEmailMode('template');
+  it('template chosen but switch off: the campaign sends its plain text, as before', async () => {
+    choose(8, false);
     await settle();
+    expect(wizard().emailMode()).toBe('text');
+    wizard().subject.set('Hola');
+    expect(wizard().contentValid()).toBeFalse();
+    wizard().body.set('Texto');
+    expect(wizard().contentValid()).toBeTrue();
+    await wizard().goToReview();
+    expect(api.estimateCampaign).toHaveBeenCalledWith({
+      segment_id: 4,
+      channel: 'email',
+      email_template_id: 8,
+      email_template_enabled: false,
+      subject: 'Hola',
+      body: 'Texto',
+    });
+  });
+
+  it('«Enviarme una prueba» sends the chosen template and tells where it went', async () => {
     await wizard().sendTest();
     expect(api.sendCampaignTestEmail).not.toHaveBeenCalled();
 
-    wizard().selectTemplate(9);
+    choose(9, true);
+    await settle();
     await wizard().sendTest();
     expect(api.sendCampaignTestEmail).toHaveBeenCalledWith(9);
     expect(toast.success).toHaveBeenCalledWith(jasmine.stringContaining('owner@shop.co'));

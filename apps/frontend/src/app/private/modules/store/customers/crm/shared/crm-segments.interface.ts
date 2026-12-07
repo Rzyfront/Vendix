@@ -132,8 +132,19 @@ export interface CampaignContentInput {
   template?: CampaignTemplateInput;
   body?: string;
   subject?: string;
-  /** Email only: library template to send (QUI-1131). */
+  /** Email only: library template of the campaign (QUI-1131). */
   email_template_id?: number;
+  /** «Enviar este correo» switch: only on does the template replace `body`. */
+  email_template_enabled?: boolean;
+  /** Coupon that fills the `{{promotion.*}}` tokens of the template. */
+  coupon_id?: number;
+}
+
+/** Active store coupon offered to an email template campaign (QUI-1131). */
+export interface CampaignCoupon {
+  id: number;
+  code: string;
+  name: string;
 }
 
 /** Library email template as the campaign wizard lists it. */
@@ -225,6 +236,9 @@ export interface CrmCampaign {
   /** Email campaigns sent from a library template. */
   email_template_id?: number | null;
   email_template_name?: string | null;
+  /** «Enviar este correo» switch of the campaign template. */
+  email_template_enabled?: boolean;
+  coupon_id?: number | null;
 }
 
 export interface CampaignMetrics {

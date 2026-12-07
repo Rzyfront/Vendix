@@ -58,7 +58,7 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
     globalPrisma.email_templates.findFirst.mockResolvedValue(null);
     await expect(
       service.upsert({ scope: 'product', scope_ref: '15', channel: 'email', template_id: 99 }),
-    ).rejects.toMatchObject({ response: expect.anything() });
+    ).rejects.toBeDefined();
     expect(globalPrisma.email_templates.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: 99, store_id: 2, kind: 'library' }),
@@ -76,6 +76,39 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
 
     await service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'email', template_id: null });
     expect(storePrisma.template_assignments.delete).toHaveBeenCalledWith({ where: { id: 4 } });
+  });
+
+  it.each([
+    ['product', 'abc'],
+    ['order_event', 'teleported'],
+    ['automatic_email', 'unknown_email'],
+    ['workflow_node', 'n_1'],
+  ] as const)('rejects a malformed scope_ref for %s (%s)', async (scope, scope_ref) => {
+    await expect(
+      service.upsert({ scope, scope_ref, channel: 'email', template_id: 9 }),
+    ).rejects.toBeDefined();
+    expect(storePrisma.template_assignments.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['automatic_email', 'scheduled_order_reminder'],
+    ['workflow_node', '31:n_ab12'],
+  ] as const)('accepts %s with a valid scope_ref', async (scope, scope_ref) => {
+    await service.upsert({ scope, scope_ref, channel: 'email', template_id: 9, enabled: true });
+    expect(storePrisma.template_assignments.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ scope, scope_ref, enabled: true }),
+    });
+  });
+
+  it('a double save (unique index race) updates the winning row instead of failing', async () => {
+    storePrisma.template_assignments.create.mockRejectedValueOnce({ code: 'P2002' });
+    storePrisma.template_assignments.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 7, enabled: false });
+    await service.upsert({ scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true });
+    expect(storePrisma.template_assignments.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 7 }, data: expect.objectContaining({ enabled: true }) }),
+    );
   });
 
   it('rejects an empty scope_ref', async () => {

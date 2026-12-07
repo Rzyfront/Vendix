@@ -15,12 +15,15 @@ import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CampaignChannel,
   CampaignContentInput,
+  CampaignCoupon,
   CampaignEmailTemplate,
   CampaignEstimate,
   CrmCampaign,
   CrmSegment,
 } from '../shared/crm-segments.interface';
 import { fromLocalInput } from '../shared/crm.utils';
+import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
+import { TemplateAssignmentValue } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import {
   CAMPAIGN_CHANNEL_ICONS,
   CAMPAIGN_CHANNEL_LABELS,
@@ -56,6 +59,7 @@ const SMS_MAX = 1000;
     InputComponent,
     ModalComponent,
     TextareaComponent,
+    TemplateAssignmentComponent,
   ],
   template: `
     <app-modal
@@ -184,107 +188,71 @@ const SMS_MAX = 1000;
                 </div>
               }
               @case ('email') {
-                <div class="flex flex-col gap-1">
-                  <span class="text-sm font-medium text-[var(--color-text-primary)]">Contenido del correo</span>
-                  <div class="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Contenido del correo">
-                    <button
-                      type="button"
-                      role="radio"
-                      class="flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium"
-                      [class]="
-                        emailMode() === 'text'
-                          ? 'border-primary bg-primary/10 text-primary'
-                          : 'border-[var(--color-border)] bg-surface text-[var(--color-text-secondary)]'
-                      "
-                      [attr.aria-checked]="emailMode() === 'text'"
-                      (click)="setEmailMode('text')"
-                    >
-                      <app-icon name="file-text" [size]="16"></app-icon>
-                      Mensaje de texto
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      class="flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium"
-                      [class]="
-                        emailMode() === 'template'
-                          ? 'border-primary bg-primary/10 text-primary'
-                          : 'border-[var(--color-border)] bg-surface text-[var(--color-text-secondary)]'
-                      "
-                      [attr.aria-checked]="emailMode() === 'template'"
-                      (click)="setEmailMode('template')"
-                    >
-                      <app-icon name="layout-template" [size]="16"></app-icon>
-                      Plantilla de correo
-                    </button>
-                  </div>
-                </div>
-
+                <!-- QUI-1131: shared template + «Enviar este correo» switch (contract). -->
+                @for (key of [assignmentKey()]; track key) {
+                  <app-template-assignment
+                    scope="campaign"
+                    label="Plantilla de correo"
+                    description="Enciende «Enviar este correo» para mandar la plantilla diseñada. Apagado, la campaña envía el mensaje de texto."
+                    (valueChange)="onTemplateAssignment($event)"
+                  />
+                }
+                <app-input
+                  label="Asunto"
+                  [helperText]="emailMode() === 'template' ? 'Se propone el asunto de la plantilla; puedes cambiarlo.' : ''"
+                  [maxlength]="200"
+                  [ngModel]="subject()"
+                  (ngModelChange)="subject.set($event)"
+                ></app-input>
                 @if (emailMode() === 'template') {
-                  <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3">
-                    @if (templatesLoading()) {
-                      <p class="text-sm text-[var(--color-text-secondary)]">Cargando plantillas...</p>
-                    } @else if (!templates().length) {
-                      <p class="text-sm text-[var(--color-text-secondary)]">
-                        Aún no tienes plantillas activas.
-                        <a class="text-primary underline" routerLink="/admin/marketing/email-templates/new" target="_blank">Crea una en el diseñador</a>.
-                      </p>
-                    } @else {
+                  <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3" data-testid="campaign-template-options">
+                    @if (coupons().length) {
                       <label class="flex flex-col gap-1 text-sm font-medium text-[var(--color-text-primary)]">
-                        Plantilla
+                        Cupón de la campaña
                         <select
                           class="rounded-xl border border-[var(--color-border)] bg-surface px-3 py-2 text-sm font-normal"
-                          [ngModel]="templateId()"
-                          (ngModelChange)="selectTemplate($event)"
+                          data-testid="campaign-coupon"
+                          [ngModel]="couponId()"
+                          (ngModelChange)="couponId.set($event)"
                         >
-                          <option [ngValue]="null">Elige una plantilla</option>
-                          @for (template of templates(); track template.id) {
-                            <option [ngValue]="template.id">{{ template.name }}</option>
+                          <option [ngValue]="null">Sin cupón</option>
+                          @for (coupon of coupons(); track coupon.id) {
+                            <option [ngValue]="coupon.id">{{ coupon.code }} · {{ coupon.name }}</option>
                           }
                         </select>
+                        <span class="text-xs font-normal text-[var(--color-text-secondary)]">
+                          Llena las variables de promoción (código, descuento, vigencia y enlace) con este cupón.
+                        </span>
                       </label>
-                      <app-input
-                        label="Asunto"
-                        helperText="Se propone el asunto de la plantilla; puedes cambiarlo."
-                        [maxlength]="200"
-                        [ngModel]="subject()"
-                        (ngModelChange)="subject.set($event)"
-                      ></app-input>
-                      <div class="flex flex-wrap items-center gap-2">
-                        @if (templateId(); as id) {
-                          <a
-                            class="inline-flex items-center gap-1 text-sm text-primary underline"
-                            [routerLink]="['/admin/marketing/email-templates', id]"
-                            target="_blank"
-                          >
-                            <app-icon name="external-link" [size]="14"></app-icon>
-                            Abrir diseñador
-                          </a>
-                        }
-                        <app-button
-                          class="ml-auto"
-                          variant="outline"
-                          size="sm"
-                          [disabled]="!templateId()"
-                          [loading]="testing()"
-                          (clicked)="sendTest()"
-                        >
-                          <app-icon name="send" [size]="14" slot="icon"></app-icon>
-                          Enviarme una prueba
-                        </app-button>
-                      </div>
-                      <p class="text-xs text-[var(--color-text-muted)]">
-                        Cada destinatario recibe el correo con sus propios datos y un enlace para darse de baja.
-                      </p>
                     }
+                    <div class="flex flex-wrap items-center gap-2">
+                      @if (templateId(); as id) {
+                        <a
+                          class="inline-flex items-center gap-1 text-sm text-primary underline"
+                          [routerLink]="['/admin/marketing/email-templates', id]"
+                          target="_blank"
+                        >
+                          <app-icon name="external-link" [size]="14"></app-icon>
+                          Abrir diseñador
+                        </a>
+                      }
+                      <app-button
+                        class="ml-auto"
+                        variant="outline"
+                        size="sm"
+                        [disabled]="!templateId()"
+                        [loading]="testing()"
+                        (clicked)="sendTest()"
+                      >
+                        <app-icon name="send" [size]="14" slot="icon"></app-icon>
+                        Enviarme una prueba
+                      </app-button>
+                    </div>
+                    <p class="text-xs text-[var(--color-text-muted)]">
+                      Cada destinatario recibe el correo con sus propios datos y un enlace para darse de baja.
+                    </p>
                   </div>
                 } @else {
-                  <app-input
-                    label="Asunto"
-                    [maxlength]="200"
-                    [ngModel]="subject()"
-                    (ngModelChange)="subject.set($event)"
-                  ></app-input>
                   <app-textarea
                     label="Mensaje"
                     [rows]="6"
@@ -485,11 +453,23 @@ export class CampaignWizardModalComponent {
   protected readonly body = signal('');
   protected readonly subject = signal('');
   protected readonly scheduledAt = signal('');
-  /** Email: plain text message or a library template (QUI-1131). */
-  protected readonly emailMode = signal<'text' | 'template'>('text');
+  /**
+   * Email (QUI-1131): template chosen in the shared `<app-template-assignment>`
+   * and its «Enviar este correo» switch. Only with the switch on does the
+   * template replace the plain-text message.
+   */
   protected readonly templates = signal<CampaignEmailTemplate[]>([]);
   protected readonly templatesLoading = signal(false);
   protected readonly templateId = signal<number | null>(null);
+  protected readonly templateEnabled = signal(false);
+  protected readonly emailMode = computed<'text' | 'template'>(() =>
+    this.templateEnabled() && this.templateId() ? 'template' : 'text',
+  );
+  /** Recreates the shared component on each opening (fresh, switch off). */
+  protected readonly assignmentKey = signal(0);
+  protected readonly coupons = signal<CampaignCoupon[]>([]);
+  protected readonly couponId = signal<number | null>(null);
+  private couponsRequested = false;
   protected readonly testing = signal(false);
   protected readonly templateSummary = computed(() => {
     if (this.channel() !== 'email' || this.emailMode() !== 'template') return null;
@@ -547,10 +527,31 @@ export class CampaignWizardModalComponent {
     });
   }
 
-  protected setEmailMode(mode: 'text' | 'template'): void {
-    this.emailMode.set(mode);
+  /** Value of the shared template component (deferred: saved with the campaign). */
+  protected onTemplateAssignment(values: TemplateAssignmentValue[]): void {
+    const email = values.find((value) => value.channel === 'email');
+    const id = email?.template_id ?? null;
+    const changed = id !== this.templateId();
+    this.templateId.set(id);
+    this.templateEnabled.set(!!email?.enabled && !!id);
     this.error.set(null);
-    if (mode === 'template') void this.loadTemplates();
+    void this.loadTemplates().then(() => {
+      // Picking a template prefills the subject, which stays editable.
+      const template = this.templates().find((item) => item.id === id);
+      if (changed && template) this.subject.set(template.subject.slice(0, 200));
+    });
+    if (this.templateEnabled()) void this.loadCoupons();
+  }
+
+  private async loadCoupons(): Promise<void> {
+    if (this.couponsRequested) return;
+    this.couponsRequested = true;
+    try {
+      this.coupons.set(await firstValueFrom(this.api.activeCoupons()));
+    } catch {
+      // Without coupon permission the selector simply does not show.
+      this.coupons.set([]);
+    }
   }
 
   private async loadTemplates(): Promise<void> {
@@ -563,13 +564,6 @@ export class CampaignWizardModalComponent {
     } finally {
       this.templatesLoading.set(false);
     }
-  }
-
-  /** Picking a template prefills the subject, which stays editable. */
-  protected selectTemplate(id: number | null): void {
-    this.templateId.set(id);
-    const template = this.templates().find((item) => item.id === id);
-    if (template) this.subject.set(template.subject.slice(0, 200));
   }
 
   protected async sendTest(): Promise<void> {
@@ -757,12 +751,16 @@ export class CampaignWizardModalComponent {
         },
       };
     }
-    if (channel === 'email' && this.emailMode() === 'template' && this.templateId()) {
+    if (channel === 'email' && this.templateId()) {
+      const enabled = this.emailMode() === 'template';
       return {
-        segment_id: segmentId,
+        ...audience,
         channel,
         email_template_id: this.templateId() as number,
+        email_template_enabled: enabled,
         subject: this.subject().trim(),
+        ...(enabled ? {} : { body: this.body().trim() }),
+        ...(enabled && this.couponId() ? { coupon_id: this.couponId() as number } : {}),
       };
     }
     return {
@@ -783,8 +781,10 @@ export class CampaignWizardModalComponent {
     this.body.set('');
     this.subject.set('');
     this.scheduledAt.set('');
-    this.emailMode.set('text');
     this.templateId.set(null);
+    this.templateEnabled.set(false);
+    this.couponId.set(null);
+    this.assignmentKey.update((key) => key + 1);
     this.estimate.set(null);
     this.confirmed.set(false);
     this.costChanged.set(false);

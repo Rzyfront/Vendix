@@ -6264,6 +6264,7 @@ enum template_assignment_scope_enum {
   order_event
   campaign
   workflow_node
+  automatic_email
 }
 
 enum template_channel_enum {
@@ -10584,6 +10585,7 @@ model coupons {
   coupon_categories coupon_categories[]
   coupon_uses       coupon_uses[]
   orders            orders[]
+  crm_campaigns     crm_campaigns[]
 
   @@unique([store_id, code])
   @@index([store_id, is_active])
@@ -17265,6 +17267,9 @@ model crm_campaigns {
   /// Segments of the send (QUI-1133). Empty on rows created before it: their
   /// only segment is `segment_id`. `segment_id` keeps the first one.
   segment_ids        Int[]                    @default([])
+  /// QUI-1131: coupon whose data fills the `{{promotion.*}}` tokens of an
+  /// email template campaign.
+  coupon_id          Int?
   created_by_user_id Int?
   created_at         DateTime                 @default(now()) @db.Timestamp(6)
   updated_at         DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
@@ -17274,10 +17279,12 @@ model crm_campaigns {
   created_by     users?          @relation("crm_campaigns_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   launched_from  crm_campaigns?  @relation("crm_campaign_launches", fields: [launched_from_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   launches       crm_campaigns[] @relation("crm_campaign_launches")
+  coupon         coupons?        @relation(fields: [coupon_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages       crm_messages[]
 
   @@index([store_id, status])
   @@index([launched_from_id])
+  @@index([coupon_id])
 }
 
 /// Caché local de plantillas aprobadas en Meta.

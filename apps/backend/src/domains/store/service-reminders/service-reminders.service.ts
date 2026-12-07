@@ -1,4 +1,5 @@
-import { Injectable, Logger, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import { TemplateDispatchService } from '../template-flows/template-dispatch.service';
 import { Cron } from '@nestjs/schedule';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -89,6 +90,7 @@ export class ServiceRemindersService {
     private readonly storeContextRunner: StoreContextRunner,
     private readonly notifications: NotificationsService,
     private readonly email: EmailService,
+    @Optional() private readonly templates?: TemplateDispatchService,
   ) {}
 
   private requireStoreId(): number {
@@ -552,6 +554,28 @@ export class ServiceRemindersService {
   private async deliverEmail(ctx: MessageContext, logId: number | null) {
     if (!ctx.row.customer.email) {
       throw new BadRequestException('El cliente no tiene un correo electrónico registrado');
+    }
+    // QUI-1131: template assigned and switched on → it replaces the fixed email.
+    const storeId = RequestContextService.getContext()?.store_id;
+    const templated = storeId
+      ? await this.templates?.dispatchAutomaticEmail({
+          storeId,
+          key: 'service_reminder',
+          recipient: {
+            customer_id: ctx.row.customer.id,
+            email: ctx.row.customer.email,
+            name: ctx.row.customer.name,
+          },
+          context: {
+            customer_id: ctx.row.customer.id,
+            product_id: ctx.row.service.id,
+            order_id: ctx.row.source_order_id ?? null,
+          },
+        })
+      : false;
+    if (templated) {
+      if (logId) await this.markSent(logId, 'email');
+      return { success: true, message: 'Correo enviado correctamente', reminder_id: logId };
     }
     const message = this.messageFor(ctx);
     const subject = `Recordatorio de tu servicio en ${ctx.storeName}`;

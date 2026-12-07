@@ -32,12 +32,24 @@ function setup(options: { assignment?: { template_id: number } | null; template?
     email_templates: { findFirst: jest.fn().mockResolvedValue(template) },
     stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda Sol', organization_id: 1, organizations: { email: null } }) },
     users: { findUnique: jest.fn().mockResolvedValue({ email: 'owner@shop.co' }) },
+    crm_campaigns: {
+      findFirst: jest.fn().mockResolvedValue({ coupon_id: 77, segment_id: 4, segment_ids: [4] }),
+    },
+    crm_segments: { findFirst: jest.fn().mockResolvedValue({ name: 'Clientes frecuentes' }) },
   };
   const tokens = {
-    resolve: jest.fn(async (_store: number, refs: { customer_id?: number | null; extra?: Record<string, unknown> }) => ({
-      customer: refs.customer_id ? CUSTOMERS[refs.customer_id] : {},
-      ...(refs.extra ?? {}),
-    })),
+    resolve: jest.fn(
+      async (
+        _store: number,
+        refs: { customer_id?: number | null; coupon_id?: number | null; extra?: Record<string, any> },
+      ) => ({
+        customer: {
+          ...(refs.customer_id ? CUSTOMERS[refs.customer_id] : {}),
+          ...(refs.extra?.customer ?? {}),
+        },
+        promotion: refs.coupon_id === 77 ? { code: 'NAVIDAD20' } : {},
+      }),
+    ),
   };
   const assets = { publishImageKeys: (html: string) => html };
   const email = { sendEmail: jest.fn().mockResolvedValue({ success: true, messageId: 'm1' }) };
@@ -101,6 +113,38 @@ describe('CrmCampaignEmailService', () => {
       expect(unsubscribe.verifyOpenToken(pixelToken)).toEqual({ message_id: 500 + id, store_id: STORE });
       expect(rendered.text).toContain('date de baja aquí');
     }
+  });
+
+  it('fills the coupon and segment tokens with the campaign coupon and segment', async () => {
+    const { service, prisma, tokens } = setup({
+      template: {
+        id: 8,
+        store_id: STORE,
+        kind: 'library',
+        is_active: true,
+        subject: 'Cupón {{promotion.code}}',
+        body_html: '<html><body><p>{{promotion.code}} para {{customer.segment}}</p></body></html>',
+        body_text: null,
+      },
+    });
+    const result = await service.render(input(1));
+    expect(result).toMatchObject({ ok: true, subject: 'Cupón NAVIDAD20' });
+    if (!result?.ok) throw new Error('expected a rendered email');
+    expect(result.html).toContain('NAVIDAD20 para Clientes frecuentes');
+    expect(prisma.crm_campaigns.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 30, store_id: STORE } }),
+    );
+    expect(tokens.resolve).toHaveBeenCalledWith(
+      STORE,
+      expect.objectContaining({ customer_id: 1, coupon_id: 77 }),
+    );
+  });
+
+  it('never mails a campaign template without an unsubscribe link (no customer → failed)', async () => {
+    const { service, email } = setup();
+    const result = await service.render(input(1, { customer_id: null }));
+    expect(result).toEqual({ ok: false, reason: 'no_unsubscribe_target' });
+    expect(email.sendEmail).not.toHaveBeenCalled();
   });
 
   it('uses the campaign subject (edited) and resolves its tokens', async () => {

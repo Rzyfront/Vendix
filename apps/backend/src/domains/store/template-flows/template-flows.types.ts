@@ -19,6 +19,7 @@ export const TEMPLATE_ASSIGNMENT_SCOPES: readonly TemplateAssignmentScope[] = [
   'order_event',
   'campaign',
   'workflow_node',
+  'automatic_email',
 ];
 export const TEMPLATE_CHANNELS: readonly TemplateChannel[] = ['email', 'whatsapp'];
 
@@ -37,6 +38,24 @@ export const ORDER_TEMPLATE_EVENTS = [
 ] as const;
 export type OrderTemplateEvent = (typeof ORDER_TEMPLATE_EVENTS)[number];
 
+/**
+ * Automatic customer emails that already existed before QUI-1131 (`scope_ref`
+ * of the `automatic_email` scope). With an ENABLED template the customer gets
+ * the template instead; otherwise the same fixed email as always.
+ */
+export const AUTOMATIC_EMAIL_KEYS = [
+  'customer_updated',
+  'scheduled_order_reminder',
+  'credit_installment_reminder',
+  'service_reminder',
+  'lodging_booking_confirmation',
+  'lodging_receipt_rejected',
+  'lodging_guest_confirmation',
+  'lodging_guest_pre_arrival',
+  'lodging_guest_post_stay',
+] as const;
+export type AutomaticEmailKey = (typeof AUTOMATIC_EMAIL_KEYS)[number];
+
 /** Who receives the message; the sender picks the address it needs. */
 export interface TemplateRecipient {
   /** Customer (users.id) whose data fills the `customer.*` tokens. */
@@ -52,6 +71,8 @@ export interface TemplateContextRefs {
   order_id?: number | null;
   booking_id?: number | null;
   product_id?: number | null;
+  /** Coupon of the store that fills the `promotion.*` tokens. */
+  coupon_id?: number | null;
   /** Free values merged last (e.g. `{ promotion: { code: 'X' } }`). */
   extra?: EmailTemplateData;
 }

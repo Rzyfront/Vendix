@@ -74,9 +74,12 @@ import { LodgingCancellationsController } from './reports/cancellations.controll
 import { LodgingCancellationsService } from './reports/cancellations.service';
 import { LodgingKeyHandoversController } from './key-handovers/key-handovers.controller';
 import { LodgingKeyHandoversService } from './key-handovers/key-handovers.service';
+import { TemplateFlowsModule } from '../../template-flows/template-flows.module';
 
 @Module({
   imports: [
+    // QUI-1131: existing automatic emails can send a store template instead.
+    TemplateFlowsModule,
     ResponseModule,
     PrismaModule,
     LodgingRatesModule,

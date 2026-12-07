@@ -116,6 +116,7 @@ const CAMPAIGN_SELECT = {
   is_prepared: true,
   launched_from_id: true,
   segment_ids: true,
+  coupon_id: true,
   created_by_user_id: true,
   created_at: true,
   updated_at: true,
@@ -149,7 +150,7 @@ export class CrmCampaignsService {
   ) {}
 
   async estimate(dto: CrmCampaignContentDto): Promise<CampaignEstimate> {
-    const content = this.contentFromDto(dto, await this.resolveEmailTemplate(dto));
+    const content = this.contentFromDto(dto, this.activeTemplate(dto, await this.resolveEmailTemplate(dto)));
     return (await this.evaluate(content)).estimate;
   }
 
@@ -193,15 +194,20 @@ export class CrmCampaignsService {
         status: 'draft',
         scheduled_at: scheduledAt,
         launched_from_id: source.id,
+        coupon_id: source.coupon_id,
         created_by_user_id: viewer.user_id,
       },
       select: { id: true },
     });
-    // A launch sends the same email template as its prepared campaign.
+    // A launch sends the same email template (and switch) as its prepared campaign.
     const sourceTemplate = (await this.emailTemplatesOf([source.id]))(source.id);
     try {
       if (sourceTemplate.email_template_id) {
-        await this.assignTemplate(created.id, sourceTemplate.email_template_id);
+        await this.assignTemplate(
+          created.id,
+          sourceTemplate.email_template_id,
+          sourceTemplate.email_template_enabled,
+        );
       }
       return await this.send(created.id, dto.confirm_estimated_cost);
     } catch (error) {
@@ -224,7 +230,9 @@ export class CrmCampaignsService {
     }
     const scheduledAt = this.parseSchedule(dto.scheduled_at);
     const template = await this.resolveEmailTemplate(dto);
-    const content = this.contentFromDto(dto, template);
+    const enabled = !!this.activeTemplate(dto, template);
+    const content = this.contentFromDto(dto, this.activeTemplate(dto, template));
+    const couponId = await this.resolveCoupon(dto, content);
     const { estimate } = await this.evaluate(content);
 
     const campaign = await this.prisma.crm_campaigns.create({
@@ -244,16 +252,18 @@ export class CrmCampaignsService {
         status: 'draft',
         scheduled_at: scheduledAt,
         estimated_cost: estimate.estimated_cost,
+        coupon_id: couponId,
         created_by_user_id: viewer.user_id,
       },
       select: CAMPAIGN_SELECT,
     });
-    if (template) await this.assignTemplate(campaign.id, template.id);
+    if (template) await this.assignTemplate(campaign.id, template.id, enabled);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
     return {
       ...presented,
       email_template_id: template?.id ?? null,
       email_template_name: template?.name ?? null,
+      email_template_enabled: template ? enabled : false,
       estimate,
     };
   }
@@ -273,7 +283,9 @@ export class CrmCampaignsService {
       throw invalid('Una campaña prediseñada se guarda sin segmentos; se eligen al lanzarla.');
     }
     const template = await this.resolveEmailTemplate(dto);
-    const content = this.contentFromDto(dto, template);
+    const enabled = !!this.activeTemplate(dto, template);
+    const content = this.contentFromDto(dto, this.activeTemplate(dto, template));
+    const couponId = await this.resolveCoupon(dto, content);
     await this.validateContent(content);
 
     const campaign = await this.prisma.crm_campaigns.create({
@@ -292,16 +304,18 @@ export class CrmCampaignsService {
         subject: content.subject,
         status: 'draft',
         is_prepared: true,
+        coupon_id: couponId,
         created_by_user_id: viewer.user_id,
       },
       select: CAMPAIGN_SELECT,
     });
-    if (template) await this.assignTemplate(campaign.id, template.id);
+    if (template) await this.assignTemplate(campaign.id, template.id, enabled);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
     return {
       ...presented,
       email_template_id: template?.id ?? null,
       email_template_name: template?.name ?? null,
+      email_template_enabled: template ? enabled : false,
       estimate: null,
     };
   }
@@ -784,20 +798,64 @@ export class CrmCampaignsService {
     return template;
   }
 
-  /** The campaign sends this library template (scope `campaign`, always enabled). */
-  private async assignTemplate(campaignId: number, templateId: number): Promise<void> {
+  /**
+   * The template chosen for the campaign only replaces its message when the
+   * «Enviar este correo» switch is on (contract: off by default).
+   */
+  private activeTemplate<T>(dto: CrmCampaignContentDto, template: T | null): T | null {
+    return template && dto.email_template_enabled === true ? template : null;
+  }
+
+  /**
+   * Coupon of the `{{promotion.*}}` tokens: only for an email campaign sent
+   * with an active template, and it must be a coupon of this store (the
+   * scoped client enforces the store).
+   */
+  private async resolveCoupon(
+    dto: CrmCampaignContentDto,
+    content: CampaignContent,
+  ): Promise<number | null> {
+    if (dto.coupon_id === undefined || dto.coupon_id === null) return null;
+    if (content.channel !== 'email' || !dto.email_template_enabled) return null;
+    const coupon = await this.prisma.coupons.findFirst({
+      where: { id: dto.coupon_id },
+      select: { id: true },
+    });
+    if (!coupon) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_CAMPAIGN_004,
+        'El cupón elegido no existe en esta tienda.',
+      );
+    }
+    return coupon.id;
+  }
+
+  /**
+   * The campaign's library template and its «Enviar este correo» switch
+   * (scope `campaign`). Saved only here, with the campaign: the generic
+   * assignments endpoint refuses the `campaign` scope.
+   */
+  private async assignTemplate(
+    campaignId: number,
+    templateId: number,
+    enabled: boolean,
+  ): Promise<void> {
     await this.assignments.upsert({
       scope: 'campaign',
       scope_ref: String(campaignId),
       channel: 'email',
       template_id: templateId,
-      enabled: true,
+      enabled,
     });
   }
 
   /** `email_template_id`/`email_template_name` of each campaign, from its assignment. */
   private async emailTemplatesOf(campaignIds: number[]) {
-    const none = { email_template_id: null as number | null, email_template_name: null as string | null };
+    const none = {
+      email_template_id: null as number | null,
+      email_template_name: null as string | null,
+      email_template_enabled: false,
+    };
     if (!campaignIds.length) return () => none;
     const assigned = await this.prisma.template_assignments.findMany({
       where: {
@@ -805,7 +863,7 @@ export class CrmCampaignsService {
         channel: 'email',
         scope_ref: { in: campaignIds.map(String) },
       },
-      select: { scope_ref: true, template_id: true },
+      select: { scope_ref: true, template_id: true, enabled: true },
     });
     const templates = assigned.length
       ? await this.prisma.email_templates.findMany({
@@ -819,6 +877,7 @@ export class CrmCampaignsService {
       return {
         email_template_id: row.template_id,
         email_template_name: templates.find((item) => item.id === row.template_id)?.name ?? null,
+        email_template_enabled: row.enabled,
       };
     };
   }

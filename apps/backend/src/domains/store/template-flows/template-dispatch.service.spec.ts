@@ -70,4 +70,34 @@ describe('TemplateDispatchService (QUI-1131)', () => {
       service.dispatchAssigned({ storeId: 2, scope: 'product', scopeRef: 1, recipient: {} }),
     ).resolves.toEqual([]);
   });
+
+  describe('dispatchAutomaticEmail (existing automatic emails)', () => {
+    const call = () =>
+      service.dispatchAutomaticEmail({
+        storeId: 2,
+        key: 'scheduled_order_reminder',
+        recipient: { email: 'a@b.co' },
+        context: { order_id: 77 },
+      });
+
+    it('true only when the assigned template email went out (the fixed email is skipped)', async () => {
+      assignments.resolveAll.mockResolvedValue([{ channel: 'email', template_id: 9 }]);
+      await expect(call()).resolves.toBe(true);
+      expect(assignments.resolveAll).toHaveBeenCalledWith(2, 'automatic_email', 'scheduled_order_reminder');
+      expect(email.send).toHaveBeenCalledWith(
+        expect.objectContaining({ templateId: 9, source: 'automatic_email:scheduled_order_reminder' }),
+      );
+    });
+
+    it('false without an active assignment (the usual email goes out)', async () => {
+      await expect(call()).resolves.toBe(false);
+      expect(email.send).not.toHaveBeenCalled();
+    });
+
+    it('false when the template could not be sent (the usual email goes out)', async () => {
+      assignments.resolveAll.mockResolvedValue([{ channel: 'email', template_id: 9 }]);
+      email.send.mockResolvedValue({ sent: false, channel: 'email', reason: 'template_inactive' });
+      await expect(call()).resolves.toBe(false);
+    });
+  });
 });

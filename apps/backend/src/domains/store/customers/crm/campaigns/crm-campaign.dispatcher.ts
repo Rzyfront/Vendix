@@ -224,9 +224,9 @@ export class CrmCampaignDispatcher {
         return 0;
       }
     }
-    // QUI-1131: an email campaign with a library template carries its own
-    // HTML footer, added by the outbound worker per recipient.
-    let templated = false;
+    // QUI-1131: an email campaign with an active library template is rendered
+    // per recipient by the outbound worker (HTML footer + open pixel); a
+    // template that is gone fails the campaign instead of sending its name.
     if (channel === 'email') {
       const assignment = await this.prisma.template_assignments.findFirst({
         where: {
@@ -252,11 +252,10 @@ export class CrmCampaignDispatcher {
           await this.fail(campaign, 'crm_campaign_template_unavailable');
           return 0;
         }
-        templated = true;
       }
     }
     for (const recipient of audience.eligible) {
-      await this.messageFor(campaign, content, channel, recipient, store_name, now, templated);
+      await this.messageFor(campaign, content, channel, recipient, store_name, now);
     }
 
     // Every message still queued is enqueued, including those of a crashed
@@ -343,7 +342,6 @@ export class CrmCampaignDispatcher {
     recipient: CampaignRecipient,
     storeName: string,
     now: Date,
-    templated = false,
   ): Promise<number | null> {
     const conversation = await this.prisma.crm_conversations.upsert({
       where: {
@@ -381,8 +379,12 @@ export class CrmCampaignDispatcher {
 
     const render = (text: string | null) =>
       text === null ? null : renderPlaceholders(text, recipient, storeName);
+    // Every email carries the plain-text unsubscribe footer, templated ones
+    // too: the worker replaces body and HTML when it renders the template,
+    // and if the template can no longer be rendered as such the plain message
+    // still never leaves without its unsubscribe link.
     const body =
-      channel === 'email' && !templated
+      channel === 'email'
         ? this.unsubscribe.appendFooter(render(content.body) ?? '', {
             store_id: campaign.store_id,
             customer_id: recipient.customer_id,

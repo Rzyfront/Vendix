@@ -53,6 +53,7 @@ const REQUIRED_COLUMNS = [
   'email_templates.name',
   'email_templates.design_json',
   'template_assignments.enabled',
+  'crm_campaigns.coupon_id',
   // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // órdenes, la agenda y el checkout dan 500.

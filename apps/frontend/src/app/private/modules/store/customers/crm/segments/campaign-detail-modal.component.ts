@@ -100,6 +100,9 @@ const MAX_LAUNCH_SEGMENTS = 10;
               <span class="inline-flex items-center gap-1 text-xs text-[var(--color-text-secondary)]">
                 <app-icon name="layout-template" [size]="14"></app-icon>
                 Plantilla: {{ c.email_template_name }}
+                @if (c.email_template_enabled === false) {
+                  (apagada: se envía el mensaje de texto)
+                }
               </span>
             }
             <app-button variant="ghost" size="sm" class="ml-auto" [loading]="loading()" (clicked)="reload()">

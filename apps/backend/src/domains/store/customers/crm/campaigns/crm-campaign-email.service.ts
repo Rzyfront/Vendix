@@ -71,13 +71,17 @@ export class CrmCampaignEmailService implements CampaignEmailRenderer, OnModuleI
       select: { template_id: true },
     });
     if (!assignment) return null;
+    // Marketing never leaves without its unsubscribe link: a recipient that
+    // cannot get one is failed instead of mailed.
+    if (!input.customer_id) return { ok: false, reason: 'no_unsubscribe_target' };
 
+    const context = await this.campaignContext(input);
     const request = {
       storeId: input.store_id,
       channel: 'email' as const,
       templateId: assignment.template_id,
       recipient: { customer_id: input.customer_id, email: input.to },
-      context: { customer_id: input.customer_id },
+      context,
       source: `campaign:${input.campaign_id}`,
     };
     const rendered = await RequestContextService.runIsolated(
@@ -92,7 +96,7 @@ export class CrmCampaignEmailService implements CampaignEmailRenderer, OnModuleI
       if (input.subject.includes('{{')) {
         const data = await RequestContextService.runIsolated(
           { store_id: input.store_id, is_super_admin: false, is_owner: false },
-          () => this.tokens.resolve(input.store_id, { customer_id: input.customer_id }),
+          () => this.tokens.resolve(input.store_id, context),
         );
         subject = renderEmailTemplateText(input.subject, data);
       }
@@ -103,17 +107,38 @@ export class CrmCampaignEmailService implements CampaignEmailRenderer, OnModuleI
       'width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px">';
     let extra = '';
     let text = rendered.text?.trim() || stripHtml(rendered.html);
-    if (input.customer_id) {
-      const payload = {
-        store_id: input.store_id,
-        customer_id: input.customer_id,
-        channel: 'email' as const,
-      };
-      extra += this.unsubscribe.htmlFooter(payload);
-      text = this.unsubscribe.appendFooter(text, payload);
-    }
+    const payload = {
+      store_id: input.store_id,
+      customer_id: input.customer_id,
+      channel: 'email' as const,
+    };
+    extra += this.unsubscribe.htmlFooter(payload);
+    text = this.unsubscribe.appendFooter(text, payload);
     extra += pixel;
     return { ok: true, subject, html: injectBeforeBodyEnd(rendered.html, extra), text };
+  }
+
+  /**
+   * Token refs of a campaign recipient: the customer, the campaign coupon
+   * (`{{promotion.*}}`) and the campaign segment (`{{customer.segment}}`).
+   */
+  private async campaignContext(input: CampaignEmailRenderInput) {
+    const campaign = await this.prisma.crm_campaigns.findFirst({
+      where: { id: input.campaign_id, store_id: input.store_id },
+      select: { coupon_id: true, segment_id: true, segment_ids: true },
+    });
+    const segmentId = campaign?.segment_ids?.[0] ?? campaign?.segment_id ?? null;
+    const segment = segmentId
+      ? await this.prisma.crm_segments.findFirst({
+          where: { id: segmentId, store_id: input.store_id },
+          select: { name: true },
+        })
+      : null;
+    return {
+      customer_id: input.customer_id,
+      coupon_id: campaign?.coupon_id ?? null,
+      ...(segment?.name ? { extra: { customer: { segment: segment.name } } } : {}),
+    };
   }
 
   /** Sends the template, with sample data, to the current user's own email. */

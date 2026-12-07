@@ -1,5 +1,7 @@
 import { Body, Controller, Get, Put, Query, UseGuards } from '@nestjs/common';
 import { ResponseService } from '@common/responses/response.service';
+import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
+import { ErrorCodes } from '../../../common/errors/error-codes';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { TemplateAssignmentsService } from './template-assignments.service';
@@ -30,6 +32,15 @@ export class TemplateAssignmentsController {
   @Put()
   @Permissions('store:email_templates:write')
   async upsert(@Body() dto: UpsertTemplateAssignmentDto) {
+    // A campaign's template and switch are saved with the campaign itself
+    // (`POST /store/crm/campaigns`), and are fixed once it is sent: changing
+    // them here could turn a queued templated email into plain text.
+    if (dto.scope === 'campaign') {
+      throw new VendixHttpException(
+        ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID,
+        'La plantilla de una campaña se elige al crear la campaña.',
+      );
+    }
     return this.responseService.success(
       await this.assignments.upsert(dto),
       'Configuración de plantilla guardada',

@@ -63,6 +63,10 @@ export class TemplateTokenResolver {
       ? await this.productGroup(storeId, refs.product_id, currency, store.url)
       : {};
 
+    const promotion = refs.coupon_id
+      ? await this.couponGroup(storeId, refs.coupon_id, currency, store.url)
+      : {};
+
     const now = new Date();
     const data: EmailTemplateData = {
       customer,
@@ -70,7 +74,7 @@ export class TemplateTokenResolver {
       order: order ?? {},
       booking,
       product,
-      promotion: {},
+      promotion,
       extra: {
         current_date: formatDate(now),
         current_year: String(now.getFullYear()),
@@ -229,6 +233,41 @@ export class TemplateTokenResolver {
       price: formatMoney(Number(product.base_price), currency),
       image_url: this.publicImage(product.product_images?.[0]?.image_url ?? ''),
       url: storeUrl && product.slug ? `${storeUrl}/products/${product.slug}` : '',
+    };
+  }
+
+  /**
+   * A real coupon of the store: `{{promotion.code}}`, discount, validity and a
+   * link to the online store where it is redeemed. Inactive or expired coupons
+   * still fill the tokens (the campaign was sent with it).
+   */
+  private async couponGroup(
+    storeId: number,
+    couponId: number,
+    currency: string,
+    storeUrl: string,
+  ): Promise<Group> {
+    const coupon = await this.prisma.coupons.findFirst({
+      where: { id: couponId, store_id: storeId },
+      select: {
+        code: true,
+        name: true,
+        discount_type: true,
+        discount_value: true,
+        valid_until: true,
+      },
+    });
+    if (!coupon) return {};
+    const value = Number(coupon.discount_value);
+    return {
+      name: coupon.name,
+      code: coupon.code,
+      discount:
+        coupon.discount_type === 'PERCENTAGE'
+          ? `${Number.isInteger(value) ? value : value.toFixed(2)} %`
+          : formatMoney(value, currency),
+      valid_until: coupon.valid_until ? formatDate(coupon.valid_until) : '',
+      url: storeUrl,
     };
   }
 

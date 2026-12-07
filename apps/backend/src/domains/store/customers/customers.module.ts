@@ -30,9 +30,12 @@ import { MetadataModule } from '../metadata/metadata.module';
 import { EmailModule } from '../../../email/email.module';
 import { AddressesModule } from '../addresses/addresses.module';
 import { CustomerCrmModule } from './crm/customer-crm.module';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 
 @Module({
   imports: [
+    // QUI-1131: existing automatic emails can send a store template instead.
+    TemplateFlowsModule,
     ResponseModule,
     MetadataModule,
     EmailModule,

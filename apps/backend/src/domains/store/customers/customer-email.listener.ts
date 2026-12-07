@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { EmailService } from '../../../email/email.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { TemplateDispatchService } from '../template-flows/template-dispatch.service';
 
 /**
  * QUI-723 — email notification when a customer's record is updated.
@@ -29,6 +30,7 @@ export class CustomerEmailListener {
   constructor(
     private readonly emailService: EmailService,
     private readonly prisma: StorePrismaService,
+    @Optional() private readonly templates?: TemplateDispatchService,
   ) {}
 
   @OnEvent('customer.updated')
@@ -53,6 +55,16 @@ export class CustomerEmailListener {
     }
 
     try {
+      // QUI-1131: with a template assigned and switched on, the customer gets
+      // it instead of the fixed email below.
+      const templated = await this.templates?.dispatchAutomaticEmail({
+        storeId: payload.store_id,
+        key: 'customer_updated',
+        recipient: { customer_id: payload.customer_id, email: payload.email },
+        context: { customer_id: payload.customer_id },
+      });
+      if (templated) return;
+
       const store = await this.prisma.stores.findUnique({
         where: { id: payload.store_id },
         select: { name: true },

@@ -8,7 +8,8 @@ export type TemplateAssignmentScope =
   | 'product'
   | 'order_event'
   | 'campaign'
-  | 'workflow_node';
+  | 'workflow_node'
+  | 'automatic_email';
 
 /** QUI-1131 · Same values as the backend `template_channel_enum`. */
 export type TemplateChannel = 'email' | 'whatsapp';
