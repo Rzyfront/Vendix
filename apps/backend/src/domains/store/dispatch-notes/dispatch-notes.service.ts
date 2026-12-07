@@ -58,7 +58,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DispatchNumberGenerator } from './utils/dispatch-number-generator';
 import { buildCustomerReturnNoteData } from './utils/customer-return-note.builder';
-import { replacementLinesChargeMoney } from './utils/return-replacement.util';
+import {
+  NOT_ANNEXED_REPLACEMENT_WHERE,
+  isAnnexedReplacementNote,
+  replacementLinesChargeMoney,
+} from './utils/return-replacement.util';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
@@ -2637,7 +2641,11 @@ export class DispatchNotesService {
     // Al asignar la remisión a una ruta, la orden sale del pool de carriers
     // (misma tx). Limpiamos `dispatch_pool_at` y el claim para que no siga
     // apareciendo como disponible en los streams SSE de repartidores.
-    if (new_note.order_id != null) {
+    // QUI-1127 fase 2: an annexed $0 replacement leaves the order untouched.
+    if (
+      new_note.order_id != null &&
+      !(await isAnnexedReplacementNote(tx, new_note.id))
+    ) {
       await tx.orders.updateMany({
         where: { id: new_note.order_id, store_id },
         data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
@@ -2941,22 +2949,38 @@ export class DispatchNotesService {
     }
 
     // QUI-1127 fase 2 — the replacement of a partial-delivery return ships
-    // goods the customer already paid: its lines stay at $0.
+    // goods the customer already paid: its lines stay at $0, and its link to
+    // the return (and to the order it is annexed to) cannot be edited — that
+    // link is what keeps it free of charge and unique per return.
     if (
-      dto.items &&
       dispatch_note.reason === dispatch_note_reason_enum.replacement_shipment &&
-      dispatch_note.related_dispatch_id &&
-      replacementLinesChargeMoney(dto.items)
+      dispatch_note.related_dispatch_id
     ) {
       const related = await this.prisma.dispatch_notes.findFirst({
         where: { id: dispatch_note.related_dispatch_id },
         select: { subtype: true },
       });
       if (related?.subtype === dispatch_note_subtype_enum.customer_return) {
-        throw new VendixHttpException(
-          ErrorCodes.DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED,
-          'La reposición de una devolución se envía sin cobrar: sus productos van en $0.',
+        if (dto.items && replacementLinesChargeMoney(dto.items)) {
+          throw new VendixHttpException(
+            ErrorCodes.DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED,
+            'La reposición de una devolución se envía sin cobrar: sus productos van en $0.',
+          );
+        }
+        const patch = dto as Record<string, unknown>;
+        const locked = (
+          ['reason', 'subtype', 'related_dispatch_id', 'order_id'] as const
+        ).filter(
+          (field) =>
+            patch[field] !== undefined &&
+            patch[field] !== (dispatch_note as Record<string, unknown>)[field],
         );
+        if (locked.length > 0) {
+          throw new VendixHttpException(
+            ErrorCodes.DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED,
+            'La reposición de una devolución no puede cambiar su motivo, tipo, devolución ni orden.',
+          );
+        }
       }
     }
 
@@ -3348,6 +3372,8 @@ export class DispatchNotesService {
           order_id,
           status: { in: ['draft', 'confirmed'] },
           dispatch_route_stops: { none: activeStopWhere() },
+          // QUI-1127 fase 2: an annexed $0 replacement is not the order's.
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
         },
       });
       if (takeableNotes === 0) {
@@ -3368,7 +3394,11 @@ export class DispatchNotesService {
     // ADJUNTE al reclamar en vez de crearla. Si ya existe una remisión activa,
     // NO creamos otra (idempotente): otro flujo ya la despachó.
     const activeNotes = await this.prisma.dispatch_notes.count({
-      where: { order_id, status: { not: 'voided' } },
+      where: {
+        order_id,
+        status: { not: 'voided' },
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      },
     });
     if (activeNotes === 0) {
       try {

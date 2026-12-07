@@ -25,6 +25,7 @@ import {
   CreateTransferDispatchDto,
   CreateReturnDispatchDto,
   CreateReplacementResult,
+  ReplacementDestination,
   CreatePurchaseReceiptDispatchDto,
   ReceiptScanResult,
 } from '../interfaces/dispatch-note.interface';
@@ -340,13 +341,17 @@ export class DispatchNotesService {
   }
 
   /**
-   * QUI-1127 fase 2 — create the $0 replacement remisión (draft) from a
-   * partial-delivery return collected in full. `id` may be the return or the
-   * original remisión.
+   * QUI-1127 fase 2 — create the replacement of a partial-delivery return at
+   * the chosen destination: $0 draft remisión annexed to the original order
+   * (default), a new sales order, or a standalone $0 remisión. `id` may be the
+   * return or the original remisión.
    */
-  createReplacement(id: number): Observable<CreateReplacementResult> {
+  createReplacement(
+    id: number,
+    destination: ReplacementDestination = 'original_order',
+  ): Observable<CreateReplacementResult> {
     const url = `${this.apiUrl}/store/dispatch-notes/${id}/replacement`;
-    return this.http.post<any>(url, {}).pipe(
+    return this.http.post<any>(url, { destination }).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
       catchError((error) => throwError(() => error)),

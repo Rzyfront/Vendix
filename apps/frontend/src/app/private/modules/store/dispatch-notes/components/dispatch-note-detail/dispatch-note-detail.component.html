@@ -321,6 +321,20 @@
                 }
               }
 
+              @if (replacementOrder(); as order) {
+                <div class="flex justify-between items-center gap-2 text-sm" data-testid="replacement-order-link">
+                  <span class="text-[var(--color-text-secondary)]">Orden anexada</span>
+                  <button
+                    type="button"
+                    (click)="goToOrder(order.id)"
+                    class="inline-flex items-center gap-1 font-medium text-primary-600 hover:text-primary-700 hover:underline"
+                  >
+                    {{ order.order_number }}
+                    <app-icon name="external-link" [size]="14"></app-icon>
+                  </button>
+                </div>
+              }
+
               @if (rr.role === 'replacement') {
                 <p class="flex items-start gap-1.5 text-[var(--fs-xs)] text-[var(--color-text-secondary)]">
                   <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0 text-[var(--color-text-muted)]"></app-icon>
@@ -337,7 +351,7 @@
               } @else if (rr.can_create) {
                 <p class="flex items-start gap-1.5 text-[var(--fs-xs)] text-[var(--color-text-secondary)]">
                   <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0 text-[var(--color-text-muted)]"></app-icon>
-                  <span>El cliente pagó el total: puede enviar los productos devueltos sin volver a cobrar con «Enviar reposición».</span>
+                  <span>El cliente pagó el total: con «Enviar reposición» elija si los productos devueltos se anexan a la orden original, a una orden de venta nueva o salen en una remisión suelta, sin volver a cobrar.</span>
                 </p>
               }
             </div>

@@ -378,6 +378,7 @@ describe('DispatchNotesService — flete (shipping_cost) en la remisión', () =>
 
     it('permite editar la reposición si sus líneas siguen en $0', async () => {
       jest.spyOn(service, 'findOne').mockResolvedValue(replacementDraft as any);
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue({ subtype: 'customer_return' });
       const txMock = {
         dispatch_note_items: { deleteMany: jest.fn().mockResolvedValue({}) },
         dispatch_notes: { update: jest.fn(async ({ data }: any) => data) },
@@ -389,8 +390,27 @@ describe('DispatchNotesService — flete (shipping_cost) en la remisión', () =>
       } as any);
 
       expect(out.grand_total).toBe(0);
-      expect(prismaMock.dispatch_notes.findFirst).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['reason', { reason: 'other' }],
+      ['subtype', { subtype: 'sample' }],
+      ['related_dispatch_id', { related_dispatch_id: 5 }],
+      ['order_id', { order_id: 9 }],
+    ])(
+      'rechaza cambiar %s de la reposición de una devolución (P2-1: no se evade el $0 ni la unicidad)',
+      async (_field, patch) => {
+        jest.spyOn(service, 'findOne').mockResolvedValue(replacementDraft as any);
+        prismaMock.dispatch_notes.findFirst.mockResolvedValue({ subtype: 'customer_return' });
+        prismaMock.dispatch_notes.update = jest.fn();
+
+        await expect(service.update(901, patch as any)).rejects.toMatchObject({
+          response: { error_code: 'DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED' },
+        });
+        expect(prismaMock.dispatch_notes.update).not.toHaveBeenCalled();
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      },
+    );
 
     it('una remisión de venta normal con precio se sigue editando igual', async () => {
       jest.spyOn(service, 'findOne').mockResolvedValue({

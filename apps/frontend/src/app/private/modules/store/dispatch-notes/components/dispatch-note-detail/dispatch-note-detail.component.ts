@@ -111,7 +111,7 @@ export class DispatchNoteDetailComponent {
   /** El botón se ofrece en la original y en la devolución mientras no exista una reposición. */
   readonly showReplacementAction = computed(() => {
     const rr = this.returnReplacement();
-    return !!rr && rr.role !== 'replacement' && !rr.replacement;
+    return !!rr && rr.role !== 'replacement' && !this.hasActiveReplacement();
   });
   /** Cadena visible en el detalle, en orden. */
   readonly replacementLinks = computed(() => {
@@ -123,10 +123,20 @@ export class DispatchNoteDetailComponent {
       { label: 'Reposición', note: rr.replacement },
     ];
   });
-  /** Motivo visible cuando la devolución no se puede reusar (p. ej. se recaudó solo lo entregado). */
+  /** Orden a la que quedó anexada la reposición (la original o una orden de venta nueva). */
+  readonly replacementOrder = computed(() => this.returnReplacement()?.replacement_order ?? null);
+  /** Ya existe una reposición activa: remisión suelta/anexada u orden de venta nueva. */
+  readonly hasActiveReplacement = computed(() => {
+    const rr = this.returnReplacement();
+    return !!rr && (!!rr.replacement || !!rr.replacement_order);
+  });
+  /**
+   * Motivo visible cuando la reposición sin cobro no es posible (p. ej. se
+   * recaudó solo lo entregado: queda solo la orden de venta nueva, cobrada).
+   */
   readonly replacementBlockedMessage = computed(() => {
     const rr = this.returnReplacement();
-    if (!rr || rr.role === 'replacement' || rr.can_create || rr.replacement) return null;
+    if (!rr || rr.role === 'replacement' || this.hasActiveReplacement()) return null;
     return rr.message;
   });
 
@@ -161,7 +171,9 @@ export class DispatchNoteDetailComponent {
         icon: 'repeat',
         visible: this.showReplacementAction(),
         disabled: !this.returnReplacement()?.can_create,
-        title: this.returnReplacement()?.message ?? 'Crear la remisión de reposición sin cobro',
+        title: this.returnReplacement()?.can_create
+          ? 'Elegir el destino de la reposición'
+          : (this.returnReplacement()?.message ?? 'Enviar reposición'),
       },
     ];
   });

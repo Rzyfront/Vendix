@@ -1,4 +1,8 @@
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
+import {
+  isReplacementNote,
+  ownDispatchNotes,
+} from '../../../dispatch-notes/utils/return-replacement.util';
 import { SplitAccountsPanelComponent } from '../../../restaurant-ops/tables/components/split-accounts-panel/split-accounts-panel.component';
 import type {
   SplitFinancialAccount,
@@ -1720,6 +1724,14 @@ export class OrderDetailsPageComponent {
    * "Despacho / Remisiones" traceability card.
    */
   dispatchNotes = signal<DispatchNote[]>([]);
+
+  /**
+   * QUI-1127 fase 2 — $0 replacement of a partial-delivery return annexed to
+   * this order: listed for traceability only (no totals, payments or state).
+   */
+  isReplacementNote(note: DispatchNote): boolean {
+    return isReplacementNote(note);
+  }
   /** La carga de remisiones falló: la tarjeta muestra el aviso y «Reintentar». */
   dispatchNotesError = signal(false);
   /** Etiqueta en español del estado de una cita (no el valor crudo). */
@@ -5918,8 +5930,10 @@ export class OrderDetailsPageComponent {
     // No se re-filtran las anuladas: ese endpoint ya aplica
     // `status: { not: 'voided' }` del lado servidor.
     // Si dispatchNotes() aún no cargó, queda vacío (sin línea).
+    // QUI-1127 fase 2: a $0 replacement annexed to the order is not its dispatch.
+    const ownNotes = ownDispatchNotes(this.dispatchNotes());
     const courierName =
-      this.dispatchNotes()
+      ownNotes
         .find((n) => !!n.courier_name?.trim())
         ?.courier_name?.trim() || undefined;
 
@@ -5929,7 +5943,7 @@ export class OrderDetailsPageComponent {
     // despacho, hora de impresión (ahora), igual que el tiquete backend.
     const instantOf = (n: { confirmed_at?: string; created_at: string }) =>
       new Date(n.confirmed_at ?? n.created_at).getTime();
-    const latestDispatch = this.dispatchNotes()
+    const latestDispatch = ownNotes
       .filter((n) => n.status !== 'draft' && n.status !== 'voided')
       .sort((a, b) => instantOf(b) - instantOf(a))[0];
     const dispatchAt = latestDispatch

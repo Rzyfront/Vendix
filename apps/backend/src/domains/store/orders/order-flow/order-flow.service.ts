@@ -1,3 +1,4 @@
+import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
@@ -7444,8 +7445,16 @@ export class OrderFlowService {
       }
 
       // N = non-voided dispatch notes of this order (store-scoped).
+      // QUI-1127 fase 2 — a replacement annexed to the order (shipped at $0
+      // from a partial-delivery return) only shows in its detail: it never
+      // holds or moves the order state.
       const notes = await this.prisma.dispatch_notes.findMany({
-        where: { order_id, store_id, status: { not: 'voided' } },
+        where: {
+          order_id,
+          store_id,
+          status: { not: 'voided' },
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
+        },
         select: { id: true, status: true },
       });
       if (notes.length === 0) {

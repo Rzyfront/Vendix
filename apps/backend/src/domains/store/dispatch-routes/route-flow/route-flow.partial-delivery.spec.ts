@@ -788,4 +788,38 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
     });
   });
+
+  describe('reposición a $0 anexada a la orden original (fase 2, destino por defecto)', () => {
+    const replacementStop = (reason = 'replacement_shipment') => ({
+      dispatch_note_id: 950,
+      dispatch_note: { order_id: 3000, reason, related_dispatch_id: 920 },
+    });
+
+    it('la ruta no reconcilia la orden original por la reposición anexada', async () => {
+      prismaMock.dispatch_notes.count = jest.fn().mockResolvedValue(1);
+      await expect((service as any).reconcilableOrderId(replacementStop())).resolves.toBeNull();
+      expect(prismaMock.dispatch_notes.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({ id: 950, reason: 'replacement_shipment' }),
+      });
+    });
+
+    it('una remisión de reposición con líneas de la orden sí reconcilia su orden', async () => {
+      prismaMock.dispatch_notes.count = jest.fn().mockResolvedValue(0);
+      await expect((service as any).reconcilableOrderId(replacementStop())).resolves.toBe(3000);
+    });
+
+    it('una remisión de venta reconcilia su orden sin consultas extra', async () => {
+      prismaMock.dispatch_notes.count = jest.fn();
+      await expect((service as any).reconcilableOrderId(replacementStop('sale'))).resolves.toBe(3000);
+      expect(prismaMock.dispatch_notes.count).not.toHaveBeenCalled();
+    });
+
+    it('la liquidación usa el cliente de la transacción para la reposición', async () => {
+      const tx = { dispatch_notes: { count: jest.fn().mockResolvedValue(1) } };
+      await expect(
+        (service as any).isAnnexedReplacementStop(replacementStop(), tx),
+      ).resolves.toBe(true);
+      expect(tx.dispatch_notes.count).toHaveBeenCalledTimes(1);
+    });
+  });
 });

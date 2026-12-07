@@ -1,12 +1,12 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ActivatedRoute, Router } from '@angular/router';
-import { of } from 'rxjs';
+import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
+import { BehaviorSubject, of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
-import { DispatchNote } from '../../interfaces/dispatch-note.interface';
+import { DispatchNote, ReturnReplacementView } from '../../interfaces/dispatch-note.interface';
 import { DispatchNoteDetailComponent } from '../../components/dispatch-note-detail/dispatch-note-detail.component';
 import { DispatchNoteDetailPageComponent } from './dispatch-note-detail-page.component';
 
@@ -30,7 +30,7 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: DispatchNotesService, useValue: service },
-        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => null } } } },
+        { provide: ActivatedRoute, useValue: { paramMap: of(convertToParamMap({})) } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         { provide: DialogService, useValue: {} },
       ],
@@ -143,28 +143,44 @@ describe('DispatchNoteDetailComponent.canEditCourier (QUI-1023)', () => {
  * QUI-1127 fase 2 — reusar la devolución de una entrega parcial para enviar la
  * reposición sin cobrar: solo si el cliente pagó el total.
  */
-describe('Reposición sin cobro desde la devolución (QUI-1127 fase 2)', () => {
+describe('Reposición desde la devolución (QUI-1127 fase 2, destino elegido)', () => {
   const chain = {
     original: { id: 10, dispatch_number: 'REM-10', status: 'delivered' },
     return_note: { id: 20, dispatch_number: 'REM-20', status: 'received' },
   };
-  const eligible = {
-    role: 'return' as const,
+  const free = { available: true, free_of_charge: true, blocked_reason: null, message: null };
+  const deliveredOnlyMessage =
+    'El cliente pagó solo lo entregado: la reposición no se puede enviar sin cobrar. Anéxela a una orden de venta nueva para cobrarla como una venta normal.';
+  const blocked = {
+    available: false,
+    free_of_charge: true,
+    blocked_reason: 'collected_delivered_only' as const,
+    message: deliveredOnlyMessage,
+  };
+  const eligible: ReturnReplacementView = {
+    role: 'return',
     ...chain,
     replacement: null,
+    replacement_order: null,
+    original_order: { id: 500, order_number: 'ORD-500', state: 'finished' },
     can_create: true,
+    destinations: { original_order: free, new_order: free, standalone: free },
     blocked_reason: null,
     message: null,
   };
-  const deliveredOnly = {
+  const deliveredOnly: ReturnReplacementView = {
     ...eligible,
-    can_create: false,
-    blocked_reason: 'collected_delivered_only' as const,
-    message:
-      'El cliente pagó solo lo entregado: esta devolución no se puede reusar para enviar la reposición sin cobrar. Si va a enviar esos productos, cree una venta nueva.',
+    can_create: true,
+    destinations: {
+      original_order: blocked,
+      standalone: blocked,
+      new_order: { available: true, free_of_charge: false, blocked_reason: null, message: null },
+    },
+    blocked_reason: 'collected_delivered_only',
+    message: deliveredOnlyMessage,
   };
 
-  describe('detalle (botón y mensaje)', () => {
+  describe('detalle (botón, mensaje y cadena)', () => {
     beforeEach(() => {
       TestBed.configureTestingModule({
         imports: [DispatchNoteDetailComponent],
@@ -194,7 +210,7 @@ describe('Reposición sin cobro desde la devolución (QUI-1127 fase 2)', () => {
     const action = (c: DispatchNoteDetailComponent) =>
       c.headerActions().find((a) => a.id === 'replacement');
 
-    it('recaudo total: «Enviar reposición» habilitado y emite al padre', () => {
+    it('recaudo total: «Enviar reposición» habilitado y emite al padre para elegir el destino', () => {
       const c = detail({ return_replacement: eligible });
       expect(action(c)).toEqual(
         jasmine.objectContaining({ visible: true, disabled: false, icon: 'repeat' }),
@@ -206,12 +222,31 @@ describe('Reposición sin cobro desde la devolución (QUI-1127 fase 2)', () => {
       expect(emitted.length).toBe(1);
     });
 
-    it('recaudo de solo lo entregado: botón deshabilitado con el motivo visible y sin emitir', () => {
+    it('recaudo de solo lo entregado: el botón sigue (orden de venta nueva, cobrada) y el motivo se ve', () => {
       const c = detail({ return_replacement: deliveredOnly });
+      expect(action(c)).toEqual(jasmine.objectContaining({ visible: true, disabled: false }));
+      expect(c.replacementBlockedMessage()).toBe(deliveredOnlyMessage);
+    });
+
+    it('sin ningún destino disponible: botón deshabilitado con el motivo y sin emitir', () => {
+      const voided = {
+        available: false,
+        free_of_charge: true,
+        blocked_reason: 'return_not_active' as const,
+        message: 'La devolución está anulada o en borrador: no se puede reusar para la reposición.',
+      };
+      const c = detail({
+        return_replacement: {
+          ...eligible,
+          can_create: false,
+          destinations: { original_order: voided, new_order: voided, standalone: voided },
+          blocked_reason: 'return_not_active',
+          message: voided.message,
+        },
+      });
       expect(action(c)).toEqual(
-        jasmine.objectContaining({ visible: true, disabled: true, title: deliveredOnly.message }),
+        jasmine.objectContaining({ visible: true, disabled: true, title: voided.message }),
       );
-      expect(c.replacementBlockedMessage()).toBe(deliveredOnly.message);
       const emitted: DispatchNote[] = [];
       c.createReplacementAction.subscribe((n) => emitted.push(n));
       c.onHeaderAction('replacement');
@@ -228,11 +263,12 @@ describe('Reposición sin cobro desde la devolución (QUI-1127 fase 2)', () => {
       expect(action(c)?.visible).toBeTrue();
     });
 
-    it('con reposición ya creada: no ofrece otra y muestra el enlace a la reposición', () => {
+    it('con reposición anexada: no ofrece otra y la cadena muestra la reposición y la orden', () => {
       const c = detail({
         return_replacement: {
           ...eligible,
           replacement: { id: 30, dispatch_number: 'REM-30', status: 'draft' },
+          replacement_order: { id: 500, order_number: 'ORD-500', state: 'finished' },
           can_create: false,
           blocked_reason: 'already_replaced',
           message: 'Esta devolución ya tiene un envío de reposición.',
@@ -245,6 +281,21 @@ describe('Reposición sin cobro desde la devolución (QUI-1127 fase 2)', () => {
         'REM-20',
         'REM-30',
       ]);
+      expect(c.replacementOrder()?.order_number).toBe('ORD-500');
+    });
+
+    it('con orden de venta nueva de reposición: no ofrece otra y enlaza la orden', () => {
+      const c = detail({
+        return_replacement: {
+          ...eligible,
+          replacement_order: { id: 600, order_number: 'ORD-600', state: 'created' },
+          can_create: false,
+          blocked_reason: 'already_replaced',
+          message: 'Esta devolución ya tiene un envío de reposición.',
+        },
+      });
+      expect(action(c)?.visible).toBeFalse();
+      expect(c.replacementOrder()?.id).toBe(600);
     });
 
     it('remisión sin devolución parcial: sin botón ni tarjeta', () => {
@@ -254,38 +305,40 @@ describe('Reposición sin cobro desde la devolución (QUI-1127 fase 2)', () => {
     });
   });
 
-  describe('página (crear y abrir la reposición)', () => {
+  describe('página (elegir el destino, crear y abrir)', () => {
     let service: jasmine.SpyObj<DispatchNotesService>;
-    let dialog: { confirm: jasmine.Spy };
     let toast: jasmine.SpyObj<ToastService>;
     let router: { navigate: jasmine.Spy };
+    let params: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
+
+    const noteResult = {
+      destination: 'original_order' as const,
+      replacement: { id: 30, dispatch_number: 'REM-30', status: 'draft' },
+      order: { id: 500, order_number: 'ORD-500', state: 'finished' },
+      return_note: { id: 20, dispatch_number: 'REM-20' },
+      original: { id: 10, dispatch_number: 'REM-10' },
+    };
 
     beforeEach(() => {
       service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
         'createReplacement',
         'getDispatchNote',
       ]);
-      service.createReplacement.and.returnValue(
-        of({
-          replacement: { id: 30, dispatch_number: 'REM-30', status: 'draft' },
-          return_note: { id: 20, dispatch_number: 'REM-20' },
-          original: { id: 10, dispatch_number: 'REM-10' },
-        }),
-      );
-      service.getDispatchNote.and.returnValue(of({ id: 30 } as DispatchNote));
-      dialog = { confirm: jasmine.createSpy('confirm').and.resolveTo(true) };
+      service.createReplacement.and.returnValue(of(noteResult));
+      service.getDispatchNote.and.callFake((id: number) => of({ id } as DispatchNote));
       toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
       router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true) };
+      params = new BehaviorSubject(convertToParamMap({}));
 
       TestBed.configureTestingModule({
         imports: [DispatchNoteDetailPageComponent],
         providers: [
           provideZonelessChangeDetection(),
           { provide: DispatchNotesService, useValue: service },
-          { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => null } } } },
+          { provide: ActivatedRoute, useValue: { paramMap: params.asObservable() } },
           { provide: Router, useValue: router },
           { provide: ToastService, useValue: toast },
-          { provide: DialogService, useValue: dialog },
+          { provide: DialogService, useValue: {} },
         ],
       });
       TestBed.overrideComponent(DispatchNoteDetailPageComponent, {
@@ -300,29 +353,63 @@ describe('Reposición sin cobro desde la devolución (QUI-1127 fase 2)', () => {
       return_replacement: eligible,
     } as DispatchNote;
 
-    it('confirma, crea la reposición y abre la remisión nueva', async () => {
-      const page = TestBed.createComponent(DispatchNoteDetailPageComponent).componentInstance;
-      await page.handleCreateReplacement(returnNote);
+    function page(note: DispatchNote = returnNote) {
+      const p = TestBed.createComponent(DispatchNoteDetailPageComponent).componentInstance;
+      p.dispatch_note.set(note);
+      return p;
+    }
 
-      expect(dialog.confirm).toHaveBeenCalled();
-      expect(service.createReplacement).toHaveBeenCalledWith(20);
+    it('«Enviar reposición» abre el selector de destino sin llamar a la API', () => {
+      const p = page();
+      p.handleCreateReplacement(returnNote);
+      expect(p.showReplacementModal()).toBeTrue();
+      expect(service.createReplacement).not.toHaveBeenCalled();
+    });
+
+    it('anexar a la orden original: crea la reposición, avisa la orden y abre la remisión nueva', () => {
+      const p = page();
+      p.onReplacementDestination('original_order');
+
+      expect(service.createReplacement).toHaveBeenCalledWith(20, 'original_order');
       expect(toast.success).toHaveBeenCalledWith(jasmine.stringMatching('REM-30'));
+      expect(toast.success).toHaveBeenCalledWith(jasmine.stringMatching('ORD-500'));
       expect(router.navigate).toHaveBeenCalledWith(['/admin/orders/dispatch-notes', 30]);
+      expect(p.showReplacementModal()).toBeFalse();
+    });
+
+    it('orden de venta nueva: abre la orden creada', () => {
+      service.createReplacement.and.returnValue(
+        of({
+          ...noteResult,
+          destination: 'new_order' as const,
+          replacement: null,
+          order: { id: 600, order_number: 'ORD-600', state: 'created' },
+          free_of_charge: false,
+        }),
+      );
+      const p = page();
+      p.onReplacementDestination('new_order');
+
+      expect(service.createReplacement).toHaveBeenCalledWith(20, 'new_order');
+      expect(toast.success).toHaveBeenCalledWith(jasmine.stringMatching('venta normal'));
+      expect(router.navigate).toHaveBeenCalledWith(['/admin/orders', 600]);
+    });
+
+    it('sin destino disponible no llama a la API', () => {
+      const p = page({ ...returnNote, return_replacement: { ...eligible, can_create: false } });
+      p.handleCreateReplacement(p.dispatch_note()!);
+      p.onReplacementDestination('standalone');
+      expect(p.showReplacementModal()).toBeFalse();
+      expect(service.createReplacement).not.toHaveBeenCalled();
+    });
+
+    it('cambiar de remisión por URL (o «Atrás») recarga el detalle (P3-2)', () => {
+      const p = page();
+      params.next(convertToParamMap({ id: '30' }));
       expect(service.getDispatchNote).toHaveBeenCalledWith(30);
-    });
-
-    it('si cancela el diálogo no crea nada', async () => {
-      dialog.confirm.and.resolveTo(false);
-      const page = TestBed.createComponent(DispatchNoteDetailPageComponent).componentInstance;
-      await page.handleCreateReplacement(returnNote);
-      expect(service.createReplacement).not.toHaveBeenCalled();
-    });
-
-    it('recaudo de solo lo entregado: no llama a la API', async () => {
-      const page = TestBed.createComponent(DispatchNoteDetailPageComponent).componentInstance;
-      await page.handleCreateReplacement({ ...returnNote, return_replacement: deliveredOnly });
-      expect(dialog.confirm).not.toHaveBeenCalled();
-      expect(service.createReplacement).not.toHaveBeenCalled();
+      expect(p.dispatch_note()?.id).toBe(30);
+      params.next(convertToParamMap({ id: '20' }));
+      expect(service.getDispatchNote).toHaveBeenCalledWith(20);
     });
   });
 });

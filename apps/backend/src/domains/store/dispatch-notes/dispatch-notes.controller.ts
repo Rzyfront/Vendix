@@ -17,6 +17,7 @@ import {
   HttpStatus,
   forwardRef,
   Optional,
+  Req,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -28,6 +29,11 @@ import { memoryStorage } from 'multer';
 import type { Response } from 'express';
 import { DispatchNotesService } from './dispatch-notes.service';
 import { ReturnReplacementService } from './return-replacement.service';
+import { CreateReplacementDto } from './dto/create-replacement.dto';
+import {
+  ReplacementRequestUser,
+  userMayCreateOrders,
+} from './utils/return-replacement.util';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 // ADR-15 §4 (CP-pos-exclusive-tax-double-charge, unificación
 // remisión-gateway) — `POST /:id/pdf` ya no llama a `DispatchNotePdfService`
@@ -357,17 +363,34 @@ export class DispatchNotesController {
   }
 
   /**
-   * QUI-1127 fase 2 — create the $0 replacement remisión (draft) from a
-   * partial-delivery return collected in full. `:id` may be the return or the
-   * original remisión. 400 DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED otherwise.
+   * QUI-1127 fase 2 — create the replacement of a partial-delivery return.
+   * `:id` may be the return or the original remisión. `destination`:
+   * `original_order` (default: $0 draft remisión annexed to the original
+   * order), `new_order` (new sales order of the customer) or `standalone`
+   * ($0 draft remisión linked only to the return).
+   * 400 DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED when the destination is blocked.
    */
   @Post(':id/replacement')
   @Permissions('store:dispatch_notes:create')
-  async createReplacement(@Param('id', ParseIntPipe) id: number) {
-    const result = await this.returnReplacementService.create(id);
+  async createReplacement(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateReplacementDto,
+    @Req() req: { user?: ReplacementRequestUser },
+  ) {
+    const destination = dto?.destination ?? 'original_order';
+    // A new sales order is an order: it also needs the order-create permission.
+    if (
+      destination === 'new_order' &&
+      !userMayCreateOrders(req?.user)
+    ) {
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+    }
+    const result = await this.returnReplacementService.create(id, destination);
     return this.responseService.created(
       result,
-      'Envío de reposición creado exitosamente',
+      result.destination === 'new_order'
+        ? 'Orden de venta de reposición creada exitosamente'
+        : 'Envío de reposición creado exitosamente',
     );
   }
 
