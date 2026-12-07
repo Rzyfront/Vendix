@@ -326,7 +326,19 @@ export interface ScheduledOrderCancellationPolicy {
   fixed_amount: number | null;
   /** Impuesto de la línea «Gastos de reserva»; null = sin impuesto. */
   tax_category_id: number | null;
+  /** A dónde va lo que no se retiene: el medio original (hoy) o saldo a favor. */
+  refund_destination?: ScheduledOrderRefundDestination;
+  /** Retiene solo si se cancela con menos de estas horas, después o si no recoge; null = siempre. */
+  retain_within_hours?: number | null;
+  /** Imprimir la política en el ticket del pedido programado. */
+  show_on_ticket?: boolean;
+  /** Mostrar la política en la tienda en línea al programar. */
+  show_online?: boolean;
+  /** Texto para el cliente; vacío = se genera desde la política. */
+  customer_notice?: string | null;
 }
+
+export type ScheduledOrderRefundDestination = 'original_payment' | 'store_credit';
 
 /** Mirrors backend `store_settings.settings.scheduled_orders`. */
 export interface ScheduledOrdersSettings {

@@ -2460,6 +2460,36 @@ export class ScheduledOrderCancellationPolicyDto {
   @IsInt({ message: 'El impuesto de los gastos de reserva no es válido' })
   @Min(1, { message: 'El impuesto de los gastos de reserva no es válido' })
   tax_category_id: number | null;
+
+  @ApiProperty({ enum: ['original_payment', 'store_credit'], required: false })
+  @IsOptional()
+  @IsIn(['original_payment', 'store_credit'], {
+    message: 'El destino de lo que no se retiene no es válido',
+  })
+  refund_destination?: 'original_payment' | 'store_credit';
+
+  @ApiProperty({ example: 24, required: false, nullable: true })
+  @ValidateIf((o) => o.retain_within_hours !== null && o.retain_within_hours !== undefined)
+  @IsInt({ message: 'Las horas de anticipación deben ser un número entero' })
+  @Min(1, { message: 'Las horas de anticipación deben estar entre 1 y 720' })
+  @Max(720, { message: 'Las horas de anticipación deben estar entre 1 y 720' })
+  retain_within_hours?: number | null;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  show_on_ticket?: boolean;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  show_online?: boolean;
+
+  @ApiProperty({ required: false, nullable: true })
+  @ValidateIf((o) => o.customer_notice !== null && o.customer_notice !== undefined)
+  @IsString()
+  @MaxLength(500, { message: 'El texto de la política admite hasta 500 caracteres' })
+  customer_notice?: string | null;
 }
 
 /** Espejo de `store_settings.settings.scheduled_orders`. Se edita como un todo. */

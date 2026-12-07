@@ -1417,7 +1417,27 @@ export interface ScheduledOrderCancellationPolicy {
   fixed_amount: number | null;
   /** Tax of the "Gastos de reserva" line; `null` = no tax. */
   tax_category_id: number | null;
+  /**
+   * Where the part that is NOT retained goes: back through the original payment
+   * (today) or to the customer's wallet as store credit. Optional on read: a
+   * policy saved before reads `original_payment`.
+   */
+  refund_destination?: ScheduledOrderRefundDestination;
+  /**
+   * The retention applies only when the order is cancelled less than this many
+   * hours before its scheduled time, after it, or when the customer did not
+   * pick it up (no show). `null` = always (today's behavior).
+   */
+  retain_within_hours?: number | null;
+  /** Print the policy on the ticket of a scheduled order. */
+  show_on_ticket?: boolean;
+  /** Show the policy in the online store when the customer schedules an order. */
+  show_online?: boolean;
+  /** Text shown to the customer; `null`/empty = generated from the policy. */
+  customer_notice?: string | null;
 }
+
+export type ScheduledOrderRefundDestination = 'original_payment' | 'store_credit';
 
 /**
  * Agenda de cumplimiento de pedidos programados. Apagada por defecto: con

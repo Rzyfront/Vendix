@@ -570,6 +570,11 @@ export function getDefaultStoreSettings(): StoreSettings {
         percent: null,
         fixed_amount: null,
         tax_category_id: null,
+        refund_destination: 'original_payment',
+        retain_within_hours: null,
+        show_on_ticket: false,
+        show_online: false,
+        customer_notice: null,
       },
     },
 
