@@ -47,7 +47,7 @@ export class CrmUnsubscribeService {
   }
 
   verify(token: string | undefined | null): UnsubscribePayload | null {
-    if (!token || token.length > 300) return null;
+    if (typeof token !== 'string' || !token || token.length > 300) return null;
     const [body, signature, extra] = token.split('.');
     if (!body || !signature || extra !== undefined) return null;
     const expected = Buffer.from(this.sign(body));
@@ -83,7 +83,7 @@ export class CrmUnsubscribeService {
   }
 
   verifyOpenToken(token: string | undefined | null): { message_id: number; store_id: number } | null {
-    if (!token || token.length > 300) return null;
+    if (typeof token !== 'string' || !token || token.length > 300) return null;
     const [body, signature, extra] = token.split('.');
     if (!body || !signature || extra !== undefined) return null;
     let expected: Buffer;

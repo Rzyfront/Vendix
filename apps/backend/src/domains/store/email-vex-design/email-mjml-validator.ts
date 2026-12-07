@@ -110,7 +110,7 @@ export function validateEmailMjml(
     );
   }
 
-  if (/\son[a-z]+\s*=/i.test(doc)) {
+  if (/[\s/"']on[a-z]+\s*=/i.test(doc)) {
     add('ATTR_EVENT_HANDLER', 'Los atributos de eventos (onclick, onload…) no están permitidos.');
   }
 

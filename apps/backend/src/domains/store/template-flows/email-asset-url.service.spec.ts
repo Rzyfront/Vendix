@@ -31,6 +31,34 @@ describe('EmailAssetUrlService (QUI-1131)', () => {
     expect(service.verify(KEY, '')).toBe(false);
   });
 
+  it('never serves receipts, scans or organization files, even signed', () => {
+    const service = makeService({ EMAIL_ASSETS_SECRET: 's1' });
+    for (const key of [
+      'organizations/demo-1/stores/tienda-2/receipts/pago.jpg',
+      'organizations/demo-1/stores/tienda-2/purchase-orders/scans/f.png',
+      'organizations/demo-1/logos/logo.png',
+      'organizations/demo-1/stores/tienda-2/marketing/../receipts/pago.jpg',
+    ]) {
+      const signature = new URL(service.urlFor(key), 'https://x').searchParams.get('s')!;
+      expect(service.verify(key, signature)).toBe(false);
+    }
+  });
+
+  it('refuses every URL in production without a configured secret', () => {
+    const dev = makeService({});
+    const signature = new URL(dev.urlFor(KEY), 'https://x').searchParams.get('s')!;
+    expect(dev.verify(KEY, signature)).toBe(true);
+    expect(makeService({ NODE_ENV: 'production' }).verify(KEY, signature)).toBe(false);
+    const prod = makeService({ NODE_ENV: 'production', CRM_UNSUBSCRIBE_SECRET: 'x' });
+    const prodSignature = new URL(prod.urlFor(KEY), 'https://x').searchParams.get('s')!;
+    expect(prod.verify(KEY, prodSignature)).toBe(true);
+  });
+
+  it('rejects non-string query values', () => {
+    const service = makeService({});
+    expect(service.verify([KEY] as never, ['x'] as never)).toBe(false);
+  });
+
   it('publishes only the image keys of the sending store', () => {
     const service = makeService({ CRM_PUBLIC_API_URL: 'https://vendix.com/api' });
     const other = 'organizations/demo-1/stores/otra-3/marketing/email-templates/x.png';

@@ -3,17 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import { createHmac, timingSafeEqual } from 'crypto';
 
 const DEV_SECRET = 'vendix-dev-email-assets';
-
 /**
- * QUI-1131 · Permanent public URLs for the images of a sent email.
- *
- * Templates store their own uploads as S3 keys, and presigned URLs expire (a
- * campaign opened a week later would show broken images). A sent email
- * points to `/api/public/email-assets?k=<key>&s=<hmac>` instead: the HMAC
- * proves Vendix issued that exact key, and the endpoint redirects to a fresh
- * short-lived presigned URL. Nobody can turn the endpoint into a reader of
- * arbitrary bucket objects: only signed keys of image files are served.
+ * Only images of the public-facing folders of a store are ever served (email
+ * uploads, store logos, product and storefront images); never receipts,
+ * purchase scans or organization documents, even with a valid signature.
  */
+const PUBLIC_KEY_PATTERN =
+  /^organizations\/[^/]+\/stores\/[^/]+\/(?:marketing|logos|products|categories|brands|ecommerce)\/(?!.*\.\.)[^?#]+\.(png|jpe?g|gif|webp)$/i;
+
 @Injectable()
 export class EmailAssetUrlService {
   constructor(private readonly config: ConfigService) {}
@@ -33,7 +30,9 @@ export class EmailAssetUrlService {
   }
 
   verify(key: string, signature: string): boolean {
-    if (!key || !signature || !/\.(png|jpe?g|gif|webp)$/i.test(key)) return false;
+    if (typeof key !== 'string' || typeof signature !== 'string') return false;
+    if (!PUBLIC_KEY_PATTERN.test(key)) return false;
+    if (!this.hasSecret()) return false;
     const expected = Buffer.from(this.sign(key));
     const given = Buffer.from(String(signature));
     return expected.length === given.length && timingSafeEqual(expected, given);
@@ -56,11 +55,25 @@ export class EmailAssetUrlService {
     return createHmac('sha256', this.secret()).update(`email-asset:${key}`).digest('base64url');
   }
 
-  private secret(): string {
+  /**
+   * `EMAIL_ASSETS_SECRET`, else `CRM_UNSUBSCRIBE_SECRET`. In production one of
+   * them is required: with a guessable secret anyone could sign any image key
+   * of the bucket. Without it, `verify` refuses every URL (images do not show)
+   * instead of serving them.
+   */
+  private configuredSecret(): string | undefined {
     return (
       this.config.get<string>('EMAIL_ASSETS_SECRET')?.trim() ||
       this.config.get<string>('CRM_UNSUBSCRIBE_SECRET')?.trim() ||
-      DEV_SECRET
+      undefined
     );
+  }
+
+  private hasSecret(): boolean {
+    return !!this.configuredSecret() || this.config.get<string>('NODE_ENV') !== 'production';
+  }
+
+  private secret(): string {
+    return this.configuredSecret() || DEV_SECRET;
   }
 }

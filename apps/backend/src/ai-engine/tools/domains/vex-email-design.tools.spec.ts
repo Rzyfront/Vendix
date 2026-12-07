@@ -68,6 +68,7 @@ describe('vex_email_* tools (diseñador de correos)', () => {
     ['script', wrap('<mj-text><script>alert(1)</script></mj-text>')],
     ['iframe', wrap('<mj-text><iframe src="https://x.co"></iframe></mj-text>')],
     ['atributo on*', wrap('<mj-text><a onclick="x()">hola</a></mj-text>')],
+    ['atributo on* sin espacio', wrap('<mj-text><img/onerror=alert(1) src=x></mj-text>')],
     ['javascript:', wrap('<mj-button href="javascript:alert(1)">Ir</mj-button>')],
     ['javascript: con entidades', wrap('<mj-button href="&#106;avascript:alert(1)">Ir</mj-button>')],
     ['variable desconocida', wrap('<mj-text>{{foo.bar}}</mj-text>')],

@@ -196,6 +196,8 @@ describe('CrmOpenTrackingController', () => {
   it('rejects an unsubscribe token as an open token and vice versa', () => {
     const { tokens } = track();
     expect(tokens.verifyOpenToken(tokens.token({ store_id: 1, customer_id: 2, channel: 'email' }))).toBeNull();
+    // `?t=a&t=b` arrives as an array: still no write and no exception.
+    expect(tokens.verifyOpenToken(['a', 'b'] as never)).toBeNull();
     expect(tokens.verify(tokens.openToken(5, 1))).toBeNull();
   });
 });
