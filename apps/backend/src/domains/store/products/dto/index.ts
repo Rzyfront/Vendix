@@ -2874,7 +2874,7 @@ export class BulkUploadItemResultDto {
   row_number?: number;
   product_name?: string;
   sku?: string;
-  action?: 'create' | 'update' | 'reactivate';
+  action?: 'create' | 'update';
   product: any;
   status: 'success' | 'error' | 'skipped';
   message: string;

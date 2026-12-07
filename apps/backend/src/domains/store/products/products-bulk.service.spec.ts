@@ -2101,6 +2101,62 @@ describe('ProductsBulkService', () => {
         });
       });
 
+      describe('columna Estado = Archivado (solo se elimina con Eliminar)', () => {
+        const csvState = (rows: string[]) =>
+          Buffer.from(
+            '\uFEFF' + ['Nombre,SKU,Precio Venta,Estado', ...rows].join('\n'),
+            'utf-8',
+          );
+        const archiveError = {
+          code: 'PROD_ARCHIVE_VIA_DELETE_001',
+          message:
+            'El Estado "Archivado" no se puede cargar: un producto solo se elimina con la opción Eliminar. Usa "Activo" o "Inactivo".',
+          field: 'state',
+        };
+
+        it.each(['Archivado', 'archived'])(
+          'fila nueva con Estado=%s => error en el análisis',
+          async (cell) => {
+            mockPrismaService.products.findMany.mockResolvedValue([]);
+            const result = await service.analyzeProducts(
+              csvState([`Nuevo,S-NEW,1000,${cell}`]),
+              1,
+            );
+            const item = result.products[0];
+            expect(item.status).toBe('error');
+            expect(item.errors).toContainEqual(archiveError);
+            expect(result.with_errors).toBe(1);
+          },
+        );
+
+        it('fila de un producto activo con Estado=Archivado => error en el análisis', async () => {
+          mockPrismaService.products.findMany.mockResolvedValue([
+            { id: 7, sku: 'S-1', name: 'Uno', slug: 'uno', state: 'active' },
+          ]);
+          const result = await service.analyzeProducts(
+            csvState(['Uno,S-1,1000,Archivado']),
+            1,
+          );
+          const item = result.products[0];
+          expect(item.action).toBe('update');
+          expect(item.status).toBe('error');
+          expect(item.errors).toContainEqual(archiveError);
+        });
+
+        it('Estado=Inactivo sigue siendo válido (sin error de estado)', async () => {
+          mockPrismaService.products.findMany.mockResolvedValue([
+            { id: 7, sku: 'S-1', name: 'Uno', slug: 'uno', state: 'active' },
+          ]);
+          const result = await service.analyzeProducts(
+            csvState(['Uno,S-1,1000,Inactivo']),
+            1,
+          );
+          expect(codes(result.products[0])).not.toContain(
+            'PROD_ARCHIVE_VIA_DELETE_001',
+          );
+        });
+      });
+
       it('SKU en un activo => action update', async () => {
         mockPrismaService.products.findMany.mockResolvedValue([
           { id: 7, sku: 'S-1', name: 'Uno', slug: 'uno', state: 'active' },

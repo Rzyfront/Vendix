@@ -416,7 +416,7 @@ describe('ProductsBulkEditService', () => {
       expect(productsService.update).not.toHaveBeenCalled();
     });
 
-    it('reporta error PROD_FIND_001 para ids inexistentes o archivados', async () => {
+    it('reporta PROD_FIND_001 para inexistentes y PROD_ARCHIVED_001 para eliminados', async () => {
       prisma.products.findMany.mockResolvedValue([
         makeProduct({ id: 2, state: ProductState.ARCHIVED, name: 'Archivado' }),
       ]);
@@ -435,7 +435,9 @@ describe('ProductsBulkEditService', () => {
         id: 2,
         name: 'Archivado',
         status: 'error',
-        code: 'PROD_FIND_001',
+        code: 'PROD_ARCHIVED_001',
+        message:
+          'Este producto fue eliminado: no se puede abrir, editar ni cambiar de estado.',
       });
     });
 

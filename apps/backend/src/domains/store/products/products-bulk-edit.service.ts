@@ -463,9 +463,12 @@ export class ProductsBulkEditService {
     const items: BulkEditPreviewItemDto[] = ids.map((id) => {
       const product = productById.get(id);
 
-      // `products.service.ts:1897-1906`: findFirst con `state != archived`;
-      // ausente o archivado ⇒ PROD_FIND_001.
+      // Mismo código que lanzará `update()` en el apply: ausente ⇒
+      // PROD_FIND_001; archivado (= eliminado, QUI-1097) ⇒ PROD_ARCHIVED_001.
       if (!product || product.state === ProductState.ARCHIVED) {
+        const error = product
+          ? ErrorCodes.PROD_ARCHIVED_001
+          : ErrorCodes.PROD_FIND_001;
         return {
           id,
           // Sin fila no hay nombre real; el backend no fabrica uno. El `id` ya
@@ -474,10 +477,8 @@ export class ProductsBulkEditService {
           sku: product?.sku ?? null,
           status: 'error',
           changes: [],
-          code: ErrorCodes.PROD_FIND_001.code,
-          message: product
-            ? 'El producto está archivado y no se puede editar'
-            : ErrorCodes.PROD_FIND_001.devMessage,
+          code: error.code,
+          message: error.devMessage,
         };
       }
 
@@ -1084,7 +1085,7 @@ export class ProductsBulkEditService {
         // Idempotencia: con una acción relacional o un ajuste, un payload vacío significa
         // que nada cambia en este producto ⇒ no se llama a `update()`.
         // Producto ausente o archivado: se deja que `update()` lance el
-        // PROD_FIND_001 que el preview ya anunció.
+        // PROD_FIND_001 / PROD_ARCHIVED_001 que el preview ya anunció.
         if (
           hasRelationalActions &&
           row &&
@@ -1540,12 +1541,6 @@ export class ProductsBulkEditService {
   // ===========================================================================
 
   /**
-   * `kds_id` no nulo: la estación debe existir en la tienda actual. Una vez por
-   * lote. `kds` está registrada en el scope de tienda; el `store_id` explícito
-   * es defensa en profundidad. `update()` NO valida esta FK (la rechazaría la
-   * base con un error opaco), por eso se valida aquí.
-   */
-  /**
    * QUI-1097 — «Archivado» = eliminado. `state: archived` en la edición masiva
    * se rechaza para todo el lote (falla rápido, antes del preview por fila):
    * archivar solo por `archive()`/`remove()`, que dan de baja el inventario y
@@ -1557,6 +1552,12 @@ export class ProductsBulkEditService {
     }
   }
 
+  /**
+   * `kds_id` no nulo: la estación debe existir en la tienda actual. Una vez por
+   * lote. `kds` está registrada en el scope de tienda; el `store_id` explícito
+   * es defensa en profundidad. `update()` NO valida esta FK (la rechazaría la
+   * base con un error opaco), por eso se valida aquí.
+   */
   private async assertKdsBelongsToStore(
     kdsId: number | null | undefined,
   ): Promise<void> {

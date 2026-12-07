@@ -6348,7 +6348,6 @@ export class ProductCreatePageComponent {
   }
 
   // Product states
-  readonly productStateOptions = ['active', 'inactive', 'archived'] as const;
   /**
    * QUI-1097: «Archivado» = eliminado. The state selector never offers it, not
    * even read-only: deleting only happens through the Delete action (inventory

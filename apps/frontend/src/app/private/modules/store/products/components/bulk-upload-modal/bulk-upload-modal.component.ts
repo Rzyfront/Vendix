@@ -841,14 +841,7 @@ import {
                                   item.action === 'create',
                                 'bg-sky-100 text-sky-800':
                                   item.action === 'update',
-                                'bg-amber-100 text-amber-800':
-                                  item.action === 'reactivate',
                               }"
-                              [attr.title]="
-                                item.action === 'reactivate'
-                                  ? 'Este SKU pertenece a un producto eliminado; se restaurará con los datos del archivo.'
-                                  : null
-                              "
                             >
                               {{ getActionLabel(item.action) }}
                             </span>
@@ -1166,14 +1159,7 @@ import {
                           'bg-emerald-100 text-emerald-700':
                             item.action === 'create',
                           'bg-sky-100 text-sky-700': item.action === 'update',
-                          'bg-amber-100 text-amber-700':
-                            item.action === 'reactivate',
                         }"
-                        [attr.title]="
-                          item.action === 'reactivate'
-                            ? 'Este SKU pertenece a un producto eliminado; se restaurará con los datos del archivo.'
-                            : null
-                        "
                       >
                         {{ getActionLabel(item.action) }}
                       </span>
@@ -1933,7 +1919,6 @@ export class BulkUploadModalComponent {
 
   getActionLabel(action: BulkProductAnalysisItem['action']): string {
     if (action === 'create') return 'Crear';
-    if (action === 'reactivate') return 'Reactivar';
     return 'Actualizar';
   }
 
@@ -1949,9 +1934,7 @@ export class BulkUploadModalComponent {
     item: BulkProductAnalysisItem,
     field: string,
   ): 'modified' | 'nulled' | 'unchanged' | 'create' {
-    // reactivate: producto archivado restaurado con los datos del archivo; sin diff por campo, se muestra como alta
-    if (item.action === 'create' || item.action === 'reactivate')
-      return 'create';
+    if (item.action === 'create') return 'create';
     if (item.nulled_fields?.includes(field)) return 'nulled';
     if (item.modified_fields?.includes(field)) return 'modified';
     return 'unchanged';

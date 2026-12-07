@@ -1651,6 +1651,16 @@ export class ProductsBulkService {
           field: 'sku',
         });
       }
+      // QUI-1097: «Archivado» = eliminado; solo se llega con Eliminar (baja
+      // de inventario + auditoría). Se avisa en el análisis, no al confirmar.
+      if (this.isArchivedStateCell(product.state)) {
+        item.errors.push({
+          code: ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001.code,
+          message:
+            'El Estado "Archivado" no se puede cargar: un producto solo se elimina con la opción Eliminar. Usa "Activo" o "Inactivo".',
+          field: 'state',
+        });
+      }
       const hasPriceCellError = cellErrors.some(
         (e) => e.field === 'base_price',
       );
@@ -3426,6 +3436,11 @@ export class ProductsBulkService {
       v !== this.NULL_MARKER &&
       this.normalizeBooleanValue(v)
     );
+  }
+
+  private isArchivedStateCell(state: unknown): boolean {
+    if (typeof state !== 'string') return false;
+    return ['archivado', 'archived'].includes(state.trim().toLowerCase());
   }
 
   private isInactiveStateCell(state: unknown): boolean {

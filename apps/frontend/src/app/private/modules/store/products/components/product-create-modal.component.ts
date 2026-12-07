@@ -630,7 +630,6 @@ export class ProductCreateModalComponent {
   }
 
   // Product states (copiado de order-details)
-  readonly productStateOptions = ['active', 'inactive', 'archived'] as const;
 
   // Método de actualización (con confirmación como en órdenes)
   updateProductState(newState: string): void {

@@ -639,7 +639,6 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
             row: prepared.row_number,
             status:
               itemRes.action === 'update' ||
-              itemRes.action === 'reactivate' ||
               prepared.action === 'update'
                 ? 'updated'
                 : 'created',
