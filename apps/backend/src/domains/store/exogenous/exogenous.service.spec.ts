@@ -151,6 +151,122 @@ describe('ExogenousService — colisión entre tiendas y formatos bloqueados', (
   });
 });
 
+/**
+ * QUI-1140: the previous engine's report (generation_number NULL) shares
+ * organization, year and format with the new engine's generations (1, 2, …).
+ * Looking it up by those three columns alone may return a generation, whose
+ * lines would then be wiped and overwritten.
+ */
+describe('ExogenousService — el reporte original del motor anterior no se confunde con sus versiones', () => {
+  type ReportRow = {
+    id: number;
+    organization_id: number;
+    store_id: number | null;
+    fiscal_year: number;
+    format_code: string;
+    status: string;
+    generation_number: number | null;
+  };
+
+  const row = (id: number, generation_number: number | null): ReportRow => ({
+    id,
+    organization_id: 7,
+    store_id: 1,
+    fiscal_year: 2026,
+    format_code: '1001',
+    status: 'generated',
+    generation_number,
+  });
+
+  // Applies the `where` like the database does: `null` matches only NULL.
+  const matches = (r: ReportRow, where: Record<string, unknown>) =>
+    Object.entries(where).every(([key, value]) => {
+      const actual = (r as Record<string, unknown>)[key] ?? null;
+      return value === null ? actual === null : actual === value;
+    });
+
+  const build = (rows: ReportRow[]) => {
+    const raw = {
+      exogenous_reports: {
+        findFirst: jest.fn(
+          async ({ where }: { where: Record<string, unknown> }) =>
+            rows.find((r) => matches(r, where)) ?? null,
+        ),
+        create: jest.fn(async ({ data }: { data: Partial<ReportRow> }) => ({
+          id: 30,
+          generation_number: null,
+          ...data,
+        })),
+        update: jest.fn(async ({ where }: { where: { id: number } }) => ({
+          ...rows.find((r) => r.id === where.id),
+        })),
+      },
+      exogenous_report_lines: {
+        deleteMany: jest.fn(),
+        createMany: jest.fn(),
+      },
+      stores: { findFirst: jest.fn() },
+      $transaction: jest.fn().mockResolvedValue([]),
+    };
+    const prisma: any = { withoutScope: () => raw };
+    const generator: any = {
+      generateFormat1001: jest.fn().mockResolvedValue([]),
+    };
+    const service = new ExogenousService(
+      prisma,
+      generator,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    return { service, raw };
+  };
+
+  const updatedIds = (raw: ReturnType<typeof build>['raw']) =>
+    raw.exogenous_reports.update.mock.calls.map(([arg]) => arg.where.id);
+
+  it('con el original y dos versiones del mismo formato y año, regenera el original y no toca las versiones', async () => {
+    // Versions first: a lookup that ignores generation_number returns id 21.
+    const { service, raw } = build([row(21, 1), row(22, 2), row(20, null)]);
+
+    await RequestContextService.run(ctx(1), () =>
+      service.generateReport({ fiscal_year: 2026, format_code: '1001' }),
+    );
+
+    expect(raw.exogenous_reports.findFirst).toHaveBeenCalledWith({
+      where: {
+        organization_id: 7,
+        fiscal_year: 2026,
+        format_code: '1001',
+        generation_number: null,
+      },
+    });
+    expect(new Set(updatedIds(raw))).toEqual(new Set([20]));
+    expect(raw.exogenous_report_lines.deleteMany).toHaveBeenCalledWith({
+      where: { report_id: 20 },
+    });
+    expect(raw.exogenous_report_lines.deleteMany).toHaveBeenCalledTimes(1);
+    expect(raw.exogenous_reports.create).not.toHaveBeenCalled();
+  });
+
+  it('si solo hay versiones, crea un original nuevo en lugar de pisar una versión', async () => {
+    const { service, raw } = build([row(21, 1), row(22, 2)]);
+
+    await RequestContextService.run(ctx(1), () =>
+      service.generateReport({ fiscal_year: 2026, format_code: '1001' }),
+    );
+
+    expect(raw.exogenous_reports.create).toHaveBeenCalledTimes(1);
+    expect(
+      raw.exogenous_reports.create.mock.calls[0][0].data,
+    ).not.toHaveProperty('generation_number');
+    expect(new Set(updatedIds(raw))).toEqual(new Set([30]));
+    expect(raw.exogenous_report_lines.deleteMany).toHaveBeenCalledWith({
+      where: { report_id: 30 },
+    });
+  });
+});
+
 describe('ExogenousAuxiliaryService — auxiliar por tercero = balance de prueba del año', () => {
   type Line = {
     account_id: number;
