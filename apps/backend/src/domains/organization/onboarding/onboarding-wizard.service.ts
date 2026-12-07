@@ -39,7 +39,10 @@ import { OrgLocationsService } from '../inventory/locations/org-locations.servic
 import { SettingsService } from '../../store/settings/settings.service';
 import { SettingsService as OrgSettingsService } from '../settings/settings.service';
 import { BASE_SYSTEM_PAYMENT_METHOD_NAMES } from './base-payment-methods.const';
-import { PLATFORM_PERMISSION_PREFIX } from '../../../common/constants/platform-permissions.constant';
+import {
+  PLATFORM_PERMISSION_PREFIX,
+  SUPERADMIN_PERMISSION_PREFIX,
+} from '../../../common/constants/platform-permissions.constant';
 import { omitSensitiveUserFields } from '@common/utils/safe-user-select.util';
 import {
   normalizeFiscalStatusBlock,
@@ -2800,10 +2803,15 @@ export class OnboardingWizardService {
     // Get all system permissions for org-level access.
     // Vendix Platform (candado 3): `platform:*` también es de sistema pero
     // pertenece solo a la org plataforma; ningún ORG_ADMIN nuevo lo recibe.
+    // QUI-771: lo mismo con `superadmin:*` (de sistema desde esa migración):
+    // es exclusivo del súper administrador.
     const allPermissions = await db.permissions.findMany({
       where: {
         is_system_permission: true,
-        NOT: { name: { startsWith: PLATFORM_PERMISSION_PREFIX } },
+        NOT: [
+          { name: { startsWith: PLATFORM_PERMISSION_PREFIX } },
+          { name: { startsWith: SUPERADMIN_PERMISSION_PREFIX } },
+        ],
       },
     });
 

@@ -24,6 +24,16 @@ export function isPlatformPermission(name: string): boolean {
   return name.startsWith('platform:');
 }
 
+/**
+ * QUI-771: permisos del súper administrador (`superadmin:*`). Son de SISTEMA
+ * (`is_system_permission = true`): esa marca es la barrera que impide a un rol
+ * de organización recibirlos (`organization/roles`, ORG_PERM_001). Ojo: el
+ * prefijo va SIN guion bajo, así que `includes('super_admin')` no lo alcanza.
+ */
+export function isSuperadminPermission(name: string): boolean {
+  return name.startsWith('superadmin:');
+}
+
 export async function seedPermissionsAndRoles(
   prisma?: PrismaClient,
 ): Promise<SeedPermissionsResult> {
@@ -5138,6 +5148,7 @@ export async function seedPermissionsAndRoles(
       }
       const isSystemPermission =
         permission.name.includes('super_admin') ||
+        isSuperadminPermission(permission.name) ||
         isPlatformPermission(permission.name) ||
         permission.name.startsWith('system.') ||
         permission.name.startsWith('security.') ||
@@ -5169,6 +5180,8 @@ export async function seedPermissionsAndRoles(
   }
 
   // is_system_permission flag is set at create-time (additive-only seed).
+  // Rows created before QUI-771 got `superadmin:*` with the flag in false; the
+  // migration `20270225090000_superadmin_permissions_system_flag` fixes them.
 
   // Create roles
   // QUI-473: roles are unique per (organization_id, name) with NULLS NOT
