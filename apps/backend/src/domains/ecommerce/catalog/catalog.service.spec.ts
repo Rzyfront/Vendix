@@ -342,6 +342,7 @@ describe('CatalogService reviews', () => {
 describe('CatalogService active promotions on listing', () => {
   let service: CatalogService;
   let prisma: {
+    withoutScope: jest.Mock;
     store_settings: { findFirst: jest.Mock };
     products: { findMany: jest.Mock; count: jest.Mock };
     promotions: { findMany: jest.Mock };
@@ -579,6 +580,7 @@ describe('CatalogService active promotions on listing', () => {
 describe('CatalogService featured fill cascade', () => {
   let service: CatalogService;
   let prisma: {
+    withoutScope: jest.Mock;
     store_settings: { findFirst: jest.Mock };
     products: { findMany: jest.Mock; count: jest.Mock };
     order_items: { groupBy: jest.Mock };
