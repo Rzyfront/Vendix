@@ -398,8 +398,8 @@ export function createInventoryWriteTools(
     if (product.state === 'archived') {
       return failure(
         productLabel,
-        'El producto está archivado: no se le puede ajustar el inventario.',
-        'Reactívalo desde el módulo de productos si el ajuste es necesario.',
+        'El producto fue eliminado: no se le puede ajustar el inventario.',
+        'Un producto eliminado no se reactiva; si se necesita, créalo de nuevo.',
       );
     }
 
@@ -877,7 +877,7 @@ export function createProductWriteTools(
     if (product.state === 'archived') {
       return failure(
         productLabel,
-        'El producto está archivado: no se le puede cambiar el precio.',
+        'El producto fue eliminado: no se le puede cambiar el precio.',
       );
     }
 

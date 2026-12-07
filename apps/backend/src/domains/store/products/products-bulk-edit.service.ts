@@ -312,6 +312,7 @@ export class ProductsBulkEditService {
 
   async preview(dto: BulkEditProductsDto): Promise<BulkEditPreviewResultDto> {
     const ids = this.dedupeIds(dto.ids);
+    this.assertNotArchivingByEdit(dto.changes);
 
     // Paso batch, réplica de `products.service.ts:1891-1894`: el sanitizer de
     // insumo puro y la normalización por tipo corren UNA vez sobre el payload
@@ -803,6 +804,7 @@ export class ProductsBulkEditService {
     const ids = this.dedupeIds(dto.ids);
 
     // Mismas validaciones de LOTE que el preview (una vez por lote).
+    this.assertNotArchivingByEdit(dto.changes);
     await this.assertKdsBelongsToStore(dto.changes.kds_id);
     await this.assertAccountCodeUsable(dto.changes.account_code);
 
@@ -1543,6 +1545,18 @@ export class ProductsBulkEditService {
    * es defensa en profundidad. `update()` NO valida esta FK (la rechazaría la
    * base con un error opaco), por eso se valida aquí.
    */
+  /**
+   * QUI-1097 — «Archivado» = eliminado. `state: archived` en la edición masiva
+   * se rechaza para todo el lote (falla rápido, antes del preview por fila):
+   * archivar solo por `archive()`/`remove()`, que dan de baja el inventario y
+   * dejan auditoría. `update()` también lo rechaza fila por fila.
+   */
+  private assertNotArchivingByEdit(changes: BulkEditProductsDto['changes']): void {
+    if (changes?.state === ProductState.ARCHIVED) {
+      throw new VendixHttpException(ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001);
+    }
+  }
+
   private async assertKdsBelongsToStore(
     kdsId: number | null | undefined,
   ): Promise<void> {

@@ -1375,6 +1375,20 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Producto no encontrado',
   },
+  // QUI-1097 — «Archivado» = eliminado (soft delete): no hay camino para
+  // desarchivar ni para archivar fuera del flujo de eliminar.
+  PROD_ARCHIVED_001: {
+    code: 'PROD_ARCHIVED_001',
+    httpStatus: 404,
+    devMessage:
+      'Este producto fue eliminado: no se puede abrir, editar ni cambiar de estado.',
+  },
+  PROD_ARCHIVE_VIA_DELETE_001: {
+    code: 'PROD_ARCHIVE_VIA_DELETE_001',
+    httpStatus: 400,
+    devMessage:
+      'Un producto solo se elimina (archiva) con la opción Eliminar: así se da de baja su inventario y queda registrado.',
+  },
   PROD_BULK_INITIAL_LOAD_ACK_001: {
     code: 'PROD_BULK_INITIAL_LOAD_ACK_001',
     httpStatus: 400,

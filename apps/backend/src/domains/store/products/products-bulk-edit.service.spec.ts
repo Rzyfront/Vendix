@@ -563,6 +563,14 @@ describe('ProductsBulkEditService', () => {
       expect(result.items[1].status).toBe('ok');
     });
 
+    // QUI-1097: «Archivado» = eliminado; archivar solo por Eliminar.
+    it('rechaza el lote con state=archived (PROD_ARCHIVE_VIA_DELETE_001) sin leer productos', async () => {
+      await expect(
+        service.preview(makeDto([1], { state: ProductState.ARCHIVED })),
+      ).rejects.toMatchObject({ errorCode: 'PROD_ARCHIVE_VIA_DELETE_001' });
+      expect(prisma.products.findMany).not.toHaveBeenCalled();
+    });
+
     it('rechaza el lote cuando el payload de servicio trae atributos físicos', async () => {
       await expect(
         service.preview(
@@ -702,6 +710,14 @@ describe('ProductsBulkEditService', () => {
   });
 
   describe('apply()', () => {
+    // QUI-1097: ni un solo producto se archiva por la edición masiva.
+    it('rechaza el lote con state=archived sin llamar a update()', async () => {
+      await expect(
+        service.apply(makeDto([1, 2], { state: ProductState.ARCHIVED })),
+      ).rejects.toMatchObject({ errorCode: 'PROD_ARCHIVE_VIA_DELETE_001' });
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
     it('un fallo intermedio no aborta el lote', async () => {
       prisma.products.findMany.mockResolvedValue([
         { id: 1, name: 'Uno' },

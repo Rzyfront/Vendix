@@ -247,6 +247,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Products
   PROD_FIND_001: 'Producto no encontrado.',
+  PROD_ARCHIVED_001: 'Este producto fue eliminado.',
+  PROD_ARCHIVE_VIA_DELETE_001:
+    'Un producto solo se elimina con la opción Eliminar: así se da de baja su inventario y queda registrado.',
   PROD_CREATE_001: 'Error al crear el producto.',
   PROD_VALIDATE_001: 'La validación del producto falló.',
   PROD_PERM_001: 'No tiene permisos para acceder a este producto.',

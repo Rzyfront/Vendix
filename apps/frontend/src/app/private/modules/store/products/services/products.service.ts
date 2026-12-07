@@ -93,6 +93,13 @@ interface AiImageJobResult {
   model?: string;
 }
 
+/**
+ * QUI-1097 — «Archivado» = eliminado (soft delete). Text that `getProductById`
+ * (and every read using `handleError`) emits when the backend answers
+ * `PROD_ARCHIVED_001`: opening a deleted product by URL says so.
+ */
+export const PRODUCT_DELETED_MESSAGE = 'Este producto fue eliminado';
+
 @Injectable({
   providedIn: 'root',
 })
@@ -865,7 +872,10 @@ export class ProductsService {
     const backendCode: string | undefined =
       error?.error?.error_code ?? error?.error_code;
 
-    if (backendCode && PRODUCT_SAVE_ERROR_MAP[backendCode]) {
+    if (backendCode === 'PROD_ARCHIVED_001') {
+      // QUI-1097: a deleted (archived) product; callers compare this exact text.
+      errorMessage = PRODUCT_DELETED_MESSAGE;
+    } else if (backendCode && PRODUCT_SAVE_ERROR_MAP[backendCode]) {
       errorMessage = PRODUCT_SAVE_ERROR_MAP[backendCode].reason;
     } else if (typeof error === 'string') {
       errorMessage = error;

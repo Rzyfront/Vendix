@@ -71,7 +71,10 @@ import {
   SaleUomRead,
   TaxCategory,
 } from '../../interfaces';
-import { ProductsService } from '../../services/products.service';
+import {
+  PRODUCT_DELETED_MESSAGE,
+  ProductsService,
+} from '../../services/products.service';
 import { DataCollectionTemplatesService } from '../../../data-collection/services/data-collection-templates.service';
 import { CategoriesService } from '../../services/categories.service';
 import { BrandsService } from '../../services/brands.service';
@@ -291,6 +294,15 @@ interface PriceTierOverrideRow {
    */
   barcode_error: string | null;
 }
+
+/**
+ * QUI-1097 — options of the «Estado» selector in Crear/Editar producto.
+ * «Archivado» = eliminado: it is never offered here (not even read-only).
+ */
+export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = [
+  { value: ProductState.ACTIVE, label: 'Activo' },
+  { value: ProductState.INACTIVE, label: 'Inactivo' },
+];
 
 @Component({
   selector: 'app-product-create-page',
@@ -3379,6 +3391,11 @@ export class ProductCreatePageComponent {
   private loadProduct(id: number): void {
     this.productsService.getProductById(id).subscribe({
       next: (product: Product) => {
+        // QUI-1097: an archived product is a deleted one; it never opens for editing.
+        if (product?.state === ProductState.ARCHIVED) {
+          this.leaveDeletedProduct();
+          return;
+        }
         this.product = product;
         this.savedServicePricingType.set(product?.service_pricing_type ?? null);
         this.loadedArrivalTime = product?.service_arrival_time ?? null;
@@ -3394,11 +3411,6 @@ export class ProductCreatePageComponent {
           this.productForm.get('name')?.disable({ emitEvent: false });
           this.productForm.get('state')?.disable({ emitEvent: false });
         }
-        // QUI-1097: an archived product keeps showing its state, but it cannot be changed here.
-        this.loadedProductState.set(product?.state ?? null);
-        if (product?.state === ProductState.ARCHIVED) {
-          this.productForm.get('state')?.disable({ emitEvent: false });
-        }
         // Form ya poblado → render con `is_ingredient` resuelto (sin flash).
         this.productLoaded.set(true);
         // Auto-load tier rows if the product already has multi-tarifa enabled.
@@ -3410,11 +3422,21 @@ export class ProductCreatePageComponent {
         this.loadSerialSummary();
       },
       error: (error: any) => {
+        if (error === PRODUCT_DELETED_MESSAGE) {
+          this.leaveDeletedProduct();
+          return;
+        }
         console.error('Error loading product:', error);
         this.toastService.error('Error al cargar el producto');
         this.router.navigate(['/admin/products']);
       },
     });
+  }
+
+  /** QUI-1097: direct URL to a deleted (archived) product → message and back to the list. */
+  private leaveDeletedProduct(): void {
+    this.toastService.error(PRODUCT_DELETED_MESSAGE);
+    this.router.navigate(['/admin/products']);
   }
 
   private patchForm(product: Product): void {
@@ -6327,30 +6349,12 @@ export class ProductCreatePageComponent {
 
   // Product states
   readonly productStateOptions = ['active', 'inactive', 'archived'] as const;
-  /** State of the product as loaded from the server (null while creating). */
-  readonly loadedProductState = signal<string | null>(null);
-
   /**
-   * QUI-1097: the state selector never offers «Archived». Archiving only happens
-   * through the Archive button (inventory write-off, reservation check, audit).
-   * An already archived product still shows its state (read-only).
+   * QUI-1097: «Archivado» = eliminado. The state selector never offers it, not
+   * even read-only: deleting only happens through the Delete action (inventory
+   * write-off, reservation check, audit) and an archived product never opens here.
    */
-  readonly productStateButtonOptions = computed(() =>
-    this.stateButtonOptionsFor(this.loadedProductState()),
-  );
-
-  stateButtonOptionsFor(
-    currentState: string | null | undefined,
-  ): { value: string; label: string }[] {
-    const options = [
-      { value: 'active', label: 'Active' },
-      { value: 'inactive', label: 'Inactive' },
-    ];
-    if (currentState === ProductState.ARCHIVED) {
-      options.push({ value: 'archived', label: 'Archived' });
-    }
-    return options;
-  }
+  readonly productStateButtonOptions = PRODUCT_STATE_BUTTON_OPTIONS;
 
   // Confirmación de cambio de estado (solo en edición)
   onStateChange(newState: string): void {

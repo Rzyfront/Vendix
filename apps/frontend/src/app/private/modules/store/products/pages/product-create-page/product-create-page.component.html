@@ -1033,7 +1033,7 @@
               <p class="text-sm text-text-secondary">{{ usageNatureHelp() }}</p>
             </div>
 
-            <!-- Estado del producto: Activo · Inactivo (Archivar solo con el botón Archivar, QUI-1097) -->
+            <!-- Estado del producto: Activo · Inactivo («Archivado» = eliminado: solo con Eliminar, QUI-1097) -->
             <div class="space-y-2">
               <div class="flex items-center gap-2">
                 <app-icon
@@ -1044,7 +1044,7 @@
                 <h3 class="text-sm font-bold text-gray-900">Estado</h3>
               </div>
               <app-input-buttons
-                [options]="productStateButtonOptions()"
+                [options]="productStateButtonOptions"
                 formControlName="state"
                 (valueChange)="onStateChange($event)"
                 customWrapperClass="!mt-0"
