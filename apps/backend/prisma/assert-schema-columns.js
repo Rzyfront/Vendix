@@ -58,6 +58,10 @@ const REQUIRED_COLUMNS = [
   'service_stations.inherits_type_rules',
   'service_sessions.accumulates_consumption',
   'service_sessions.rental_flat',
+  // --- Anticipo como pago de la orden (20270302090100) ---
+  'service_sessions.deposit_on_order',
+  'service_deposits.on_order',
+  'service_stations.rental_at_start_same_account',
   // --- Campañas prediseñadas y lanzamientos a varios segmentos (QUI-1133,
   // 20270223090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar

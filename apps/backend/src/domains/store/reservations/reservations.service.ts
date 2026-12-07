@@ -887,6 +887,15 @@ export class ReservationsService {
         if (!booking.order_id && createdOrder?.id) {
           throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001, 'La orden no quedó vinculada a la reserva asignada.');
         }
+        // S1: the deposit received with the booking is a payment of this order from now on (abonado in Órdenes).
+        if (startedDeposit && this.reservationDeposits) {
+          try {
+            await this.reservationDeposits.attachToBookingOrder(booking.id);
+          } catch (attachErr) {
+            // The deposit stays held on the booking and reaches the account when the station opens.
+            this.logger.error(`Deposit of booking ${booking.id} not attached to its order: ${(attachErr as Error).message}`);
+          }
+        }
       } catch (error) {
         try {
           await this.prisma.$transaction(async (tx) => {
@@ -3621,6 +3630,11 @@ export class ReservationsService {
         booking_id: updated.id,
         date: isoDay,
       });
+    }
+    // S2 (una sola cuenta): the order of a station booking paid in full waits for the visit to be invoiced; a
+    // booking completed without opening its station invoices it now (no-op while a balance is owed).
+    if (targetStatus === 'completed' && product?.requires_station && this.rentalPrepay) {
+      await this.rentalPrepay.invoiceBookingOrderAfterVisit(booking.store_id, id);
     }
 
     return updated;

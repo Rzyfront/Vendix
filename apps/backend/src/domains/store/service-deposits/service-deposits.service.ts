@@ -25,6 +25,14 @@ import {
 
 type Tx = Prisma.TransactionClient;
 
+/** Payment of a consumable deposit registered on an order (`SVC-<session>-ADVANCE-n` / `RSV-<booking>-ADVANCE-n`). */
+export function isDepositAdvancePayment(transaction_id: string | null | undefined): boolean {
+  return !!transaction_id && /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(transaction_id);
+}
+
+/** Orders that can still hold the deposit as a payment of the account (open, not billed nor cancelled). */
+const ACCOUNT_ORDER_STATES: string[] = ['draft', 'created', 'pending_payment', 'processing'];
+
 /** Payload of `service_deposit.received` (booked DR cash/bank, CR 2805). */
 export interface ServiceDepositReceivedEvent {
   store_id: number;
@@ -226,6 +234,39 @@ export class ServiceDepositsService {
     this.assertTarget(input);
     const cents = this.assertAmount(input.amount);
     const amount = centsToAmount(cents);
+    // Paquete estaciones (cierre): a new deposit is a payment of the account from the moment it is received.
+    if (await this.onOrderModeOf(tx, input.store_id, input)) {
+      const deposit = await tx.service_deposits.create({
+        data: {
+          store_id: input.store_id,
+          booking_id: input.booking_id ?? null,
+          session_id: input.session_id ?? null,
+          customer_id,
+          kind: 'received',
+          status: 'completed',
+          amount,
+          method: input.method,
+          store_payment_method_id: input.store_payment_method_id ?? null,
+          request_id: input.request_id,
+          created_by_user_id: input.user_id,
+          on_order: true,
+        },
+        select: { id: true },
+      });
+      await this.recordCash(tx, 'in', input.user_id, {
+        store_id: input.store_id,
+        amount,
+        method: input.method,
+        deposit_id: deposit.id,
+        reference: this.describe('Anticipo', input),
+      });
+      await this.attachToTargetOrderInTx(tx, input.store_id, input, input.user_id);
+      return {
+        created: true,
+        deposit,
+        event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id),
+      };
+    }
     const wallet = await this.wallets.getOrCreateWallet(customer_id);
 
     const credit = await this.walletBalance.creditInTransaction(tx, wallet.id, amount, {
@@ -296,6 +337,7 @@ export class ServiceDepositsService {
         payment_request_id: input.payment_request_id,
         request_id: input.request_id,
         created_by_user_id: input.user_id,
+        on_order: await this.onOrderModeOf(tx, input.store_id, input),
       },
       select: { id: true },
     });
@@ -326,6 +368,7 @@ export class ServiceDepositsService {
         customer_id: true,
         booking_id: true,
         session_id: true,
+        on_order: true,
       },
     });
     if (!row) return { claimed: false, reason: 'not_found', event: null };
@@ -340,6 +383,20 @@ export class ServiceDepositsService {
 
     const amount = Number(row.amount);
     const method = row.method ?? 'wompi';
+    if (row.on_order) {
+      await this.recordCash(tx, 'in', target.user_id ?? null, {
+        store_id,
+        amount,
+        method,
+        deposit_id: row.id,
+        reference: this.describe('Anticipo', row),
+      });
+      await this.attachToTargetOrderInTx(tx, store_id, row, target.user_id ?? null);
+      return {
+        claimed: true,
+        event: this.eventOf(store_id, row.id, amount, method, row.customer_id, row, target.user_id ?? null),
+      };
+    }
     const wallet = await this.wallets.getOrCreateWallet(row.customer_id);
     const credit = await this.walletBalance.creditInTransaction(tx, wallet.id, amount, {
       reference_type: 'service_deposit',
@@ -383,9 +440,12 @@ export class ServiceDepositsService {
     payment_id: number | null;
     deposit_id: number | null;
     payment_received: ServiceDepositPaymentReceived | null;
+    /** Every `payment.received` to emit after commit (a deposit on the order may span several payments). */
+    payments_received: ServiceDepositPaymentReceived[];
   }> {
     this.assertTarget(input);
-    const nothing = { applied: false, amount: 0, payment_id: null, deposit_id: null, payment_received: null };
+    if (await this.hasOnOrderRows(tx, input.store_id, input)) return this.recognizeOnOrderInTx(tx, input);
+    const nothing = { applied: false, amount: 0, payment_id: null, deposit_id: null, payment_received: null, payments_received: [] };
     const locked: Array<{ id: number }> = await tx.$queryRaw`
       SELECT id FROM orders WHERE id = ${input.order_id} AND store_id = ${input.store_id} FOR UPDATE
     `;
@@ -495,33 +555,38 @@ export class ServiceDepositsService {
       payment_id: payment.id,
       amount,
     });
-    const paymentInput: PaymentReceivedEventPaymentInput = {
-      id: payment.id,
-      amount,
-      currency,
-      accounting_method: 'wallet',
-      sale_share,
-    };
+    const payment_received = this.paymentReceivedOf(order, payment.id, amount, currency, sale_share);
     return {
       applied: true,
       amount,
       payment_id: payment.id,
       deposit_id: deposit.id,
-      payment_received: {
-        payment_id: payment.id,
-        amount,
-        currency,
-        accounting_method: 'wallet',
-        payment: paymentInput,
-        order: {
-          id: order.id,
-          order_number: order.order_number,
-          store_id: order.store_id,
-          organization_id: RequestContextService.getContext()?.organization_id ?? null,
-          customer_id: order.customer_id,
-          subtotal_amount: order.subtotal_amount,
-          tip_amount: order.tip_amount,
-        },
+      payment_received,
+      payments_received: [payment_received],
+    };
+  }
+
+  private paymentReceivedOf(
+    order: { id: number; order_number: string; store_id: number; customer_id: number | null; subtotal_amount: Prisma.Decimal; tip_amount: Prisma.Decimal | null },
+    payment_id: number,
+    amount: number,
+    currency: string,
+    sale_share: PaymentReceivedEventPaymentInput['sale_share'],
+  ): ServiceDepositPaymentReceived {
+    return {
+      payment_id,
+      amount,
+      currency,
+      accounting_method: 'wallet',
+      payment: { id: payment_id, amount, currency, accounting_method: 'wallet', sale_share },
+      order: {
+        id: order.id,
+        order_number: order.order_number,
+        store_id: order.store_id,
+        organization_id: RequestContextService.getContext()?.organization_id ?? null,
+        customer_id: order.customer_id,
+        subtotal_amount: order.subtotal_amount,
+        tip_amount: order.tip_amount,
       },
     };
   }
@@ -542,6 +607,41 @@ export class ServiceDepositsService {
     this.assertTarget(input);
     const held = await this.balanceOfIn(tx, input.store_id, input);
     const cents = this.movableCents(input, held);
+    if (await this.hasOnOrderRows(tx, input.store_id, input)) {
+      // The money leaves the account it was paying: only the part still on an order is taken off it.
+      await this.freeOnOrderCentsInTx(tx, input.store_id, input, cents, toCents(held.balance));
+      const amount = centsToAmount(cents);
+      const deposit = await tx.service_deposits.create({
+        data: {
+          store_id: input.store_id,
+          booking_id: input.booking_id ?? null,
+          session_id: input.session_id ?? null,
+          customer_id: input.customer_id,
+          kind: 'refunded',
+          status: 'completed',
+          amount,
+          method: input.method,
+          store_payment_method_id: input.store_payment_method_id ?? null,
+          request_id: input.request_id,
+          created_by_user_id: input.user_id,
+          on_order: true,
+        },
+        select: { id: true },
+      });
+      await this.recordCash(tx, 'out', input.user_id, {
+        store_id: input.store_id,
+        amount,
+        method: input.method,
+        deposit_id: deposit.id,
+        reference: this.describe('Devolución de anticipo', input),
+      });
+      return {
+        created: true,
+        deposit,
+        amount,
+        event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id),
+      };
+    }
     const wallet = await tx.wallets.findFirst({
       where: { store_id: input.store_id, customer_id: input.customer_id },
       select: { id: true, balance: true, held_balance: true },
@@ -606,7 +706,23 @@ export class ServiceDepositsService {
 
     this.assertTarget(input);
     const held = await this.balanceOfIn(tx, input.store_id, input);
-    const amount = centsToAmount(this.movableCents(input, held));
+    const cents = this.movableCents(input, held);
+    const amount = centsToAmount(cents);
+    let wallet_transaction_id: number | null = null;
+    const onOrder = await this.hasOnOrderRows(tx, input.store_id, input);
+    if (onOrder) {
+      // «Saldo a favor» of a deposit paid on the account: it leaves the account and only now reaches the
+      // customer's wallet (same 2805, so no entry and no event).
+      await this.freeOnOrderCentsInTx(tx, input.store_id, input, cents, toCents(held.balance));
+      const wallet = await this.wallets.getOrCreateWallet(input.customer_id);
+      const credit = await this.walletBalance.creditInTransaction(tx, wallet.id, amount, {
+        reference_type: 'service_deposit',
+        reference_id: input.booking_id ?? input.session_id ?? undefined,
+        description: this.describe('Saldo a favor del anticipo', input),
+        created_by: input.user_id ?? undefined,
+      });
+      wallet_transaction_id = credit.transaction.id;
+    }
     const deposit = await tx.service_deposits.create({
       data: {
         store_id: input.store_id,
@@ -618,10 +734,328 @@ export class ServiceDepositsService {
         amount,
         request_id: input.request_id,
         created_by_user_id: input.user_id,
+        wallet_transaction_id,
+        on_order: onOrder,
       },
       select: { id: true },
     });
     return { created: true, deposit, amount };
+  }
+
+
+  // ------------------------------------------------------ deposit on order
+
+  /**
+   * Paquete estaciones (cierre): whether a NEW deposit of this target lives on the account. A session decided it
+   * when it opened (`deposit_on_order`; sessions opened before keep the wallet until they close). A booking
+   * without a session uses the order unless it already holds wallet deposits (received before the change).
+   */
+  async onOrderModeOf(tx: Tx, store_id: number, target: { booking_id?: number | null; session_id?: number | null }): Promise<boolean> {
+    if (target.session_id != null) {
+      const session = await tx.service_sessions.findFirst({
+        where: { id: target.session_id, store_id },
+        select: { deposit_on_order: true },
+      });
+      return !!session?.deposit_on_order;
+    }
+    if (target.booking_id != null) return !(await this.bookingHoldsWalletDepositsInTx(tx, store_id, target.booking_id));
+    return false;
+  }
+
+  /** A booking with wallet deposits (completed or waiting for their payment) keeps the previous flow. */
+  async bookingHoldsWalletDepositsInTx(tx: Pick<Tx, 'service_deposits'>, store_id: number, booking_id: number): Promise<boolean> {
+    const legacy = await tx.service_deposits.findFirst({
+      where: { store_id, booking_id, kind: 'received', on_order: false, status: { in: ['completed', 'pending'] } },
+      select: { id: true },
+    });
+    return !!legacy;
+  }
+
+  private async hasOnOrderRows(tx: Pick<Tx, 'service_deposits'>, store_id: number, target: { booking_id?: number | null; session_id?: number | null }): Promise<boolean> {
+    const row = await tx.service_deposits.findFirst({
+      where: this.targetWhere(store_id, target, { kind: 'received', status: 'completed', on_order: true }),
+      select: { id: true },
+    });
+    return !!row;
+  }
+
+  /** Transaction id prefixes of the deposit payments of a target (one per booking and one per session). */
+  private advancePrefixes(target: { booking_id?: number | null; session_id?: number | null }): string[] {
+    return [
+      ...(target.session_id != null ? [`SVC-${target.session_id}-ADVANCE-`] : []),
+      ...(target.booking_id != null ? [`RSV-${target.booking_id}-ADVANCE-`] : []),
+    ];
+  }
+
+  /** Deposit payments still on an order and not yet recognized (no `applied` row), oldest first. */
+  private async liveAdvancesInTx(
+    client: Pick<Tx, 'payments'>,
+    store_id: number,
+    target: { booking_id?: number | null; session_id?: number | null },
+  ): Promise<Array<{ id: number; order_id: number; cents: number }>> {
+    const prefixes = this.advancePrefixes(target);
+    if (prefixes.length === 0) return [];
+    const rows = await client.payments.findMany({
+      where: {
+        state: 'succeeded',
+        service_deposit: { is: null },
+        orders: { store_id },
+        OR: prefixes.map((prefix) => ({ transaction_id: { startsWith: prefix } })),
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, order_id: true, amount: true },
+    });
+    return rows.map((row) => ({ id: row.id, order_id: row.order_id, cents: toCents(row.amount) })).filter((row) => row.cents > 0);
+  }
+
+  /**
+   * Deposit still on the account of an order (paid, not yet recognized), in cents. The settlement and «Cobrar»
+   * read it to tell the deposit apart from the other payments of the account.
+   */
+  async onOrderCentsInTx(
+    client: Pick<Tx, 'payments'>,
+    store_id: number,
+    target: { booking_id?: number | null; session_id?: number | null },
+    order_id: number,
+  ): Promise<number> {
+    const advances = await this.liveAdvancesInTx(client, store_id, target);
+    return advances.filter((row) => row.order_id === order_id).reduce((sum, row) => sum + row.cents, 0);
+  }
+
+  async onOrderCents(target: { bookingId?: number | null; sessionId?: number | null }, order_id: number): Promise<number> {
+    const store_id = this.requireStoreId();
+    return this.onOrderCentsInTx(this.prisma, store_id, { booking_id: target.bookingId ?? null, session_id: target.sessionId ?? null }, order_id);
+  }
+
+  /** Order that holds the deposit of a target: the session's account, else the booking's order, while open. */
+  private async targetOrderIdInTx(tx: Tx, store_id: number, target: { booking_id?: number | null; session_id?: number | null }): Promise<number | null> {
+    let order_id: number | null = null;
+    if (target.session_id != null) {
+      const session = await tx.service_sessions.findFirst({ where: { id: target.session_id, store_id }, select: { order_id: true } });
+      order_id = session?.order_id ?? null;
+    } else if (target.booking_id != null) {
+      const booking = await tx.bookings.findFirst({ where: { id: target.booking_id, store_id }, select: { order_id: true } });
+      order_id = booking?.order_id ?? null;
+    }
+    if (order_id == null) return null;
+    const order = await tx.orders.findFirst({ where: { id: order_id, store_id }, select: { state: true } });
+    return order && ACCOUNT_ORDER_STATES.includes(order.state) ? order_id : null;
+  }
+
+  /** The deposit not on any order yet goes to the target's open order (nothing when it has none). */
+  async attachToTargetOrderInTx(tx: Tx, store_id: number, target: { booking_id?: number | null; session_id?: number | null }, user_id: number | null): Promise<void> {
+    const order_id = await this.targetOrderIdInTx(tx, store_id, target);
+    if (order_id != null) await this.moveToOrderInTx(tx, { store_id, booking_id: target.booking_id, session_id: target.session_id, order_id, user_id });
+  }
+
+  /**
+   * Every peso of the deposit still held ends on `order_id`: the deposit payments on another order leave it and
+   * the free part is paid on this one. Used when the booking deposit reaches the session account.
+   */
+  async moveToOrderInTx(
+    tx: Tx,
+    input: { store_id: number; booking_id?: number | null; session_id?: number | null; order_id: number; user_id: number | null },
+  ): Promise<void> {
+    if (!(await this.hasOnOrderRows(tx, input.store_id, input))) return;
+    const advances = await this.liveAdvancesInTx(tx, input.store_id, input);
+    await this.detachInTx(tx, advances.filter((row) => row.order_id !== input.order_id), Number.MAX_SAFE_INTEGER);
+    const held = await this.balanceOfIn(tx, input.store_id, input);
+    const onThis = advances.filter((row) => row.order_id === input.order_id).reduce((sum, row) => sum + row.cents, 0);
+    const free = toCents(held.balance) - onThis;
+    if (free > 0) await this.createAdvanceInTx(tx, input, free);
+  }
+
+  /** A succeeded payment of the deposit on the order (no tender, no cash movement: the deposit already moved it). */
+  private async createAdvanceInTx(
+    tx: Tx,
+    input: { store_id: number; booking_id?: number | null; session_id?: number | null; order_id: number; user_id: number | null },
+    cents: number,
+  ): Promise<{ id: number }> {
+    const locked: Array<{ id: number }> = await tx.$queryRaw`
+      SELECT id FROM orders WHERE id = ${input.order_id} AND store_id = ${input.store_id} FOR UPDATE
+    `;
+    if (!locked.length) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
+    const order = await tx.orders.findUnique({ where: { id: input.order_id }, select: { customer_id: true, currency: true } });
+    const prefix = this.advancePrefixes(input)[0];
+    const used = await tx.payments.count({ where: { transaction_id: { startsWith: prefix } } });
+    const now = new Date();
+    const amount = centsToAmount(cents);
+    const payment = await tx.payments.create({
+      data: {
+        order_id: input.order_id,
+        customer_id: order?.customer_id ?? null,
+        amount,
+        currency: order?.currency ?? 'COP',
+        state: 'succeeded',
+        paid_at: now,
+        transaction_id: `${prefix}${used + 1}`,
+        gateway_response: {
+          service_deposit: {
+            booking_id: input.booking_id ?? null,
+            session_id: input.session_id ?? null,
+            created_by_user_id: input.user_id,
+            accounting: 'customer_advance',
+            source: 'advance',
+          },
+        },
+        updated_at: now,
+      },
+      select: { id: true },
+    });
+    await this.syncOrderPaidInTx(tx, input.order_id);
+    await this.orderHistory.record(tx, {
+      orderId: input.order_id,
+      storeId: input.store_id,
+      type: 'payment_registered',
+      paymentId: payment.id,
+      amount,
+    });
+    return payment;
+  }
+
+  /** Takes `cents` of the deposit off its orders, newest payment first. Returns what was taken. */
+  private async detachInTx(tx: Tx, advances: Array<{ id: number; order_id: number; cents: number }>, cents: number): Promise<number> {
+    let left = cents;
+    const touched = new Set<number>();
+    for (const row of [...advances].reverse()) {
+      if (left <= 0) break;
+      const take = Math.min(row.cents, left);
+      if (take === row.cents) {
+        await tx.payments.update({ where: { id: row.id }, data: { state: 'cancelled', updated_at: new Date() } });
+      } else {
+        await tx.payments.update({ where: { id: row.id }, data: { amount: centsToAmount(row.cents - take), updated_at: new Date() } });
+      }
+      row.cents -= take;
+      left -= take;
+      touched.add(row.order_id);
+    }
+    for (const order_id of touched) await this.syncOrderPaidInTx(tx, order_id);
+    return cents === Number.MAX_SAFE_INTEGER ? 0 : cents - left;
+  }
+
+  /** Before money leaves the deposit: the part not free (still paying an order) is taken off the order. */
+  private async freeOnOrderCentsInTx(
+    tx: Tx,
+    store_id: number,
+    target: { booking_id?: number | null; session_id?: number | null },
+    cents: number,
+    balanceCents: number,
+  ): Promise<void> {
+    const advances = await this.liveAdvancesInTx(tx, store_id, target);
+    const onOrders = advances.reduce((sum, row) => sum + row.cents, 0);
+    const free = Math.max(0, balanceCents - onOrders);
+    if (cents > free) await this.detachInTx(tx, advances, cents - free);
+  }
+
+  /** `total_paid` / `remaining_balance` from the settled payments (the canonical rule). */
+  private async syncOrderPaidInTx(tx: Tx, order_id: number): Promise<void> {
+    const order = await tx.orders.findUnique({
+      where: { id: order_id },
+      select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+    });
+    if (!order) return;
+    const settledCents = toCents(getSettledOrderAmount(order));
+    await tx.orders.update({
+      where: { id: order_id },
+      data: {
+        total_paid: centsToAmount(settledCents),
+        remaining_balance: centsToAmount(Math.max(0, toCents(order.grand_total) - settledCents)),
+        updated_at: new Date(),
+      },
+    });
+  }
+
+  /**
+   * Recognition of a deposit paid on the account (the order is final: settle, close, charge, retention). The
+   * part the order needs stays on it (moved from another order or from the free part when needed) and gets its
+   * `applied` row; what exceeds the order leaves it and stays held for the leftover policy. Each kept payment
+   * emits its deferred `payment.received` (wallet method: DR 2805) after commit, with the share of the final sale.
+   */
+  private async recognizeOnOrderInTx(
+    tx: Tx,
+    input: ApplyDepositInput,
+  ): Promise<{
+    applied: boolean;
+    amount: number;
+    payment_id: number | null;
+    deposit_id: number | null;
+    payment_received: ServiceDepositPaymentReceived | null;
+    payments_received: ServiceDepositPaymentReceived[];
+  }> {
+    const nothing = { applied: false, amount: 0, payment_id: null, deposit_id: null, payment_received: null, payments_received: [] };
+    const locked: Array<{ id: number }> = await tx.$queryRaw`
+      SELECT id FROM orders WHERE id = ${input.order_id} AND store_id = ${input.store_id} FOR UPDATE
+    `;
+    if (!locked.length) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
+    const order = await tx.orders.findUnique({
+      where: { id: input.order_id },
+      include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
+    });
+    if (!order || order.store_id !== input.store_id) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
+    const heldCents = toCents((await this.balanceOfIn(tx, input.store_id, input)).balance);
+    const advances = await this.liveAdvancesInTx(tx, input.store_id, input);
+    const here = advances.filter((row) => row.order_id === input.order_id);
+    const hereCents = here.reduce((sum, row) => sum + row.cents, 0);
+    const needCents = toCents(order.grand_total) - (toCents(getSettledOrderAmount(order)) - hereCents);
+    const cents = Math.max(0, Math.min(heldCents, needCents));
+    if (cents <= 0) {
+      if (!input.strict) return nothing;
+      if (heldCents <= 0) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_004);
+      throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
+    }
+    if (hereCents > cents) {
+      await this.detachInTx(tx, here, hereCents - cents);
+    } else if (hereCents < cents) {
+      const onOthers = advances.filter((row) => row.order_id !== input.order_id);
+      const free = heldCents - advances.reduce((sum, row) => sum + row.cents, 0);
+      const missing = cents - hereCents;
+      if (missing > free) await this.detachInTx(tx, onOthers, missing - free);
+      await this.createAdvanceInTx(tx, { ...input, order_id: input.order_id }, missing);
+    }
+    const kept = (await this.liveAdvancesInTx(tx, input.store_id, input)).filter((row) => row.order_id === input.order_id);
+    const fresh = await tx.orders.findUniqueOrThrow({ where: { id: input.order_id } });
+    const currency = fresh.currency ?? 'COP';
+    const received: ServiceDepositPaymentReceived[] = [];
+    let firstDeposit: number | null = null;
+    for (const row of kept) {
+      const amount = centsToAmount(row.cents);
+      const deposit = await tx.service_deposits.create({
+        data: {
+          store_id: input.store_id,
+          booking_id: input.booking_id ?? null,
+          session_id: input.session_id ?? null,
+          customer_id: fresh.customer_id ?? (await this.depositCustomerInTx(tx, input.store_id, input)),
+          kind: 'applied',
+          status: 'completed',
+          amount,
+          payment_id: row.id,
+          request_id: `apply:${row.id}`,
+          created_by_user_id: input.user_id,
+          on_order: true,
+        },
+        select: { id: true },
+      });
+      firstDeposit = firstDeposit ?? deposit.id;
+      const sale_share = await resolvePaymentReceivedSaleFields(tx, { order_id: fresh.id, payment_id: row.id, amount });
+      received.push(this.paymentReceivedOf(fresh, row.id, amount, currency, sale_share));
+    }
+    return {
+      applied: received.length > 0,
+      amount: centsToAmount(cents),
+      payment_id: kept[0]?.id ?? null,
+      deposit_id: firstDeposit,
+      payment_received: received[0] ?? null,
+      payments_received: received,
+    };
+  }
+
+  private async depositCustomerInTx(tx: Tx, store_id: number, target: { booking_id?: number | null; session_id?: number | null }): Promise<number> {
+    const row = await tx.service_deposits.findFirst({
+      where: this.targetWhere(store_id, target, { kind: 'received' }),
+      select: { customer_id: true },
+    });
+    if (!row) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002);
+    return row.customer_id;
   }
 
   // ---------------------------------------------------------------- events

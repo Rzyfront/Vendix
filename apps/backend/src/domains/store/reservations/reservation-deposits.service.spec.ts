@@ -88,19 +88,16 @@ describe('ReservationDepositsService', () => {
       completePendingInTx: jest.fn().mockResolvedValue({ claimed: true, event: received }),
       refundInTx: jest.fn().mockResolvedValue({ created: true, deposit: { id: 4 }, amount: 400000, event: { deposit_id: 4 } }),
       releaseInTx: jest.fn().mockResolvedValue({ created: true, deposit: { id: 5 }, amount: 400000 }),
-      applyToOrderInTx: jest.fn().mockResolvedValue({
-        applied: true,
-        amount: 400000,
-        payment_id: 55,
-        deposit_id: 6,
-        payment_received: {
+      applyToOrderInTx: jest.fn().mockImplementation(async () => {
+        const one = {
           payment_id: 55,
           amount: 400000,
           currency: 'COP',
           accounting_method: 'wallet',
           order: { id: 900, order_number: 'RSV-77', store_id: 1, customer_id: 1, subtotal_amount: 400000, tip_amount: 0 },
           payment: { id: 55, amount: 400000, currency: 'COP', accounting_method: 'wallet' },
-        },
+        };
+        return { applied: true, amount: 400000, payment_id: 55, deposit_id: 6, payment_received: one, payments_received: [one] };
       }),
       announceReceived: jest.fn(),
       announceRefunded: jest.fn(),
@@ -723,6 +720,54 @@ describe('ReservationDepositsService', () => {
       const retain = build({ booking: confirmedBooking });
       await retain.service.decide(77, { request_id: 'g-3', action: 'retain' });
       expect(retain.sessions.assertSessionForSales).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('cierre S4: no-show con el pago en la orden de la reserva', () => {
+    const booking = { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' };
+    const cashLeg = { paymentId: 501, cents: 10000000, methodType: 'cash', storePaymentMethodId: 3 };
+    const paid = { orderId: 900, orderState: 'created', receivedCents: 10000000, methodType: 'cash', legs: [cashLeg], cancelledAction: null };
+
+    it('no se archiva solo: queda «por decidir» y avisa al administrador con el monto pagado en la orden', async () => {
+      const { service, tx, notifications } = build({ balance: 0, received: paid });
+      await expect(service.deferNoShowIfDeposit(77)).resolves.toBe(true);
+      expect(tx.bookings.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ deposit_decision_due_at: expect.any(Date) }) }));
+      expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    });
+
+    it('el detalle de la reserva muestra el pago en la orden como el saldo por decidir', async () => {
+      const { service } = build({ balance: 0, received: paid, policy: 'required' });
+      jest.spyOn(service as any, 'chargeOf').mockResolvedValue({ mode: 'rental', min_cents: 5000000 });
+      jest.spyOn(service as any, 'requiredDepositOf').mockResolvedValue(null);
+      const due = new Date();
+      await expect(service.summary(77, due)).resolves.toMatchObject({ received: 100000, balance: 100000, decision_due_at: due, source: 'order' });
+    });
+
+    it('retener parte: cancela la orden guardando el dinero, lo toma como anticipo y retiene solo esa parte', async () => {
+      const { service, deposits, orderFlow } = build({ booking, received: paid });
+      deposits.balanceOf.mockResolvedValueOnce({ received: 0, balance: 0 }).mockResolvedValue({ received: 100000, balance: 100000 });
+      const cancelOrder = jest.fn().mockResolvedValue(undefined);
+      (orderFlow as any).cancelOrder = cancelOrder;
+      await expect(service.decide(77, { request_id: 'ns-1', action: 'retain', retain_amount: 30000 })).resolves.toEqual({ action: 'retain' });
+      expect(cancelOrder).toHaveBeenCalledWith(900, expect.anything(), false, { keepGatewayFunds: true });
+      expect(deposits.receiveInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ booking_id: 77, amount: 100000, method: 'cash' }));
+      expect(deposits.applyToOrderInTx).toHaveBeenCalledTimes(1);
+      expect(deposits.releaseInTx).toHaveBeenCalledTimes(1);
+    });
+
+    it('devolver: cancela la orden devolviendo cada pago por su medio y cierra la reserva', async () => {
+      const { service, deposits, orderFlow, emits } = build({ booking, received: paid, balance: 0 });
+      const cancelOrder = jest.fn().mockResolvedValue(undefined);
+      (orderFlow as any).cancelOrder = cancelOrder;
+      await expect(service.decide(77, { request_id: 'ns-2', action: 'refund' })).resolves.toEqual({ action: 'refund' });
+      expect(cancelOrder).toHaveBeenCalledWith(900, expect.anything(), false, { keepGatewayFunds: false });
+      expect(deposits.receiveInTx).not.toHaveBeenCalled();
+      expect(emits.some((e) => e.name === 'booking.cancelled')).toBe(true);
+    });
+
+    it('sin pago en la orden ni anticipo no hay nada que decidir', async () => {
+      const { service } = build({ booking, balance: 0, received: null });
+      await expect(service.decide(77, { request_id: 'ns-3', action: 'retain' })).rejects.toMatchObject(code('STATION_BOOKING_005'));
     });
   });
 

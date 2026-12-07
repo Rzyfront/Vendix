@@ -16115,6 +16115,8 @@ model service_stations {
   booking_only Boolean @default(false)
   /// Paquete estaciones: true = las reglas vienen de la plantilla de su tipo (`service_station_type_rules`).
   inherits_type_rules Boolean @default(false)
+  /// Paquete estaciones: true = el tiempo cobrado «al abrir» va en la misma cuenta de la atención; false = orden aparte `SVC-<id>-R` (previo, estaciones existentes).
+  rental_at_start_same_account Boolean @default(false)
   /// fixed = inicio y fin; free = solo inicio (S1).
   booking_duration_mode station_booking_duration_enum @default(fixed)
   /// Impuesto de la línea "Gastos de reserva" (siempre incluido). NULL = sin impuesto hasta que el contador defina A3.
@@ -16272,6 +16274,8 @@ model service_sessions {
   accumulates_consumption Boolean @default(true)
   /// Paquete estaciones: copia de `pricing_mode = fixed` al abrir: el alquiler es un solo bloque.
   rental_flat Boolean @default(false)
+  /// Paquete estaciones: true = el anticipo consumible es un pago de la orden de la atención (decidido al abrir); false = billetera (atenciones anteriores).
+  deposit_on_order Boolean @default(false)
   deposit_exhausted_policy station_deposit_exhausted_enum?
   leftover_policy station_leftover_policy_enum?
   /// Liquidación del anticipo hecha (S12); después no se aceptan consumos nuevos.
@@ -18383,6 +18387,8 @@ model service_deposits {
   payment_id              Int?                        @unique
   request_id              String                      @db.VarChar(64)
   created_by_user_id      Int?
+  /// Paquete estaciones: true = el dinero de esta fila vive como pago de una orden, no en la billetera.
+  on_order                Boolean                     @default(false)
   created_at              DateTime                    @default(now()) @db.Timestamptz(6)
   updated_at              DateTime                    @default(now()) @updatedAt @db.Timestamptz(6)
 

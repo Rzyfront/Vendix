@@ -74,6 +74,8 @@ export interface BookingDepositBlock {
     expires_at: Date | null;
   } | null;
   decision_due_at: Date | null;
+  /** S4: `order` = the money was paid on the booking order (rental charge); absent = consumable deposit. */
+  source?: 'order';
 }
 
 /**
@@ -207,7 +209,11 @@ export class ReservationDepositsService {
     // QUI-1166: with a rental price the deposit is the minimum payment of the rental (the `prepay` block);
     // there is no consumable deposit to show unless one was already taken (bookings made before the rule).
     if (balance.received === 0 && !pendingRow && (await this.chargeOf(store_id, bookingId, allocation?.station ?? null)).mode === 'rental') {
-      return null;
+      // S4: a no-show whose money was paid on the booking order shows it here, so the decision is guided too.
+      const onOrder = decisionDueAt ? await this.lazy(RentalPrepayService)?.receivedCharge(store_id, bookingId) : null;
+      if (!onOrder || onOrder.orderState === 'cancelled') return null;
+      const paid = onOrder.receivedCents / 100;
+      return { required: null, received: paid, balance: paid, pending_request: null, decision_due_at: decisionDueAt, source: 'order' };
     }
     const request = pendingRow?.payment_request_id
       ? await this.prisma.payment_requests.findFirst({
@@ -825,7 +831,10 @@ export class ReservationDepositsService {
   async deferNoShowIfDeposit(bookingId: number): Promise<boolean> {
     const store_id = this.requireStoreId();
     const balance = await this.deposits.balanceOf({ bookingId });
-    if (balance.balance <= 0) return false;
+    // S4: money paid on the booking order (rental charge) is decided the same way as a consumable deposit.
+    const onOrder = balance.balance > 0 ? null : await this.lazy(RentalPrepayService)?.receivedCharge(store_id, bookingId);
+    const onOrderAmount = onOrder && onOrder.orderState !== 'cancelled' ? onOrder.receivedCents / 100 : 0;
+    if (balance.balance <= 0 && onOrderAmount <= 0) return false;
     const claimed = await this.prisma.bookings.updateMany({
       where: { id: bookingId, store_id, deposit_decision_due_at: null },
       data: { deposit_decision_due_at: new Date(), updated_at: new Date() },
@@ -835,8 +844,10 @@ export class ReservationDepositsService {
         store_id,
         'booking_no_show',
         'Anticipo por decidir',
-        'Una reserva con anticipo no se presentó: decide si retienes el anticipo, reagendas, devuelves o dejas saldo a favor.',
-        { booking_id: bookingId, balance: balance.balance },
+        onOrderAmount > 0
+          ? 'Una reserva con un pago en su orden no se presentó: decide si retienes todo o parte, reagendas, devuelves o dejas saldo a favor.'
+          : 'Una reserva con anticipo no se presentó: decide si retienes el anticipo, reagendas, devuelves o dejas saldo a favor.',
+        { booking_id: bookingId, balance: onOrderAmount > 0 ? onOrderAmount : balance.balance },
       );
     }
     return true;
@@ -1146,8 +1157,18 @@ export class ReservationDepositsService {
     });
     if (!booking) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
     if (!DECIDABLE_STATUSES.includes(booking.status)) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_006);
-    const balance = await this.deposits.balanceOf({ bookingId });
-    if (balance.balance <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
+    let balance = await this.deposits.balanceOf({ bookingId });
+    if (balance.balance <= 0) {
+      // S4: the money of the no-show was paid on the booking order (rental charge): it is taken off the order first.
+      const prepaid = await this.takePrepayForDecision(store_id, booking, dto);
+      if (prepaid === 'none') throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
+      if (prepaid === 'closed') {
+        this.emitClosed('booking.cancelled', store_id, booking);
+        return { action: dto.action };
+      }
+      balance = await this.deposits.balanceOf({ bookingId });
+      if (balance.balance <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
+    }
 
     if (dto.action === 'refund' || dto.action === 'credit') {
       await this.moveLeftoverAndClose(store_id, booking, dto.action, 'cancelled', {
@@ -1234,13 +1255,87 @@ export class ReservationDepositsService {
         });
       }
       closeLinkIds = await this.closeBookingInTx(tx, store_id, booking.id, 'no_show');
-      return { orderId: order.id, paymentReceived: applied.payment_received };
+      return { orderId: order.id, paymentsReceived: applied.payments_received };
     });
     await this.lazy(RentalPrepayService)?.deactivateLinks(closeLinkIds);
-    await this.emitPaymentReceived(result.orderId, result.paymentReceived, currency, userId);
+    await this.emitPaymentReceived(result.orderId, result.paymentsReceived, currency, userId);
     await this.invoiceFeeOrder(result.orderId);
     this.emitClosed('booking.no_show', store_id, booking);
     return { action: 'retain' };
+  }
+
+  /**
+   * S4: no-show of a booking whose money was paid on its order (rental charge). Same mechanics as a late cancel
+   * (`cancelWithPrepay`), without the refund window: refund = the order is cancelled and every leg goes back by
+   * its own method (the booking closes as cancelled); credit / retain = the order is cancelled keeping the funds
+   * and each leg is taken in as a deposit of the booking, so the regular decision (credit, total or partial
+   * retention) runs on it. A retry finds the order cancelled by this flow and resumes.
+   */
+  private async takePrepayForDecision(
+    storeId: number,
+    booking: { id: number; customer_id: number | null; booking_number: string },
+    dto: DepositDecisionDto,
+  ): Promise<'none' | 'closed' | 'taken'> {
+    const prepay = this.lazy(RentalPrepayService);
+    const received = prepay ? await prepay.receivedCharge(storeId, booking.id) : null;
+    if (!received) return 'none';
+    const action: 'refund' | 'credit' | 'retain' | null =
+      dto.action === 'refund' || dto.action === 'credit' || dto.action === 'retain' ? dto.action : null;
+    if (!action) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_009);
+    const resumed = received.orderState === 'cancelled';
+    if (resumed && received.cancelledAction !== action) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_019);
+    if (action !== 'refund' && !booking.customer_id) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_008);
+    await this.assertCashGate();
+    if (!resumed) {
+      const orderFlow = this.lazy(OrderFlowService);
+      if (!orderFlow) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
+      await orderFlow.cancelOrder(
+        received.orderId,
+        { reason: prepayCancelReason(booking.booking_number, action) },
+        false,
+        { keepGatewayFunds: action !== 'refund' },
+      );
+    }
+    if (action === 'refund') {
+      await this.closeAfterPrepay(storeId, booking.id);
+      return 'closed';
+    }
+    const userId = RequestContextService.getUserId() ?? null;
+    const intake = received.legs.filter((leg) => resolveEffectiveRefundChannel('original_payment', leg.methodType) !== 'store_credit');
+    const announced = await this.prisma.$transaction(async (tx) => {
+      const events: Array<Parameters<ServiceDepositsService['announceReceived']>[0]> = [];
+      for (const leg of intake) {
+        const taken = await this.deposits.receiveInTx(tx, {
+          store_id: storeId,
+          customer_id: booking.customer_id,
+          booking_id: booking.id,
+          amount: leg.cents / 100,
+          method: leg.methodType ?? 'bank_transfer',
+          store_payment_method_id: leg.storePaymentMethodId,
+          request_id: `cancel-prepay:${booking.id}:received:${leg.paymentId}`,
+          user_id: userId,
+        });
+        if (taken.created) events.push(taken.event);
+      }
+      return events;
+    });
+    for (const event of announced) this.deposits.announceReceived(event);
+    if (!intake.length) {
+      // Only legs paid with the customer's credit: the order cancel already returned them to it.
+      await this.closeAfterPrepay(storeId, booking.id);
+      return 'closed';
+    }
+    return 'taken';
+  }
+
+  /**
+   * After the booking order exists (it is created once the booking committed): the deposit received with the
+   * booking becomes a payment of that order (S1). No-op for a wallet deposit or a booking without an order.
+   */
+  async attachToBookingOrder(bookingId: number): Promise<void> {
+    const storeId = this.requireStoreId();
+    const userId = RequestContextService.getUserId() ?? null;
+    await this.prisma.$transaction((tx) => this.deposits.attachToTargetOrderInTx(tx, storeId, { booking_id: bookingId }, userId));
   }
 
   /**
@@ -1259,11 +1354,11 @@ export class ReservationDepositsService {
   /** `payment.received` of the fee order (wallet method books DR 2805), after commit. */
   private async emitPaymentReceived(
     orderId: number,
-    received: ServiceDepositPaymentReceived | null,
+    received: ServiceDepositPaymentReceived[],
     currency: string,
     userId: number | null,
   ) {
-    if (!received) return;
+    if (!received.length) return;
     const order = await this.prisma.orders.findFirst({ where: { id: orderId } });
     if (!order) return;
     const items = await this.prisma.order_items.findMany({
@@ -1285,14 +1380,16 @@ export class ReservationDepositsService {
       order,
       order_items: items,
     });
-    for (const payload of buildPaymentReceivedEvents({
-      order: received.order,
-      sale_tax,
-      payments: [received.payment],
-      currency,
-      user_id: userId,
-    })) {
-      this.eventEmitter.emit('payment.received', payload);
+    for (const one of received) {
+      for (const payload of buildPaymentReceivedEvents({
+        order: one.order,
+        sale_tax,
+        payments: [one.payment],
+        currency,
+        user_id: userId,
+      })) {
+        this.eventEmitter.emit('payment.received', payload);
+      }
     }
   }
 

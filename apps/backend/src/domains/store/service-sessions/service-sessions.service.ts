@@ -297,6 +297,7 @@ export class ServiceSessionsService {
         accumulates_consumption: true,
         pricing_mode: true,
         booking_only: true,
+        rental_at_start_same_account: true,
       },
     });
     // Paquete estaciones: a booking-only station is never opened as a walk-in.
@@ -510,6 +511,12 @@ export class ServiceSessionsService {
     // Paquete estaciones (S3): the rental charged `at_start` now lives on the session's own account. Only a booking
     // order that already holds the rental and cannot be taken (paid online / billed) stays as the rental order.
     const rentalAtStart = rentalSnapshot?.charge_timing === 'at_start' && (isRentalProduct || snapshotHasTimeRate(rentalSnapshot));
+    // P2-1: a station configured before the package keeps its rental «al abrir» on its own order (`SVC-<id>-R`)
+    // until the store turns on «en la misma cuenta» (`rental_at_start_same_account`).
+    const rentalOwnOrder = rentalAtStart && !station.rental_at_start_same_account;
+    // Paquete estaciones (cierre) S3: the deposit lives on the account for every new session, except a booking
+    // that already holds wallet deposits (received before the change): that attention keeps the previous flow.
+    const depositOnOrder = !(booking && (await this.deposits.bookingHoldsWalletDepositsInTx(this.prisma, storeId, booking.id)));
 
     const currency = await this.settings.getStoreCurrency();
     let depositEvent: ServiceDepositReceivedEvent | null = null;
@@ -526,6 +533,7 @@ export class ServiceSessionsService {
       let takesBookingOrder = false;
       let bookingOrderBalance: { paidCents: number; owedCents: number } | null = null;
       let chargeInFlight = false;
+      let bookingOrderChannel: string | null = null;
       if (orderId) {
         const order = await tx.orders.findFirst({
           where: { id: orderId, store_id: storeId },
@@ -554,6 +562,7 @@ export class ServiceSessionsService {
             })
           : null;
         bookingHoldsRental = !!rentalLine;
+        bookingOrderChannel = order?.channel ?? null;
         const takeable = order ? await this.bookingOrderTakeable(tx, storeId, order, booking!.id, booking!.product_id) : 'no';
         takesBookingOrder = takeable === 'yes';
         chargeInFlight = takeable === 'charge_in_flight';
@@ -589,6 +598,7 @@ export class ServiceSessionsService {
           store_id: storeId, station_id: stationId, product_id: productId, booking_id: booking?.id ?? null, order_id: orderId, contact_email: contactEmail, status: 'open', opened_at: now, updated_at: now,
           ...snapshotColumns,
           accumulates_consumption: station.accumulates_consumption ?? true,
+          deposit_on_order: depositOnOrder,
           ...(snapshotColumns.rental_billing_mode != null && station.pricing_mode === 'fixed' ? { rental_flat: true } : {}),
           ...(rentalOrderId ? { rental_order_id: rentalOrderId } : {}),
           // A rental-mode booking paid its deposit on the order: no consumable deposit rules on the session.
@@ -644,7 +654,7 @@ export class ServiceSessionsService {
         if (booking && !bookingHoldsRental) await tx.bookings.updateMany({ where: { id: booking.id, store_id: storeId }, data: { order_id: orderId } });
 
         // The rental product line goes to the rental order (at_start) or is already on the booking's order.
-        if (product && !bookingHoldsRental) {
+        if (product && !bookingHoldsRental && !(rentalOwnOrder && isRentalProduct)) {
           // El servicio entra con SU impuesto (incluido o sumado según se configuró).
           const pricing = await productLinePricing(tx);
           await tx.order_items.create({
@@ -681,6 +691,8 @@ export class ServiceSessionsService {
                   remaining_balance: centsToAmount(bookingOrderBalance.owedCents),
                 }
               : {}),
+            // S2: an online booking order consumed in the store goes to the presential lane (same rule as a QR table).
+            ...(takesBookingOrder && bookingOrderChannel === 'ecommerce' ? { delivery_type: 'dine_in' as const } : {}),
           },
         });
         if (linked.count !== 1) throw new VendixHttpException(ErrorCodes.STATION_006);
@@ -689,7 +701,14 @@ export class ServiceSessionsService {
       // S11 / D5 `at_start` (paquete estaciones S3): the planned rental is charged on the SAME account from the
       // opening, so the deposit and the consumption cover it too. A rental product line is already the rental
       // (added above), and a booking order that holds the rental keeps it (taken or as the rental order).
-      if (rentalAtStart && !isRentalProduct && !rentalOrderId && !bookingHoldsRental && snapshotHasTimeRate(rentalSnapshot)) {
+      if (rentalOwnOrder && !rentalOrderId && !(takesBookingOrder && bookingHoldsRental)) {
+        rentalOrderId = await this.createAtStartRentalOrder(tx, {
+          storeId, sessionId: session.id, userId: userId ?? null, customerId, currency, now,
+          station, rentalSnapshot, startAt, plannedMinutes, tz,
+          productLine: isRentalProduct && product ? { productId: product.id, variantId: variant?.id ?? null, name: productLineName, pricing: await productLinePricing(tx) } : null,
+        });
+      }
+      if (rentalAtStart && !rentalOwnOrder && !isRentalProduct && !rentalOrderId && !bookingHoldsRental && snapshotHasTimeRate(rentalSnapshot)) {
         const blocks = station.pricing_mode === 'fixed' ? 1 : rentalBlocksPlanned(plannedMinutes, rentalSnapshot.block_minutes);
         const priced = priceRentalBlocks(rentalSnapshot, startAt, blocks, tz);
         const taxRows = await this.shippingTax.taxRowsForCategory(tx, {
@@ -756,6 +775,10 @@ export class ServiceSessionsService {
           user_id: userId ?? null,
         });
         depositEvent = received.event;
+      }
+      // The booking deposit paid on the booking order (or not on any order yet) becomes a payment of this account.
+      if (depositOnOrder && DEPOSIT_POLICIES.includes(depositPolicy)) {
+        await this.deposits.moveToOrderInTx(tx, { store_id: storeId, booking_id: booking?.id ?? null, session_id: session.id, order_id: orderId!, user_id: userId ?? null });
       }
       if (DEPOSIT_POLICIES.includes(depositPolicy) && station.deposit_exhausted_policy === 'recharge') {
         const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId: session.id, bookingId: booking?.id ?? null });
@@ -1273,13 +1296,33 @@ export class ServiceSessionsService {
   private async runTransition(id: number, dto: ServiceSessionTransitionDto, allowPendingBalance: boolean) {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
-    const existing = await this.findOne(id);
+    let existing = await this.findOne(id);
     const terminal = ['close', 'cancel', 'no_show'].includes(dto.action);
     const nextStatus = dto.action === 'pause' ? 'paused' : dto.action === 'resume' ? 'open' : dto.action === 'close' ? 'closed' : dto.action === 'cancel' ? 'cancelled' : 'no_show';
     const allowed = dto.action === 'pause' ? existing.status === 'open'
       : dto.action === 'resume' ? existing.status === 'paused'
       : terminal && ACTIVE_SESSION_STATUSES.includes(existing.status);
     if (!allowed) throw new VendixHttpException(ErrorCodes.STATION_006);
+    // Paquete estaciones (cierre): a deposit paid on the account that the account fully uses needs no decision:
+    // closing recognizes it (same settlement, nothing to return). A leftover still asks to «Liquidar».
+    if (dto.action === 'close' && existing.deposit && !existing.deposit.settled_at && toCents(existing.deposit.balance) > 0) {
+      const mode = await this.prisma.service_sessions.findFirst({ where: { id, store_id: storeId }, select: { deposit_on_order: true } });
+      if (mode?.deposit_on_order) {
+        const preview = (await this.getSettlement(id)) as { leftover?: number };
+        if (toCents(preview.leftover ?? 0) === 0) {
+          await this.settle(id, { request_id: `close-${id}` } as SettleServiceSessionDto);
+          existing = await this.findOne(id);
+        }
+      }
+    }
+    // P3-1: cancelling or marking no-show with a deposit still held goes through «Cancelar atención», which decides
+    // the deposit first (refund, credit or retain); the plain transition would leave the money undecided.
+    if ((dto.action === 'cancel' || dto.action === 'no_show') && existing.deposit && !existing.deposit.settled_at && toCents(existing.deposit.balance) > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_DEPOSIT_010,
+        'La atención tiene un anticipo sin decidir: usa «Cancelar atención» para devolverlo, dejarlo como saldo a favor o retenerlo.',
+      );
+    }
     // S12: a deposit still held must be settled (applied, refunded or credited) before closing.
     if (dto.action === 'close' && existing.deposit && !existing.deposit.settled_at && toCents(existing.deposit.balance) > 0) {
       throw new VendixHttpException(
@@ -1396,6 +1439,18 @@ export class ServiceSessionsService {
       await this.writeProgress(tx, storeId, id, eventType, userId ?? null, dto.public_text ?? null);
       return { id, status: nextStatus, closed_at: terminal ? new Date() : null };
     });
+    // S2: a booking order kept as the rental order of the session (taken by nobody) is invoiced once the session
+    // closes, no longer when it was fully paid before the visit; idempotent and a no-op while a balance is owed.
+    if (dto.action === 'close' && rentalOrderId && existing.booking_id) {
+      const ownBooking = await this.prisma.bookings.findFirst({ where: { id: existing.booking_id, store_id: storeId, order_id: rentalOrderId }, select: { id: true } });
+      if (ownBooking) {
+        try {
+          await this.orderFlow.invoicePaidBookingRentalOrder(rentalOrderId);
+        } catch (error) {
+          this.logger.error(`Invoicing the booking order ${rentalOrderId} of session ${id} failed: ${(error as Error).message}`);
+        }
+      }
+    }
     if (returnedBookingOrderId) {
       // QUI-1166: a payment that completed the booking order during the session was not invoiced (the session
       // account is invoiced when settled). Given back as the booking order, it is invoiced like the separate
@@ -1408,6 +1463,92 @@ export class ServiceSessionsService {
     }
     this.emit(storeId, id, dto.action === 'resume' ? 'resumed' : dto.action === 'pause' ? 'paused' : nextStatus, { status: nextStatus });
     return { updated, balancePending };
+  }
+
+  /**
+   * P2-1 (flujo anterior): the rental charged «al abrir» on its OWN order (`SVC-<id>-R`, channel pos), for a station
+   * that did not turn on «en la misma cuenta». It never gets `service_session_id` (readers assume one order per
+   * session) and the session account never gets the rental line. Same lines as before the package.
+   */
+  private async createAtStartRentalOrder(
+    tx: Prisma.TransactionClient,
+    args: {
+      storeId: number;
+      sessionId: number;
+      userId: number | null;
+      customerId: number | null;
+      currency: string;
+      now: Date;
+      station: { name: string; pricing_mode: string | null; rental_tax_category_id: number | null; rental_tax_is_inclusive: boolean | null };
+      rentalSnapshot: ReturnType<typeof readSessionRentalSnapshot>;
+      startAt: Date;
+      plannedMinutes: number;
+      tz: string | null;
+      productLine: { productId: number; variantId: number | null; name: string; pricing: Record<string, unknown> } | null;
+    },
+  ): Promise<number> {
+    const { storeId, now, station, rentalSnapshot } = args;
+    const rentalOrder = await tx.orders.create({
+      data: {
+        store_id: storeId,
+        created_by_user_id: args.userId,
+        customer_id: args.customerId,
+        order_number: `SVC-${args.sessionId}-R`,
+        state: 'draft',
+        channel: 'pos',
+        delivery_type: 'direct_delivery',
+        currency: args.currency,
+        subtotal_amount: 0,
+        tax_amount: 0,
+        shipping_cost: 0,
+        discount_amount: 0,
+        grand_total: 0,
+        total_paid: 0,
+        remaining_balance: 0,
+        updated_at: now,
+      },
+      select: { id: true },
+    });
+    if (args.productLine) {
+      await tx.order_items.create({
+        data: {
+          order_id: rentalOrder.id,
+          service_session_id: null,
+          product_id: args.productLine.productId,
+          ...(args.productLine.variantId ? { product_variant_id: args.productLine.variantId } : {}),
+          product_name: args.productLine.name,
+          quantity: 1,
+          item_type: 'service',
+          service_line_kind: RENTAL_LINE_KIND,
+          updated_at: now,
+          ...(args.productLine.pricing as object),
+        } as Prisma.order_itemsUncheckedCreateInput,
+      });
+    } else if (snapshotHasTimeRate(rentalSnapshot)) {
+      const blocks = station.pricing_mode === 'fixed' ? 1 : rentalBlocksPlanned(args.plannedMinutes, rentalSnapshot.block_minutes);
+      const priced = priceRentalBlocks(rentalSnapshot, args.startAt, blocks, args.tz);
+      const taxRows = await this.shippingTax.taxRowsForCategory(tx, {
+        tax_category_id: station.rental_tax_category_id ?? null,
+        tax_is_inclusive: station.rental_tax_is_inclusive ?? true,
+        store_id: storeId,
+      });
+      await tx.order_items.create({
+        data: {
+          order_id: rentalOrder.id,
+          service_session_id: null,
+          product_id: null,
+          product_name: `${RENTAL_LINE_PREFIX}${station.name}`,
+          quantity: priced.quantity,
+          item_type: 'service',
+          service_line_kind: RENTAL_LINE_KIND,
+          updated_at: now,
+          ...buildSessionTaxedLine(priced.unitPrice, priced.quantity, taxRows),
+        },
+      });
+    }
+    await this.recalcOrderTotals(tx, rentalOrder.id, now);
+    await tx.service_sessions.updateMany({ where: { id: args.sessionId, store_id: storeId }, data: { rental_order_id: rentalOrder.id } });
+    return rentalOrder.id;
   }
 
   /**
@@ -1451,11 +1592,13 @@ export class ServiceSessionsService {
     /** QUI-1167: null for a booking without a service (only its station rental line is its own). */
     productId: number | null,
   ): Promise<'yes' | 'no' | 'charge_in_flight'> {
+    // S2 (una sola cuenta): a booking paid online is consumed in the store too, so its order (channel ecommerce,
+    // nothing to ship) is taken like a presential one; «Iniciar» moves it to the presential lane (`dine_in`).
+    const onlineBookingOrder = order.channel === 'ecommerce' && order.delivery_type !== 'home_delivery';
     if (
       order.service_session_id ||
       !(MERGEABLE_BOOKING_ORDER_STATES as readonly string[]).includes(order.state) ||
-      !isPresentialPosSale(order) ||
-      !['direct_delivery', 'dine_in'].includes(order.delivery_type ?? '')
+      !(onlineBookingOrder || (isPresentialPosSale(order) && ['direct_delivery', 'dine_in'].includes(order.delivery_type ?? '')))
     ) {
       return 'no';
     }
@@ -1712,7 +1855,9 @@ export class ServiceSessionsService {
       if (rentalOrder && toCents(rentalOrder.grand_total) - toCents(getSettledOrderAmount(rentalOrder)) > 0) return false;
     }
     const owedCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
-    return heldCents >= owedCents;
+    // The part already paid on the account is inside `owedCents`; only the free rest of the deposit covers more.
+    const onOrderCents = await this.deposits.onOrderCents({ sessionId: session.id, bookingId: session.booking_id }, session.order_id);
+    return heldCents - onOrderCents >= owedCents;
   }
 
   /**
@@ -1735,9 +1880,11 @@ export class ServiceSessionsService {
     const none = { applicable: 0 };
     const session = await this.prisma.service_sessions.findFirst({
       where: { store_id: storeId, order_id: orderId },
-      select: { id: true, booking_id: true, deposit_policy: true, settled_at: true },
+      select: { id: true, booking_id: true, deposit_policy: true, settled_at: true, deposit_on_order: true },
     });
     if (!session || session.settled_at || !session.deposit_policy || !DEPOSIT_POLICIES.includes(session.deposit_policy)) return none;
+    // Paquete estaciones (cierre): the deposit is already a payment of the account; the charge collects the rest.
+    if (session.deposit_on_order) return none;
     const held = await this.deposits.balanceOf({ sessionId: session.id, bookingId: session.booking_id });
     const heldCents = toCents(held.balance);
     if (heldCents <= 0) return none;
@@ -1776,9 +1923,10 @@ export class ServiceSessionsService {
     const none = { applied: 0 };
     const session = await this.prisma.service_sessions.findFirst({
       where: { store_id: storeId, order_id: orderId },
-      select: { id: true, booking_id: true, deposit_policy: true, settled_at: true },
+      select: { id: true, booking_id: true, deposit_policy: true, settled_at: true, deposit_on_order: true },
     });
     if (!session || session.settled_at || !session.deposit_policy || !DEPOSIT_POLICIES.includes(session.deposit_policy)) return none;
+    if (session.deposit_on_order) return none;
     const outcome = await this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, orderId, storeId);
       const live = await tx.service_sessions.findFirst({ where: { id: session.id, store_id: storeId }, select: { settled_at: true } });
@@ -1810,10 +1958,10 @@ export class ServiceSessionsService {
         session_id: session.id,
         user_id: userId ?? null,
       });
-      return { amount: applied.amount, paymentReceived: applied.payment_received, currency: order.currency };
+      return { amount: applied.amount, paymentsReceived: applied.payments_received, currency: order.currency };
     });
-    if (!outcome?.paymentReceived) return none;
-    await this.emitDepositPaymentReceived(orderId, outcome.paymentReceived, outcome.currency ?? (await this.settings.getStoreCurrency()), userId ?? null);
+    if (!outcome?.paymentsReceived.length) return none;
+    await this.emitDepositPaymentReceived(orderId, outcome.paymentsReceived, outcome.currency ?? (await this.settings.getStoreCurrency()), userId ?? null);
     this.emit(storeId, session.id, 'deposit_applied', { order_id: orderId });
     return { applied: outcome.amount };
   }
@@ -2059,7 +2207,7 @@ export class ServiceSessionsService {
         })
       : null;
     const plannedEnd = allocations.find((row) => row.state === 'in_service')?.end_at ?? null;
-    const deposit = await this.buildDepositSummary(session, order);
+    const deposit = await this.buildDepositSummary(session, order, session.order_id ?? null);
     // S11: "Alquiler $100.000 (pagado) · Consumos $85.000 · Por cobrar $85.000".
     const rentalOrder = session.rental_order_id
       ? await this.prisma.orders.findFirst({
@@ -2115,14 +2263,15 @@ export class ServiceSessionsService {
     parts: {
       order: { payments?: ChargePaymentSource[] | null } | null;
       rentalOrder: { payments?: ChargePaymentSource[] | null } | null;
-      deposit: { received: number; balance: number; leftover_policy?: string | null } | null;
+      deposit: { received: number; balance: number; on_order?: number; leftover_policy?: string | null } | null;
       consumption: { total: number; remaining: number } | null;
       rental: { total: number; remaining: number } | null;
       toCollect: number;
     },
   ) {
     if (!parts.consumption && !parts.rental) return null;
-    const heldCents = parts.deposit && !session.settled_at ? Math.max(0, toCents(parts.deposit.balance)) : 0;
+    // The part of the deposit already paid on the account is one of its payments («Anticipo» line), not held money.
+    const heldCents = parts.deposit && !session.settled_at ? Math.max(0, toCents(parts.deposit.balance) - toCents(parts.deposit.on_order ?? 0)) : 0;
     const depositMethods = parts.deposit && toCents(parts.deposit.received) > 0 ? await this.depositMethodLabels(storeId, session) : [];
     return buildSessionCharge({
       openedAt: session.opened_at ?? null,
@@ -2176,14 +2325,19 @@ export class ServiceSessionsService {
   private async buildDepositSummary(
     session: { id: number; booking_id: number | null; deposit_policy: string | null; deposit_required_amount: Prisma.Decimal | null; deposit_exhausted_policy: string | null; leftover_policy: string | null; settled_at: Date | null },
     order: { grand_total: Prisma.Decimal; tip_amount: Prisma.Decimal | null; total_paid?: Prisma.Decimal | null; order_items: Array<{ service_line_kind: string | null; cancelled_at: Date | null; final_unit_price: Prisma.Decimal; quantity: number }> } | null,
+    orderId: number | null,
   ) {
     if (!session.deposit_policy || !DEPOSIT_POLICIES.includes(session.deposit_policy)) return null;
     const balance = await this.deposits.balanceOf({ sessionId: session.id, bookingId: session.booking_id });
-    const availableCents = this.settlementPlanNow(order, balance).leftover_cents;
+    // Paquete estaciones (cierre): a deposit paid on the account is already in `total_paid`; it is the deposit here.
+    const onOrderCents = orderId ? await this.deposits.onOrderCents({ sessionId: session.id, bookingId: session.booking_id }, orderId) : 0;
+    const availableCents = this.settlementPlanNow(order, balance, onOrderCents).leftover_cents;
     return {
       required: Number(session.deposit_required_amount ?? 0),
       received: balance.received,
       applied: balance.applied,
+      /** Part of the deposit already registered as a payment of the account (Órdenes and Cartera show it paid). */
+      on_order: centsToAmount(onOrderCents),
       balance: balance.balance,
       // Once settled the deposit was applied, refunded or credited: nothing is left to consume.
       remaining_for_consumption: session.settled_at ? 0 : centsToAmount(availableCents),
@@ -2202,11 +2356,12 @@ export class ServiceSessionsService {
   private settlementPlanNow(
     order: { grand_total: Prisma.Decimal; tip_amount: Prisma.Decimal | null; total_paid?: Prisma.Decimal | null; order_items: Array<{ service_line_kind: string | null; cancelled_at: Date | null; final_unit_price: Prisma.Decimal; quantity: number }> } | null,
     balance: { received: number; balance: number },
+    onOrderCents = 0,
   ) {
     const consumption = order ? this.consumptionCents(order) : 0;
     return planSettlement({
       consumption_cents: consumption,
-      paid_cents: toCents(order?.total_paid),
+      paid_cents: Math.max(0, toCents(order?.total_paid) - onOrderCents),
       received_cents: toCents(balance.received),
       balance_cents: toCents(balance.balance),
       leftover_policy: null,
@@ -2346,6 +2501,7 @@ export class ServiceSessionsService {
         const plan = this.settlementPlanNow(
           { grand_total: new Prisma.Decimal(totals.grand_total), tip_amount: orderTip?.tip_amount ?? null, total_paid: orderTip?.total_paid ?? null, order_items: lines },
           held,
+          await this.deposits.onOrderCentsInTx(tx, storeId, { session_id: session.id, booking_id: session.booking_id }, orderId),
         );
         // Account still owed after the deposit: the same plan the settlement would produce.
         const shortfallCents = plan.to_collect_cents;
@@ -2735,7 +2891,7 @@ export class ServiceSessionsService {
     const orderId = session.order_id!;
 
     let refundEvent: ServiceDepositRefundedEvent | null = null;
-    let paymentReceived: ServiceDepositPaymentReceived | null = null;
+    let paymentsReceived: ServiceDepositPaymentReceived[] = [];
     const outcome = await this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, orderId, storeId);
       const live = await tx.service_sessions.findFirst({ where: { id: sessionId, store_id: storeId }, select: { settled_at: true } });
@@ -2754,7 +2910,7 @@ export class ServiceSessionsService {
           user_id: userId ?? null,
         });
         appliedCents = toCents(applied.amount);
-        paymentReceived = applied.payment_received;
+        paymentsReceived = applied.payments_received;
       }
       const after = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId, bookingId: session.booking_id });
       const leftoverCents = toCents(after.balance);
@@ -2815,7 +2971,7 @@ export class ServiceSessionsService {
     if (!outcome) return this.settledSnapshot(storeId, { ...session, settled_at: new Date() });
 
     this.deposits.announceRefunded(refundEvent);
-    await this.emitDepositPaymentReceived(orderId, paymentReceived, outcome.currency, userId ?? null);
+    await this.emitDepositPaymentReceived(orderId, paymentsReceived, outcome.currency, userId ?? null);
     if (outcome.covered) {
       // The account is fully paid by the deposit: promote it and run the invoice emitter. With a
       // balance left, the cashier collects through the normal payment flow, which already invoices.
@@ -2962,14 +3118,14 @@ export class ServiceSessionsService {
         await this.deposits.releaseInTx(tx, { ...move, request_id: `${dto.request_id}:release` });
       }
       await tx.service_sessions.updateMany({ where: { id: sessionId, store_id: storeId, settled_at: null }, data: { settled_at: now, updated_at: now } });
-      return { orderId: order.id, paymentReceived: applied.payment_received };
+      return { orderId: order.id, paymentsReceived: applied.payments_received };
     }).catch((error: unknown) => {
       // A concurrent «Retener» created SVC-<id>-G first (unique order number): same as a retry, the money moved once.
       if (this.isUniqueConflict(error)) return null;
       throw error;
     });
     if (!outcome) return;
-    await this.emitDepositPaymentReceived(outcome.orderId, outcome.paymentReceived, currency, move.user_id);
+    await this.emitDepositPaymentReceived(outcome.orderId, outcome.paymentsReceived, currency, move.user_id);
     try {
       await this.orderFlow.invoicePaidReservationFeeOrder(outcome.orderId);
     } catch (error) {
@@ -3082,9 +3238,12 @@ export class ServiceSessionsService {
     // A paid or closed account cannot grow lines: its leftover is only refunded or credited.
     const leftoverPolicy = draft ? (session.leftover_policy as SessionLeftoverPolicy | null) : null;
     // Same `planSettlement` the summary and the recharge guard run (`settlementPlanNow`), here with the live lines and the fee policy.
+    // Paquete estaciones (cierre): the deposit paid on the account is the deposit, not another payment.
+    const onOrderCents = await this.deposits.onOrderCentsInTx(tx, storeId, { session_id: session.id, booking_id: session.booking_id }, orderId);
+    const paidCents = Math.max(0, toCents(order?.total_paid) - onOrderCents);
     const plan = planSettlement({
       consumption_cents: consumptionCents,
-      paid_cents: toCents(order?.total_paid),
+      paid_cents: paidCents,
       received_cents: toCents(balance.received),
       minimum_basis_cents: minimumBasisCents,
       balance_cents: toCents(balance.balance),
@@ -3109,7 +3268,7 @@ export class ServiceSessionsService {
       );
       if (changed) await this.recalcOrderTotals(tx, orderId, new Date());
     }
-    return { plan, balance, consumptionCents, customerId: order?.customer_id ?? null, currency, paidCents: toCents(order?.total_paid) };
+    return { plan, balance, consumptionCents, customerId: order?.customer_id ?? null, currency, paidCents };
   }
 
   private settlementPreview(
@@ -3158,11 +3317,11 @@ export class ServiceSessionsService {
   /** `payment.received` of the deposit applied to the account (wallet method books DR 2805), after commit. */
   private async emitDepositPaymentReceived(
     orderId: number,
-    received: ServiceDepositPaymentReceived | null,
+    received: ServiceDepositPaymentReceived[],
     currency: string,
     userId: number | null,
   ) {
-    if (!received) return;
+    if (!received.length) return;
     const order = await this.prisma.orders.findFirst({ where: { id: orderId } });
     if (!order) return;
     const items = await this.prisma.order_items.findMany({
@@ -3184,8 +3343,10 @@ export class ServiceSessionsService {
       order,
       order_items: items,
     });
-    for (const payload of buildPaymentReceivedEvents({ order: received.order, sale_tax, payments: [received.payment], currency, user_id: userId })) {
-      this.eventEmitter.emit('payment.received', payload);
+    for (const one of received) {
+      for (const payload of buildPaymentReceivedEvents({ order: one.order, sale_tax, payments: [one.payment], currency, user_id: userId })) {
+        this.eventEmitter.emit('payment.received', payload);
+      }
     }
   }
 
