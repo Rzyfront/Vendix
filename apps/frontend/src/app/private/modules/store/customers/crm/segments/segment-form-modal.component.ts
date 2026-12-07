@@ -179,7 +179,8 @@ function emptyConditions(): ConditionsDraft {
             @case (2) {
               @if (type() === 'manual') {
                 <p class="rounded-xl border border-primary/25 bg-primary/5 p-3 text-sm text-text-secondary">
-                  Los segmentos manuales no tienen condiciones: agrega clientes desde su ficha. Si quieres
+                  Los segmentos manuales no tienen condiciones: agrega clientes desde su ficha, desde la lista
+                  de clientes («Agregar a segmento») o importando un archivo. Si quieres
                   que los clientes entren solos, vuelve al paso anterior y elige «Con condiciones».
                 </p>
               } @else if (unsupported()) {

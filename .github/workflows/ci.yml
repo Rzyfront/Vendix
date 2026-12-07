@@ -851,6 +851,7 @@ jobs:
           --include='**/price-tier-form-page/price-tier-form-page.component.spec.ts'
           --include='**/customers/components/customer-modal/customer-modal.component.spec.ts'
           --include='**/customers/components/customer-list/crm-filters.util.spec.ts'
+          --include='**/customers/crm/segments/segment-members.utils.spec.ts'
           --include='**/customers/details/customer-details.component.spec.ts'
           --include='**/pos/utils/customer-tier-prompt.util.spec.ts'
           --include='**/pos/components/pos-customer-tier-modal.component.spec.ts'

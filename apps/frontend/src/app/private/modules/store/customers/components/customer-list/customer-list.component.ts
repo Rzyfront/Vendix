@@ -28,7 +28,12 @@ import {
   PaginationComponent,
   FilterConfig,
   FilterValues,
+  SelectorComponent,
+  SelectorOption,
+  ToastService,
 } from '../../../../../../shared/components';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { CrmSegmentsService } from '../../crm/shared/crm-segments.service';
 import {
   DianDepartmentOption,
   DianMunicipalityLookupService,
@@ -48,6 +53,9 @@ export interface CustomerLocationFilter {
   city?: string;
 }
 
+/** Customers added to or removed from a segment in one request (API limit). */
+const SEGMENT_BULK_MAX = 500;
+
 @Component({
   selector: 'app-customer-list',
   standalone: true,
@@ -60,6 +68,7 @@ export interface CustomerLocationFilter {
     FormsModule,
     PaginationComponent,
     CrmMembershipChipsComponent,
+    SelectorComponent,
   ],
   template: `
     <ng-template #membershipCell let-row>
@@ -108,6 +117,57 @@ export interface CustomerLocationFilter {
         </div>
       }
 
+      <!-- Agregar o quitar clientes de un segmento, en lote -->
+      @if (selecting()) {
+        <div
+          class="mx-2 mt-2 flex flex-col gap-3 rounded-2xl border border-primary/25 bg-primary/5 p-3 md:mx-4 md:flex-row md:items-end"
+          role="region"
+          aria-label="Agregar clientes a un segmento"
+        >
+          <div class="min-w-0 md:w-72">
+            <app-selector
+              label="Segmento"
+              placeholder="Elige un segmento"
+              [searchable]="true"
+              [options]="segmentOptions()"
+              [ngModel]="targetSegmentId()"
+              (ngModelChange)="targetSegmentId.set($event)"
+            ></app-selector>
+          </div>
+          <p class="text-sm text-text-secondary md:flex-1" aria-live="polite">
+            <strong class="text-text-primary">{{ selectedIds().size }}</strong>
+            {{ selectedIds().size === 1 ? 'cliente seleccionado' : 'clientes seleccionados' }}
+            (puedes elegir en varias páginas)
+            @if (selectedIds().size > 500) {
+              <span class="block text-error">Máximo 500 clientes por vez.</span>
+            }
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <app-button
+              variant="primary"
+              size="sm"
+              [disabled]="!canApplySegment()"
+              [loading]="applyingSegment() === 'add'"
+              (clicked)="applySegment('add')"
+            >
+              <app-icon slot="icon" name="user-plus" [size]="14"></app-icon>
+              Agregar
+            </app-button>
+            <app-button
+              variant="outline"
+              size="sm"
+              [disabled]="!canApplySegment()"
+              [loading]="applyingSegment() === 'remove'"
+              (clicked)="applySegment('remove')"
+            >
+              <app-icon slot="icon" name="user-minus" [size]="14"></app-icon>
+              Quitar
+            </app-button>
+            <app-button variant="ghost" size="sm" (clicked)="stopSelecting()">Cancelar</app-button>
+          </div>
+        </div>
+      }
+
       <!-- Data Table + Pagination -->
       @if (!loading() && customers().length > 0) {
         <div class="px-2 pb-2 pt-1 md:p-4">
@@ -122,6 +182,9 @@ export interface CustomerLocationFilter {
             [emptyMessage]="'No hay clientes para mostrar'"
             [emptyIcon]="'users'"
             tableSize="md"
+            [selectable]="selecting()"
+            [selectedIds]="selectedIds()"
+            (selectedIdsChange)="selectedIds.set($event)"
           ></app-responsive-data-view>
 
           @if (totalItems() > 0) {
@@ -182,6 +245,33 @@ export class CustomerListComponent {
    */
   readonly segments = input<Array<{ id: number; name: string }>>([]);
   readonly tags = input<Array<{ id: number; name: string }>>([]);
+
+  // ── Agregar a segmento (en lote) ────────────────────────────────────────
+  private readonly segmentsApi = inject(CrmSegmentsService);
+  private readonly toast = inject(ToastService);
+  private readonly canManageSegments = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:crm_segments:manage'),
+  );
+  /** The list shows checkboxes to add or remove customers of a segment. */
+  readonly selecting = signal(false);
+  readonly selectedIds = signal<Set<string | number>>(new Set());
+  readonly targetSegmentId = signal<number | null>(null);
+  readonly applyingSegment = signal<'add' | 'remove' | null>(null);
+  /**
+   * Every segment of the store, loaded when selection starts: the filter
+   * options hide empty segments, and a new manual segment starts empty.
+   */
+  readonly targetSegments = signal<Array<{ id: number; name: string; is_dynamic: boolean }>>([]);
+  readonly segmentOptions = computed<SelectorOption[]>(() =>
+    this.targetSegments().map((segment) => ({ value: segment.id, label: segment.name })),
+  );
+  readonly canApplySegment = computed(
+    () =>
+      !!this.targetSegmentId() &&
+      this.selectedIds().size > 0 &&
+      this.selectedIds().size <= SEGMENT_BULK_MAX &&
+      !this.applyingSegment(),
+  );
 
   // ── Department / city filter (DANE catalog) ─────────────────────────────
   private readonly destroyRef = inject(DestroyRef);
@@ -287,6 +377,7 @@ export class CustomerListComponent {
       { label: 'Carga Masiva', icon: 'upload', action: 'bulk-upload' },
       { label: 'Cargar con IA', icon: 'sparkles', action: 'ai-import' },
       { label: 'Edición masiva', icon: 'list-checks', action: 'bulk-edit' },
+      { label: 'Agregar a segmento', icon: 'user-plus', action: 'segment-members' },
       {
         label: 'Nuevo Cliente',
         icon: 'plus',
@@ -294,8 +385,13 @@ export class CustomerListComponent {
         variant: 'primary',
       },
     ];
+    const canSegment = this.canManageSegments();
     return actions.filter((action) =>
-      action.action === 'bulk-edit' ? canBulkEdit : true,
+      action.action === 'bulk-edit'
+        ? canBulkEdit
+        : action.action === 'segment-members'
+          ? canSegment
+          : true,
     );
   });
 
@@ -484,6 +580,64 @@ export class CustomerListComponent {
       case 'bulk-edit':
         this.bulkEdit.emit();
         break;
+      case 'segment-members':
+        void this.startSelecting();
+        break;
+    }
+  }
+
+  private async startSelecting(): Promise<void> {
+    try {
+      const segments = await firstValueFrom(this.segmentsApi.segments());
+      this.targetSegments.set(
+        segments.map(({ id, name, is_dynamic }) => ({ id, name, is_dynamic })),
+      );
+      if (!segments.length) {
+        this.toast.info('Primero crea un segmento en Clientes → Segmentos');
+        return;
+      }
+      this.selecting.set(true);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    }
+  }
+
+  stopSelecting(): void {
+    this.selecting.set(false);
+    this.selectedIds.set(new Set());
+  }
+
+  /** Adds or removes (manual membership only) the selected customers. */
+  async applySegment(mode: 'add' | 'remove'): Promise<void> {
+    const segmentId = this.targetSegmentId();
+    const ids = [...this.selectedIds()].map(Number).filter((id) => Number.isInteger(id) && id > 0);
+    if (!segmentId || !ids.length || this.applyingSegment()) return;
+    const segment = this.targetSegments().find((item) => item.id === segmentId);
+    const name = segment?.name ?? '';
+    this.applyingSegment.set(mode);
+    try {
+      if (mode === 'add') {
+        const result = await firstValueFrom(this.segmentsApi.addSegmentMembers(segmentId, ids));
+        const already = result.already ? ` (${result.already} ya estaban)` : '';
+        this.toast.success(
+          `Se agregaron ${result.added} ${result.added === 1 ? 'cliente' : 'clientes'} a «${name}»${already}`,
+        );
+      } else {
+        const result = await firstValueFrom(this.segmentsApi.removeSegmentMembers(segmentId, ids));
+        this.toast.success(
+          `Se quitaron ${result.removed} ${result.removed === 1 ? 'cliente' : 'clientes'} de «${name}»` +
+            (segment?.is_dynamic ? ' (los que cumplen sus reglas siguen en el segmento)' : ''),
+        );
+      }
+      this.stopSelecting();
+      const pageIds = this.customers()
+        .map((customer) => customer.id)
+        .filter((id): id is number => typeof id === 'number');
+      void this.loadMemberships(pageIds);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.applyingSegment.set(null);
     }
   }
 

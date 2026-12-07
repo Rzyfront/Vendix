@@ -20,6 +20,9 @@ import {
   SegmentCustomer,
   SegmentCustomersPage,
   SegmentGroup,
+  SegmentMembersAddResult,
+  SegmentMembersImportResult,
+  SegmentMembersRemoveResult,
   SegmentPreview,
 } from './crm-segments.interface';
 
@@ -114,6 +117,40 @@ export class CrmSegmentsService {
         params: toParams(query),
       })
       .pipe(map(toPage));
+  }
+
+  /** Adds customers by hand (at most 500 per call). */
+  addSegmentMembers(id: number, customerIds: number[]): Observable<SegmentMembersAddResult> {
+    return this.http
+      .post<ApiResponse<SegmentMembersAddResult>>(`${this.segmentsUrl}/${id}/members`, {
+        customer_ids: customerIds,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Removes the manual membership of customers; rules are not touched. */
+  removeSegmentMembers(id: number, customerIds: number[]): Observable<SegmentMembersRemoveResult> {
+    return this.http
+      .post<ApiResponse<SegmentMembersRemoveResult>>(`${this.segmentsUrl}/${id}/members/remove`, {
+        customer_ids: customerIds,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Adds the customers whose email, document or phone is in `identifiers`. */
+  importSegmentMembers(id: number, identifiers: string[]): Observable<SegmentMembersImportResult> {
+    return this.http
+      .post<ApiResponse<SegmentMembersImportResult>>(`${this.segmentsUrl}/${id}/members/import`, {
+        identifiers,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** A new manual segment with exactly the members the segment has now. */
+  freezeSegment(id: number, body: { name: string; description?: string | null }): Observable<CrmSegment> {
+    return this.http
+      .post<ApiResponse<CrmSegment>>(`${this.segmentsUrl}/${id}/freeze`, body)
+      .pipe(map((r) => r.data));
   }
 
   // ── Campaigns ─────────────────────────────────────────────
