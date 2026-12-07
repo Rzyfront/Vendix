@@ -13,7 +13,7 @@ import {
   waTemplateSendBlocker,
 } from '../customers/crm/templates/whatsapp-templates';
 import { TemplateTokenResolver, readTemplateToken } from './template-token-resolver.service';
-import { signCarouselMedia, storedCardKeys } from './carousel-media';
+import { signCarouselMedia, waTemplateStoredFiles } from './carousel-media';
 import {
   TemplateDispatchRequest,
   TemplateDispatchResult,
@@ -83,10 +83,7 @@ export class WhatsappTemplateSender implements TemplateSender {
     const media = (template.header_media ?? null) as HeaderMedia | null;
     if (
       template.status !== 'APPROVED' ||
-      waTemplateSendBlocker(template.components, {
-        hasMediaFile: !!media?.s3_key,
-        cardMediaFiles: storedCardKeys(template.header_media).filter(Boolean).length,
-      })
+      waTemplateSendBlocker(template.components, waTemplateStoredFiles(template.header_media))
     ) {
       return fail('template_not_sendable');
     }

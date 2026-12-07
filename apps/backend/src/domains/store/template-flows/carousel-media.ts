@@ -15,6 +15,24 @@ export function storedCardKeys(headerMedia: unknown): string[] {
 }
 
 /**
+ * Files Vendix keeps for a WhatsApp template, in the shape
+ * `waTemplateSendBlocker` expects: the media header file and how many
+ * carousel cards have theirs. One reading for the sender, the campaign
+ * dispatcher and `TemplateAssignmentsService`, so a template that one of them
+ * sends is never discarded by another.
+ */
+export function waTemplateStoredFiles(headerMedia: unknown): {
+  hasMediaFile: boolean;
+  cardMediaFiles: number;
+} {
+  const key = (headerMedia as { s3_key?: unknown } | null)?.s3_key;
+  return {
+    hasMediaFile: typeof key === 'string' && key.trim() !== '',
+    cardMediaFiles: storedCardKeys(headerMedia).filter(Boolean).length,
+  };
+}
+
+/**
  * The file of every card, signed for the queue, in the order of `cards`; or
  * `null` when one is missing or cannot be signed: Meta rejects a carousel
  * message without the file of every card, so nothing is sent.

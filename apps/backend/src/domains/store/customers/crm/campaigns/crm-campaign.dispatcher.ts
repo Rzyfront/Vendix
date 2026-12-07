@@ -12,7 +12,7 @@ import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.qu
 import { S3Service } from '../../../../../common/services/s3.service';
 import { TemplateTokenResolver } from '../../../template-flows/template-token-resolver.service';
 import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
-import { signCarouselMedia, storedCardKeys } from '../../../template-flows/carousel-media';
+import { signCarouselMedia, waTemplateStoredFiles } from '../../../template-flows/carousel-media';
 import { OutboundCarouselCard } from '../../../../../messaging/interfaces/messaging.interface';
 import {
   buildWaTemplateSendParameters,
@@ -547,10 +547,7 @@ export class CrmCampaignDispatcher {
     }
     const media = (row.header_media ?? null) as { s3_key?: string; filename?: string } | null;
     if (
-      waTemplateSendBlocker(row.components, {
-        hasMediaFile: !!media?.s3_key,
-        cardMediaFiles: storedCardKeys(row.header_media).filter(Boolean).length,
-      })
+      waTemplateSendBlocker(row.components, waTemplateStoredFiles(row.header_media))
     ) {
       return assigned ? 'template_unavailable' : null;
     }

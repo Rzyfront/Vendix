@@ -129,7 +129,10 @@ function setup(options: {
     { platform_settings: { findUnique: jest.fn().mockResolvedValue(options.priceRow ?? null) } } as never,
     config as never,
   );
-  const assignments = { upsert: jest.fn().mockResolvedValue(null) };
+  const assignments = {
+    upsert: jest.fn().mockResolvedValue(null),
+    resolve: jest.fn().mockResolvedValue({ template_id: 31, enabled: true }),
+  };
   const service = new CrmCampaignsService(
     prisma as never,
     segments as never,
@@ -482,6 +485,20 @@ describe('CrmCampaignsService', () => {
         where: { scope: 'campaign', scope_ref: '30', channel: 'whatsapp' },
         select: { enabled: true },
       });
+      expect(prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1132 · P3-4 · no confirma el costo si la plantilla asignada ya no se puede enviar (p. ej. tarjeta sin archivo)', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const { service, prisma, events, assignments } = setup({
+        campaign: draft({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['{first_name}'] }),
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+        assignment: { template_id: 31, enabled: true },
+      });
+      assignments.resolve.mockResolvedValueOnce(null);
+      await expect(errorCode(asStore(() => service.send(30, 0)))).resolves.toBe('CRM_CAMPAIGN_004');
+      expect(assignments.resolve).toHaveBeenCalledWith(STORE, 'campaign', 30, 'whatsapp');
       expect(prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });

@@ -141,6 +141,8 @@ type CampaignRow = Prisma.crm_campaignsGetPayload<{ select: typeof CAMPAIGN_SELE
 /** QUI-1132 · Refusal of a WhatsApp campaign whose template switch is off. */
 const WHATSAPP_SWITCH_OFF =
   'Enciende «Enviar este WhatsApp» para enviar la campaña: con el interruptor apagado no se envía nada.';
+const WHATSAPP_TEMPLATE_UNSENDABLE =
+  'La plantilla de WhatsApp de la campaña ya no se puede enviar (no está aprobada o le falta un archivo, por ejemplo el de una tarjeta del carrusel). Ábrela, corrígela y vuelve a intentarlo.';
 
 @Injectable()
 export class CrmCampaignsService {
@@ -893,8 +895,17 @@ export class CrmCampaignsService {
       where: { scope: 'campaign', scope_ref: String(campaignId), channel: 'whatsapp' },
       select: { enabled: true },
     });
-    if (assigned && !assigned.enabled) {
+    if (!assigned) return;
+    if (!assigned.enabled) {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, WHATSAPP_SWITCH_OFF);
+    }
+    // P3-4: the assigned template must still be sendable (approved, every
+    // file in Vendix) before the cost is confirmed, not only at dispatch.
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_001);
+    const active = await this.assignments.resolve(storeId, 'campaign', campaignId, 'whatsapp');
+    if (!active) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, WHATSAPP_TEMPLATE_UNSENDABLE);
     }
   }
 
