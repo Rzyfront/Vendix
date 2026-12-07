@@ -60,6 +60,16 @@ export class ManufacturingOrdersService {
       );
   }
 
+  /**
+   * QUI-1011 — batch record (documentación del lote) of one order as a PDF
+   * blob. The backend leaves out the cost columns for users without access.
+   */
+  getBatchDocument(id: number): Observable<Blob> {
+    return this.http
+      .get(`${this.apiUrl}${this.basePath}/${id}/batch-document`, { responseType: 'blob' })
+      .pipe(catchError((e) => handleManufacturingError(e, 'No se pudo generar el documento')));
+  }
+
   create(dto: CreateManufacturingOrderDto): Observable<ManufacturingOrder> {
     return this.http
       .post<ApiResponse<ManufacturingOrder>>(`${this.apiUrl}${this.basePath}`, dto)

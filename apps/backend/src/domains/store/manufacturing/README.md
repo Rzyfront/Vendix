@@ -21,6 +21,7 @@ Industria: visible solo cuando la tienda incluye `manufacturing`
 | GET / PATCH | `orders/:id` (PATCH solo `draft`/`released`) | `orders:read` / `update` |
 | POST | `orders/:id/release` · `start` · `complete` · `cancel` | `orders:update` |
 | GET | `orders/:id/shortages` | `orders:read` |
+| GET | `orders/:id/batch-document` — documentación del lote en PDF carta, en cualquier estado (marca «BORRADOR»/«EN PROCESO»/«CANCELADA» si no está completada); costos solo con `settings:update` (QUI-1011) | `orders:read` |
 | GET / PATCH | `settings` (defaults si no hay fila) | `settings:read` / `update` |
 | GET | `plants` (`?include_inactive=true`) · `plants/:id` | `settings:read` **o** `orders:read` |
 | POST / PATCH | `plants` · `plants/:id` (PATCH `is_active=false` = desactivar) | `settings:update` |

@@ -9,16 +9,21 @@ import {
   Post,
   Query,
   Req,
+  Res,
   Sse,
   UseGuards,
 } from '@nestjs/common';
-import { Request } from 'express';
+import type { Request, Response } from 'express';
 import { Observable } from 'rxjs';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ManufacturingOrdersService } from './manufacturing-orders.service';
+import {
+  BatchDocumentUser,
+  ManufacturingBatchDocumentService,
+} from './batch-document/manufacturing-batch-document.service';
 import {
   CompleteManufacturingOrderDto,
   CreateManufacturingOrderDto,
@@ -45,6 +50,7 @@ export class ManufacturingOrdersController {
     private readonly responseService: ResponseService,
     private readonly productionOrders: ProductionOrdersService,
     private readonly productionSse: ProductionSseService,
+    private readonly batchDocument: ManufacturingBatchDocumentService,
   ) {}
 
   /**
@@ -203,5 +209,26 @@ export class ManufacturingOrdersController {
       result,
       'Faltantes calculados exitosamente',
     );
+  }
+
+  /**
+   * QUI-1011 — batch record (documentación del lote) as a letter-size PDF,
+   * in any state of the order. Money columns only for users with
+   * `store:manufacturing:settings:update` (see BATCH_DOCUMENT_COST_PERMISSION).
+   */
+  @Get(':id/batch-document')
+  @Permissions('store:manufacturing:orders:read')
+  async batchDocumentPdf(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: Request & { user?: BatchDocumentUser },
+    @Res() res: Response,
+  ) {
+    const { buffer, filename } = await this.batchDocument.generate(id, req.user);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${filename}"`,
+      'Content-Length': buffer.length.toString(),
+    });
+    res.end(buffer);
   }
 }
