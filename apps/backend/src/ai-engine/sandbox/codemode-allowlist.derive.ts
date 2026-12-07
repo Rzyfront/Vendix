@@ -55,6 +55,11 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   export_exogenous_report: 'builds an XLSX and uploads the file artifact to S3',
   // FV4 · TV4: the receivables export builds an XLSX and uploads it to S3.
   export_receivables_report: 'builds an XLSX and uploads the file artifact to S3',
+  // FV3 · TV3 and FV6 · TV6 (QUI-1147): payroll and cost-center exports build
+  // the file and upload it to S3, like the other Vex exports above.
+  export_payroll_report: 'builds an XLSX or PDF payroll report and uploads the file artifact to S3',
+  export_paystub_pdf: 'builds the employee paystub PDF and uploads the file artifact to S3',
+  export_cost_center_report: 'builds an XLSX and uploads the file artifact to S3',
   // FV8 · TV8: plantilla subida a S3; revisión del archivo en una sesión Redis.
   download_fiscal_import_template:
     'builds an XLSX template and uploads the file artifact to S3',
