@@ -384,6 +384,7 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
     isOwner: jasmine.Spy;
     isAdmin: jasmine.Spy;
     getVisibleModules$: jasmine.Spy;
+    selectedAppType: ReturnType<typeof signal<string | null>>;
     userStoreType$: unknown;
     userIndustries$: unknown;
     storeSettings$: unknown;
@@ -407,6 +408,9 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
       isOwner: jasmine.createSpy('isOwner').and.returnValue(false),
       isAdmin: jasmine.createSpy('isAdmin').and.returnValue(false),
       getVisibleModules$: jasmine.createSpy('getVisibleModules$'),
+      // QUI-1099: el árbol en frío es el del sidebar, que incluye el
+      // «Asistente fiscal» (lee el app type para su permiso).
+      selectedAppType: signal<string | null>('STORE_ADMIN'),
       userStoreType$: null,
       userIndustries$: null,
       storeSettings$: null,
@@ -495,7 +499,7 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
   });
 });
 
-describe('MenuFilterService.registerMenuTree — QUI-773 (orden sidebar vs catálogo)', () => {
+describe('MenuFilterService.registerMenuTree — QUI-773 (orden registrado vs carga en frío)', () => {
   let service: MenuFilterService;
   let warnSpy: jasmine.Spy;
 
@@ -521,7 +525,7 @@ describe('MenuFilterService.registerMenuTree — QUI-773 (orden sidebar vs catá
       userIndustries: signal<string[]>(['retail']),
       userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: signal<Record<string, boolean> | null>(null),
-      // Catálogo: «Punto de Venta» va antes que «Órdenes».
+      // Sidebar en frío: «Punto de Venta» va antes que «Órdenes».
       isModuleVisible: jasmine
         .createSpy('isModuleVisible')
         .and.callFake((key: string) =>
@@ -550,12 +554,12 @@ describe('MenuFilterService.registerMenuTree — QUI-773 (orden sidebar vs catá
     warnSpy = spyOn(console, 'warn');
   });
 
-  it('advierte una vez con ambas rutas si el primer ítem visible difiere del catálogo', () => {
+  it('advierte una vez con ambas rutas si el primer ítem visible difiere de la carga en frío', () => {
     service.registerMenuTree([ordersNode, posNode]);
 
     expect(service.menuOrderDivergence([ordersNode, posNode])).toEqual({
       sidebar: '/admin/orders/sales',
-      catalog: '/admin/pos',
+      cold: '/admin/pos',
     });
     expect(warnSpy).toHaveBeenCalledTimes(1);
     const message = warnSpy.calls.mostRecent().args[0] as string;
@@ -566,7 +570,7 @@ describe('MenuFilterService.registerMenuTree — QUI-773 (orden sidebar vs catá
     expect(service.currentMenuTree()).toEqual([ordersNode, posNode]);
   });
 
-  it('no advierte si el primer ítem visible coincide con el catálogo', () => {
+  it('no advierte si el primer ítem visible coincide con la carga en frío', () => {
     service.registerMenuTree([posNode, ordersNode]);
 
     expect(service.menuOrderDivergence([posNode, ordersNode])).toBeNull();
@@ -588,6 +592,80 @@ describe('MenuFilterService.registerMenuTree — QUI-773 (orden sidebar vs catá
  * organization panel. A store that owns its fiscal scope sees the full
  * Facturación module in any state.
  */
+describe('MenuFilterService — QUI-1099 (carga en frío entra al primer módulo del menú lateral)', () => {
+  let service: MenuFilterService;
+  let warnSpy: jasmine.Spy;
+
+  beforeEach(() => {
+    // Restaurante con Mesas y Órdenes activos: el menú lateral pone
+    // «Operaciones de Restaurante» antes que «Órdenes»; el catálogo de
+    // «Módulos del Panel» los pone al revés.
+    const visible = new Set([
+      'restaurant_ops',
+      'restaurant_ops_tables',
+      'orders',
+      'orders_sales',
+    ]);
+    const authFacade = {
+      fiscalScope: signal('STORE'),
+      operatingScope: signal('STORE'),
+      activeFiscalAreas: signal<string[]>([]),
+      storeSettings: signal<any>(null),
+      userIndustries: signal<string[]>(['restaurant']),
+      userStoreType: signal<string | null>('physical'),
+      currentAppPanelUi: signal<Record<string, boolean> | null>(null),
+      isModuleVisible: jasmine
+        .createSpy('isModuleVisible')
+        .and.callFake((key: string) => visible.has(key)),
+      selectedAppType: signal<string | null>('STORE_ADMIN'),
+      hasPermission: jasmine.createSpy('hasPermission').and.returnValue(true),
+      hasAnyRole: jasmine.createSpy('hasAnyRole').and.returnValue(false),
+      hasAnyPermission: jasmine.createSpy('hasAnyPermission').and.returnValue(false),
+      isOwner: jasmine.createSpy('isOwner').and.returnValue(false),
+      isAdmin: jasmine.createSpy('isAdmin').and.returnValue(false),
+      getVisibleModules$: jasmine.createSpy('getVisibleModules$'),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        MenuFilterService,
+        { provide: AuthFacade, useValue: authFacade },
+        { provide: AccessGateService, useValue: accessGateStub() },
+        {
+          provide: SubscriptionAccessService,
+          useValue: { canUseAI: () => () => true },
+        },
+      ],
+    });
+    service = TestBed.inject(MenuFilterService);
+    warnSpy = spyOn(console, 'warn');
+  });
+
+  it('sin layout montado, el destino es el primer módulo visible del menú lateral, no el del catálogo', () => {
+    const coldTarget = service.firstActiveModuleRoute(service.currentMenuTree());
+
+    expect(coldTarget).toBe('/admin/restaurant-ops/tables');
+    // Mismo destino que da el sidebar real una vez montado.
+    expect(coldTarget).toBe(
+      service.firstActiveModuleRoute([...STORE_ADMIN_MENU_ITEMS]),
+    );
+    // Un caller que pasa un árbol vacío cae al mismo árbol del sidebar.
+    expect(service.firstActiveModuleRoute([])).toBe('/admin/restaurant-ops/tables');
+  });
+
+  it('el aviso de desarrollo de QUI-773 no salta al registrar el árbol del sidebar', () => {
+    service.registerMenuTree([...STORE_ADMIN_MENU_ITEMS]);
+
+    expect(service.menuOrderDivergence([...STORE_ADMIN_MENU_ITEMS])).toBeNull();
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('no reordena el catálogo de «Módulos del Panel»: Órdenes sigue antes que Restaurante', () => {
+    const keys = APP_MODULES.STORE_ADMIN.map((m) => m.key);
+    expect(keys.indexOf('orders')).toBeLessThan(keys.indexOf('restaurant_ops'));
+  });
+});
+
 describe('MenuFilterService fiscal read fallback for received documents', () => {
   let service: MenuFilterService;
   let visibleModules$: BehaviorSubject<string[]>;
