@@ -10,6 +10,7 @@ import { FormulasService } from './formulas/formulas.service';
 import { ManufacturingOrdersController } from './orders/manufacturing-orders.controller';
 import { ManufacturingOrdersService } from './orders/manufacturing-orders.service';
 import { OrderSequenceService } from './orders/order-sequence.service';
+import { ManufacturingBatchDocumentService } from './orders/batch-document/manufacturing-batch-document.service';
 import { ManufacturingPlantsController } from './plants/manufacturing-plants.controller';
 import { ManufacturingPlantsService } from './plants/manufacturing-plants.service';
 import { ManufacturingReportsController } from './reports/manufacturing-reports.controller';
@@ -41,6 +42,7 @@ import { ManufacturingSettingsService } from './settings/manufacturing-settings.
   providers: [
     FormulasService,
     ManufacturingOrdersService,
+    ManufacturingBatchDocumentService,
     ManufacturingSettingsService,
     OrderSequenceService,
     ManufacturingPlantsService,

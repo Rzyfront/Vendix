@@ -228,6 +228,14 @@
       </app-card>
     </div>
 
+    @if (batchDocumentOpen()) {
+      <app-batch-document-viewer
+        [orderId]="o.id"
+        [orderNumber]="o.order_number"
+        (closed)="batchDocumentOpen.set(false)"
+      />
+    }
+
     <app-complete-order-modal
       [(isOpen)]="completeModalOpen"
       [order]="o"
