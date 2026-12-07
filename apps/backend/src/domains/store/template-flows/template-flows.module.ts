@@ -10,6 +10,7 @@ import { TemplateTokenResolver } from './template-token-resolver.service';
 import { EmailTemplateSender } from './email-template.sender';
 import { EmailAssetUrlService } from './email-asset-url.service';
 import { EmailAssetsController } from './email-assets.controller';
+import { TemplateFlowTriggersListener } from './triggers/template-flow-triggers.listener';
 
 /**
  * QUI-1131 · Templates in business flows (CONTRATO-PLANTILLAS-FLUJOS.md):
@@ -25,6 +26,7 @@ import { EmailAssetsController } from './email-assets.controller';
     TemplateTokenResolver,
     EmailTemplateSender,
     EmailAssetUrlService,
+    TemplateFlowTriggersListener,
     ResponseService,
   ],
   exports: [

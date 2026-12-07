@@ -2909,6 +2909,22 @@
           }
         </section>
 
+        <!-- QUI-1131: correo que recibe el cliente al adquirir este producto o servicio -->
+        <section
+          class="bg-surface rounded-2xl border border-gray-100 p-4 md:p-6 shadow-sm space-y-4"
+        >
+          <div class="flex items-center gap-2">
+            <app-icon name="mail" size="18" class="text-primary-600"></app-icon>
+            <h2 class="text-base font-bold text-gray-900">Correo al comprar</h2>
+          </div>
+          <app-template-assignment
+            scope="product"
+            [scopeRef]="productId"
+            label="Correo al comprar"
+            description="Se envía al cliente cuando compra este producto o servicio."
+          ></app-template-assignment>
+        </section>
+
         <!-- Proveedores del Servicio (Desktop sidebar) -->
         @if (productForm.get("requires_booking")?.value) {
           <section

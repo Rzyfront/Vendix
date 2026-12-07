@@ -172,6 +172,20 @@ describe('WorkflowActionTestService', () => {
     expect(connectors.test).toHaveBeenLastCalledWith('email_out', undefined);
   });
 
+  it('tests the send-with-template email action through the email connector', async () => {
+    connectors.test.mockResolvedValue({ ok: true, simulated: false, message: 'ok' });
+    const r = await service.test(
+      dto({
+        action: {
+          action: 'vendix.email.send_template',
+          map: { template_id: '3', to: 'a@b.co' },
+        },
+      }),
+    );
+    expect(connectors.test).toHaveBeenLastCalledWith('email_out', undefined);
+    expect(r).toMatchObject({ mode: 'connector', executed: true, connector: 'email_out' });
+  });
+
   it('an unknown action is a 400 and nothing runs', async () => {
     await expect(
       service.test(dto({ action: { action: 'vendix.nope.nothing', map: {} } })),

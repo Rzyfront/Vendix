@@ -7,6 +7,7 @@ import { ReceiptsSettingsForm } from '../components/receipts-settings-form/recei
 import { ScheduledOrdersSettingsForm } from '../components/scheduled-orders-settings-form/scheduled-orders-settings-form.component';
 import { CreditRemindersSettingsForm } from '../components/credit-reminders-settings-form/credit-reminders-settings-form.component';
 import { PromotionsSettingsForm } from '../components/promotions-settings-form/promotions-settings-form.component';
+import { OrderEmailTemplatesSettingsComponent } from '../components/order-email-templates-settings/order-email-templates-settings.component';
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { GeneralSettingsStore } from '../services/general-settings.store';
@@ -29,6 +30,7 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
     PromotionsSettingsForm,
     ScheduledOrdersSettingsForm,
     CreditRemindersSettingsForm,
+    OrderEmailTemplatesSettingsComponent,
   ],
   template: `
     <div class="settings-page">
@@ -115,6 +117,15 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
           [invoicePrintFormat]="store.invoicePrintFormat()"
           (settingsChange)="store.onReceiptsChange($event)"
           (posAutoPrintChange)="store.onPosAutoPrintChange($event)" />
+      </app-settings-section>
+
+      <!-- QUI-1131: correos de la orden con plantilla (asignaciones, no store_settings) -->
+      <app-settings-section
+        anchorId="correos-orden"
+        icon="mail"
+        title="Correos de la orden"
+        hint="Elige qué plantilla recibe el cliente en cada momento de su orden.">
+        <app-order-email-templates-settings />
       </app-settings-section>
 
       <!-- Formatos de Impresión — Centralizados en el Hub -->

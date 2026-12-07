@@ -4,6 +4,7 @@ import { ModuleRef } from '@nestjs/core';
 import { EmailService } from '../../../../../email/email.service';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
 import { OneShotEmissionService } from '../../../invoicing/one-shot-emission.service';
 import {
   CONNECTOR_LIMITS,
@@ -53,10 +54,12 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     // `InvoicingModule` does not export the one-shot service and sits in a
     // module cycle with orders/payments: it is resolved lazily by token.
     private readonly moduleRef: ModuleRef,
+    private readonly templates: TemplateDispatchService,
   ) {}
 
   readonly handlers: WorkflowActionHandlerMap = {
     'vendix.email.send': (ctx) => this.sendEmail(ctx),
+    'vendix.email.send_template': (ctx) => this.sendTemplateEmail(ctx),
     'vendix.whatsapp.send': (ctx) => this.sendWhatsapp(ctx),
     'vendix.invoice.emit_order': (ctx) => this.emitOrder(ctx),
   };
@@ -93,6 +96,61 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
         throw new Error(`No se pudo enviar el correo: ${firstError}`);
       }
       // Part of the recipients already got it: retrying would duplicate it.
+      throw new WorkflowActionInputError(
+        `El correo salió a ${sent} destinatario(s) pero falló para: ${failed.join(', ')}.`,
+      );
+    }
+    return { record_id: null };
+  }
+
+  /**
+   * QUI-1131: sends a library email template of the store. The template is the
+   * node's own config (workflow definition), validated against the instance's
+   * store by the sender: a template of another store is "not found".
+   */
+  private async sendTemplateEmail(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.email.send_template', ctx.map);
+    const { templateId, recipients, customerId } = permanent(() => ({
+      templateId: must(i.id('template_id'), 'template_id'),
+      recipients: parseRecipients(must(i.text('to', 2000), 'to')),
+      customerId: i.id('customer_id'),
+    }));
+
+    const failed: string[] = [];
+    let firstReason = 'unknown';
+    let sent = 0;
+    for (const to of recipients) {
+      const result = await this.templates.dispatch({
+        storeId: ctx.instance.store_id,
+        channel: 'email',
+        templateId,
+        recipient: { email: to, customer_id: customerId ?? null },
+        context: { customer_id: customerId ?? null },
+        source: `workflow:${ctx.instance.id}`,
+      });
+      if (result.sent) {
+        sent += 1;
+        continue;
+      }
+      const reason = result.reason ?? firstReason;
+      if (reason === 'template_not_found' || reason === 'template_inactive') {
+        throw new WorkflowActionInputError(
+          reason === 'template_inactive'
+            ? 'La plantilla de correo está inactiva.'
+            : 'La plantilla de correo no existe en esta tienda.',
+        );
+      }
+      if (reason === 'no_recipient_email') {
+        throw new WorkflowActionInputError(`"${to}" no es un correo válido.`);
+      }
+      failed.push(to);
+      if (sent === 0 && failed.length === 1) firstReason = reason;
+    }
+    if (failed.length > 0) {
+      if (sent === 0) {
+        // Nothing left the platform: a retry is safe.
+        throw new Error(`No se pudo enviar el correo: ${firstReason}`);
+      }
       throw new WorkflowActionInputError(
         `El correo salió a ${sent} destinatario(s) pero falló para: ${failed.join(', ')}.`,
       );

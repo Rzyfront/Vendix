@@ -1,4 +1,5 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, input, output, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import {
   ButtonComponent,
@@ -13,6 +14,10 @@ import {
   WorkflowFieldDef,
   WorkflowVendixActionName,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
+import {
+  TemplateAssignmentService,
+  TemplateOption,
+} from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { actionTokenOptions } from '../workflow-editor-triggers.utils';
 import { AssigneeEditorComponent } from './assignee-editor.component';
 import { HttpActionEditorComponent } from './http-action/http-action-editor.component';
@@ -65,6 +70,26 @@ interface MapKey {
               </div>
             }
           </div>
+        } @else if (isTemplatePicker(key)) {
+          <div class="flex flex-col gap-2" data-testid="template-picker">
+            <app-selector
+              size="sm"
+              [label]="label(key)"
+              [options]="templateOptions()"
+              [value]="templateValue(key.name)"
+              (valueChange)="setTemplate(key.name, $event)"
+            />
+            @if (templatesLoaded() && templates().length === 0) {
+              <p class="text-xs text-text-secondary">Aún no tienes plantillas activas.</p>
+            }
+            <a
+              class="text-xs text-primary underline"
+              [href]="manageRoute"
+              target="_blank"
+              rel="noopener"
+              >Crear plantilla</a
+            >
+          </div>
         } @else if (key.spec.type === 'enum') {
           <app-selector
             size="sm"
@@ -109,7 +134,52 @@ export class ActionMapEditorComponent {
   readonly mapChange = output<Record<string, WorkflowActionMapValue>>();
   readonly outputMapChange = output<Record<string, string> | undefined>();
 
+  private readonly destroyRef = inject(DestroyRef);
   readonly literal = LITERAL;
+
+  /** QUI-1131: active email templates for the «Enviar correo con plantilla» node. */
+  private readonly assignmentService = inject(TemplateAssignmentService);
+  readonly templates = signal<TemplateOption[]>([]);
+  readonly templatesLoaded = signal(false);
+  readonly manageRoute =
+    this.assignmentService.source('email')?.manageRoute ?? '/admin/marketing/email-templates';
+  private templatesRequested = false;
+  readonly templateOptions = computed(() => [
+    { value: NONE, label: 'Elige una plantilla' },
+    ...this.templates().map((t) => ({ value: String(t.id), label: t.name })),
+  ]);
+
+  constructor() {
+    effect(() => {
+      if (this.action() !== 'vendix.email.send_template' || this.templatesRequested) return;
+      this.templatesRequested = true;
+      this.assignmentService
+        .source('email')
+        ?.list()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (rows) => {
+            this.templates.set(rows);
+            this.templatesLoaded.set(true);
+          },
+          error: () => this.templatesLoaded.set(true),
+        });
+    });
+  }
+
+  isTemplatePicker(key: MapKey): boolean {
+    return this.action() === 'vendix.email.send_template' && key.name === 'template_id';
+  }
+
+  templateValue(name: string): string {
+    const value = this.map()[name];
+    return typeof value === 'string' && value !== '' ? value : NONE;
+  }
+
+  setTemplate(name: string, value: string | number | null): void {
+    const next = String(value ?? NONE);
+    this.setValue(name, next === NONE ? undefined : next);
+  }
   /** Keys the user switched to "Texto fijo" but has not typed yet. */
   private readonly pendingLiteral = signal<ReadonlySet<string>>(new Set());
 

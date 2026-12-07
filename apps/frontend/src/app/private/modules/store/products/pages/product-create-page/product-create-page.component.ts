@@ -198,6 +198,7 @@ import {
   SerialSummary,
 } from '../../../serial-numbers/services/serial-numbers.service';
 import { ProductSerialsManagerModalComponent } from '../../../serial-numbers/components/product-serials-manager-modal/product-serials-manager-modal.component';
+import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import { SaveRequirementsModalComponent } from '../../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../../shared/components/save-requirements-modal/save-requirements.interface';
 import { mapBackendErrorToRequirements } from '../../utils/product-save-requirements';
@@ -317,7 +318,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
 @Component({
   selector: 'app-product-create-page',
   standalone: true,
-  imports: [ProviderNamePipe, ProductReservationsComponent, ComboItemsEditorComponent,
+  imports: [ProviderNamePipe, ProductReservationsComponent, ComboItemsEditorComponent, TemplateAssignmentComponent,
     RouterModule,
     AlertBannerComponent,
     ReactiveFormsModule,
@@ -1778,6 +1779,8 @@ export class ProductCreatePageComponent {
   readonly imagesTouched = signal(false);
   isStockDetailsOpen = false;
   private readonly reservationsPanel = viewChild(ProductReservationsComponent);
+  /** QUI-1131: plantilla de correo al comprar; en creación se guarda con el id nuevo. */
+  private readonly templateAssignment = viewChild(TemplateAssignmentComponent);
   /** QUI-575 (12C) — the panel's «Liberar todas» is running. */
   readonly isReleasingReservations = computed(
     () => this.reservationsPanel()?.releasingAll() ?? false,
@@ -3095,6 +3098,18 @@ export class ProductCreatePageComponent {
       this.productStationIds.set([]); // desmarcó "Todas"
     } else {
       this.productStationIds.set(next.filter((id) => id !== ALL));
+    }
+  }
+
+  /** Modo diferido: guarda la plantilla elegida con el id del producto recién creado. */
+  private async syncTemplateAssignment(productId: number | undefined): Promise<void> {
+    if (!productId || this.isEditMode()) return;
+    try {
+      await this.templateAssignment()?.saveFor(productId);
+    } catch {
+      this.toastService.warning(
+        'Producto guardado, pero no se pudo guardar la plantilla de correo. Elígela de nuevo desde el producto.',
+      );
     }
   }
 
@@ -6236,6 +6251,7 @@ export class ProductCreatePageComponent {
           Promise.all([
             this.syncIntakeTemplateLink(savedProduct?.id, isServiceType),
             this.syncProductStations(savedProduct?.id, isServiceType),
+            this.syncTemplateAssignment(savedProduct?.id),
           ]).then(() => {
             this.router.navigate(['/admin/products'], {
               queryParams: { page: returnPage },

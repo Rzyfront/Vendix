@@ -1,0 +1,123 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { TemplateAssignmentsService } from './template-assignments.service';
+
+describe('TemplateAssignmentsService (QUI-1131)', () => {
+  let storePrisma: { template_assignments: Record<string, jest.Mock> };
+  let globalPrisma: {
+    template_assignments: Record<string, jest.Mock>;
+    email_templates: { findFirst: jest.Mock };
+  };
+  let service: TemplateAssignmentsService;
+
+  beforeEach(() => {
+    storePrisma = {
+      template_assignments: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 1, ...data })),
+        update: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 1, ...data })),
+        delete: jest.fn().mockResolvedValue({}),
+      },
+    };
+    globalPrisma = {
+      template_assignments: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      email_templates: { findFirst: jest.fn().mockResolvedValue({ id: 9 }) },
+    };
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 2, organization_id: 1 } as never);
+    service = new TemplateAssignmentsService(storePrisma as never, globalPrisma as never);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('creates an assignment switched OFF by default', async () => {
+    const row = await service.upsert({
+      scope: 'product',
+      scope_ref: '15',
+      channel: 'email',
+      template_id: 9,
+    });
+    expect(storePrisma.template_assignments.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        store_id: 2,
+        scope: 'product',
+        scope_ref: '15',
+        channel: 'email',
+        template_id: 9,
+        enabled: false,
+      }),
+    });
+    expect(row?.enabled).toBe(false);
+  });
+
+  it('only accepts a library template of the same store', async () => {
+    globalPrisma.email_templates.findFirst.mockResolvedValue(null);
+    await expect(
+      service.upsert({ scope: 'product', scope_ref: '15', channel: 'email', template_id: 99 }),
+    ).rejects.toMatchObject({ response: expect.anything() });
+    expect(globalPrisma.email_templates.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 99, store_id: 2, kind: 'library' }),
+      }),
+    );
+    expect(storePrisma.template_assignments.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the switch when only the template changes and removes it with template_id null', async () => {
+    storePrisma.template_assignments.findFirst.mockResolvedValue({ id: 4, enabled: true });
+    await service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'email', template_id: 9 });
+    expect(storePrisma.template_assignments.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 4 }, data: expect.objectContaining({ enabled: true }) }),
+    );
+
+    await service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'email', template_id: null });
+    expect(storePrisma.template_assignments.delete).toHaveBeenCalledWith({ where: { id: 4 } });
+  });
+
+  it('rejects an empty scope_ref', async () => {
+    await expect(
+      service.upsert({ scope: 'product', scope_ref: '  ', channel: 'email', template_id: 9 }),
+    ).rejects.toBeDefined();
+  });
+
+  describe('resolve', () => {
+    it('returns null when there is no enabled assignment (flow behaves as today)', async () => {
+      await expect(service.resolve(2, 'product', 15, 'email')).resolves.toBeNull();
+      expect(globalPrisma.template_assignments.findFirst).toHaveBeenCalledWith({
+        where: { store_id: 2, scope: 'product', scope_ref: '15', channel: 'email', enabled: true },
+      });
+    });
+
+    it('returns null when the template was deleted or deactivated', async () => {
+      globalPrisma.template_assignments.findFirst.mockResolvedValue({
+        id: 1, store_id: 2, channel: 'email', template_id: 9, enabled: true,
+      });
+      globalPrisma.email_templates.findFirst.mockResolvedValue(null);
+      await expect(service.resolve(2, 'product', 15, 'email')).resolves.toBeNull();
+      expect(globalPrisma.email_templates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: 9, store_id: 2, is_active: true }),
+        }),
+      );
+    });
+
+    it('returns the active assignment', async () => {
+      const row = { id: 1, store_id: 2, channel: 'email', template_id: 9, enabled: true };
+      globalPrisma.template_assignments.findFirst.mockResolvedValue(row);
+      await expect(service.resolve(2, 'product', '15', 'email')).resolves.toBe(row);
+    });
+
+    it('never resolves a channel without template table yet (whatsapp before QUI-1132)', async () => {
+      globalPrisma.template_assignments.findMany.mockResolvedValue([
+        { id: 1, store_id: 2, channel: 'whatsapp', template_id: 3, enabled: true },
+        { id: 2, store_id: 2, channel: 'email', template_id: 9, enabled: true },
+      ]);
+      const rows = await service.resolveAll(2, 'order_event', 'paid');
+      expect(rows.map((r) => r.channel)).toEqual(['email']);
+    });
+  });
+});

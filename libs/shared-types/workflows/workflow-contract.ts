@@ -1295,6 +1295,23 @@ export const WORKFLOW_ACTION_CATALOG = {
     },
   },
   /**
+   * QUI-1131: sends a library email template of the store (designed in
+   * Marketing > Plantillas) with the recipient's real data. The chosen
+   * template lives in the node itself (the workflow definition is the source
+   * of truth, no `template_assignments` row).
+   */
+  "vendix.email.send_template": {
+    label: "Enviar correo con plantilla",
+    module: "Conectores",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    inputs: {
+      template_id: inId("Plantilla"),
+      to: inText("Para (correo)", true),
+      customer_id: inId("Cliente (para los datos)", false),
+    },
+  },
+  /**
    * P3.3: WhatsApp through the store's own connected channel. Outside the
    * 24-hour window Meta only accepts approved templates, so it sends one.
    */
@@ -1483,7 +1500,7 @@ export const WORKFLOW_CONNECTOR_CATALOG = {
     label: "Correo saliente",
     description: "Envía correos con plantilla y variables de la solicitud.",
     connection: "none",
-    actions: ["vendix.email.send"],
+    actions: ["vendix.email.send", "vendix.email.send_template"],
     triggers: [],
   },
   email_in: {

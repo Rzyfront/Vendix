@@ -1,7 +1,11 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { WORKFLOW_ACTION_CATALOG, WorkflowActionInputSpec } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { actionTokenOptions, vendixActionOptions } from '../workflow-editor-triggers.utils';
+import { of } from 'rxjs';
+import { TemplateAssignmentService } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { ActionMapEditorComponent } from './action-map-editor.component';
 
 describe('ActionMapEditorComponent', () => {
@@ -19,8 +23,30 @@ describe('ActionMapEditorComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [ActionMapEditorComponent],
-      providers: [provideZonelessChangeDetection()],
+      providers: [provideZonelessChangeDetection(), provideHttpClient(), provideHttpClientTesting()],
     });
+  });
+
+  it('shows a template selector with active templates for the send-template action', () => {
+    const service = TestBed.inject(TemplateAssignmentService);
+    service.registerSource('email', {
+      toggleLabel: 'Enviar este correo',
+      selectorLabel: 'Plantilla de correo',
+      manageRoute: '/admin/marketing/email-templates',
+      list: () => of([{ id: 12, name: 'Bienvenida' }]),
+    });
+    const el = render('vendix.email.send_template');
+    const picker = el.querySelector('[data-testid="template-picker"]');
+    expect(picker).not.toBeNull();
+    expect(picker!.textContent).toContain('Plantilla');
+    expect(Array.from(picker!.querySelectorAll('option')).map((o) => o.textContent?.trim())).toContain('Bienvenida');
+    expect(picker!.textContent).toContain('Crear plantilla');
+    expect(el.textContent).toContain('Para (correo)');
+  });
+
+  it('keeps the generic editor (no template selector) for other actions', () => {
+    const el = render('vendix.email.send');
+    expect(el.querySelector('[data-testid="template-picker"]')).toBeNull();
   });
 
   it('renders every registry input with its label and a required mark', () => {
