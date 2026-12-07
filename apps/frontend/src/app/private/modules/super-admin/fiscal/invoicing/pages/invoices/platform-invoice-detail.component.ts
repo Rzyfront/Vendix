@@ -536,7 +536,7 @@ interface SubscriptionInvoiceDetail {
         }
 
         <!-- Acciones fiscales (delivery, PDF, notas).
-             SÓLO RIEL PLATAFORMA: los cuatro endpoints resuelven contra
+             SÓLO RIEL PLATAFORMA: estas acciones resuelven contra
              'fiscal_transmissions' de plataforma o contra 'invoices' bajo la
              organización plataforma. Disparados sobre una factura SaaS
              devuelven 404 o —peor— resuelven el documento de otro. -->

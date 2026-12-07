@@ -256,7 +256,7 @@ interface NormalizedWithholding {
                 variant="outline"
                 size="sm"
                 (clicked)="openDeliverModal()"
-                [disabled]="!canUsePlatformActions() || !invoiceKeyedActionsAvailable"
+                [disabled]="!canUsePlatformActions()"
               >
                 <app-icon slot="icon" name="mail" [size]="14"></app-icon>
                 Reenviar Correo
@@ -288,15 +288,6 @@ interface NormalizedWithholding {
               }
             </div>
           </div>
-
-          @if (canUsePlatformActions() && !invoiceKeyedActionsAvailable) {
-            <app-alert-banner variant="info">
-              El reenvío por correo todavía no está habilitado para las
-              facturas emitidas desde la plataforma.
-              Mientras tanto, descargue el PDF o el XML y envíelos al adquirente
-              por su medio habitual.
-            </app-alert-banner>
-          }
 
           @if (!canUsePlatformActions()) {
             <app-alert-banner variant="info">
@@ -535,7 +526,6 @@ interface NormalizedWithholding {
               (noteOpened)="onClose()"
             />
           }
-
         </div>
       }
 
@@ -614,7 +604,6 @@ export class PlatformInvoiceDetailModalComponent {
   readonly isDeliverModalOpen = signal(false);
   readonly deliverEmail = signal('');
 
-
   /**
    * Reglas que la DIAN nombró en el rechazo. Se alimenta de dos fuentes:
    *   · lo que el payload persiste (`dian_errors[]`), cuando llegue;
@@ -662,26 +651,11 @@ export class PlatformInvoiceDetailModalComponent {
     () => this.invoiceKind() === 'platform' && this.transmissionId() !== null,
   );
 
-  /**
-   * Eventos RADIAN: no se ofrecen en este riel (QUI-913). `dian_document_events`
-   * cuelga de `invoices` y las facturas de plataforma viven en
-   * `fiscal_transmissions`, así que registrar o listar fallaba siempre. Se
-   * quitaron el botón, la tarjeta de aceptación y el historial; vuelven con su
-   * propio ticket cuando exista un modelo de eventos ligado a la transmisión.
-   *
-   * El reenvío por correo sigue apagado aquí por este flag: históricamente
-   * colgaba de una fila de `invoices` (`invoice_delivery_events.invoice_id`).
-   *
-   * Una factura del riel plataforma NO crea esa fila: se persiste como
-   * `fiscal_transmissions` (`source_type='platform_invoice'`, `source_id: 0`)
-   * más sus evidencias, y el id que viaja a la UI es el de la transmisión. Las
-   * dos rutas responden 404 por diseño, no por avería — habilitarlas exige una
-   * migración que haga `invoice_id` opcional y añada `transmission_id`.
-   *
-   * Mientras tanto se apagan y se dice por qué: un botón que siempre falla
-   * enseña al operador a desconfiar de los que sí funcionan.
-   */
-  readonly invoiceKeyedActionsAvailable: boolean = false;
+  // Eventos RADIAN: no se ofrecen en este riel (QUI-913). `dian_document_events`
+  // cuelga de `invoices` y las facturas de plataforma viven en
+  // `fiscal_transmissions`, así que registrar o listar fallaba siempre. Se
+  // quitaron el botón, la tarjeta de aceptación y el historial; vuelven cuando
+  // exista un modelo de eventos ligado a la transmisión.
 
   /**
    * AC1: credit/debit note actions exist only on an accepted sales invoice with
