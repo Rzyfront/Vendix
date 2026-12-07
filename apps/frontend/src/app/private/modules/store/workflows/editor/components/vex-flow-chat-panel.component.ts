@@ -261,7 +261,7 @@ export class VexFlowChatPanelComponent {
   sendPrompt(rawText: string): void {
     const content = rawText.trim();
     if (!content || this.streaming()) return;
-    if (!this.aiPlan.allowAiNode()) return;
+    if (!this.aiPlan.allowVexDesign()) return;
 
     this.cancel();
     this.errorMessage.set(null);
@@ -297,7 +297,7 @@ export class VexFlowChatPanelComponent {
         next: (chunk) => this.onChunk(assistantId, chunk),
         error: (err) => {
           const parsed = parseApiError(err);
-          if (parsed.errorCode === PLAN_ERROR) this.aiPlan.openPaywall();
+          if (parsed.errorCode === PLAN_ERROR) this.aiPlan.openVexDesignPaywall();
           this.fail(
             assistantId,
             parsed.userMessage || (err instanceof Error ? err.message : null) || 'No se pudo comunicar con Vex.',
@@ -356,7 +356,7 @@ export class VexFlowChatPanelComponent {
         if (chunk.content) this.update(assistantId, (m) => ({ ...m, content: m.content + chunk.content }));
         return;
       case 'error':
-        if (chunk.code === PLAN_ERROR) this.aiPlan.openPaywall();
+        if (chunk.code === PLAN_ERROR) this.aiPlan.openVexDesignPaywall();
         this.fail(assistantId, chunk.error || 'Vex no pudo completar el cambio.');
         return;
       case 'done':

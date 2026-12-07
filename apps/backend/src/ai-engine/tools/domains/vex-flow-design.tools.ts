@@ -7,17 +7,19 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import type { WorkflowVexDesignService } from '../../../domains/store/workflows/vex-design/workflow-vex-design.service';
 import type { PlanFeatureGateService } from '../../../domains/store/subscriptions/services/plan-feature-gate.service';
+import { VEX_FLOW_DESIGN_PLAN_FEATURES } from '../../../domains/store/workflows/vex-design/workflow-vex-design.types';
 import { schemaReference } from './workflows.tools';
 
 export interface VexFlowDesignToolDeps {
   design: Pick<WorkflowVexDesignService, 'read' | 'apply' | 'discardLast'>;
   /**
-   * Gate del switch `ai_workflow_nodes_enabled` (el mismo del controlador):
-   * una sola consulta a `assertIncludes`, que solo lanza el 403
-   * `PLAN_MODULE_NOT_INCLUDED` (con el detalle del paywall) cuando el switch
-   * es `false`; `null` o un error al resolver el plan permiten.
+   * Gate de los switches `ai_workflow_nodes_enabled` y `vex_editor_enabled`
+   * (los mismos del controlador): una sola consulta a `assertIncludesAll`,
+   * que solo lanza el 403 `PLAN_MODULE_NOT_INCLUDED` (con el detalle del
+   * paywall del primero apagado) cuando un switch es `false`; `null` o un
+   * error al resolver el plan permiten.
    */
-  planFeatures?: Pick<PlanFeatureGateService, 'assertIncludes'>;
+  planFeatures?: Pick<PlanFeatureGateService, 'assertIncludesAll'>;
 }
 
 const DOMAIN = 'vex_flow_design';
@@ -37,8 +39,9 @@ const CONVERSATION_ARG = {
  * - Permiso `store:workflows:design` y scoping por tienda (`store_id` del
  *   contexto) + conversación del turno (`TURN_BOUND_CONVERSATION_TOOLS`).
  * - Solo existen dentro del editor: en `/admin/vex` se niegan siempre.
- * - Vuelven a validar el switch de plan `ai_workflow_nodes_enabled` en cada
- *   llamada: un plan que lo apaga a mitad de conversación corta a Vex.
+ * - Vuelven a validar los switches de plan `ai_workflow_nodes_enabled` y
+ *   `vex_editor_enabled` en cada llamada: un plan que apaga cualquiera de los
+ *   dos a mitad de conversación corta a Vex.
  */
 export function createVexFlowDesignTools({
   design,
@@ -52,7 +55,7 @@ export function createVexFlowDesignTools({
     if (!planFeatures) return null;
     let denial: unknown;
     try {
-      await planFeatures.assertIncludes('ai_workflow_nodes', storeId);
+      await planFeatures.assertIncludesAll(VEX_FLOW_DESIGN_PLAN_FEATURES, storeId);
       return null;
     } catch (error) {
       denial = error;
@@ -65,12 +68,16 @@ export function createVexFlowDesignTools({
     const fallback =
       denial instanceof Error
         ? denial.message
-        : 'Tu plan no incluye los nodos de IA en flujos.';
+        : 'Tu plan no incluye Vex en el editor de flujos.';
+    const feature =
+      body?.details?.reason === 'vex_editor'
+        ? '«Vex en los editores de diseño»'
+        : '«Flujos automatizados impulsados con IA»';
     return JSON.stringify({
       ...buildToolErrorEnvelope(
         toolName,
         typeof body?.message === 'string' ? body.message : fallback,
-        'Cuenta a la persona que su plan no incluye «Flujos automatizados impulsados con IA» y que puede mejorarlo desde Suscripción; no reintentes.',
+        `Cuenta a la persona que su plan no incluye ${feature} y que puede mejorarlo desde Suscripción; no reintentes.`,
       ),
       error_code: body?.error_code ?? 'PLAN_MODULE_NOT_INCLUDED',
       details: body?.details ?? null,

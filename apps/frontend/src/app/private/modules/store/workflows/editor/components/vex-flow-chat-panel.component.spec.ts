@@ -35,8 +35,8 @@ describe('VexFlowChatPanelComponent (QUI-1094 Diseñar con Vex)', () => {
     service.discardLast.and.returnValue(
       of({ ok: true, definition_id: 7, definition: flow(2), summary: 'Deshecho: x', history_depth: 0, can_discard: false }),
     );
-    aiPlan = jasmine.createSpyObj('WorkflowAiPlanService', ['allowAiNode', 'openPaywall']);
-    aiPlan.allowAiNode.and.returnValue(allowed);
+    aiPlan = jasmine.createSpyObj('WorkflowAiPlanService', ['allowVexDesign', 'openVexDesignPaywall']);
+    aiPlan.allowVexDesign.and.returnValue(allowed);
 
     await TestBed.configureTestingModule({
       imports: [VexFlowChatPanelComponent],
@@ -155,19 +155,19 @@ describe('VexFlowChatPanelComponent (QUI-1094 Diseñar con Vex)', () => {
     expect(fixture.componentInstance.canDiscard()).toBeFalse();
   });
 
-  it('sin el switch de IA del plan abre el paywall y no llama a Vex', async () => {
+  it('sin un switch del plan (nodos de IA o Vex en los editores) abre el paywall y no llama a Vex', async () => {
     await setup(false);
     fixture.componentInstance.sendPrompt('Agrega un paso de IA');
-    expect(aiPlan.allowAiNode).toHaveBeenCalled();
+    expect(aiPlan.allowVexDesign).toHaveBeenCalled();
     expect(service.createStreamIntent).not.toHaveBeenCalled();
   });
 
-  it('un error de plan en el stream abre el paywall de IA Business', async () => {
+  it('un error de plan en el stream abre el paywall del switch apagado', async () => {
     await setup(true);
     fixture.componentInstance.sendPrompt('Agrega un paso de IA');
     stream$.next({ type: 'error', error: 'Sin plan', code: 'PLAN_MODULE_NOT_INCLUDED' });
     fixture.detectChanges();
-    expect(aiPlan.openPaywall).toHaveBeenCalled();
+    expect(aiPlan.openVexDesignPaywall).toHaveBeenCalled();
     expect(el().querySelector('[data-testid="vex-flow-error"]')?.textContent).toContain('Sin plan');
   });
 });

@@ -1,4 +1,5 @@
 import { VEX_DESIGN_CONVERSATION_SURFACE } from '../../apps/vex-design/vex-design.types';
+import type { PlanFeature } from '../../../../common/access/plan-modules';
 
 /**
  * QUI-1094 — «Diseñar con Vex» en el editor de flujos.
@@ -26,6 +27,17 @@ export const VEX_FLOW_DESIGN_TOOL_NAMES = [
 ] as const;
 
 export type VexFlowDesignToolName = (typeof VEX_FLOW_DESIGN_TOOL_NAMES)[number];
+
+/**
+ * Interruptores del plan que exige «Diseñar con Vex» en flujos, en este orden
+ * (manda el 403 del primero apagado): nodos de IA en flujos (paywall de IA
+ * Business, como desde #1504) y «Vex en los editores de diseño» (QUI-1094 §4).
+ * Se validan con UNA consulta del plan (`assertIncludesAll`).
+ */
+export const VEX_FLOW_DESIGN_PLAN_FEATURES: readonly PlanFeature[] = [
+  'ai_workflow_nodes',
+  'vex_editor',
+];
 
 /** Purpose de `workflow_ai_usage` para los turnos de Vex en el editor. */
 export const VEX_FLOW_DESIGN_USAGE_PURPOSE = 'vex_design';

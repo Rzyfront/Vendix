@@ -39,8 +39,9 @@
  *     see `aiWorkflowNodesFromFeatureMatrix`). Governs the AI nodes in
  *     workflows (LLM, audio transcription, voice, decision/classification
  *     models) AND Vex in the workflow editor.
- *   - `vex_editor_enabled`: column; Vex in the design editors (apps and
- *     pages) only, never workflows.
+ *   - `vex_editor_enabled`: column; Vex in the design editors: apps, pages
+ *     and the workflow editor. «Diseñar con Vex» in workflows needs BOTH
+ *     this switch and `ai_workflow_nodes_enabled` (QUI-1094).
  *   - `auto_accounting_enabled`: column; automatic journal entries of the
  *     business flows (sales, production, payments...). Manual accounting is
  *     never affected.
@@ -366,7 +367,7 @@ export const PLAN_MODULE_FAMILIES: readonly PlanModuleFamily[] = [
   {
     id: 'vex_editor',
     name: 'Vex en los editores de diseño',
-    value: 'Diseña tus apps y tus páginas conversando con Vex.',
+    value: 'Diseña tus apps, tus páginas y tus flujos conversando con Vex.',
     keys: ['vex_editor'],
   },
   {
