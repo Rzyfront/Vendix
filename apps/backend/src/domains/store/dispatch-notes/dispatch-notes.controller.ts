@@ -39,7 +39,6 @@ import {
   CreateDispatchNoteDto,
   UpdateDispatchNoteDto,
   DispatchNoteQueryDto,
-  CreateFromSalesOrderDto,
   CreateFromOrderDto,
   CreateFromOrdersBatchDto,
   VoidDispatchNoteDto,
@@ -111,35 +110,6 @@ export class DispatchNotesController {
     return this.responseService.success(
       result,
       'Estadísticas de remisiones obtenidas',
-    );
-  }
-
-  @Get('by-sales-order/:salesOrderId')
-  @Permissions('store:dispatch_notes:read')
-  async getBySalesOrder(
-    @Param('salesOrderId', ParseIntPipe) sales_order_id: number,
-  ) {
-    const result =
-      await this.dispatchNotesService.getBySalesOrder(sales_order_id);
-    return this.responseService.success(
-      result,
-      'Remisiones por orden de venta obtenidas exitosamente',
-    );
-  }
-
-  @Post('from-sales-order/:salesOrderId')
-  @Permissions('store:dispatch_notes:create')
-  async createFromSalesOrder(
-    @Param('salesOrderId', ParseIntPipe) sales_order_id: number,
-    @Body() dto: CreateFromSalesOrderDto,
-  ) {
-    const result = await this.dispatchNotesService.createFromSalesOrder(
-      sales_order_id,
-      dto,
-    );
-    return this.responseService.created(
-      result,
-      'Remisión creada desde orden de venta exitosamente',
     );
   }
 

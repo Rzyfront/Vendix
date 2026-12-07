@@ -3520,11 +3520,9 @@ export class OrderDetailsPageComponent {
   private ticketService = inject(PosTicketService);
   private orderTicketService = inject(OrderTicketService);
   private posShippingService = inject(PosShippingService);
-  // Plan F5 — `POST /store/invoicing/from-sales-order/:id` existe en el backend
-  // y no tenía botón en el frontend: la tienda creaba el pedido pero nunca
-  // emitía la factura de venta. Sale sólo si la orden NO tiene ya una
-  // `sales_invoice` aceptada — reintentar una emisión gastaría un consecutivo
-  // autorizado ante la DIAN.
+  // Plan F5 — la factura de venta se emite desde la orden. Sale sólo si la
+  // orden NO tiene ya una `sales_invoice` aceptada — reintentar una emisión
+  // gastaría un consecutivo autorizado ante la DIAN.
   private invoicingService = inject(InvoicingService);
   private documentPrintService = inject(DocumentPrintService);
   /**
@@ -3658,7 +3656,6 @@ export class OrderDetailsPageComponent {
         ofType(
           InvoicingActions.createInvoiceSuccess,
           InvoicingActions.createFromOrderSuccess,
-          InvoicingActions.createFromSalesOrderSuccess,
           InvoicingActions.updateInvoiceSuccess,
           InvoicingActions.deleteInvoiceSuccess,
           InvoicingActions.validateInvoiceSuccess,
@@ -9373,8 +9370,7 @@ export class OrderDetailsPageComponent {
    * Emite la factura electrónica de venta de ESTA orden en un clic
    * (`POST store/invoicing/orders/:id/emit`: crea, valida y envía).
    *
-   * Es el endpoint de orden, no `from-sales-order` (tabla `sales_orders` sin
-   * camino de creación en producto). Con división activa se factura por cuenta.
+   * Es el endpoint de orden. Con división activa se factura por cuenta.
    */
   createInvoiceFromOrder(): void {
     if (this.order()?.active_financial_split_id) {
