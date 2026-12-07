@@ -124,13 +124,18 @@ export class LateWithholdingService {
     iva_amount?: number;
     reason?: string;
   }): Promise<void> {
-    const existing = await this.prisma.late_withholdings.findFirst({
-      where: {
-        organization_id: params.organization_id,
-        purchase_order_id: params.purchase_order_id,
-      },
-      select: { id: true },
-    });
+    // Una por compra en la organización (`@@unique([purchase_order_id])`): se
+    // busca sin el filtro de tienda para que, si la aceptación corre en el
+    // contexto de otra tienda, no intente crearla otra vez (QUI-1142).
+    const existing = await LateWithholdingService.organizationWide(() =>
+      this.prisma.late_withholdings.findFirst({
+        where: {
+          organization_id: params.organization_id,
+          purchase_order_id: params.purchase_order_id,
+        },
+        select: { id: true },
+      }),
+    );
     if (existing) return;
 
     await this.prisma.late_withholdings.create({
@@ -157,6 +162,12 @@ export class LateWithholdingService {
    *  - las `deferred` del mismo proveedor (decisión del contador).
    * Cada una se aplica entera o no se aplica: si el pago no la cubre, o si aún
    * falta la UVT, queda como estaba para el siguiente pago.
+   *
+   * QUI-1142: las `deferred` se buscan y se reclaman en TODA la organización,
+   * no solo en la tienda del pago: el pago de la tienda A al proveedor sigue
+   * descontando la aplazada de la tienda B, como antes del aislamiento. Solo
+   * esas dos operaciones salen del filtro de tienda; el cálculo y la escritura
+   * siguen en el contexto del pago.
    */
   async applyOnPaymentInTx(
     tx: Prisma.TransactionClient,
@@ -168,18 +179,29 @@ export class LateWithholdingService {
       payment_amount: number;
     },
   ): Promise<LatePaymentDeduction> {
-    const candidates: LateRow[] = await tx.late_withholdings.findMany({
-      where: {
-        organization_id: params.organization_id,
-        OR: [
-          { purchase_order_id: params.purchase_order_id, status: 'pending' },
-          ...(params.supplier_id != null
-            ? [{ supplier_id: params.supplier_id, status: 'deferred' as const }]
-            : []),
-        ],
-      },
-      orderBy: { id: 'asc' },
-    });
+    const candidates: LateRow[] = await LateWithholdingService.organizationWide(
+      () =>
+        tx.late_withholdings.findMany({
+          where: {
+            organization_id: params.organization_id,
+            OR: [
+              {
+                purchase_order_id: params.purchase_order_id,
+                status: 'pending',
+              },
+              ...(params.supplier_id != null
+                ? [
+                    {
+                      supplier_id: params.supplier_id,
+                      status: 'deferred' as const,
+                    },
+                  ]
+                : []),
+            ],
+          },
+          orderBy: { id: 'asc' },
+        }),
+    );
     if (candidates.length === 0) return EMPTY_DEDUCTION;
 
     let available = round2(params.payment_amount);
@@ -197,7 +219,7 @@ export class LateWithholdingService {
       if (computed.amount <= 0) {
         // Con la UVT del año no hay retención (base bajo el mínimo, régimen…).
         if (
-          await this.tryClaim(tx, late.id, late.status, {
+          await this.tryClaimInOrganization(tx, late.id, late.status, {
             status: 'not_applicable',
             withholding_amount: new Prisma.Decimal(0),
             resolution_note: AUTO_NOT_APPLICABLE_NOTE,
@@ -216,12 +238,17 @@ export class LateWithholdingService {
       // orden, así que dos pagos simultáneos (o un pago y «asumir») pueden
       // leerla a la vez. El segundo espera el bloqueo de la fila, re-evalúa
       // el estado y no la toma: nunca se descuenta dos veces.
-      const claimed = await this.tryClaim(tx, late.id, late.status, {
-        status: 'applied',
-        withholding_amount: new Prisma.Decimal(computed.amount),
-        applied_payment_id: params.payment_id,
-        resolved_at: new Date(),
-      });
+      const claimed = await this.tryClaimInOrganization(
+        tx,
+        late.id,
+        late.status,
+        {
+          status: 'applied',
+          withholding_amount: new Prisma.Decimal(computed.amount),
+          applied_payment_id: params.payment_id,
+          resolved_at: new Date(),
+        },
+      );
       if (!claimed) continue;
 
       await this.withholdingFlow.persistWithholdingLines({
@@ -475,6 +502,48 @@ export class LateWithholdingService {
     if (!(await this.tryClaim(tx, id, expected_status, data))) {
       throw new VendixHttpException(ErrorCodes.WHT_LATE_ALREADY_RESOLVED);
     }
+  }
+
+  /**
+   * `tryClaim` del pago: la candidata pudo venir de otra tienda de la
+   * organización (una `deferred` del mismo proveedor), así que el reclamo
+   * tampoco lleva el filtro de tienda. Sigue en `tx` y condicionado al estado.
+   */
+  private tryClaimInOrganization(
+    tx: Prisma.TransactionClient,
+    id: number,
+    expected_status: late_withholding_status_enum,
+    data: Prisma.late_withholdingsUncheckedUpdateManyInput,
+  ): Promise<boolean> {
+    return LateWithholdingService.organizationWide(() =>
+      this.tryClaim(tx, id, expected_status, data),
+    );
+  }
+
+  /**
+   * QUI-1142 — corre `fn` en un contexto hijo de la petición SIN tienda.
+   * `late_withholdings` queda filtrada solo por la organización (como antes
+   * del aislamiento) y la consulta sigue en el cliente que se le pase: dentro
+   * del pago, el mismo `tx`, así que ve lo que la transacción ya escribió.
+   * `withoutScope()` no sirve aquí: es otro cliente, fuera de la transacción.
+   *
+   * Solo para lo que la regla de negocio hace en toda la organización: el
+   * descuento de las aplazadas del mismo proveedor y el «una por compra» de
+   * {@link registerPending}. La petición nunca cambia: el contexto se clona
+   * (`runIsolated`), y al salir de `fn` todo vuelve a la tienda.
+   */
+  private static organizationWide<T>(fn: () => Promise<T>): Promise<T> {
+    const ctx = RequestContextService.asyncLocalStorage.getStore();
+    if (ctx?.store_id == null) return fn();
+    return RequestContextService.runIsolated(
+      {
+        ...ctx,
+        roles: ctx.roles ? [...ctx.roles] : ctx.roles,
+        permissions: ctx.permissions ? [...ctx.permissions] : ctx.permissions,
+        store_id: undefined,
+      },
+      fn,
+    );
   }
 
   private async tryClaim(
