@@ -52,6 +52,8 @@ describe('GeneralSettingsForm · slug (QUI-1003)', () => {
     showSlug: boolean,
     overrides: Partial<GeneralSettings> = {},
     roles: string[] = ['owner'],
+    slugResetRequest = 0,
+    originalSlug?: string,
   ) {
     TestBed.configureTestingModule({
       imports: [GeneralSettingsForm],
@@ -77,7 +79,8 @@ describe('GeneralSettingsForm · slug (QUI-1003)', () => {
     const fixture = TestBed.createComponent(GeneralSettingsForm);
     fixture.componentRef.setInput('settings', current);
     fixture.componentRef.setInput('showSlug', showSlug);
-    fixture.componentRef.setInput('originalSlug', current.slug);
+    fixture.componentRef.setInput('originalSlug', originalSlug ?? current.slug);
+    fixture.componentRef.setInput('slugResetRequest', slugResetRequest);
     const emitted: GeneralSettings[] = [];
     const slugStatus: StoreSlugStatus[] = [];
     fixture.componentInstance.settingsChange.subscribe((v) => emitted.push(v));
@@ -208,5 +211,41 @@ describe('GeneralSettingsForm · slug (QUI-1003)', () => {
 
     expect(emitted.at(-1)).toBeDefined();
     expect('slug' in emitted.at(-1)!).toBeFalse();
+  });
+
+  // QUI-1149 — «Cancelar» en la confirmación del cambio de slug devuelve el
+  // campo al slug guardado (el padre incrementa `slugResetRequest`).
+  it('al pedirlo el padre, el campo vuelve al slug guardado y queda válido', () => {
+    const { fixture, el, component, slugStatus } = build(true);
+
+    component.slugControl.setValue('tienda-nueva');
+    component.onFieldChange();
+    tick(400);
+    fixture.detectChanges();
+    expect(slugInput(el)!.value).toBe('tienda-nueva');
+
+    fixture.componentRef.setInput('slugResetRequest', 1);
+    fixture.detectChanges();
+
+    expect(component.slugControl.value).toBe('tienda-vieja');
+    expect(slugInput(el)!.value).toBe('tienda-vieja');
+    expect(slugStatus.at(-1)).toBe('valid');
+    expect(checkSlugAvailability).toHaveBeenCalledTimes(1); // sólo el nuevo
+  });
+
+  it('un pedido de reinicio que ya existía al montar no pisa el borrador', () => {
+    // Se canceló un cambio antes (contador 3), luego se escribió otro slug en
+    // el borrador y el formulario se vuelve a montar al cambiar de pestaña: el
+    // pedido viejo no debe reiniciar el borrador al slug guardado.
+    const { el, component } = build(
+      true,
+      { slug: 'tienda-nueva' },
+      ['owner'],
+      3,
+      'tienda-vieja',
+    );
+
+    expect(component.slugControl.value).toBe('tienda-nueva');
+    expect(slugInput(el)!.value).toBe('tienda-nueva');
   });
 });
