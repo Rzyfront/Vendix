@@ -16,6 +16,7 @@ import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { CustomerCrmService } from './customer-crm.service';
 import { CrmSegmentMembersService } from '../segments/crm-segment-members.service';
+import { CrmSegmentChangeOriginDto } from '../segments/dto/crm-segments.dto';
 import {
   CreateCrmCustomerNoteDto,
   CrmNotesQueryDto,
@@ -35,6 +36,8 @@ import {
  *   GET   /store/customers/:customerId/crm/segments      segments and tags
  *   PUT   /store/customers/:customerId/crm/segments/:id  adds by hand
  *   DELETE /store/customers/:customerId/crm/segments/:id removes the manual row
+ *     (both accept `?source=pipeline&opportunity_id=` or `?source=task&task_id=`
+ *     so the customer history shows where the change came from, QUI-1135)
  *   GET   /store/customers/:customerId/crm/notes
  *   POST  /store/customers/:customerId/crm/notes
  *   PATCH /store/customers/:customerId/crm/notes/:noteId author or see-all
@@ -100,9 +103,14 @@ export class CustomerCrmController {
   async addSegment(
     @Param('customerId', ParseIntPipe) customerId: number,
     @Param('segmentId', ParseIntPipe) segmentId: number,
+    @Query() origin: CrmSegmentChangeOriginDto,
   ) {
     return this.response.success(
-      await this.members.add(customerId, segmentId),
+      await this.members.add(
+        customerId,
+        segmentId,
+        await this.members.resolveOrigin(customerId, origin),
+      ),
       'Cliente agregado al segmento',
     );
   }
@@ -112,9 +120,14 @@ export class CustomerCrmController {
   async removeSegment(
     @Param('customerId', ParseIntPipe) customerId: number,
     @Param('segmentId', ParseIntPipe) segmentId: number,
+    @Query() origin: CrmSegmentChangeOriginDto,
   ) {
     return this.response.success(
-      await this.members.remove(customerId, segmentId),
+      await this.members.remove(
+        customerId,
+        segmentId,
+        await this.members.resolveOrigin(customerId, origin),
+      ),
       'Cliente quitado del segmento',
     );
   }

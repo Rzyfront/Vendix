@@ -7,7 +7,8 @@ import {
   effect,
   DestroyRef,
   signal,
-  computed } from '@angular/core';
+  computed,
+  untracked } from '@angular/core';
 import { NgClass, NgTemplateOutlet } from '@angular/common';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
@@ -366,18 +367,9 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                 </div>
               </div>
             }
-            @if (customer()) {
-              <div class="flex items-center gap-2 mb-4">
-                <app-button
-                  variant="ghost"
-                  size="sm"
-                  (clicked)="switchToSearchMode()"
-                  >
-                  <app-icon name="arrow-left" [size]="16" slot="icon" ></app-icon>
-                  Volver a buscar
-                </app-button>
-              </div>
-            }
+            <!-- QUI-1085: no «Volver a buscar» while editing. From search the
+                 cashier could reach «Crear cliente nuevo» and the save would
+                 PATCH the edited record with another person's data. -->
             <form [formGroup]="customerForm" class="space-y-4">
               <!-- Email -->
               <app-input
@@ -386,7 +378,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                 placeholder="cliente@ejemplo.com"
                 type="email"
                 [size]="'md'"
-                [required]="true"
+                [required]="!customer()"
                 [error]="getFieldError('email')"
                 (blur)="onFieldBlur('email')"
                 >
@@ -414,7 +406,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                     placeholder="Pérez"
                     type="text"
                     [size]="'md'"
-                    [required]="true"
+                    [required]="!customer()"
                     [error]="getFieldError('lastName')"
                     (blur)="onFieldBlur('lastName')"
                     >
@@ -440,7 +432,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                 placeholder="+54 9 11 1234-5678"
                 type="tel"
                 [size]="'md'"
-                [required]="true"
+                [required]="!customer()"
                 helperText="El número de teléfono debe tener 10 dígitos (sin prefijo de país)."
                 [error]="getFieldError('phone')"
                 (blur)="onFieldBlur('phone')"
@@ -1043,7 +1035,9 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
 
     // If customer is provided, populate form for editing
     effect(() => {
-      if (this.customer()) {
+      const editing = !!this.customer();
+      this.applyEditModeValidators(editing);
+      if (editing) {
         this.populateFormForEdit();
         this.currentStep.set('create');
       }
@@ -1054,6 +1048,35 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
         this.switchToQueueMode();
       }
     });
+  }
+
+  /**
+   * QUI-1085 — editing a record created elsewhere (no email, phone or last
+   * name) must not force the cashier to invent data: in edit mode those
+   * fields are optional (format rules still apply when filled). The backend
+   * treats an empty email as "unchanged". Creating keeps the POS rules.
+   */
+  private applyEditModeValidators(editing: boolean): void {
+    const { email, lastName, phone } = this.customerForm.controls;
+    email.setValidators(
+      editing ? [Validators.email] : [Validators.required, Validators.email],
+    );
+    // Natural only: JURIDICA clears name validators (applyPersonTypeValidators).
+    if (untracked(() => this.personTypeValue()) !== 'JURIDICA') {
+      lastName.setValidators(
+        editing
+          ? [Validators.minLength(2)]
+          : [Validators.required, Validators.minLength(2)],
+      );
+    }
+    phone.setValidators(
+      editing
+        ? [Validators.pattern(/^\d{10}$/)]
+        : [Validators.required, Validators.pattern(/^\d{10}$/)],
+    );
+    email.updateValueAndValidity({ emitEvent: false });
+    lastName.updateValueAndValidity({ emitEvent: false });
+    phone.updateValueAndValidity({ emitEvent: false });
   }
 
   private createCustomerForm(): FormGroup {
@@ -1094,7 +1117,12 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
       legal.clearValidators();
       legal.setValue(null, { emitEvent: false });
       first.setValidators([Validators.required, Validators.minLength(2)]);
-      last.setValidators([Validators.required, Validators.minLength(2)]);
+      // QUI-1085 — editing may keep a record without last name.
+      last.setValidators(
+        untracked(() => this.customer())
+          ? [Validators.minLength(2)]
+          : [Validators.required, Validators.minLength(2)],
+      );
     }
 
     first.updateValueAndValidity({ emitEvent: false });
@@ -1382,7 +1410,7 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
     if (this.customer()) {
       // Update existing customer
       this.customerService
-        .updateCustomer(this.customer()!.id, customerData)
+        .updateCustomer(this.customer()!.id, customerData, this.customer()!)
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (updatedCustomer) => {

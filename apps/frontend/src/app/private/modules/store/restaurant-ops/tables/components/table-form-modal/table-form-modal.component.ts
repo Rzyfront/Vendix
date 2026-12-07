@@ -16,7 +16,7 @@ import {
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
   ButtonComponent,
   IconComponent,
@@ -28,8 +28,10 @@ import {
   ToastService,
 } from '../../../../../../../shared/components/index';
 import {
+  BulkCreateTablesDto,
   CreateTableDto,
   Table,
+  TABLE_BULK_MAX,
   TableStatus,
   UpdateTableDto,
 } from '../../interfaces';
@@ -57,6 +59,12 @@ interface TableForm {
    * control and emits `number[]` on change.
    */
   waiter_user_ids: FormControl<number[]>;
+  /**
+   * QUI-899 — how many tables to create with this same configuration
+   * (create mode only). 1 keeps the classic single-table create; >1 calls
+   * the bulk endpoint and `name` becomes the optional base name.
+   */
+  quantity: FormControl<number>;
 }
 
 /**
@@ -101,7 +109,9 @@ export class TableFormModalComponent {
   );
 
   readonly isOpenChange = output<boolean>();
-  readonly saved = output<CreateTableDto | UpdateTableDto>();
+  readonly saved = output<
+    CreateTableDto | UpdateTableDto | BulkCreateTablesDto
+  >();
 
   readonly isEditMode = computed(() => this.table() != null);
   readonly title = computed(() =>
@@ -120,6 +130,30 @@ export class TableFormModalComponent {
     pos_x: this.fb.control<number | null>(null),
     pos_y: this.fb.control<number | null>(null),
     waiter_user_ids: this.fb.nonNullable.control<number[]>([]),
+    quantity: this.fb.nonNullable.control<number>(1, {
+      validators: [
+        Validators.required,
+        Validators.min(1),
+        Validators.max(TABLE_BULK_MAX),
+        Validators.pattern(/^\d+$/),
+      ],
+    }),
+  });
+
+  readonly bulkMax = TABLE_BULK_MAX;
+  private readonly quantityValue = toSignal(
+    this.form.controls.quantity.valueChanges,
+    { initialValue: this.form.controls.quantity.value },
+  );
+  /** Requested batch size (create mode); invalid input counts as 1. */
+  readonly quantity = computed(() => {
+    const n = Number(this.quantityValue());
+    return Number.isInteger(n) && n >= 1 ? n : 1;
+  });
+  readonly isBulk = computed(() => !this.isEditMode() && this.quantity() > 1);
+  readonly submitLabel = computed(() => {
+    if (this.isEditMode()) return 'Guardar cambios';
+    return this.isBulk() ? `Crear ${this.quantity()} mesas` : 'Crear mesa';
   });
 
   readonly statusOptions: SelectorOption[] = STATUS_OPTIONS;
@@ -131,6 +165,18 @@ export class TableFormModalComponent {
     effect(() => {
       this.table();
       this.syncFromTable();
+    });
+
+    // In a batch the name is only the base ("Mesa" when empty), so it stops
+    // being required; a single table still needs its own name.
+    effect(() => {
+      const nameControl = this.form.controls.name;
+      if (this.isBulk()) {
+        nameControl.removeValidators(Validators.required);
+      } else {
+        nameControl.addValidators(Validators.required);
+      }
+      nameControl.updateValueAndValidity({ emitEvent: false });
     });
   }
 
@@ -150,6 +196,7 @@ export class TableFormModalComponent {
         pos_x: t.pos_x,
         pos_y: t.pos_y,
         waiter_user_ids: t.waiter_user_ids ?? [],
+        quantity: 1,
       });
     } else {
       this.form.reset({
@@ -160,6 +207,7 @@ export class TableFormModalComponent {
         pos_x: null,
         pos_y: null,
         waiter_user_ids: [],
+        quantity: 1,
       });
     }
   }
@@ -205,6 +253,10 @@ export class TableFormModalComponent {
         });
       return;
     }
+    if (this.isBulk()) {
+      this.submitBulk(raw);
+      return;
+    }
     const dto: CreateTableDto = {
       name: raw.name,
       zone: raw.zone ?? undefined,
@@ -229,6 +281,40 @@ export class TableFormModalComponent {
           this.internalLoading.set(false);
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al crear la mesa',
+          );
+        },
+      });
+  }
+
+  /** QUI-899 — create `quantity` tables with the same configuration. */
+  private submitBulk(raw: ReturnType<FormGroup<TableForm>['getRawValue']>): void {
+    const dto: BulkCreateTablesDto = {
+      quantity: this.quantity(),
+      name_prefix: raw.name.trim() || undefined,
+      zone: raw.zone ?? undefined,
+      capacity: raw.capacity ?? undefined,
+      status: raw.status,
+      pos_x: raw.pos_x ?? undefined,
+      pos_y: raw.pos_y ?? undefined,
+      waiter_user_ids: raw.waiter_user_ids,
+    };
+    this.internalLoading.set(true);
+    this.tablesService
+      .bulkCreate(dto)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.internalLoading.set(false);
+          this.toastService.success(
+            `${result.count} mesas creadas: ${result.first_name} a ${result.last_name}`,
+          );
+          this.saved.emit(dto);
+          this.isOpenChange.emit(false);
+        },
+        error: (err: unknown) => {
+          this.internalLoading.set(false);
+          this.toastService.error(
+            typeof err === 'string' ? err : 'Error al crear las mesas',
           );
         },
       });

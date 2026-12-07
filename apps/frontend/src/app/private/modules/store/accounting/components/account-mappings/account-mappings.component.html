@@ -15,7 +15,7 @@
             Mapeo de Cuentas PUC
           </h2>
           <p class="text-xs text-text-secondary mt-0.5 md:text-sm">
-            Configure las cuentas contables para los asientos automaticos
+            Configure las cuentas contables para los asientos automáticos
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -43,6 +43,21 @@
       </div>
     </div>
 
+    <!-- Search and filters -->
+    <div class="px-2 pb-2 md:px-4 md:pt-3 md:pb-0">
+      <vendix-mapping-finder-bar
+        [(criteria)]="criteria"
+        [groups]="group_options()"
+        [loading]="loading()"
+        [invalidCount]="invalid_count()"
+        [unassignedCount]="unassigned_count()"
+        [resultCount]="shown_count()"
+        [totalCount]="listed_mappings().length"
+        (expandAll)="expandAllGroups()"
+        (collapseAll)="collapseAllGroups()"
+      ></vendix-mapping-finder-bar>
+    </div>
+
     <!-- Content -->
     <div class="relative p-2 md:p-4">
       @if (loading()) {
@@ -56,14 +71,26 @@
       }
 
       @if (mapping_groups().length === 0 && !loading()) {
-        <app-empty-state
-          icon="link"
-          title="No hay mapeos configurados"
-          description="Los mapeos se generan automaticamente al configurar el Plan de Cuentas."
-          [showActionButton]="false"
-          [showRefreshButton]="false"
-          [showClearFilters]="false"
-        ></app-empty-state>
+        @if (has_criteria()) {
+          <app-empty-state
+            icon="search"
+            title="Sin resultados"
+            description="Ningún concepto coincide con la búsqueda o los filtros."
+            [showActionButton]="false"
+            [showRefreshButton]="false"
+            [showClearFilters]="true"
+            (clearFiltersClick)="criteria.set({})"
+          ></app-empty-state>
+        } @else {
+          <app-empty-state
+            icon="link"
+            title="No hay mapeos configurados"
+            description="Los mapeos se generan automaticamente al configurar el Plan de Cuentas."
+            [showActionButton]="false"
+            [showRefreshButton]="false"
+            [showClearFilters]="false"
+          ></app-empty-state>
+        }
       }
 
       @for (group of mapping_groups(); track group.key) {
@@ -72,7 +99,17 @@
           <div
             class="flex items-center justify-between gap-2 px-2 py-2 md:px-4 md:py-3 bg-[var(--color-surface-secondary)] rounded-lg mb-1"
           >
-            <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 items-center gap-2 text-left"
+              [attr.aria-expanded]="!isGroupCollapsed(group.key)"
+              (click)="toggleGroup(group.key)"
+            >
+              <app-icon
+                [name]="isGroupCollapsed(group.key) ? 'chevron-right' : 'chevron-down'"
+                [size]="14"
+                class="text-text-secondary"
+              ></app-icon>
               <app-icon
                 [name]="group.icon"
                 [size]="16"
@@ -90,6 +127,23 @@
               >
                 {{ group.label }}
               </h3>
+              <span
+                class="text-[10px] font-semibold text-text-secondary bg-[var(--color-surface)] px-1.5 py-0.5 rounded-full"
+              >
+                {{
+                  group.mappings.length === group.total
+                    ? group.total
+                    : group.mappings.length + ' de ' + group.total
+                }}
+              </span>
+              @if (group.problems > 0) {
+                <span
+                  class="inline-flex items-center gap-1 text-[10px] font-medium text-error bg-error-light px-1.5 py-0.5 rounded"
+                >
+                  <app-icon name="alert-triangle" [size]="10"></app-icon>
+                  {{ group.problems }}
+                </span>
+              }
               @if (!isFlowEnabled(group.key)) {
                 <span
                   class="text-[10px] text-warning font-medium bg-warning-light px-1.5 py-0.5 rounded"
@@ -97,7 +151,7 @@
                   Desactivado
                 </span>
               }
-            </div>
+            </button>
             @if (flows_loaded()) {
               <button
                 type="button"
@@ -121,6 +175,7 @@
           </div>
 
           <!-- Mapping Rows -->
+          @if (!isGroupCollapsed(group.key)) {
           <div
             [ngClass]="
               isFlowEnabled(group.key) ? '' : 'opacity-40 pointer-events-none'
@@ -130,12 +185,20 @@
               <!-- Mobile Card -->
               <div
                 class="md:hidden p-3 mx-2 my-1 bg-[var(--color-surface)] rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.07)]"
+                [class.border-l-4]="rowState(mapping) !== 'ok'"
+                [class.border-error]="rowState(mapping) === 'invalid'"
+                [class.border-warning]="rowState(mapping) === 'unassigned'"
               >
                 <div class="flex flex-col gap-2">
-                  <div class="flex items-center justify-between">
-                    <span class="text-[15px] font-bold text-text-primary">{{
-                      getLabel(mapping.mapping_key)
-                    }}</span>
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <span class="text-[15px] font-bold text-text-primary">{{
+                        getLabel(mapping.mapping_key)
+                      }}</span>
+                      @if (getEventLabel(mapping.mapping_key); as event) {
+                        <p class="text-[11px] text-text-secondary">{{ event }}</p>
+                      }
+                    </div>
                     <span
                       class="source-badge"
                       [ngClass]="{
@@ -153,6 +216,16 @@
                   <div class="text-xs text-text-secondary font-mono">
                     {{ mapping.account_code }} - {{ mapping.description }}
                   </div>
+                  @if (problemLabel(mapping); as problem) {
+                    <p
+                      class="flex items-center gap-1 text-xs font-medium"
+                      [class.text-error]="rowState(mapping) === 'invalid'"
+                      [class.text-warning]="rowState(mapping) === 'unassigned'"
+                    >
+                      <app-icon name="alert-triangle" [size]="12"></app-icon>
+                      {{ problem }}
+                    </p>
+                  }
                   <app-account-select
                     [ngModel]="getSelectedAccountId(mapping)"
                     [ngModelOptions]="{ standalone: true }"
@@ -167,12 +240,29 @@
               <!-- Desktop Row -->
               <div
                 class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-2.5 items-center hover:bg-[var(--color-surface-secondary)] transition-colors border-b border-border/50 last:border-b-0"
+                [class.border-l-4]="rowState(mapping) !== 'ok'"
+                [class.border-l-error]="rowState(mapping) === 'invalid'"
+                [class.border-l-warning]="rowState(mapping) === 'unassigned'"
               >
                 <div class="col-span-3 text-sm font-medium text-text-primary">
                   {{ getLabel(mapping.mapping_key) }}
+                  @if (getEventLabel(mapping.mapping_key); as event) {
+                    <p class="text-[11px] font-normal text-text-secondary">{{ event }}</p>
+                  }
                 </div>
                 <div class="col-span-2 text-xs text-text-secondary font-mono">
                   {{ mapping.account_code }}
+                  @if (problemLabel(mapping); as problem) {
+                    <p
+                      class="mt-0.5 flex items-center gap-1 font-sans font-medium"
+                      [class.text-error]="rowState(mapping) === 'invalid'"
+                      [class.text-warning]="rowState(mapping) === 'unassigned'"
+                      [attr.title]="problem"
+                    >
+                      <app-icon name="alert-triangle" [size]="12"></app-icon>
+                      <span class="truncate">{{ problem }}</span>
+                    </p>
+                  }
                 </div>
                 <div class="col-span-2 text-xs text-text-secondary truncate">
                   {{ mapping.description }}
@@ -204,6 +294,7 @@
               </div>
             }
           </div>
+          }
         </div>
       }
     </div>

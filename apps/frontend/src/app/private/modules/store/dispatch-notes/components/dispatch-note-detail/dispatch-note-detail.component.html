@@ -20,7 +20,7 @@
       <app-stats
         title="Total"
         [value]="formatCurrency(dispatch_note().grand_total)"
-        smallText="Valor bruto de la remision"
+        smallText="Valor bruto de la remisión"
         iconName="dollar-sign"
         iconBgColor="bg-primary/10"
         iconColor="text-primary"
@@ -145,7 +145,7 @@
           <div class="bg-red-50 rounded-xl border border-red-200 p-4 sm:p-5">
             <div class="flex items-center gap-2 mb-2">
               <app-icon name="alert-triangle" [size]="16" class="text-red-600"></app-icon>
-              <span class="text-xs font-bold text-red-600 uppercase tracking-wide">Razon de Anulacion</span>
+              <span class="text-xs font-bold text-red-600 uppercase tracking-wide">Razón de Anulación</span>
             </div>
             <p class="text-sm text-red-700">{{ dispatch_note().void_reason }}</p>
           </div>
@@ -202,7 +202,7 @@
 
           <div class="space-y-2.5">
             <div class="flex justify-between text-sm">
-              <span class="text-[var(--color-text-secondary)]">Fecha Emision</span>
+              <span class="text-[var(--color-text-secondary)]">Fecha Emisión</span>
               <span class="text-[var(--color-text-primary)] font-medium">{{ formatDate(dispatch_note().emission_date) }}</span>
             </div>
             <div class="flex justify-between text-sm">
@@ -280,20 +280,83 @@
                 </button>
               </div>
             }
-            @if (dispatch_note().invoice) {
-              <div class="flex justify-between text-sm">
-                <span class="text-[var(--color-text-secondary)]">Factura</span>
-                <span class="text-[var(--color-text-primary)] font-medium">{{ dispatch_note().invoice?.invoice_number || '-' }}</span>
-              </div>
-            }
             @if (dispatch_note().dispatch_location) {
               <div class="flex justify-between text-sm">
-                <span class="text-[var(--color-text-secondary)]">Ubicacion</span>
+                <span class="text-[var(--color-text-secondary)]">Ubicación</span>
                 <span class="text-[var(--color-text-primary)] font-medium">{{ dispatch_note().dispatch_location?.name || '-' }}</span>
               </div>
             }
           </div>
         </app-card>
+
+        <!-- QUI-1127 fase 2: original → devolución → reposición sin cobro -->
+        @if (returnReplacement(); as rr) {
+          <app-card [showHeader]="true" [responsivePadding]="true" data-testid="return-replacement-card">
+            <div slot="header" class="flex items-center gap-2 w-full">
+              <app-icon name="repeat" [size]="16" class="text-[var(--color-text-secondary)]"></app-icon>
+              <span class="text-sm font-bold text-[var(--color-text-primary)]">Reposición sin cobro</span>
+            </div>
+
+            <div class="space-y-2.5">
+              @for (link of replacementLinks(); track link.label) {
+                @if (link.note; as note) {
+                  <div class="flex justify-between items-center gap-2 text-sm">
+                    <span class="text-[var(--color-text-secondary)]">{{ link.label }}</span>
+                    @if (note.id === dispatch_note().id) {
+                      <span class="text-[var(--color-text-primary)] font-medium">{{ note.dispatch_number }} (esta)</span>
+                    } @else {
+                      <button
+                        type="button"
+                        (click)="openDispatchNote(note.id)"
+                        class="inline-flex items-center gap-1 font-medium text-primary-600 hover:text-primary-700 hover:underline"
+                      >
+                        {{ note.dispatch_number }}
+                        @if (note.status) {
+                          <span class="text-[var(--fs-xs)] text-[var(--color-text-muted)]">· {{ replacementStatusLabel(note.status) }}</span>
+                        }
+                        <app-icon name="external-link" [size]="14"></app-icon>
+                      </button>
+                    }
+                  </div>
+                }
+              }
+
+              @if (replacementOrder(); as order) {
+                <div class="flex justify-between items-center gap-2 text-sm" data-testid="replacement-order-link">
+                  <span class="text-[var(--color-text-secondary)]">Orden anexada</span>
+                  <button
+                    type="button"
+                    (click)="goToOrder(order.id)"
+                    class="inline-flex items-center gap-1 font-medium text-primary-600 hover:text-primary-700 hover:underline"
+                  >
+                    {{ order.order_number }}
+                    <app-icon name="external-link" [size]="14"></app-icon>
+                  </button>
+                </div>
+              }
+
+              @if (rr.role === 'replacement') {
+                <p class="flex items-start gap-1.5 text-[var(--fs-xs)] text-[var(--color-text-secondary)]">
+                  <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0 text-[var(--color-text-muted)]"></app-icon>
+                  <span>Envío sin cobro: el cliente ya pagó estos productos en la entrega original.</span>
+                </p>
+              } @else if (replacementBlockedMessage(); as message) {
+                <p
+                  class="flex items-start gap-1.5 text-[var(--fs-xs)] text-[var(--color-text-secondary)]"
+                  data-testid="replacement-blocked-message"
+                >
+                  <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0 text-[var(--color-text-muted)]"></app-icon>
+                  <span>{{ message }}</span>
+                </p>
+              } @else if (rr.can_create) {
+                <p class="flex items-start gap-1.5 text-[var(--fs-xs)] text-[var(--color-text-secondary)]">
+                  <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0 text-[var(--color-text-muted)]"></app-icon>
+                  <span>El cliente pagó el total: con «Enviar reposición» elija si los productos devueltos se anexan a la orden original, a una orden de venta nueva o salen en una remisión suelta, sin volver a cobrar.</span>
+                </p>
+              }
+            </div>
+          </app-card>
+        }
 
         <!-- Timeline Card -->
         <app-card [showHeader]="true" [responsivePadding]="true">

@@ -118,6 +118,23 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
     expect(page.num(null)).toBe('—');
   });
 
+  it('QUI-1011: en cualquier estado ofrece «Imprimir documentación del lote» y al pulsarlo abre el documento', () => {
+    const page = create();
+    expect(page.headerActions().find((a) => a.id === 'batch_document')?.visible).toBeFalse();
+
+    for (const status of ['draft', 'in_progress', 'completed', 'cancelled']) {
+      requests[1].next(orderOf(1, { status } as Partial<ManufacturingOrder>));
+      const action = page.headerActions().find((a) => a.id === 'batch_document');
+      expect(action?.label).toBe('Imprimir documentación del lote');
+      expect(action?.icon).toBe('printer');
+      expect(action?.visible).withContext(status).toBeTrue();
+    }
+
+    expect(page.batchDocumentOpen()).toBeFalse();
+    page.onHeaderAction('batch_document');
+    expect(page.batchDocumentOpen()).toBeTrue();
+  });
+
   it('un :id inválido vuelve a la lista sin pedir nada', () => {
     params$.next(convertToParamMap({ id: 'abc' }));
     create();

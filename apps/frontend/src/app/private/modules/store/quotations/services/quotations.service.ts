@@ -8,7 +8,6 @@ import {
   StoreScopedCache,
   activeStoreId,
 } from '../../../../../core/utils/store-scoped-cache';
-import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import {
   Quotation,
   QuotationQuery,
@@ -50,7 +49,7 @@ export class QuotationsService {
       map((r) => r.data || r),
       catchError((error) => {
         console.error('Error fetching quotations:', error);
-        return throwError(() => new Error(this.extractErrorMessage(error)));
+        return throwError(() => error);
       }),
     );
   }
@@ -68,7 +67,7 @@ export class QuotationsService {
       tap(() => quotationStatsCache.touch(storeId)),
       catchError((error) => {
         console.error('Error fetching quotation stats:', error);
-        return throwError(() => new Error('Failed to fetch quotation stats'));
+        return throwError(() => error);
       }),
     );
     quotationStatsCache.set(storeId, observable$);
@@ -79,7 +78,7 @@ export class QuotationsService {
     const url = `${this.apiUrl}/store/quotations/${id}`;
     return this.http.get<any>(url).pipe(
       map((r) => r.data || r),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -95,7 +94,7 @@ export class QuotationsService {
       map((r) => r.data || r),
       catchError((error) => {
         console.error('Error fetching quotation profile catalog:', error);
-        return throwError(() => new Error(this.extractErrorMessage(error)));
+        return throwError(() => error);
       }),
     );
   }
@@ -111,7 +110,7 @@ export class QuotationsService {
       map((r) => r.data || r),
       catchError((error) => {
         console.error('Error fetching quotation profile detail:', error);
-        return throwError(() => new Error(this.extractErrorMessage(error)));
+        return throwError(() => error);
       }),
     );
   }
@@ -121,7 +120,7 @@ export class QuotationsService {
     return this.http.post<any>(url, dto).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -130,7 +129,7 @@ export class QuotationsService {
     return this.http.patch<any>(url, dto).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -141,9 +140,7 @@ export class QuotationsService {
       .post<any>(`${this.apiUrl}/store/quotations/contract-preview`, request)
       .pipe(
         map((response) => response.data || response),
-        catchError((error) =>
-          throwError(() => new Error(this.extractErrorMessage(error))),
-        ),
+        catchError((error) => throwError(() => error)),
       );
   }
 
@@ -151,7 +148,7 @@ export class QuotationsService {
     const url = `${this.apiUrl}/store/quotations/${id}`;
     return this.http.delete<void>(url).pipe(
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -159,7 +156,7 @@ export class QuotationsService {
     return this.http.post<any>(`${this.apiUrl}/store/quotations/${id}/send`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -167,7 +164,7 @@ export class QuotationsService {
     return this.http.post<any>(`${this.apiUrl}/store/quotations/${id}/accept`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -175,7 +172,7 @@ export class QuotationsService {
     return this.http.post<any>(`${this.apiUrl}/store/quotations/${id}/reject`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -183,7 +180,7 @@ export class QuotationsService {
     return this.http.post<any>(`${this.apiUrl}/store/quotations/${id}/cancel`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -191,7 +188,7 @@ export class QuotationsService {
     return this.http.post<any>(`${this.apiUrl}/store/quotations/${id}/convert`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -216,15 +213,11 @@ export class QuotationsService {
     return this.http.post<any>(`${this.apiUrl}/store/quotations/${id}/duplicate`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
   invalidateCache(): void {
     quotationStatsCache.clear();
-  }
-
-  private extractErrorMessage(error: any): string {
-    return extractApiErrorMessage(error);
   }
 }

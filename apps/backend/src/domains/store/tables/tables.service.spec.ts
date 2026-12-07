@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { TablesService } from './tables.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -167,6 +168,229 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         VendixHttpException,
       );
       expect(prismaMock.tables.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-899 — creación masiva con la misma configuración y numeración continua.
+  describe('bulkCreate', () => {
+    let nextId: number;
+
+    const existingNames = (names: string[]) =>
+      prismaMock.tables.findMany.mockResolvedValueOnce(
+        names.map((name) => ({ name })),
+      );
+    const createdNames = (): string[] =>
+      prismaMock.tables.create.mock.calls.map(
+        (call: any[]) => call[0].data.name,
+      );
+
+    beforeEach(() => {
+      nextId = 500;
+      prismaMock.tables.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: nextId++, ...data }),
+      );
+      prismaMock.table_waiters = {
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      };
+      prismaMock.store_users = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+      prismaMock.user_roles = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+    });
+
+    it('first batch of 4 in an empty store creates Mesa 1 to Mesa 4', async () => {
+      existingNames([]);
+
+      const result = await service.bulkCreate({ quantity: 4 } as any);
+
+      expect(createdNames()).toEqual(['Mesa 1', 'Mesa 2', 'Mesa 3', 'Mesa 4']);
+      expect(result.count).toBe(4);
+      expect(result.first_name).toBe('Mesa 1');
+      expect(result.last_name).toBe('Mesa 4');
+      expect(result.tables.map((t: any) => t.id)).toEqual([500, 501, 502, 503]);
+    });
+
+    it('with Mesa 1 to Mesa 4 already created, a batch of 6 continues at Mesa 5 to Mesa 10', async () => {
+      existingNames(['Mesa 1', 'Mesa 2', 'Mesa 3', 'Mesa 4']);
+
+      const result = await service.bulkCreate({
+        quantity: 6,
+        name_prefix: 'Mesa',
+      } as any);
+
+      expect(createdNames()).toEqual([
+        'Mesa 5',
+        'Mesa 6',
+        'Mesa 7',
+        'Mesa 8',
+        'Mesa 9',
+        'Mesa 10',
+      ]);
+      expect(result.first_name).toBe('Mesa 5');
+      expect(result.last_name).toBe('Mesa 10');
+    });
+
+    it('continues from the highest existing number (gaps, case and spacing) and never reuses a name', async () => {
+      existingNames([
+        'Mesa 1',
+        'mesa 7',
+        'Mesa  3',
+        'Mesa VIP',
+        'Mesa 2B',
+        'Mesas 40',
+      ]);
+
+      await service.bulkCreate({ quantity: 2, name_prefix: 'Mesa' } as any);
+
+      expect(createdNames()).toEqual(['Mesa 8', 'Mesa 9']);
+      // Lookup is scoped by the StorePrismaService and narrowed by prefix.
+      expect(prismaMock.tables.findMany).toHaveBeenCalledWith({
+        where: { name: { startsWith: 'Mesa', mode: 'insensitive' } },
+        select: { name: true },
+      });
+    });
+
+    it('uses the typed name as the base, dropping a trailing number ("Barra 1" → Barra 1, Barra 2)', async () => {
+      existingNames([]);
+
+      await service.bulkCreate({ quantity: 2, name_prefix: '  Barra   1 ' } as any);
+
+      expect(createdNames()).toEqual(['Barra 1', 'Barra 2']);
+    });
+
+    it('applies the same zone, capacity, status and waiters to every table', async () => {
+      existingNames([]);
+      prismaMock.store_users.findMany.mockResolvedValueOnce([
+        { user_id: 7 },
+        { user_id: 8 },
+      ]);
+
+      await service.bulkCreate({
+        quantity: 3,
+        name_prefix: 'Mesa',
+        zone: 'Terraza',
+        capacity: 4,
+        status: 'reserved',
+        waiter_user_ids: [7, 8],
+      } as any);
+
+      expect(prismaMock.tables.create).toHaveBeenCalledTimes(3);
+      for (const call of prismaMock.tables.create.mock.calls) {
+        expect(call[0].data).toEqual(
+          expect.objectContaining({
+            store_id: STORE_ID,
+            zone: 'Terraza',
+            capacity: 4,
+            status: 'reserved',
+            public_token: expect.any(String),
+          }),
+        );
+      }
+      const tokens = prismaMock.tables.create.mock.calls.map(
+        (call: any[]) => call[0].data.public_token,
+      );
+      expect(new Set(tokens).size).toBe(3);
+      // Staff guard runs once for the whole batch, not per table.
+      expect(prismaMock.store_users.findMany).toHaveBeenCalledTimes(1);
+      expect(prismaMock.table_waiters.createMany).toHaveBeenCalledWith({
+        data: [
+          { table_id: 500, user_id: 7 },
+          { table_id: 500, user_id: 8 },
+          { table_id: 501, user_id: 7 },
+          { table_id: 501, user_id: 8 },
+          { table_id: 502, user_id: 7 },
+          { table_id: 502, user_id: 8 },
+        ],
+        skipDuplicates: true,
+      });
+      // Everything happens inside one transaction (all or nothing).
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects non-staff waiters before creating anything', async () => {
+      prismaMock.store_users.findMany.mockResolvedValueOnce([]);
+
+      await expect(
+        service.bulkCreate({ quantity: 3, waiter_user_ids: [99] } as any),
+      ).rejects.toThrow('Uno o más usuarios no son staff de la tienda');
+      expect(prismaMock.tables.create).not.toHaveBeenCalled();
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('lays the batch out on a 5-column grid from the given origin so tables never stack', async () => {
+      existingNames([]);
+
+      await service.bulkCreate({ quantity: 7, pos_x: 10, pos_y: 20 } as any);
+
+      const positions = prismaMock.tables.create.mock.calls.map(
+        (call: any[]) => [call[0].data.pos_x, call[0].data.pos_y],
+      );
+      expect(positions).toEqual([
+        [10, 20],
+        [184, 20],
+        [358, 20],
+        [532, 20],
+        [706, 20],
+        [10, 160],
+        [184, 160],
+      ]);
+    });
+
+    it('without an origin leaves positions empty so the floor map auto-places them', async () => {
+      existingNames([]);
+
+      await service.bulkCreate({ quantity: 2 } as any);
+
+      for (const call of prismaMock.tables.create.mock.calls) {
+        expect(call[0].data.pos_x).toBeNull();
+        expect(call[0].data.pos_y).toBeNull();
+      }
+    });
+
+    it('pushes a single table_created event for the whole batch', async () => {
+      existingNames([]);
+      const sse = { push: jest.fn() };
+      service = new TablesService(prismaMock as any, {} as any, sse as any);
+
+      await service.bulkCreate({ quantity: 3 } as any);
+
+      expect(sse.push).toHaveBeenCalledTimes(1);
+      expect(sse.push).toHaveBeenCalledWith(
+        STORE_ID,
+        expect.objectContaining({
+          type: 'table_created',
+          data: expect.objectContaining({
+            table_ids: [500, 501, 502],
+            count: 3,
+          }),
+        }),
+      );
+    });
+
+    it('a concurrent batch that grabbed the same names fails whole with TABLE_DUP_NAME', async () => {
+      existingNames([]);
+      prismaMock.$transaction.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+          code: 'P2002',
+          clientVersion: 'test',
+        }),
+      );
+
+      await expect(
+        service.bulkCreate({ quantity: 2 } as any),
+      ).rejects.toMatchObject({ errorCode: 'TABLE_DUP_NAME' });
+    });
+
+    it('rejects a batch whose generated names would exceed 100 characters', async () => {
+      const prefix = 'M'.repeat(90);
+      existingNames([`${prefix} 999999999`]);
+
+      await expect(
+        service.bulkCreate({ quantity: 1, name_prefix: prefix } as any),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prismaMock.tables.create).not.toHaveBeenCalled();
     });
   });
 });

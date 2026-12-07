@@ -37,9 +37,11 @@ export interface GuestCheckoutData {
       (cancel)="cancel()"
       [title]="requireName() ? 'Tus datos' : 'Datos opcionales'"
       [subtitle]="
-        requireName()
-          ? 'Tu nombre es obligatorio para coordinar el pedido. El resto es opcional.'
-          : 'Puedes continuar sin registrarte. Estos datos solo ayudan a coordinar tu pedido o emitir factura a tu nombre.'
+        requireContact()
+          ? 'Para reservar sin cuenta necesitamos tu nombre, correo y teléfono: así confirmamos tu cita y podemos contactarte.'
+          : requireName()
+            ? 'Tu nombre es obligatorio para coordinar el pedido. El resto es opcional.'
+            : 'Puedes continuar sin registrarte. Estos datos solo ayudan a coordinar tu pedido o emitir factura a tu nombre.'
       "
       size="md"
     >
@@ -62,12 +64,16 @@ export interface GuestCheckoutData {
             type="email"
             formControlName="email"
             placeholder="correo@ejemplo.com"
+            [required]="requireContact()"
+            [error]="emailError()"
           />
           <app-input
             label="Teléfono"
             type="tel"
             formControlName="phone"
             placeholder="+57 300 000 0000"
+            [required]="requireContact()"
+            [error]="phoneError()"
           />
         </div>
 
@@ -187,6 +193,12 @@ export class GuestCheckoutDataModalComponent {
    * para conservar su flujo con fallback 'Invitado'.
    */
   readonly requireName = input<boolean>(true);
+  /**
+   * QUI-1121: a guest booking (cart with scheduled services) needs email and
+   * phone so the booking belongs to a customer the store can contact. The
+   * server rejects it otherwise (STATION_BOOKING_014).
+   */
+  readonly requireContact = input<boolean>(false);
   readonly completed = output<GuestCheckoutData | null>();
 
   readonly form = new FormGroup({
@@ -200,6 +212,7 @@ export class GuestCheckoutDataModalComponent {
 
   open(): void {
     this.firstNameTouched.set(false);
+    this.contactTouched.set(false);
     this.isOpen.set(true);
   }
 
@@ -224,6 +237,26 @@ export class GuestCheckoutDataModalComponent {
     return empty ? 'El nombre es obligatorio' : undefined;
   }
 
+  private readonly contactTouched = signal(false);
+
+  emailError(): string | undefined {
+    if (!this.requireContact() || !this.contactTouched()) return undefined;
+    const email = this.form.controls.email.value.trim();
+    if (!email) return 'El correo es obligatorio para reservar';
+    return GuestCheckoutDataModalComponent.EMAIL_PATTERN.test(email)
+      ? undefined
+      : 'Escribe un correo válido';
+  }
+
+  phoneError(): string | undefined {
+    if (!this.requireContact() || !this.contactTouched()) return undefined;
+    return this.form.controls.phone.value.trim()
+      ? undefined
+      : 'El teléfono es obligatorio para reservar';
+  }
+
+  private static readonly EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
   continueWithoutData(): void {
     this.isOpen.set(false);
     this.completed.emit(null);
@@ -231,11 +264,16 @@ export class GuestCheckoutDataModalComponent {
 
   continueWithData(): void {
     const firstName = this.form.controls.first_name.value.trim();
-    if (this.requireName() && firstName.length === 0) {
+    const missingName = this.requireName() && firstName.length === 0;
+    if (missingName) {
       this.firstNameTouched.set(true);
       this.form.controls.first_name.markAsTouched();
-      return;
     }
+    if (this.requireContact()) {
+      this.contactTouched.set(true);
+      if (this.emailError() || this.phoneError()) return;
+    }
+    if (missingName) return;
     const value = this.form.getRawValue();
     const entries = Object.entries(value).map(([key, val]) => [
       key,

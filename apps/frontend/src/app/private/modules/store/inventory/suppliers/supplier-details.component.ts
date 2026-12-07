@@ -29,6 +29,7 @@ import {
 } from '../../../../../shared/pipes/currency/currency.pipe';
 
 import { SuppliersService } from '../services/suppliers.service';
+import { carteraOriginLabel } from '../../accounting/components/shared/cartera-origin.label';
 import type {
   Supplier,
   SupplierSummary,
@@ -381,9 +382,8 @@ export class SupplierDetailsComponent implements OnInit {
       key: 'source_type',
       label: 'Documento',
       priority: 1,
-      transform: (_value: any, row?: any) =>
-        (row?.document_number as string) ||
-        `${row?.source_type ?? 'documento'} #${row?.source_id ?? '—'}`,
+      // QUI-1112: tipo en español + número, nunca el id interno.
+      transform: (_value: any, row?: any) => carteraOriginLabel(row ?? {}),
     },
     {
       key: 'due_date',
@@ -434,9 +434,7 @@ export class SupplierDetailsComponent implements OnInit {
 
   readonly payableCardConfig: ItemListCardConfig = {
     titleKey: 'document_number',
-    titleTransform: (item: any) =>
-      (item?.document_number as string) ||
-      `${item?.source_type} #${item?.source_id ?? '—'}`,
+    titleTransform: (item: any) => carteraOriginLabel(item ?? {}),
     badgeKey: 'status',
     badgeTransform: (value: any) =>
       String(value) === 'open' ? 'Abierta' : 'Pagada',

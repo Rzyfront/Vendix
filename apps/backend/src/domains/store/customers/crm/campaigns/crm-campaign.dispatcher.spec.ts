@@ -37,12 +37,30 @@ function setup(options: {
   recipients?: typeof eligible;
   env?: Record<string, string>;
   lock?: string | null;
+  template?: Record<string, unknown> | null;
+  assignment?: { enabled: boolean } | null;
+  active?: { template_id: number } | null;
+  emailAssignment?: { template_id: number } | null;
+  emailTemplate?: { id: number } | null;
 } = {}) {
   const row = options.row === undefined ? campaign() : options.row;
   let nextMessage = 100;
   let nextConversation = 50;
   const created: number[] = [];
   const prisma = {
+    // Email (QUI-1131) and WhatsApp (QUI-1132) campaign assignments, by channel.
+    template_assignments: {
+      findFirst: jest.fn().mockImplementation((args: { where?: { channel?: string } }) =>
+        Promise.resolve(
+          args?.where?.channel === 'email' ? (options.emailAssignment ?? null) : (options.assignment ?? null),
+        ),
+      ),
+    },
+    email_templates: {
+      findFirst: jest
+        .fn()
+        .mockResolvedValue(options.emailTemplate === undefined ? { id: 8 } : options.emailTemplate),
+    },
     crm_campaigns: {
       findUnique: jest.fn().mockResolvedValue(row),
       findMany: jest.fn().mockResolvedValue([]),
@@ -64,9 +82,15 @@ function setup(options: {
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       groupBy: jest.fn().mockResolvedValue([]),
     },
+    crm_message_templates: {
+      findFirst: jest.fn().mockResolvedValue(options.template ?? null),
+    },
+  };
+  const assignments = {
+    resolve: jest.fn().mockResolvedValue(options.active ?? null),
   };
   const realCampaigns = new CrmCampaignsService(
-    {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+    {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
   );
   const evaluate = jest.fn().mockResolvedValue({
     store_name: 'Tienda Sol',
@@ -91,6 +115,13 @@ function setup(options: {
     set: jest.fn().mockResolvedValue(options.lock === undefined ? 'OK' : options.lock),
     del: jest.fn().mockResolvedValue(1),
   };
+  const tokens = {
+    resolve: jest.fn().mockResolvedValue({
+      store: { name: 'Tienda Sol', phone: '605 111 2233' },
+      extra: { current_year: '2026' },
+    }),
+  };
+  const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://s3/promo.png') };
   const dispatcher = new CrmCampaignDispatcher(
     prisma as never,
     campaigns,
@@ -99,8 +130,11 @@ function setup(options: {
     config as never,
     audit as never,
     redis as never,
+    tokens as never,
+    s3 as never,
+    assignments as never,
   );
-  return { dispatcher, prisma, outbound, evaluate, audit, redis };
+  return { dispatcher, prisma, outbound, evaluate, audit, redis, s3, assignments, tokens };
 }
 
 describe('CrmCampaignDispatcher', () => {
@@ -158,6 +192,244 @@ describe('CrmCampaignDispatcher', () => {
     ]);
   });
 
+  it('fills header text, header file and buttons of the template with each recipient\'s data', async () => {
+    const components = [
+      { type: 'HEADER', format: 'IMAGE', example: { header_handle: ['h'] } },
+      { type: 'BODY', text: 'Hola {{1}}, llama al {{2}}' },
+      {
+        type: 'BUTTONS',
+        buttons: [
+          { type: 'URL', text: 'Ver', url: 'https://tienda.co/{{1}}', example: ['https://tienda.co/ana'] },
+          { type: 'COPY_CODE', example: 'DIC20' },
+        ],
+      },
+    ];
+    const wa = setup({
+      row: campaign({
+        channel: 'whatsapp',
+        body: null,
+        template_name: 'promo',
+        template_language: 'es',
+        template_variables: ['{customer.full_name}', '{store.phone}'],
+      }),
+      recipients: [eligible[0]],
+      template: {
+        components,
+        variable_bindings: { header: '', body: [], buttons: ['customer.first_name', 'order.number'] },
+        header_media: { format: 'IMAGE', s3_key: 'stores/x/whatsapp-templates/p.png', filename: 'p.png' },
+      },
+    });
+    await wa.dispatcher.dispatch(30, NOW);
+    expect(wa.s3.getPresignedUrl).toHaveBeenCalledWith('stores/x/whatsapp-templates/p.png', 604800);
+    expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables).toEqual({
+      variables: ['Ana Gil', '605 111 2233'],
+      header_media: { type: 'image', url: 'https://s3/promo.png', filename: 'p.png' },
+      buttons: [
+        { index: 0, sub_type: 'url', value: 'Ana' },
+        // A campaign has no order: the catalog fallback, never the raw token.
+        { index: 1, sub_type: 'copy_code', value: 'tu pedido' },
+      ],
+    });
+  });
+
+  it('QUI-1132 · fills the promotion.* variables of a WhatsApp campaign with its coupon', async () => {
+    const wa = setup({
+      row: campaign({
+        channel: 'whatsapp',
+        body: null,
+        template_name: 'promo',
+        template_language: 'es',
+        template_variables: ['{customer.first_name}', '{promotion.code}', '{promotion.discount}'],
+        coupon_id: 77,
+      }),
+      recipients: [eligible[0]],
+    });
+    wa.tokens.resolve.mockResolvedValue({
+      store: { name: 'Tienda Sol' },
+      promotion: { code: 'NAVIDAD20', discount: '' },
+      extra: { current_year: '2026' },
+    });
+    await wa.dispatcher.dispatch(30, NOW);
+    expect(wa.tokens.resolve).toHaveBeenCalledWith(1, { coupon_id: 77 });
+    // An empty coupon value goes out as the catalog fallback, never empty.
+    expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables).toEqual([
+      'Ana',
+      'NAVIDAD20',
+      'un descuento especial',
+    ]);
+  });
+
+  it('does not start a campaign whose header file cannot be signed', async () => {
+    const wa = setup({
+      row: campaign({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['x'] }),
+      template: {
+        components: [{ type: 'HEADER', format: 'VIDEO' }, { type: 'BODY', text: 'Hola {{1}}' }],
+        variable_bindings: {},
+        header_media: { format: 'VIDEO', s3_key: 'v.mp4' },
+      },
+    });
+    wa.s3.getPresignedUrl.mockRejectedValue(new Error('s3 down'));
+    await wa.dispatcher.dispatch(30, NOW);
+    expect(wa.prisma.crm_messages.create).not.toHaveBeenCalled();
+    expect(wa.audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_media_unavailable' }) }),
+    );
+  });
+
+  describe('QUI-1132 · P2-1 · la plantilla de la campaña es su asignación campaign:<id>', () => {
+    const waCampaign = () =>
+      campaign({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['{first_name}'] });
+    const template = {
+      components: [{ type: 'BODY', text: 'Hola {{1}}' }],
+      variable_bindings: {},
+      header_media: null,
+    };
+
+    it('con el interruptor encendido envía la plantilla asignada, leída con resolve', async () => {
+      const wa = setup({
+        row: waCampaign(),
+        recipients: [eligible[0]],
+        template,
+        assignment: { enabled: true },
+        active: { template_id: 31 },
+      });
+      const enqueued = await wa.dispatcher.dispatch(30, NOW);
+      expect(enqueued).toBe(1);
+      expect(wa.prisma.template_assignments.findFirst).toHaveBeenCalledWith({
+        where: { store_id: 1, scope: 'campaign', scope_ref: '30', channel: 'whatsapp' },
+        select: { enabled: true },
+      });
+      expect(wa.assignments.resolve).toHaveBeenCalledWith(1, 'campaign', 30, 'whatsapp');
+      expect(wa.prisma.crm_message_templates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 31, store_id: 1, status: 'APPROVED' } }),
+      );
+      expect(wa.prisma.crm_messages.create.mock.calls[0][0].data).toEqual(
+        expect.objectContaining({ template_name: 'promo', template_variables: ['Ana'] }),
+      );
+    });
+
+    it('con el interruptor apagado no envía nada', async () => {
+      const wa = setup({ row: waCampaign(), template, assignment: { enabled: false } });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(0);
+      expect(wa.prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(wa.outbound.enqueue).not.toHaveBeenCalled();
+      expect(wa.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_whatsapp_switch_off' }) }),
+      );
+    });
+
+    it('si la plantilla asignada ya no está aprobada o no se puede enviar, la campaña falla sin enviar', async () => {
+      const wa = setup({ row: waCampaign(), template, assignment: { enabled: true }, active: null });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(0);
+      expect(wa.prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(wa.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_unavailable' }) }),
+      );
+    });
+
+    it('una campaña de antes del contrato (sin asignación) sigue enviando por nombre e idioma', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0]], template });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+      expect(wa.assignments.resolve).not.toHaveBeenCalled();
+      expect(wa.prisma.crm_message_templates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { store_id: 1, name: 'promo', language: 'es', status: 'APPROVED' } }),
+      );
+    });
+  });
+
+  describe('QUI-1132 · P2-3 · carrusel y oferta por tiempo limitado', () => {
+    const waCampaign = () =>
+      campaign({ channel: 'whatsapp', body: null, template_name: 'catalogo', template_language: 'es', template_variables: ['{first_name}'] });
+    const cardParts = (n: number) => ({
+      components: [
+        { type: 'HEADER', format: 'IMAGE', example: { header_handle: [`h${n}`] } },
+        { type: 'BODY', text: `Hola {{1}}, tarjeta ${n}`, example: { body_text: [['Ana']] } },
+        { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Lo quiero' }] },
+      ],
+    });
+    const carouselTemplate = (keys: string[]) => ({
+      components: [
+        { type: 'BODY', text: 'Hola {{1}}, mira esto' },
+        { type: 'CAROUSEL', cards: [cardParts(1), cardParts(2)] },
+      ],
+      variable_bindings: { body: [], cards: [{ body: ['customer.first_name'] }, { body: [] }] },
+      header_media: { format: 'IMAGE', cards: keys.map((key) => ({ s3_key: key, filename: null })) },
+    });
+
+    it('envía el carrusel con el archivo de cada tarjeta firmado una vez y los datos de cada destinatario', async () => {
+      const wa = setup({
+        row: waCampaign(),
+        recipients: [eligible[0]],
+        template: carouselTemplate(['stores/x/whatsapp-templates/c1.jpg', 'stores/x/whatsapp-templates/c2.jpg']),
+      });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+      expect(wa.s3.getPresignedUrl.mock.calls.map(([key]) => key)).toEqual([
+        'stores/x/whatsapp-templates/c1.jpg',
+        'stores/x/whatsapp-templates/c2.jpg',
+      ]);
+      expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables).toEqual({
+        variables: ['Ana'],
+        carousel: [
+          {
+            card_index: 0,
+            header_media: { type: 'image', url: 'https://s3/promo.png' },
+            body: ['Ana'],
+            buttons: [{ index: 0, sub_type: 'quick_reply', value: 'Lo quiero' }],
+          },
+          {
+            card_index: 1,
+            header_media: { type: 'image', url: 'https://s3/promo.png' },
+            body: ['Ana'],
+            buttons: [{ index: 0, sub_type: 'quick_reply', value: 'Lo quiero' }],
+          },
+        ],
+      });
+    });
+
+    it('un carrusel asignado con una tarjeta sin archivo no inicia la campaña', async () => {
+      const wa = setup({
+        row: waCampaign(),
+        template: carouselTemplate(['stores/x/whatsapp-templates/c1.jpg', '']),
+        assignment: { enabled: true },
+        active: { template_id: 31 },
+      });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(0);
+      expect(wa.prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(wa.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_unavailable' }) }),
+      );
+    });
+
+    it('la oferta con cuenta regresiva vence las horas configuradas después del envío', async () => {
+      const wa = setup({
+        row: waCampaign(),
+        recipients: [eligible[0]],
+        template: {
+          components: [
+            { type: 'LIMITED_TIME_OFFER', limited_time_offer: { text: 'Solo hoy', has_expiration: true } },
+            { type: 'BODY', text: 'Hola {{1}}, aprovecha' },
+            {
+              type: 'BUTTONS',
+              buttons: [
+                { type: 'COPY_CODE', example: 'DIC20' },
+                { type: 'URL', text: 'Comprar', url: 'https://tienda.co' },
+              ],
+            },
+          ],
+          variable_bindings: { body: [], buttons: ['', ''], offer_expiration_hours: 12 },
+          header_media: null,
+        },
+      });
+      const before = Date.now();
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+      const vars = wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables;
+      expect(vars.variables).toEqual(['Ana']);
+      expect(vars.buttons).toEqual([{ index: 0, sub_type: 'copy_code', value: 'DIC20' }]);
+      expect(vars.limited_time_offer.expiration_time_ms).toBeGreaterThanOrEqual(before + 12 * 3_600_000);
+      expect(vars.limited_time_offer.expiration_time_ms).toBeLessThanOrEqual(Date.now() + 12 * 3_600_000);
+    });
+  });
+
   it('renders WhatsApp template variables and email subject and unsubscribe footer per recipient', async () => {
     const wa = setup({
       row: campaign({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['{first_name}', '20%'] }),
@@ -181,6 +453,47 @@ describe('CrmCampaignDispatcher', () => {
     expect(data.subject).toBe('Ana, esto es para ti');
     expect(data.body).toMatch(
       /^Promo de Tienda Sol\n\n—\nSi no quieres recibir más correos de esta tienda, date de baja aquí: https:\/\/vendix\.com\/api\/public\/crm\/unsubscribe\?t=[\w%.-]+$/,
+    );
+  });
+
+  it('with an email template: one message per eligible recipient, still with the plain-text unsubscribe footer (never sent without it)', async () => {
+    // The segment has 3 customers, one opted out: the audience only has 2.
+    const mail = setup({
+      row: campaign({ channel: 'email', subject: 'Hola', body: 'Plantilla Octubre' }),
+      recipients: [
+        { ...eligible[0], address: 'ana@shop.co' },
+        { ...eligible[1], address: 'luis@shop.co' },
+      ],
+      emailAssignment: { template_id: 8 },
+      env: { CRM_PUBLIC_API_URL: 'https://vendix.com/api' },
+    });
+    await mail.dispatcher.dispatch(30, NOW);
+    expect(mail.prisma.template_assignments.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ scope: 'campaign', scope_ref: '30', channel: 'email', enabled: true }),
+      }),
+    );
+    expect(mail.prisma.crm_messages.create).toHaveBeenCalledTimes(2);
+    for (const [call] of mail.prisma.crm_messages.create.mock.calls) {
+      expect(call.data.body).toMatch(
+        /^Plantilla Octubre\n\n—\nSi no quieres recibir más correos de esta tienda, date de baja aquí: https:\/\/vendix\.com\/api\/public\/crm\/unsubscribe\?t=/,
+      );
+      expect(call.data.subject).toBe('Hola');
+    }
+    expect(mail.outbound.enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails the campaign when its email template is gone or inactive', async () => {
+    const mail = setup({
+      row: campaign({ channel: 'email', subject: 'Hola', body: 'Plantilla Octubre' }),
+      recipients: [{ ...eligible[0], address: 'ana@shop.co' }],
+      emailAssignment: { template_id: 8 },
+      emailTemplate: null,
+    });
+    await mail.dispatcher.dispatch(30, NOW);
+    expect(mail.prisma.crm_messages.create).not.toHaveBeenCalled();
+    expect(mail.prisma.crm_campaigns.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'failed' }) }),
     );
   });
 

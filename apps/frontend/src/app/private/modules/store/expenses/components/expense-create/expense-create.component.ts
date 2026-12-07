@@ -146,7 +146,7 @@ export const EXPENSE_CREATE_FILLABLE_FIELDS = [
               <label class="text-sm font-medium text-text-primary">Comprobante</label>
               <app-file-upload-dropzone
                 label="Subir comprobante"
-                helperText="Imagenes o PDF"
+                helperText="Imágenes o PDF"
                 accept="image/*,application/pdf"
                 (fileSelected)="onFileSelected($event)"
                 (fileRemoved)="onFileRemoved()"

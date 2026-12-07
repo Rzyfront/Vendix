@@ -44,6 +44,16 @@ const PERM_OPEN = 'store:cash_registers:open_session';
 const PERM_CLOSE = 'store:cash_registers:close_session';
 const PERM_MOVEMENTS = 'store:cash_registers:movements';
 
+/** QUI-1171 — textos del cierre ciego: nunca nombran montos. */
+const BLIND_CLOSE_PREVIEW_MESSAGE =
+  'Irreversible: la sesión cerrada no se reabre. Cierre de caja ciego activo: se cierra con el efectivo contado, sin mostrar el esperado ni la diferencia.';
+const BLIND_CLOSE_REPORT_NEXT_STEP =
+  'No estimes ni reconstruyas el esperado con otras lecturas. Cuando la caja se cierre, el reporte completo se consulta en Cajas registradoras.';
+export const BLIND_CLOSE_MOVEMENTS_MESSAGE =
+  'El cierre de caja ciego está activo: los movimientos y las ventas de una caja abierta no se muestran. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';
+const BLIND_CLOSE_DONE_NEXT_STEP =
+  'Caja cerrada. Con el cierre de caja ciego activo no se muestran el esperado ni la diferencia: no los calcules ni los pidas. El detalle queda en Cajas registradoras y llega por correo al dueño.';
+
 /**
  * Vocabulario de operación con el que la gente pide revisar un cierre
  * ("no me dio", "me faltó plata", "descuadre"). El router B es léxico sobre
@@ -196,6 +206,18 @@ export function createCashRegisterTools(
       return (found ?? null) as unknown as Record<string, any> | null;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * QUI-1171 — «Cierre de caja ciego». Si el ajuste no se puede leer se asume
+   * activo: es preferible cerrar sin mostrar montos que filtrar el esperado.
+   */
+  async function readBlindClose(): Promise<boolean> {
+    try {
+      return await deps.sessionsService.isBlindClose();
+    } catch {
+      return true;
     }
   }
 
@@ -455,9 +477,22 @@ export function createCashRegisterTools(
               'Ubica la sesión con list_cash_sessions y pasa su ID numérico.',
           };
         }
-        const report = (await deps.sessionsService.getCloseReport(
-          id,
-        )) as unknown as Record<string, any>;
+        let report: Record<string, any>;
+        try {
+          report = (await deps.sessionsService.getCloseReport(
+            id,
+          )) as unknown as Record<string, any>;
+        } catch (error: any) {
+          // QUI-1171 — caja abierta con cierre ciego: se niega igual que el
+          // 403 de cash-summary, sin cifras parciales.
+          if (error?.errorCode === 'CASH_SESSION_BLIND_CLOSE_001') {
+            return {
+              error: describeError(error),
+              next_step: BLIND_CLOSE_REPORT_NEXT_STEP,
+            };
+          }
+          throw error;
+        }
         const outflows: unknown[] = Array.isArray(report?.outflows)
           ? report.outflows
           : [];
@@ -511,6 +546,16 @@ export function createCashRegisterTools(
             error: `session_id inválido: ${String(args.session_id)}.`,
             next_step:
               'Ubica la sesión con list_cash_sessions y pasa su ID numérico.',
+          };
+        }
+        // QUI-1171 — caja no cerrada con cierre ciego: los movimientos (ventas,
+        // reembolsos) permitirían reconstruir el esperado; se niegan igual que
+        // el reporte. Falla cerrado si el ajuste no se puede leer.
+        const session = await loadSession(id);
+        if (session && session.status !== 'closed' && (await readBlindClose())) {
+          return {
+            error: BLIND_CLOSE_MOVEMENTS_MESSAGE,
+            next_step: BLIND_CLOSE_REPORT_NEXT_STEP,
           };
         }
         const page = clampPage(args.page);
@@ -618,7 +663,7 @@ export function createCashRegisterTools(
       version: '1',
       domain: 'cash-register',
       description:
-        'Cierra una sesión de caja abierta con el arqueo (actual_closing_amount + closing_notes opcionales). IRREVERSIBLE: la sesión cerrada no se reabre y el descuadre queda registrado. Si el efectivo contado no coincide con lo esperado, el cierre no se propone hasta guiar a la persona a revisar la diferencia; después se reintenta con discrepancy_reviewed=true y el motivo en discrepancy_reason. Cadena: get_active_cash_session para confirmar cuál está abierta.',
+        'Cierra una sesión de caja abierta con el arqueo (actual_closing_amount + closing_notes opcionales). IRREVERSIBLE: la sesión cerrada no se reabre y el descuadre queda registrado. Si el efectivo contado no coincide con lo esperado, el cierre no se propone hasta guiar a la persona a revisar la diferencia; después se reintenta con discrepancy_reviewed=true y el motivo en discrepancy_reason. Con el cierre de caja ciego activo no hay comparación: se cierra solo con el conteo, sin esperado ni diferencia, y no se pide volver a contar. Cadena: get_active_cash_session para confirmar cuál está abierta.',
       parameters: {
         type: 'object',
         properties: {
@@ -699,7 +744,10 @@ export function createCashRegisterTools(
             );
           }
         }
-        const discrepancy = await loadCashDiscrepancy(id, actual);
+        const blindClose = await readBlindClose();
+        const discrepancy = blindClose
+          ? null
+          : await loadCashDiscrepancy(id, actual);
         const ack = readDiscrepancyAck(args);
         if (discrepancy && !ack.reviewed) {
           return {
@@ -772,8 +820,9 @@ export function createCashRegisterTools(
             ...decisionChanges,
             ...discrepancyChanges,
           ],
-          message:
-            'Irreversible: la sesión cerrada no se reabre y el descuadre queda registrado.',
+          message: blindClose
+            ? BLIND_CLOSE_PREVIEW_MESSAGE
+            : 'Irreversible: la sesión cerrada no se reabre y el descuadre queda registrado.',
           domain: 'cash-register',
         };
       },
@@ -829,7 +878,10 @@ export function createCashRegisterTools(
             };
           }
         }
-        const discrepancy = await loadCashDiscrepancy(id, actual);
+        const blindClose = await readBlindClose();
+        const discrepancy = blindClose
+          ? null
+          : await loadCashDiscrepancy(id, actual);
         const ack = readDiscrepancyAck(args);
         if (discrepancy && !ack.reviewed) {
           return {
@@ -871,6 +923,24 @@ export function createCashRegisterTools(
         }
         const closed = await deps.sessionsService.closeSession(id, dto);
         const row = closed as unknown as Record<string, any>;
+        if (blindClose) {
+          // QUI-1171 — cierre ciego: confirma sin esperado, contado ni
+          // diferencia. La verificación usa la fila sin devolverla.
+          return {
+            resumen: `Caja cerrada (${sessionLabel({ ...session, ...row })}).`,
+            session_id: row.id ?? id,
+            resultado: deps.sessionsService.toBlindCloseResult(closed),
+            next_step: BLIND_CLOSE_DONE_NEXT_STEP,
+            ...(row.success !== false &&
+            !row.error &&
+            toPositiveInt(row.id) === id &&
+            row.status === 'closed' &&
+            row.actual_closing_amount != null &&
+            Number(row.actual_closing_amount) === actual
+              ? { applied: true, resource_ids: { session_id: id } }
+              : {}),
+          };
+        }
         return {
           resumen: `${sessionLabel({ ...session, ...row })} cerrada con arqueo $${actual}.`,
           session_id: row.id ?? id,

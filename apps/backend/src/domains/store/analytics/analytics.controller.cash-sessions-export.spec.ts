@@ -33,7 +33,7 @@ describe('AnalyticsController cash-sessions XLSX export (QUI-543)', () => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false });
     const prisma = { store_settings: { findFirst: jest.fn().mockResolvedValue(null) } } as unknown as StorePrismaService;
     financial = { getCashSessionsForExport: jest.fn(), getCashSessionsReport: jest.fn() };
-    controller = new AnalyticsController(null!, null!, null!, null!, null!, financial as any, null!, null!, null!, null!, new ResponseService(), prisma);
+    controller = new AnalyticsController(null!, null!, null!, null!, null!, financial as any, null!, null!, null!, null!, new ResponseService(), prisma, null!);
     headers = {};
     body = undefined;
     res = {

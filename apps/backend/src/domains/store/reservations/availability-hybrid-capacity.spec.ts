@@ -335,6 +335,8 @@ describe('Ticket B — agenda híbrida: reprogramar y agendar validando cupos y 
         service_providers: prisma.service_providers,
       };
       prisma.customers = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
+      // QUI-966: the customer belongs to the store.
+      prisma.store_users = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
       prisma.$transaction = jest.fn(async (cb: (client: unknown) => unknown) => cb(tx));
       const reservations = new ReservationsService(
         prisma,

@@ -1,7 +1,11 @@
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
 import { suggestProductionDisposition } from '../production/production-disposition.util';
-import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
+import {
+  isUndeliveredTillSale,
+  kitchenPendingItemsWhere,
+  loadClosedSaleTrace,
+} from '../scheduled-orders/scheduled-orders.service';
 import { loadSessionIntakeAnswers } from '../service-sessions/utils/session-intake-answers.util';
 import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { resolveKitchenMode } from '../kitchen-fire/kitchen-mode.util';
@@ -95,6 +99,10 @@ import {
   SETTLED_PAYMENT_STATES,
 } from './order-flow/order-cancellation-policy.util';
 import {
+  getOrderForcedTransition,
+  type OrderForcedTransition,
+} from './order-flow/order-forced-transition.util';
+import {
   canPay,
   canCancelPaymentAsRole,
   canCancel,
@@ -136,6 +144,7 @@ import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
+import { legacyAuditTimelineEvent } from './order-history/order-audit-diff.util';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
@@ -1048,7 +1057,7 @@ export class OrdersService {
       );
     }
 
-    let retries = 3;
+    let retries = 5;
     while (retries > 0) {
       try {
         if (!createOrderDto.order_number) {
@@ -1205,6 +1214,9 @@ export class OrdersService {
                       (item as any).sale_quantity != null
                         ? new Prisma.Decimal((item as any).sale_quantity)
                         : null,
+                    // QUI-1096 — unidad del precio ("kg") para la reimpresión.
+                    price_unit_code_snapshot:
+                      item.price_unit_code?.trim() || null,
                     item_type: itemType,
                     cost_price: item.product_id
                       ? await resolveCostPrice(
@@ -1300,23 +1312,20 @@ export class OrdersService {
           ? { ...order, stock_warnings: stockWarnings }
           : order;
       } catch (error) {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2002'
-        ) {
-          // Check if the unique constraint failure is indeed on order_number
-          const target = error.meta?.target as string[];
-          if (Array.isArray(target) && target.includes('order_number')) {
-            retries--;
-            if (retries === 0) {
-              throw new ConflictException(
-                'Failed to generate unique order number after multiple attempts',
-              );
-            }
-            // Reset order_number to null so it gets regenerated in the next iteration
-            createOrderDto.order_number = undefined;
-            continue;
+        // Check if the unique constraint failure is indeed on order_number
+        if (isOrderNumberUniqueViolation(error)) {
+          retries--;
+          if (retries === 0) {
+            throw new ConflictException(
+              'Failed to generate unique order number after multiple attempts',
+            );
           }
+          // Reset order_number to null so it gets regenerated in the next iteration
+          createOrderDto.order_number = undefined;
+          // QUI-966: concurrent creators compute the same max+1; a random pause
+          // spreads them so the retry does not collide again.
+          await new Promise((resolve) => setTimeout(resolve, 20 + Math.floor(Math.random() * 80)));
+          continue;
         }
         throw error;
       }
@@ -1834,9 +1843,23 @@ export class OrdersService {
       scheduled_end: Date | null;
       fulfillment_type: string | null;
     } | null;
+    state?: string | null;
+    closed_sale_schedulable?: boolean;
   }): Promise<void> {
     const schedule = order.fulfillment_schedule ?? null;
     delete order.fulfillment_schedule;
+    // QUI-1012 (P1): whether a closed sale is a counter sale never delivered,
+    // so «Programar entrega» shows. Only read for an unscheduled `finished`.
+    order.closed_sale_schedulable = false;
+    if (!schedule && order.state === 'finished' && order.store_id) {
+      order.closed_sale_schedulable = isUndeliveredTillSale(
+        await loadClosedSaleTrace(
+          this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
+          order.id,
+          order.store_id,
+        ),
+      );
+    }
     // Aviso "Programado para …" del detalle: la programación es 1:1 por orden
     // (no por línea). Aditivo; la UI formatea la hora en la zona de la tienda.
     order.scheduled_fulfillment = schedule
@@ -2475,9 +2498,15 @@ export class OrdersService {
       ? await this.loadServiceSessionSummary((order as any).store_id, (order as any).service_session_id)
       : null;
 
+    const forced_transition = await this.loadForcedTransition(
+      order.id,
+      order.internal_notes,
+    );
+
     return {
       ...order,
       service_session,
+      forced_transition,
       payments: (order.payments ?? []).map((p: any) => ({
         ...p,
         financial_account_id: p.financial_account_id ?? null,
@@ -2504,6 +2533,68 @@ export class OrdersService {
       available_actions,
     };
   }
+
+  /**
+   * QUI-578 — última transición del carril forzado (`forceOrderState`), tipada
+   * para que el detalle no interprete `internal_notes`. Suma el nombre de quien
+   * la hizo; si el usuario ya no existe, `user_name` queda en null.
+   *
+   * `users` no tiene scope y `user_id` sale de `internal_notes` (texto que el
+   * cliente puede escribir), así que la búsqueda se limita a la organización
+   * del contexto: un id de otra organización devuelve `user_name: null` y no
+   * filtra nombres entre tenants.
+   */
+  private async loadForcedTransition(orderId: number, internalNotes: string | null) {
+    const resolved = await this.resolveForcedTransition(orderId, internalNotes);
+    if (!resolved) return null;
+    const { actor_label, ...trace } = resolved;
+    // Forzado leído del historial inmutable: el nombre congelado en el evento
+    // manda (renombrar o borrar el usuario después no lo cambia).
+    if (actor_label) return { ...trace, user_name: actor_label };
+    const organizationId = RequestContextService.getContext()?.organization_id;
+    const user =
+      trace.user_id && organizationId
+        ? await this.prisma.users.findFirst({
+            where: { id: trace.user_id, organization_id: organizationId },
+            select: { first_name: true, last_name: true },
+          })
+        : null;
+    const user_name = user
+      ? [user.first_name, user.last_name].filter(Boolean).join(' ').trim() || null
+      : null;
+    return { ...trace, user_name };
+  }
+  /**
+   * Historial de auditoría inmutable — la insignia lee el último
+   * `state_forced` con `forced: true` de `order_events` (append-only), así que
+   * editar `internal_notes` o hacer otro cambio manual legal ya no la borra.
+   * Las órdenes forzadas antes de este cambio no tienen ese evento: para ellas
+   * se usa la traza que ya existía en `internal_notes` (dato real, no
+   * inventado).
+   */
+  private async resolveForcedTransition(
+    orderId: number,
+    internalNotes: string | null,
+  ): Promise<(OrderForcedTransition & { actor_label?: string | null }) | null> {
+    const event = await this.orderHistoryService?.findLatestForced(orderId);
+    if (event) {
+      const payload = (event.payload ?? {}) as Record<string, unknown>;
+      const reason = typeof payload.reason === 'string' && payload.reason.trim()
+        ? payload.reason
+        : null;
+      return {
+        from: event.from_state ?? '',
+        to: event.to_state ?? '',
+        forced: true,
+        reason,
+        user_id: event.actor_user_id ?? null,
+        at: event.created_at ? new Date(event.created_at).toISOString() : null,
+        actor_label: event.actor_label ?? null,
+      };
+    }
+    return getOrderForcedTransition(internalNotes);
+  }
+
 
   /**
    * Resumen de la atención de estación de servicio dueña de una orden SVC, el
@@ -3406,7 +3497,10 @@ export class OrdersService {
           }
           data = { ...data, grand_total: nextGrandTotal };
         }
-        return tx.orders.update({
+        // Historial de auditoría: foto antes del write, diff y eventos en la
+        // MISMA transacción (si el write hace rollback, el evento no existe).
+        const auditBefore = await this.orderHistoryService?.snapshot(tx, id, { lock: true });
+        const written = await tx.orders.update({
         where: { id },
         data: {
           ...data,
@@ -3467,6 +3561,15 @@ export class OrdersService {
           },
         },
       });
+        await this.orderHistoryService?.recordChanges(tx, {
+          orderId: id,
+          storeId: order.store_id,
+          organizationId:
+            RequestContextService.getContext()?.organization_id ?? null,
+          before: auditBefore ?? null,
+          origin: 'order_update',
+        });
+        return written;
       }, serviceOrderTxOptions(order.service_session_id));
     } catch (error) {
       // Release-854 follow-up paso 1 — compensación: el borrador ya tiene
@@ -4262,6 +4365,9 @@ export class OrdersService {
       // `updateOrderFromEditor`); si queda duplicado en dos sitios,
       // vuelve a divergir como ya pasó (Round 3 minor #15).
       const updateProductsById = await assertVariantRequiredForPrepared(tx, dto.items);
+      // Historial de auditoría: foto previa; el diff se escribe al final de
+      // esta misma transacción.
+      const auditBefore = await this.orderHistoryService?.snapshot(tx, id, { lock: true });
 
       // Release old reservations before deleting items
       const existingOrder = await tx.orders.findUnique({
@@ -4708,6 +4814,15 @@ export class OrdersService {
             )) continue;
         await this.reserveOrderItemStrict(item, id, order.store_id, undefined, tx, allowOversell);
       }
+
+      await this.orderHistoryService?.recordChanges(tx, {
+        orderId: id,
+        storeId: order.store_id,
+        organizationId:
+          RequestContextService.getContext()?.organization_id ?? null,
+        before: auditBefore ?? null,
+        origin: 'order_items_update',
+      });
 
       // Return updated order with all includes
       return tx.orders.findFirst({
@@ -5821,6 +5936,10 @@ export class OrdersService {
         : { status: 'free' };
 
     const result = await this.prisma.$transaction(async (tx) => {
+      // Historial de auditoría: foto previa a cualquier write del editor.
+      const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId, {
+        lock: true,
+      });
       await consumeApproval(tx, discountGate);
       // 13-pre) ERR-07 / DB-14 — invariante "prepared + variantes exige
       //        variante". Mismo helper que `create` y `updateOrderItems`:
@@ -5965,6 +6084,7 @@ export class OrdersService {
           cost_price?: Prisma.Decimal | number | null;
           sale_unit_code_snapshot?: string | null;
           sale_quantity_snapshot?: Prisma.Decimal | number | null;
+          price_unit_code_snapshot?: string | null;
           catalog_unit_price?: Prisma.Decimal | number | null;
           catalog_final_price?: Prisma.Decimal | number | null;
           kitchen_ticket_items?: unknown;
@@ -6070,7 +6190,7 @@ export class OrdersService {
           const mergedSerialNumbers = previous?.serial_numbers ?? null;
           const mergedSerialIds = previous?.serial_ids ?? null;
           // El DTO no expone `cost_price` / `sale_unit_code_snapshot` /
-          // `sale_quantity_snapshot` / `catalog_*`; se preservan desde la fila
+          // `sale_quantity_snapshot` / `price_unit_code_snapshot` / `catalog_*`; se preservan desde la fila
           // previa para que la edición no destruya snapshots históricos
           // (costeo, UoM, ticket, reporte).
           const mergedCost =
@@ -6082,6 +6202,10 @@ export class OrdersService {
           const mergedSaleQty =
             previous?.sale_quantity_snapshot !== undefined
               ? previous.sale_quantity_snapshot
+              : null;
+          const mergedPriceUnit =
+            previous?.price_unit_code_snapshot !== undefined
+              ? previous.price_unit_code_snapshot
               : null;
           const mergedCatalogUnit =
             previous?.catalog_unit_price !== undefined
@@ -6130,6 +6254,7 @@ export class OrdersService {
             // UoM de venta snapshot (mismo comportamiento que `create`).
             sale_unit_code_snapshot: mergedSaleUnit as any,
             sale_quantity_snapshot: mergedSaleQty as any,
+            price_unit_code_snapshot: mergedPriceUnit,
             // Campos fusionados — KDS, seriales, inventario consumido.
             skip_kds: mergedSkipKds as any,
             ...(lineDestination?.destination
@@ -6732,6 +6857,17 @@ export class OrdersService {
           },
         });
       }
+
+      // Historial de auditoría: campos e ítems que cambió el editor, en la
+      // misma transacción.
+      await this.orderHistoryService?.recordChanges(tx, {
+        orderId,
+        storeId,
+        organizationId: context?.organization_id ?? null,
+        before: auditBefore ?? null,
+        origin: 'order_editor',
+        actorUserId: userId || null,
+      });
 
       // 13h) Hidratar respuesta completa dentro de la misma transacción.
       const hydrated = await tx.orders.findFirst({
@@ -7585,6 +7721,34 @@ export class OrdersService {
     const byDate = (a: { created_at: unknown }, b: { created_at: unknown }) =>
       time(a.created_at) - time(b.created_at);
 
+    // `audit_logs` de la orden (rama legacy y su prefijo en órdenes previas
+    // al historial inmutable). `before` limita a lo anterior al primer evento.
+    const loadAuditLogs = (before?: Date) =>
+      this.prisma.audit_logs.findMany({
+        where: {
+          resource: 'orders',
+          resource_id: orderId,
+          action: {
+            notIn: ['VIEW', 'SEARCH', 'view', 'search'],
+          },
+          ...(before ? { created_at: { lt: before } } : {}),
+        },
+        include: {
+          users: {
+            select: {
+              id: true,
+              first_name: true,
+              last_name: true,
+              email: true,
+              avatar_url: true,
+            },
+          },
+        },
+        orderBy: {
+          created_at: 'desc',
+        },
+      });
+
     if (this.orderHistoryService) {
       const events = await this.orderHistoryService.listForOrder(orderId);
       if (events.length > 0) {
@@ -7616,13 +7780,21 @@ export class OrdersService {
             event_type: evt.event_type,
             from_state: evt.from_state,
             to_state: evt.to_state,
-            actor: evt.users
-              ? {
-                  user_id: evt.users.id,
-                  name: `${evt.users.first_name ?? ''} ${evt.users.last_name ?? ''}`.trim(),
-                }
-              : null,
+            // El nombre congelado en el evento (`actor_label`, inmutable)
+            // manda: el historial no cambia si el usuario se renombra o se
+            // borra. El nombre vivo solo cubre filas sin etiqueta.
+            actor:
+              evt.actor_label || evt.users
+                ? {
+                    user_id: evt.actor_user_id ?? evt.users?.id ?? null,
+                    name:
+                      evt.actor_label ??
+                      `${evt.users?.first_name ?? ''} ${evt.users?.last_name ?? ''}`.trim(),
+                    type: evt.actor_type ?? null,
+                  }
+                : null,
             actor_source: evt.actor_source,
+            actor_type: evt.actor_type ?? null,
             payment_id: evt.payment_id,
             order_item_id: evt.order_item_id,
             amount: evt.amount,
@@ -7641,39 +7813,24 @@ export class OrdersService {
               !(row.kind === 'applied' && row.payment_id != null && annotated.has(row.payment_id)),
           ),
         );
+        // Orden anterior al historial inmutable (sin `order_created`): su
+        // historial previo vive solo en `audit_logs`. Se antepone lo anterior
+        // al primer evento para no perderlo al editarla ahora (sin duplicar).
+        const priorAudit = events.some((evt) => evt.event_type === 'order_created')
+          ? []
+          : (
+              await loadAuditLogs(
+                new Date(Math.min(...events.map((evt) => time(evt.created_at)))),
+              )
+            ).map((log) => legacyAuditTimelineEvent(log));
         return {
           legacy: false,
-          events: [...mapped, ...depositEvents].sort(byDate),
+          events: [...priorAudit, ...mapped, ...depositEvents].sort(byDate),
         };
       }
     }
 
-    // Fetch audit logs for this order
-    // Note: StorePrismaService might scope this, but audit_logs are usually queried via findMany
-    // We explicitly filter by resource and resourceId
-    const logs = await this.prisma.audit_logs.findMany({
-      where: {
-        resource: 'orders',
-        resource_id: orderId,
-        action: {
-          notIn: ['VIEW', 'SEARCH', 'view', 'search'],
-        },
-      },
-      include: {
-        users: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            email: true,
-            avatar_url: true,
-          },
-        },
-      },
-      orderBy: {
-        created_at: 'desc',
-      },
-    });
+    const logs = await loadAuditLogs();
 
     // Rama legacy: no hay `payment_registered`, el sintético se mantiene.
     const depositEvents = toDepositEvents(depositRows);
@@ -8779,4 +8936,30 @@ export class OrdersService {
     // (`resolveDeclaredTaxCategories` → `ORD_ITEM_TAX_CATEGORY_UNRESOLVABLE_001`).
     return undefined;
   }
+}
+
+/**
+ * QUI-966: P2002 on `orders.order_number` (`orders_store_id_order_number_key`).
+ * With the pg driver adapter the constraint arrives in
+ * `meta.driverAdapterError.cause.constraint` instead of `meta.target`.
+ */
+export function isOrderNumberUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as {
+    code?: unknown;
+    message?: unknown;
+    meta?: {
+      target?: unknown;
+      constraint?: unknown;
+      driverAdapterError?: { cause?: { constraint?: unknown } };
+    };
+  };
+  if (e.code !== 'P2002') return false;
+  const named = JSON.stringify([
+    e.meta?.target,
+    e.meta?.constraint,
+    e.meta?.driverAdapterError?.cause?.constraint,
+  ]);
+  if (named.includes('order_number')) return true;
+  return typeof e.message === 'string' && e.message.includes('order_number');
 }

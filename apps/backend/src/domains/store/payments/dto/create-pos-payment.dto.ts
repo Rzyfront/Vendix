@@ -212,6 +212,14 @@ export class PosOrderItemDto {
   @Type(() => Number)
   sale_quantity?: number;
 
+  // QUI-1096 — unidad en la que está expresado el precio ("kg" aunque la
+  // línea se pesara en "g"). Se guarda como snapshot para que la reimpresión
+  // diga "$25.000/kg" igual que el tiquete original.
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  price_unit_code?: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(500)
@@ -359,8 +367,8 @@ export class CreatePosPaymentDto {
   /**
    * QUI-737 (B.4) — Alias de venta rápida retail (POST /store/payments/pos, el
    * camino real que Pollo Árabe más usa). ADR-8: `customer_alias` explícito;
-   * los campos muertos `customer_name/email/phone` de abajo quedan como están
-   * (no se cablean — deuda con ticket propio). Mutuamente excluyente con
+   * `customer_name` y `customer_phone` de abajo están obsoletos (QUI-743);
+   * `customer_email` sigue vivo (metadata de Wompi). Mutuamente excluyente con
    * `customer_id` (CHECK orders_customer_xor_alias). `@Transform` colapsa
    * string en blanco a `undefined`.
    */
@@ -372,6 +380,13 @@ export class CreatePosPaymentDto {
   )
   customer_alias?: string;
 
+  /**
+   * @deprecated QUI-743 (2026-12-06). Accepted and ignored: the sale takes the
+   * customer from `customer_id` and the walk-in label from `customer_alias`;
+   * nothing persists this value. Kept only so installed clients that still
+   * send it (mobile POS) do not get a 400 from `forbidNonWhitelisted`.
+   * Remove once no supported client sends it.
+   */
   @IsOptional()
   @IsString()
   @MaxLength(255)
@@ -382,6 +397,10 @@ export class CreatePosPaymentDto {
   @MaxLength(255)
   customer_email?: string;
 
+  /**
+   * @deprecated QUI-743 (2026-12-06). Accepted and ignored; nothing persists
+   * this value (see `customer_name`). Remove once no supported client sends it.
+   */
   @IsOptional()
   @IsString()
   @MaxLength(20)

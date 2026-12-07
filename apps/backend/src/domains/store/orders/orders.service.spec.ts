@@ -144,7 +144,7 @@ describe('OrdersService', () => {
     shipping_methods: { findFirst: jest.fn() },
     shipping_rates: { findFirst: jest.fn() },
     addresses: { findFirst: jest.fn() },
-    users: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
     stores: { findFirst: jest.fn(), findUnique: jest.fn() },
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1067,6 +1067,191 @@ describe('OrdersService', () => {
       });
       expect(result.payments).toMatchObject(payments);
     });
+
+    const forcedNotes = (forced: boolean, user_id: number) =>
+      JSON.stringify({
+        notes: '',
+        _flow_metadata: {
+          forced_transition: {
+            from: 'processing', to: 'shipped', forced,
+            reason: 'Transición manual desde la gestión de órdenes',
+            user_id, at: '2026-07-30T10:00:00.000Z',
+          },
+        },
+      });
+
+    it('QUI-578: expone la transición forzada tipada con el nombre de quien la hizo', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 11, state: 'shipped', order_items: [], payments: [],
+        internal_notes: forcedNotes(true, 42),
+      });
+      mockPrismaService.users.findFirst.mockResolvedValueOnce({ first_name: 'Ana', last_name: 'Lopez' });
+
+      const result = await service.findOne(11);
+      ctxSpy.mockRestore();
+
+      expect(result.forced_transition).toEqual({
+        from: 'processing', to: 'shipped', forced: true,
+        reason: 'Transición manual desde la gestión de órdenes',
+        user_id: 42, user_name: 'Ana Lopez', at: '2026-07-30T10:00:00.000Z',
+      });
+      expect(mockPrismaService.users.findFirst).toHaveBeenCalledWith({
+        where: { id: 42, organization_id: 1 },
+        select: { first_name: true, last_name: true },
+      });
+      expect(mockPrismaService.users.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('QUI-578: un user_id de otra organización devuelve user_name null', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      mockPrismaService.users.findFirst.mockReset();
+      // El usuario 999 es de otra organización: el filtro por organización no lo encuentra.
+      mockPrismaService.users.findFirst.mockResolvedValueOnce(null);
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 13, state: 'shipped', order_items: [], payments: [],
+        internal_notes: forcedNotes(true, 999),
+      });
+
+      const result = await service.findOne(13);
+      ctxSpy.mockRestore();
+
+      expect(mockPrismaService.users.findFirst).toHaveBeenCalledWith({
+        where: { id: 999, organization_id: 1 },
+        select: { first_name: true, last_name: true },
+      });
+      expect(result.forced_transition).toMatchObject({ user_id: 999, user_name: null });
+    });
+
+    it('QUI-578: sin organización en el contexto no consulta usuarios', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: 1 } as any);
+      mockPrismaService.users.findFirst.mockReset();
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 14, state: 'shipped', order_items: [], payments: [],
+        internal_notes: forcedNotes(true, 42),
+      });
+
+      const result = await service.findOne(14);
+      ctxSpy.mockRestore();
+
+      expect(mockPrismaService.users.findFirst).not.toHaveBeenCalled();
+      expect(result.forced_transition).toMatchObject({ user_id: 42, user_name: null });
+    });
+
+    it('QUI-578: una traza con forced=false se expone sin romper el detalle', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      mockPrismaService.users.findFirst.mockResolvedValueOnce({ first_name: 'Ana', last_name: null });
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 15, state: 'processing', order_items: [], payments: [],
+        internal_notes: forcedNotes(false, 42),
+      });
+
+      const result = await service.findOne(15);
+      ctxSpy.mockRestore();
+
+      expect(result.forced_transition).toMatchObject({ forced: false, user_name: 'Ana' });
+      expect(result.id).toBe(15);
+    });
+
+    it('Historial inmutable: la insignia sale del último state_forced aunque las notas se hayan editado', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      const findLatestForced = jest.fn().mockResolvedValue({
+        from_state: 'cancelled',
+        to_state: 'processing',
+        actor_user_id: 42,
+        payload: { forced: true, reason: 'Reabrir venta', origin: 'force_state' },
+        created_at: new Date('2026-12-06T13:00:00.000Z'),
+      });
+      (service as any).orderHistoryService = { findLatestForced };
+      mockPrismaService.users.findFirst.mockResolvedValueOnce({ first_name: 'Ana', last_name: 'Lopez' });
+      // El operador reescribió internal_notes con texto plano: la traza vieja ya no está.
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 16, state: 'processing', order_items: [], payments: [],
+        internal_notes: 'Nota nueva escrita a mano',
+      });
+
+      const result = await service.findOne(16);
+      ctxSpy.mockRestore();
+      (service as any).orderHistoryService = undefined;
+
+      expect(findLatestForced).toHaveBeenCalledWith(16);
+      expect(result.forced_transition).toEqual({
+        from: 'cancelled', to: 'processing', forced: true,
+        reason: 'Reabrir venta', user_id: 42, user_name: 'Ana Lopez',
+        at: '2026-12-06T13:00:00.000Z',
+      });
+    });
+
+    it('Historial inmutable: la insignia muestra el nombre congelado en el evento aunque el usuario se haya borrado', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      (service as any).orderHistoryService = {
+        findLatestForced: jest.fn().mockResolvedValue({
+          from_state: 'shipped',
+          to_state: 'created',
+          actor_user_id: null, // usuario borrado: la FK lo anuló
+          actor_label: 'Ana Lopez',
+          payload: { forced: true, reason: 'Desatascar', origin: 'force_state' },
+          created_at: new Date('2026-12-06T13:00:00.000Z'),
+        }),
+      };
+      mockPrismaService.users.findFirst.mockClear();
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 18, state: 'created', order_items: [], payments: [], internal_notes: null,
+      });
+
+      const result = await service.findOne(18);
+      ctxSpy.mockRestore();
+      (service as any).orderHistoryService = undefined;
+
+      expect(result.forced_transition).toEqual({
+        from: 'shipped', to: 'created', forced: true,
+        reason: 'Desatascar', user_id: null, user_name: 'Ana Lopez',
+        at: '2026-12-06T13:00:00.000Z',
+      });
+      expect(mockPrismaService.users.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('Historial inmutable: sin state_forced en el historial usa la traza previa (órdenes viejas)', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: 1 } as any);
+      (service as any).orderHistoryService = { findLatestForced: jest.fn().mockResolvedValue(null) };
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 17, state: 'shipped', order_items: [], payments: [],
+        internal_notes: forcedNotes(true, 42),
+      });
+
+      const result = await service.findOne(17);
+      ctxSpy.mockRestore();
+      (service as any).orderHistoryService = undefined;
+
+      expect(result.forced_transition).toMatchObject({ from: 'processing', to: 'shipped', forced: true });
+    });
+
+    it('QUI-578: forced_transition es null sin traza y no consulta usuarios', async () => {
+      mockPrismaService.users.findFirst.mockClear();
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 12, state: 'processing', order_items: [], payments: [],
+        internal_notes: 'Nota escrita a mano',
+      });
+
+      const result = await service.findOne(12);
+
+      expect(result.forced_transition).toBeNull();
+      expect(mockPrismaService.users.findFirst).not.toHaveBeenCalled();
+    });
   });
 
   describe('findOne — retención sufrida (M1)', () => {
@@ -1977,6 +2162,20 @@ describe('OrdersService', () => {
     it('returns legacy:false with events mapped only from order_events when the order has any', async () => {
       const listForOrder = jest.fn().mockResolvedValue([
         {
+          id: 0,
+          event_type: 'order_created',
+          from_state: null,
+          to_state: 'created',
+          actor_user_id: 5,
+          actor_source: 'http',
+          payment_id: null,
+          order_item_id: null,
+          amount: null,
+          payload: { channel: 'pos' },
+          created_at: new Date('2026-01-01T09:59:00Z'),
+          users: { id: 5, first_name: 'Ana', last_name: 'Lopez' },
+        },
+        {
           id: 1,
           event_type: 'state_changed',
           from_state: 'created',
@@ -2005,7 +2204,10 @@ describe('OrdersService', () => {
           users: null,
         },
       ]);
-      (service as any).orderHistoryService = { listForOrder };
+      (service as any).orderHistoryService = {
+        listForOrder,
+        findLatestForced: jest.fn().mockResolvedValue(null),
+      };
 
       const result = await service.getTimeline(700);
 
@@ -2013,12 +2215,13 @@ describe('OrdersService', () => {
       expect(mockPrismaService.audit_logs.findMany).not.toHaveBeenCalled();
       expect(result.legacy).toBe(false);
       expect(result.events).toEqual([
+        expect.objectContaining({ id: 0, event_type: 'order_created' }),
         expect.objectContaining({
           id: 1,
           event_type: 'state_changed',
           from_state: 'created',
           to_state: 'processing',
-          actor: { user_id: 5, name: 'Ana Lopez' },
+          actor: { user_id: 5, name: 'Ana Lopez', type: null },
           actor_source: 'http',
         }),
         expect.objectContaining({
@@ -2033,9 +2236,118 @@ describe('OrdersService', () => {
       ]);
     });
 
+    it('el actor sale de la etiqueta congelada (actor_label) aunque el usuario se renombre o se borre', async () => {
+      const event = (over: Record<string, unknown>) => ({
+        event_type: 'state_changed', from_state: 'created', to_state: 'processing',
+        actor_source: 'http', payment_id: null, order_item_id: null, amount: null,
+        payload: null, created_at: new Date('2026-01-01T10:00:00Z'), ...over,
+      });
+      (service as any).orderHistoryService = {
+        listForOrder: jest.fn().mockResolvedValue([
+          event({ id: 0, event_type: 'order_created', to_state: 'created', from_state: null,
+            actor_user_id: 5, actor_label: 'Ana Lopez', actor_type: 'user',
+            users: { id: 5, first_name: 'Ana María', last_name: 'Gómez' } }),
+          event({ id: 1, actor_user_id: null, actor_label: 'Luis Cliente', actor_type: 'customer', users: null }),
+          event({ id: 2, actor_user_id: null, actor_label: null, actor_type: 'system', actor_source: 'webhook', users: null }),
+        ]),
+        findLatestForced: jest.fn().mockResolvedValue(null),
+      };
+
+      const result = await service.getTimeline(700);
+
+      expect(result.events).toEqual([
+        expect.objectContaining({ id: 0, actor: { user_id: 5, name: 'Ana Lopez', type: 'user' }, actor_type: 'user' }),
+        expect.objectContaining({ id: 1, actor: { user_id: null, name: 'Luis Cliente', type: 'customer' }, actor_type: 'customer' }),
+        expect.objectContaining({ id: 2, actor: null, actor_type: 'system' }),
+      ]);
+    });
+
+    it('prepends prior audit_logs for an order older than the immutable history (no order_created)', async () => {
+      const firstEventAt = new Date('2026-01-01T10:00:00Z');
+      const listForOrder = jest.fn().mockResolvedValue([
+        {
+          id: 1,
+          event_type: 'order_updated',
+          from_state: null,
+          to_state: null,
+          actor_user_id: 5,
+          actor_source: 'http',
+          payment_id: null,
+          order_item_id: null,
+          amount: null,
+          payload: { changes: [] },
+          created_at: firstEventAt,
+          users: { id: 5, first_name: 'Ana', last_name: 'Lopez' },
+        },
+      ]);
+      (service as any).orderHistoryService = {
+        listForOrder,
+        findLatestForced: jest.fn().mockResolvedValue(null),
+      };
+      mockPrismaService.audit_logs.findMany.mockResolvedValue([
+        {
+          id: 21,
+          action: 'UPDATE',
+          old_values: { state: 'created' },
+          new_values: { state: 'processing' },
+          users: null,
+          created_at: new Date('2025-06-01T00:00:00Z'),
+        },
+        {
+          id: 20,
+          action: 'CREATE',
+          old_values: null,
+          new_values: { state: 'created' },
+          users: { id: 7, first_name: 'Luis', last_name: null },
+          created_at: new Date('2025-05-01T00:00:00Z'),
+        },
+      ]);
+
+      const result = await service.getTimeline(700);
+
+      expect(mockPrismaService.audit_logs.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            resource: 'orders',
+            resource_id: 700,
+            created_at: { lt: firstEventAt },
+          }),
+        }),
+      );
+      expect(result.legacy).toBe(false);
+      expect(result.events).toEqual([
+        expect.objectContaining({
+          id: 'audit-log-20',
+          event_type: 'legacy_audit',
+          to_state: 'created',
+          actor: { user_id: 7, name: 'Luis' },
+          actor_source: 'http',
+          payload: {
+            audit_log: {
+              action: 'CREATE',
+              old_values: null,
+              new_values: { state: 'created' },
+            },
+          },
+        }),
+        expect.objectContaining({
+          id: 'audit-log-21',
+          event_type: 'legacy_audit',
+          from_state: 'created',
+          to_state: 'processing',
+          actor: null,
+          actor_source: 'system',
+        }),
+        expect.objectContaining({ id: 1, event_type: 'order_updated' }),
+      ]);
+    });
+
     it('falls back to legacy audit_logs output (unchanged) when the order has no order_events', async () => {
       const listForOrder = jest.fn().mockResolvedValue([]);
-      (service as any).orderHistoryService = { listForOrder };
+      (service as any).orderHistoryService = {
+        listForOrder,
+        findLatestForced: jest.fn().mockResolvedValue(null),
+      };
       const legacyLogs = [
         {
           id: 10,

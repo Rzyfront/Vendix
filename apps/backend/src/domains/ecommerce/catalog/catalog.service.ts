@@ -46,6 +46,7 @@ import {
   scoreTokens,
 } from '@common/utils/search-score.util';
 import { PosSearchPathService } from '../../store/settings/pos-smart-search/pos-search-path.service';
+import { resolveComboAvailability } from '../../store/inventory/shared/helpers/combo-availability.helper';
 
 /**
  * D.3 — Set de recall del buscador público: PARIDAD con el OR legacy
@@ -294,6 +295,12 @@ export class CatalogService {
           },
         ],
       });
+      // QUI-432: a combo passes the filter above through
+      // `track_inventory = false`; hide it when its components are short.
+      const soldOutComboIds = await this.resolveSoldOutComboIds(store_id);
+      if (soldOutComboIds.length) {
+        andFilters.push({ id: { notIn: soldOutComboIds } });
+      }
     }
 
     if (andFilters.length > 0) {
@@ -1359,7 +1366,68 @@ export class CatalogService {
       .map((p) => Number(p?.id))
       .filter((id) => Number.isFinite(id));
     if (ids.length === 0) return new Map();
+    await this.hydrateComboAvailability(storeId, products);
     return this.menuAvailabilityChecker.getAvailabilityMap(storeId, ids);
+  }
+
+  /**
+   * QUI-432 — a combo outside a restaurant sells the stock of the products it
+   * includes, so the card and the detail show how many WHOLE combos those
+   * components allow (`__combo_available`). Combos whose components do not
+   * track inventory, restaurant combos and regular products are untouched.
+   * Every caller of {@link resolveAvailabilityForProducts} maps right after, so
+   * hydrating here covers the listing, the search, the featured fill and the
+   * detail with one batch query.
+   */
+  private async hydrateComboAvailability(
+    storeId: number,
+    products: any[],
+  ): Promise<void> {
+    const comboIds = products
+      .filter((p) => p?.is_combo === true)
+      .map((p) => Number(p.id));
+    if (!comboIds.length) return;
+    const byCombo = await resolveComboAvailability(
+      this.prisma.withoutScope(),
+      storeId,
+      comboIds,
+    );
+    for (const product of products) {
+      const combo = byCombo.get(Number(product?.id));
+      if (combo && combo.available !== null) {
+        product.__combo_available = combo.available;
+      }
+    }
+  }
+
+  /** Combo stock hydrated by {@link hydrateComboAvailability}, if any. */
+  private comboAvailableOf(product: any): number | null {
+    return typeof product?.__combo_available === 'number'
+      ? product.__combo_available
+      : null;
+  }
+
+  /**
+   * QUI-432 — ids of the store's combos that cannot be sold right now (some
+   * tracked component short). The `in_stock` SQL filter lets every combo pass
+   * through `track_inventory = false`; these ids are excluded so a sold-out
+   * combo is hidden like any sold-out product.
+   */
+  private async resolveSoldOutComboIds(storeId: number): Promise<number[]> {
+    const db = this.prisma.withoutScope();
+    const combos: Array<{ id: number }> = await db.products.findMany({
+      where: { store_id: storeId, is_combo: true, state: 'active' },
+      select: { id: true },
+    });
+    if (!combos.length) return [];
+    const byCombo = await resolveComboAvailability(
+      db,
+      storeId,
+      combos.map((c) => c.id),
+    );
+    return [...byCombo]
+      .filter(([, combo]) => combo.available === 0)
+      .map(([id]) => id);
   }
 
   private async mapProductToResponse(
@@ -1373,7 +1441,10 @@ export class CatalogService {
     await this.hydrateDefaultSaleUnit(product);
 
     const variantCount = product._count?.product_variants || 0;
-    const effectiveTracking = this.resolveEffectiveTracking(product);
+    const comboAvailable = this.comboAvailableOf(product);
+    // QUI-432: a combo counts the whole combos its components allow.
+    const effectiveTracking =
+      comboAvailable !== null || this.resolveEffectiveTracking(product);
 
     // Stock del producto base se calcula sólo cuando NO hay variantes.
     // Si hay variantes, la disponibilidad real depende de cada variante y se
@@ -1385,7 +1456,11 @@ export class CatalogService {
     // Para listado: si tiene variantes, considerar disponible si cualquier
     // stock_level (incluyendo variantes) tiene unidades; si no, sólo base.
     const availableStockUnits =
-      variantCount > 0 ? totalLevelsAvailable : baseAvailable;
+      comboAvailable !== null
+        ? comboAvailable
+        : variantCount > 0
+          ? totalLevelsAvailable
+          : baseAvailable;
 
     // QUI-648 — cuando el producto se publica en una presentación, la vitrina
     // cuenta PAQUETES, no unidades: con 30 kg en bodega y un Bulto×50 no hay
@@ -1473,7 +1548,9 @@ export class CatalogService {
       is_available_now: availability?.is_available_now ?? true,
       next_available: availability?.next_available ?? null,
       effective_track_inventory: effectiveTracking,
-      track_inventory: product.track_inventory,
+      // QUI-432: the storefront reads `track_inventory` to decide «Agotado»
+      // and the quantity cap; a combo limited by its components is tracked.
+      track_inventory: comboAvailable !== null ? true : product.track_inventory,
       image_url: signed_image_url || null,
       brand: product.brands,
       categories:
@@ -1543,7 +1620,10 @@ export class CatalogService {
 
     const variants = await this.mapVariantsToResponse(product);
     const hasVariants = variants.length > 0;
-    const effectiveTracking = this.resolveEffectiveTracking(product);
+    const comboAvailable = this.comboAvailableOf(product);
+    // QUI-432: a combo counts the whole combos its components allow.
+    const effectiveTracking =
+      comboAvailable !== null || this.resolveEffectiveTracking(product);
 
     // Disponibilidad del producto:
     // - Con variantes: el frontend muestra variant pickers; el flag a nivel
@@ -1555,7 +1635,9 @@ export class CatalogService {
             sum + (typeof v.available_stock === 'number' ? v.available_stock : 0),
           0,
         )
-      : this.sumBaseProductStock(product);
+      : comboAvailable !== null
+        ? comboAvailable
+        : this.sumBaseProductStock(product);
 
     // Mismo desdoblamiento que la card (ver `mapProductToResponse`). El camino
     // con variantes nunca coexiste con presentación —un producto publicado en
@@ -1634,7 +1716,9 @@ export class CatalogService {
       is_available_now: availability?.is_available_now ?? true,
       next_available: availability?.next_available ?? null,
       effective_track_inventory: effectiveTracking,
-      track_inventory: product.track_inventory,
+      // QUI-432: the storefront reads `track_inventory` to decide «Agotado»
+      // and the quantity cap; a combo limited by its components is tracked.
+      track_inventory: comboAvailable !== null ? true : product.track_inventory,
       images: signed_images,
       image_url: signed_images[0]?.image_url || null,
       brand: product.brands,

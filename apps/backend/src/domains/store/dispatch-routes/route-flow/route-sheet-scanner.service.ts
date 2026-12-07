@@ -400,7 +400,12 @@ export class RouteSheetScannerService implements OnModuleInit {
     // Terminal stop states are already settled — re-liquidating them throws a
     // 400 ("La parada ya está 'delivered'"). The scan/confirm batch must be
     // idempotent and reconcile against the live state, so we skip them.
-    const TERMINAL_STATUSES = new Set(['delivered', 'rejected', 'released']);
+    const TERMINAL_STATUSES = new Set([
+      'delivered',
+      'partial',
+      'rejected',
+      'released',
+    ]);
 
     // `collected_amount` / `net` solo viajan con
     // `reason: 'short_payment_requires_decision'`, para que el operador vea
@@ -468,7 +473,10 @@ export class RouteSheetScannerService implements OnModuleInit {
 
       const reason = decision.reason?.trim() || '';
       const hasCollection = collected_amount > 0 || withholding > 0;
-      if (result !== 'delivered' && !reason) {
+      // 'delivered' and 'partial' receive goods (and may collect); only
+      // rejected/released need a reason and carry no collection.
+      const receivesGoods = result === 'delivered' || result === 'partial';
+      if (!receivesGoods && !reason) {
         invalid.push({
           stop_id: decision.stop_id,
           message: `Indica el motivo para ${result === 'rejected' ? 'rechazar' : 'liberar'} la parada.`,
@@ -480,7 +488,7 @@ export class RouteSheetScannerService implements OnModuleInit {
           message:
             'La orden ya está pagada: no se registra cobro sobre esta parada.',
         });
-      } else if (result !== 'delivered' && hasCollection) {
+      } else if (!receivesGoods && hasCollection) {
         invalid.push({
           stop_id: decision.stop_id,
           message: `Una parada ${result === 'rejected' ? 'rechazada' : 'liberada'} no registra cobro.`,
@@ -497,7 +505,7 @@ export class RouteSheetScannerService implements OnModuleInit {
       settleDto.result = result;
       settleDto.collected_amount = collected_amount;
       settleDto.payment_method =
-        result === 'delivered'
+        receivesGoods
           ? current.is_prepaid
             ? 'prepaid'
             : decision.payment_method
@@ -510,6 +518,10 @@ export class RouteSheetScannerService implements OnModuleInit {
       }
       settleDto.notes = decision.notes;
       if (result === 'rejected') settleDto.reason = reason;
+      // QUI-1127: forwarded as-is; the settle owns the partial rules. The AI
+      // never infers a partial delivery, the operator picks it in the review.
+      settleDto.partial_items = decision.partial_items;
+      settleDto.partial_collection_mode = decision.partial_collection_mode;
       items.push({ kind: 'settle', stop_id: decision.stop_id, dto: settleDto });
     }
 
@@ -665,8 +677,8 @@ export class RouteSheetScannerService implements OnModuleInit {
    *   delivered + covers net  → 'delivered'
    *   delivered + short pay   → null (sin derivación — requiere decisión humana)
    *
-   * Nunca devuelve `'partial'`: en ruta DSD el pago es total o no hay entrega, y
-   * `settleStop` rechaza ese resultado con `DISPATCH_ROUTE_PARTIAL_DISABLED`.
+   * Nunca devuelve `'partial'`: la IA no infiere una entrega parcial (QUI-1127);
+   * la elige el operador en la revisión y viaja como `result: 'partial'`.
    * Devolver `null` en el cobro corto es deliberado — ninguna de las dos salidas
    * automáticas es segura: `rejected` reversaría inventario de mercancía que ya
    * salió físicamente, y `delivered` moriría en el gate de monto de `settleStop`.

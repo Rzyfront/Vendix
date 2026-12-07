@@ -45,9 +45,58 @@ function buildProducts(count: number) {
   }));
 }
 
+/** Product fields the stock-row fixture translates (QUI-1086). */
+type StockSource = {
+  id: number;
+  store_id?: number;
+  state?: string;
+  stock_quantity?: number | null;
+  cost_price?: number | string | null;
+};
+
+/**
+ * QUI-1086: Info de Stock and Stock Bajo read quantities and values from
+ * stock_levels (+ cost layers), never from products.stock_quantity/cost_price.
+ * This fixture turns the legacy product fixtures into ONE stock row per
+ * product (location 1 of the product's store) with that quantity and that
+ * unit cost recorded, so the historical scenarios keep their meaning.
+ * A `null` quantity means "no stock row at all".
+ */
+function stockRowsFromProducts(products: readonly StockSource[]) {
+  return products
+    .filter((p) => p.stock_quantity !== null && p.stock_quantity !== undefined)
+    .map((p) => ({
+      location_id: 1,
+      product_id: p.id,
+      product_variant_id: null,
+      quantity_on_hand: Number(p.stock_quantity),
+      quantity_reserved: 0,
+      cost_per_unit:
+        p.cost_price === null || p.cost_price === undefined
+          ? null
+          : Number(p.cost_price),
+      inventory_locations: { id: 1, name: 'Bodega 1', store_id: p.store_id ?? 1 },
+      products: { state: p.state ?? 'active' },
+    }));
+}
+
 describe('InventoryAnalyticsService', () => {
   let service: InventoryAnalyticsService;
   let prisma: MockStorePrismaService;
+  /** stock_levels rows behind withoutScope() (see stockRowsFromProducts). */
+  let stockDataset: ReturnType<typeof stockRowsFromProducts>;
+  let stockLevelsFindMany: jest.Mock;
+
+  /** Backs the stock snapshot with the legacy product fixtures. */
+  function useStockOf(products: readonly StockSource[]) {
+    stockDataset = stockRowsFromProducts(products);
+  }
+
+  /** Same products for the catalog read and the stock snapshot. */
+  function mockProducts<T extends StockSource>(products: readonly T[]) {
+    prisma.products.findMany.mockResolvedValue(products);
+    useStockOf(products);
+  }
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -60,10 +109,28 @@ describe('InventoryAnalyticsService', () => {
       inventory_movements: { findMany: jest.fn(), count: jest.fn() },
       supplier_products: { findMany: jest.fn().mockResolvedValue([]) },
       $queryRaw: jest.fn().mockResolvedValue([]),
-      withoutScope: jest.fn().mockReturnValue({
-        $queryRaw: jest.fn().mockResolvedValue([]),
-      }),
+      withoutScope: jest.fn(),
     } as MockStorePrismaService;
+
+    // Store-filtered stock_levels read (the real one goes through
+    // withoutScope() with an explicit inventory_locations store filter).
+    stockDataset = [];
+    stockLevelsFindMany = jest.fn((args: any) =>
+      Promise.resolve(
+        stockDataset.filter(
+          (row) =>
+            row.inventory_locations.store_id ===
+              args?.where?.inventory_locations?.store_id &&
+            (args?.where?.products?.state === undefined ||
+              row.products.state === args.where.products.state),
+        ),
+      ),
+    );
+    prisma.withoutScope.mockReturnValue({
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      stock_levels: { findMany: stockLevelsFindMany },
+      inventory_cost_layers: { findMany: jest.fn().mockResolvedValue([]) },
+    });
 
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
       store_id: 1,
@@ -84,6 +151,7 @@ describe('InventoryAnalyticsService', () => {
   describe('getStockLevelsForExport (DATA-COMPLETE-7)', () => {
     it('returns the COMPLETE array (not a {data,meta} envelope) even past 100 rows, ignoring page/limit', async () => {
       prisma.products.findMany.mockResolvedValue(buildProducts(150));
+      useStockOf(buildProducts(150));
 
       // The frontend sends page+limit; the export reader must ignore them and
       // return every row instead of a paginated envelope or a 100-row cap.
@@ -104,6 +172,7 @@ describe('InventoryAnalyticsService', () => {
 
     it('honors the status filter but still returns a flat array', async () => {
       prisma.products.findMany.mockResolvedValue(buildProducts(150));
+      useStockOf(buildProducts(150));
 
       const result = await service.getStockLevelsForExport({
         status: 'out_of_stock',
@@ -117,6 +186,7 @@ describe('InventoryAnalyticsService', () => {
 
     it('regression: getStockLevels(page+limit) returns the {data,meta} envelope that broke the CSV export', async () => {
       prisma.products.findMany.mockResolvedValue(buildProducts(150));
+      useStockOf(buildProducts(150));
 
       const paged = await service.getStockLevels({
         page: 1,
@@ -134,7 +204,7 @@ describe('InventoryAnalyticsService', () => {
 
   describe('getLowStockForExport (QUI-545)', () => {
     it('returns ONLY products where stock_quantity <= reorder_point, with stock_value_at_risk = qty * cost_price rounded to 2 decimals', async () => {
-      prisma.products.findMany.mockResolvedValue([
+      mockProducts([
         {
           id: 1,
           name: 'Coca-Cola 350ml',
@@ -190,7 +260,7 @@ describe('InventoryAnalyticsService', () => {
     });
 
     it('returns a flat array (not the {data,meta} envelope that getLowStockAlerts produces with page+limit)', async () => {
-      prisma.products.findMany.mockResolvedValue([]);
+      mockProducts([]);
       const rows = await service.getLowStockForExport({} as any);
       expect(Array.isArray(rows)).toBe(true);
       expect((rows as any).data).toBeUndefined();
@@ -203,7 +273,7 @@ describe('InventoryAnalyticsService', () => {
       // `qty * cost` debe tolerarlo sin NaN ni excepciones, y reportar
       // `stock_value_at_risk = 0` para que el reporte no muestre $NaN o rompa
       // la suma del footer.
-      prisma.products.findMany.mockResolvedValue([
+      mockProducts([
         {
           id: 4,
           name: 'Muestra Gratis',
@@ -1493,7 +1563,7 @@ describe('InventoryAnalyticsService', () => {
     }
 
     it('emite stock_quantity, min_stock_level y stock_value_at_risk por fila', async () => {
-      prisma.products.findMany.mockResolvedValue(lowStockProducts());
+      mockProducts(lowStockProducts());
 
       const result = (await service.getLowStockAlerts({} as any)) as any;
       const rows = (
@@ -1517,7 +1587,7 @@ describe('InventoryAnalyticsService', () => {
     });
 
     it('ordena por nombre A-Z y Z-A cuando sort_by=name', async () => {
-      prisma.products.findMany.mockResolvedValue([
+      mockProducts([
         {
           id: 2, name: 'Zebra', sku: 'Z', product_images: [],
           stock_quantity: 1, cost_price: 10, min_stock_level: 5, reorder_point: 0,
@@ -1563,6 +1633,10 @@ describe('InventoryAnalyticsService', () => {
         );
       });
 
+      useStockOf([
+        { id: 1, stock_quantity: 1, cost_price: 10 },
+        { id: 2, stock_quantity: 1, cost_price: 10 },
+      ]);
       const rows = (await service.getLowStockAlerts({
         category_id: 7,
       } as any)) as any[];
@@ -1607,6 +1681,7 @@ describe('InventoryAnalyticsService', () => {
     // Real extension registration/scoping, then an adapter which applies Prisma
     // where/select/order/take, including the nested category projection.
     function installDataset(dataset: Product[]) {
+      useStockOf(dataset);
       const scoped = new StorePrismaService() as unknown as { createStoreQueryExtensions(): Extensions };
       const extensions = scoped.createStoreQueryExtensions();
       expect(extensions.products.findMany).toBeDefined();
@@ -1715,7 +1790,10 @@ describe('InventoryAnalyticsService', () => {
       expect((await service.getLowStockForExport({ category_id: 7 })).map(row => row.product_id)).toEqual([1]);
       jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 2, organization_id: 2, is_super_admin: false, is_owner: false });
       expect((await service.getLowStockForExport({ category_id: 7 })).map(row => row.product_id)).toEqual([2]);
-      expect(prisma.withoutScope).not.toHaveBeenCalled();
+      // QUI-1086: the stock snapshot goes through withoutScope() and reinstates
+      // the store explicitly on every read.
+      expect(stockLevelsFindMany.mock.calls.map(([args]) => args.where.inventory_locations))
+        .toEqual([{ organization_id: 1, store_id: 1 }, { organization_id: 2, store_id: 2 }]);
     });
 
     it('rejects both readers without a store before querying settings/products', async () => {
@@ -1727,4 +1805,151 @@ describe('InventoryAnalyticsService', () => {
     });
   });
 
+  // ==================== QUI-1086: INFO DE STOCK Y ALERTAS = RESUMEN ====================
+
+  describe('Info de Stock y Alertas de stock bajo use the Resumen universe (QUI-1086)', () => {
+    /**
+     * Catalog rows: stock_quantity and cost_price are deliberately WRONG so any
+     * figure derived from them fails the assertions.
+     */
+    const catalog = (id: number, reorder_point = 5) => ({
+      id,
+      store_id: 1,
+      name: `Producto ${id}`,
+      sku: `SKU-${id}`,
+      product_images: [],
+      product_categories: [],
+      stock_quantity: 777,
+      cost_price: 999,
+      min_stock_level: 0,
+      max_stock_level: 1000,
+      reorder_point,
+    });
+
+    const stock = (row: {
+      product_id: number;
+      location_id?: number;
+      product_variant_id?: number | null;
+      quantity_on_hand: number;
+      quantity_reserved?: number;
+      cost_per_unit?: number | null;
+    }) => ({
+      location_id: row.location_id ?? 1,
+      product_id: row.product_id,
+      product_variant_id: row.product_variant_id ?? null,
+      quantity_on_hand: row.quantity_on_hand,
+      quantity_reserved: row.quantity_reserved ?? 0,
+      cost_per_unit: row.cost_per_unit ?? null,
+      inventory_locations: {
+        id: row.location_id ?? 1,
+        name: `Bodega ${row.location_id ?? 1}`,
+        store_id: 1,
+      },
+      products: { state: 'active' },
+    });
+
+    /**
+     * Store 1 snapshot:
+     *  - P1: 3 units in bodega 1 (variant 10) + 1 in bodega 2 (variant 11) =
+     *    4 ≤ 5 → low stock, ONE SKU; valued by its cost layer (3 × 10) and by
+     *    its recorded unit cost (1 × 6) = 36; 2 reserved.
+     *  - P2: 20 units, unit cost 4 → in stock, value 80.
+     *  - P3: 2 units with NO cost layer nor unit cost → low stock, value 0,
+     *    flagged; never valued at the catalog cost_price (999).
+     *  - P4: tracked, no stock row in the store → out of stock.
+     */
+    function mockStore() {
+      prisma.products.findMany.mockResolvedValue([
+        catalog(1),
+        catalog(2),
+        catalog(3),
+        catalog(4),
+      ]);
+      const stockLevels = [
+        stock({ product_id: 1, product_variant_id: 10, quantity_on_hand: 3, quantity_reserved: 2 }),
+        stock({ product_id: 1, product_variant_id: 11, location_id: 2, quantity_on_hand: 1, cost_per_unit: 6 }),
+        stock({ product_id: 2, quantity_on_hand: 20, cost_per_unit: 4 }),
+        stock({ product_id: 3, quantity_on_hand: 2 }),
+      ];
+      prisma.withoutScope.mockReturnValue({
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        stock_levels: { findMany: jest.fn().mockResolvedValue(stockLevels) },
+        inventory_cost_layers: {
+          findMany: jest.fn().mockResolvedValue([
+            { product_id: 1, product_variant_id: 10, location_id: 1, quantity_remaining: 3, unit_cost: 10 },
+          ]),
+        },
+        inventory_valuation_snapshots: { findMany: jest.fn().mockResolvedValue([]) },
+      });
+    }
+
+    it('Info de Stock counts one SKU per product summing its variants and warehouses, from stock_levels, with the Resumen counts', async () => {
+      mockStore();
+      const rows = await service.getStockLevelsForExport({} as any);
+      const summary = await service.getInventorySummary({} as any);
+
+      const byId = new Map(rows.map((r) => [r.product_id, r]));
+      expect(rows).toHaveLength(4);
+      expect(byId.get(1)).toMatchObject({
+        quantity_on_hand: 4,
+        quantity_reserved: 2,
+        quantity_available: 2,
+        status: 'low_stock',
+      });
+      expect(byId.get(2)).toMatchObject({ quantity_on_hand: 20, status: 'in_stock' });
+      expect(byId.get(4)).toMatchObject({ quantity_on_hand: 0, status: 'out_of_stock' });
+
+      const low = rows.filter((r) => r.status === 'low_stock').length;
+      const out = rows.filter((r) => r.status === 'out_of_stock').length;
+      expect(low).toBe(summary.low_stock_count);
+      expect(out).toBe(summary.out_of_stock_count);
+      expect(rows.length).toBe(summary.total_sku_count);
+    });
+
+    it('Info de Stock values each product exactly like Valoración and flags products without a recorded cost instead of using the catalog cost', async () => {
+      mockStore();
+      const rows = await service.getStockLevelsForExport({} as any);
+      const valuation = await service.getInventoryValuation({} as any);
+      const byId = new Map(rows.map((r) => [r.product_id, r]));
+
+      expect(byId.get(1)).toMatchObject({ total_value: 36, cost_per_unit: 9, has_cost: true });
+      expect(byId.get(2)).toMatchObject({ total_value: 80, cost_per_unit: 4, has_cost: true });
+      expect(byId.get(3)).toMatchObject({ total_value: 0, cost_per_unit: 0, has_cost: false });
+      // Out of stock and never costed: nothing to value, no catalog price either.
+      expect(byId.get(4)).toMatchObject({ total_value: 0, cost_per_unit: 0, has_cost: false });
+
+      const infoTotal = rows.reduce((sum, r) => sum + r.total_value, 0);
+      expect(infoTotal).toBe(116);
+      expect(infoTotal).toBe(valuation.totals.total_value);
+    });
+
+    it('Alertas de stock bajo list exactly the Resumen low/out SKUs, valued with the stock snapshot and flagged without cost', async () => {
+      mockStore();
+      const rows = await service.getLowStockForExport({} as any);
+      const summary = await service.getInventorySummary({} as any);
+
+      expect(rows.map((r) => r.product_id)).toEqual([4, 3, 1]);
+      expect(rows.filter((r) => r.status === 'low_stock')).toHaveLength(summary.low_stock_count);
+      expect(rows.filter((r) => r.status === 'out_of_stock')).toHaveLength(summary.out_of_stock_count);
+
+      const byId = new Map(rows.map((r) => [r.product_id, r]));
+      expect(byId.get(1)).toMatchObject({ stock_quantity: 4, stock_value_at_risk: 36, has_cost: true });
+      expect(byId.get(3)).toMatchObject({ stock_quantity: 2, stock_value_at_risk: 0, has_cost: false });
+      expect(byId.get(4)).toMatchObject({ stock_quantity: 0, status: 'out_of_stock', has_cost: true });
+    });
+
+    it('both readers honor the warehouse filter like the Resumen', async () => {
+      mockStore();
+      await service.getStockLevelsForExport({ location_id: 2 } as any);
+      await service.getLowStockForExport({ location_id: 2 } as any);
+      const findMany = prisma.withoutScope.mock.results[0].value.stock_levels.findMany as jest.Mock;
+      expect(findMany).toHaveBeenCalledTimes(2);
+      for (const [args] of findMany.mock.calls) {
+        expect(args.where).toMatchObject({
+          location_id: 2,
+          inventory_locations: { organization_id: 1, store_id: 1 },
+        });
+      }
+    });
+  });
 });

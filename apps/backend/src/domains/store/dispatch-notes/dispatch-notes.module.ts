@@ -38,6 +38,7 @@ import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { PrintFormatsModule } from '../print-formats/print-formats.module';
 import { AiIngestModule } from '../../../common/ai-ingest/ai-ingest.module';
 import { ReceiptScanReaderService } from './receipt-scan-reader.service';
+import { ReturnReplacementService } from './return-replacement.service';
 
 @Module({
   imports: [
@@ -68,6 +69,8 @@ import { ReceiptScanReaderService } from './receipt-scan-reader.service';
     DispatchNoteFlowService,
     DispatchNumberGenerator,
     RouteNumberGenerator,
+    // QUI-1127 fase 2 — $0 replacement shipment from a partial-delivery return.
+    ReturnReplacementService,
     DispatchNoteEventsListener,
     // Bug C — recomputes orders.dispatch_fulfillment on confirm/deliver/void
     // so a fully-remitida order stops showing as despachable.
@@ -81,6 +84,11 @@ import { ReceiptScanReaderService } from './receipt-scan-reader.service';
   ],
   exports: [
     DispatchNotesService,
+    // QUI-1127: the route partial-delivery settle numbers the customer-return
+    // note it creates (tx-aware generator) and receives it post-commit through
+    // the regular flow. DispatchRoutesModule imports this module (acyclic).
+    DispatchNumberGenerator,
+    DispatchNoteFlowService,
     // ADR-15 §4 — se re-exporta el módulo hoja, no el proveedor suelto: quien
     // importe `DispatchNotesModule` sigue viendo `DispatchNotePdfService` sin
     // que exista una segunda declaración del servicio.

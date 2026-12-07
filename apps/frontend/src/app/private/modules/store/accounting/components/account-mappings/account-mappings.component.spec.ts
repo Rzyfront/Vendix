@@ -1,4 +1,4 @@
-import { Component, forwardRef, input, output, signal } from '@angular/core';
+import { Component, forwardRef, input, model, output, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NgClass } from '@angular/common';
 import { ControlValueAccessor, FormsModule, NG_VALUE_ACCESSOR } from '@angular/forms';
@@ -44,6 +44,19 @@ class EmptyStateStub {
   readonly showActionButton = input(false);
   readonly showRefreshButton = input(false);
   readonly showClearFilters = input(false);
+}
+
+@Component({ selector: 'vendix-mapping-finder-bar', standalone: true, template: '' })
+class MappingFinderBarStub {
+  readonly criteria = model<Record<string, string>>({});
+  readonly groups = input<unknown[]>([]);
+  readonly loading = input(false);
+  readonly invalidCount = input(0);
+  readonly unassignedCount = input(0);
+  readonly resultCount = input(0);
+  readonly totalCount = input(0);
+  readonly expandAll = output<void>();
+  readonly collapseAll = output<void>();
 }
 
 @Component({
@@ -113,7 +126,7 @@ describe('AccountMappingsComponent — D.2 prepared disposition keys', () => {
         { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
       ],
     }).overrideComponent(AccountMappingsComponent, {
-      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub] },
+      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub, MappingFinderBarStub] },
     }).compileComponents();
 
     fixture = TestBed.createComponent(AccountMappingsComponent);
@@ -126,7 +139,7 @@ describe('AccountMappingsComponent — D.2 prepared disposition keys', () => {
     expect(component.mapping_groups()[0].mappings.map((mapping) => mapping.mapping_key)).toEqual(keys);
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Cocina y Produccion');
+    expect(text).toContain('Cocina y Producción');
     keys.forEach((_key, index) => expect(text).toContain(`Etiqueta D2 ${index + 1}`));
     expect(text).not.toContain('No mostrar esta cuenta');
     expect(text).not.toContain('No mostrar este sufijo');
@@ -176,7 +189,7 @@ describe('AccountMappingsComponent — QUI-1092 automatic accounting switch', ()
         { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
       ],
     }).overrideComponent(AccountMappingsComponent, {
-      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub] },
+      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub, MappingFinderBarStub] },
     }).compileComponents();
 
     autoAccounting.set(null);
@@ -209,5 +222,116 @@ describe('AccountMappingsComponent — QUI-1092 automatic accounting switch', ()
     expect(http.patch).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.isFlowEnabled('invoicing')).toBeTrue();
     expect(TestBed.inject(PlanPaywallService).lock()).toBeNull();
+  });
+});
+
+describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', () => {
+  let fixture: ComponentFixture<AccountMappingsComponent>;
+
+  const mappings: AccountMapping[] = [
+    { mapping_key: 'invoice.validated.accounts_receivable', account_code: '130505', account_id: 1, description: 'Clientes nacionales', source: 'store', account_status: 'ok' },
+    { mapping_key: 'invoice.validated.revenue', account_code: '4135', account_id: 2, description: 'Comercio al por mayor', source: 'default', account_status: 'not_postable' },
+    { mapping_key: 'payroll.approved.salary_expense', account_code: '510506', account_id: 3, description: 'Sueldos', source: 'default', account_status: 'inactive' },
+    { mapping_key: 'payroll.approved.salaries_payable', account_code: '2505', description: 'Salarios por pagar', source: 'default', account_status: 'missing' },
+  ];
+  const catalog = [
+    { key: 'invoice.validated.accounts_receivable', label: 'Factura validada · Cuentas por cobrar', description: 'Cuentas por cobrar' },
+    { key: 'invoice.validated.revenue', label: 'Factura validada · Ingresos', description: 'Ingresos' },
+    { key: 'payroll.approved.salary_expense', label: 'Nómina aprobada · Gasto de sueldos', description: 'Gasto de sueldos' },
+    { key: 'payroll.approved.salaries_payable', label: 'Nómina aprobada · Salarios por pagar', description: 'Salarios por pagar' },
+  ];
+
+  async function setup() {
+    await TestBed.configureTestingModule({
+      imports: [AccountMappingsComponent],
+      providers: [
+        {
+          provide: Store,
+          useValue: {
+            select: (selector: unknown) => (selector === selectAccountMappings ? of(mappings) : of(false)),
+            dispatch: jasmine.createSpy('dispatch'),
+          },
+        },
+        { provide: HttpClient, useValue: { get: () => of({ data: catalog }) } },
+        { provide: TenantFacade, useValue: { currentEnvironment: signal(null) } },
+        { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
+      ],
+    }).overrideComponent(AccountMappingsComponent, {
+      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub, MappingFinderBarStub] },
+    }).compileComponents();
+    fixture = TestBed.createComponent(AccountMappingsComponent);
+    fixture.detectChanges();
+  }
+
+  beforeEach(() => sessionStorage.removeItem('vendix:accounting-finder:mappings:store'));
+  afterEach(() => sessionStorage.removeItem('vendix:accounting-finder:mappings:store'));
+
+  it('marca de entrada las filas con cuenta de agrupación, inactiva o sin cuenta', async () => {
+    await setup();
+    const c = fixture.componentInstance;
+    expect(c.invalid_count()).toBe(2);
+    expect(c.unassigned_count()).toBe(1);
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Cuenta de agrupación: no acepta movimientos');
+    expect(text).toContain('La cuenta está inactiva');
+    expect(text).toContain('Sin cuenta en el plan de cuentas');
+    // Concept labels, never the internal key.
+    expect(text).toContain('Factura validada');
+    expect(text).not.toContain('invoice.validated');
+  });
+
+  it('agrupa por flujo con contador y problemas por grupo', async () => {
+    await setup();
+    const groups = fixture.componentInstance.mapping_groups();
+    expect(groups.map((g) => [g.key, g.mappings.length, g.total, g.problems])).toEqual([
+      ['invoicing', 2, 2, 1],
+      ['payroll', 2, 2, 2],
+    ]);
+  });
+
+  it('busca por concepto («Nómina aprobada») y combina con el estado', async () => {
+    await setup();
+    const c = fixture.componentInstance;
+    c.criteria.set({ search: 'nomina aprobada' });
+    expect(c.mapping_groups().map((g) => g.key)).toEqual(['payroll']);
+    c.criteria.set({ search: 'nomina aprobada', state: 'unassigned' });
+    expect(c.mapping_groups()[0].mappings.map((m) => m.account_code)).toEqual(['2505']);
+    expect(c.mapping_groups()[0].total).toBe(2);
+    c.criteria.set({ class_code: '4' });
+    expect(c.shown_count()).toBe(1);
+  });
+
+  it('elegir otra cuenta quita la marca de inválida en esa fila', async () => {
+    await setup();
+    const c = fixture.componentInstance;
+    c.onAccountSelected('invoice.validated.revenue', 777);
+    expect(c.rowState(mappings[1])).toBe('ok');
+    expect(c.invalid_count()).toBe(1);
+  });
+
+  it('colapsar y expandir grupos', async () => {
+    await setup();
+    const c = fixture.componentInstance;
+    c.collapseAllGroups();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('app-account-select').length).toBe(0);
+    c.toggleGroup('payroll');
+    fixture.detectChanges();
+    // Mobile card + desktop row per concept.
+    expect(fixture.nativeElement.querySelectorAll('app-account-select').length).toBe(4);
+    c.expandAllGroups();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('app-account-select').length).toBe(8);
+  });
+
+  it('los filtros se conservan al volver a la pantalla en la sesión', async () => {
+    await setup();
+    fixture.componentInstance.criteria.set({ group: 'payroll', state: 'invalid' });
+    fixture.detectChanges();
+    fixture.destroy();
+    TestBed.resetTestingModule();
+    await setup();
+    expect(fixture.componentInstance.criteria()).toEqual({ group: 'payroll', state: 'invalid' });
+    expect(fixture.componentInstance.shown_count()).toBe(1);
   });
 });

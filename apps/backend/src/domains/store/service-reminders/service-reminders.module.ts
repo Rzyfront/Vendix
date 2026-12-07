@@ -4,9 +4,11 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { EmailModule } from '../../../email/email.module';
 import { ServiceRemindersController } from './service-reminders.controller';
 import { ServiceRemindersService } from './service-reminders.service';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 
 @Module({
-  imports: [ResponseModule, NotificationsModule, EmailModule],
+  // TemplateFlowsModule (QUI-1131): the reminder can send a store template.
+  imports: [ResponseModule, NotificationsModule, EmailModule, TemplateFlowsModule],
   controllers: [ServiceRemindersController],
   providers: [ServiceRemindersService],
   exports: [ServiceRemindersService],

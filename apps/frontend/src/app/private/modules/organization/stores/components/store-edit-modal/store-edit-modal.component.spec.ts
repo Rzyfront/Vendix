@@ -3,7 +3,10 @@ import { provideZonelessChangeDetection } from '@angular/core';
 
 import { StoreEditModalComponent } from './store-edit-modal.component';
 import { StoreListItem, StoreType } from '../../interfaces/store.interface';
-import { ToastService } from '../../../../../../shared/components/index';
+import {
+  DialogService,
+  ToastService,
+} from '../../../../../../shared/components/index';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
 import { OrganizationStoresService } from '../../services/organization-stores.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -11,11 +14,14 @@ import { of } from 'rxjs';
 
 describe('StoreEditModalComponent (QUI-1076)', () => {
   let checkSlugAvailability: jasmine.Spy;
+  let confirm: jasmine.Spy;
 
   beforeEach(() => {
     checkSlugAvailability = jasmine
       .createSpy('checkSlugAvailability')
       .and.returnValue(of({ available: true }));
+    // QUI-1149 — la confirmación del cambio de slug: por defecto se acepta.
+    confirm = jasmine.createSpy('confirm').and.returnValue(Promise.resolve(true));
   });
 
   function listItem(overrides: Partial<StoreListItem> = {}): StoreListItem {
@@ -75,6 +81,7 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
           provide: OrganizationStoresService,
           useValue: { checkSlugAvailability },
         },
+        { provide: DialogService, useValue: { confirm } },
       ],
     });
     const fixture = TestBed.createComponent(StoreEditModalComponent);
@@ -121,6 +128,8 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
     });
     expect('store_type' in emitted).toBeFalse();
     expect('settings' in emitted).toBeFalse();
+    // QUI-1149 — sin cambio de slug no hay nada que confirmar.
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it('does not let a phone be saved silently when the store has no street/city', () => {
@@ -181,7 +190,7 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
       return cmp;
     }
 
-    it('verifica el slug nuevo (excluyendo la tienda) y sólo entonces lo envía', () => {
+    it('verifica el slug nuevo (excluyendo la tienda) y sólo entonces lo envía', async () => {
       const cmp = open(listItem());
       let emitted: { slug?: string } | undefined;
       cmp.submit.subscribe((v: { slug?: string }) => (emitted = v));
@@ -195,8 +204,57 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
       expect(checkSlugAvailability).toHaveBeenCalledOnceWith('tienda-nueva', 7);
       expect(cmp.slugState.available()).toBeTrue();
 
-      cmp.onSubmit();
+      await cmp.onSubmit();
       expect(emitted?.slug).toBe('tienda-nueva');
+    });
+
+    // QUI-1149 — cambiar el slug pide confirmación con el impacto.
+    it('cambiar el slug pide confirmación con el impacto antes de enviarlo', async () => {
+      const cmp = open(listItem());
+      let emitted: { slug?: string; name?: string } | undefined;
+      cmp.submit.subscribe((v: { slug?: string }) => (emitted = v));
+
+      cmp.editForm.get('slug')!.setValue('tienda-nueva');
+      tick(400);
+      await cmp.onSubmit();
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      const [data, config] = confirm.calls.mostRecent().args;
+      expect(data.message).toContain('<strong>tienda-hibrida</strong>');
+      expect(data.message).toContain('<strong>tienda-nueva</strong>');
+      expect(data.message).toContain('Enlaces viejos:');
+      expect(data.message).toContain('App instalada:');
+      expect(data.message).toContain('QR impresos:');
+      expect(data.message).toContain('No hay redirección desde el slug anterior');
+      expect(config).toEqual({ size: 'md' });
+      expect(emitted?.slug).toBe('tienda-nueva');
+    });
+
+    it('Cancelar deja el slug igual: no envía nada y el campo vuelve al slug de la tienda', async () => {
+      confirm.and.returnValue(Promise.resolve(false));
+      const cmp = open(listItem());
+      let emitted: unknown;
+      cmp.submit.subscribe((v: unknown) => (emitted = v));
+
+      cmp.editForm.get('name')!.setValue('Tienda Renombrada');
+      cmp.editForm.get('slug')!.setValue('tienda-nueva');
+      tick(400);
+      await cmp.onSubmit();
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(emitted).toBeUndefined();
+      expect(cmp.editForm.get('slug')!.value).toBe('tienda-hibrida');
+      // El resto de lo editado se conserva en el modal, que sigue abierto.
+      expect(cmp.editForm.get('name')!.value).toBe('Tienda Renombrada');
+      expect(cmp.editForm.valid).toBeTrue();
+
+      // Guardar otra vez envía lo demás, sin slug nuevo ni otra pregunta.
+      await cmp.onSubmit();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect((emitted as { slug?: string; name?: string }).slug).toBe(
+        'tienda-hibrida',
+      );
+      expect((emitted as { name?: string }).name).toBe('Tienda Renombrada');
     });
 
     it('slug ocupado: «No disponible» y no se envía', () => {

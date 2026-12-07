@@ -1,9 +1,11 @@
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import {
   resolveStoreTimezone,
@@ -134,6 +136,89 @@ export function deriveFulfillmentDisplayStatus(
     return 'in_production';
   }
   return 'scheduled';
+}
+
+/**
+ * QUI-1012: estados de una orden que aún se puede programar desde el detalle.
+ * Abiertas: creada, por pagar (crédito / anticipo), en proceso (cocina,
+ * producción, domicilio) o esperando entrega; y finalizada solo si es una
+ * venta de mostrador cobrada en caja que nunca se entregó
+ * (`isUndeliveredTillSale`): al programarla se reabre (`processing`) y se
+ * finaliza al entregarla (decisión A de Rafael). Fuera: borrador, despachada,
+ * entregada, cancelada y reembolsada.
+ */
+export const SCHEDULABLE_ORDER_STATES = [
+  'created',
+  'pending_payment',
+  'processing',
+  'pending_delivery',
+  'finished',
+] as const;
+
+export function isOrderSchedulableState(state: string | null | undefined): boolean {
+  return (SCHEDULABLE_ORDER_STATES as readonly string[]).includes(String(state));
+}
+
+/** States whose trace means the goods already left with the customer. */
+const DELIVERY_TRACE_STATES = ['pending_delivery', 'shipped', 'delivered'] as const;
+
+/** States from which a closing means "charged and closed at the till". */
+const TILL_CLOSING_FROM_STATES = ['created', 'pending_payment'];
+
+/** What the order's audit trail says about how a `finished` sale was closed. */
+export interface ClosedSaleTrace {
+  /** The `state_changed → finished` events (from / source). */
+  closings: Array<{ from_state: string | null; actor_source: string | null }>;
+  /** Events that passed through delivery (state or a kitchen dish handed out). */
+  delivery_events: number;
+  /** Kitchen dishes of the order marked delivered (covers rows without events). */
+  delivered_kitchen_items: number;
+}
+
+/**
+ * QUI-1012 (P1) — a `finished` sale can be scheduled only when it is a counter
+ * sale charged and closed at the till (`created`/`pending_payment` →
+ * `finished`, by a person) that never went through delivery: no
+ * `pending_delivery`/`shipped`/`delivered` state, no kitchen dish handed out,
+ * no automatic close (24 h ecommerce / 4 h restaurant). An order without that
+ * trail (older than the audit history) is not schedulable: nothing proves it
+ * was not delivered. Pure: the loader is `loadClosedSaleTrace`.
+ */
+export function isUndeliveredTillSale(trace: ClosedSaleTrace): boolean {
+  if (trace.delivery_events > 0 || trace.delivered_kitchen_items > 0) return false;
+  if (trace.closings.length === 0) return false;
+  return trace.closings.every(
+    (c) => TILL_CLOSING_FROM_STATES.includes(String(c.from_state)) && c.actor_source !== 'job',
+  );
+}
+
+/** Reads the `ClosedSaleTrace` of an order (store-pinned). */
+export async function loadClosedSaleTrace(
+  db: Pick<Prisma.TransactionClient, 'order_events' | 'kitchen_ticket_items'>,
+  order_id: number,
+  store_id: number,
+): Promise<ClosedSaleTrace> {
+  const [closings, delivery_events, delivered_kitchen_items] = await Promise.all([
+    db.order_events.findMany({
+      where: { order_id, store_id, event_type: 'state_changed', to_state: 'finished' },
+      select: { from_state: true, actor_source: true },
+    }),
+    db.order_events.count({
+      where: {
+        order_id,
+        store_id,
+        OR: [
+          { to_state: { in: [...DELIVERY_TRACE_STATES] } },
+          { from_state: { in: [...DELIVERY_TRACE_STATES] } },
+          { event_type: 'item_delivered' },
+        ],
+      },
+    }),
+    db.kitchen_ticket_items.count({
+      where: { status: 'delivered', order_item: { order_id, orders: { store_id } } },
+    }),
+  ]);
+  return { closings, delivery_events, delivered_kitchen_items };
 }
 
 /** Espacio de nombres del advisory lock (primer int4) para el cupo por tienda. */
@@ -271,6 +356,7 @@ export class ScheduledOrdersService {
     private readonly prisma: StorePrismaService,
     private readonly availability: FulfillmentAvailabilityService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly orderHistory?: OrderHistoryService,
   ) {}
 
   registerProductionStartHook(hook: ProductionStartHook) {
@@ -371,12 +457,167 @@ export class ScheduledOrdersService {
     });
 
     // Espejo informativo; la agenda se lee de `order_fulfillment_schedules`.
-    await tx.orders.update({
+    const order = await tx.orders.update({
       where: { id: order_id },
       data: { estimated_ready_at: start },
+      select: {
+        customer_id: true,
+        customer_alias: true,
+        stores: { select: { organization_id: true } },
+      },
+    });
+
+    // Historial inmutable: el pedido programado queda a nombre de QUIEN lo
+    // programó (usuario del panel/POS o cliente con sesión en la tienda en
+    // línea); si compró como invitado, del cliente de la orden. Misma
+    // transacción: si el registro falla, no se toma el cupo.
+    const guestAlias = order?.customer_alias?.trim() || null;
+    const actor =
+      params.user_id != null
+        ? { actorUserId: params.user_id }
+        : order?.customer_id != null
+          ? { actorUserId: order.customer_id, actorType: 'customer' as const }
+          : guestAlias
+            ? { actorLabel: guestAlias, actorType: 'customer' as const }
+            : {};
+    await this.orderHistory?.record(tx, {
+      orderId: order_id,
+      storeId: store_id,
+      organizationId: order?.stores?.organization_id ?? null,
+      type: 'order_scheduled',
+      ...actor,
+      payload: {
+        channel: 'scheduled',
+        scheduled_start: start.toISOString(),
+        scheduled_end: end.toISOString(),
+        fulfillment_type,
+        ...(schedule.notes ? { notes: schedule.notes } : {}),
+      },
     });
 
     return created;
+  }
+
+  /**
+   * QUI-1012: programa desde el detalle una orden que se vendió sin
+   * programación. Solo si la tienda tiene activos los pedidos programados
+   * (`SCHED_DISABLED`, 400, antes de mirar la orden). Reusa `createForOrder`
+   * (cupo bajo el bloqueo de la tienda, anticipación, historial «Pedido
+   * programado» a nombre de quien programa). No mueve inventario: las líneas
+   * ya descontadas o enviadas a cocina quedan marcadas (`inventory_committed`
+   * / `inventory_consumed_at_fire`) y la entrega y la producción las saltan.
+   *
+   * Venta de contado ya cobrada y cerrada (`finished`), decisión A de Rafael:
+   * la venta se REABRE (`finished → processing`, como la venta del POS que
+   * queda abierta hasta la entrega, S22) y se finaliza al entregarla con
+   * «Finalizar». Sus líneas siguen `inventory_committed`, así que al
+   * finalizar `commitOrderDelivery` no vuelve a descontar inventario ni a
+   * registrar el costo de ventas (sin costo no se emite `order.completed`).
+   * El pago y la caja no se tocan.
+   */
+  async scheduleExistingOrder(
+    order_id: number,
+    input: { start: string; end: string; notes?: string },
+    now = new Date(),
+  ) {
+    const { store_id, user_id } = this.context();
+    // Opción de la tienda apagada → 400 con mensaje claro, sin tocar la orden.
+    await this.availability.getEnabledConfig(store_id);
+    const afterCommit: Array<() => void> = [];
+    const created = await this.prisma.$transaction(async (tx: Tx) => {
+      // Row lock: a concurrent cancellation waits for this schedule (and then
+      // cancels it with `cancelForOrder`) or wins and is seen as cancelled.
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE`;
+      const order = await tx.orders.findFirst({
+        where: { id: order_id, store_id },
+        select: {
+          id: true,
+          state: true,
+          customer_id: true,
+          delivery_type: true,
+          order_number: true,
+          grand_total: true,
+          stores: { select: { organization_id: true } },
+        },
+      });
+      if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+      if (!isOrderSchedulableState(order.state)) {
+        throw new VendixHttpException(ErrorCodes.SCHED_ORDER_NOT_SCHEDULABLE);
+      }
+      // A closed sale only when it was a counter sale never delivered (P1).
+      const reopen = order.state === 'finished';
+      if (reopen && !isUndeliveredTillSale(await loadClosedSaleTrace(tx, order.id, store_id))) {
+        throw new VendixHttpException(ErrorCodes.SCHED_ORDER_NOT_SCHEDULABLE);
+      }
+      // Igual que en el POS: a quién se entrega y a quién se recuerda.
+      if (order.customer_id == null) {
+        throw new VendixHttpException(ErrorCodes.SCHED_CUSTOMER_REQUIRED);
+      }
+      const schedule = await this.createForOrder(tx, {
+        store_id,
+        order_id: order.id,
+        schedule: { start: input.start, end: input.end, notes: input.notes },
+        delivery_type: order.delivery_type,
+        user_id,
+        now,
+      });
+      if (reopen) await this.reopenClosedSale(tx, order, store_id, afterCommit);
+      return schedule;
+    });
+    for (const publish of afterCommit) publish();
+    return created;
+  }
+
+  /**
+   * QUI-1012 (decisión A): reabre una venta de contado cerrada para entregarla
+   * en su franja. Misma escritura que `OrderFlowService.updateOrderState` para
+   * un estado sin inventario: estado + historial `state_changed` + evento de
+   * flujos en la transacción, y `order.status_changed` tras el commit. No toca
+   * líneas, pagos, `completed_at` ni inventario.
+   */
+  private async reopenClosedSale(
+    tx: Tx,
+    order: {
+      id: number;
+      order_number: string;
+      grand_total: Prisma.Decimal | number | null;
+      stores?: { organization_id: number | null } | null;
+    },
+    store_id: number,
+    afterCommit: Array<() => void>,
+  ) {
+    await tx.orders.update({
+      where: { id: order.id },
+      data: { state: 'processing', updated_at: new Date() },
+    });
+    const history = await this.orderHistory?.record(tx, {
+      orderId: order.id,
+      storeId: store_id,
+      organizationId: order.stores?.organization_id ?? null,
+      type: 'state_changed',
+      fromState: 'finished',
+      toState: 'processing',
+    });
+    if (history) {
+      await recordTriggerEvent(tx, 'order.status_changed', {
+        store_id,
+        order_id: order.id,
+        order_number: order.order_number,
+        from_state: 'finished',
+        to_state: 'processing',
+        grand_total: order.grand_total,
+        transition_id: history.id,
+      });
+    }
+    afterCommit.push(() =>
+      this.eventEmitter.emit('order.status_changed', {
+        store_id,
+        order_id: order.id,
+        order_number: order.order_number,
+        old_state: 'finished',
+        new_state: 'processing',
+      }),
+    );
   }
 
   /** Cancela el agendamiento cuando la orden se cancela (antes de entregar). */

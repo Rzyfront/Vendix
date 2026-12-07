@@ -147,6 +147,36 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
     expect(tx.service_allocations.create).not.toHaveBeenCalled();
   });
 
+  describe('QUI-1095 — comprobación sin escribir (checkBooking)', () => {
+    const { bookingId: _unused, ...checkInput } = baseInput;
+    const writes = (tx: any) => [
+      tx.service_allocations.create,
+      tx.service_allocations.updateMany,
+      tx.bookings.updateMany,
+    ];
+
+    it('estación libre: pasa sin crear asignación ni tocar ninguna fila', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      await expect(coordinator.checkBooking(tx, checkInput)).resolves.toBeUndefined();
+      for (const write of writes(tx)) expect(write).not.toHaveBeenCalled();
+    });
+
+    it('estación ocupada: STATION_002, igual que la asignación real, sin escribir', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      tx.service_allocations.findMany.mockResolvedValue([{ station_id: STATION_ID, provider_id: null }]);
+      await expect(coordinator.checkBooking(tx, checkInput)).rejects.toMatchObject({ errorCode: 'STATION_002' });
+      for (const write of writes(tx)) expect(write).not.toHaveBeenCalled();
+      // Rows the real allocation would first expire do not count as occupied.
+      expect(JSON.stringify(tx.service_allocations.findMany.mock.calls[0][0].where)).toContain('expires_at');
+    });
+
+    it('sin estación elegible: STATION_012, sin escribir', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      await expect(coordinator.checkBooking(tx, { ...checkInput, stationId: undefined })).rejects.toMatchObject({ errorCode: 'STATION_012' });
+      for (const write of writes(tx)) expect(write).not.toHaveBeenCalled();
+    });
+  });
+
   describe('QUI-1168 — proveedor con servicios simultáneos', () => {
     const concurrent = (tx: any) =>
       tx.service_providers.findFirst.mockResolvedValue({ id: PROVIDER_ID, allows_concurrent_services: true });

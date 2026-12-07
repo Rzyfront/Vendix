@@ -55,6 +55,11 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   export_exogenous_report: 'builds an XLSX and uploads the file artifact to S3',
   // FV4 · TV4: the receivables export builds an XLSX and uploads it to S3.
   export_receivables_report: 'builds an XLSX and uploads the file artifact to S3',
+  // FV3 · TV3 and FV6 · TV6 (QUI-1147): payroll and cost-center exports build
+  // the file and upload it to S3, like the other Vex exports above.
+  export_payroll_report: 'builds an XLSX or PDF payroll report and uploads the file artifact to S3',
+  export_paystub_pdf: 'builds the employee paystub PDF and uploads the file artifact to S3',
+  export_cost_center_report: 'builds an XLSX and uploads the file artifact to S3',
   // FV8 · TV8: plantilla subida a S3; revisión del archivo en una sesión Redis.
   download_fiscal_import_template:
     'builds an XLSX template and uploads the file artifact to S3',
@@ -72,8 +77,12 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
     'getSettings() calls ensureDefaults() and lazily updates store_settings JSON in the database',
   vex_design_read:
     'reads the ephemeral app-builder draft bound to an active design-chat conversation',
+  vex_wa_template_read:
+    'reads the ephemeral WhatsApp-template draft bound to an active «Diseñar con Vex» conversation',
   vex_flow_read:
     'reads the ephemeral flow-editor draft bound to an active «Diseñar con Vex» conversation',
+  vex_email_read:
+    'reads the ephemeral email-designer draft bound to an active «Diseñar con Vex» conversation',
   // Vex bulk-import F3: read chat attachments and stage ephemeral Redis dry-run sessions
   bulk_products:
     'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',

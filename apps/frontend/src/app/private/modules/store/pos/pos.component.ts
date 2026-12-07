@@ -92,6 +92,7 @@ import {
   PosProductService,
   Product,
   PosProductVariant,
+  BarcodeLookupResult,
 } from './services/pos-product.service';
 import { PosCustomerModalComponent } from './components/pos-customer-modal.component';
 import { PosHolderWarningComponent } from './components/pos-holder-warning.component';
@@ -163,6 +164,7 @@ import {
 import { PriceTierCacheService } from '../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../price-tiers/interfaces';
 import { formatPosDateTime } from './utils/pos-date-time.util';
+import { extractApiError } from '../../../../shared/utils/http-error.util';
 
 const DEFAULT_CART_SUMMARY: CartSummary = {
   subtotal: 0,
@@ -429,6 +431,8 @@ export function resolvePosPaymentCustomerName(
             (bookingsChanged)="onBookingsChanged($event)"
             (openCustomerModal)="onOpenCustomerModal()"
             (clearCustomer)="onClearCustomer()"
+            (editCustomer)="onEditCustomer()"
+            [editCustomerLoading]="editCustomerLoading()"
             [customerTier]="customerTier()"
             (applyCustomerTier)="onApplyCustomerTier()"
           ></app-pos-cart>
@@ -544,6 +548,8 @@ export function resolvePosPaymentCustomerName(
         (charge)="onCharge()"
         (openCustomerModal)="onOpenCustomerModal()"
         (clearCustomer)="onClearCustomer()"
+        (editCustomer)="onEditCustomer()"
+        [editCustomerLoading]="editCustomerLoading()"
         [customerTier]="customerTier()"
         (applyCustomerTier)="onApplyCustomerTier()"
         (quote)="onQuote()"
@@ -652,6 +658,7 @@ export function resolvePosPaymentCustomerName(
           <app-pos-session-detail-modal
             [isOpen]="showSessionDetailModal()"
             [session]="activeSession()"
+            [applyBlindClose]="true"
             (isOpenChange)="onSessionDetailChange($event)"
           ></app-pos-session-detail-modal>
         }
@@ -943,6 +950,8 @@ export class PosComponent {
 
   showCustomerModal = signal(false);
   editingCustomer = signal<PosCustomer | null>(null);
+  /** QUI-1085 — fresh read of the customer before opening the edit modal. */
+  readonly editCustomerLoading = signal(false);
 
   /**
    * Fase 5·B3: SHELL unificado de checkout (stepper) — único punto de entrada
@@ -1868,6 +1877,39 @@ export class PosComponent {
     this.showCustomerModal.set(true);
   }
 
+  /**
+   * QUI-1085 — open the customer modal in edit mode with the record read
+   * fresh from the server (`GET /store/customers/:id`), so the form never
+   * starts from a stale or partial in-memory copy (e.g. without fiscal data).
+   */
+  onEditCustomer(): void {
+    const current = this.cartState()?.customer ?? this.selectedCustomer();
+    if (!current || this.editCustomerLoading()) return;
+    this.editCustomerLoading.set(true);
+    this.customerService
+      .lookupCustomerById(current.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((result) => {
+        this.editCustomerLoading.set(false);
+        if (result.status === 'found') {
+          this.openInQueueMode.set(false);
+          this.editingCustomer.set({
+            ...result.customer,
+            preferred_address_id: current.preferred_address_id,
+            queueEntryId: current.queueEntryId,
+            fromQueue: current.fromQueue,
+          });
+          this.showCustomerModal.set(true);
+        } else if (result.status === 'not_found') {
+          this.toastService.error('Este cliente ya no existe en la tienda.');
+        } else {
+          this.toastService.error(
+            'No se pudo cargar el cliente. Intenta de nuevo.',
+          );
+        }
+      });
+  }
+
   onClearCustomer(): void {
     this.customerService.clearSelectedCustomer();
     this.cartService
@@ -2029,13 +2071,25 @@ export class PosComponent {
     }
 
     this.productService
-      .getProductByBarcode(code)
+      .lookupProductByBarcode(code)
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((product: Product | null) => {
-        if (!product) {
+      .subscribe((result: BarcodeLookupResult) => {
+        if (result.status === 'not_found') {
           this.tryVariableBarcodeFallback(code, child);
           return;
         }
+
+        // QUI-1118 — código repetido (datos viejos): no se agrega a ciegas el
+        // que la base devuelva primero; el cajero lo elige a mano.
+        if (result.status === 'duplicated') {
+          this.toastService.error(
+            `El código ${code} está repetido en: ${result.matches.join(', ')}. ` +
+              'Búscalo por nombre para agregar el correcto y corrige el código en Productos.',
+          );
+          return;
+        }
+
+        const product = result.product;
 
         this.visibleProductSelection()?.showScannedProduct(product.name);
 
@@ -2341,7 +2395,7 @@ export class PosComponent {
       error: (err: any) => {
         this.loading.set(false);
         this.toastService.error(
-          err?.error?.message || 'Error al crear cotización',
+          extractApiError(err).message ?? 'Error al crear cotización',
         );
       },
     });
@@ -5036,6 +5090,12 @@ export class PosComponent {
     this.showSessionCloseModal.set(false);
     this.focusSearchSoon();
 
+    // QUI-1171 — cierre de caja ciego: sin diferencia ni resumen IA.
+    if (session.blind_close) {
+      this.toastService.info('Caja cerrada', 'Cierre de Caja', 6000);
+      return;
+    }
+
     this.closedSessionIdForSummary.set(session.id);
     this.showAISummaryModal.set(true);
 
@@ -5147,7 +5207,7 @@ export class PosComponent {
           // haya confirmado nada.
           this.kitchenPreviewLoading.set(false);
           this.kitchenConfirmOpen.set(false);
-          bridge.error('No se pudieron leer las recetas del envio');
+          bridge.error('No se pudieron leer las recetas del envío');
         },
       });
 

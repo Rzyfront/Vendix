@@ -24,6 +24,16 @@ export function isPlatformPermission(name: string): boolean {
   return name.startsWith('platform:');
 }
 
+/**
+ * QUI-771: permisos del súper administrador (`superadmin:*`). Son de SISTEMA
+ * (`is_system_permission = true`): esa marca es la barrera que impide a un rol
+ * de organización recibirlos (`organization/roles`, ORG_PERM_001). Ojo: el
+ * prefijo va SIN guion bajo, así que `includes('super_admin')` no lo alcanza.
+ */
+export function isSuperadminPermission(name: string): boolean {
+  return name.startsWith('superadmin:');
+}
+
 export async function seedPermissionsAndRoles(
   prisma?: PrismaClient,
 ): Promise<SeedPermissionsResult> {
@@ -1139,6 +1149,14 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/scheduled-orders/:id/reschedule',
       method: 'PATCH',
     },
+    // QUI-1015: owner/admin only (manager is excluded in its filter below). The
+    // cancel flow checks it by name; the path only keeps [path, method] unique.
+    {
+      name: 'store:scheduled_orders:override_retention',
+      description: 'Ajustar la retención del anticipo al cancelar un pedido programado',
+      path: '/api/store/scheduled-orders/retention-override',
+      method: 'POST',
+    },
     // Adiciones de producto
     {
       name: 'store:product_options:read',
@@ -1180,6 +1198,12 @@ export async function seedPermissionsAndRoles(
       name: 'store:reservations:close_with_balance',
       description: 'Cerrar una atención de estación dejando el saldo por cobrar',
       path: '/api/store/service-sessions/:id/close-pending',
+      method: 'POST',
+    },
+    {
+      name: 'store:reservations:cancel_session',
+      description: 'Cancelar una atención de estación decidiendo qué pasa con el anticipo',
+      path: '/api/store/service-sessions/:id/cancel',
       method: 'POST',
     },
 
@@ -3604,6 +3628,13 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/accounts-receivable/:id/write-off',
       method: 'POST',
     },
+    {
+      // QUI-1113: registrar gestiones de cobro (llamadas, mensajes, visitas).
+      name: 'store:accounts_receivable:collection',
+      description: 'Registrar gestiones de cobro en cartera',
+      path: '/api/store/accounts-receivable/:id/collection-activities',
+      method: 'POST',
+    },
 
     // ──── Cuentas por Pagar (CxP) ────
     {
@@ -4482,6 +4513,13 @@ export async function seedPermissionsAndRoles(
       path: '/api/organization/accounts-receivable/:id/write-off',
       method: 'POST',
     },
+    {
+      // QUI-1113: registrar gestiones de cobro desde la organización.
+      name: 'organization:accounts_receivable:collection',
+      description: 'Registrar gestiones de cobro en cartera de la organización',
+      path: '/api/organization/accounts-receivable/:id/collection-activities',
+      method: 'POST',
+    },
 
     // ──── Organization Accounts Payable (Cartera CxP) — CRUD parity twin ────
     {
@@ -5138,6 +5176,7 @@ export async function seedPermissionsAndRoles(
       }
       const isSystemPermission =
         permission.name.includes('super_admin') ||
+        isSuperadminPermission(permission.name) ||
         isPlatformPermission(permission.name) ||
         permission.name.startsWith('system.') ||
         permission.name.startsWith('security.') ||
@@ -5169,6 +5208,8 @@ export async function seedPermissionsAndRoles(
   }
 
   // is_system_permission flag is set at create-time (additive-only seed).
+  // Rows created before QUI-771 got `superadmin:*` with the flag in false; the
+  // migration `20270225090000_superadmin_permissions_system_flag` fixes them.
 
   // Create roles
   // QUI-473: roles are unique per (organization_id, name) with NULLS NOT
@@ -5477,6 +5518,8 @@ export async function seedPermissionsAndRoles(
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).
       p.name !== 'store:crm_campaigns:send' &&
+      // QUI-1015: ajustar la retención del anticipo cambia dinero: owner/admin.
+      p.name !== 'store:scheduled_orders:override_retention' &&
       // Flujos: el gerente lee, inicia y atiende; diseñar, forzar/cancelar y
       // administrar grupos queda para owner/admin (odd flujos-ai-business §5.5).
       p.name !== 'store:workflows:design' &&
@@ -5802,6 +5845,9 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:reservations:read:one') ||
       p.name.includes('store:reservations:create') ||
       p.name.includes('store:reservations:queue:read') ||
+      // QUI-1012: el cajero programa la entrega de una venta ya hecha
+      // («Programar entrega» en el detalle de la orden).
+      p.name === 'store:scheduled_orders:create' ||
       // Remisiones - crear, leer, confirmar (no delete ni void)
       p.name.includes('store:dispatch_notes:create') ||
       p.name.includes('store:dispatch_notes:read') ||

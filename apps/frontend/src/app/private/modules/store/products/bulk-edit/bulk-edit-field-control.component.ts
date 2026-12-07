@@ -59,8 +59,11 @@ import {
   type MultiSelectorOption,
   type SelectorOption,
 } from '../../../../../shared/components/index';
+import { parseDurationAmount } from '../../../../../shared/utils/service-rules.util';
 import {
   BULK_BRAND_REQUIRED_MESSAGE,
+  BULK_DURATION_INVALID_MESSAGE,
+  BULK_DURATION_UNIT_OPTIONS,
   BULK_CATEGORIES_REQUIRED_MESSAGE,
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   BULK_ROUND_TO_INVALID_MESSAGE,
@@ -140,6 +143,8 @@ export class BulkEditFieldControlComponent {
         field.key === 'brand_action' ? form.get([field.key, 'id']) : null;
       const categoryIdsControl =
         field.key === 'category_action' ? form.get([field.key, 'ids']) : null;
+      const durationAmountControl =
+        field.control === 'duration' ? form.get([field.key, 'amount']) : null;
 
       untracked(() => {
         this.priceOp.set(opControl?.value ?? 'set');
@@ -148,6 +153,7 @@ export class BulkEditFieldControlComponent {
         this.roundToValue.set(roundToControl?.value ?? null);
         this.brandId.set(brandIdControl?.value ?? null);
         this.categoryIds.set(categoryIdsControl?.value ?? null);
+        this.durationAmount.set(durationAmountControl?.value ?? null);
       });
 
       const opSub = opControl?.valueChanges.subscribe((next: unknown) => {
@@ -177,7 +183,11 @@ export class BulkEditFieldControlComponent {
       const categoryIdsSub = categoryIdsControl?.valueChanges.subscribe(
         (next: unknown) => this.categoryIds.set(next),
       );
+      const durationAmountSub = durationAmountControl?.valueChanges.subscribe(
+        (next: unknown) => this.durationAmount.set(next),
+      );
       onCleanup(() => {
+        durationAmountSub?.unsubscribe();
         opSub?.unsubscribe();
         modeSub?.unsubscribe();
         valueSub?.unsubscribe();
@@ -377,6 +387,23 @@ export class BulkEditFieldControlComponent {
   readonly priceOpIsPercent = computed(
     () => priceOpFamily(this.priceOp()) === 'percent',
   );
+
+  /** QUI-1122 — opciones de unidad de la duración (minutos, horas, días). */
+  readonly durationUnitOptions: SelectorOption[] = BULK_DURATION_UNIT_OPTIONS.map(
+    (option) => ({ value: option.value as string, label: option.label }),
+  );
+
+  /** QUI-1122 — espejo del número de la duración (texto crudo, alimentado por `valueChanges`). */
+  readonly durationAmount = signal<unknown>(null);
+
+  /** QUI-1122 — «1,5», 0 o negativos: mismo mensaje que el formulario individual. */
+  readonly durationError = computed<string>(() => {
+    const raw = this.durationAmount();
+    if (!this.active() || raw === null || raw === undefined || String(raw).trim() === '') {
+      return '';
+    }
+    return parseDurationAmount(raw) === null ? BULK_DURATION_INVALID_MESSAGE : '';
+  });
 
   /** Espejo del número del precio ajustable (alimentado por `valueChanges`). */
   readonly adjustValue = signal<unknown>(null);

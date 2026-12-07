@@ -7,10 +7,6 @@ export { UpdateDispatchNoteAddressDto } from './update-dispatch-note-address.dto
 export { UpdateDispatchNoteCourierDto } from './update-dispatch-note-courier.dto';
 export { DispatchNoteQueryDto } from './dispatch-note-query.dto';
 export {
-  CreateFromSalesOrderDto,
-  CreateFromSalesOrderItemDto,
-} from './create-from-sales-order.dto';
-export {
   CreateFromOrderDto,
   CreateFromOrderItemDto,
 } from './create-from-order.dto';

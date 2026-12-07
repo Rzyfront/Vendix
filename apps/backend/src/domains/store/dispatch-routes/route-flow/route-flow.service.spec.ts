@@ -139,6 +139,8 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       cashSettlementMock as any,
       pdfExportMock as any,
       orderFlowServiceMock as any,
+      {} as any, // DispatchNoteFlowService (only partial deliveries)
+      {} as any, // DispatchNumberGenerator (only partial deliveries)
     );
 
     // Stub history/stop update so the transaction body resolves.
@@ -199,24 +201,74 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
     expect(stopUpdateData).not.toHaveProperty('credit_amount');
   });
 
-  // ── b) PARCIAL DESHABILITADO ───────────────────────────────────────
-  it('b) partial result is rejected: throws DISPATCH_ROUTE_PARTIAL_DISABLED and never settles', async () => {
+  // ── b) PARCIAL sin ítems ───────────────────────────────────────────
+  it('b) partial result is accepted but needs its undelivered items: without them throws DISPATCH_ROUTE_PARTIAL_INVALID and never settles', async () => {
     prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
     prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(buildStop());
 
-    // No hay crédito / pago parcial en ruta: el pago es total o no hay pago.
+    // QUI-1127: 'partial' is a valid result now (full coverage lives in
+    // route-flow.partial-delivery.spec.ts); with no partial_items it is a 400.
     await expect(
       service.settleStop(ROUTE_ID, STOP_ID, {
         result: 'partial',
         collected_amount: 120,
         payment_method: 'cash',
       } as any),
-    ).rejects.toBeInstanceOf(VendixHttpException);
+    ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID' });
 
     // The stop is never updated and no credit-sale / payment is emitted.
     expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
     expect(cashSettlementMock.emitCreditSale).not.toHaveBeenCalled();
     expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+  });
+
+  // ── QUI-1130: parada rechazada que ya no aparta la remisión ─────────
+  it('QUI-1130: re-settling a rejected stop as delivered is blocked when the note is on another planilla', async () => {
+    prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+    prismaMock.dispatch_route_stops.findFirst
+      .mockResolvedValueOnce(buildStop({ status: 'rejected' }))
+      .mockResolvedValueOnce({ route: { route_number: 'PLN-77' } });
+
+    await expect(
+      service.settleStop(ROUTE_ID, STOP_ID, {
+        result: 'delivered',
+        collected_amount: 200,
+        payment_method: 'cash',
+      } as any),
+    ).rejects.toMatchObject({ errorCode: 'DSP_ROUTE_STOP_CONFLICT_001' });
+
+    // The other-planilla lookup uses the single active-stop rule.
+    expect(prismaMock.dispatch_route_stops.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          dispatch_note_id: 900,
+          id: { not: STOP_ID },
+          status: { notIn: ['released', 'rejected'] },
+        },
+      }),
+    );
+    expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+    expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1130: re-settling a rejected stop as delivered still works when the note was not planned again', async () => {
+    prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+    prismaMock.dispatch_route_stops.findFirst
+      .mockResolvedValueOnce(buildStop({ status: 'rejected' }))
+      .mockResolvedValueOnce(null);
+
+    await service.settleStop(ROUTE_ID, STOP_ID, {
+      result: 'delivered',
+      collected_amount: 200,
+      payment_method: 'cash',
+    } as any);
+
+    expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: STOP_ID, route_id: ROUTE_ID, status: 'rejected' },
+        data: expect.objectContaining({ status: 'delivered' }),
+      }),
+    );
   });
 
   // ── c) RETENCIÓN (withholding) ─────────────────────────────────────
@@ -466,10 +518,12 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
         data: expect.objectContaining({ status: 'delivered' }),
       }),
     );
-    // The delivered event is emitted post-commit for the inventory primitive.
+    // The delivered event is emitted post-commit for the inventory primitive,
+    // tagged as the route-settle emitter (QUI-750) so listeners can tell it
+    // apart from the canonical DispatchNoteFlowService.deliver path.
     expect(eventEmitterMock.emit).toHaveBeenCalledWith(
       'dispatch_note.delivered',
-      expect.objectContaining({ dispatch_note_id: 900 }),
+      expect.objectContaining({ dispatch_note_id: 900, origin: 'route_settle' }),
     );
   });
 
@@ -528,12 +582,12 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
     );
   });
 
-  // ── h) PARTIAL → rejected, never delivers the remisión ─────────────
-  it("h) result 'partial' is rejected: does NOT transition the remisión to delivered nor emit the event", async () => {
+  // ── h) PARTIAL sin ítems → no entrega la remisión ──────────────────
+  it("h) result 'partial' without items is rejected: does NOT transition the remisión to delivered nor emit the event", async () => {
     prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
     prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(buildStop());
 
-    // Partial is disabled: the whole settle is aborted before any side effect.
+    // The whole settle is aborted before any side effect.
     await expect(
       service.settleStop(ROUTE_ID, STOP_ID, {
         result: 'partial',

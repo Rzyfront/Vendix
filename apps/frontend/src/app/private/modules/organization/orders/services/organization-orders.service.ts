@@ -14,7 +14,6 @@ import {
   OrderListResponse,
   OrderStatsResponse,
   OrderStatus,
-  PaymentStatus,
   OrderType,
 } from '../interfaces/order.interface';
 
@@ -218,23 +217,6 @@ export class OrganizationOrdersService {
     const body = reason ? { status, reason } : { status };
     return this.http.patch<OrderResponse>(
       `${this.apiUrl}/organization/orders/${id}/status`,
-      body,
-    );
-  }
-
-  /**
-   * Update payment status
-   */
-  updatePaymentStatus(
-    id: string,
-    paymentStatus: PaymentStatus,
-    reason?: string,
-  ): Observable<OrderResponse> {
-    const body = reason
-      ? { payment_status: paymentStatus, reason }
-      : { payment_status: paymentStatus };
-    return this.http.patch<OrderResponse>(
-      `${this.apiUrl}/organization/orders/${id}/payment-status`,
       body,
     );
   }

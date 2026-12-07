@@ -40,6 +40,15 @@ export class QueryOrgPayrollRunDto extends QueryPayrollRunDto {
   store_id?: number;
 }
 
+/** QUI-1144: «Retención por regularizar» of the organization, by store. */
+export class QueryOrgWithholdingsPendingDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  store_id?: number;
+}
+
 export class QueryOrgNoveltyDto extends QueryNoveltyDto {
   @IsOptional()
   @Type(() => Number)

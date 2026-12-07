@@ -34,26 +34,26 @@ interface PermissionGroup {
 const MODULE_LABELS: Record<string, { label: string; icon: string }> = {
   accounting: { label: 'Contabilidad', icon: 'calculator' },
   addresses: { label: 'Direcciones', icon: 'map-pin' },
-  analytics: { label: 'Analiticas', icon: 'bar-chart-3' },
-  audit: { label: 'Auditoria', icon: 'file-search' },
+  analytics: { label: 'Analíticas', icon: 'bar-chart-3' },
+  audit: { label: 'Auditoría', icon: 'file-search' },
   brands: { label: 'Marcas', icon: 'tag' },
   cash_registers: { label: 'Cajas Registradoras', icon: 'landmark' },
-  categories: { label: 'Categorias', icon: 'folders' },
+  categories: { label: 'Categorías', icon: 'folders' },
   coupons: { label: 'Cupones', icon: 'ticket' },
   customers: { label: 'Clientes', icon: 'users' },
   domains: { label: 'Dominios', icon: 'globe' },
   ecommerce: { label: 'E-commerce', icon: 'shopping-bag' },
   expenses: { label: 'Gastos', icon: 'receipt' },
   inventory: { label: 'Inventario', icon: 'package' },
-  invoicing: { label: 'Facturacion', icon: 'file-text' },
+  invoicing: { label: 'Facturación', icon: 'file-text' },
   notifications: { label: 'Notificaciones', icon: 'bell' },
   orders: { label: 'Pedidos', icon: 'shopping-cart' },
-  payroll: { label: 'Nomina', icon: 'wallet' },
+  payroll: { label: 'Nómina', icon: 'wallet' },
   products: { label: 'Productos', icon: 'box' },
   promotions: { label: 'Promociones', icon: 'megaphone' },
   quotations: { label: 'Cotizaciones', icon: 'file-check' },
   roles: { label: 'Roles', icon: 'shield' },
-  settings: { label: 'Configuracion', icon: 'settings' },
+  settings: { label: 'Configuración', icon: 'settings' },
   stores: { label: 'Tiendas', icon: 'store' },
   suppliers: { label: 'Proveedores', icon: 'truck' },
   taxes: { label: 'Impuestos', icon: 'percent' },
@@ -145,7 +145,7 @@ const ACTION_LABELS: Record<string, string> = {
               [value]="moduleFilter"
               (change)="onModuleFilterChange($event)"
             >
-              <option value="">Todos los modulos</option>
+              <option value="">Todos los módulos</option>
               @for (mod of availableModules; track mod) {
                 <option [value]="mod">
                   {{ getModuleMeta(mod).label }}

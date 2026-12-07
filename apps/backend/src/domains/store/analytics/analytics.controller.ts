@@ -8,6 +8,7 @@ import {
   calculateLowStockTotals,
   toMovementExportSheetRows,
 } from './services/inventory-analytics.service';
+import { ReservationFeesAnalyticsService } from './services/reservation-fees-analytics.service';
 import { ProductsAnalyticsService } from './services/products-analytics.service';
 import { OverviewAnalyticsService } from './services/overview-analytics.service';
 import { CustomersAnalyticsService } from './services/customers-analytics.service';
@@ -57,6 +58,9 @@ import {
 } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 
+/** QUI-1086: warning shown (screen and XLSX) for stock without a recorded cost. */
+const STOCK_WITHOUT_COST_WARNING = 'Sin costo registrado';
+
 @Controller('store/analytics')
 @UseGuards(PermissionsGuard)
 export class AnalyticsController {
@@ -73,6 +77,7 @@ export class AnalyticsController {
     private readonly sales_dimension_analytics_service: SalesDimensionAnalyticsService,
     private readonly response_service: ResponseService,
     private readonly prisma: StorePrismaService,
+    private readonly reservation_fees_analytics_service: ReservationFeesAnalyticsService,
   ) {}
 
   // ==================== REPORT EMISSION HELPERS ====================
@@ -212,6 +217,48 @@ export class AnalyticsController {
       result.meta.pagination.page,
       result.meta.pagination.limit,
     );
+  }
+
+  @Get('sales/reservation-fees')
+  @Permissions('store:analytics:read')
+  async getReservationFeesRetained(@Query() query: SalesAnalyticsQueryDto) {
+    const report =
+      await this.reservation_fees_analytics_service.getRetainedFees(query);
+    return this.response_service.success(report.rows);
+  }
+
+  @Get('sales/reservation-fees/export')
+  @Permissions('store:analytics:read')
+  async exportReservationFeesRetained(
+    @Query() query: SalesAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const report =
+      await this.reservation_fees_analytics_service.getRetainedFees(query);
+
+    const columns: ReportColumn[] = [
+      { key: 'created_at', header: 'Fecha', type: 'datetime' },
+      { key: 'order_number', header: 'Nº Gastos de reserva', type: 'text' },
+      { key: 'source_order_number', header: 'Pedido cancelado', type: 'text' },
+      { key: 'customer_name', header: 'Cliente', type: 'text' },
+      { key: 'subtotal', header: 'Base', type: 'currency' },
+      { key: 'tax', header: 'Impuesto', type: 'currency' },
+      { key: 'total_retained', header: 'Total retenido', type: 'currency' },
+      { key: 'payment_method', header: 'Medio de pago', type: 'text' },
+      { key: 'suggested', header: 'Sugerido', type: 'currency' },
+      { key: 'adjusted', header: 'Ajustado', type: 'text' },
+      { key: 'reason', header: 'Motivo', type: 'text' },
+      { key: 'store_credit', header: 'Saldo a favor', type: 'currency' },
+      { key: 'refunded', header: 'Devuelto', type: 'currency' },
+    ];
+
+    await this.emitReport(res, 'gastos_de_reserva_retenidos', tz, [
+      this.toSheet('Gastos de reserva', columns, report.rows, tz, {
+        total_retained: report.summary.total_retained,
+        tax: report.summary.tax,
+      }),
+    ]);
   }
 
   @Get('sales/by-channel')
@@ -728,10 +775,13 @@ export class AnalyticsController {
       { key: 'reorder_point', header: 'Punto de Reorden', type: 'number' },
       { key: 'status', header: 'Estado', type: 'text' },
       { key: 'stock_value_at_risk', header: 'Valor en Riesgo', type: 'currency' },
+      // QUI-1086: same warning as the screen for units without a recorded cost.
+      { key: 'cost_warning', header: 'Aviso', type: 'text', width: 24 },
     ];
     const displayRows = rows.map((row) => ({
       ...row,
       status: row.status === 'out_of_stock' ? 'Agotado' : 'Stock bajo',
+      cost_warning: row.has_cost ? null : STOCK_WITHOUT_COST_WARNING,
     }));
     await this.emitReport(res, 'stock_bajo', tz, [
       this.toSheet('Stock Bajo', columns, displayRows, tz, {
@@ -978,10 +1028,16 @@ export class AnalyticsController {
       { key: 'cost_per_unit', header: 'Costo Unitario', type: 'currency' },
       { key: 'total_value', header: 'Valor Total', type: 'currency' },
       { key: 'status', header: 'Estado', type: 'text' },
+      // QUI-1086: same warning as the screen for products without a recorded cost.
+      { key: 'cost_warning', header: 'Aviso', type: 'text', width: 24 },
     ];
+    const displayRows = rows.map((row) => ({
+      ...row,
+      cost_warning: row.has_cost ? null : STOCK_WITHOUT_COST_WARNING,
+    }));
 
     await this.emitReport(res, 'inventario', tz, [
-      this.toSheet('Inventario', columns, rows, tz),
+      this.toSheet('Inventario', columns, displayRows, tz),
     ]);
   }
 

@@ -32,6 +32,7 @@ import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { SubscriptionBannerComponent } from '../../../shared/components/subscription-banner/subscription-banner.component';
 import { FiscalObligationBannerComponent } from '../../../shared/components/fiscal-obligation-banner/fiscal-obligation-banner.component';
+import { ResolutionMissingBannerComponent } from '../../../shared/components/resolution-missing-banner/resolution-missing-banner.component';
 import { PaywallOutletComponent } from '../../../shared/components/ai-paywall-modal/paywall-outlet.component';
 import { VexFloatingAvatarComponent } from '../../../shared/components/vex-floating-avatar/vex-floating-avatar.component';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
@@ -64,6 +65,7 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
     TourModalComponent,
     SubscriptionBannerComponent,
     FiscalObligationBannerComponent,
+    ResolutionMissingBannerComponent,
     PaywallOutletComponent,
     FiscalGateOutletComponent,
     PlanPaywallOutletComponent,
@@ -205,6 +207,7 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
 
         <app-subscription-banner />
         <app-fiscal-obligation-banner />
+        <app-resolution-missing-banner />
 
         <!-- Customer arrival banner (booking check-in alerts) -->
         <app-arrival-banner />

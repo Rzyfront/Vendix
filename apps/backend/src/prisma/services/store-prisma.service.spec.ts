@@ -215,6 +215,38 @@ describe('StorePrismaService', () => {
       },
     );
 
+    // QUI-1142: antes `late_withholdings` solo filtraba por organización (el
+    // helper no tenía caso y devolvía `{}`): la tienda A veía y resolvía las
+    // retenciones tardías de la tienda B.
+    it.each(['STORE', 'ORGANIZATION'] as const)(
+      'late_withholdings bajo %s: solo las de la tienda, ni de otra tienda ni sin tienda (QUI-1142)',
+      async (scope) => {
+        await expect(
+          scopedWhere(
+            'late_withholdings',
+            'findMany',
+            { where: { status: { in: ['pending', 'deferred'] } } },
+            scope,
+          ),
+        ).resolves.toEqual({
+          status: { in: ['pending', 'deferred'] },
+          organization_id: 1,
+          store_id: 70,
+        });
+      },
+    );
+
+    it('una retención tardía de otra tienda pedida por id para resolverla queda fuera (QUI-1142)', async () => {
+      await expect(
+        scopedWhere(
+          'late_withholdings',
+          'findFirst',
+          { where: { id: 5 } },
+          'STORE',
+        ),
+      ).resolves.toEqual({ id: 5, organization_id: 1, store_id: 70 });
+    });
+
     it('un presupuesto de otra tienda pedido por id queda fuera (F1 T1.4)', async () => {
       await expect(
         scopedWhere(

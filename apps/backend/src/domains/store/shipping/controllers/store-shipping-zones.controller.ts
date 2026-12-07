@@ -27,6 +27,11 @@ import {
   UpdateRateDto,
 } from '../dto/store-shipping-zones.dto';
 
+/**
+ * Handlers sin try/catch (QUI-571): el servicio lanza VendixHttpException y el
+ * filtro global emite el status real (403/404) con su error_code, en vez de un
+ * 200/201 con `success:false` y el status escondido en el cuerpo.
+ */
 @ApiTags('Store Shipping Zones')
 @Controller('store/shipping-zones')
 @ApiBearerAuth()
@@ -45,18 +50,11 @@ export class StoreShippingZonesController {
     description: 'System zones retrieved successfully',
   })
   async getSystemZones() {
-    try {
-      const data = await this.service.getSystemZones();
-      return this.responseService.success(
-        data,
-        'Zonas del sistema obtenidas correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al obtener zonas del sistema',
-        error,
-      );
-    }
+    const data = await this.service.getSystemZones();
+    return this.responseService.success(
+      data,
+      'Zonas del sistema obtenidas correctamente',
+    );
   }
 
   @Get('system/:zoneId/rates')
@@ -68,18 +66,11 @@ export class StoreShippingZonesController {
   })
   @ApiResponse({ status: 404, description: 'System zone not found' })
   async getSystemZoneRates(@Param('zoneId', ParseIntPipe) zoneId: number) {
-    try {
-      const data = await this.service.getSystemZoneRates(zoneId);
-      return this.responseService.success(
-        data,
-        'Tarifas del sistema obtenidas correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al obtener tarifas del sistema',
-        error,
-      );
-    }
+    const data = await this.service.getSystemZoneRates(zoneId);
+    return this.responseService.success(
+      data,
+      'Tarifas del sistema obtenidas correctamente',
+    );
   }
 
   @Post('system/:zoneId/duplicate')
@@ -95,18 +86,11 @@ export class StoreShippingZonesController {
   })
   @ApiResponse({ status: 404, description: 'System zone not found' })
   async duplicateSystemZone(@Param('zoneId', ParseIntPipe) zoneId: number) {
-    try {
-      const data = await this.service.duplicateSystemZone(zoneId);
-      return this.responseService.created(
-        data,
-        'Zona duplicada correctamente. Ahora puedes editarla.',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al duplicar zona',
-        error,
-      );
-    }
+    const data = await this.service.duplicateSystemZone(zoneId);
+    return this.responseService.created(
+      data,
+      'Zona duplicada correctamente. Ahora puedes editarla.',
+    );
   }
 
   @Post('system/rates/:rateId/duplicate')
@@ -124,21 +108,14 @@ export class StoreShippingZonesController {
     @Param('rateId', ParseIntPipe) rateId: number,
     @Body() body: { target_zone_id: number },
   ) {
-    try {
-      const data = await this.service.duplicateSystemRate(
-        rateId,
-        body.target_zone_id,
-      );
-      return this.responseService.created(
-        data,
-        'Tarifa duplicada correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al duplicar tarifa',
-        error,
-      );
-    }
+    const data = await this.service.duplicateSystemRate(
+      rateId,
+      body.target_zone_id,
+    );
+    return this.responseService.created(
+      data,
+      'Tarifa duplicada correctamente',
+    );
   }
 
   // ========== ESTADÍSTICAS ==========
@@ -150,18 +127,11 @@ export class StoreShippingZonesController {
     description: 'Statistics retrieved successfully',
   })
   async getStats() {
-    try {
-      const data = await this.service.getStats();
-      return this.responseService.success(
-        data,
-        'Estadísticas obtenidas correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al obtener estadísticas',
-        error,
-      );
-    }
+    const data = await this.service.getStats();
+    return this.responseService.success(
+      data,
+      'Estadísticas obtenidas correctamente',
+    );
   }
 
   // ========== MÉTODOS DE ENVÍO DISPONIBLES ==========
@@ -175,18 +145,11 @@ export class StoreShippingZonesController {
     description: 'Shipping methods retrieved successfully',
   })
   async getAvailableShippingMethods() {
-    try {
-      const data = await this.service.getAvailableShippingMethods();
-      return this.responseService.success(
-        data,
-        'Métodos de envío obtenidos correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al obtener métodos de envío',
-        error,
-      );
-    }
+    const data = await this.service.getAvailableShippingMethods();
+    return this.responseService.success(
+      data,
+      'Métodos de envío obtenidos correctamente',
+    );
   }
 
   // ========== IMPUESTO DEL ENVÍO ==========
@@ -218,18 +181,11 @@ export class StoreShippingZonesController {
     description: 'Store zones retrieved successfully',
   })
   async getStoreZones() {
-    try {
-      const data = await this.service.getStoreZones();
-      return this.responseService.success(
-        data,
-        'Zonas de tienda obtenidas correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al obtener zonas de tienda',
-        error,
-      );
-    }
+    const data = await this.service.getStoreZones();
+    return this.responseService.success(
+      data,
+      'Zonas de tienda obtenidas correctamente',
+    );
   }
 
   @Post()
@@ -240,15 +196,8 @@ export class StoreShippingZonesController {
   })
   @ApiResponse({ status: 400, description: 'Invalid data' })
   async createZone(@Body() dto: CreateZoneDto) {
-    try {
-      const data = await this.service.createStoreZone(dto);
-      return this.responseService.created(data, 'Zona creada correctamente');
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al crear zona',
-        error,
-      );
-    }
+    const data = await this.service.createStoreZone(dto);
+    return this.responseService.created(data, 'Zona creada correctamente');
   }
 
   @Patch(':id')
@@ -264,18 +213,11 @@ export class StoreShippingZonesController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateZoneDto,
   ) {
-    try {
-      const data = await this.service.updateStoreZone(id, dto);
-      return this.responseService.updated(
-        data,
-        'Zona actualizada correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al actualizar zona',
-        error,
-      );
-    }
+    const data = await this.service.updateStoreZone(id, dto);
+    return this.responseService.updated(
+      data,
+      'Zona actualizada correctamente',
+    );
   }
 
   @Delete(':id')
@@ -289,15 +231,8 @@ export class StoreShippingZonesController {
   @ApiResponse({ status: 403, description: 'Cannot delete system zones' })
   @ApiResponse({ status: 404, description: 'Zone not found' })
   async deleteZone(@Param('id', ParseIntPipe) id: number) {
-    try {
-      await this.service.deleteStoreZone(id);
-      return this.responseService.deleted('Zona eliminada correctamente');
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al eliminar zona',
-        error,
-      );
-    }
+    await this.service.deleteStoreZone(id);
+    return this.responseService.deleted('Zona eliminada correctamente');
   }
 
   // ========== SINCRONIZACIÓN CON SISTEMA ==========
@@ -321,18 +256,11 @@ export class StoreShippingZonesController {
     description: 'Zone not found or not a system copy',
   })
   async getSystemZoneUpdates(@Param('id', ParseIntPipe) id: number) {
-    try {
-      const data = await this.service.getSystemZoneUpdates(id);
-      return this.responseService.success(
-        data,
-        'Actualizaciones obtenidas correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al obtener actualizaciones',
-        error,
-      );
-    }
+    const data = await this.service.getSystemZoneUpdates(id);
+    return this.responseService.success(
+      data,
+      'Actualizaciones obtenidas correctamente',
+    );
   }
 
   @Post(':id/sync')
@@ -354,18 +282,11 @@ export class StoreShippingZonesController {
     description: 'Zone not found or not a system copy',
   })
   async syncWithSystem(@Param('id', ParseIntPipe) id: number) {
-    try {
-      const data = await this.service.syncWithSystem(id);
-      return this.responseService.success(
-        data,
-        'Zona sincronizada correctamente con el sistema',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al sincronizar zona',
-        error,
-      );
-    }
+    const data = await this.service.syncWithSystem(id);
+    return this.responseService.success(
+      data,
+      'Zona sincronizada correctamente con el sistema',
+    );
   }
 
   // ========== TARIFAS DE ZONAS DE TIENDA (CRUD) ==========
@@ -379,18 +300,11 @@ export class StoreShippingZonesController {
   })
   @ApiResponse({ status: 404, description: 'Zone not found' })
   async getStoreZoneRates(@Param('zoneId', ParseIntPipe) zoneId: number) {
-    try {
-      const data = await this.service.getStoreZoneRates(zoneId);
-      return this.responseService.success(
-        data,
-        'Tarifas obtenidas correctamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al obtener tarifas',
-        error,
-      );
-    }
+    const data = await this.service.getStoreZoneRates(zoneId);
+    return this.responseService.success(
+      data,
+      'Tarifas obtenidas correctamente',
+    );
   }
 
   @Post('rates')
@@ -443,14 +357,7 @@ export class StoreShippingZonesController {
   @ApiResponse({ status: 403, description: 'Cannot delete system rates' })
   @ApiResponse({ status: 404, description: 'Rate not found' })
   async deleteRate(@Param('id', ParseIntPipe) id: number) {
-    try {
-      await this.service.deleteStoreRate(id);
-      return this.responseService.deleted('Tarifa eliminada correctamente');
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al eliminar tarifa',
-        error,
-      );
-    }
+    await this.service.deleteStoreRate(id);
+    return this.responseService.deleted('Tarifa eliminada correctamente');
   }
 }

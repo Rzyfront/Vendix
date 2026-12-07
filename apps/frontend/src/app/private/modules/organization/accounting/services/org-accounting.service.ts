@@ -26,6 +26,7 @@ export interface ChartAccountRow {
   nature?: string;
   is_active?: boolean;
   accepts_entries?: boolean;
+  has_movements?: boolean;
   parent_id?: number | null;
   level?: number;
   children?: Array<{ id: number; code: string; name: string }>;
@@ -156,11 +157,26 @@ export interface OrgFinancialReportQuery {
 }
 
 /** F9-R4: manual entry of the organization; `store_id: null` = «Sin establecimiento». */
+/** QUI-1112: row of `GET organization/accounting/journal-entries/source-documents`. */
+export interface OrgSourceDocumentOption {
+  document_type: string;
+  document_id: number;
+  label: string;
+  reference: string | null;
+  display: string;
+  third_party_name: string | null;
+  third_party_tax_id: string | null;
+  document_date: string | null;
+}
+
 export interface OrgCreateJournalEntryDto {
   fiscal_period_id: number;
   entry_date: string;
   description?: string;
   store_id: number | null;
+  /** QUI-1112: origin picked from `searchSourceDocuments` (never free text). */
+  source_document_type?: string;
+  source_document_id?: number;
   lines: Array<{
     account_id: number;
     description?: string;
@@ -179,6 +195,12 @@ export interface FiscalPeriodRow {
   _count?: { accounting_entries?: number };
 }
 
+export interface AccountMappingKeyRow {
+  key: string;
+  label: string;
+  description: string;
+}
+
 export interface AccountMappingRow {
   id?: number;
   mapping_key: string;
@@ -187,6 +209,7 @@ export interface AccountMappingRow {
   account_name?: string | null;
   description?: string | null;
   source?: 'store' | 'organization' | 'default';
+  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable';
 }
 
 /**
@@ -221,6 +244,19 @@ export class OrgAccountingService {
     );
   }
 
+  /** QUI-1112 (FQ7): existing documents of the organization for the entry origin. */
+  searchSourceDocuments(query: {
+    document_type: string;
+    search?: string;
+  }): Observable<ApiResponse<OrgSourceDocumentOption[]>> {
+    const params: Record<string, string> = { document_type: query.document_type };
+    if (query.search) params['search'] = query.search;
+    return this.http.get<ApiResponse<OrgSourceDocumentOption[]>>(
+      `${this.apiUrl}/organization/accounting/journal-entries/source-documents`,
+      { params },
+    );
+  }
+
   /** F9-R4: «Nuevo asiento» from the organization. */
   createJournalEntry(dto: OrgCreateJournalEntryDto): Observable<ApiResponse<JournalEntryRow>> {
     return this.http.post<ApiResponse<JournalEntryRow>>(
@@ -244,6 +280,13 @@ export class OrgAccountingService {
     return this.http.get<ApiResponse<FiscalPeriodRow[]>>(
       `${this.apiUrl}/organization/accounting/fiscal-periods`,
       { params: this.toParams(query) },
+    );
+  }
+
+  /** Concept catalog (labels) of the mapping keys, org mirror of the store one. */
+  getAccountMappingKeys(): Observable<ApiResponse<AccountMappingKeyRow[]>> {
+    return this.http.get<ApiResponse<AccountMappingKeyRow[]>>(
+      `${this.apiUrl}/organization/accounting/mappings/keys`,
     );
   }
 

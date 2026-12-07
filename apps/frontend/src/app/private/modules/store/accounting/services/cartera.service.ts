@@ -14,6 +14,7 @@ import {
   CarteraDashboard,
   AgingReport,
   PaginatedResponse,
+  ApBankExportResult,
 } from '../interfaces/cartera.interface';
 
 @Injectable({ providedIn: 'root' })
@@ -96,10 +97,13 @@ export class CarteraService {
     return this.http.post<{ data: any }>(`${this.ap_url}/${id}/write-off`, {});
   }
 
-  batchExportAp(filters?: { supplier_ids?: number[]; date_from?: string; date_to?: string }): Observable<Blob> {
-    return this.http.post(`${this.ap_url}/batch-export`, filters || {}, {
-      responseType: 'blob',
-    });
+  /** QUI-1113: el backend responde JSON con el CSV, el total y la referencia del lote. */
+  batchExportAp(filters?: {
+    supplier_ids?: number[];
+    date_from?: string;
+    date_to?: string;
+  }): Observable<{ data: ApBankExportResult }> {
+    return this.http.post<{ data: ApBankExportResult }>(`${this.ap_url}/batch-export`, filters || {});
   }
 
   // ===== UTILS =====

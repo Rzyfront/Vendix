@@ -477,7 +477,7 @@ export class ScheduleManagementComponent {
           });
       },
       error: () =>
-        this.toastService.error('Error al actualizar asignacion de servicio'),
+        this.toastService.error('Error al actualizar asignación de servicio'),
     });
   }
 

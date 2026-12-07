@@ -17,6 +17,7 @@ const FINANZAS_SECTIONS: ReadonlyArray<{ route: string; label: string }> = [
   { route: '/admin/taxes', label: 'Impuestos' },
   { route: '/admin/invoicing', label: 'Facturación' },
   { route: '/admin/accounting', label: 'Contabilidad' },
+  { route: '/admin/cartera', label: 'Cartera' },
   { route: '/admin/payroll', label: 'Nómina' },
 ];
 

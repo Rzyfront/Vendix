@@ -126,9 +126,7 @@ export class PosOrderService {
     const customer = cartState.customer;
     const posPaymentRequest = {
       customer_id: customer.id,
-      customer_name: this.composeCustomerName(customer),
       customer_email: customer.email,
-      customer_phone: customer.phone ?? '',
       store_id: this.getStoreId(),
       items: this.mapCartItemsForPos(cartState),
       subtotal: Number(cartState.summary.subtotal.toFixed(2)),
@@ -157,7 +155,7 @@ export class PosOrderService {
               ...response.order,
               items: posPaymentRequest.items,
               customer_id: posPaymentRequest.customer_id,
-              customer_name: posPaymentRequest.customer_name,
+              customer_name: this.composeCustomerName(customer),
               subtotal_amount: posPaymentRequest.subtotal,
               tax_amount: posPaymentRequest.tax_amount,
               total_amount: posPaymentRequest.total_amount,
@@ -271,9 +269,7 @@ export class PosOrderService {
     const customer = request.customer;
     const posPaymentRequest = {
       customer_id: customer.id,
-      customer_name: this.composeCustomerName(customer),
       customer_email: customer.email,
-      customer_phone: customer.phone ?? '',
       store_id: this.getStoreId(),
       items: (request.items || []).map((item) => ({
         product_id: parseInt(item.productId),
@@ -321,7 +317,7 @@ export class PosOrderService {
               ...response.order,
               items: posPaymentRequest.items,
               customer_id: posPaymentRequest.customer_id,
-              customer_name: posPaymentRequest.customer_name,
+              customer_name: this.composeCustomerName(customer),
               subtotal_amount: posPaymentRequest.subtotal,
               tax_amount: posPaymentRequest.tax_amount,
               total_amount: posPaymentRequest.total_amount,

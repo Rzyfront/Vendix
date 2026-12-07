@@ -1,5 +1,6 @@
 import { Component, DestroyRef, computed, effect, inject, input, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subject, catchError, debounceTime, map, of, switchMap } from 'rxjs';
 
 import {
   AlertBannerComponent,
@@ -16,6 +17,7 @@ import {
   FiscalPeriodRow,
   JournalEntryRow,
   OrgAccountingService,
+  OrgSourceDocumentOption,
 } from '../../services/org-accounting.service';
 import { OrgEstablishmentSelection } from '../../../shared/components/org-fiscal-scope-selector.component';
 
@@ -90,16 +92,72 @@ const emptyLine = (): DraftLine => ({ account_id: null, debit: 0, credit: 0 });
             />
           </label>
         </div>
+        <!-- QUI-1112 (FQ7): origen solo de documentos existentes; sin documento es una «Nota de contabilidad» -->
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-3" data-testid="entry-source-picker">
+          <label class="flex flex-col gap-1 text-xs text-text-secondary">
+            Documento origen
+            <select
+              class="min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm text-text-primary"
+              data-testid="entry-source-type"
+              [value]="sourceType() ?? ''"
+              (change)="onSourceType(text($event))"
+            >
+              <option value="">Nota de contabilidad (sin documento)</option>
+              @for (type of sourceTypes(); track type.value) {
+                <option [value]="type.value">{{ type.label }}</option>
+              }
+            </select>
+          </label>
+          @if (sourceType()) {
+            <label class="flex flex-col gap-1 text-xs text-text-secondary">
+              Buscar documento
+              <input
+                type="search"
+                maxlength="100"
+                class="min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm text-text-primary"
+                placeholder="Número, tercero o fecha…"
+                data-testid="entry-source-search"
+                (input)="sourceSearch$.next(text($event))"
+              />
+            </label>
+            <label class="flex flex-col gap-1 text-xs text-text-secondary">
+              Documento *
+              <select
+                class="min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm text-text-primary"
+                data-testid="entry-source-document"
+                [value]="sourceDocumentId() ?? ''"
+                (change)="onSourceDocument($event)"
+              >
+                <option value="">
+                  {{ sourceDocuments().length ? 'Elige un documento de la lista' : 'Sin documentos que coincidan' }}
+                </option>
+                @for (doc of sourceDocuments(); track doc.document_id) {
+                  <option [value]="doc.document_id">{{ docLabel(doc) }}</option>
+                }
+              </select>
+            </label>
+          }
+        </div>
+        @if (sourceType() && !sourceDocumentId()) {
+          <p class="text-xs text-text-secondary">
+            Solo puedes elegir un documento existente. Si no eliges ninguno, el asiento queda como «Nota de contabilidad» y el concepto es obligatorio.
+          </p>
+        }
+
         <label class="flex flex-col gap-1 text-xs text-text-secondary">
-          Descripción
+          {{ sourceDocumentId() ? 'Concepto' : 'Concepto de la nota de contabilidad *' }}
           <input
             type="text"
             maxlength="500"
             class="min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm text-text-primary"
             data-testid="entry-description"
+            placeholder="Ej. Ajuste de caja de enero"
             [value]="description()"
             (input)="description.set(text($event))"
           />
+          @if (!sourceDocumentId()) {
+            <span class="text-[11px]">Explica el ajuste, saldo inicial o cierre que registra este asiento.</span>
+          }
         </label>
 
         <div class="space-y-2">
@@ -205,6 +263,16 @@ export class OrgJournalEntryCreateModalComponent {
   readonly lines = signal<DraftLine[]>([emptyLine(), emptyLine()]);
   readonly saving = signal(false);
   readonly errorMessage = signal<string | null>(null);
+  /** QUI-1112: origin picked from existing documents only (never free text). */
+  readonly sourceTypes = signal<Array<{ value: string; label: string }>>([]);
+  readonly sourceType = signal<string | null>(null);
+  readonly sourceDocuments = signal<OrgSourceDocumentOption[]>([]);
+  readonly sourceDocumentId = signal<number | null>(null);
+  readonly sourceSearch$ = new Subject<string>();
+  /** Without a source document the entry is a «Nota de contabilidad»: concept required. */
+  readonly conceptMissing = computed(
+    () => this.sourceDocumentId() === null && !this.description().trim(),
+  );
 
   /** «Sin establecimiento» only exists under fiscal_scope ORGANIZATION. */
   readonly offersNoEstablishment = computed(() => this.auth.fiscalScope() !== 'STORE');
@@ -219,6 +287,7 @@ export class OrgJournalEntryCreateModalComponent {
       this.periodId() !== null &&
       !!this.entryDate() &&
       this.balanced() &&
+      !this.conceptMissing() &&
       this.lines().every((l) => l.account_id !== null && (l.debit > 0) !== (l.credit > 0)),
   );
 
@@ -232,7 +301,28 @@ export class OrgJournalEntryCreateModalComponent {
       );
       this.errorMessage.set(null);
       this.loadStores();
+      this.loadSourceTypes();
     });
+    this.sourceSearch$
+      .pipe(
+        debounceTime(250),
+        switchMap((search) => {
+          const document_type = this.sourceType();
+          if (!document_type) return of([] as OrgSourceDocumentOption[]);
+          return this.service.searchSourceDocuments({ document_type, search }).pipe(
+            map((res) => res?.data ?? []),
+            catchError(() => of([] as OrgSourceDocumentOption[])),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((docs) => {
+        this.sourceDocuments.set(docs);
+        // A document that left the list can no longer be the origin.
+        if (!docs.some((d) => d.document_id === this.sourceDocumentId())) {
+          this.sourceDocumentId.set(null);
+        }
+      });
     // Periods and accounts of the establishment's books.
     effect(() => {
       if (!this.isOpen()) return;
@@ -248,6 +338,28 @@ export class OrgJournalEntryCreateModalComponent {
       return;
     }
     this.establishment.set(this.toId(event));
+  }
+
+  onSourceType(value: string): void {
+    this.sourceType.set(value || null);
+    this.sourceDocumentId.set(null);
+    this.sourceDocuments.set([]);
+    if (value) this.sourceSearch$.next('');
+  }
+
+  onSourceDocument(event: Event): void {
+    // Only values of the list: the select never accepts free text.
+    const id = this.toId(event);
+    this.sourceDocumentId.set(
+      id !== null && this.sourceDocuments().some((d) => d.document_id === id) ? id : null,
+    );
+  }
+
+  docLabel(doc: OrgSourceDocumentOption): string {
+    const extra = [doc.third_party_name, doc.document_date?.slice(0, 10)]
+      .filter(Boolean)
+      .join(' · ');
+    return extra ? `${doc.display} — ${extra}` : doc.display;
   }
 
   setLine(index: number, patch: Partial<DraftLine>): void {
@@ -271,8 +383,14 @@ export class OrgJournalEntryCreateModalComponent {
       .createJournalEntry({
         fiscal_period_id: this.periodId()!,
         entry_date: this.entryDate(),
-        description: this.description() || undefined,
+        description: this.description().trim() || undefined,
         store_id: est === 'none' ? null : (est as number),
+        ...(this.sourceType() && this.sourceDocumentId() !== null
+          ? {
+              source_document_type: this.sourceType()!,
+              source_document_id: this.sourceDocumentId()!,
+            }
+          : {}),
         lines: this.lines().map((l) => ({
           account_id: l.account_id!,
           debit_amount: l.debit,
@@ -325,6 +443,20 @@ export class OrgJournalEntryCreateModalComponent {
     this.lines.set([emptyLine(), emptyLine()]);
     this.description.set('');
     this.errorMessage.set(null);
+    this.sourceType.set(null);
+    this.sourceDocumentId.set(null);
+    this.sourceDocuments.set([]);
+  }
+
+  private loadSourceTypes(): void {
+    if (this.sourceTypes().length) return;
+    this.service
+      .getSourceDocumentTypes()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.sourceTypes.set(res?.data ?? []),
+        error: () => this.sourceTypes.set([]),
+      });
   }
 
   private loadStores(): void {

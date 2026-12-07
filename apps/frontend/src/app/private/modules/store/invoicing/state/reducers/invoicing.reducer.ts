@@ -80,23 +80,6 @@ export const invoicingReducer = createReducer(
     error,
   })),
 
-  // ── Create From Sales Order ─────────────────────────────
-  on(InvoicingActions.createFromSalesOrder, (state) => ({
-    ...state,
-    loading: true,
-    error: null,
-  })),
-  on(InvoicingActions.createFromSalesOrderSuccess, (state) => ({
-    ...state,
-    loading: false,
-    error: null,
-  })),
-  on(InvoicingActions.createFromSalesOrderFailure, (state, { error }) => ({
-    ...state,
-    loading: false,
-    error,
-  })),
-
   // ── Update Invoice ──────────────────────────────────────
   on(InvoicingActions.updateInvoice, (state) => ({
     ...state,

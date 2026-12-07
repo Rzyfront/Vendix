@@ -142,7 +142,7 @@ const HOSPITALITY_ROLE_OPTIONS: readonly SelectorOption[] = [
             label="Rol *"
             [options]="roleOptions()"
             [disabled]="isCreating()"
-            helpText="Define que puede hacer el usuario. Se puede cambiar despues."
+            helpText="Define que puede hacer el usuario. Se puede cambiar después."
           ></app-selector>
         </div>
       </form>

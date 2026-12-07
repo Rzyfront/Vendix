@@ -64,6 +64,7 @@ interface BulkOrderRow {
     } | null;
   }>;
   users: Parameters<typeof evaluateOrderHolder>[0]['users'];
+  is_guest_checkout: boolean;
   invoice_data_requests: Parameters<typeof evaluateOrderHolder>[0]['invoice_data_requests'];
 }
 
@@ -273,10 +274,12 @@ export class OrdersBulkInvoicingService {
             verification_digit: true,
           },
         },
+        is_guest_checkout: true,
         invoice_data_requests: {
           orderBy: { created_at: 'desc' },
           take: 1,
           select: {
+            status: true,
             document_type: true,
             document_number: true,
             first_name: true,

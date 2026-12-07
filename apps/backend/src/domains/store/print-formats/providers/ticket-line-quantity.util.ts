@@ -70,3 +70,18 @@ export function formatTicketLineQuantity(
 
   return undefined;
 }
+
+/**
+ * QUI-1096 — precio unitario del tiquete con la unidad del precio guardada al
+ * vender: "$25.000/kg" para 300 g a $25.000 el kilo, igual que el tiquete
+ * original del POS. Sin snapshot (órdenes viejas o líneas por pieza) el precio
+ * sale como siempre, sin sufijo.
+ */
+export function formatTicketUnitPrice(
+  unitPrice: number,
+  item: { price_unit_code_snapshot?: string | null },
+): string {
+  const priceUnit = item.price_unit_code_snapshot?.trim();
+  const amount = `$${unitPrice.toLocaleString('es-CO')}`;
+  return priceUnit ? `${amount}/${priceUnit}` : amount;
+}

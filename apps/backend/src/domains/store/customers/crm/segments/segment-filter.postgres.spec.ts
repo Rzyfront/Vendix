@@ -75,6 +75,10 @@ describeDb('segment filter · Postgres', () => {
       CREATE TABLE crm_customer_tags (store_id INT, customer_id INT, tag_id INT);
       CREATE TABLE entity_metadata_values (id SERIAL PRIMARY KEY, store_id INT, entity_type TEXT, entity_id INT, field_id INT,
         value_text TEXT, value_number DECIMAL(12,4), value_date DATE, value_bool BOOLEAN);
+      CREATE TABLE addresses (id SERIAL PRIMARY KEY, user_id INT, type TEXT NOT NULL, city TEXT NOT NULL);
+      CREATE TABLE membership_profiles (id SERIAL PRIMARY KEY, store_id INT NOT NULL, customer_id INT NOT NULL, date_of_birth DATE);
+      CREATE TABLE carts (id INT PRIMARY KEY, store_id INT NOT NULL, user_id INT NOT NULL, state TEXT, last_activity_at TIMESTAMP(6));
+      CREATE TABLE cart_items (id SERIAL PRIMARY KEY, cart_id INT NOT NULL);
 
       INSERT INTO roles VALUES (1, 'customer'), (2, 'owner');
       INSERT INTO users VALUES
@@ -108,6 +112,18 @@ describeDb('segment filter · Postgres', () => {
         (${A}, 'customer', 1, 43, NULL, NULL, '2026-10-15', NULL),
         (${A}, 'customer', 2, 44, NULL, NULL, NULL, TRUE),
         (${B}, 'customer', 6, 51, 'Cali', NULL, NULL, NULL);
+      INSERT INTO addresses (user_id, type, city) VALUES
+        (1, 'shipping', 'Bogotá '), (2, 'billing', 'bogotá'), (2, 'store', 'Riohacha'),
+        (6, 'shipping', 'Cali'), (4, 'billing', 'Bogotá');
+      INSERT INTO membership_profiles (store_id, customer_id, date_of_birth) VALUES
+        (${A}, 1, '1990-10-05'), (${A}, 2, '1992-11-03'), (${B}, 6, '1985-10-20');
+      INSERT INTO carts VALUES
+        (1, ${A}, 2, 'active', '2026-10-28 12:00'),
+        (2, ${A}, 1, 'active', '2026-10-31 14:50'),
+        (3, ${A}, 6, 'active', '2026-10-29 12:00'),
+        (4, ${A}, 6, 'converted', '2026-10-29 12:00'),
+        (5, ${B}, 4, 'active', '2026-10-29 12:00');
+      INSERT INTO cart_items (cart_id) VALUES (1), (2), (4), (5);
     `);
   });
 
@@ -178,6 +194,28 @@ describeDb('segment filter · Postgres', () => {
       ],
     };
     expect(await ids(A, filter)).toEqual([1, 2]);
+  });
+
+  it('matches the city of billing and shipping addresses, case-insensitive', async () => {
+    expect(await ids(A, one('city', 'eq', 'bogotá'))).toEqual([1, 2]);
+    expect(await ids(A, one('city', 'in', ['cali', 'Riohacha']))).toEqual([6]);
+    expect(await ids(A, one('city', 'neq', 'Bogotá'))).toEqual([6]);
+    expect(await ids(B, one('city', 'eq', 'Bogotá'))).toEqual([4]);
+  });
+
+  it('reads birthdays from the member profile of the same store', async () => {
+    expect(await ids(A, one('birthday', 'eq', 'this_month'))).toEqual([1]);
+    expect(await ids(A, one('birthday', 'eq', 'next_month'))).toEqual([2]);
+    expect(await ids(A, one('birthday', 'eq', 'today'))).toEqual([]);
+    expect(await ids(B, one('birthday', 'in', ['this_month', 'today']))).toEqual([6]);
+  });
+
+  it('finds abandoned carts of the store: active, with items and idle', async () => {
+    // Cart 2 is 10 minutes idle, cart 3 is empty and cart 4 was bought.
+    expect(await ids(A, one('abandoned_cart', 'within_days', 7))).toEqual([2]);
+    expect(await ids(A, one('abandoned_cart', 'within_days', 1))).toEqual([]);
+    expect(await ids(A, one('abandoned_cart', 'exists', false))).toEqual([1, 6]);
+    expect(await ids(B, one('abandoned_cart', 'exists', true))).toEqual([4]);
   });
 
   it('treats hostile text as a plain value', async () => {

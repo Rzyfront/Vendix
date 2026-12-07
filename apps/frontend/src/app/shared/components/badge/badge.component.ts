@@ -63,13 +63,21 @@ export class BadgeComponent {
     return sizes[this.size()];
   }
 
+  /**
+   * Every solid variant reads theme tokens (gray/green/red/blue/amber are
+   * remapped in tailwind.config.js), so the pill flips with dark mode and
+   * keeps AA contrast. `warning` used `yellow`, a decorative palette with no
+   * dark token: in dark mode it stayed a light yellow patch (QUI-1014).
+   * In dark mode gray-100 is exactly the card surface, so `neutral` steps up
+   * to gray-300 there: the pill keeps its shape next to the tinted ones.
+   */
   get variantClasses(): string {
     const variants: Record<string, string> = {
       success: 'bg-green-100 text-green-800',
-      neutral: 'bg-gray-100 text-gray-800',
+      neutral: 'bg-gray-100 text-gray-800 dark:bg-gray-300',
       error:   'bg-red-100 text-red-800',
       primary: 'bg-blue-100 text-blue-800',
-      warning: 'bg-yellow-100 text-yellow-800',
+      warning: 'bg-amber-100 text-amber-800',
       service: 'bg-purple-100 text-purple-800',
       info:    'bg-blue-100 text-blue-800',
     };

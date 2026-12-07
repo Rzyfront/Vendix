@@ -8,6 +8,7 @@ import {
   Param,
   HttpCode,
   HttpStatus,
+  ParseIntPipe,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -24,6 +25,15 @@ import {
   ReorderShippingMethodsDto,
 } from '../dto/store-shipping-method.dto';
 
+/**
+ * Handlers sin try/catch (QUI-571): antes cada `catch` devolvía
+ * `responseService.error(...)`, que RETORNA el sobre en vez de lanzarlo, y Nest
+ * respondía 200/201 con el status real escondido en el cuerpo. Un PATCH
+ * rechazado se veía como éxito en cualquier cliente que mire el status HTTP.
+ * Ahora el servicio lanza VendixHttpException/HttpException y el filtro global
+ * emite el status real (400/403/404) con su error_code. Los ids de ruta se
+ * validan con ParseIntPipe (400 real) en vez del parseInt manual.
+ */
 @ApiTags('Store Shipping Methods')
 @Controller('store/shipping-methods')
 @ApiBearerAuth()
@@ -41,29 +51,13 @@ export class StoreShippingMethodsController {
   })
   @ApiResponse({ status: 403, description: 'Access denied' })
   @ApiResponse({ status: 404, description: 'Shipping method not found' })
-  async reEnable(@Param('methodId') methodId: string) {
-    try {
-      const method_id_num = parseInt(methodId);
-      if (!method_id_num || isNaN(method_id_num)) {
-        return this.responseService.error(
-          'Invalid shipping method ID',
-          '',
-          400,
-        );
-      }
-
-      const result =
-        await this.storeShippingMethodsService.reEnableForStore(method_id_num);
-      return this.responseService.success(
-        result,
-        'Shipping method enabled successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to enable shipping method',
-        error,
-      );
-    }
+  async reEnable(@Param('methodId', ParseIntPipe) method_id_num: number) {
+    const result =
+      await this.storeShippingMethodsService.reEnableForStore(method_id_num);
+    return this.responseService.success(
+      result,
+      'Shipping method enabled successfully',
+    );
   }
 
   @Get('available')
@@ -73,19 +67,12 @@ export class StoreShippingMethodsController {
     description: 'Available shipping methods retrieved successfully',
   })
   async getAvailable() {
-    try {
-      const result =
-        await this.storeShippingMethodsService.getAvailableForStore();
-      return this.responseService.success(
-        result,
-        'Available shipping methods retrieved successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to retrieve available shipping methods',
-        error,
-      );
-    }
+    const result =
+      await this.storeShippingMethodsService.getAvailableForStore();
+    return this.responseService.success(
+      result,
+      'Available shipping methods retrieved successfully',
+    );
   }
 
   @Get()
@@ -95,19 +82,11 @@ export class StoreShippingMethodsController {
     description: 'Enabled shipping methods retrieved successfully',
   })
   async getEnabled() {
-    try {
-      const result =
-        await this.storeShippingMethodsService.getEnabledForStore();
-      return this.responseService.success(
-        result,
-        'Enabled shipping methods retrieved successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to retrieve enabled shipping methods',
-        error,
-      );
-    }
+    const result = await this.storeShippingMethodsService.getEnabledForStore();
+    return this.responseService.success(
+      result,
+      'Enabled shipping methods retrieved successfully',
+    );
   }
 
   @Get('stats')
@@ -117,18 +96,11 @@ export class StoreShippingMethodsController {
     description: 'Shipping method statistics retrieved successfully',
   })
   async getStats() {
-    try {
-      const result = await this.storeShippingMethodsService.getStats();
-      return this.responseService.success(
-        result,
-        'Shipping method statistics retrieved successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to retrieve shipping method statistics',
-        error,
-      );
-    }
+    const result = await this.storeShippingMethodsService.getStats();
+    return this.responseService.success(
+      result,
+      'Shipping method statistics retrieved successfully',
+    );
   }
 
   @Get(':methodId')
@@ -138,29 +110,13 @@ export class StoreShippingMethodsController {
     description: 'Shipping method retrieved successfully',
   })
   @ApiResponse({ status: 404, description: 'Shipping method not found' })
-  async findOne(@Param('methodId') methodId: string) {
-    try {
-      const method_id_num = parseInt(methodId);
-      if (!method_id_num || isNaN(method_id_num)) {
-        return this.responseService.error(
-          'Invalid shipping method ID',
-          '',
-          400,
-        );
-      }
-
-      const result =
-        await this.storeShippingMethodsService.findOne(method_id_num);
-      return this.responseService.success(
-        result,
-        'Shipping method retrieved successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to retrieve shipping method',
-        error,
-      );
-    }
+  async findOne(@Param('methodId', ParseIntPipe) method_id_num: number) {
+    const result =
+      await this.storeShippingMethodsService.findOne(method_id_num);
+    return this.responseService.success(
+      result,
+      'Shipping method retrieved successfully',
+    );
   }
 
   /**
@@ -171,30 +127,13 @@ export class StoreShippingMethodsController {
   @ApiOperation({
     summary: 'Get effective shipping method policy (method + store defaults)',
   })
-  async getPolicy(@Param('methodId') methodId: string) {
-    try {
-      const method_id_num = parseInt(methodId);
-      if (!method_id_num || isNaN(method_id_num)) {
-        return this.responseService.error(
-          'Invalid shipping method ID',
-          '',
-          400,
-        );
-      }
-      const policy =
-        await this.storeShippingMethodsService.getEffectivePolicy(
-          method_id_num,
-        );
-      return this.responseService.success(
-        policy,
-        'Shipping method policy resolved',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to resolve shipping method policy',
-        error,
-      );
-    }
+  async getPolicy(@Param('methodId', ParseIntPipe) method_id_num: number) {
+    const policy =
+      await this.storeShippingMethodsService.getEffectivePolicy(method_id_num);
+    return this.responseService.success(
+      policy,
+      'Shipping method policy resolved',
+    );
   }
 
   @Post('enable/:systemMethodId')
@@ -206,33 +145,17 @@ export class StoreShippingMethodsController {
   @ApiResponse({ status: 400, description: 'Bad request' })
   @ApiResponse({ status: 403, description: 'Access denied' })
   async enable(
-    @Param('systemMethodId') systemMethodId: string,
+    @Param('systemMethodId', ParseIntPipe) system_method_id_num: number,
     @Body() enableDto: EnableShippingMethodDto,
   ) {
-    try {
-      const system_method_id_num = parseInt(systemMethodId);
-      if (!system_method_id_num || isNaN(system_method_id_num)) {
-        return this.responseService.error(
-          'Invalid system shipping method ID',
-          '',
-          400,
-        );
-      }
-
-      const result = await this.storeShippingMethodsService.enableForStore(
-        system_method_id_num,
-        enableDto,
-      );
-      return this.responseService.created(
-        result,
-        'Shipping method enabled successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to enable shipping method',
-        error,
-      );
-    }
+    const result = await this.storeShippingMethodsService.enableForStore(
+      system_method_id_num,
+      enableDto,
+    );
+    return this.responseService.created(
+      result,
+      'Shipping method enabled successfully',
+    );
   }
 
   @Patch(':methodId')
@@ -244,33 +167,17 @@ export class StoreShippingMethodsController {
   @ApiResponse({ status: 403, description: 'Access denied' })
   @ApiResponse({ status: 404, description: 'Shipping method not found' })
   async update(
-    @Param('methodId') methodId: string,
+    @Param('methodId', ParseIntPipe) method_id_num: number,
     @Body() updateDto: UpdateStoreShippingMethodDto,
   ) {
-    try {
-      const method_id_num = parseInt(methodId);
-      if (!method_id_num || isNaN(method_id_num)) {
-        return this.responseService.error(
-          'Invalid shipping method ID',
-          '',
-          400,
-        );
-      }
-
-      const result = await this.storeShippingMethodsService.updateStoreMethod(
-        method_id_num,
-        updateDto,
-      );
-      return this.responseService.updated(
-        result,
-        'Shipping method updated successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to update shipping method',
-        error,
-      );
-    }
+    const result = await this.storeShippingMethodsService.updateStoreMethod(
+      method_id_num,
+      updateDto,
+    );
+    return this.responseService.updated(
+      result,
+      'Shipping method updated successfully',
+    );
   }
 
   @Patch(':methodId/disable')
@@ -281,29 +188,13 @@ export class StoreShippingMethodsController {
   })
   @ApiResponse({ status: 403, description: 'Access denied' })
   @ApiResponse({ status: 404, description: 'Shipping method not found' })
-  async disable(@Param('methodId') methodId: string) {
-    try {
-      const method_id_num = parseInt(methodId);
-      if (!method_id_num || isNaN(method_id_num)) {
-        return this.responseService.error(
-          'Invalid shipping method ID',
-          '',
-          400,
-        );
-      }
-
-      const result =
-        await this.storeShippingMethodsService.disableForStore(method_id_num);
-      return this.responseService.success(
-        result,
-        'Shipping method disabled successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to disable shipping method',
-        error,
-      );
-    }
+  async disable(@Param('methodId', ParseIntPipe) method_id_num: number) {
+    const result =
+      await this.storeShippingMethodsService.disableForStore(method_id_num);
+    return this.responseService.success(
+      result,
+      'Shipping method disabled successfully',
+    );
   }
 
   @Delete(':methodId')
@@ -316,27 +207,9 @@ export class StoreShippingMethodsController {
   @ApiResponse({ status: 400, description: 'Shipping method is in use' })
   @ApiResponse({ status: 403, description: 'Access denied' })
   @ApiResponse({ status: 404, description: 'Shipping method not found' })
-  async remove(@Param('methodId') methodId: string) {
-    try {
-      const method_id_num = parseInt(methodId);
-      if (!method_id_num || isNaN(method_id_num)) {
-        return this.responseService.error(
-          'Invalid shipping method ID',
-          '',
-          400,
-        );
-      }
-
-      await this.storeShippingMethodsService.removeFromStore(method_id_num);
-      return this.responseService.deleted(
-        'Shipping method removed successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to remove shipping method',
-        error,
-      );
-    }
+  async remove(@Param('methodId', ParseIntPipe) method_id_num: number) {
+    await this.storeShippingMethodsService.removeFromStore(method_id_num);
+    return this.responseService.deleted('Shipping method removed successfully');
   }
 
   @Post('reorder')
@@ -348,18 +221,11 @@ export class StoreShippingMethodsController {
   })
   @ApiResponse({ status: 403, description: 'Access denied' })
   async reorder(@Body() reorderDto: ReorderShippingMethodsDto) {
-    try {
-      const result =
-        await this.storeShippingMethodsService.reorderMethods(reorderDto);
-      return this.responseService.success(
-        result,
-        'Shipping methods reordered successfully',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Failed to reorder shipping methods',
-        error,
-      );
-    }
+    const result =
+      await this.storeShippingMethodsService.reorderMethods(reorderDto);
+    return this.responseService.success(
+      result,
+      'Shipping methods reordered successfully',
+    );
   }
 }

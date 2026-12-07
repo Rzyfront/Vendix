@@ -63,6 +63,27 @@ export interface OrgPayrollRun {
   dian_status?: string | null;
   can_transmit?: boolean;
   store_breakdown?: OrgPayrollStoreBreakdown;
+  /** QUI-1125/QUI-1144: approved before withholding tracking; regularize before paying. */
+  withholdings_regularization_required?: boolean;
+  /** QUI-1125: the withholding cutoff cannot be read; payment is refused. */
+  withholdings_cutoff_unverifiable?: boolean;
+}
+
+/** QUI-1144: a run of any store whose withholding must be regularized. */
+export interface OrgWithholdingsPendingRun {
+  id: number;
+  payroll_number: string;
+  status: string;
+  frequency: string;
+  period_start: string;
+  period_end: string;
+  approved_at?: string | null;
+  store_id: number | null;
+  store?: OrgPayrollStoreRef | null;
+  total_net_pay: number;
+  total_retention: number;
+  withholdings_regularization_required: boolean;
+  withholdings_cutoff_unverifiable: boolean;
 }
 
 export interface OrgBreakdownTotals {
@@ -149,6 +170,25 @@ export class OrgPayrollOpsService {
     action: 'calculate' | 'approve' | 'mark-paid' | 'cancel',
   ): Observable<OrgApiResponse<OrgPayrollRun>> {
     return this.http.post<OrgApiResponse<OrgPayrollRun>>(this.url(`runs/${id}/${action}`), {});
+  }
+
+  /** QUI-1144: runs of every store blocked until their withholding is regularized. */
+  listWithholdingsPending(
+    query?: { store_id?: number | string | null },
+  ): Observable<OrgApiResponse<OrgWithholdingsPendingRun[]>> {
+    return this.http.get<OrgApiResponse<OrgWithholdingsPendingRun[]>>(
+      this.url('runs/withholdings-pending'),
+      { params: this.params(query) },
+    );
+  }
+
+  /** QUI-1144: «Regularizar retención» from the organization (same result as the store). */
+  regularizeWithholdings(id: number, note?: string): Observable<OrgApiResponse<OrgPayrollRun>> {
+    const trimmed = note?.trim();
+    return this.http.post<OrgApiResponse<OrgPayrollRun>>(
+      this.url(`runs/${id}/regularize-withholdings`),
+      trimmed ? { note: trimmed } : {},
+    );
   }
 
   sendRun(id: number): Observable<OrgApiResponse<OrgDianSendResult>> {

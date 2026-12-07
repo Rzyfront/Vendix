@@ -58,6 +58,8 @@ export interface CashRegisterSession {
   register?: CashRegister;
   opened_by_user?: { id: number; first_name: string; last_name: string };
   closed_by_user?: { id: number; first_name: string; last_name: string };
+  /** QUI-1171 — respuesta de un cierre ciego: llega sin montos ni resumen. */
+  blind_close?: boolean;
 }
 
 export interface CashRegisterMovement {

@@ -111,7 +111,7 @@ describe('OrganizationAdminLayoutComponent', () => {
     expect(template).toContain('<app-fiscal-gate-outlet />');
   });
 
-  it('F6: the org menu has one «Fiscal» group with its six children', () => {
+  it('F6: the org menu has one «Fiscal» group with its seven children', () => {
     const component = create(null);
     const items = menuFilter.filterMenuItems.calls.mostRecent().args[0] as MenuItem[];
     const fiscal = items.filter((item) => item.label === 'Fiscal');
@@ -121,6 +121,7 @@ describe('OrganizationAdminLayoutComponent', () => {
       'Facturación',
       'Impuestos',
       'Contabilidad',
+      'Cartera',
       'Nómina',
       'Asistente fiscal',
     ]);

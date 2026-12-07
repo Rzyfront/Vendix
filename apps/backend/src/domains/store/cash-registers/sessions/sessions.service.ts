@@ -240,6 +240,42 @@ export interface CashSummary {
   cash_breakdown: CashBreakdown;
 }
 
+/** QUI-1171 — mensaje al pedir el reporte de una caja abierta en cierre ciego. */
+export const BLIND_CLOSE_OPEN_REPORT_MESSAGE =
+  'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';
+
+/**
+ * QUI-1171 — movimientos de una caja abierta que siguen visibles con el
+ * cierre ciego: los manuales que el cajero registra.
+ */
+export const BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES: readonly string[] = [
+  'cash_in',
+  'cash_out',
+];
+
+/** QUI-1171 — lo único que recibe el navegador tras un cierre ciego. */
+export interface BlindCloseResult {
+  id: number;
+  status: string;
+  cash_register_id: number;
+  closed_at: Date | null;
+  register: { id: number; name: string } | null;
+  blind_close: true;
+}
+
+/** Payload de `cash_register.closed` (contabilidad y correo de cierre ciego). */
+export interface CashRegisterClosedEvent {
+  session_id: number;
+  store_id: number;
+  organization_id: number;
+  expected_amount: number;
+  actual_amount: number;
+  difference: number;
+  user_id: number | null;
+  /** QUI-1171 — el cierre se hizo con «Cierre de caja ciego» activo. */
+  blind_close: boolean;
+}
+
 @Injectable()
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
@@ -469,10 +505,112 @@ export class SessionsService {
     return session;
   }
 
-  async closeSession(session_id: number, dto: CloseSessionDto) {
+  /**
+   * QUI-1171 — «Cierre de caja ciego» (`pos.cash_register.blind_close`).
+   * Solo `true` lo activa: ausente o inválido = cierre normal.
+   */
+  async isBlindClose(): Promise<boolean> {
+    const settings = await this.settingsService.getSettings();
+    return (
+      (settings as { pos?: { cash_register?: { blind_close?: unknown } } })
+        ?.pos?.cash_register?.blind_close === true
+    );
+  }
+
+  /**
+   * QUI-1171 — con el cierre ciego activo, el resumen de efectivo (esperado
+   * incluido) no viaja al navegador. Quien necesite el detalle lo ve en Cajas
+   * registradoras (`close-report`, según sus permisos) o en el correo del dueño.
+   */
+  async assertCashSummaryAvailable(): Promise<void> {
+    if (await this.isBlindClose()) {
+      throw new VendixHttpException(
+        ErrorCodes.CASH_SESSION_BLIND_CLOSE_001,
+        'El cierre de caja ciego está activo: el resumen de la caja no se muestra al cerrar.',
+      );
+    }
+  }
+
+  /**
+   * QUI-1171 — con el cierre ciego activo, el reporte de una caja que aún no
+   * se ha cerrado (esperado, diferencia, ventas) tampoco sale: es el mismo
+   * dato que niega `cash-summary`. Las sesiones cerradas se ven completas
+   * (Cajas registradoras con permiso, correo al dueño).
+   */
+  async assertCloseReportAvailable(session_status: string): Promise<void> {
+    if (session_status === 'closed') return;
+    if (await this.isBlindClose()) {
+      throw new VendixHttpException(
+        ErrorCodes.CASH_SESSION_BLIND_CLOSE_001,
+        BLIND_CLOSE_OPEN_REPORT_MESSAGE,
+      );
+    }
+  }
+
+  /**
+   * QUI-1171 — con el cierre ciego activo, de una caja que aún no se ha
+   * cerrado solo se ven los ingresos y egresos manuales (`cash_in`/`cash_out`)
+   * que el cajero registra: ni ventas, ni reembolsos, ni base, ni cierres.
+   * Las sesiones cerradas se ven completas.
+   */
+  async visibleMovements<T extends { type: string }>(
+    session_status: string,
+    movements: T[],
+  ): Promise<T[]> {
+    if (session_status === 'closed') return movements;
+    if (!(await this.isBlindClose())) return movements;
+    return movements.filter((movement) =>
+      BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES.includes(movement.type),
+    );
+  }
+
+  /** Estado de una sesión de la tienda (404 si no existe). */
+  async getSessionStatus(session_id: number): Promise<string> {
+    const session = await this.prisma.cash_register_sessions.findFirst({
+      where: { id: session_id },
+      select: { status: true },
+    });
+    if (!session) {
+      throw new NotFoundException('Sesión de caja no encontrada');
+    }
+    return session.status;
+  }
+
+  /**
+   * QUI-1171 — respuesta del cierre ciego: confirma el cierre sin montos
+   * (ni esperado, ni contado, ni diferencia, ni resumen).
+   */
+  toBlindCloseResult(session: {
+    id: number;
+    status: string;
+    cash_register_id: number;
+    closed_at: Date | null;
+    register?: { id: number; name: string } | null;
+  }): BlindCloseResult {
+    return {
+      id: session.id,
+      status: session.status,
+      cash_register_id: session.cash_register_id,
+      closed_at: session.closed_at,
+      register: session.register
+        ? { id: session.register.id, name: session.register.name }
+        : null,
+      blind_close: true,
+    };
+  }
+
+  async closeSession(
+    session_id: number,
+    dto: CloseSessionDto,
+    options: { blind_close?: boolean } = {},
+  ) {
     const context = RequestContextService.getContext()!;
     const actual_closing_amount = Number(dto.actual_closing_amount);
     const closed_at = new Date();
+    // QUI-1171 — en cierre ciego el cajero nunca vio un esperado: el servidor
+    // lo calcula aquí, dentro del lock, y no compara contra lo que diga el
+    // cliente (la protección de QUI-572 queda del lado del servidor).
+    const blind_close = options.blind_close ?? (await this.isBlindClose());
 
     const closed_session = await this.prisma.$transaction(async (tx: any) => {
       // Todos los escritores de movimientos/órdenes de esta sesión deben tomar
@@ -574,7 +712,7 @@ export class SessionsService {
       });
       const summary_breakdown = this.computeCashSummary(session, movements);
       const expected = summary_breakdown.expected_cash_total;
-      const seen = dto.expected_closing_amount_seen;
+      const seen = blind_close ? null : dto.expected_closing_amount_seen;
       if (seen != null && differsByAtLeastCents(Number(seen), expected, 2)) {
         throw new VendixHttpException(
           ErrorCodes.CASH_SESSION_EXPECTED_STALE_001,
@@ -746,6 +884,7 @@ export class SessionsService {
         actual_amount: Number(closed_session.actual_closing_amount),
         difference: Number(closed_session.difference),
         user_id: closed_session.closed_by,
+        blind_close,
       });
     }
 
@@ -1003,6 +1142,10 @@ export class SessionsService {
 
   async getSessionReport(session_id: number) {
     const session = await this.findOne(session_id);
+    // QUI-1171 — con el cierre ciego activo, las ventas y totales por método
+    // de una caja no cerrada no salen (cubre `GET :id/report` y el resumen IA
+    // por SSE). Las sesiones cerradas se ven completas.
+    await this.assertCloseReportAvailable(session.status);
     const saved_summary =
       session.summary && typeof session.summary === 'object'
         ? (session.summary as Record<string, unknown>)
@@ -1108,6 +1251,7 @@ export class SessionsService {
     if (!session) {
       throw new NotFoundException('Sesión de caja no encontrada');
     }
+    await this.assertCloseReportAvailable(session.status);
 
     const movements = await this.prisma.cash_register_movements.findMany({
       where: { session_id },

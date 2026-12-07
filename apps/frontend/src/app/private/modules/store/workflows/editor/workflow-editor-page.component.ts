@@ -155,16 +155,16 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
           <p class="truncate text-xs text-text-secondary">Diseña etapas, responsables y reglas. Los cambios se guardan solos.</p>
         </div>
         @if (store.draft()) {
-          <!-- QUI-1094: «Diseñar con Vex». Same plan switch as the AI nodes: without it, lock + IA Business paywall. -->
+          <!-- QUI-1094: «Diseñar con Vex». Needs the AI nodes switch and «Vex en los editores de diseño»: without either, lock + its paywall. -->
           <app-button
             [variant]="vexOpen() ? 'outline' : 'ai'"
             size="sm"
             [attr.aria-pressed]="vexOpen()"
-            [title]="aiPlan.aiNodesEnabled() ? 'Diseña el flujo conversando con Vex' : 'Disponible en los planes con IA Business'"
+            [title]="aiPlan.vexDesignHint()"
             data-testid="vex-design-toggle"
             (clicked)="toggleVex()"
           >
-            <app-icon [name]="aiPlan.aiNodesEnabled() ? 'sparkles' : 'lock'" [size]="14" slot="icon" />
+            <app-icon [name]="aiPlan.vexDesignEnabled() ? 'sparkles' : 'lock'" [size]="14" slot="icon" />
             {{ vexOpen() ? 'Volver al editor' : 'Diseñar con Vex' }}
           </app-button>
         }
@@ -344,7 +344,7 @@ export class WorkflowEditorPageComponent implements OnInit {
       this.vexOpen.set(false);
       return;
     }
-    if (!this.aiPlan.allowAiNode()) return;
+    if (!this.aiPlan.allowVexDesign()) return;
     this.view.set('canvas');
     this.vexOpen.set(true);
   }

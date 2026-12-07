@@ -1,9 +1,12 @@
+import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
   type ProductionSaleCancelledOutcome,
 } from '../../production/production-sale-sync';
+import { assertComboRestockSupported } from './utils/combo-restock.util';
 import { assertNotLodgingFolioOrder } from '../shared/lodging-folio-policy';
+import { activeStopWhere } from '../../dispatch-routes/utils/active-stop';
 import {
   assertNoActiveFinancialSplit,
   isFinancialSplitSettled,
@@ -1218,8 +1221,9 @@ export class OrderFlowService {
   private async appendFlowMetadata(
     orderId: number,
     patch: Record<string, any>,
+    client: Prisma.TransactionClient | StorePrismaService = this.prisma,
   ): Promise<void> {
-    const current = await this.prisma.orders.findUnique({
+    const current = await client.orders.findUnique({
       where: { id: orderId },
       select: { internal_notes: true },
     });
@@ -1238,7 +1242,7 @@ export class OrderFlowService {
       }
     }
 
-    await this.prisma.orders.update({
+    await client.orders.update({
       where: { id: orderId },
       data: {
         internal_notes: JSON.stringify({
@@ -1324,6 +1328,12 @@ export class OrderFlowService {
        * move inventory: `finished`/`delivered` own their commit transaction.
        */
       inTx?: { tx: Prisma.TransactionClient; afterCommit: Array<() => void> };
+      /**
+       * Runs inside the SAME transaction as the state write and its
+       * `state_changed`, right after them (`forceOrderState` writes its trace
+       * and `state_forced` here). If it throws, the state write rolls back.
+       */
+      afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
     },
   ) {
     if (opts?.inTx && (newState === 'finished' || newState === 'delivered')) {
@@ -1547,6 +1557,8 @@ export class OrderFlowService {
               });
             }
 
+            await opts?.afterStateWrite?.(tx);
+
             return { updated_order, commit };
           },
           // Multi-line + serial commits do more work per line than a plain
@@ -1634,6 +1646,8 @@ export class OrderFlowService {
           transition_id: history?.id,
         });
       }
+
+      await opts?.afterStateWrite?.(tx);
 
       return written;
     };
@@ -4735,7 +4749,11 @@ export class OrderFlowService {
     orderId: number,
     dto: ShipOrderDto,
     force = false,
-    opts: { allowExemptDeliveryTypes?: boolean } = {},
+    opts: {
+      allowExemptDeliveryTypes?: boolean;
+      /** Ver `updateOrderState` — misma transacción que el cambio de estado. */
+      afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
+    } = {},
   ) {
     const order = await this.getOrder(orderId);
 
@@ -4922,12 +4940,17 @@ export class OrderFlowService {
     if (!force) {
       this.validateTransition(order.state as OrderState, 'shipped');
     }
-    const updatedOrder = await this.updateOrderState(orderId, 'shipped', {
-      shipped_at: new Date(),
-      tracking_number: dto.tracking_number,
-      carrier: dto.carrier,
-      shipping_notes: dto.notes,
-    });
+    const updatedOrder = await this.updateOrderState(
+      orderId,
+      'shipped',
+      {
+        shipped_at: new Date(),
+        tracking_number: dto.tracking_number,
+        carrier: dto.carrier,
+        shipping_notes: dto.notes,
+      },
+      opts.afterStateWrite ? { afterStateWrite: opts.afterStateWrite } : undefined,
+    );
 
     // P3.4: dedicated `order.shipped` event picked up by the
     // OrderAutoFulfillmentListener. For ORG-scope orders it auto-creates
@@ -5353,7 +5376,15 @@ export class OrderFlowService {
    * por {@link updateOrderState}, que es lo que garantiza el timestamp, el
    * evento `order.status_changed` y la guarda de cocina.
    */
-  async deliverOrder(orderId: number, dto: DeliverOrderDto, force = false) {
+  async deliverOrder(
+    orderId: number,
+    dto: DeliverOrderDto,
+    force = false,
+    opts: {
+      /** Ver `updateOrderState` — misma transacción que el cambio de estado. */
+      afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
+    } = {},
+  ) {
     const order = await this.getOrder(orderId);
 
     if (!force && order.state !== 'shipped') {
@@ -5370,11 +5401,16 @@ export class OrderFlowService {
     if (!force) {
       this.validateTransition(order.state as OrderState, 'delivered');
     }
-    const updatedOrder = await this.updateOrderState(orderId, 'delivered', {
-      delivered_at: new Date(),
-      delivery_notes: dto.delivery_notes,
-      delivered_to: dto.delivered_to,
-    });
+    const updatedOrder = await this.updateOrderState(
+      orderId,
+      'delivered',
+      {
+        delivered_at: new Date(),
+        delivery_notes: dto.delivery_notes,
+        delivered_to: dto.delivered_to,
+      },
+      opts.afterStateWrite ? { afterStateWrite: opts.afterStateWrite } : undefined,
+    );
 
     this.logger.log(`Order #${orderId} delivered`);
     // cod-auto-invoicing S2 — entregada y ya cobrada: se factura sola si la
@@ -6968,7 +7004,7 @@ export class OrderFlowService {
         delivered_at: true,
         cancelled_at: true,
         inventory_consumed_at_fire: true,
-        products: { select: { product_type: true } },
+        products: { select: { product_type: true, is_combo: true } },
         // H2/H4 — needed to scope the ingredient-refund lookup and stamp
         // ticket_id on the disposition audit (see `disposeConsumedPreparedLeaves`
         // / `auditPreparedDispositionInTx`). Mirrors the select in `cancelOrderItem`.
@@ -7015,6 +7051,16 @@ export class OrderFlowService {
         ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
         `No se puede reversar la entrega del ítem #${orderItemId}: no está entregado`,
       );
+    }
+
+    // QUI-432: a retail combo deducted its components, not its own stock;
+    // restocking them is not supported yet (rejected instead of a no-op).
+    if (
+      destination === 'restock' &&
+      orderItem.products?.product_type !== 'prepared' &&
+      orderItem.inventory_committed
+    ) {
+      await assertComboRestockSupported(this.prisma, orderItem);
     }
 
     const trimmedReason = reason.trim();
@@ -7399,8 +7445,16 @@ export class OrderFlowService {
       }
 
       // N = non-voided dispatch notes of this order (store-scoped).
+      // QUI-1127 fase 2 — a replacement annexed to the order (shipped at $0
+      // from a partial-delivery return) only shows in its detail: it never
+      // holds or moves the order state.
       const notes = await this.prisma.dispatch_notes.findMany({
-        where: { order_id, store_id, status: { not: 'voided' } },
+        where: {
+          order_id,
+          store_id,
+          status: { not: 'voided' },
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
+        },
         select: { id: true, status: true },
       });
       if (notes.length === 0) {
@@ -7853,6 +7907,73 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1127 — partial route delivery collected «solo lo entregado»: the
+   * undelivered value is not owed by the customer (those goods came back on
+   * the customer-return remisión), so it leaves the order's open balance in
+   * the SAME settle transaction, with an auditable `balance_adjusted` event.
+   *
+   * - Only `remaining_balance` drops; `total_paid` is untouched (no money
+   *   moved) and so is `grand_total` (no fiscal document changes: the
+   *   auto-invoice keeps requiring payments ≥ grand_total).
+   * - Capped by the live balance (never negative). Returns the applied amount.
+   * - Credit sales (payment_form '2') are skipped: their debt lives in cartera
+   *   (AR/installments), which this adjustment must not desync.
+   * - `tx` is the unscoped transaction client: every query filters store_id.
+   */
+  async writeOffUndeliveredBalanceInTx(
+    tx: Prisma.TransactionClient,
+    input: {
+      orderId: number;
+      storeId: number;
+      amount: number;
+      userId?: number | null;
+      payload: Prisma.InputJsonObject;
+    },
+  ): Promise<number> {
+    if (!(input.amount > 0)) return 0;
+    const order = await tx.orders.findFirst({
+      where: { id: input.orderId, store_id: input.storeId },
+      select: {
+        id: true,
+        remaining_balance: true,
+        payment_form: true,
+        stores: { select: { organization_id: true } },
+      },
+    });
+    if (!order || order.payment_form === '2') return 0;
+
+    const remainingCents = Math.round(Number(order.remaining_balance ?? 0) * 100);
+    const appliedCents = Math.min(Math.round(input.amount * 100), remainingCents);
+    if (appliedCents <= 0) return 0;
+    const newRemaining = (remainingCents - appliedCents) / 100;
+    const applied = appliedCents / 100;
+
+    await tx.orders.updateMany({
+      where: { id: order.id, store_id: input.storeId },
+      data: { remaining_balance: newRemaining, updated_at: new Date() },
+    });
+    await this.orderHistoryService?.record(tx, {
+      orderId: order.id,
+      storeId: input.storeId,
+      organizationId: order.stores?.organization_id ?? null,
+      type: 'balance_adjusted',
+      amount: applied,
+      source: 'http',
+      actorUserId: input.userId ?? null,
+      payload: {
+        reason: 'partial_delivery_undelivered',
+        from_remaining_balance: remainingCents / 100,
+        to_remaining_balance: newRemaining,
+        ...input.payload,
+      },
+    });
+    this.logger.log(
+      `[writeOffUndeliveredBalanceInTx] order #${order.id}: undelivered ${applied} removed from balance (${remainingCents / 100} → ${newRemaining})`,
+    );
+    return applied;
+  }
+
+  /**
    * A standalone remisión (no route stop) only collects a contra entrega
    * balance. A credit sale (payment_form '2') stays in cartera unless it was
    * a contra entrega invoiced on credit before delivery: its (cancelled)
@@ -7892,16 +8013,32 @@ export class OrderFlowService {
     });
     if (!note?.order_id) return false;
     const onRoute = await this.prisma.dispatch_route_stops.findFirst({
-      where: { dispatch_note_id: input.dispatchNoteId, status: { not: 'released' } },
+      where: { dispatch_note_id: input.dispatchNoteId, ...activeStopWhere() },
       select: { id: true },
     });
     if (onRoute) return false;
     const order = await this.prisma.orders.findFirst({
       where: { id: note.order_id, store_id: input.storeId },
-      select: { id: true, remaining_balance: true, payment_form: true },
+      select: {
+        id: true,
+        remaining_balance: true,
+        payment_form: true,
+        active_financial_split_id: true,
+      },
     });
     if (!order || !(Number(order.remaining_balance) > 0)) return false;
     if (!(await this.isStandaloneCodCollectable(order))) return false;
+    // A split order is collected per account: `applyDispatchCodPayment` would
+    // reject it AFTER the remisión closed (listener swallows it) and the user
+    // would read «Saldo cobrado» with nothing collected. Block before any
+    // state change so the remisión stays «Entregada».
+    if (order.active_financial_split_id) {
+      throw new VendixHttpException(
+        FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED,
+        'No se puede cobrar y cerrar la remisión: la orden tiene cuentas divididas. Cobra cada cuenta desde la orden o cancela el reparto.',
+        { financial_split_id: order.active_financial_split_id },
+      );
+    }
     await this.sessionsService.assertSessionForSales(input.userId);
     return true;
   }
@@ -7999,11 +8136,48 @@ export class OrderFlowService {
    * (`bookings_auto_released`) para que un pago tardío las recupere; las que
    * cancela una persona nunca vuelven solas.
    */
+  /**
+   * Paquete estaciones (P2-1): the consumable deposit of a booking or an attention is a payment of its order
+   * (`RSV-<id>-ADVANCE-n` / `SVC-<id>-ADVANCE-n`, no payment method). While it is not recognized it still
+   * belongs to the deposit ledger: cancelling the order from Órdenes would turn it into an "unknown method"
+   * refund and the deposit could be returned twice. Those orders are cancelled from the booking or the
+   * attention, where the deposit decision is taken. Only the Órdenes endpoint calls this guard.
+   */
+  async assertNoLiveDepositAdvance(orderId: number): Promise<void> {
+    const advances = await this.prisma.payments.findMany({
+      where: { order_id: orderId, state: 'succeeded', transaction_id: { contains: '-ADVANCE-' } },
+      select: { id: true, transaction_id: true },
+    });
+    const ids = advances
+      .filter((payment) => /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(payment.transaction_id ?? ''))
+      .map((payment) => payment.id);
+    if (ids.length === 0) return;
+    const recognized = await this.prisma.service_deposits.findMany({
+      where: { payment_id: { in: ids }, kind: 'applied' },
+      select: { payment_id: true },
+    });
+    const done = new Set(recognized.map((row) => row.payment_id));
+    const live = ids.filter((id) => !done.has(id));
+    if (live.length === 0) return;
+    throw new VendixHttpException(
+      ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
+      'La orden tiene el anticipo de una reserva o de una atención: cancélala desde la reserva (Agenda) o desde la atención (Estaciones) para decidir qué pasa con el anticipo.',
+      { payment_ids: live },
+    );
+  }
+
   async cancelOrder(
     orderId: number,
     dto: CancelOrderDto,
     force = false,
-    options: { keepGatewayFunds?: boolean; autoReleaseReason?: string } = {},
+    options: {
+      keepGatewayFunds?: boolean;
+      autoReleaseReason?: string;
+      /** Runs inside the cancellation transaction, after the claim and the
+       * cancel metadata (`forceOrderState` writes its trace and
+       * `state_forced` here). If it throws, the cancellation rolls back. */
+      afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
+    } = {},
   ) {
     const order = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(order);
@@ -8490,7 +8664,7 @@ export class OrderFlowService {
       // Persist cancel metadata (state/updated_at were already set by the
       // claim) and return the fully-included order (same shape updateOrderState
       // returned).
-      return tx.orders.update({
+      const cancelled = await tx.orders.update({
         where: { id: orderId },
         data: { internal_notes, updated_at: new Date() },
         include: {
@@ -8499,6 +8673,8 @@ export class OrderFlowService {
           payments: true,
         },
       });
+      await options.afterStateWrite?.(tx);
+      return cancelled;
       // Explicit budget (repo convention): the 5 s Prisma default expired in
       // rush hour while cancelling a table order with fired dishes.
     }, { timeout: 20_000, maxWait: 5_000 });
@@ -9385,6 +9561,30 @@ export class OrderFlowService {
    * the whole transaction is rolled back and a 400 is returned listing the
    * missing products. The cancelled payments are left as-is (audit trail).
    */
+  private async assertNoLiveRetentionFeeOrder(
+    tx: Prisma.TransactionClient,
+    internalNotes: string | null,
+  ): Promise<void> {
+    let retention: { fee_order_id?: unknown; fee_order_number?: unknown } | undefined;
+    try {
+      retention = internalNotes ? JSON.parse(internalNotes)?._flow_metadata?.retention : undefined;
+    } catch {
+      return;
+    }
+    const feeOrderId = Number(retention?.fee_order_id);
+    if (!Number.isInteger(feeOrderId) || feeOrderId <= 0) return;
+    const feeOrder = await tx.orders.findFirst({
+      where: { id: feeOrderId },
+      select: { id: true, state: true },
+    });
+    if (!feeOrder || ['cancelled', 'refunded'].includes(feeOrder.state as string)) return;
+    throw new VendixHttpException(
+      ErrorCodes.SCHED_RETENTION_REACTIVATE_BLOCKED,
+      undefined,
+      { fee_order_id: feeOrderId, fee_order_number: retention?.fee_order_number ?? null },
+    );
+  }
+
   async reactivateOrder(orderId: number, dto: ReactivateOrderDto) {
     const ALLOWED_TARGET_STATES: OrderState[] = [
       'created',
@@ -9464,6 +9664,11 @@ export class OrderFlowService {
           // Not JSON (e.g. job-cancelled orders): keep fallback 'pending_payment'.
         }
       }
+
+      // QUI-1015 — a cancellation that retained part of the advance left a paid
+      // and invoiced `GR-<id>` order. Reactivating while it is alive would charge
+      // the customer the reservation fee AND the order: void it first.
+      await this.assertNoLiveRetentionFeeOrder(tx, order.internal_notes);
 
       // 4. Re-reserve stock (BLOCKING).
       const missing: { product_id: number; product_name: string; available: number; required: number }[] = [];
@@ -9597,7 +9802,24 @@ export class OrderFlowService {
         kitchen_tickets: { some: {} },
         state: { in: ['processing', 'delivered'] },
         updated_at: { lte: cutoff4h },
-        NOT: { delivery_type: 'home_delivery', state: 'processing' },
+        NOT: [
+          { delivery_type: 'home_delivery', state: 'processing' },
+          // QUI-1012: a scheduled order (POS or scheduled later from the
+          // detail) keeps its kitchen tickets from the sale; it stays open
+          // while its schedule is active (not delivered / cancelled / no-show)
+          // and up to 4h after its slot ends, instead of closing 4h after the
+          // sale or as soon as the slot starts. A forgotten schedule still
+          // closes 4h after its slot.
+          {
+            state: 'processing',
+            fulfillment_schedule: {
+              is: {
+                status: { notIn: ['delivered', 'cancelled', 'no_show'] },
+                scheduled_end: { gt: cutoff4h },
+              },
+            },
+          },
+        ],
       },
       select: { id: true },
     });
@@ -10234,6 +10456,52 @@ export class OrderFlowService {
     }
     const forced = kitchenReversal || !(VALID_TRANSITIONS[from] ?? []).includes(target);
 
+    // La traza en `internal_notes` se conserva por compatibilidad; la fuente
+    // de verdad de la auditoría es el `state_forced` inmutable de
+    // `order_events`, escrito en la MISMA transacción que la traza. (El
+    // cambio de estado en sí lo registra el método canónico como
+    // `state_changed`.) Se escribe DESPUÉS del write de estado para no pisar
+    // la metadata que el método canónico persiste (`cancelled_at`,
+    // `previous_state`, `shipped_at`…).
+    const forcedReason = reason || opts.reason;
+    const userId = RequestContextService.getUserId() ?? null;
+    const writeForcedTrace = async (tx: Prisma.TransactionClient) => {
+      await this.appendFlowMetadata(
+        orderId,
+        {
+          forced_transition: {
+            from,
+            to: target,
+            forced,
+            reason: forcedReason,
+            user_id: userId,
+            at: new Date(),
+          },
+        },
+        tx,
+      );
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId: order.store_id,
+        organizationId:
+          RequestContextService.getContext()?.organization_id ?? null,
+        type: 'state_forced',
+        fromState: from,
+        toState: target,
+        actorUserId: userId,
+        payload: {
+          forced,
+          reason: forcedReason ?? null,
+          origin: 'force_state',
+        },
+      });
+    };
+
+    // Todos los destinos: el cambio de estado, su `state_changed`, la traza y
+    // el `state_forced` hacen commit en UNA transacción. cancelled/shipped/
+    // delivered/finished la abren en su método canónico (claim, inventario,
+    // eventos) y ejecutan `writeForcedTrace` dentro de ella. Si el registro
+    // falla, la orden no cambia de estado.
     let updatedOrder: any;
     switch (target) {
       case 'cancelled':
@@ -10241,37 +10509,44 @@ export class OrderFlowService {
           orderId,
           { reason: opts.reason },
           true,
+          { afterStateWrite: writeForcedTrace },
         );
         break;
       case 'shipped':
-        updatedOrder = await this.shipOrder(orderId, {}, true);
-        break;
-      case 'delivered':
-        updatedOrder = await this.deliverOrder(orderId, {}, true);
-        break;
-      case 'finished':
-        updatedOrder = await this.updateOrderState(orderId, 'finished', {
-          finished_at: new Date(),
+        updatedOrder = await this.shipOrder(orderId, {}, true, {
+          afterStateWrite: writeForcedTrace,
         });
         break;
-      default:
-        updatedOrder = kitchenReversal
-          ? await this.updateOrderState(orderId, target, {}, { deliveredReversalOwner: 'forced' })
-          : await this.updateOrderState(orderId, target);
+      case 'delivered':
+        updatedOrder = await this.deliverOrder(orderId, {}, true, {
+          afterStateWrite: writeForcedTrace,
+        });
+        break;
+      case 'finished':
+        updatedOrder = await this.updateOrderState(
+          orderId,
+          'finished',
+          { finished_at: new Date() },
+          { afterStateWrite: writeForcedTrace },
+        );
+        break;
+      default: {
+        // Estados sin movimiento de inventario: el cambio de estado, su
+        // `state_changed`, la traza y el `state_forced` hacen commit juntos.
+        // Si algo falla, el estado no cambia y no queda un forzado sin auditar.
+        const afterCommit: Array<() => void> = [];
+        updatedOrder = await this.prisma.$transaction(async (tx) => {
+          const written = await this.updateOrderState(orderId, target, {}, {
+            ...(kitchenReversal ? { deliveredReversalOwner: 'forced' as const } : {}),
+            inTx: { tx, afterCommit },
+          });
+          await writeForcedTrace(tx);
+          return written;
+        });
+        for (const publish of afterCommit) publish();
+        break;
+      }
     }
-
-    // Se escribe DESPUÉS del método canónico para no pisar la metadata que él
-    // mismo persiste (`cancelled_at`, `previous_state`, `shipped_at`…).
-    await this.appendFlowMetadata(orderId, {
-      forced_transition: {
-        from,
-        to: target,
-        forced,
-        reason: reason || opts.reason,
-        user_id: RequestContextService.getUserId() ?? null,
-        at: new Date(),
-      },
-    });
 
     this.logger.warn(
       `Order #${orderId} state ${from} -> ${target} via forced lane` +

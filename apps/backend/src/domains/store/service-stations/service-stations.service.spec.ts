@@ -423,6 +423,24 @@ describe('ServiceStationsService — reglas de anticipo (S1)', () => {
     expect(data.rental_tax_is_inclusive).toBe(true);
   });
 
+  it('P2-1: una estación nueva cobra «al abrir» en la misma cuenta; la tienda puede pedir la orden aparte', async () => {
+    await run(() => service.create({ name: 'Cava 4', intake_template_id: 5 } as any));
+    expect(prisma.service_stations.create.mock.calls[0][0].data.rental_at_start_same_account).toBe(true);
+    await run(() => service.create({ name: 'Cava 5', intake_template_id: 5, rental_at_start_same_account: false } as any));
+    expect(prisma.service_stations.create.mock.calls[1][0].data.rental_at_start_same_account).toBe(false);
+  });
+
+  it('P2-1: editar otra regla no toca «al abrir en la misma cuenta» de una estación existente', async () => {
+    await run(() => service.update(2, { hold_minutes: 30 } as any));
+    expect(prisma.service_stations.updateMany.mock.calls[0][0].data).not.toHaveProperty('rental_at_start_same_account');
+  });
+
+  it('P2-3: pasar a porcentaje por API sin piso borra el monto fijo anterior', async () => {
+    current = { ...current, deposit_policy: 'required', deposit_amount: 400000, deposit_amount_mode: 'fixed' };
+    await run(() => service.update(2, { deposit_amount_mode: 'percent', deposit_percent: 20 } as any));
+    expect(prisma.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ deposit_amount_mode: 'percent', deposit_percent: 20, deposit_amount: null });
+  });
+
   it('create con anticipo "ninguno" no guarda monto', async () => {
     await run(() => service.create({ name: 'Cava 3', intake_template_id: 5, deposit_policy: 'none', deposit_amount: 1000 } as any));
     expect(prisma.service_stations.create.mock.calls[0][0].data.deposit_amount).toBeNull();
@@ -610,5 +628,136 @@ describe('ServiceStationsService — defaults y múltiplo del bloque (S7-h, S7-f
     const calls = prisma.service_station_services.findMany.mock.calls.filter((c: any[]) => c[0]?.where?.product);
     expect(calls).toHaveLength(0);
     expect(prisma.service_stations.updateMany).toHaveBeenCalled();
+  });
+});
+
+describe('ServiceStationsService — paquete estaciones: reglas por tipo y campos nuevos', () => {
+  const context: RequestContext = { store_id: 10, is_super_admin: false, is_owner: false };
+  let service: ServiceStationsService;
+  let prisma: Record<string, any>;
+  let tx: Record<string, any>;
+
+  beforeEach(() => {
+    tx = {
+      service_station_type_rules: {
+        upsert: jest.fn().mockImplementation(({ create }) => Promise.resolve({ station_type: create.station_type, rules: create.rules, updated_at: new Date('2026-12-07T00:00:00Z') })),
+      },
+      service_stations: { updateMany: jest.fn().mockResolvedValue({ count: 3 }) },
+    };
+    prisma = {
+      service_stations: {
+        findFirst: jest.fn().mockResolvedValue({ id: 2, name: 'Cava 1', station_type: 'cava', inherits_type_rules: true, deposit_policy: 'none', cancel_retention_mode: 'all' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        create: jest.fn().mockResolvedValue({ id: 2 }),
+      },
+      service_station_type_rules: { findFirst: jest.fn().mockResolvedValue({ rules: { deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 30, booking_only: true, rental_block_price: 999 } }) },
+      service_station_services: { findMany: jest.fn().mockResolvedValue([]) },
+      service_station_providers: { findMany: jest.fn().mockResolvedValue([]) },
+      data_collection_templates: { findFirst: jest.fn().mockResolvedValue({ id: 5, station_type: 'cava' }) },
+      $transaction: jest.fn().mockImplementation((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+    const shippingTax = { assertCategoryAssignable: jest.fn().mockResolvedValue(undefined) };
+    service = new ServiceStationsService(prisma as unknown as StorePrismaService, shippingTax as any);
+  });
+
+  const run = <T>(fn: () => Promise<T>): Promise<T> => RequestContextService.runIsolated(context, fn);
+
+  it('S2: guardar la plantilla del tipo copia sus reglas solo a las estaciones de ese tipo que heredan', async () => {
+    const saved: any = await run(() => service.saveTypeRules('cava', { rules: { deposit_policy: 'required', deposit_amount: 400000, booking_only: true, accumulates_consumption: false } } as any));
+    expect(saved.applied_to).toBe(3);
+    expect(tx.service_stations.updateMany).toHaveBeenCalledWith({
+      where: { store_id: 10, station_type: 'cava', inherits_type_rules: true },
+      data: expect.objectContaining({ deposit_policy: 'required', deposit_amount: 400000, booking_only: true, accumulates_consumption: false }),
+    });
+  });
+
+  it('S2: una plantilla incompleta (anticipo obligatorio sin monto) se rechaza', async () => {
+    await expect(run(() => service.saveTypeRules('cava', { rules: { deposit_policy: 'required' } } as any))).rejects.toThrow('Indica el monto del anticipo para esta estación.');
+    expect(tx.service_stations.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('P2-2: una plantilla que cobra por tiempo se rechaza si una estación que la hereda no tiene tarifa por tiempo', async () => {
+    tx.service_stations.findMany = jest.fn().mockResolvedValue([{ name: 'Cava sin tarifa' }]);
+    await expect(
+      run(() => service.saveTypeRules('cava', { rules: { rental_billing_mode: 'elapsed', rental_charge_timing: 'at_end' } } as any)),
+    ).rejects.toThrow('La plantilla cobra por tiempo, pero estas estaciones que la heredan no tienen tarifa por tiempo: Cava sin tarifa.');
+    expect(tx.service_stations.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ store_id: 10, station_type: 'cava', inherits_type_rules: true }),
+      }),
+    );
+    expect(tx.service_station_type_rules.upsert).not.toHaveBeenCalled();
+    expect(tx.service_stations.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('P2-2: con tarifa en todas las herederas la plantilla de cobro por tiempo se aplica', async () => {
+    tx.service_stations.findMany = jest.fn().mockResolvedValue([]);
+    const saved: any = await run(() => service.saveTypeRules('cava', { rules: { rental_billing_mode: 'elapsed' } } as any));
+    expect(saved.applied_to).toBe(3);
+    expect(tx.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ rental_billing_mode: 'elapsed' });
+  });
+
+  it('P2-2: un porcentaje o monto de cobro para reservar sin su tipo de cobro se rechaza', async () => {
+    await expect(run(() => service.saveTypeRules('cava', { rules: { booking_prepay_percent: 50 } } as any))).rejects.toThrow(
+      'Indica el tipo de cobro para reservar junto con su porcentaje o monto.',
+    );
+    expect(tx.service_stations.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('P2-3: una plantilla en porcentaje sin piso deja las herederas sin piso fijo (no queda el monto anterior en silencio)', async () => {
+    await run(() => service.saveTypeRules('cava', { rules: { deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 30 } } as any));
+    expect(tx.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ deposit_amount_mode: 'percent', deposit_percent: 30, deposit_amount: null });
+  });
+
+  it('P2-3: una plantilla en porcentaje con piso explícito lo conserva', async () => {
+    await run(() => service.saveTypeRules('cava', { rules: { deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 30, deposit_amount: 50000 } } as any));
+    expect(tx.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ deposit_amount_mode: 'percent', deposit_percent: 30, deposit_amount: 50000 });
+  });
+
+  it('P2-1: la plantilla puede llevar «al abrir en la misma cuenta» a sus herederas', async () => {
+    await run(() => service.saveTypeRules('cava', { rules: { rental_charge_timing: 'at_start', rental_at_start_same_account: false } } as any));
+    expect(tx.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ rental_charge_timing: 'at_start', rental_at_start_same_account: false });
+  });
+
+  it('S2: un tipo que no existe se rechaza', async () => {
+    await expect(run(() => service.saveTypeRules('nave', { rules: {} } as any))).rejects.toThrow('El tipo de estación no es válido.');
+  });
+
+  it('S2: editar una estación que hereda toma las reglas de su tipo (solo las claves de la plantilla)', async () => {
+    await run(() => service.update(2, { name: 'Cava 1' } as any));
+    const data = prisma.service_stations.updateMany.mock.calls[0][0].data;
+    expect(data).toMatchObject({ deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 30, booking_only: true });
+    expect(data).not.toHaveProperty('rental_block_price');
+  });
+
+  it('P3-2: activar «Usar las reglas del tipo» con una plantilla que cobra por tiempo exige la tarifa de la estación', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 2, name: 'Cava 1', station_type: 'cava', inherits_type_rules: false, deposit_policy: 'none', cancel_retention_mode: 'all', rental_block_minutes: null, rental_block_price: null });
+    prisma.service_station_type_rules.findFirst.mockResolvedValue({ rules: { rental_billing_mode: 'elapsed', rental_charge_timing: 'at_end' } });
+    await expect(run(() => service.update(2, { inherits_type_rules: true } as any))).rejects.toThrow(
+      'Las reglas del tipo cobran por tiempo, pero esta estación no tiene tarifa por tiempo. Configura la tarifa o desactiva «Usar las reglas del tipo».',
+    );
+    expect(prisma.service_stations.updateMany).not.toHaveBeenCalled();
+
+    // With its own time rate (stored or sent in the same edit) the inheritance applies.
+    await run(() => service.update(2, { inherits_type_rules: true, rental_block_minutes: 60, rental_block_price: 50000 } as any));
+    expect(prisma.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ inherits_type_rules: true, rental_billing_mode: 'elapsed' });
+  });
+
+  it('P3-2: sin cobro por tiempo en la plantilla, heredar no exige tarifa (sin regresión)', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 2, name: 'Cava 1', station_type: 'cava', inherits_type_rules: false, deposit_policy: 'none', cancel_retention_mode: 'all', rental_block_minutes: null, rental_block_price: null });
+    await run(() => service.update(2, { inherits_type_rules: true } as any));
+    expect(prisma.service_stations.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('S1: la retención parcial exige su valor', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 2, name: 'Cava 1', station_type: 'cava', inherits_type_rules: false, cancel_retention_mode: 'all' });
+    await expect(run(() => service.update(2, { cancel_retention_mode: 'percent' } as any))).rejects.toThrow('Indica cuánto se retiene al cancelar fuera de plazo.');
+    await expect(run(() => service.update(2, { cancel_retention_mode: 'percent', cancel_retention_value: 150 } as any))).rejects.toThrow('El porcentaje de retención no puede pasar de 100.');
+  });
+
+  it('S1: pasar el anticipo a monto fijo borra el porcentaje guardado', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 2, name: 'Cava 1', station_type: 'cava', inherits_type_rules: false, deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 30 });
+    await run(() => service.update(2, { deposit_amount_mode: 'fixed', deposit_amount: 100000 } as any));
+    expect(prisma.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ deposit_amount_mode: 'fixed', deposit_amount: 100000, deposit_percent: null });
   });
 });

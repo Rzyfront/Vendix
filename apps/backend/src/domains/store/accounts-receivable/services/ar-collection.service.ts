@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { AR_CUSTOMER_SELECT, projectArCustomer } from '../utils/ar-customer.projection';
 
 @Injectable()
 export class ArCollectionService {
@@ -16,29 +17,14 @@ export class ArCollectionService {
         due_date: { gte: now, lte: future_date },
       },
       include: {
-        customer: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            email: true,
-            phone: true,
-          },
-        },
+        customer: { select: AR_CUSTOMER_SELECT },
       },
       orderBy: { due_date: 'asc' },
     });
 
     return rows.map((r) => ({
       ...r,
-      customer: r.customer
-        ? {
-            id: r.customer.id,
-            name: `${r.customer.first_name} ${r.customer.last_name}`.trim(),
-            email: r.customer.email,
-            phone: r.customer.phone,
-          }
-        : null,
+      customer: projectArCustomer(r.customer),
     }));
   }
 
@@ -53,29 +39,14 @@ export class ArCollectionService {
         days_overdue: true,
         document_number: true,
         customer_id: true,
-        customer: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            email: true,
-            phone: true,
-          },
-        },
+        customer: { select: AR_CUSTOMER_SELECT },
       },
       orderBy: { days_overdue: 'desc' },
     });
 
     const overdue = raw.map((r) => ({
       ...r,
-      customer: r.customer
-        ? {
-            id: r.customer.id,
-            name: `${r.customer.first_name} ${r.customer.last_name}`.trim(),
-            email: r.customer.email,
-            phone: r.customer.phone,
-          }
-        : null,
+      customer: projectArCustomer(r.customer),
     }));
 
     // Group by customer

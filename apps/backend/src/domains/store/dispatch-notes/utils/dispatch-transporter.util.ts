@@ -1,3 +1,5 @@
+import { isActiveStop } from '../../dispatch-routes/utils/active-stop';
+
 /**
  * QUI-1022 — single source of truth for "who carries this dispatch note".
  *
@@ -48,9 +50,9 @@ export const DISPATCH_TRANSPORTER_STOPS_SELECT = {
 /**
  * Resolves the transporter from the dispatch_route_stops history. A dispatch
  * note can have multiple stops over its lifetime (released stops from prior
- * routes), so we pick the first stop whose own status is not `released` and
- * whose route is not `voided`. Internal driver (`driver_user`) wins over the
- * external one (`external_driver_name`).
+ * routes), so we pick the first ACTIVE stop (QUI-1130: not `released` nor
+ * `rejected`, see `active-stop.ts`) whose route is not `voided`. Internal
+ * driver (`driver_user`) wins over the external one (`external_driver_name`).
  */
 export function resolveDispatchTransporter(
   stops: DispatchTransporterStop[] | null | undefined,
@@ -58,7 +60,7 @@ export function resolveDispatchTransporter(
   if (!stops || stops.length === 0) return undefined;
 
   const active = stops.find(
-    (s) => s.status !== 'released' && s.route && s.route.status !== 'voided',
+    (s) => isActiveStop(s) && s.route && s.route.status !== 'voided',
   );
   if (!active || !active.route) return undefined;
 

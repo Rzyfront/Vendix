@@ -237,7 +237,7 @@
             }
 
             @if (selected_delivery() === 'home') {
-            <h2 class="delivery-subhead">Direccion de Envio</h2>
+            <h2 class="delivery-subhead">Dirección de Envío</h2>
 
             <app-customer-address-picker
               [addresses]="addresses()"
@@ -399,19 +399,19 @@
                 }
 
                 <app-input
-                  label="Direccion"
+                  label="Dirección"
                   formControlName="address_line1"
-                  placeholder="Calle y numero"
+                  placeholder="Calle y número"
                   [control]="address_form.get('address_line1')"
                   [error]="getFieldError('address_line1')"
                   [required]="true"
                 ></app-input>
 
                 <app-input
-                  label="Telefono"
+                  label="Teléfono"
                   formControlName="phone_number"
                   type="tel"
-                  placeholder="Telefono de contacto"
+                  placeholder="Teléfono de contacto"
                   [control]="address_form.get('phone_number')"
                   [error]="getFieldError('phone_number')"
                   [required]="true"
@@ -428,10 +428,10 @@
                 @if (!scope_locked()) {
                   <div class="form-row">
                     <app-selector
-                      label="Pais"
+                      label="País"
                       formControlName="country_code"
                       [options]="countryOptions"
-                      placeholder="Selecciona un pais"
+                      placeholder="Selecciona un país"
                       [errorText]="getFieldError('country_code')"
                       [required]="true"
                     ></app-selector>
@@ -489,9 +489,9 @@
                     }
                     @if (show_postal_code()) {
                     <app-input
-                      label="Codigo Postal"
+                      label="Código Postal"
                       formControlName="postal_code"
-                      placeholder="Codigo postal"
+                      placeholder="Código postal"
                       [control]="address_form.get('postal_code')"
                       [error]="getFieldError('postal_code')"
                     ></app-input>
@@ -510,7 +510,7 @@
                         [ngModelOptions]="{ standalone: true }"
                       />
                       <span class="checkbox-text"
-                        >Guardar esta direccion para futuras compras</span
+                        >Guardar esta dirección para futuras compras</span
                       >
                     </label>
                   </div>
@@ -801,9 +801,9 @@
                     }
 
                     <app-input
-                      label="Direccion"
+                      label="Dirección"
                       formControlName="address_line1"
-                      placeholder="Calle y numero"
+                      placeholder="Calle y número"
                       [control]="address_form.get('address_line1')"
                       [error]="getFieldError('address_line1')"
                       [required]="true"
@@ -820,10 +820,10 @@
                     @if (!scope_locked()) {
                       <div class="form-row">
                         <app-selector
-                          label="Pais"
+                          label="País"
                           formControlName="country_code"
                           [options]="countryOptions"
-                          placeholder="Selecciona un pais"
+                          placeholder="Selecciona un país"
                           [errorText]="getFieldError('country_code')"
                           [required]="true"
                         ></app-selector>
@@ -1117,7 +1117,7 @@
               }
             }
 
-            <h2>Metodo de Pago</h2>
+            <h2>Método de Pago</h2>
 
             <div class="payment-list">
               @for (method of payment_methods(); track method.id) {
@@ -1207,7 +1207,7 @@
                       <p>{{ addr.city }}@if (addr.state_province) {, {{ addr.state_province }}}</p>
                     }
                   } @else {
-                    <h3>Direccion de Envio</h3>
+                    <h3>Dirección de Envío</h3>
                   }
                   @if (selected_delivery() !== 'pickup') {
                   @if (use_new_address()) {
@@ -1221,7 +1221,7 @@
                     </p>
                     <p>{{ getSelectedCountryName() }}</p>
                     @if (address_form.value.postal_code) {
-                      <p>Codigo Postal: {{ address_form.value.postal_code }}</p>
+                      <p>Código Postal: {{ address_form.value.postal_code }}</p>
                     }
                     <p>Tel: {{ address_form.value.phone_number }}</p>
                   } @else {
@@ -1255,7 +1255,7 @@
               }
 
               <div class="confirm-block">
-                <h3>Metodo de Pago</h3>
+                <h3>Método de Pago</h3>
                 @for (method of payment_methods(); track method.id) {
                   @if (method.id === selected_payment_method_id()) {
                     <p>{{ method.name }}</p>
@@ -1352,7 +1352,7 @@
             }
             @if (!cartHasOnlyServices) {
               <div class="summary-row">
-                <span>Envio</span>
+                <span>Envío</span>
                 <span>{{
                   shippingDisplay() === "Gratis" ||
                   shippingDisplay() === "Pendiente"
@@ -1481,6 +1481,7 @@
               size="lg"
               [fullWidth]="true"
               (clicked)="nextStep()"
+              [loading]="crossSellChecking()"
               [disabled]="
                 (bookingStep !== null &&
                   step() === bookingStep &&
@@ -1551,15 +1552,30 @@
     </div>
   }
 
+  <!-- QUI-1138: «¿Se te olvidó algo?» antes de pagar. Va antes de la vista
+       rápida para que el selector de variantes quede encima del panel. -->
+  <app-checkout-cross-sell-panel
+    [(isOpen)]="crossSellOpen"
+    [title]="crossSellTitle()"
+    [products]="crossSellProducts()"
+    [addedIds]="crossSellAddedIds()"
+    [addingId]="crossSellAddingId()"
+    [subtotal]="crossSellSubtotal()"
+    [continuing]="crossSellContinuing()"
+    (add)="onCrossSellAdd($event)"
+    (continue)="onCrossSellContinue()"
+  />
+
   <app-product-quick-view-modal
     [isOpen]="quickViewOpen()"
     [productSlug]="selectedProductSlug()"
     (closed)="quickViewOpen.set(false)"
-    (addedToCart)="onAddToCartFromSlider($event)"
+    (addedToCart)="onQuickViewAddedToCart($event)"
   />
 
   <app-guest-checkout-data-modal
     [invoicingEnabled]="invoicingEnabled()"
+    [requireContact]="cartHasBookableServices && bookingSelections().size > 0"
     (completed)="onGuestDataCompleted($event)"
   />
 

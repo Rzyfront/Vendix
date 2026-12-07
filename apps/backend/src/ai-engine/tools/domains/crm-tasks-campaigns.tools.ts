@@ -569,8 +569,10 @@ export function createCrmTaskCampaignTools(
 
   function validateDraftArgs(
     args: Plain,
-  ): { ok: true; dto: CreateCrmCampaignDto } | { ok: false; message: string } {
-    return toValidatedDto(
+  ):
+    | { ok: true; dto: CreateCrmCampaignDto & { segment_id: number } }
+    | { ok: false; message: string } {
+    const checked = toValidatedDto(
       CreateCrmCampaignDto,
       pick(args, [
         'name',
@@ -582,6 +584,17 @@ export function createCrmTaskCampaignTools(
         'scheduled_at',
       ]),
     );
+    if (!checked.ok) return checked;
+    // The DTO also takes `segment_ids` / prepared campaigns (QUI-1133); this
+    // tool drafts over exactly one segment.
+    const segmentId = checked.dto.segment_id;
+    if (!segmentId) {
+      return { ok: false, message: 'segment_id es obligatorio. Obtén el id con list_crm_segments.' };
+    }
+    // QUI-1132: asking Vex for a WhatsApp campaign is turning on «Enviar este
+    // WhatsApp»; nothing goes out until the owner approves send_crm_campaign.
+    if (checked.dto.channel === 'whatsapp') checked.dto.whatsapp_template_enabled = true;
+    return { ok: true, dto: Object.assign(checked.dto, { segment_id: segmentId }) };
   }
 
   const createCrmCampaignDraft: RegisteredTool = {
@@ -659,6 +672,15 @@ export function createCrmTaskCampaignTools(
             to: money(estimate.estimated_cost),
           },
         ];
+        if (dto.channel === 'whatsapp') {
+          // QUI-1132 · P3-5: the owner sees that the draft turns the switch on.
+          changes.push({
+            field: 'whatsapp_template_enabled',
+            label: 'Enviar este WhatsApp',
+            from: null,
+            to: 'Encendido',
+          });
+        }
         if (dto.scheduled_at) {
           changes.push({
             field: 'scheduled_at',

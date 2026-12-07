@@ -151,6 +151,16 @@ export type ScaleCodeLookupResult =
   | { status: 'not_weight'; product: Product }
   | { status: 'multiple'; count: number };
 
+/**
+ * QUI-1118 — resultado del escaneo de un código de barras en el POS. Un código
+ * que coincide con más de un producto (o con varias variantes del mismo) es
+ * `duplicated`: el POS no agrega nada a ciegas.
+ */
+export type BarcodeLookupResult =
+  | { status: 'found'; product: Product }
+  | { status: 'not_found' }
+  | { status: 'duplicated'; matches: string[] };
+
 export interface ProductTaxAssignment {
   product_id: number;
   tax_category_id: number;
@@ -874,7 +884,14 @@ export class PosProductService {
             : null,
         is_available: productIsAvailable,
         effective_track_inventory: effectiveTrackInventory ?? true,
-        track_inventory: product.track_inventory,
+        // QUI-432 — a combo does not track its own stock, but the backend
+        // sends the whole combos its included products allow
+        // (`effective_track_inventory: true`). Treat it as tracked so the card
+        // shows «Agotado» and the cart caps the quantity like any product.
+        track_inventory:
+          product.is_combo === true && product.effective_track_inventory === true
+            ? true
+            : product.track_inventory,
         // QUI-431 — surfaced so the POS opens the serial-selection modal for
         // serialized products before adding them to the cart.
         requires_serial_numbers: product.requires_serial_numbers === true,
@@ -1021,6 +1038,52 @@ export class PosProductService {
   }
 
   /**
+   * QUI-1118 — igual que `getProductByBarcode`, pero sin quedarse con el
+   * primero: si el código lo comparten varios productos, o varias variantes
+   * del mismo producto (datos viejos duplicados), devuelve `duplicated` con
+   * los nombres para avisar al cajero. Los errores HTTP se aplanan a
+   * `not_found`, igual que hoy.
+   */
+  lookupProductByBarcode(barcode: string): Observable<BarcodeLookupResult> {
+    const params = this.withRegisterScope(
+      new HttpParams().set('barcode', barcode).set('is_lodging', 'false'),
+    );
+    return this.http.get<any>(this.apiUrl, { params }).pipe(
+      map((response): BarcodeLookupResult => {
+        const products = this.transformProducts(
+          this.productList(response),
+        ) as Product[];
+        if (products.length === 0) return { status: 'not_found' };
+        if (products.length > 1) {
+          return {
+            status: 'duplicated',
+            matches: products.map((p) => this.describeProduct(p)),
+          };
+        }
+        const product = products[0];
+        const variantMatches = (product.product_variants ?? []).filter(
+          (v: PosProductVariant) => v.barcode === barcode,
+        );
+        if (variantMatches.length > 1) {
+          return {
+            status: 'duplicated',
+            matches: variantMatches.map(
+              (v: PosProductVariant) =>
+                `${product.name}${v.sku ? ` (${v.sku})` : ''}`,
+            ),
+          };
+        }
+        return { status: 'found', product };
+      }),
+      catchError(() => of<BarcodeLookupResult>({ status: 'not_found' })),
+    );
+  }
+
+  private describeProduct(product: Product): string {
+    return product.sku ? `${product.name} (${product.sku})` : product.name;
+  }
+
+  /**
    * Etiqueta de balanza etiquetadora: busca el producto de peso por su
    * `scale_code`. Devuelve el producto solo si hay exactamente uno y es de
    * `pricing_type = weight`; en cualquier otro caso (o error) `null`.
@@ -1089,14 +1152,19 @@ export class PosProductService {
    * "Producto no encontrado" aunque la API sí lo devolviera.
    */
   private firstTransformedProduct(response: any): Product | null {
+    const list = this.productList(response);
+    if (list.length === 0) return null;
+    return (this.transformProducts(list)[0] as Product) ?? null;
+  }
+
+  /** Lista cruda de productos del envelope estándar o de un payload plano. */
+  private productList(response: any): any[] {
     const dataRoot = response?.success ? response.data : response;
-    const list = Array.isArray(dataRoot)
+    return Array.isArray(dataRoot)
       ? dataRoot
       : Array.isArray(dataRoot?.data)
         ? dataRoot.data
         : [];
-    if (list.length === 0) return null;
-    return (this.transformProducts(list)[0] as Product) ?? null;
   }
 
   getCategories(): Observable<Category[]> {

@@ -7,6 +7,7 @@
  */
 import type { FilterValues } from '../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { addDays, mondayOf } from '../../scheduled-orders/utils/ymd.util';
+import { layoutCalendarItems } from '../../reservations/components/calendar/calendar-item-layout.util';
 import type {
   ProviderDayAvailability,
   SchedulingEvent,
@@ -201,22 +202,47 @@ export function hourRangeFor(
 
 export interface PlacedEvent {
   event: SchedulingEvent;
-  /** Posición vertical en % de la franja visible. */
+  /** Posición vertical en % de la franja visible (hora real, nunca se mueve). */
   top: number;
   height: number;
-  /** Columna dentro de un grupo de eventos que se solapan. */
-  lane: number;
-  lanes: number;
+  /** Sangría desde el borde izquierdo de la columna (%). */
+  left: number;
+  /** Ancho (%): siempre llega al borde derecho de la columna. */
+  width: number;
+  /** Orden de pintado en la columna (1 = abajo): el más corto queda encima. */
+  layer: number;
   /** Empezó el día anterior (se pinta desde las 00:00). */
   continued: boolean;
   /** Sigue al día siguiente (se corta a las 24:00). */
   continues: boolean;
 }
 
+/** Días entre dos fechas `YYYY-MM-DD`. */
+function daysBetween(from: string, to: string): number {
+  const ms = Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`);
+  return Number.isFinite(ms) ? Math.round(ms / 86_400_000) : 0;
+}
+
 /**
- * Ubica los eventos de un día en la rejilla horaria. Los que se solapan
- * comparten el ancho en carriles; un evento que sigue al día siguiente se
- * corta a medianoche.
+ * Duración total del evento en minutos (también si dura varios días o cruza
+ * la medianoche): decide quién va encima cuando dos eventos se cruzan.
+ */
+export function eventDurationMinutes(event: SchedulingEvent): number {
+  const start = Date.parse(event.start);
+  const end = Date.parse(event.end);
+  if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+    return Math.round((end - start) / 60_000);
+  }
+  const days = daysBetween(event.date, event.end_date);
+  return Math.max(days * 24 * 60 + minutesOf(event.local_end) - minutesOf(event.local_start), 0);
+}
+
+/**
+ * Ubica los eventos de un día en la rejilla horaria (QUI-1101, misma regla
+ * que el calendario de Reservas, QUI-971): cada evento va a su hora real; si
+ * se cruzan, el más corto se pinta encima del más largo y corrido a la
+ * derecha, así ninguno queda tapado y todos se pueden tocar. Un evento que
+ * sigue al día siguiente se corta a medianoche.
  */
 export function layoutDay(
   events: readonly SchedulingEvent[],
@@ -238,37 +264,29 @@ export function layoutDay(
     })
     .sort((a, b) => a.start - b.start || b.end - a.end);
 
-  const placed: PlacedEvent[] = [];
-  let group: { item: (typeof items)[number]; lane: number }[] = [];
-  let groupEnd = -1;
-  const flush = () => {
-    const lanes = group.reduce((max, g) => Math.max(max, g.lane + 1), 0);
-    for (const g of group) {
-      placed.push({
-        event: g.item.event,
-        top: ((g.item.start - range.start) / span) * 100,
-        height: ((g.item.end - g.item.start) / span) * 100,
-        lane: g.lane,
-        lanes,
-        continued: g.item.continued,
-        continues: g.item.continues,
-      });
-    }
-    group = [];
-  };
-  for (const item of items) {
-    if (group.length && item.start >= groupEnd) {
-      flush();
-      groupEnd = -1;
-    }
-    const busy = new Set(group.filter((g) => g.item.end > item.start).map((g) => g.lane));
-    let lane = 0;
-    while (busy.has(lane)) lane++;
-    group.push({ item, lane });
-    groupEnd = Math.max(groupEnd, item.end);
-  }
-  if (group.length) flush();
-  return placed;
+  const placed = layoutCalendarItems(
+    items.map((item) => {
+      const height = ((item.end - item.start) / span) * 100;
+      return {
+        key: item.event.id,
+        top: ((item.start - range.start) / span) * 100,
+        height,
+        durationMinutes: eventDurationMinutes(item.event),
+        // Banda del texto (hora y título): la altura mínima de un evento.
+        headerHeight: Math.min((minHeightMinutes / span) * 100, height),
+      };
+    }),
+  );
+  return items.map((item, index) => ({
+    event: item.event,
+    top: placed[index].top,
+    height: placed[index].height,
+    left: placed[index].left,
+    width: placed[index].width,
+    layer: placed[index].layer,
+    continued: item.continued,
+    continues: item.continues,
+  }));
 }
 
 /** Valores del dropdown de filtros → query del backend. */

@@ -384,6 +384,11 @@ export const APP_MODULES: {
           description: 'Creatividades promocionales con IA',
         },
         {
+          key: 'marketing_email_templates',
+          label: 'Plantillas de correo',
+          description: 'Diseño de correos con imágenes y datos del negocio',
+        },
+        {
           key: 'marketing_social_sales',
           label: 'Canales (Integraciones)',
           description: 'Conexión de WhatsApp y otros canales de mensajería',

@@ -7,7 +7,8 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
-import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
+import { BadgeComponent, type BadgeVariant } from '../../../../../../../shared/components/badge/badge.component';
+import { kitchenStatusVariant } from '../../../../../../../shared/utils/status-tone.util';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { TableNotePillComponent } from '../../../../../../../shared/components/table-note-pill/table-note-pill.component';
@@ -257,22 +258,10 @@ export class KdsTicketCardComponent {
     () => this.ticket()?.order?.notes?.trim() ?? '',
   );
 
-  readonly statusBadgeVariant = computed<'success' | 'neutral' | 'warning' | 'error' | 'info' | 'primary'>(() => {
-    switch (this.ticket().status) {
-      case 'pending':
-        return 'neutral';
-      case 'in_preparation':
-        return 'warning';
-      case 'ready':
-        return 'success';
-      case 'delivered':
-        return 'info';
-      case 'cancelled':
-        return 'error';
-      case 'expired':
-        return 'neutral';
-    }
-  });
+  /** QUI-1014: one color per state, shared with the order detail, agenda and Production. */
+  readonly statusBadgeVariant = computed<BadgeVariant>(() =>
+    kitchenStatusVariant(this.ticket().status),
+  );
 
   /** True while the ticket is being cooked — used to emphasize the badge. */
   readonly isInPreparation = computed(

@@ -331,6 +331,8 @@ export const FISCAL_STAGE_ROUTE_GATES: readonly FiscalStageRouteGate[] = [
     },
   },
   { route: '/admin/accounting', requires: { area: 'accounting' } },
+  // Cartera left Contabilidad (QUI-1113) but keeps its accounting-area gate.
+  { route: '/admin/cartera', requires: { area: 'accounting' } },
   { route: '/admin/payroll', requires: { area: 'payroll' } },
 ];
 

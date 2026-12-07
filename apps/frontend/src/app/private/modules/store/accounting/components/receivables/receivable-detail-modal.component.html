@@ -20,16 +20,19 @@
           <p class="text-sm">{{ d.customer?.email || '—' }}</p>
         </div>
         <div>
-          <p class="text-xs text-text-secondary">Telefono</p>
+          <p class="text-xs text-text-secondary">Teléfono</p>
           <p class="text-sm">{{ d.customer?.phone || '—' }}</p>
         </div>
         <div>
           <p class="text-xs text-text-secondary">Origen</p>
           <p class="text-sm">
-            {{ d.source_type }} #{{ d.source_id }}
+            {{ originLabel(d) }}
           </p>
         </div>
       </div>
+
+      <!-- QUI-1113: documento, dirección y gestiones de cobro (Ley 2300) -->
+      <vendix-ar-collection-panel [receivable]="d" scope="store"></vendix-ar-collection-panel>
 
       <!-- Status -->
       <div class="flex items-center gap-3">
@@ -41,7 +44,7 @@
         </span>
         @if (d.days_overdue > 0) {
           <span class="text-xs text-error font-medium">
-            {{ d.days_overdue }} dias vencido
+            {{ d.days_overdue }} días vencido
           </span>
         }
       </div>
@@ -79,13 +82,13 @@
       <!-- Dates -->
       <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div>
-          <p class="text-xs text-text-secondary">Fecha Emision</p>
+          <p class="text-xs text-text-secondary">Fecha Emisión</p>
           <p class="text-sm">
             {{ d.issue_date | date: 'dd/MM/yyyy':'UTC' }}
           </p>
         </div>
         <div>
-          <p class="text-xs text-text-secondary">Ultimo Pago</p>
+          <p class="text-xs text-text-secondary">Último Pago</p>
           <p class="text-sm">
             {{
               d.last_payment_date
@@ -273,7 +276,7 @@
                     </p>
                   </div>
                   <div>
-                    <span class="text-text-secondary">Interes</span>
+                    <span class="text-text-secondary">Interés</span>
                     <p class="font-medium">
                       {{ agreement.interest_rate }}%
                     </p>

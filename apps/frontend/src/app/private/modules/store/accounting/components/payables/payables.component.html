@@ -14,7 +14,7 @@
     <app-stats
       title="Vencido"
       [value]="formatted_total_overdue()"
-      smallText="Requiere atencion"
+      smallText="Requiere atención"
       iconName="alert-triangle"
       iconBgColor="bg-red-100"
       iconColor="text-red-600"
@@ -22,7 +22,7 @@
     <app-stats
       title="Programado"
       [value]="formatted_scheduled()"
-      smallText="Proximo a vencer"
+      smallText="Próximo a vencer"
       iconName="calendar-clock"
       iconBgColor="bg-amber-100"
       iconColor="text-amber-600"
@@ -72,6 +72,7 @@
           [filterValues]="filter_values()"
           [actions]="dropdown_actions"
           [isLoading]="is_loading()"
+          (actionClick)="onDropdownAction($event)"
           (filterChange)="onFilterChange($event)"
           (clearAllFilters)="onClearFilters()"
         ></app-options-dropdown>

@@ -5,7 +5,7 @@ const CUSTOMER = 4;
 const SELLER = 2;
 const at = (iso: string) => new Date(iso);
 
-function setup() {
+function setup(segmentEvents: any[] = []) {
   const table = (rows: any[] = []) => ({
     findMany: jest.fn(async ({ take }: any) => rows.slice(0, take)),
   });
@@ -85,6 +85,7 @@ function setup() {
         created_by: { id: 1, first_name: 'Ana', last_name: null },
       },
     ]),
+    crm_segment_member_events: table(segmentEvents),
   };
   const service = new CustomerHistoryService(
     prisma as any,
@@ -221,5 +222,37 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
 
     expect(result.meta).toEqual({ total: 1, page: 1, limit: 20, total_pages: 1 });
     expect(result.data[0]).toMatchObject({ id: 41, booking_number: 'RES-41' });
+  });
+
+  it('shows every segment change with its origin, who and when (QUI-1135)', async () => {
+    const ana = { id: 1, first_name: 'Ana', last_name: null };
+    const { service } = setup([
+      { id: 91, segment_name: 'VIP', action: 'added', source: 'task', source_label: 'Llamar para cerrar', created_at: at('2026-11-04T10:00:00Z'), created_by: ana },
+      { id: 92, segment_name: 'Prospectos', action: 'removed', source: 'stage_rule', source_label: 'Negociación', created_at: at('2026-11-03T10:00:00Z'), created_by: ana },
+      { id: 93, segment_name: 'Mayoristas', action: 'added', source: 'pipeline', source_label: 'Dotación oficina', created_at: at('2026-11-02T10:00:00Z'), created_by: ana },
+      { id: 94, segment_name: 'Mayoristas', action: 'removed', source: 'manual', source_label: null, created_at: at('2026-11-01T10:00:00Z'), created_by: null },
+    ]);
+    const result = await service.getCrmTimeline(CUSTOMER, {
+      types: ['segment'],
+      limit: 20,
+      viewer: seller,
+    });
+    expect(result.data.map(({ title, summary }) => [title, summary])).toEqual([
+      ['Agregado al segmento VIP', 'Al completar la tarea · Llamar para cerrar'],
+      ['Quitado del segmento Prospectos', 'Automático al entrar a la etapa Negociación'],
+      ['Agregado al segmento Mayoristas', 'Desde el pipeline · Dotación oficina'],
+      ['Quitado del segmento Mayoristas', 'A mano desde la ficha'],
+    ]);
+    expect(result.data[0]).toEqual({
+      type: 'segment',
+      at: at('2026-11-04T10:00:00Z'),
+      title: 'Agregado al segmento VIP',
+      summary: 'Al completar la tarea · Llamar para cerrar',
+      status: 'task',
+      amount: null,
+      currency: null,
+      ref: { kind: 'segment', id: 91 },
+      actor: ana,
+    });
   });
 });

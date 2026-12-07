@@ -225,12 +225,12 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
           <!-- Partner -->
           <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
             <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
-              Publicacion y partners
+              Publicación y partners
             </h2>
             <p class="text-sm text-text-secondary">
               Este control decide si el plan aparece en el selector publico de planes y si puede
               recibir overrides de partners. Si queda apagado, el plan solo se puede asignar por
-              codigo o por administracion interna.
+              código o por administración interna.
             </p>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
@@ -257,9 +257,9 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
               Promoción
             </h2>
             <p class="text-sm text-text-secondary">
-              Una promocion cambia el tipo del plan a promocional y lo mantiene privado para
-              compra normal, salvo que se aplique por codigo o administracion. Al desactivarla,
-              vuelve a base y recupera visibilidad para no quedar privado por configuracion
+              Una promoción cambia el tipo del plan a promocional y lo mantiene privado para
+              compra normal, salvo que se aplique por código o administración. Al desactivarla,
+              vuelve a base y recupera visibilidad para no quedar privado por configuración
               residual.
             </p>
 
@@ -270,10 +270,10 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
               </div>
 
               <app-input
-                label="Codigo de redencion"
+                label="Código de redención"
                 formControlName="redemption_code"
                 [control]="form.get('redemption_code')"
-                helperText="Opcional. Permite aplicar este plan por codigo aunque no se muestre publicamente."
+                helperText="Opcional. Permite aplicar este plan por código aunque no se muestre públicamente."
               ></app-input>
 
               <app-input
@@ -346,7 +346,8 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
               Todos los planes ven todos los módulos. Con un interruptor apagado la función se ve,
               y al usarla aparece el aviso de mejorar el plan. Los flujos automatizados con IA
               (nodos de IA y Vex en el editor de flujos) se encienden con el ítem «Flujos
-              Automatizados impulsados con IA» de la pestaña «Incluye».
+              Automatizados impulsados con IA» de la pestaña «Incluye»; Vex en el editor de
+              flujos además necesita «Vex en los editores de diseño».
             </p>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div class="flex items-start gap-2">
@@ -357,7 +358,7 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 <div class="flex flex-col">
                   <span class="text-sm text-text-primary">Vex en los editores de diseño</span>
                   <span class="text-xs text-text-secondary">
-                    Diseñar apps y páginas conversando con Vex.
+                    Diseñar apps, páginas y flujos conversando con Vex.
                   </span>
                 </div>
               </div>
@@ -494,8 +495,8 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                     Plan gratuito
                   </h2>
                   <p class="text-sm text-text-secondary">
-                    Activalo cuando el plan no debe generar cobros ni exigir checkout pagado. El
-                    backend guardara is_free, forzara precio base cero y no enviara setup fee.
+                    Actívalo cuando el plan no debe generar cobros ni exigir checkout pagado. El
+                    backend guardara is_free, forzara precio base cero y no enviará setup fee.
                   </p>
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
@@ -574,8 +575,8 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 Período de gracia
               </h2>
               <p class="text-sm text-text-secondary">
-                La gracia suave mantiene la operacion con avisos. La gracia dura se usa para
-                estados de cobro mas restrictivos y para decidir que funciones pueden bloquearse.
+                La gracia suave mantiene la operación con avisos. La gracia dura se usa para
+                estados de cobro más restrictivos y para decidir que funciones pueden bloquearse.
               </p>
               <app-grace-threshold-editor
                 [initialValue]="graceDays()"
@@ -587,7 +588,7 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 [min]="0"
                 formControlName="grace_period_hard_days"
                 [control]="form.get('grace_period_hard_days')"
-                helperText="Dias adicionales o umbral duro antes de suspension/bloqueo total, segun las reglas de cobro."
+                helperText="Días adicionales o umbral duro antes de suspensión/bloqueo total, según las reglas de cobro."
               ></app-input>
             </div>
 
@@ -597,8 +598,8 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 Cobranza
               </h2>
               <p class="text-sm text-text-secondary">
-                Estos dias son umbrales operativos posteriores al vencimiento: suspension limita la
-                operacion y cancelacion marca el punto en que la suscripcion puede cerrarse.
+                Estos días son umbrales operativos posteriores al vencimiento: suspensión limita la
+                operación y cancelación marca el punto en que la suscripción puede cerrarse.
               </p>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <app-input

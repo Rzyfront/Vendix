@@ -65,4 +65,30 @@ describe('OrgPayrollOpsService (F7b)', () => {
     expect(send.request.method).toBe('POST');
     send.flush({ success: true, data: {} });
   });
+
+  it('QUI-1144: lists the runs pending withholding regularization, filtered by establishment', () => {
+    service.listWithholdingsPending({ store_id: 3 }).subscribe();
+    const req = http.expectOne((r) => r.url === `${base}/runs/withholdings-pending`);
+    expect(req.request.method).toBe('GET');
+    expect(req.request.params.get('store_id')).toBe('3');
+    req.flush({ success: true, data: [] });
+
+    service.listWithholdingsPending().subscribe();
+    const all = http.expectOne((r) => r.url === `${base}/runs/withholdings-pending`);
+    expect(all.request.params.has('store_id')).toBeFalse();
+    all.flush({ success: true, data: [] });
+  });
+
+  it('QUI-1144: regularizes a run with an optional note as a POST on the organization rail', () => {
+    service.regularizeWithholdings(8, '  revisado con el contador ').subscribe();
+    const req = http.expectOne(`${base}/runs/8/regularize-withholdings`);
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual({ note: 'revisado con el contador' });
+    req.flush({ success: true, data: {} });
+
+    service.regularizeWithholdings(8, '   ').subscribe();
+    const empty = http.expectOne(`${base}/runs/8/regularize-withholdings`);
+    expect(empty.request.body).toEqual({});
+    empty.flush({ success: true, data: {} });
+  });
 });

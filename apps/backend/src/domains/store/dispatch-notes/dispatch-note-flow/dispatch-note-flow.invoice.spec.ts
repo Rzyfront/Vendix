@@ -1,6 +1,6 @@
 import { DispatchNoteFlowService } from './dispatch-note-flow.service';
 import { RequestContextService } from '@common/context/request-context.service';
-import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { VendixHttpException, ErrorCodes, FinancialSplitErrors } from 'src/common/errors';
 
 /**
  * QUI-893 B3 — invoicing an off-route contra entrega remisión with a balance
@@ -60,6 +60,21 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
+  it('order with cuentas divididas: the remisión stays delivered, nothing emitted, clear message', async () => {
+    const { service, prisma, eventEmitter, orderFlow } = build();
+    orderFlow.assertStandaloneCodInvoiceCashSession.mockRejectedValue(
+      new VendixHttpException(
+        FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED,
+        'No se puede cobrar y cerrar la remisión: la orden tiene cuentas divididas. Cobra cada cuenta desde la orden o cancela el reparto.',
+      ),
+    );
+    await expect(service.invoice(900)).rejects.toMatchObject({
+      errorCode: 'SPLIT_ACCOUNT_LOCKED',
+    });
+    expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
   it('with the drawer open the invoiced event carries the invoicer and the collection flag', async () => {
     const { service, eventEmitter } = build();
     await service.invoice(900);
@@ -92,5 +107,29 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
       'dispatch_note.invoiced',
       expect.objectContaining({ cod_cash_collection: false }),
     );
+  });
+
+  it('QUI-1127 fase 2 — $0 replacement annexed to the original order: no drawer gate, nothing to collect', async () => {
+    const { service, prisma, orderFlow, eventEmitter } = build({
+      reason: 'replacement_shipment',
+      related_dispatch_id: 920,
+    } as never);
+    (prisma.dispatch_notes as any).count = jest.fn().mockResolvedValue(1);
+    await service.invoice(900);
+    expect(orderFlow.assertStandaloneCodInvoiceCashSession).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'dispatch_note.invoiced',
+      expect.objectContaining({ cod_cash_collection: false }),
+    );
+  });
+
+  it('QUI-1127 fase 2 — a replacement created from the order keeps the gate', async () => {
+    const { service, prisma, orderFlow } = build({
+      reason: 'replacement_shipment',
+      related_dispatch_id: 920,
+    } as never);
+    (prisma.dispatch_notes as any).count = jest.fn().mockResolvedValue(0);
+    await service.invoice(900);
+    expect(orderFlow.assertStandaloneCodInvoiceCashSession).toHaveBeenCalled();
   });
 });

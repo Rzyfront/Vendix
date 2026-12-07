@@ -17,7 +17,11 @@ type Row = Record<string, any>;
 
 function matchesWhere(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, expected]) => {
-    if (key === 'NOT') return !matchesWhere(row, expected as Row);
+    if (key === 'NOT') {
+      // Prisma: `NOT` con arreglo = la fila no cumple NINGUNO de los filtros.
+      const filters = Array.isArray(expected) ? expected : [expected];
+      return filters.every((filter) => !matchesWhere(row, filter as Row));
+    }
     if (expected !== null && typeof expected === 'object') {
       return Object.entries(expected as Row).every(([op, value]) => {
         if (op === 'startsWith') return String(row[key]).startsWith(value);
@@ -28,13 +32,20 @@ function matchesWhere(row: Row, where: Row): boolean {
   });
 }
 
-describe('OnboardingWizardService.createDefaultOrgAdminRole · sin platform:*', () => {
+describe('OnboardingWizardService.createDefaultOrgAdminRole · sin platform:* ni superadmin:*', () => {
   const PERMISSIONS: Row[] = [
     { id: 1, name: 'system.config', is_system_permission: true },
     { id: 2, name: 'security.audit', is_system_permission: true },
     { id: 3, name: 'platform:crm_link:manage', is_system_permission: true },
     { id: 4, name: 'platform:crm_link:read', is_system_permission: true },
     { id: 5, name: 'store:customers:read', is_system_permission: false },
+    // QUI-771: tras la migración los `superadmin:*` también son de sistema.
+    {
+      id: 6,
+      name: 'superadmin:organizations:read',
+      is_system_permission: true,
+    },
+    { id: 7, name: 'superadmin:roles:update', is_system_permission: true },
   ];
 
   function build() {
@@ -93,5 +104,24 @@ describe('OnboardingWizardService.createDefaultOrgAdminRole · sin platform:*', 
       },
       undefined,
     );
+  });
+
+  /**
+   * QUI-771: como dueño de la plataforma Vendix, quiero que el ORG_ADMIN de
+   * una organización nueva nunca reciba permisos del súper administrador
+   * (`superadmin:*`), aunque ahora sean permisos de sistema, para que un
+   * comercio no obtenga acceso a funciones de la plataforma.
+   */
+  it('never grants a superadmin:* permission even though they are system permissions', async () => {
+    const { service, granted } = build();
+
+    await service.createDefaultOrgAdminRole(42, 7);
+
+    const grantedNames = granted.map(
+      (g) => PERMISSIONS.find((p) => p.id === g.permission_id)?.name,
+    );
+    expect(
+      grantedNames.filter((name) => name?.startsWith('superadmin:')),
+    ).toEqual([]);
   });
 });

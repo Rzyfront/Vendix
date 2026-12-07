@@ -24,6 +24,7 @@ import { Booking, BookingStatus } from '../../interfaces/reservation.interface';
 import { ReservationPrintService } from '../../services/reservation-print.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { bookingMultiDaySpan, bookingSeriesLabel } from '../../utils/booking-display.util';
+import { bookingCustomerName } from '../calendar/booking-stack.util';
 
 @Component({
   selector: 'app-reservation-list',
@@ -146,8 +147,8 @@ export class ReservationListComponent {
       key: 'customer',
       label: 'Cliente',
       priority: 1,
-      transform: (val: any) =>
-        val ? `${val.first_name} ${val.last_name}` : '-',
+      transform: (val: any, item?: Booking) =>
+        item?.contact_name?.trim() || (val ? `${val.first_name} ${val.last_name}` : '-'),
     },
     {
       key: 'provider',
@@ -174,10 +175,7 @@ export class ReservationListComponent {
     titleKey: 'booking_number',
     titleTransform: (item: any) => `#${item.booking_number}`,
     subtitleKey: 'customer',
-    subtitleTransform: (item: any) =>
-      item.customer
-        ? `${item.customer.first_name} ${item.customer.last_name}`
-        : 'Sin cliente',
+    subtitleTransform: (item: any) => bookingCustomerName(item),
     avatarFallbackIcon: 'calendar',
     avatarShape: 'square',
     badgeKey: 'status',

@@ -140,6 +140,14 @@ export class S3PathHelper {
   }
 
   /**
+   * Builds the path for images of the store email templates (QUI-1131)
+   * @returns organizations/{org_slug}-{org_id}/stores/{store_slug}-{store_id}/marketing/email-templates
+   */
+  buildEmailTemplatesPath(org: S3OrgContext, store: S3StoreContext): string {
+    return `${this.buildStorePath(org, store)}/marketing/email-templates`;
+  }
+
+  /**
    * Builds the path for favicon assets
    * @returns organizations/{org_slug}-{org_id}/stores/{store_slug}-{store_id}/favicons
    */

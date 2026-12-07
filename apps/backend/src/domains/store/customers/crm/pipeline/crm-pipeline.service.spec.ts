@@ -109,12 +109,21 @@ function setup(options: { staff?: boolean } = {}) {
         return { count: 1 };
       }),
     },
+    crm_segments: { count: jest.fn(async (..._args: any[]) => 1) },
   } as Record<string, any>;
   prisma.withoutScope = () => prisma;
   const audit = { log: jest.fn(async (..._args: any[]) => undefined) };
   const bootstrap = { ensureDefaultCrmPipeline: jest.fn(async (..._args: any[]) => ({ id: 1 })) };
-  const service = new CrmPipelineService(prisma as any, audit as any, bootstrap as any);
-  return { service, prisma, audit, bootstrap };
+  const segmentMembers = {
+    applyStageRule: jest.fn(async (..._args: any[]) => ({ added: null, removed: null })),
+  };
+  const service = new CrmPipelineService(
+    prisma as any,
+    audit as any,
+    bootstrap as any,
+    segmentMembers as any,
+  );
+  return { service, prisma, audit, bootstrap, segmentMembers };
 }
 
 async function codeOf(promise: Promise<unknown>) {
@@ -555,6 +564,101 @@ describe('CrmPipelineService', () => {
     expect(prisma.store_users.updateMany).toHaveBeenLastCalledWith({
       where: { store_id: STORE, user_id: 42 },
       data: { crm_stage_id: 103 },
+    });
+  });
+});
+
+describe('CrmPipelineService · segment rule of a stage (QUI-1135)', () => {
+  const RULED = { on_enter_add_segment_id: 7, on_enter_remove_segment_id: 8 };
+
+  /** Stage 102 «Cotizado» carries the rule for the test. */
+  function withRule(ctx: ReturnType<typeof setup>) {
+    const find = ctx.prisma.crm_pipeline_stages.findFirst.getMockImplementation();
+    ctx.prisma.crm_pipeline_stages.findFirst.mockImplementation(async (args: any) => {
+      const stage = await find(args);
+      return stage?.id === 102 ? { ...stage, ...RULED } : stage;
+    });
+  }
+
+  it('moving an opportunity into a stage with a rule applies it to its customer', async () => {
+    as('seller');
+    const ctx = setup();
+    withRule(ctx);
+    await ctx.service.move(500, { stage_id: 102 });
+    expect(ctx.segmentMembers.applyStageRule).toHaveBeenCalledTimes(1);
+    expect(ctx.segmentMembers.applyStageRule).toHaveBeenCalledWith(
+      CUSTOMER,
+      expect.objectContaining({ id: 102, name: 'Cotizado', ...RULED }),
+      500,
+    );
+  });
+
+  it('with the rule off (default) moving changes no segment', async () => {
+    as('seller');
+    const ctx = setup();
+    await ctx.service.move(500, { stage_id: 102 });
+    expect(ctx.segmentMembers.applyStageRule).not.toHaveBeenCalled();
+  });
+
+  it('reordering inside the same stage does not apply the rule again', async () => {
+    as('seller');
+    const ctx = setup();
+    withRule(ctx);
+    await ctx.service.move(500, { stage_id: 102 });
+    ctx.segmentMembers.applyStageRule.mockClear();
+    await ctx.service.move(500, { stage_id: 102, sort_order: 0 });
+    expect(ctx.segmentMembers.applyStageRule).not.toHaveBeenCalled();
+  });
+
+  it('completing a task that moves the opportunity into the stage applies the rule', async () => {
+    as('seller');
+    const ctx = setup();
+    withRule(ctx);
+    const moved = await ctx.service.moveForTask(500, 102);
+    expect(moved.moved).toBe(true);
+    expect(ctx.segmentMembers.applyStageRule).toHaveBeenCalledWith(
+      CUSTOMER,
+      expect.objectContaining({ id: 102 }),
+      500,
+    );
+  });
+
+  it('creating an opportunity directly in a stage with a rule applies it', async () => {
+    as('owner');
+    const ctx = setup();
+    withRule(ctx);
+    await ctx.service.create({ customer_id: CUSTOMER, title: 'Nueva', stage_id: 102 } as any);
+    expect(ctx.segmentMembers.applyStageRule).toHaveBeenCalledWith(
+      CUSTOMER,
+      expect.objectContaining({ id: 102 }),
+      501,
+    );
+  });
+
+  it('configuring a stage saves the rule, null turns it off, and an unknown segment is rejected', async () => {
+    as('owner');
+    const ctx = setup();
+    await ctx.service.updateStage(102, { on_enter_add_segment_id: 7, on_enter_remove_segment_id: null });
+    expect(ctx.prisma.crm_segments.count).toHaveBeenCalledWith({ where: { id: { in: [7] } } });
+    expect(ctx.prisma.crm_pipeline_stages.updateMany.mock.calls[0][0].data).toEqual({
+      on_enter_add_segment_id: 7,
+      on_enter_remove_segment_id: null,
+    });
+
+    ctx.prisma.crm_segments.count.mockResolvedValueOnce(0);
+    expect(
+      await codeOf(ctx.service.updateStage(102, { on_enter_add_segment_id: 999 })),
+    ).toBe('CRM_SEGMENT_002');
+    expect(ctx.prisma.crm_pipeline_stages.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('editing other stage fields leaves the rule untouched', async () => {
+    as('owner');
+    const ctx = setup();
+    await ctx.service.updateStage(102, { name: 'Cotizado B' });
+    expect(ctx.prisma.crm_segments.count).not.toHaveBeenCalled();
+    expect(ctx.prisma.crm_pipeline_stages.updateMany.mock.calls[0][0].data).toEqual({
+      name: 'Cotizado B',
     });
   });
 });

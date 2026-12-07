@@ -2,6 +2,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsBoolean,
+  IsEnum,
   IsIn,
   IsInt,
   IsNumber,
@@ -14,7 +15,11 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { dispatch_route_stop_result_enum } from '@prisma/client';
+import {
+  dispatch_route_partial_collection_enum,
+  dispatch_route_stop_result_enum,
+} from '@prisma/client';
+import { PartialStopItemDto } from '../../dto/settle-stop.dto';
 
 /**
  * Route-sheet AI scanner contract.
@@ -156,6 +161,7 @@ export class RouteSheetWithholdingBreakdownDto {
  */
 export const ROUTE_SHEET_STOP_RESULTS = [
   'delivered',
+  'partial',
   'rejected',
   'released',
 ] as const;
@@ -189,7 +195,7 @@ export class ConfirmRouteSheetStopDto {
   payment_method?: string;
 
   /**
-   * Resultado de entrega explícito: `delivered`, `rejected` o `released`.
+   * Resultado de entrega explícito: `delivered`, `partial`, `rejected` o `released`.
    * Si no viene, se deriva de `delivered` + `collected_amount`:
    *   - entregada y cubre el neto           → 'delivered'
    *   - entregada y NO cubre el neto        → sin derivación: la parada sale en
@@ -200,9 +206,26 @@ export class ConfirmRouteSheetStopDto {
    */
   @IsOptional()
   @IsIn(ROUTE_SHEET_STOP_RESULTS as unknown as string[], {
-    message: 'result debe ser: delivered, rejected o released',
+    message: 'result debe ser: delivered, partial, rejected o released',
   })
   result?: RouteSheetStopResult;
+
+  /**
+   * QUI-1127 — lo NO entregado (solo con `result: 'partial'`). La IA nunca
+   * deduce una entrega parcial: la elige el operador en la revisión.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => PartialStopItemDto)
+  partial_items?: PartialStopItemDto[];
+
+  @IsOptional()
+  @IsEnum(dispatch_route_partial_collection_enum, {
+    message: 'partial_collection_mode debe ser: full o delivered_only',
+  })
+  partial_collection_mode?: dispatch_route_partial_collection_enum;
 
   /** Motivo del rechazo o de la liberación. Obligatorio para ambos. */
   @IsOptional()

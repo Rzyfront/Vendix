@@ -504,9 +504,7 @@ export class PosPaymentService {
 
     const payment_data = {
       customer_id: request.customerId, // Consumer must provide this
-      customer_name: request.customerName,
       customer_email: request.customerEmail,
-      customer_phone: request.customerPhone,
       store_id: this.getStoreId(),
       items: [],
       subtotal: Number(parseFloat(request.amount.toString()).toFixed(2)),
@@ -756,14 +754,12 @@ export class PosPaymentService {
     // For regular sales, include customer fields
     // For alias (QUI-737 B.4): customer_id queda null y se manda customer_alias
     // (mutuamente excluyentes — CHECK orders_customer_xor_alias).
-    if (isAnonymousSale) {
-      sale_data.customer_name = 'Consumidor Final';
-    } else if (cartState.customer) {
+    // QUI-743: `customer_name`/`customer_phone` are deprecated server-side
+    // (accepted and ignored); the backend identifies the buyer by id/alias.
+    if (!isAnonymousSale && cartState.customer) {
       sale_data.customer_id = cartState.customer.id;
-      sale_data.customer_name = `${cartState.customer.first_name} ${cartState.customer.last_name}`;
       sale_data.customer_email = cartState.customer.email;
-      sale_data.customer_phone = cartState.customer.phone;
-    } else if (customerAlias) {
+    } else if (!isAnonymousSale && customerAlias) {
       sale_data.customer_alias = customerAlias;
     }
 
@@ -868,10 +864,7 @@ export class PosPaymentService {
       ...(customerAlias
         ? { customer_alias: customerAlias }
         : { customer_id: cartState.customer!.id }),
-      customer_name: customerAlias ??
-        `${cartState.customer!.first_name} ${cartState.customer!.last_name || ''}`.trim(),
       customer_email: customerAlias ? undefined : cartState.customer!.email,
-      customer_phone: customerAlias ? undefined : cartState.customer!.phone,
       store_id: this.getStoreId(),
       // A reopened draft is already a persisted order. Reuse its id instead
       // of materializing a second row when this shipping checkout charges it.
@@ -1058,9 +1051,7 @@ export class PosPaymentService {
     // See `processSaleWithPayment` comment for full rationale.
     const credit_data: any = {
       customer_id: cartState.customer.id,
-      customer_name: `${cartState.customer.first_name} ${cartState.customer.last_name}`,
       customer_email: cartState.customer.email,
-      customer_phone: cartState.customer.phone,
       store_id: this.getStoreId(),
       // QUI-649 — bifurcación: si la orden está adoptada, viajamos con
       // `order_id` poblado para que el backend registre la CxC sobre la
@@ -1150,9 +1141,7 @@ export class PosPaymentService {
     // See `processSaleWithPayment` comment for full rationale.
     const credit_data: any = {
       customer_id: cartState.customer.id,
-      customer_name: `${cartState.customer.first_name} ${cartState.customer.last_name}`,
       customer_email: cartState.customer.email,
-      customer_phone: cartState.customer.phone,
       store_id: this.getStoreId(),
       // QUI-649 — bifurcación adoptada (hotfix post-PR-576):
       // procesamos la CxC sobre la orden adoptada en lugar de crear
@@ -1260,11 +1249,7 @@ export class PosPaymentService {
     const draft_data: Record<string, any> = {
       ...(customer?.id ? { customer_id: customer.id } : {}),
       ...(effectiveAlias && !customer?.id ? { customer_alias: effectiveAlias } : {}),
-      customer_name: customer
-        ? `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim()
-        : (effectiveAlias ? undefined : 'Consumidor Final'),
       ...(customer?.email ? { customer_email: customer.email } : {}),
-      ...(customer?.phone ? { customer_phone: customer.phone } : {}),
       store_id: this.getStoreId(),
       items: this.mapCartItemsForPos(cartState),
       subtotal: Number(cartState.summary.subtotal.toFixed(2)),

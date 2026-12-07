@@ -17,6 +17,7 @@ describe('ManufacturingOrdersController — shared production day and stream', (
   let sse: ProductionSseService;
   let controller: ManufacturingOrdersController;
   let orders: { streamFilter: jest.Mock; findOne: jest.Mock };
+  let batchDocument: { generate: jest.Mock };
 
   const req = () => {
     const handlers: Record<string, () => void> = {};
@@ -41,11 +42,17 @@ describe('ManufacturingOrdersController — shared production day and stream', (
       streamFilter: jest.fn().mockResolvedValue(() => true),
       findOne: jest.fn().mockResolvedValue({ id: 5, plant_id: 1 }),
     };
+    batchDocument = {
+      generate: jest
+        .fn()
+        .mockResolvedValue({ buffer: Buffer.from('%PDF'), filename: 'documentacion-lote-OP-000001.pdf' }),
+    };
     controller = new ManufacturingOrdersController(
       orders as any,
       responses as any,
       production as any,
       sse,
+      batchDocument as any,
     );
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 3 } as any);
   });
@@ -95,6 +102,7 @@ describe('ManufacturingOrdersController — shared production day and stream', (
       responses as any,
       production as any,
       sse,
+      batchDocument as any,
     );
     const res: any = await controller.restart(9);
     expect(orders.restart).toHaveBeenCalledWith(9);
@@ -168,5 +176,26 @@ describe('ManufacturingOrdersController — shared production day and stream', (
     ]);
     const names = Object.getOwnPropertyNames(proto);
     expect(names.indexOf('findDaySupplies')).toBeLessThan(names.indexOf('findOne'));
+  });
+
+  it('QUI-1011: GET :id/batch-document streams the batch PDF inline for the requesting user, with the Planta read permission', async () => {
+    const user = { roles: ['manager'], permissions: [] };
+    const res = { set: jest.fn(), end: jest.fn() };
+
+    await controller.batchDocumentPdf(7, { user } as any, res as any);
+
+    expect(batchDocument.generate).toHaveBeenCalledWith(7, user);
+    expect(res.set).toHaveBeenCalledWith({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': 'inline; filename="documentacion-lote-OP-000001.pdf"',
+      'Content-Length': '4',
+    });
+    expect(res.end).toHaveBeenCalledWith(Buffer.from('%PDF'));
+    const proto = ManufacturingOrdersController.prototype;
+    expect(Reflect.getMetadata('path', proto.batchDocumentPdf)).toBe(':id/batch-document');
+    expect(Reflect.getMetadata('method', proto.batchDocumentPdf)).toBe(RequestMethod.GET);
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, proto.batchDocumentPdf)).toEqual([
+      'store:manufacturing:orders:read',
+    ]);
   });
 });

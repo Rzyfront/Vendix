@@ -52,6 +52,31 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
     });
   });
 
+  it('con plantilla encendida pasa la reserva del servicio al resolver (booking.*)', async () => {
+    const templates = { dispatchAutomaticEmail: jest.fn().mockResolvedValue(true) };
+    service = new ServiceRemindersService(
+      prisma as unknown as StorePrismaService,
+      {} as any,
+      {} as any,
+      {} as any,
+      email as any,
+      templates as any,
+    );
+    jest
+      .spyOn(service as any, 'contextForLog')
+      .mockResolvedValue({ ...ctx, row: { ...ctx.row, customer: { ...ctx.row.customer, id: 3 }, service: { ...ctx.row.service, id: 11 }, source_order_id: 40 }, bookingId: 77 });
+    const result = await RequestContextService.runIsolated(context, () => service.sendEmail(9));
+    expect(result.success).toBe(true);
+    expect(templates.dispatchAutomaticEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeId: 1,
+        key: 'service_reminder',
+        context: { customer_id: 3, product_id: 11, order_id: 40, booking_id: 77 },
+      }),
+    );
+    expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+
   it('no marca enviado y lanza cuando el proveedor rechaza el correo', async () => {
     email.sendEmail.mockResolvedValue({ success: false, error: 'quota' });
     await expect(RequestContextService.runIsolated(context, () => service.sendEmail(9))).rejects.toBeInstanceOf(

@@ -10,6 +10,7 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
 import { DocumentPrintService } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
+import { PrintDialogDetectorService } from './print-dialog-detector.service';
 
 describe('DocumentPrintService Print Formats gates', () => {
   let service: DocumentPrintService;
@@ -341,6 +342,66 @@ describe('DocumentPrintService Print Formats gates', () => {
       service.printGatewayHtml('<html><head></head><body><p>A</p></body></html>', 1),
     ).toBeRejectedWithError('No se pudo preparar el documento de impresión.');
     expect(iframe.isConnected).toBeFalse();
+  });
+
+  describe('print dialog reading (QUI-951)', () => {
+    let view: jasmine.SpyObj<Pick<Window, 'focus' | 'print' | 'addEventListener'>>;
+    let detector: PrintDialogDetectorService;
+
+    beforeEach(() => {
+      (service as any).sendToPrinter.and.callThrough();
+      spyOn(service as any, 'awaitDocumentReady').and.resolveTo();
+      view = jasmine.createSpyObj('view', ['focus', 'print', 'addEventListener']);
+      const iframe = window.document.createElement('iframe');
+      Object.defineProperty(iframe, 'contentDocument', {
+        value: jasmine.createSpyObj('doc', ['open', 'write', 'close']),
+      });
+      Object.defineProperty(iframe, 'contentWindow', { value: view });
+      spyOn(window.document, 'createElement').and.returnValue(iframe);
+      detector = TestBed.inject(PrintDialogDetectorService);
+    });
+
+    afterEach(() => window.document.querySelectorAll('iframe').forEach((f) => f.remove()));
+
+    const rollHtml =
+      '<html><head><style>@page { size: 80mm auto; margin: 0; }</style></head><body><p>A</p></body></html>';
+
+    it('still calls print() and records how long it blocked', async () => {
+      spyOn(detector, 'recordPrintDuration');
+
+      await service.printGatewayHtml(rollHtml, 1);
+
+      expect(view.print).toHaveBeenCalledTimes(1);
+      expect(detector.recordPrintDuration).toHaveBeenCalledTimes(1);
+    });
+
+    it('prints even if the reading throws', async () => {
+      spyOn(detector, 'recordPrintDuration').and.throwError('storage');
+
+      await expectAsync(service.printGatewayHtml(rollHtml, 1)).toBeResolved();
+      expect(view.print).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not read bulk jobs, whose print() can block long without a dialog', async () => {
+      spyOn(detector, 'recordPrintDuration');
+
+      await (service as any).sendToPrinter('<html><body>lote</body></html>', { detectDialog: false });
+
+      expect(view.print).toHaveBeenCalledTimes(1);
+      expect(detector.recordPrintDuration).not.toHaveBeenCalled();
+    });
+
+    it('does not read sheet documents, whose layout can block print() without a dialog', async () => {
+      spyOn(detector, 'recordPrintDuration');
+
+      await service.printGatewayHtml(
+        '<html><head><style>@page { size: letter; margin: 10mm; }</style></head><body><p>A</p></body></html>',
+        1,
+      );
+
+      expect(view.print).toHaveBeenCalledTimes(1);
+      expect(detector.recordPrintDuration).not.toHaveBeenCalled();
+    });
   });
 
   it('preserves replacement-token sequences literally when expanding body content', async () => {

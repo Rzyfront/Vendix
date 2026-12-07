@@ -74,7 +74,8 @@
       "ws": "^8.21.0"
     },
     "@angular/build": {
-      "piscina": "^5.3.2"
+      "piscina": "^5.3.2",
+      "vite": "7.3.7"
     },
     "deepmerge-ts": "^8.0.2",
     "xcode": {
@@ -87,7 +88,7 @@
       "proxy-addr": "2.0.8"
     },
     "@angular/cli": {
-      "@modelcontextprotocol/sdk": "1.31.0"
+      "@modelcontextprotocol/sdk": "1.32.2"
     },
     "tailwindcss": {
       "postcss-selector-parser": "7.1.6"

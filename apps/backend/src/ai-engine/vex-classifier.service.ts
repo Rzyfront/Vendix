@@ -52,7 +52,7 @@ export const CHAT_COMPLETIONS_ENDPOINT = `${OPENROUTER_ORIGIN}${CHAT_COMPLETIONS
  * Catalog `model_id` prefixes that speak the OpenRouter Decisions API
  * (`/api/alpha/decisions`). With `adapter: 'auto'` only these use it; every
  * other model goes through chat completions. To add a model family, append
- * its prefix here (and to the table in REPORTE.md).
+ * its prefix here.
  */
 export const DECISIONS_MODEL_PREFIXES: readonly string[] = ['typesafe/'];
 

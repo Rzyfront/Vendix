@@ -113,7 +113,7 @@ interface NormalizedTier {
   template: `
     <app-modal
       [isOpen]="true"
-      [title]="promotion() ? 'Editar Promocion' : 'Nueva Promocion'"
+      [title]="promotion() ? 'Editar Promoción' : 'Nueva Promoción'"
       size="lg"
       (closed)="close.emit(undefined)"
     >
@@ -131,7 +131,7 @@ interface NormalizedTier {
             ></app-input>
           </div>
           <app-input
-            label="Codigo (cupon)"
+            label="Código (cupón)"
             formControlName="code"
             placeholder="Ej: BIENVENIDO20"
             customInputClass="font-mono uppercase"
@@ -140,9 +140,9 @@ interface NormalizedTier {
 
         <!-- Description -->
         <app-textarea
-          label="Descripcion"
+          label="Descripción"
           formControlName="description"
-          placeholder="Descripcion de la promocion..."
+          placeholder="Descripción de la promoción..."
           [rows]="2"
         ></app-textarea>
 
@@ -308,7 +308,7 @@ interface NormalizedTier {
                       formControlName="max_quantity"
                       [min]="1"
                       [error]="tierFieldError(i, 'max_quantity')"
-                      placeholder="Solo ultima"
+                      placeholder="Solo última"
                     ></app-input>
 
                     <app-selector
@@ -373,14 +373,14 @@ interface NormalizedTier {
             [errorText]="form.get('product_ids')?.touched && form.get('product_ids')?.invalid ? 'Selecciona al menos un producto para esta promocion' : ''"
           ></app-multi-selector>
           <p class="text-xs text-gray-500 -mt-1">
-            La promocion solo aplicara cuando los productos seleccionados esten en el carrito.
+            La promoción solo aplicará cuando los productos seleccionados estén en el carrito.
           </p>
         }
 
         <!-- Category Selector (when scope is category) -->
         @if (form.get('scope')?.value === 'category') {
           <app-multi-selector
-            label="Categorias elegibles"
+            label="Categorías elegibles"
             [options]="categoryOptions()"
             formControlName="category_ids"
             placeholder="Buscar categorias..."
@@ -388,14 +388,14 @@ interface NormalizedTier {
             [errorText]="form.get('category_ids')?.touched && form.get('category_ids')?.invalid ? 'Selecciona al menos una categoria para esta promocion' : ''"
           ></app-multi-selector>
           <p class="text-xs text-gray-500 -mt-1">
-            La promocion aplicara a todos los productos que pertenezcan a las categorias seleccionadas.
+            La promoción aplicará a todos los productos que pertenezcan a las categorías seleccionadas.
           </p>
         }
 
         <!-- Helper note for order scope -->
         @if (form.get('scope')?.value === 'order') {
           <p class="text-xs text-gray-500">
-            La promocion aplicara al total de la compra cuando se cumpla la compra minima configurada.
+            La promoción aplicará al total de la compra cuando se cumpla la compra mínima configurada.
           </p>
         }
 
@@ -491,7 +491,7 @@ interface NormalizedTier {
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           @if (form.get('type')?.value === 'percentage') {
             <app-input
-              label="Descuento maximo"
+              label="Descuento máximo"
               type="number"
               formControlName="max_discount_amount"
               placeholder="Sin limite"
@@ -519,7 +519,7 @@ interface NormalizedTier {
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
           <app-setting-toggle
             label="Aplicar automaticamente"
-            description="Se aplica sin necesidad de codigo"
+            description="Se aplica sin necesidad de código"
             formControlName="is_auto_apply"
           ></app-setting-toggle>
           <app-input
@@ -538,7 +538,7 @@ interface NormalizedTier {
       <div slot="footer" class="flex justify-end items-center gap-3">
         <app-button variant="outline" (clicked)="close.emit(undefined)">Cancelar</app-button>
         <app-button variant="primary" (clicked)="onSubmit()" [disabled]="form.invalid">
-          {{ promotion() ? 'Guardar cambios' : 'Crear Promocion' }}
+          {{ promotion() ? 'Guardar cambios' : 'Crear Promoción' }}
         </app-button>
       </div>
     </app-modal>
@@ -655,7 +655,7 @@ export class PromotionFormModalComponent {
       const cur = sorted[i];
       const next = sorted[i + 1];
       if (cur.max == null) {
-        return { state: 'warn', message: `Solo la ultima escala puede quedar sin maximo (revisa ${cur.min}+).` };
+        return { state: 'warn', message: `Solo la última escala puede quedar sin máximo (revisa ${cur.min}+).` };
       }
       if (next.min <= cur.max) {
         return { state: 'warn', message: `Las escalas se solapan entre ${cur.min}-${cur.max} y ${next.min}.` };
@@ -675,7 +675,7 @@ export class PromotionFormModalComponent {
   scopeOptions: SelectorOption[] = [
     { value: 'order', label: 'Orden completa' },
     { value: 'product', label: 'Producto especifico' },
-    { value: 'category', label: 'Categoria' },
+    { value: 'category', label: 'Categoría' },
   ];
 
   /**
@@ -684,7 +684,7 @@ export class PromotionFormModalComponent {
    *  - `quantity_tiered`: discount is computed by the per-row FormArray below.
    */
   ruleTypeOptions: SelectorOption[] = [
-    { value: 'flat', label: 'Descuento unico' },
+    { value: 'flat', label: 'Descuento único' },
     { value: 'quantity_tiered', label: 'Escalas por cantidad' },
   ];
 
@@ -1193,13 +1193,13 @@ export class PromotionFormModalComponent {
         const row = sorted[i];
         const isLast = i === sorted.length - 1;
         if (row.min == null || !Number.isFinite(row.min) || row.min < 1) {
-          return { tiersOrder: `Escala ${i + 1}: cantidad minima invalida.` };
+          return { tiersOrder: `Escala ${i + 1}: cantidad mínima inválida.` };
         }
         if (!isLast && (row.max == null || !Number.isFinite(row.max))) {
-          return { tiersOrder: `Escala ${i + 1}: solo la ultima escala puede quedar sin maximo.` };
+          return { tiersOrder: `Escala ${i + 1}: solo la última escala puede quedar sin máximo.` };
         }
         if (row.max != null && row.max < row.min) {
-          return { tiersOrder: `Escala ${i + 1}: maximo debe ser >= minimo.` };
+          return { tiersOrder: `Escala ${i + 1}: máximo debe ser >= mínimo.` };
         }
         if (i < sorted.length - 1) {
           const next = sorted[i + 1];

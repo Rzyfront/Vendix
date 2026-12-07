@@ -55,7 +55,20 @@ export class ServiceAllocationCoordinator {
     private readonly businessHours: BusinessHoursService,
   ) {}
 
-  async allocateBooking(tx: Prisma.TransactionClient, input: BookingAllocationInput) {
+  /**
+   * QUI-1095: the same checks `allocateBooking` runs (service, window, hours, a free station,
+   * provider), without writing anything. A storefront guest's customer is only created once
+   * this passes, so a slot refused for its station leaves no guest behind.
+   */
+  async checkBooking(tx: Prisma.TransactionClient, input: Omit<BookingAllocationInput, 'bookingId'>): Promise<void> {
+    await this.allocateBooking(tx, { ...input, bookingId: 0 }, { checkOnly: true });
+  }
+
+  async allocateBooking(
+    tx: Prisma.TransactionClient,
+    input: BookingAllocationInput,
+    options: { checkOnly?: boolean } = {},
+  ) {
     // QUI-1167: without a service the booking takes the station alone: it must be named, marked
     // `service_optional` (checked below) and follows the free-duration rule; no variant applies.
     const stationOnly = input.productId === null;
@@ -251,12 +264,16 @@ export class ServiceAllocationCoordinator {
       if (!fits(providerWindows)) throw new VendixHttpException(ErrorCodes.STATION_003);
     }
 
-    await tx.service_allocations.updateMany({
-      where: { store_id: input.storeId, state: { in: ACTIVE_STATES }, expires_at: { lte: now } },
-      data: { state: 'expired', updated_at: now },
-    });
-    // QUI-1151: free the rows that no longer occupy before the overlap check and the insert.
-    await this.releaseNonOccupyingAllocations(tx, { storeId: input.storeId, stationId, providerId: input.providerId, startAt, endAt });
+    // A check-only pass writes nothing: it skips the housekeeping and ignores the rows it would
+    // expire (the QUI-1151 non-occupying rows are already left out by the overlap filter).
+    if (!options.checkOnly) {
+      await tx.service_allocations.updateMany({
+        where: { store_id: input.storeId, state: { in: ACTIVE_STATES }, expires_at: { lte: now } },
+        data: { state: 'expired', updated_at: now },
+      });
+      // QUI-1151: free the rows that no longer occupy before the overlap check and the insert.
+      await this.releaseNonOccupyingAllocations(tx, { storeId: input.storeId, stationId, providerId: input.providerId, startAt, endAt });
+    }
 
     const overlaps = await tx.service_allocations.findMany({
       where: {
@@ -265,6 +282,7 @@ export class ServiceAllocationCoordinator {
         AND: [
           { start_at: { lt: endAt } },
           { end_at: { gt: startAt } },
+          ...(options.checkOnly ? [{ OR: [{ expires_at: null }, { expires_at: { gt: now } }] }] : []),
           { OR: [{ station_id: stationId }, ...(input.providerId ? [{ provider_id: input.providerId }] : [])] },
           // QUI-1151: an allocation left active by a cancelled booking or a cancelled order is free.
           ALLOCATION_OF_OCCUPYING_BOOKING,
@@ -306,6 +324,8 @@ export class ServiceAllocationCoordinator {
         throw new VendixHttpException(ErrorCodes.STATION_003);
       }
     }
+
+    if (options.checkOnly) return null;
 
     let allocation: { id: number };
     try {

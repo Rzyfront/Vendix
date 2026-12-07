@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
+import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 
 import { WithholdingTaxService as StoreWithholdingTaxService } from '../../store/withholding-tax/withholding-tax.service';
 import {
@@ -9,9 +10,20 @@ import {
   UpdateWithholdingConceptDto,
   CalculateWithholdingDto,
   CalculationsQueryDto,
+  LateWithholdingsQueryDto,
 } from '../../store/withholding-tax/dto';
+import {
+  LateWithholdingService,
+  LateWithholdingView,
+} from '../../store/withholding-tax/late-withholding.service';
 
 import { OrgAccountingScopeService } from '../accounting/org-accounting-scope.service';
+
+/** QUI-1142 — retención tardía vista desde la organización: con su tienda. */
+export interface OrgLateWithholdingView extends LateWithholdingView {
+  store_id: number;
+  store_name: string;
+}
 
 /**
  * Org-native withholding-tax (retenciones).
@@ -41,6 +53,8 @@ export class OrgWithholdingTaxService {
     private readonly fiscalScope: FiscalScopeService,
     private readonly orgScope: OrgAccountingScopeService,
     private readonly storeWithholdingTax: StoreWithholdingTaxService,
+    private readonly lateWithholding: LateWithholdingService,
+    private readonly orgPrisma: OrganizationPrismaService,
   ) {}
 
   // ===== Concepts =====
@@ -166,6 +180,55 @@ export class OrgWithholdingTaxService {
     return this.orgScope.runWithStoreContext(
       scope.store_id ?? (await this.pickPivotStoreId()),
       () => this.storeWithholdingTax.generateCertificate(supplier_id, year),
+    );
+  }
+
+  // ===== Retención tardía (QUI-1142) =====
+
+  /**
+   * Todas las retenciones tardías de la organización, cada una con su tienda.
+   *
+   * Desde una tienda, `late_withholdings` solo trae las de esa tienda
+   * (`storeVisibilityWhere`). Por eso aquí se recorre CADA tienda de la
+   * organización en su propio contexto hijo y se reúne el resultado: sin
+   * duplicados y con la misma regla de negocio de la tienda (saldo de la
+   * compra, monto estimado y acciones). Incluye las tiendas inactivas: su
+   * retención pendiente sigue siendo de la organización. Solo lectura: la
+   * decisión la toma la tienda dueña de la compra.
+   */
+  async listLateWithholdings(
+    query: LateWithholdingsQueryDto,
+    store_id_filter?: number,
+  ): Promise<OrgLateWithholdingView[]> {
+    if (store_id_filter != null) {
+      await this.orgScope.assertStoreInOrg(store_id_filter);
+    }
+    const stores: Array<{ id: number; name: string }> =
+      await this.orgPrisma.stores.findMany({
+        where: store_id_filter != null ? { id: store_id_filter } : {},
+        select: { id: true, name: true },
+        orderBy: { id: 'asc' },
+      });
+
+    // De a una tienda: cada `list()` hace varias consultas por fila (saldo de
+    // la compra y cálculo estimado); en paralelo sobre todas las tiendas
+    // saturaría el pool de Prisma. Si una tienda falla, falla la consulta
+    // entera: devolver una lista parcial ocultaría pendientes fiscales.
+    const rows: OrgLateWithholdingView[] = [];
+    for (const store of stores) {
+      const store_rows = await OrgAccountingScopeService.runInChildStoreContext(
+        store.id,
+        () => this.lateWithholding.list(query),
+      );
+      for (const row of store_rows) {
+        rows.push({ ...row, store_id: store.id, store_name: store.name });
+      }
+    }
+
+    return rows.sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime() ||
+        b.id - a.id,
     );
   }
 

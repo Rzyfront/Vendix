@@ -3,7 +3,10 @@ import { join } from 'path';
 import {
   applyServicePriceFactor,
   dayLongServiceMinutes,
+  DURATION_INTEGER_MESSAGE,
+  DURATION_UNIT_MINUTES,
   derivePlanDurationDays,
+  isDurationUnit,
   isDateOnlyBooking,
   isDayLongService,
   isGroupPackage,
@@ -11,12 +14,12 @@ import {
   isMultiDayPlanSale,
   isPlanProduct,
   isPlanSale,
-  packageDurationUnit,
+  parseDurationAmount,
   planDaysOf,
   resolveServicePriceFactor,
   shouldDerivePlanDays,
 } from './service-rules.util';
-import { PACKAGE_UNIT_CASES, PLAN_DAYS_CHANGE_CASES, PLAN_SALE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
+import { PACKAGE_DAYS_CASES, PLAN_DAYS_CHANGE_CASES, PLAN_SALE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
 
 describe('service-rules (QUI-1090)', () => {
   describe.each(SERVICE_RULE_CASES)('$name', (c) => {
@@ -49,10 +52,36 @@ describe('service-rules (QUI-1090)', () => {
       expect(shouldDerivePlanDays(c.edit, c.current)).toBe(c.derive);
     });
   });
-  describe.each(PACKAGE_UNIT_CASES)('package unit: $name', (c) => {
-    it('saves an exact-days package in days', () => {
-      expect(packageDurationUnit(c.service)).toBe(c.unit);
+  describe.each(PACKAGE_DAYS_CASES)('package days in any unit: $name', (c) => {
+    it('derives the package days from the minutes, whatever the saved unit', () => {
+      expect(derivePlanDurationDays(c.service)).toBe(c.days);
+      expect(planDaysOf(c.service)).toBe(c.days);
     });
+  });
+});
+
+describe('duration amount (QUI-1122: whole number ≥ 1 + unit)', () => {
+  it.each([
+    [1, 1],
+    [750, 750],
+    ['24', 24],
+    [' 12 ', 12],
+  ])('accepts %p as %p', (raw, expected) => {
+    expect(parseDurationAmount(raw)).toBe(expected);
+  });
+
+  it.each([1.5, '1,5', '1.5', 0, '0', -1, '-1', '', '  ', 'abc', null, undefined, Number.NaN, '1e3'])(
+    'rejects %p (never rounds)',
+    (raw) => {
+      expect(parseDurationAmount(raw)).toBeNull();
+    },
+  );
+
+  it('maps each unit to its minutes factor and names the message', () => {
+    expect(DURATION_UNIT_MINUTES).toEqual({ minute: 1, hour: 60, day: 1440 });
+    expect(isDurationUnit('hour')).toBe(true);
+    expect(isDurationUnit('week')).toBe(false);
+    expect(DURATION_INTEGER_MESSAGE).toBe('La duración debe ser un número entero mayor que 0');
   });
 });
 

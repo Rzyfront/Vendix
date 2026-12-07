@@ -17,6 +17,7 @@ import {
   buildWhatsappDisconnectData,
   resolveWhatsappDisconnectionMessage,
 } from '../../../store/integrations/channels/whatsapp-channel-disconnect';
+import { normalizeWaTemplateStatus } from '../../../store/customers/crm/templates/whatsapp-templates';
 
 const PROVIDER = 'meta_cloud';
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'] as const;
@@ -76,12 +77,14 @@ type WebhookField =
   | 'messages'
   | 'smb_message_echoes'
   | 'account_update'
+  | 'message_template_status_update'
   | 'history'
   | 'smb_app_state_sync';
 const HANDLED_FIELDS: WebhookField[] = [
   'messages',
   'smb_message_echoes',
   'account_update',
+  'message_template_status_update',
   'history',
   'smb_app_state_sync',
 ];
@@ -162,7 +165,13 @@ export class MetaWhatsappInboundService {
     let handled = false;
     const ignoredReasons: string[] = [];
 
-    for (const { field, value } of changes) {
+    for (const { field, value, waba_id } of changes) {
+      if (field === 'message_template_status_update') {
+        const result = await this.handleTemplateStatusUpdate(waba_id, value);
+        if (result.handled) handled = true;
+        else ignoredReasons.push(result.reason);
+        continue;
+      }
       if (field === 'account_update') {
         const result = await this.handleAccountUpdate(value);
         outcome.channels_disconnected += result.disconnected;
@@ -444,6 +453,95 @@ export class MetaWhatsappInboundService {
       direction: 'outbound',
     });
     return 'created';
+  }
+
+  /**
+   * `message_template_status_update`: Meta approved, rejected, paused or
+   * disabled a template. `entry.id` is the WABA; the template is matched by
+   * its Meta id (fallback name + language) inside the channels of that WABA.
+   * An unknown template is ignored: Meta also reports templates created
+   * outside Vendix, which a later sync brings in.
+   */
+  private async handleTemplateStatusUpdate(
+    wabaId: string | null,
+    value: any,
+  ): Promise<{ handled: true } | { handled: false; reason: string }> {
+    if (!wabaId) {
+      return {
+        handled: false,
+        reason: 'message_template_status_update without waba id',
+      };
+    }
+    const channels = await this.prisma.social_channels.findMany({
+      where: { provider: PROVIDER, channel_type: 'whatsapp', waba_id: wabaId },
+      select: { id: true, store_id: true },
+    });
+    if (!channels.length) {
+      return {
+        handled: false,
+        reason: 'No WhatsApp channel for template WABA',
+      };
+    }
+
+    const event = typeof value?.event === 'string' ? value.event : null;
+    if (!event) {
+      return {
+        handled: false,
+        reason: 'message_template_status_update without event',
+      };
+    }
+    const status = normalizeWaTemplateStatus(event);
+    const reason =
+      typeof value.reason === 'string' && value.reason !== 'NONE'
+        ? value.reason
+        : null;
+    const data = {
+      status,
+      rejection_reason: status === 'REJECTED' ? reason : null,
+      synced_at: new Date(),
+    };
+    const metaId =
+      value.message_template_id !== undefined &&
+      value.message_template_id !== null
+        ? String(value.message_template_id)
+        : null;
+    const name = value.message_template_name;
+    const language = value.message_template_language;
+
+    let matched = 0;
+    for (const channel of channels) {
+      const scope = {
+        store_id: channel.store_id,
+        social_channel_id: channel.id,
+      };
+      let count = 0;
+      if (metaId) {
+        count = (
+          await this.prisma.crm_message_templates.updateMany({
+            where: { ...scope, meta_template_id: metaId },
+            data,
+          })
+        ).count;
+      }
+      if (count === 0 && typeof name === 'string' && typeof language === 'string') {
+        count = (
+          await this.prisma.crm_message_templates.updateMany({
+            // A local draft never sent to Meta only shares the name: keep it.
+            // (`submit` stamps `submitted_at` before calling Meta, so a submit
+            // still waiting for Meta's answer does match.)
+            where: { ...scope, name, language, NOT: { status: 'DRAFT', submitted_at: null } },
+            data: { ...data, ...(metaId && { meta_template_id: metaId }) },
+          })
+        ).count;
+      }
+      matched += count;
+    }
+    if (!matched) {
+      this.logger.debug(
+        `Template status update for unknown template ${metaId ?? name} (WABA ${wabaId})`,
+      );
+    }
+    return { handled: true };
   }
 
   /**
@@ -881,7 +979,7 @@ export class MetaWhatsappInboundService {
 
   private extractChanges(
     payload: unknown,
-  ): Array<{ field: WebhookField; value: any }> {
+  ): Array<{ field: WebhookField; value: any; waba_id: string | null }> {
     const entries = this.asArray((payload as { entry?: unknown })?.entry);
     return entries.flatMap((entry: any) =>
       this.asArray(entry?.changes)
@@ -892,6 +990,7 @@ export class MetaWhatsappInboundService {
         .map((change: any) => ({
           field: change.field as WebhookField,
           value: change.value,
+          waba_id: entry?.id ? String(entry.id) : null,
         })),
     );
   }

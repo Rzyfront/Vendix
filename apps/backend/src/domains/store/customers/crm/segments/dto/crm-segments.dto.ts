@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsObject,
@@ -66,6 +67,39 @@ export class UpdateCrmSegmentDto {
   filter?: Record<string, unknown>;
 }
 
+/** Name of the manual copy that freezes a segment. */
+export class FreezeCrmSegmentDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  description?: string | null;
+}
+
+/** Customers added to or removed from a segment by hand, at most 500. */
+export class CrmSegmentMembersBulkDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  customer_ids!: number[];
+}
+
+/** Emails, document numbers or phones read from an imported file. */
+export class ImportCrmSegmentMembersDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  @MaxLength(255, { each: true })
+  identifiers!: string[];
+}
+
 export class PreviewCrmSegmentDto {
   @IsObject()
   filter!: Record<string, unknown>;
@@ -101,4 +135,28 @@ export class CrmMembershipsQueryDto {
   @IsInt({ each: true })
   @Min(1, { each: true })
   customer_ids!: number[];
+}
+
+/**
+ * QUI-1135: where a manual segment change is made from, so the customer
+ * history shows it. `pipeline` needs the opportunity and `task` the task, both
+ * of that customer; without a source the change is `manual` (the profile).
+ * The stage rule (`stage_rule`) is applied by the server only.
+ */
+export class CrmSegmentChangeOriginDto {
+  @IsOptional()
+  @IsIn(['manual', 'pipeline', 'task'])
+  source?: 'manual' | 'pipeline' | 'task';
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  opportunity_id?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  task_id?: number;
 }

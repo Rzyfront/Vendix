@@ -39,6 +39,7 @@ export interface BulkProductAnalysisItem {
   allow_pos_price_override?: boolean;
   has_multiple_price_tiers?: boolean;
   service_duration_minutes?: number;
+  service_duration_unit?: string | null;
   service_modality?: string;
   service_pricing_type?: string;
   requires_booking?: boolean;
@@ -46,7 +47,7 @@ export interface BulkProductAnalysisItem {
   send_preconsultation?: boolean;
   consultation_template_id?: number;
   preconsultation_template_id?: number;
-  action: 'create' | 'update' | 'reactivate';
+  action: 'create' | 'update';
   status: 'ready' | 'warning' | 'error';
   warnings: (string | BulkValidationMessage)[];
   errors: (string | BulkValidationMessage)[];
@@ -77,7 +78,7 @@ export interface BulkProductUploadItemResult {
   barcode?: string;
   /** Fila real del archivo (absoluta, la calcula el backend). */
   row_number?: number;
-  action?: 'create' | 'update' | 'reactivate';
+  action?: 'create' | 'update';
   product: any;
   status: 'success' | 'error' | 'skipped';
   message: string;

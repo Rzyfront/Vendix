@@ -597,7 +597,8 @@ export class CustomersService {
     } | null,
     /**
      * `match_by_phone: false` (bookings, D1): the phone is stored on a new
-     * customer but never used to find or rewrite an existing account.
+     * customer but never used to find an existing account. An existing
+     * account is never rewritten either way.
      */
     options: { match_by_phone?: boolean } = {},
   ): Promise<{
@@ -748,31 +749,9 @@ export class CustomersService {
       };
     }
 
-    const data: Record<string, string> = {};
-    if (guest.first_name?.trim()) {
-      data.first_name = toTitleCase(guest.first_name);
-    }
-    if (guest.last_name?.trim()) {
-      data.last_name = toTitleCase(guest.last_name);
-    }
-    if (lookupPhone) {
-      data.phone = lookupPhone;
-    }
-    if (normalizedDoc.type) {
-      data.document_type = normalizedDoc.type;
-    }
-    if (normalizedDoc.number) {
-      data.document_number = normalizedDoc.number;
-    }
-
-    const hasUpdates = Object.keys(data).length > 0;
-    if (hasUpdates) {
-      await this.prisma.users.update({
-        where: { id: existing.id },
-        data,
-      });
-    }
-
+    // An anonymous caller only proves it knows an email (or phone): it never
+    // rewrites the profile of the customer it matched (name, document, phone).
+    // What it typed is kept on the order/booking as its contact instead.
     try {
       await this.linkCustomerToStore(existing.id, storeId);
     } catch {
@@ -782,7 +761,7 @@ export class CustomersService {
     return {
       customer_id: existing.id,
       was_created: false,
-      was_updated: hasUpdates,
+      was_updated: false,
     };
   }
 

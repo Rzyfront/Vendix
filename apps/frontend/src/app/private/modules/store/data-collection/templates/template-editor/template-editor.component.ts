@@ -589,7 +589,7 @@ interface Selection {
                   class="text-xs font-semibold uppercase tracking-wider mb-3"
                   style="color: var(--color-text-muted)"
                 >
-                  Configuracion General
+                  Configuración General
                 </h3>
                 <div class="space-y-3">
                   <div>
@@ -759,7 +759,7 @@ interface Selection {
                         <app-icon-picker
                           [value]="selectedSection()?.icon || ''"
                           (valueChange)="updateSelectedSection('icon', $event)"
-                          placeholder="Icono seccion"
+                          placeholder="Icono sección"
                         />
                       </div>
                       <p class="text-xs" style="color: var(--color-text-muted)">
@@ -940,7 +940,7 @@ interface Selection {
               class="flex-1"
               [ngModel]="section.title"
               (ngModelChange)="updateSectionTitle(si, $event, isChild, parentIndex)"
-              placeholder="Nombre de la seccion"
+              placeholder="Nombre de la sección"
               (click)="$event.stopPropagation()"
             />
             @if (section.icon) {
@@ -1370,7 +1370,7 @@ export class TemplateEditorComponent implements OnInit {
     }
     const id = Number(rawId);
     if (!id) {
-      this.toastService.error('ID de plantilla no valido');
+      this.toastService.error('ID de plantilla no válido');
       this.router.navigate(['/admin/data-collection/templates']);
       return;
     }

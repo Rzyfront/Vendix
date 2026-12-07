@@ -1007,6 +1007,251 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
     });
   });
 
+  describe('QUI-1171 — Cierre de caja ciego', () => {
+    const blindSettings = (blind_close: unknown) =>
+      (service as any).settingsService.getSettings.mockResolvedValue({
+        pos: { cash_register: { enabled: true, blind_close } },
+      });
+
+    it('solo `blind_close: true` activa el cierre ciego (apagado por defecto)', async () => {
+      await expect(service.isBlindClose()).resolves.toBe(false);
+      blindSettings('true');
+      await expect(service.isBlindClose()).resolves.toBe(false);
+      blindSettings(true);
+      await expect(service.isBlindClose()).resolves.toBe(true);
+    });
+
+    it('con el flag activo, el resumen de efectivo no se entrega al navegador', async () => {
+      blindSettings(true);
+      await expect(service.assertCashSummaryAvailable()).rejects.toMatchObject({
+        errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
+      });
+    });
+
+    it('con el flag activo, el reporte de una caja abierta se niega (403) sin leer movimientos', async () => {
+      blindSettings(true);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue(OPEN_SESSION);
+      prismaMock.cash_register_movements.findMany.mockClear();
+
+      await expect(service.getCloseReport(SESSION_ID)).rejects.toMatchObject({
+        errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
+      });
+      expect(prismaMock.cash_register_movements.findMany).not.toHaveBeenCalled();
+    });
+
+    it('GET :id/report: caja abierta con el flag → 403 sin agrupar ventas', async () => {
+      blindSettings(true);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({
+        ...OPEN_SESSION,
+        movements: [{ id: 1, type: 'sale', amount: 5000, payment_method: 'cash' }],
+      });
+      const getStoreCurrency = (service as any).settingsService.getStoreCurrency;
+      getStoreCurrency.mockClear();
+
+      await expect(service.getSessionReport(SESSION_ID)).rejects.toMatchObject({
+        errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
+      });
+      expect(getStoreCurrency).not.toHaveBeenCalled();
+    });
+
+    it('GET :id/report: sesión cerrada con el flag → reporte completo', async () => {
+      blindSettings(true);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({
+        ...OPEN_SESSION,
+        status: 'closed',
+        movements: [{ id: 1, type: 'sale', amount: 5000, payment_method: 'cash' }],
+      });
+
+      const report = await service.getSessionReport(SESSION_ID);
+
+      expect(report.summary.total_movements).toBe(1);
+      expect(report.summary.by_type.sale).toBeDefined();
+    });
+
+    it('GET :id/report: flag apagado → caja abierta con reporte completo (igual que hoy)', async () => {
+      blindSettings(false);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({
+        ...OPEN_SESSION,
+        movements: [{ id: 1, type: 'sale', amount: 5000, payment_method: 'cash' }],
+      });
+
+      const report = await service.getSessionReport(SESSION_ID);
+
+      expect(report.summary.total_movements).toBe(1);
+      expect(report.summary.by_payment_method).toBeDefined();
+    });
+
+    it('resumen IA (SSE) de una caja abierta con el flag: error sin llamar a la IA ni guardar', async () => {
+      blindSettings(true);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({
+        ...OPEN_SESSION,
+        movements: [],
+      });
+      const aiEngine = { runStream: jest.fn(), run: jest.fn() };
+      (service as any).aiEngine = aiEngine;
+      const saveAiSummary = jest.spyOn(service as any, 'saveAiSummary');
+
+      const events: any[] = await new Promise((resolve) => {
+        const acc: any[] = [];
+        service.streamClosingSummary(SESSION_ID).subscribe({
+          next: (e) => acc.push(e),
+          complete: () => resolve(acc),
+        });
+      });
+
+      expect(events).toHaveLength(1);
+      expect(JSON.parse(events[0].data).type).toBe('error');
+      expect(aiEngine.runStream).not.toHaveBeenCalled();
+      expect(saveAiSummary).not.toHaveBeenCalled();
+    });
+
+    it('con el flag activo, el reporte de una sesión cerrada sigue completo (Cajas y correo)', async () => {
+      blindSettings(true);
+      const getSettings = (service as any).settingsService.getSettings;
+      getSettings.mockClear();
+      await expect(
+        service.assertCloseReportAvailable('closed'),
+      ).resolves.toBeUndefined();
+      expect(getSettings).not.toHaveBeenCalled();
+      await expect(
+        service.assertCloseReportAvailable('suspended'),
+      ).rejects.toMatchObject({ errorCode: 'CASH_SESSION_BLIND_CLOSE_001' });
+    });
+
+    it('con el flag apagado, el reporte de una caja abierta sigue disponible', async () => {
+      blindSettings(false);
+      await expect(
+        service.assertCloseReportAvailable('open'),
+      ).resolves.toBeUndefined();
+    });
+
+    it('caja abierta con el flag: solo quedan los ingresos/egresos manuales', async () => {
+      blindSettings(true);
+      const movements = [
+        { id: 1, type: 'opening_balance' },
+        { id: 2, type: 'sale' },
+        { id: 3, type: 'cash_in' },
+        { id: 4, type: 'refund' },
+        { id: 5, type: 'cash_out' },
+      ];
+      await expect(
+        service.visibleMovements('open', movements),
+      ).resolves.toEqual([
+        { id: 3, type: 'cash_in' },
+        { id: 5, type: 'cash_out' },
+      ]);
+      await expect(
+        service.visibleMovements('suspended', movements),
+      ).resolves.toHaveLength(2);
+    });
+
+    it('caja cerrada o flag apagado: todos los movimientos', async () => {
+      const movements = [{ type: 'sale' }, { type: 'cash_in' }];
+      blindSettings(true);
+      await expect(
+        service.visibleMovements('closed', movements),
+      ).resolves.toBe(movements);
+      blindSettings(false);
+      await expect(
+        service.visibleMovements('open', movements),
+      ).resolves.toBe(movements);
+    });
+
+    it('con el flag apagado, el resumen de efectivo sigue disponible', async () => {
+      blindSettings(false);
+      await expect(service.assertCashSummaryAvailable()).resolves.toBeUndefined();
+    });
+
+    it('cierre ciego: el servidor calcula el esperado y la diferencia sin esperado del cliente', async () => {
+      blindSettings(true);
+      const actual = 120000;
+      stubCloseFlow({
+        expected_closing_amount: EXPECTED_FRESH,
+        actual_closing_amount: actual,
+        difference: actual - EXPECTED_FRESH,
+        closed_by: USER_ID,
+      });
+
+      await service.closeSession(SESSION_ID, {
+        actual_closing_amount: actual,
+      } as any);
+
+      expect(prismaMock.cash_register_sessions.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'closed',
+            expected_closing_amount: EXPECTED_FRESH,
+            actual_closing_amount: actual,
+            difference: actual - EXPECTED_FRESH,
+          }),
+        }),
+      );
+      expect(event_emitter.emit).toHaveBeenCalledWith(
+        'cash_register.closed',
+        expect.objectContaining({
+          session_id: SESSION_ID,
+          blind_close: true,
+          expected_amount: EXPECTED_FRESH,
+        }),
+      );
+    });
+
+    it('cierre ciego: un esperado enviado por el cliente se ignora (no hay 409 de QUI-572)', async () => {
+      const actual = 127000;
+      stubCloseFlow({
+        expected_closing_amount: EXPECTED_FRESH,
+        actual_closing_amount: actual,
+        difference: 0,
+        closed_by: USER_ID,
+      });
+
+      await expect(
+        service.closeSession(
+          SESSION_ID,
+          {
+            actual_closing_amount: actual,
+            expected_closing_amount_seen: OPENING_AMOUNT,
+          } as any,
+          { blind_close: true },
+        ),
+      ).resolves.toMatchObject({ status: 'closed' });
+      expect(prismaMock.cash_register_sessions.updateMany).toHaveBeenCalled();
+    });
+
+    it('flag apagado: el cierre emite `blind_close: false` y conserva el 409 de QUI-572', async () => {
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue(OPEN_SESSION);
+      await expect(
+        service.closeSession(SESSION_ID, {
+          actual_closing_amount: OPENING_AMOUNT,
+          expected_closing_amount_seen: OPENING_AMOUNT,
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'CASH_SESSION_EXPECTED_STALE_001' });
+    });
+
+    it('la respuesta del cierre ciego no lleva montos ni resumen', () => {
+      const result = service.toBlindCloseResult({
+        id: SESSION_ID,
+        status: 'closed',
+        cash_register_id: 3,
+        closed_at: new Date('2026-12-06T18:00:00Z'),
+        register: { id: 3, name: 'Caja 1', code: 'C1' } as any,
+        expected_closing_amount: EXPECTED_FRESH,
+        actual_closing_amount: 120000,
+        difference: -7000,
+        summary: { consolidated: {} },
+      } as any);
+
+      expect(result).toEqual({
+        id: SESSION_ID,
+        status: 'closed',
+        cash_register_id: 3,
+        closed_at: new Date('2026-12-06T18:00:00Z'),
+        register: { id: 3, name: 'Caja 1' },
+        blind_close: true,
+      });
+    });
+  });
+
   describe('getCashSummary — desglose autoritativo', () => {
     it('calcula el esperado como apertura + venta efectivo + cash_in − refund efectivo − cash_out', async () => {
       prismaMock.cash_register_sessions.findFirst.mockResolvedValue(

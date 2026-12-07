@@ -289,6 +289,32 @@ describe('services.tools · manage_service', () => {
       );
     });
 
+    describe('QUI-1122 · duración = número entero ≥ 1 + unidad, sin conversiones', () => {
+      it('2 + hour guarda 120 minutos con la unidad hour', async () => {
+        const { deps, run } = build();
+        deps.productsService.findOne.mockResolvedValue({ ...SERVICE_ROW });
+        await run({ action: 'update', product_id: 21, duration: 2, duration_unit: 'hour' });
+        expect(deps.productsService.update.mock.calls[0][1]).toEqual(
+          expect.objectContaining({ service_duration_minutes: 120, service_duration_unit: 'hour' }),
+        );
+      });
+
+      it.each([1.5, '1,5', '1.5', 0])('rechaza duration %p con el mensaje en español y no escribe', async (duration) => {
+        const { deps, run } = build();
+        deps.productsService.findOne.mockResolvedValue({ ...SERVICE_ROW });
+        const answer = await run({ action: 'update', product_id: 21, duration, duration_unit: 'hour' });
+        expect(answer.error).toContain('La duración debe ser un número entero mayor que 0');
+        expect(deps.productsService.update).not.toHaveBeenCalled();
+      });
+
+      it('rechaza duration_minutes con decimales en vez de redondearlo', async () => {
+        const { deps, run } = build();
+        const answer = await run({ action: 'create', name: 'Masaje', base_price: 100, duration_minutes: 90.5 });
+        expect(answer.error).toContain('La duración debe ser un número entero mayor que 0');
+        expect(deps.productsService.create).not.toHaveBeenCalled();
+      });
+    });
+
     it('estación con tarifa por tiempo sin booking_mode no avisa falta de prestador', async () => {
       const { preview } = build();
       const result = await preview({
@@ -347,7 +373,7 @@ describe('services.tools · manage_service', () => {
       );
     });
 
-    it('#1510 P3-2: paquete de 48 h se guarda en días (2 días); uno de 36 h sigue en horas', async () => {
+    it('QUI-1122: paquete de 48 h se guarda en horas (2 días); uno de 36 h sigue en horas', async () => {
       const { deps, run } = build();
       deps.productsService.create.mockResolvedValue({ id: 92 });
       const base = {
@@ -360,7 +386,7 @@ describe('services.tools · manage_service', () => {
       };
       await run({ ...base, duration: 48 });
       expect(deps.productsService.create).toHaveBeenLastCalledWith(
-        expect.objectContaining({ service_duration_minutes: 2880, service_duration_unit: 'day', plan_duration_days: 2 }),
+        expect.objectContaining({ service_duration_minutes: 2880, service_duration_unit: 'hour', plan_duration_days: 2 }),
       );
       await run({ ...base, duration: 36 });
       expect(deps.productsService.create).toHaveBeenLastCalledWith(

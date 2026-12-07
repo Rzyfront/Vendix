@@ -96,7 +96,13 @@ describe('TemplateAiDraftService', () => {
     const jobs = new AiScanJobService(queue as never, s3 as never, monitor as never);
     const aiEngine = { assertVisionModelLinked: jest.fn().mockResolvedValue(undefined), run: jest.fn() };
     const registry = new AiScanHandlerRegistry();
-    const service = new TemplateAiDraftService(aiEngine as never, { prepare: jest.fn() } as never, registry, jobs);
+    const service = new TemplateAiDraftService(
+      aiEngine as never,
+      { prepareForAi: jest.fn() } as never,
+      { extract: jest.fn() } as never,
+      registry,
+      jobs,
+    );
     return { service, queue, s3, aiEngine, registry, jobsStore };
   }
 

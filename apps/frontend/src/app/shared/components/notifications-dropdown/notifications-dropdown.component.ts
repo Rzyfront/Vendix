@@ -152,6 +152,15 @@ export class NotificationsDropdownComponent {
           ? `/super-admin/support/pqrs/${d.ticket_id}`
           : '/super-admin/support/pqrs';
       }
+      // QUI-1083 — resumen interno de alertas fiscales: abre el listado de
+      // tiendas (el cuerpo trae cada tienda con su #id).
+      if (
+        n.type === 'certificate_expiry_fiscal' ||
+        n.type === 'resolution_range_low_fiscal' ||
+        n.type === 'onboarding_stale_fiscal'
+      ) {
+        return '/super-admin/stores';
+      }
     }
 
     switch (n.type) {
@@ -246,11 +255,23 @@ export class NotificationsDropdownComponent {
       case 'auto_renew_disabled_no_credential':
       case 'auto_renew_charge_failed':
         return '/admin/subscription/payment';
+      // QUI-1124: el backend manda `data.url`; esto es el respaldo.
+      case 'dispatch_route_overdue':
+        return d?.dispatch_route_id
+          ? `/admin/orders/rutas/${d.dispatch_route_id}`
+          : '/admin/orders/rutas';
       // Flujos: the backend outbox sends `data.url`; this is the fallback.
       case 'workflow_task':
         return d?.instance_id
           ? `/admin/workflows/instances/${d.instance_id}`
           : '/admin/workflows/inbox';
+      // QUI-1083 — alertas fiscales: el backend manda `data.route`; esto es el respaldo.
+      case 'certificate_expiry_fiscal':
+        return '/admin/invoicing/dian-config';
+      case 'resolution_range_low_fiscal':
+        return '/admin/invoicing/resolutions';
+      case 'onboarding_stale_fiscal':
+        return '/admin/invoicing/activation';
       default:
         return null;
     }
@@ -285,6 +306,8 @@ export class NotificationsDropdownComponent {
       ap_installment_overdue: 'alert-triangle',
       // H4.3 — RNT renewal reminder (opens Configuración → Hotelería via data.route).
       lodging_rnt_renewal: 'hotel',
+      // QUI-1124 — ruta de despacho pendiente de cierre (abre su detalle vía data.url).
+      dispatch_route_overdue: 'truck',
       // Bookings — arrival & attending are the most urgent
       booking_created: 'calendar-plus',
       booking_confirmed: 'calendar-check',
@@ -323,6 +346,10 @@ export class NotificationsDropdownComponent {
       // QUI-658 — PQRS de plataforma (feed del superadmin).
       pqr_new: 'inbox',
       pqr_update: 'message-circle',
+      // QUI-1083 — alertas fiscales (tienda y feed del superadmin).
+      certificate_expiry_fiscal: 'shield-alert',
+      resolution_range_low_fiscal: 'list-ordered',
+      onboarding_stale_fiscal: 'hourglass',
     };
     return map[type] ?? 'bell';
   }

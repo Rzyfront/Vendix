@@ -18,16 +18,16 @@ import {
   PaginatedOrdersResponse,
   OrderStats,
   OrderState,
-  PaymentStatus,
   CreateOrderDto,
   CreateOrderItemDto,
   UpdateOrderStatusDto,
-  UpdatePaymentStatusDto,
   PayOrderDto,
   PayOrderResponse,
   ShipOrderDto,
   DeliverOrderDto,
   CancelOrderDto,
+  CancellationPreview,
+  CancellationRetentionResult,
   ReactivateOrderDto,
   RefundOrderDto,
   CreateRefundRequest,
@@ -102,7 +102,11 @@ export interface ProductionCancelItem {
 }
 
 /** Cancel response: the order plus non-blocking warnings (S1). */
-export type FlowCancelOrderResult = Order & { warnings?: string[] };
+export type FlowCancelOrderResult = Order & {
+  warnings?: string[];
+  /** QUI-1015 — null/ausente cuando no se retuvo nada. */
+  retention?: CancellationRetentionResult | null;
+};
 
 /**
  * Body de `POST /store/orders/:id/flow/cancel`. Extiende `CancelOrderDto`
@@ -465,25 +469,6 @@ export class StoreOrdersService {
         return throwError(() => this.buildApiError(error));
       }),
     );
-  }
-
-  /**
-   * Actualizar estado de pago
-   */
-  updatePaymentStatus(
-    orderId: string,
-    update: UpdatePaymentStatusDto,
-  ): Observable<Order> {
-    const url = `${this.apiUrl}/store/orders/${orderId}`;
-
-    return this.http
-      .patch<Order>(url, { payment_status: update.paymentStatus })
-      .pipe(
-        catchError((error) => {
-          console.error('Error updating payment status:', error);
-          return throwError(() => this.buildApiError(error));
-        }),
-      );
   }
 
   /**
@@ -850,6 +835,12 @@ export class StoreOrdersService {
         return throwError(() => this.asApiError(error));
       }),
     );
+  }
+
+  /** QUI-1015 — vista previa de la retención del anticipo al cancelar. */
+  getCancellationPreview(orderId: string | number): Observable<CancellationPreview> {
+    const url = `${this.apiUrl}/store/orders/${orderId}/flow/cancellation-preview`;
+    return this.http.get<any>(url).pipe(map((r) => (r.data || r) as CancellationPreview));
   }
 
   flowCancelOrder(orderId: string, dto: FlowCancelOrderDto): Observable<FlowCancelOrderResult> {

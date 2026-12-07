@@ -19,6 +19,11 @@ import type { EmissionStage } from '../components/receipts-settings-form/receipt
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { StoreSlugStatus } from '../../../../../../shared/utils/store-slug-availability.validator';
 import { isUnchangedStoreSlug } from '../../../../../../shared/utils/store-slug.util';
+import {
+  confirmStoreSlugChange,
+  detectStoreSlugChange,
+} from '../../../../../../shared/utils/store-slug-change-confirm';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import type {
   StickyHeaderActionButton,
   StickyHeaderBadgeColor,
@@ -53,6 +58,7 @@ export class GeneralSettingsStore {
   private readonly configFacade = inject(ConfigFacade);
   private readonly authFacade = inject(AuthFacade);
   private readonly invoicingService = inject(InvoicingService);
+  private readonly dialogService = inject(DialogService);
 
   // ─── Estado base ────────────────────────────────────────
 
@@ -520,6 +526,12 @@ export class GeneralSettingsStore {
     this.generalSlugStatus.set(status);
   }
 
+  /**
+   * QUI-1149 — incremented when the owner cancels the slug-change
+   * confirmation: `GeneralSettingsForm` puts the field back to the saved slug.
+   */
+  readonly slugResetRequest = signal(0);
+
   async saveAllSettings(): Promise<void> {
     this.isSaving.set(true);
 
@@ -551,6 +563,30 @@ export class GeneralSettingsStore {
       );
       this.isSaving.set(false);
       return;
+    }
+
+    // QUI-1149 — a verified slug change is confirmed with its impact first.
+    // «Cancelar» keeps the saved slug and leaves the rest of the draft pending.
+    const slugChange = detectStoreSlugChange(
+      this.settings().general?.slug,
+      this.persistedSlug(),
+    );
+    if (slugChange) {
+      this.isSaving.set(false);
+      const accepted = await confirmStoreSlugChange(
+        this.dialogService,
+        slugChange,
+      );
+      if (!accepted) {
+        this.settings.update((s) => ({
+          ...s,
+          general: { ...s.general, slug: slugChange.from },
+        }));
+        this.generalSlugStatus.set('valid');
+        this.slugResetRequest.update((n) => n + 1);
+        return;
+      }
+      this.isSaving.set(true);
     }
 
     if ((this.settings() as any).shipping) {

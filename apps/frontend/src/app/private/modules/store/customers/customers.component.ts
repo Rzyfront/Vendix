@@ -309,7 +309,7 @@ export class CustomersComponent {
         return {
           status: 'not_found' as const,
           message:
-            'La lista de Clientes solo filtra por búsqueda y pagina con page/limit. No ordena (el backend no expone sort).',
+            'La lista de Clientes solo filtra por búsqueda y página con page/limit. No ordena (el backend no expone sort).',
         };
       }
 

@@ -1,0 +1,194 @@
+import { Prisma } from '@prisma/client';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { aggregateRouteTotals, deriveStopIsPrepaid } from './route-stop-calc';
+import { CarrierRouteNoticeRow } from './carrier-route-guard';
+
+/**
+ * Prisma surface the helpers below need. Both a `TransactionClient` and the
+ * regular `StorePrismaService` expose these models with the same shape, so
+ * the helpers compose with a caller's transaction and stay mockable in specs.
+ */
+type RouteStopsClient = Prisma.TransactionClient | StorePrismaService;
+
+/**
+ * Recompute and persist the parent `dispatch_routes` aggregate columns
+ * (total_collected, total_to_collect, total_prepaid, total_credit,
+ * total_withholdings, total_changes) from the current stop set.
+ *
+ * No-op when the route is closed/voided (its totals are final).
+ * Single owner shared by `RouteFlowService` (settle / release / close) and the
+ * remisión flow (QUI-1130: void / off-route delivery release the stop).
+ */
+export async function refreshDispatchRouteTotals(
+  prismaClient: RouteStopsClient,
+  route_id: number,
+): Promise<void> {
+  const route = await prismaClient.dispatch_routes.findFirst({
+    where: { id: route_id },
+    select: { status: true },
+  });
+  if (!route) return;
+  if (route.status === 'closed' || route.status === 'voided') return;
+
+  const stops = await prismaClient.dispatch_route_stops.findMany({
+    where: { route_id },
+    select: {
+      status: true,
+      result: true,
+      is_prepaid: true,
+      collected_amount: true,
+      anticipo_amount: true,
+      change_amount: true,
+      withholding_amount: true,
+      credit_amount: true,
+      // QUI-1127: a delivered_only partial stop expects less than the note.
+      partial_collection_mode: true,
+      undelivered_amount: true,
+      dispatch_note: {
+        select: {
+          grand_total: true,
+          // Live payment signals so is_prepaid is DERIVED, not the frozen
+          // persisted boolean (mirrors getRoute / withDerivedStopPrepaid).
+          needs_collection: true,
+          invoice: { select: { payment_date: true } },
+          order: { select: { remaining_balance: true } },
+        },
+      },
+    },
+  });
+
+  // Prisma returns Decimal columns — normalise to number so the pure helper
+  // (which expects number | string | null) accepts them.
+  const totals = aggregateRouteTotals(
+    stops.map((s) => ({
+      is_prepaid: deriveStopIsPrepaid(s),
+      collected_amount:
+        s.collected_amount == null ? 0 : Number(s.collected_amount),
+      anticipo_amount:
+        s.anticipo_amount == null ? 0 : Number(s.anticipo_amount),
+      change_amount: s.change_amount == null ? 0 : Number(s.change_amount),
+      withholding_amount:
+        s.withholding_amount == null ? 0 : Number(s.withholding_amount),
+      credit_amount: s.credit_amount == null ? 0 : Number(s.credit_amount),
+      dispatch_note_grand_total:
+        s.dispatch_note?.grand_total == null
+          ? 0
+          : Number(s.dispatch_note.grand_total),
+      result: s.result,
+      partial_collection_mode: s.partial_collection_mode,
+      undelivered_amount:
+        s.undelivered_amount == null ? 0 : Number(s.undelivered_amount),
+    })),
+  );
+
+  await prismaClient.dispatch_routes.update({
+    where: { id: route_id },
+    data: {
+      total_collected: totals.total_collected,
+      total_to_collect: totals.total_to_collect,
+      total_prepaid: totals.total_prepaid,
+      // `total_credit` es un espejo denormalizado de `credit_amount` de las
+      // paradas, que la liquidación ya no escribe: para toda ruta nueva vale
+      // 0. Se conserva para que el espejo siga coherente con
+      // `aggregateRouteTotals` y para no alterar las rutas históricas
+      // (todas cerradas) que sí acumularon crédito antes de la regla.
+      total_credit: totals.total_credit,
+      total_withholdings: totals.total_withholdings,
+      total_changes: totals.total_changes,
+      updated_at: new Date(),
+    },
+  });
+}
+
+/** Stop states that still reserve the remisión AND can be released. */
+const RELEASABLE_STOP_STATUSES = ['pending', 'in_progress'] as const;
+/** Route states whose stops can still be released (see `releaseStop`). */
+const OPEN_ROUTE_STATUSES = ['draft', 'dispatched', 'in_transit'] as const;
+
+export type NoteStopReleaseCause = 'note_voided' | 'note_delivered_off_route';
+
+export interface ReleasedNoteStop {
+  stop_id: number;
+  route: CarrierRouteNoticeRow;
+}
+
+/**
+ * QUI-1130 — when a remisión leaves the route flow on its own (it is voided,
+ * or delivered outside the planilla), its still-open stop must stop reserving
+ * it. Releases every `pending`/`in_progress` stop of the note on an open route
+ * (`draft`/`dispatched`/`in_transit`) exactly like `RouteFlowService.releaseStop`
+ * does: conditional write (`status` unchanged since the read), `released` +
+ * `result='released'`, one `dispatch_route_stop_history` row (`action` = the
+ * cause) and the route aggregates refreshed.
+ *
+ * Settled stops (`delivered`/`rejected`/`partial`) are never touched: their
+ * cash already hit the ledger. Closed/voided routes are never touched.
+ *
+ * Runs inside the caller's transaction so the remisión status change and the
+ * release are all-or-nothing. A stop that changed state between the read and
+ * the write (a concurrent settle) is skipped, not overwritten. Returns the
+ * released stops so the caller can notify the route's carrier post-commit.
+ */
+export async function releaseOpenStopsOfNoteInTx(
+  tx: RouteStopsClient,
+  params: {
+    dispatch_note_id: number;
+    cause: NoteStopReleaseCause;
+    reason: string;
+    user_id: number | null | undefined;
+  },
+): Promise<ReleasedNoteStop[]> {
+  const stops = await tx.dispatch_route_stops.findMany({
+    where: {
+      dispatch_note_id: params.dispatch_note_id,
+      status: { in: [...RELEASABLE_STOP_STATUSES] },
+      route: { status: { in: [...OPEN_ROUTE_STATUSES] } },
+    },
+    select: {
+      id: true,
+      status: true,
+      route: {
+        select: {
+          id: true,
+          route_number: true,
+          is_carrier_route: true,
+          driver_user_id: true,
+          is_primary_driver_external: true,
+        },
+      },
+    },
+    orderBy: { id: 'asc' },
+  });
+
+  const released: ReleasedNoteStop[] = [];
+  const now = new Date();
+  for (const stop of stops) {
+    const guard = await tx.dispatch_route_stops.updateMany({
+      where: { id: stop.id, status: stop.status },
+      data: {
+        status: 'released',
+        result: 'released',
+        released_at: now,
+        updated_at: now,
+      },
+    });
+    if (guard.count === 0) continue;
+    await tx.dispatch_route_stop_history.create({
+      data: {
+        stop_id: stop.id,
+        action: params.cause,
+        from_status: stop.status,
+        to_status: 'released',
+        reason: params.reason,
+        released_by: params.user_id ?? null,
+      },
+    });
+    released.push({ stop_id: stop.id, route: stop.route });
+  }
+
+  const route_ids = [...new Set(released.map((r) => r.route.id))];
+  for (const route_id of route_ids) {
+    await refreshDispatchRouteTotals(tx, route_id);
+  }
+  return released;
+}

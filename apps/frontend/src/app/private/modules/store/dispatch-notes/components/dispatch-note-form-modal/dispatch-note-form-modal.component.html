@@ -1,7 +1,7 @@
 <app-modal
   [isOpen]="is_open()"
   [dialog]="true"
-  [title]="is_edit_mode() ? 'Editar Remision' : 'Nueva Remision'"
+  [title]="is_edit_mode() ? 'Editar Remisión' : 'Nueva Remisión'"
   size="lg"
   (closed)="handleClose()"
 >
@@ -14,12 +14,12 @@
           class="w-full px-3 py-2 min-h-[44px] rounded-lg border border-border bg-surface text-text-primary text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary" />
       </div>
       <div>
-        <label class="block text-sm font-medium text-text-secondary mb-1">Ubicacion de Despacho</label>
-        <input type="number" formControlName="dispatch_location_id" placeholder="ID ubicacion"
+        <label class="block text-sm font-medium text-text-secondary mb-1">Ubicación de Despacho</label>
+        <input type="number" formControlName="dispatch_location_id" placeholder="ID ubicación"
           class="w-full px-3 py-2 min-h-[44px] rounded-lg border border-border bg-surface text-text-primary text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary" />
       </div>
       <div>
-        <label class="block text-sm font-medium text-text-secondary mb-1">Fecha de Emision</label>
+        <label class="block text-sm font-medium text-text-secondary mb-1">Fecha de Emisión</label>
         <input type="date" formControlName="emission_date"
           class="w-full px-3 py-2 min-h-[44px] rounded-lg border border-border bg-surface text-text-primary text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary" />
       </div>
@@ -162,7 +162,7 @@
       Cancelar
     </app-button>
     <app-button variant="primary" size="md" (clicked)="handleSubmit()" [disabled]="form.invalid || items.length === 0">
-      {{ is_edit_mode() ? 'Guardar Cambios' : 'Crear Remision' }}
+      {{ is_edit_mode() ? 'Guardar Cambios' : 'Crear Remisión' }}
     </app-button>
   </div>
 </app-modal>

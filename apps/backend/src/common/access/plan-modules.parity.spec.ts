@@ -93,7 +93,9 @@ describe('plan-modules — QUI-1092: no module matrix, only switches', () => {
   it('every feature has paywall copy', () => {
     expect(planModuleFamily('ai_workflow_nodes')?.name).toBe('Flujos automatizados impulsados con IA');
     expect(planModuleFamily('vex_editor')?.name).toBe('Vex en los editores de diseño');
-    expect(planModuleFamily('vex_editor')?.value).not.toMatch(/vexi|flujo/i);
+    expect(planModuleFamily('vex_editor')?.value).not.toMatch(/vexi/i);
+    // QUI-1094: «Vex en los editores de diseño» also governs Vex in the flow editor.
+    expect(planModuleFamily('vex_editor')?.value).toContain('tus flujos');
     expect(planModuleFamily('auto_accounting')?.name).toBe('Contabilidad automática');
     expect(planModuleFamily('invoicing')?.name).toBe('Facturación electrónica');
     expect(planModuleFamily('payroll')?.name).toBe('Nómina');

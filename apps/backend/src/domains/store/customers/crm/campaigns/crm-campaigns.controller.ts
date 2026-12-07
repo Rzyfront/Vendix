@@ -12,11 +12,15 @@ import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { CrmCampaignsService } from './crm-campaigns.service';
+import { CrmCampaignEmailService } from './crm-campaign-email.service';
 import {
   CreateCrmCampaignDto,
   CrmCampaignContentDto,
+  CrmCampaignLaunchAudienceDto,
   CrmCampaignRecipientsQueryDto,
+  CrmCampaignTestEmailDto,
   CrmCampaignsQueryDto,
+  LaunchCrmCampaignDto,
   SendCrmCampaignDto,
 } from './dto/crm-campaigns.dto';
 
@@ -30,12 +34,22 @@ import {
 export class CrmCampaignsController {
   constructor(
     private readonly service: CrmCampaignsService,
+    private readonly emailService: CrmCampaignEmailService,
     private readonly response: ResponseService,
   ) {}
 
   @Post('estimate')
   async estimate(@Body() dto: CrmCampaignContentDto) {
     return this.response.success(await this.service.estimate(dto));
+  }
+
+  /** Test email of a library template to the current user (QUI-1131). */
+  @Post('test-email')
+  async testEmail(@Body() dto: CrmCampaignTestEmailDto) {
+    return this.response.success(
+      await this.emailService.sendTest(dto.email_template_id),
+      'Correo de prueba enviado',
+    );
   }
 
   @Get()
@@ -47,8 +61,10 @@ export class CrmCampaignsController {
   @Post()
   async create(@Body() dto: CreateCrmCampaignDto) {
     return this.response.success(
-      await this.service.create(dto),
-      'Campaña creada',
+      dto.prepared
+        ? await this.service.createPrepared(dto)
+        : await this.service.create(dto),
+      dto.prepared ? 'Campaña guardada lista para lanzar' : 'Campaña creada',
     );
   }
 
@@ -70,6 +86,27 @@ export class CrmCampaignsController {
     return this.response.success(
       await this.service.send(id, dto.confirm_estimated_cost),
       'Campaña confirmada',
+    );
+  }
+
+  /** Summary of launching a prepared campaign to these segments (QUI-1133). */
+  @Post(':id/launch/estimate')
+  async estimateLaunch(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CrmCampaignLaunchAudienceDto,
+  ) {
+    return this.response.success(await this.service.estimateLaunch(id, dto));
+  }
+
+  /** Launches a prepared campaign now or scheduled; returns the new send. */
+  @Post(':id/launch')
+  async launch(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: LaunchCrmCampaignDto,
+  ) {
+    return this.response.success(
+      await this.service.launch(id, dto),
+      'Campaña lanzada',
     );
   }
 

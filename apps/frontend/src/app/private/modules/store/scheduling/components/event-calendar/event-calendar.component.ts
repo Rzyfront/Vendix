@@ -53,6 +53,18 @@ export const TYPE_ICON: Record<SchedulingEvent['type'], string> = {
   crm_task: 'check-square',
 };
 
+/** Orden fijo de los tipos en conteos y chips. */
+export const TYPE_ORDER: readonly SchedulingEvent['type'][] = ['booking', 'scheduled_order', 'crm_task'];
+
+/** Conteo por tipo (solo los tipos presentes), en el orden de `TYPE_ORDER`. */
+export function countByType(
+  list: readonly SchedulingEvent[],
+): { type: SchedulingEvent['type']; count: number }[] {
+  return TYPE_ORDER.map((type) => ({ type, count: list.filter((ev) => ev.type === type).length })).filter(
+    (c) => c.count > 0,
+  );
+}
+
 /** Máximo de eventos por celda del mes antes de «+N más». */
 const MONTH_CELL_LIMIT = 3;
 
@@ -71,6 +83,23 @@ const MONTH_CELL_LIMIT = 3;
       :host {
         display: block;
       }
+      /* QUI-1101: franja de color por tipo (reserva, pedido programado, tarea). */
+      .ev-type {
+        border-left-width: 3px;
+      }
+      .ev-type[data-type='booking'] {
+        border-left-color: var(--color-primary);
+      }
+      .ev-type[data-type='scheduled_order'] {
+        border-left-color: var(--color-accent);
+      }
+      .ev-type[data-type='crm_task'] {
+        border-left-color: var(--color-secondary);
+      }
+      /* El evento corto pintado encima del largo se separa con una sombra. */
+      .ev-overlap {
+        box-shadow: -2px 0 0 var(--color-surface, #fff);
+      }
       .grid-7 {
         display: grid;
         grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -78,6 +107,8 @@ const MONTH_CELL_LIMIT = 3;
       .time-grid {
         position: relative;
         height: calc(var(--hours) * 3rem);
+        /* Las capas de los eventos (z-index) no tapan la fila fija de días. */
+        isolation: isolate;
       }
       .hour-line {
         position: absolute;
@@ -110,7 +141,8 @@ const MONTH_CELL_LIMIT = 3;
         position: absolute;
         left: 0;
         right: 0;
-        z-index: 15;
+        /* Por encima de todas las capas de eventos. */
+        z-index: 1000;
         height: 2px;
         background: var(--color-error);
         pointer-events: none;
@@ -162,16 +194,22 @@ const MONTH_CELL_LIMIT = 3;
                   <!-- Celular: solo el conteo; tocar el día abre la vista Día. -->
                   <button
                     type="button"
-                    class="w-full rounded-md bg-primary/10 px-1 text-xs font-semibold text-primary-on-tint md:hidden"
+                    class="flex w-full flex-wrap items-center justify-center gap-x-1 rounded-md bg-primary/10 px-1 text-xs font-semibold text-primary-on-tint md:hidden"
+                    [attr.aria-label]="countsLabel(list)"
                     (click)="dayClick.emit(day)"
                   >
-                    {{ list.length }}
+                    @for (c of typeCounts(list); track c.type) {
+                      <span class="inline-flex items-center gap-0.5" [attr.data-type-count]="c.type">
+                        <app-icon [name]="c.icon" [size]="10" />{{ c.count }}
+                      </span>
+                    }
                   </button>
                   <div class="hidden flex-col gap-1 md:flex">
                     @for (ev of list.slice(0, cellLimit); track ev.id) {
                       <button
                         type="button"
-                        class="flex w-full items-center gap-1 truncate rounded-md border px-1.5 py-0.5 text-left text-xs font-semibold"
+                        class="ev-type flex w-full items-center gap-1 truncate rounded-md border px-1.5 py-0.5 text-left text-xs font-semibold"
+                        [attr.data-type]="ev.type"
                         [class]="tone(ev)"
                         [attr.aria-label]="ariaFor(ev)"
                         (click)="eventClick.emit(ev)"
@@ -256,15 +294,18 @@ const MONTH_CELL_LIMIT = 3;
                 @for (p of placed().get(day) ?? []; track p.event.id) {
                   <button
                     type="button"
-                    class="ev-block rounded-md border px-1.5 py-1 text-left text-xs"
+                    class="ev-block ev-type rounded-md border px-1.5 py-1 text-left text-xs"
                     [class]="tone(p.event)"
                     [class.border-dashed]="p.continued || p.continues"
                     [attr.data-continued]="p.continued ? 'true' : null"
                     [attr.title]="p.continued ? 'Viene del día anterior' : p.continues ? 'Sigue al día siguiente' : null"
                     [style.top.%]="p.top"
                     [style.height.%]="p.height"
-                    [style.left.%]="(p.lane / p.lanes) * 100"
-                    [style.width]="'calc(' + 100 / p.lanes + '% - 2px)'"
+                    [class.ev-overlap]="p.left > 0"
+                    [attr.data-type]="p.event.type"
+                    [style.left.%]="p.left"
+                    [style.width]="'calc(' + p.width + '% - 2px)'"
+                    [style.z-index]="p.layer"
                     [attr.aria-label]="ariaFor(p.event)"
                     (click)="eventClick.emit(p.event)"
                   >
@@ -458,6 +499,17 @@ export class EventCalendarComponent {
 
   tone(ev: SchedulingEvent): string {
     return STATUS_GROUP_TONE[ev.status_group];
+  }
+
+  /** Mes en celular: cuántos eventos hay de cada tipo ese día. */
+  typeCounts(list: readonly SchedulingEvent[]): { type: SchedulingEvent['type']; icon: string; count: number }[] {
+    return countByType(list).map((c) => ({ ...c, icon: TYPE_ICON[c.type] }));
+  }
+
+  countsLabel(list: readonly SchedulingEvent[]): string {
+    return countByType(list)
+      .map((c) => `${c.count} ${list.find((ev) => ev.type === c.type)?.type_label ?? c.type}`)
+      .join(', ');
   }
 
   icon(ev: SchedulingEvent): string {

@@ -13,7 +13,13 @@ export class EmailTemplateService {
   async resolve(storeId: number, eventType: string) {
     // Try store-specific template first
     const storeTemplate = await this.prisma.email_templates.findFirst({
-      where: { store_id: storeId, event_type: eventType, is_active: true },
+      where: {
+        store_id: storeId,
+        event_type: eventType,
+        // QUI-1131: library templates are not automatic-email overrides.
+        kind: 'event',
+        is_active: true,
+      },
     });
     if (storeTemplate) return storeTemplate;
 

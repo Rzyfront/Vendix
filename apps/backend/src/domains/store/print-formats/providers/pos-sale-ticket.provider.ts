@@ -15,6 +15,10 @@ import { IDocumentDataProvider } from '../interfaces/document-data-provider.inte
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
+import {
+  describeCancellationPolicy,
+  readCancellationPolicy,
+} from '../../orders/order-flow/scheduled-order-retention/retention.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -50,7 +54,10 @@ import {
 // B6 — el impuesto del envío vive en la copia de la orden, no en
 // `order_item_taxes`: el recibo pre-fiscal lo pinta desde esta definición.
 import { buildShippingTaxBreakdownRow } from '../../shipping/utils/shipping-tax.util';
-import { formatTicketLineQuantity } from './ticket-line-quantity.util';
+import {
+  formatTicketLineQuantity,
+  formatTicketUnitPrice,
+} from './ticket-line-quantity.util';
 import { paymentWithheldDecimal } from '../../payments/utils/payment-settled-amount.util';
 
 @Injectable()
@@ -105,6 +112,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
             },
           },
         },
+        // QUI-1015 — solo para saber si es un pedido programado.
+        fulfillment_schedule: { select: { id: true } },
         // CP-print-token-flow A.1 — dirección del cliente para el ticket.
         // `take: 1` sobre la relación vigente (misma forma que
         // `stores.addresses` arriba); sin direcciones el array queda vacío.
@@ -1223,7 +1232,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       quantity: Number(it.quantity || 1),
       quantity_formatted: formatTicketLineQuantity(it),
       unit_price: gross_unit_price,
-      unit_price_formatted: `$${gross_unit_price.toLocaleString('es-CO')}`,
+      // QUI-1096 — "$25.000/kg" cuando la línea guardó la unidad del precio.
+      unit_price_formatted: formatTicketUnitPrice(gross_unit_price, it),
       discount_amount: Number(it.discount_amount || 0),
       discount_formatted: it.discount_amount ? `-$${Number(it.discount_amount).toLocaleString('es-CO')}` : undefined,
       // C.2 (ADR-12) — mismo mapeo que `quotation.provider.ts:101-104`: la
@@ -1312,6 +1322,15 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // La propina vive DENTRO de `grand_total` (fuera de subtotal): fila antes
     // del TOTAL. `overrideWithInvoiceSnapshot` la mueve debajo si hay factura.
     const tip = Number((order as any).tip_amount || 0);
+
+    // QUI-1015 — política de cancelación del anticipo: solo en pedidos
+    // programados y si la tienda activó `show_on_ticket`. Por defecto nada.
+    const scheduledSettings = (store.store_settings?.settings as any)?.scheduled_orders;
+    const cancellationPolicy = readCancellationPolicy(scheduledSettings);
+    const cancellationPolicyText =
+      (order as any).fulfillment_schedule && cancellationPolicy.show_on_ticket
+        ? describeCancellationPolicy(cancellationPolicy)
+        : null;
 
     // Propina SUGERIDA (informativa): sólo sin propina real y con política
     // `pos.tips.suggested_*`. Base = productos brutos (subtotal + IVA), igual
@@ -1408,6 +1427,9 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           : {}),
         // Leyenda no fiscal fija (el validador la exige en `pos_sale_ticket`).
         non_fiscal_disclaimer: NON_FISCAL_DISCLAIMER,
+        // QUI-1015 — política de cancelación del anticipo (pedido programado y
+        // `show_on_ticket` activo); sin ambos la clave no existe.
+        ...(cancellationPolicyText ? { cancellation_policy_text: cancellationPolicyText } : {}),
         // QUI-737 (B.4) — alias de venta rápida ("Mesa 5"). Va en la CABECERA
         // junto al número de orden, NO bajo el bloque "Datos del Cliente"
         // (`customer`): el alias no es un cliente formal y no debe leerse como

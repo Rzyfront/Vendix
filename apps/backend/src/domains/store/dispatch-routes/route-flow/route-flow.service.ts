@@ -7,6 +7,9 @@ import {
 } from '@nestjs/common';
 import {
   Prisma,
+  dispatch_note_reason_enum,
+  dispatch_note_status_enum,
+  dispatch_route_partial_collection_enum,
   dispatch_route_status_enum,
   dispatch_route_stop_status_enum,
 } from '@prisma/client';
@@ -34,6 +37,13 @@ import {
   deriveStopIsPrepaid,
   derivePendingAmount,
 } from '../utils/route-stop-calc';
+import {
+  STOP_NOTE_ITEMS_SELECT,
+  STOP_RETURN_NOTE_SELECT,
+} from '../utils/route-stop-includes';
+import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
+import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
+import { buildCustomerReturnNoteData } from '../../dispatch-notes/utils/customer-return-note.builder';
 import { computeCashCollected } from '../../analytics/analytics-metrics.contract';
 import {
   PRINT_DEFAULTS,
@@ -47,6 +57,10 @@ import {
   assertExpectedDriverInTx,
   emitCarrierRouteUpdated,
 } from '../utils/carrier-route-guard';
+import { refreshDispatchRouteTotals } from '../utils/release-note-stops';
+import { activeStopWhere, isActiveStop } from '../utils/active-stop';
+import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
+import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
 
 /**
  * Stop read used by the settle validation: the dispatch note with its live
@@ -56,10 +70,18 @@ import {
 const SETTLE_STOP_INCLUDE = {
   dispatch_note: {
     select: {
+      // QUI-1127 fase 2: spot a $0 replacement annexed to its order.
+      reason: true,
+      related_dispatch_id: true,
       id: true,
       dispatch_number: true,
       grand_total: true,
       customer_id: true,
+      // QUI-1127: customer snapshot + restock location for the return note a
+      // partial delivery generates.
+      customer_name: true,
+      customer_tax_id: true,
+      dispatch_location_id: true,
       sales_order_id: true,
       // Current remisión status — drives the idempotent transition to
       // 'delivered' (and confirmed-on-the-fly for draft) in
@@ -86,6 +108,22 @@ const SETTLE_STOP_INCLUDE = {
       // arrive at 'delivered' WITH a populated withholding_breakdown,
       // otherwise the fiscal accounting will not balance.
       customer: { select: { is_withholding_agent: true } },
+      // QUI-1127: lines the partial delivery refers to (ownership, quantity
+      // cap, proration of the return lines).
+      dispatch_note_items: {
+        select: {
+          id: true,
+          product_id: true,
+          product_variant_id: true,
+          location_id: true,
+          ordered_quantity: true,
+          dispatched_quantity: true,
+          unit_price: true,
+          discount_amount: true,
+          tax_amount: true,
+          total_price: true,
+        },
+      },
     },
   },
 };
@@ -98,14 +136,46 @@ const SETTLE_STOP_INCLUDE = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type SettleStopRecord = any;
 
-/** Post-commit payload of `dispatch_note.delivered`. */
-type DeliveredNotePayload = {
-  dispatch_note_id: number;
-  dispatch_number: string;
-  store_id: number;
-  sales_order_id: number | null;
-  order_id: number | null;
-};
+/**
+ * Post-commit payload of `dispatch_note.delivered` emitted by the route settle
+ * (origin 'route_settle'). This path does NOT auto-print the dispatch ticket;
+ * see DispatchNoteDeliveredEvent for the asymmetry (QUI-750).
+ */
+type DeliveredNotePayload = DispatchNoteDeliveredEvent;
+
+/** One validated undelivered line of a partial delivery (QUI-1127). */
+interface PartialReturnLine {
+  dispatch_note_item_id: number;
+  product_id: number;
+  product_variant_id: number | null;
+  location_id: number | null;
+  ordered_quantity: number;
+  undelivered_quantity: number;
+  unit_price: number;
+  /** Original discount/tax prorated to the undelivered units (cents-rounded). */
+  discount_amount: number;
+  tax_amount: number;
+  reason: string;
+  reason_note?: string;
+  disposition: 'restock' | 'discard';
+  disposition_reason?: string;
+}
+
+/** Validated partial-delivery data of a settle (QUI-1127). */
+interface PartialSettlePlan {
+  collection_mode: dispatch_route_partial_collection_enum;
+  /** Σ line total × undelivered / dispatched, cents-rounded per line. */
+  undelivered_amount: number;
+  lines: PartialReturnLine[];
+  /** Header reason of the return note. */
+  return_reason: dispatch_note_reason_enum;
+}
+
+/** Result of the writes of one settle, consumed post-commit. */
+interface AppliedSettle {
+  updated_stop: SettleStopRecord;
+  deliveredEventPayload: DeliveredNotePayload | null;
+}
 
 /** A validated settle of ONE stop, ready to be written in a transaction. */
 interface PreparedStopSettle {
@@ -124,6 +194,8 @@ interface PreparedStopSettle {
   change: number;
   withholding: number;
   paymentInput: PaymentReceivedInput | null;
+  /** Present only for `result: 'partial'`. */
+  partial: PartialSettlePlan | null;
 }
 
 /** A validated release of ONE stop, ready to be written in a transaction. */
@@ -161,8 +233,13 @@ const ROUTE_INCLUDE = {
   stops: {
     orderBy: { stop_sequence: 'asc' as const },
     include: {
+      // QUI-1127: customer-return remisión generated by a partial delivery.
+      return_dispatch_note: STOP_RETURN_NOTE_SELECT,
       dispatch_note: {
         select: {
+          // QUI-1127 fase 2: spot a $0 replacement annexed to its order.
+          reason: true,
+          related_dispatch_id: true,
           id: true,
           dispatch_number: true,
           customer_id: true,
@@ -174,6 +251,8 @@ const ROUTE_INCLUDE = {
           grand_total: true,
           status: true,
           sales_order_id: true,
+          // QUI-1127: remisión lines for the partial-delivery editor.
+          dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
           // COD link: the real orders.id whose state/balance the route drives.
           order_id: true,
           // needs_collection + invoice.payment_date + order.remaining_balance
@@ -326,6 +405,39 @@ export interface ConfirmableNote {
 
 @Injectable()
 export class RouteFlowService {
+  /**
+   * Order the route must reconcile for this stop, or null. A $0 replacement
+   * annexed to the original order (QUI-1127 fase 2) never moves that order.
+   */
+  private async reconcilableOrderId(stop: {
+    dispatch_note_id: number;
+    dispatch_note?: {
+      order_id?: number | null;
+      reason?: string | null;
+      related_dispatch_id?: number | null;
+    } | null;
+  }): Promise<number | null> {
+    const oid = stop.dispatch_note?.order_id;
+    if (typeof oid !== 'number') return null;
+    if (await this.isAnnexedReplacementStop(stop)) return null;
+    return oid;
+  }
+
+  /** Cheap prefilter on the loaded note, then the exact query. */
+  private async isAnnexedReplacementStop(
+    stop: {
+      dispatch_note_id: number;
+      dispatch_note?: { reason?: string | null; related_dispatch_id?: number | null } | null;
+    },
+    client: Parameters<typeof isAnnexedReplacementNote>[0] = this.prisma,
+  ): Promise<boolean> {
+    const note = stop.dispatch_note;
+    if (note?.reason !== 'replacement_shipment' || !note.related_dispatch_id) {
+      return false;
+    }
+    return isAnnexedReplacementNote(client, stop.dispatch_note_id);
+  }
+
   private readonly logger = new Logger(RouteFlowService.name);
 
   constructor(
@@ -334,6 +446,10 @@ export class RouteFlowService {
     private readonly cashSettlement: CashSettlementService,
     private readonly pdfExport: PdfExportService,
     private readonly orderFlowService: OrderFlowService,
+    // QUI-1127: partial delivery creates (tx) and receives (post-commit) a
+    // customer-return remisión through the regular dispatch-note services.
+    private readonly dispatchNoteFlow: DispatchNoteFlowService,
+    private readonly dispatchNumberGenerator: DispatchNumberGenerator,
   ) {}
 
   private getStoreId(): number {
@@ -461,6 +577,11 @@ export class RouteFlowService {
    * `dispatch_note.delivered` AFTER the transaction commits — the listener
    * re-reads the note and must see status:'delivered' already persisted before
    * it fires the inventory primitive.
+   *
+   * Second emitter of `dispatch_note.delivered` (origin 'route_settle'). Unlike
+   * the post-sale path, settling a route stop does NOT auto-print the dispatch
+   * ticket and `print_dispatch_ticket_auto_on_postventa` does not apply here
+   * (QUI-750, see DispatchNoteDeliveredEvent).
    */
   private async markDispatchNoteDeliveredInTx(
     tx: Prisma.TransactionClient,
@@ -473,13 +594,7 @@ export class RouteFlowService {
     },
     store_id: number,
     user_id: number | undefined,
-  ): Promise<{
-    dispatch_note_id: number;
-    dispatch_number: string;
-    store_id: number;
-    sales_order_id: number | null;
-    order_id: number | null;
-  } | null> {
+  ): Promise<DeliveredNotePayload | null> {
     // Terminal / already-delivered states: no re-transition, no re-emit.
     if (
       note.status === 'delivered' ||
@@ -511,6 +626,7 @@ export class RouteFlowService {
       store_id,
       sales_order_id: note.sales_order_id,
       order_id: note.order_id,
+      origin: 'route_settle',
     };
   }
 
@@ -686,7 +802,7 @@ export class RouteFlowService {
     // source of truth: no direct `orders.state` write from the route.
     const dispatchedOrderIds: number[] = [];
     for (const stop of updated.stops) {
-      const oid = stop.dispatch_note?.order_id;
+      const oid = await this.reconcilableOrderId(stop);
       if (typeof oid === 'number' && !dispatchedOrderIds.includes(oid)) {
         dispatchedOrderIds.push(oid);
       }
@@ -809,33 +925,67 @@ export class RouteFlowService {
 
     // Retry / double submit of an already delivered stop: idempotent answer
     // with the persisted stop. No second payment, no events, no error.
-    if (stop.status === 'delivered' && dto.result === 'delivered') {
+    if (
+      (stop.status === 'delivered' && dto.result === 'delivered') ||
+      (stop.status === 'partial' && dto.result === 'partial')
+    ) {
       this.logger.log(
         `Parada #${stopId} ya entregada: reintento ignorado (idempotente)`,
       );
       return { kind: 'idempotent', stop };
     }
 
-    if (stop.status === 'released' || stop.status === 'delivered') {
+    if (
+      stop.status === 'released' ||
+      stop.status === 'delivered' ||
+      stop.status === 'partial'
+    ) {
       throw new VendixHttpException(
         ErrorCodes.DISPATCH_ROUTE_STOP_ALREADY_SETTLED,
         `La parada ya está '${stop.status}'`,
       );
     }
 
-    // No hay entregas parciales / crédito en ruta: el pago es TOTAL o no hay
-    // pago. Entregada ⇒ pagada al 100% (o prepaga). Resultados válidos:
-    // 'delivered', 'rejected', 'released'. 'partial' queda deshabilitado.
-    if ((dto.result as string) === 'partial') {
-      throw new VendixHttpException(
-        ErrorCodes.DISPATCH_ROUTE_PARTIAL_DISABLED,
-        "Las entregas parciales no están habilitadas en ruta: el pago debe ser total. Marca la parada como entregada (pago completo) o rechazada.",
+    // QUI-1130: a rejected stop no longer reserves its remisión, so the note
+    // may already sit on an active stop of another planilla. Re-settling the
+    // rejected stop as delivered would put two active stops on one remisión
+    // (the partial unique index rejects it with a 500) and deliver it twice.
+    if (stop.status === 'rejected' && isActiveStop({ status: dto.result })) {
+      const other_active = await this.prisma.dispatch_route_stops.findFirst({
+        where: {
+          dispatch_note_id: stop.dispatch_note_id,
+          id: { not: stop.id },
+          ...activeStopWhere(),
+        },
+        select: { route: { select: { route_number: true } } },
+      });
+      if (other_active) {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ROUTE_STOP_CONFLICT_001,
+          `La remisión ya está en la planilla ${other_active.route.route_number}. Libérala allí antes de cambiar el resultado de esta parada.`,
+          { stop_id: stop.id, reason: 'note_replanned_after_rejection' },
+        );
+      }
+    }
+
+    // QUI-1127: 'partial' (entrega parcial) is accepted. Its items are
+    // validated below (after the prepaid derivation); `partial_items` with any
+    // other result is a 400 here, before any other rule.
+    if (dto.result !== 'partial' && dto.partial_items?.length) {
+      throw this.partialInvalid(
+        'partial_items solo se envía con result "partial" (entrega parcial).',
       );
     }
 
     // DERIVED prepaid for this stop from the live note/order payment state.
     // Never trust the persisted (frozen) stop.is_prepaid for the COD logic.
     const stopIsPrepaid = deriveStopIsPrepaid(stop);
+    // QUI-1127 fase 2 — a stop that owes nothing (a $0 replacement remisión:
+    // no order, no invoice, grand_total 0) is treated like a prepaid one for
+    // the withholding guard and the partial collection choice: there is no
+    // payment to withhold from nor a value to split. Only a $0 note reaches
+    // here as non-prepaid with nothing pending.
+    const stopOwesNothing = stopIsPrepaid || derivePendingAmount(stop) <= 0;
 
     // Withholding-agent guard: if the customer is a retenedor, the operator
     // must register the breakdown (retefuente / reteiva / reteica) and the
@@ -859,7 +1009,11 @@ export class RouteFlowService {
       Number(breakdown?.retefuente || 0) +
       Number(breakdown?.reteiva || 0) +
       Number(breakdown?.reteica || 0);
-    if (isWithholdingAgent && dto.result === 'delivered' && !stopIsPrepaid) {
+    if (
+      isWithholdingAgent &&
+      (dto.result === 'delivered' || dto.result === 'partial') &&
+      !stopOwesNothing
+    ) {
       if (withholdingAmount <= 0 || !breakdown || breakdownSum <= 0) {
         throw new BadRequestException(
           `El cliente es agente retenedor: la liquidación requiere un desglose de retención (retefuente / reteiva / reteica) con suma > 0.`,
@@ -888,19 +1042,37 @@ export class RouteFlowService {
     const pendingAmount = derivePendingAmount(stop);
     const toCents = (value: number) => Math.round(value * 100);
 
+    // QUI-1127: validate the undelivered lines and value the return.
+    const partial =
+      dto.result === 'partial'
+        ? this.preparePartial(dto, stop, stopOwesNothing)
+        : null;
+
     // Ya pagada: no se cobra NADA sobre ella, sea cual sea el resultado
     // (entregada, rechazada o liberada). Un recaudo o una retención > 0 se
     // rechaza: nada de pagos extra silenciosos ni de cobrar dos veces.
     if (stopIsPrepaid && toCents(total_paid + withholding) > 0) {
       throw new VendixHttpException(
         ErrorCodes.DISPATCH_ROUTE_STOP_ALREADY_PAID,
-        dto.result === 'delivered'
+        dto.result === 'delivered' || dto.result === 'partial'
           ? `Esta orden ya está pagada: no hay nada que recaudar (recibiste ${total_paid + withholding}). Entrégala con recaudo 0.`
           : `Esta orden ya está pagada: no se registra cobro sobre ella (recibiste ${total_paid + withholding}).`,
       );
     }
 
-    if (dto.result === 'delivered') {
+    if (dto.result === 'delivered' || dto.result === 'partial') {
+      // QUI-1127: what must be collected. 'delivered' (and a partial that
+      // collects the whole order, mode 'full') owes the live pending amount; a
+      // partial 'delivered_only' owes it minus the value of the undelivered
+      // lines. Every rule below is shared verbatim with 'delivered'.
+      const expectedAmount =
+        partial?.collection_mode === 'delivered_only'
+          ? Math.max(
+              0,
+              Math.round((pendingAmount - partial.undelivered_amount) * 100) /
+                100,
+            )
+          : pendingAmount;
       // El cobro debe cubrir lo que realmente se debe (saldo vivo de la orden)
       // — salvo que la parada esté prepagada, en cuyo caso el dinero ya entró
       // antes del despacho y exigir recaudo aquí lo cobraría dos veces.
@@ -923,26 +1095,26 @@ export class RouteFlowService {
       // recaudado es lo que se aplica a la orden). La exactitud se mide sobre
       // recaudo + anticipo + retención.
       const settledCents = toCents(total_paid + withholding);
-      const pendingCents = toCents(pendingAmount);
+      const pendingCents = toCents(expectedAmount);
       if (!stopIsPrepaid && !isInstallmentsCredit && settledCents !== pendingCents) {
         throw new VendixHttpException(
           ErrorCodes.DISPATCH_ROUTE_COLLECTION_MISMATCH,
           settledCents < pendingCents
-            ? `Para entregar una orden contra entrega o a crédito libre el recaudo debe cubrir el saldo pendiente: recaudo + anticipo + retención (${total_paid + withholding}) es menor que lo que se debe (${pendingAmount}). Solo el crédito por cuotas permite entregar con saldo.`
-            : `El recaudo + anticipo + retención (${total_paid + withholding}) supera el saldo pendiente (${pendingAmount}). Recauda exactamente el saldo pendiente.`,
+            ? `Para entregar una orden contra entrega o a crédito libre el recaudo debe cubrir el saldo pendiente: recaudo + anticipo + retención (${total_paid + withholding}) es menor que lo que se debe (${expectedAmount}). Solo el crédito por cuotas permite entregar con saldo.`
+            : `El recaudo + anticipo + retención (${total_paid + withholding}) supera el saldo pendiente (${expectedAmount}). Recauda exactamente el saldo pendiente.`,
         );
       }
       if (!stopIsPrepaid && isInstallmentsCredit && settledCents > pendingCents) {
         throw new VendixHttpException(
           ErrorCodes.DISPATCH_ROUTE_COLLECTION_MISMATCH,
-          `El recaudo + anticipo + retención (${total_paid + withholding}) supera el saldo pendiente (${pendingAmount}).`,
+          `El recaudo + anticipo + retención (${total_paid + withholding}) supera el saldo pendiente (${expectedAmount}).`,
         );
       }
     }
 
     // Contra entrega y crédito libre: el pago es total o no hay entrega. El
     // crédito por cuotas puede entregarse con saldo, pero la entrega sigue
-    // siendo `delivered` (nunca `partial`). La liquidación NO
+    // siendo `delivered` (la entrega parcial es `partial`, QUI-1127). La liquidación NO
     // escribe `credit_amount` — la columna existe con `@default(0)` y toda fila
     // nueva queda en 0. `anticipo_amount` deja de funcionar como pago parcial.
     // Las columnas y los valores `partial` de los enums se conservan en el
@@ -990,6 +1162,163 @@ export class RouteFlowService {
       change,
       withholding,
       paymentInput,
+      partial,
+    };
+  }
+
+  private partialInvalid(message: string, details?: Record<string, unknown>) {
+    return new VendixHttpException(
+      ErrorCodes.DISPATCH_ROUTE_PARTIAL_INVALID,
+      message,
+      details,
+    );
+  }
+
+  /**
+   * Validate the undelivered lines of a partial delivery and value them
+   * (QUI-1127). Pure: no writes. Rules (all 400 `DISPATCH_ROUTE_PARTIAL_INVALID`):
+   * at least one item, no duplicates, items of THIS stop's remisión, quantity
+   * within the dispatched one, not everything undelivered (that is a rejection),
+   * a reason to discard, and a collection mode unless the stop is prepaid.
+   */
+  private preparePartial(
+    dto: SettleStopDto,
+    stop: SettleStopRecord,
+    stopIsPrepaid: boolean,
+  ): PartialSettlePlan {
+    const items = dto.partial_items ?? [];
+    if (items.length === 0) {
+      throw this.partialInvalid(
+        'Una entrega parcial requiere indicar al menos un ítem no entregado.',
+      );
+    }
+    const noteItems: Array<{
+      id: number;
+      product_id: number;
+      product_variant_id: number | null;
+      location_id: number | null;
+      ordered_quantity: number | null;
+      dispatched_quantity: number;
+      unit_price: unknown;
+      discount_amount: unknown;
+      tax_amount: unknown;
+      total_price: unknown;
+    }> = stop.dispatch_note?.dispatch_note_items ?? [];
+    const byId = new Map(noteItems.map((it) => [it.id, it]));
+
+    const seen = new Set<number>();
+    const lines: PartialReturnLine[] = [];
+    let undeliveredCents = 0;
+    for (const item of items) {
+      if (seen.has(item.dispatch_note_item_id)) {
+        throw this.partialInvalid(
+          `El ítem #${item.dispatch_note_item_id} viene repetido en la entrega parcial.`,
+        );
+      }
+      seen.add(item.dispatch_note_item_id);
+      const line = byId.get(item.dispatch_note_item_id);
+      if (!line) {
+        throw this.partialInvalid(
+          `El ítem #${item.dispatch_note_item_id} no pertenece a la remisión de esta parada.`,
+        );
+      }
+      const dispatched = Number(line.dispatched_quantity);
+      const qty = Number(item.undelivered_quantity);
+      if (!Number.isInteger(qty) || qty < 1) {
+        throw this.partialInvalid(
+          `La cantidad no entregada del ítem #${line.id} debe ser un entero mayor a 0.`,
+        );
+      }
+      if (qty > dispatched) {
+        throw this.partialInvalid(
+          `La cantidad no entregada del ítem #${line.id} (${qty}) supera la cantidad despachada (${dispatched}).`,
+        );
+      }
+      const disposition_reason = item.disposition_reason?.trim();
+      if (item.disposition === 'discard' && !disposition_reason) {
+        throw this.partialInvalid(
+          `Indica el motivo para desechar el ítem #${line.id}.`,
+        );
+      }
+      const unit_price = Number(line.unit_price ?? 0);
+      const discount = Number(line.discount_amount ?? 0);
+      const tax = Number(line.tax_amount ?? 0);
+      const lineTotal =
+        line.total_price != null
+          ? Number(line.total_price)
+          : unit_price * dispatched - discount + tax;
+      const ratio = qty / dispatched;
+      // Integer-cents formula shared with the frontend partial-delivery editor
+      // (`round(cents(total) × qty / dispatched)`): any other operation order
+      // diverges at half-cent boundaries and the exact-collection check 400s.
+      undeliveredCents += Math.round(
+        (Math.round(lineTotal * 100) * qty) / dispatched,
+      );
+      lines.push({
+        dispatch_note_item_id: line.id,
+        product_id: line.product_id,
+        product_variant_id: line.product_variant_id,
+        location_id: line.location_id,
+        ordered_quantity: qty,
+        undelivered_quantity: qty,
+        unit_price,
+        discount_amount: Math.round(discount * ratio * 100) / 100,
+        tax_amount: Math.round(tax * ratio * 100) / 100,
+        reason: item.reason,
+        reason_note: item.reason_note?.trim() || undefined,
+        disposition: item.disposition,
+        disposition_reason,
+      });
+    }
+
+    // Everything undelivered is a rejection, not a partial delivery.
+    const allUndelivered =
+      noteItems.length > 0 &&
+      noteItems.every((it) => {
+        const l = lines.find((x) => x.dispatch_note_item_id === it.id);
+        return !!l && l.undelivered_quantity === Number(it.dispatched_quantity);
+      });
+    if (allUndelivered) {
+      throw this.partialInvalid(
+        'No se entregó ningún ítem: marca la parada como rechazada en lugar de entrega parcial.',
+      );
+    }
+
+    // A prepaid stop owes nothing: the collection choice is moot ('full').
+    let collection_mode = dto.partial_collection_mode;
+    if (stopIsPrepaid) {
+      collection_mode = 'full';
+    } else if (!collection_mode) {
+      throw this.partialInvalid(
+        'Elige el recaudo de la entrega parcial: total de la orden o solo lo entregado.',
+      );
+    }
+    // A credit sale (payment_form '2') already booked the receivable and the
+    // revenue for the whole order: 'delivered_only' would lower what is
+    // collected while the cartera keeps charging the undelivered value. Until
+    // the receivable adjustment exists, credit partials collect the full order
+    // (the replacement of phase 2 covers the customer).
+    const isCreditOrder =
+      (stop.dispatch_note?.order as { payment_form?: string | null } | null | undefined)
+        ?.payment_form === '2';
+    if (!stopIsPrepaid && isCreditOrder && collection_mode === 'delivered_only') {
+      throw this.partialInvalid(
+        'En una venta a crédito la entrega parcial recauda el total de la orden: «Recaudar solo lo entregado» no aplica porque la cartera del cliente mantiene la deuda completa.',
+      );
+    }
+
+    const reasons = lines.map((l) => l.reason);
+    const return_reason: dispatch_note_reason_enum = reasons.includes('damaged')
+      ? 'defective'
+      : reasons.includes('wrong_item')
+        ? 'wrong_item'
+        : 'cancellation';
+
+    return {
+      collection_mode: collection_mode as dispatch_route_partial_collection_enum,
+      undelivered_amount: undeliveredCents / 100,
+      lines,
+      return_reason,
     };
   }
 
@@ -1001,8 +1330,16 @@ export class RouteFlowService {
   private async applySettleInTx(
     tx: Prisma.TransactionClient,
     plan: PreparedStopSettle,
-  ) {
+  ): Promise<AppliedSettle> {
     const { dto, stop } = plan;
+
+    // QUI-1127: a partial delivery creates its customer-return remisión in the
+    // SAME transaction (and links it to the stop below), so a failure rolls the
+    // whole settle back instead of leaving a stop without its return.
+    const returnNote = plan.partial
+      ? await this.createPartialReturnNoteInTx(tx, plan, plan.partial)
+      : null;
+
     // Conditional write: only if the stop is STILL in the status validated by
     // `prepareSettle`. A concurrent settle (another tab, the manual flow, a
     // repeated stop_id in a batch) leaves count 0 → ALREADY_SETTLED, which
@@ -1023,12 +1360,49 @@ export class RouteFlowService {
         withholding_breakdown: dto.withholding_breakdown as any,
         payment_method: dto.payment_method,
         notes: dto.notes,
+        ...(plan.partial && returnNote
+          ? {
+              partial_collection_mode: plan.partial.collection_mode,
+              undelivered_amount: plan.partial.undelivered_amount,
+              return_dispatch_note_id: returnNote.id,
+            }
+          : {}),
         settled_at: new Date(),
         settled_by_user_id: plan.user_id,
         updated_at: new Date(),
       },
     });
     if (guard.count === 0) this.throwStopChanged(plan.stop_id);
+
+    // QUI-1127: «Recaudar solo lo entregado» — the customer does not owe the
+    // undelivered value (it came back on the return), so it leaves the order
+    // balance here, atomically with the stop. The route payment applied
+    // post-commit then settles the rest and the order can reach `finished`.
+    const orderId = (stop.dispatch_note as { order_id?: number | null })
+      .order_id;
+    if (
+      plan.partial?.collection_mode === 'delivered_only' &&
+      returnNote &&
+      !plan.stopIsPrepaid &&
+      orderId != null &&
+      // QUI-1127 fase 2: a $0 replacement annexed to the order owes nothing.
+      !(await this.isAnnexedReplacementStop(stop, tx))
+    ) {
+      await this.orderFlowService.writeOffUndeliveredBalanceInTx(tx, {
+        orderId,
+        storeId: plan.store_id,
+        amount: plan.partial.undelivered_amount,
+        userId: plan.user_id,
+        payload: {
+          dispatch_note_id: stop.dispatch_note_id,
+          return_dispatch_note_id: returnNote.id,
+          return_dispatch_number: returnNote.dispatch_number,
+          route_id: plan.route_id,
+          stop_id: plan.stop_id,
+        },
+      });
+    }
+
     const updated_stop = await tx.dispatch_route_stops.findFirst({
       where: { id: plan.stop_id },
     });
@@ -1048,6 +1422,13 @@ export class RouteFlowService {
           change_amount: plan.change,
           withholding_amount: plan.withholding,
           payment_method: dto.payment_method,
+          ...(plan.partial && returnNote
+            ? {
+                partial_collection_mode: plan.partial.collection_mode,
+                undelivered_amount: plan.partial.undelivered_amount,
+                return_dispatch_note_id: returnNote.id,
+              }
+            : {}),
         } as any,
       },
     });
@@ -1066,8 +1447,11 @@ export class RouteFlowService {
     // (pago total) drives its dispatch_note → 'delivered' (idempotent).
     // rejected/released do NOT deliver the note. The event is emitted AFTER
     // the tx commits.
+    // QUI-1127: a partial stop also delivered goods, so its remisión is
+    // delivered too (stock leaves for the whole note; the return brings back
+    // the restocked units).
     let deliveredEventPayload: DeliveredNotePayload | null = null;
-    if (dto.result === 'delivered') {
+    if (dto.result === 'delivered' || dto.result === 'partial') {
       deliveredEventPayload = await this.markDispatchNoteDeliveredInTx(
         tx,
         stop.dispatch_note as any,
@@ -1076,7 +1460,78 @@ export class RouteFlowService {
       );
     }
 
-    return { updated_stop, deliveredEventPayload };
+    return {
+      updated_stop,
+      deliveredEventPayload,
+    };
+  }
+
+  /**
+   * Create (inside the settle transaction) the customer-return remisión of the
+   * undelivered lines: inbound, subtype customer_return, `related_dispatch_id`
+   * = the stop's remisión, status `confirmed`, one line per undelivered item
+   * with its reason and restock/discard destination. The data mapping is the
+   * one `DispatchNotesService.createReturn` uses.
+   */
+  private async createPartialReturnNoteInTx(
+    tx: Prisma.TransactionClient,
+    plan: PreparedStopSettle,
+    partial: PartialSettlePlan,
+  ): Promise<{ id: number; dispatch_number: string }> {
+    const note = plan.stop.dispatch_note;
+    // One shared location → header (the received listener restocks there);
+    // several → null so each line restocks at its own original location.
+    const lineLocations = new Set(
+      partial.lines
+        .map((l) => l.location_id)
+        .filter((id): id is number => id != null),
+    );
+    const restock_location_id =
+      lineLocations.size === 1
+        ? [...lineLocations][0]
+        : lineLocations.size === 0
+          ? (note.dispatch_location_id ?? null)
+          : null;
+
+    const dispatch_number = await this.dispatchNumberGenerator.generateNextNumber(
+      plan.store_id,
+      tx,
+    );
+    const now = new Date();
+    return tx.dispatch_notes.create({
+      data: {
+        ...buildCustomerReturnNoteData({
+          store_id: plan.store_id,
+          dispatch_number,
+          status: dispatch_note_status_enum.confirmed,
+          reason: partial.return_reason,
+          customer_id: note.customer_id,
+          customer_name: note.customer_name ?? null,
+          customer_tax_id: note.customer_tax_id ?? null,
+          related_dispatch_id: note.id,
+          restock_location_id,
+          notes: `Devolución por entrega parcial de la remisión ${note.dispatch_number} (parada #${plan.stop_id} de la planilla #${plan.route_id}).`,
+          created_by_user_id: plan.user_id,
+          lines: partial.lines.map((l) => ({
+            product_id: l.product_id,
+            product_variant_id: l.product_variant_id,
+            location_id: l.location_id,
+            ordered_quantity: l.ordered_quantity,
+            dispatched_quantity: l.undelivered_quantity,
+            unit_price: l.unit_price,
+            discount_amount: l.discount_amount,
+            tax_amount: l.tax_amount,
+            return_reason: l.reason,
+            return_reason_note: l.reason_note,
+            return_disposition: l.disposition,
+            disposition_reason: l.disposition_reason,
+          })),
+        }),
+        confirmed_at: now,
+        confirmed_by_user_id: plan.user_id,
+      },
+      select: { id: true, dispatch_number: true },
+    });
   }
 
   /**
@@ -1165,6 +1620,10 @@ export class RouteFlowService {
       });
     }
 
+    // QUI-1127: the customer-return remisión stays `confirmed` (goods still on
+    // the vehicle) and is received when the route closes — see
+    // `receivePartialReturnsAfterClose`.
+
     this.logger.log(
       `Parada #${stopId} liquidada: result=${dto.result} collected=${plan.collected} withholding=${withholding}`,
     );
@@ -1233,7 +1692,7 @@ export class RouteFlowService {
         `No se puede liberar una parada en ruta '${route.status}'`,
       );
     }
-    if (['released', 'delivered'].includes(stop.status)) {
+    if (['released', 'delivered', 'partial'].includes(stop.status)) {
       throw new BadRequestException(`La parada ya está '${stop.status}'`);
     }
     return {
@@ -1378,14 +1837,13 @@ export class RouteFlowService {
 
     const delivered = await this.prisma.$transaction(
       async (tx) => {
-        const payloads: Array<DeliveredNotePayload | null> = [];
+        const payloads: Array<AppliedSettle | null> = [];
         for (const plan of plans) {
           if (plan.kind === 'release') {
             await this.applyReleaseInTx(tx, plan);
             payloads.push(null);
           } else {
-            const applied = await this.applySettleInTx(tx, plan);
-            payloads.push(applied.deliveredEventPayload);
+            payloads.push(await this.applySettleInTx(tx, plan));
           }
         }
         if (extraWrites) await extraWrites(tx);
@@ -1404,7 +1862,10 @@ export class RouteFlowService {
       const plan = plans[i];
       if (plan.kind === 'settle') {
         try {
-          await this.emitSettleSideEffects(plan, delivered[i]);
+          await this.emitSettleSideEffects(
+            plan,
+            delivered[i]?.deliveredEventPayload ?? null,
+          );
         } catch (err) {
           this.logger.error(
             `[settleStopsAtomically] Ruta #${id} parada #${plan.stop_id}: falló un evento post-commit (la parada SÍ quedó liquidada): ${
@@ -1554,68 +2015,9 @@ export class RouteFlowService {
     prismaClient: Prisma.TransactionClient | StorePrismaService,
     route_id: number,
   ): Promise<void> {
-    const route = await prismaClient.dispatch_routes.findFirst({
-      where: { id: route_id },
-      select: { status: true },
-    });
-    if (!route) return;
-    if (route.status === 'closed' || route.status === 'voided') return;
-
-    const stops = await prismaClient.dispatch_route_stops.findMany({
-      where: { route_id },
-      select: {
-        status: true,
-        is_prepaid: true,
-        collected_amount: true,
-        anticipo_amount: true,
-        change_amount: true,
-        withholding_amount: true,
-        credit_amount: true,
-        dispatch_note: {
-          select: {
-            grand_total: true,
-            // Live payment signals so is_prepaid is DERIVED, not the frozen
-            // persisted boolean (mirrors getRoute / withDerivedStopPrepaid).
-            needs_collection: true,
-            invoice: { select: { payment_date: true } },
-            order: { select: { remaining_balance: true } },
-          },
-        },
-      },
-    });
-
-    // Prisma returns Decimal columns — normalise to number so the pure helper
-    // (which expects number | string | null) accepts them.
-    const totals = aggregateRouteTotals(
-      stops.map((s) => ({
-        is_prepaid: deriveStopIsPrepaid(s),
-        collected_amount: s.collected_amount == null ? 0 : Number(s.collected_amount),
-        anticipo_amount: s.anticipo_amount == null ? 0 : Number(s.anticipo_amount),
-        change_amount: s.change_amount == null ? 0 : Number(s.change_amount),
-        withholding_amount: s.withholding_amount == null ? 0 : Number(s.withholding_amount),
-        credit_amount: s.credit_amount == null ? 0 : Number(s.credit_amount),
-        dispatch_note_grand_total:
-          s.dispatch_note?.grand_total == null ? 0 : Number(s.dispatch_note.grand_total),
-      })),
-    );
-
-    await prismaClient.dispatch_routes.update({
-      where: { id: route_id },
-      data: {
-        total_collected: totals.total_collected,
-        total_to_collect: totals.total_to_collect,
-        total_prepaid: totals.total_prepaid,
-        // `total_credit` es un espejo denormalizado de `credit_amount` de las
-        // paradas, que la liquidación ya no escribe: para toda ruta nueva vale
-        // 0. Se conserva para que el espejo siga coherente con
-        // `aggregateRouteTotals` y para no alterar las rutas históricas
-        // (todas cerradas) que sí acumularon crédito antes de la regla.
-        total_credit: totals.total_credit,
-        total_withholdings: totals.total_withholdings,
-        total_changes: totals.total_changes,
-        updated_at: new Date(),
-      },
-    });
+    // QUI-1130 — single owner in utils/release-note-stops so the remisión
+    // flow (void / off-route delivery) refreshes the same aggregates.
+    await refreshDispatchRouteTotals(prismaClient, route_id);
   }
 
   /**
@@ -1808,8 +2210,9 @@ export class RouteFlowService {
     // direct `orders.state` write from the route.
     const finishedOrderIds: number[] = [];
     for (const stop of updated.stops) {
-      if (stop.result !== 'delivered') continue;
-      const oid = stop.dispatch_note?.order_id;
+      // QUI-1127: a partial stop delivered goods too.
+      if (stop.result !== 'delivered' && stop.result !== 'partial') continue;
+      const oid = await this.reconcilableOrderId(stop);
       if (typeof oid === 'number' && !finishedOrderIds.includes(oid)) {
         finishedOrderIds.push(oid);
       }
@@ -1818,10 +2221,47 @@ export class RouteFlowService {
       await this.orderFlowService.reconcileOrderFromDispatch(order_id, store_id);
     }
 
+    await this.receivePartialReturnsAfterClose(updated.stops, id);
+
     this.logger.log(
       `Planilla #${id} cerrada. Recaudado=${total_collected} Variance=${cash_variance}`,
     );
     return this.withDerivedStopPrepaid(updated);
+  }
+
+  /**
+   * QUI-1127 — when the truck comes back (route close), receive the
+   * customer-return remisión of every partial stop so the
+   * `dispatch_note.received` listener restocks the non-discarded lines. Until
+   * then the goods are on the vehicle and must not be sellable.
+   *
+   * Post-commit and isolated per return: a failure leaves that return
+   * `confirmed` (receivable from Remisiones) and never fails the close. A
+   * return already received/voided by hand is skipped.
+   */
+  private async receivePartialReturnsAfterClose(
+    stops: Array<{
+      id: number;
+      result?: string | null;
+      return_dispatch_note?: { id: number; status: string } | null;
+    }>,
+    route_id: number,
+  ): Promise<void> {
+    for (const stop of stops) {
+      const ret = stop.return_dispatch_note;
+      if (stop.result !== 'partial' || !ret || ret.status !== 'confirmed') {
+        continue;
+      }
+      try {
+        await this.dispatchNoteFlow.receive(ret.id);
+      } catch (error) {
+        this.logger.error(
+          `[close] Planilla #${route_id} parada #${stop.id}: no se pudo recibir la devolución #${ret.id} (queda confirmada; recíbela desde Remisiones): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
   }
 
   /** D12: opciones del cierre — ¿caja obligatoria? + sesiones abiertas de quien liquida (B20). */

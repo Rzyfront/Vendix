@@ -141,6 +141,52 @@ export class OrgExogenousConfigController {
     );
   }
 
+  /** FF3 (QUI-1110): copia la configuración de otro año a este. */
+  @Post(':year/copy-from/:source_year')
+  @Permissions('organization:exogenous:config:write')
+  async copyFromYear(
+    @Param('year', ParseIntPipe) year: number,
+    @Param('source_year', ParseIntPipe) source_year: number,
+    @Query('store_id') store_id_raw?: string,
+  ) {
+    const ctx = (await this.context('write', store_id_raw))!;
+    return this.response_service.success(
+      await this.config_service.copyFromYear(ctx, year, source_year),
+      'Configuración copiada',
+    );
+  }
+
+  /** FF3 (QUI-1110): restaura el formato a la plantilla de Vendix. */
+  @Post(':year/:format_code/restore')
+  @Permissions('organization:exogenous:config:write')
+  async restoreFormat(
+    @Param('year', ParseIntPipe) year: number,
+    @Param('format_code') format_code: string,
+    @Query('store_id') store_id_raw?: string,
+  ) {
+    const ctx = (await this.context('write', store_id_raw))!;
+    return this.response_service.updated(
+      await this.config_service.restoreFormat(ctx, year, format_code),
+      'Formato restaurado a los valores por defecto',
+    );
+  }
+
+  /** FF3 (QUI-1110): restaura un concepto a las reglas sugeridas. */
+  @Post(':year/:format_code/concepts/:concept_code/restore')
+  @Permissions('organization:exogenous:config:write')
+  async restoreConcept(
+    @Param('year', ParseIntPipe) year: number,
+    @Param('format_code') format_code: string,
+    @Param('concept_code') concept_code: string,
+    @Query('store_id') store_id_raw?: string,
+  ) {
+    const ctx = (await this.context('write', store_id_raw))!;
+    return this.response_service.updated(
+      await this.config_service.restoreConcept(ctx, year, format_code, concept_code),
+      'Concepto restaurado a los valores por defecto',
+    );
+  }
+
   private async context(access: ExogenousConfigAccess, store_id_raw?: string) {
     const store_id_filter = store_id_raw ? Number(store_id_raw) : undefined;
     const scope = await this.org_scope.resolveEffectiveFiscalScope({

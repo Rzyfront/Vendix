@@ -280,6 +280,23 @@ import {
                   [canApplyTier]="canApplyPricingTier()"
                   (apply)="applyCustomerTier.emit()"
                 />
+                @if (canEditCustomer()) {
+                  <button
+                    type="button"
+                    (click)="editCustomer.emit()"
+                    [disabled]="editCustomerLoading()"
+                    [attr.aria-busy]="editCustomerLoading()"
+                    class="w-6 h-6 flex items-center justify-center text-slate-500 hover:text-primary hover:bg-white border border-transparent hover:border-slate-200 rounded-md transition-all cursor-pointer"
+                    title="Editar datos del cliente"
+                    [attr.aria-label]="'Editar datos de ' + customerDisplayName(customer)"
+                  >
+                    <app-icon
+                      [name]="editCustomerLoading() ? 'loader-2' : 'square-pen'"
+                      [size]="13"
+                      [class.animate-spin]="editCustomerLoading()"
+                    ></app-icon>
+                  </button>
+                }
                 <button
                   type="button"
                   (click)="openCustomerModal.emit()"
@@ -1767,6 +1784,9 @@ private cartService = inject(PosCartService);
   readonly canApplyPricingTier = computed(() =>
     this.hasPermission('store:products:apply_pricing_tier'),
   );
+  readonly canEditCustomer = computed(() =>
+    this.hasPermission('store:customers:update'),
+  );
 
   /**
    * QUI-648 — por qué una línea no ofrece presentaciones, en lenguaje del
@@ -1846,6 +1866,10 @@ private cartService = inject(PosCartService);
    */
   readonly openCustomerModal = output<void>();
   readonly clearCustomer = output<void>();
+  /** QUI-1085 — edit the assigned customer's record from the POS. */
+  readonly editCustomer = output<void>();
+  /** QUI-1085 — the record is being read before the edit form opens. */
+  readonly editCustomerLoading = input(false);
   /** Tarifa del cliente aplicado (la resuelve el shell POS). */
   readonly customerTier = input<CustomerTierRef | null>(null);
   /** Aplicar la tarifa del cliente a la orden: lo resuelve el shell POS. */
@@ -2228,12 +2252,28 @@ private cartService = inject(PosCartService);
     return resolveSaleQuantity(item);
   }
 
-  /** Tope del stepper en unidades de venta: el de piezas dividido por el factor. */
+  /**
+   * Tope del stepper en unidades de venta: el de piezas dividido por el factor.
+   * QUI-1148 — nunca por debajo del mínimo (1): con 8 piezas y venta por
+   * docena daba 0, y al salir del campo la línea se recortaba a 0 y se borraba.
+   */
   getSaleUnitMax(item: CartItem): number | null {
     const max = this.getQuantityMax(item);
     return max == null
       ? null
-      : Math.floor(max / resolveCountSaleUnitFactor(item));
+      : Math.max(1, Math.floor(max / resolveCountSaleUnitFactor(item)));
+  }
+
+  /**
+   * QUI-1148 — piezas disponibles para el modal de reedición: deshabilita la
+   * caja/docena que no alcanza completa. `null` = sin tope.
+   */
+  private getSaleUnitStockCap(item: CartItem): number | null {
+    if (this.cartService.allowNegativeStock()) return null;
+    if (item.itemType === 'custom' || item.product.track_inventory === false) {
+      return null;
+    }
+    return this.getAvailableStockForItem(item);
   }
 
   /** +/- o digitado en docenas → piezas, que es lo que guarda `quantity`. */
@@ -2328,6 +2368,7 @@ private cartService = inject(PosCartService);
         initialAmount: String(current),
         initialUnitCode: unit,
         confirmText: 'Actualizar',
+        availableStock: this.getSaleUnitStockCap(item),
         // Tope de 999 solo en masa (PR #1062 ronda 6, R1).
         maxAmount: weighMaxFor(
           this.saleUnitService.configFor(item.product)?.stockUnit?.dimension,

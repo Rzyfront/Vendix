@@ -38,6 +38,7 @@ import {
   AiReviewAckComponent,
 } from '../../../../../../shared/components';
 import { SpinnerComponent } from '../../../../../../shared/components/spinner/spinner.component';
+import { formatDurationUnit } from '../../../../../../shared/utils/duration-unit.util';
 import {
   StepsLineComponent,
   StepsLineItem,
@@ -840,14 +841,7 @@ import {
                                   item.action === 'create',
                                 'bg-sky-100 text-sky-800':
                                   item.action === 'update',
-                                'bg-amber-100 text-amber-800':
-                                  item.action === 'reactivate',
                               }"
-                              [attr.title]="
-                                item.action === 'reactivate'
-                                  ? 'Este SKU pertenece a un producto eliminado; se restaurará con los datos del archivo.'
-                                  : null
-                              "
                             >
                               {{ getActionLabel(item.action) }}
                             </span>
@@ -886,7 +880,7 @@ import {
                                     class="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded"
                                   >
                                     Duración:
-                                    {{ item.service_duration_minutes }} min
+                                    {{ durationLabel(item) }}
                                   </span>
                                 }
                                 @if (item.service_modality) {
@@ -1165,14 +1159,7 @@ import {
                           'bg-emerald-100 text-emerald-700':
                             item.action === 'create',
                           'bg-sky-100 text-sky-700': item.action === 'update',
-                          'bg-amber-100 text-amber-700':
-                            item.action === 'reactivate',
                         }"
-                        [attr.title]="
-                          item.action === 'reactivate'
-                            ? 'Este SKU pertenece a un producto eliminado; se restaurará con los datos del archivo.'
-                            : null
-                        "
                       >
                         {{ getActionLabel(item.action) }}
                       </span>
@@ -1222,7 +1209,7 @@ import {
                           <span
                             class="bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded text-[10px] font-medium"
                           >
-                            {{ item.service_duration_minutes }} min
+                            {{ durationLabel(item) }}
                           </span>
                         }
                         @if (item.service_modality) {
@@ -1719,6 +1706,14 @@ import {
 })
 export class BulkUploadModalComponent {
   private destroyRef = inject(DestroyRef);
+
+  /** QUI-1122 — duración de la vista previa en la unidad del archivo («2 horas»). */
+  durationLabel(item: {
+    service_duration_minutes?: number | null;
+    service_duration_unit?: string | null;
+  }): string {
+    return formatDurationUnit(item.service_duration_minutes, item.service_duration_unit) ?? '';
+  }
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();
   readonly uploadComplete = output<void>();
@@ -1924,7 +1919,6 @@ export class BulkUploadModalComponent {
 
   getActionLabel(action: BulkProductAnalysisItem['action']): string {
     if (action === 'create') return 'Crear';
-    if (action === 'reactivate') return 'Reactivar';
     return 'Actualizar';
   }
 
@@ -1940,9 +1934,7 @@ export class BulkUploadModalComponent {
     item: BulkProductAnalysisItem,
     field: string,
   ): 'modified' | 'nulled' | 'unchanged' | 'create' {
-    // reactivate: producto archivado restaurado con los datos del archivo; sin diff por campo, se muestra como alta
-    if (item.action === 'create' || item.action === 'reactivate')
-      return 'create';
+    if (item.action === 'create') return 'create';
     if (item.nulled_fields?.includes(field)) return 'nulled';
     if (item.modified_fields?.includes(field)) return 'modified';
     return 'unchanged';

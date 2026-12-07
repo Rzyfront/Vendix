@@ -31,11 +31,12 @@ import type { StickyHeaderActionButton } from '../../../../../../shared/componen
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { storeToday } from '../../../../../../shared/utils/date.util';
 import { fullDate } from '../../../scheduled-orders/utils/ymd.util';
-import { EventCalendarComponent } from '../../components/event-calendar/event-calendar.component';
+import { EventCalendarComponent, TYPE_ICON } from '../../components/event-calendar/event-calendar.component';
 import { SchedulingRecordHostComponent } from '../../components/scheduling-record-host/scheduling-record-host.component';
 import {
   ProviderDayAvailability,
   SchedulingEvent,
+  SchedulingEventType,
   SchedulingQuery,
   SchedulingSources,
 } from '../../interfaces/scheduling.interface';
@@ -187,6 +188,26 @@ function utc(ymd: string): Date {
             }
           </div>
         </div>
+        @if (typeChips().length > 1) {
+          <!-- QUI-1101: chips por tipo; todos visibles por defecto. -->
+          <div class="flex flex-wrap items-center gap-2 px-2 pt-2 md:px-4" role="group" aria-label="Tipos visibles" data-testid="type-chips">
+            @for (chip of typeChips(); track chip.value) {
+              <button
+                type="button"
+                class="type-chip inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors"
+                [class]="chip.active ? 'border-primary bg-primary/10 text-primary-on-tint' : 'border-border text-text-secondary'"
+                [attr.data-type]="chip.value"
+                [attr.aria-pressed]="chip.active"
+                [disabled]="chip.active && chip.onlyActive"
+                [attr.title]="chip.active && chip.onlyActive ? 'Debe quedar al menos un tipo visible' : null"
+                (click)="toggleType(chip.value)"
+              >
+                <app-icon [name]="chip.icon" [size]="12" />
+                {{ chip.label }}
+              </button>
+            }
+          </div>
+        }
         @if (hiddenCancelled() > 0) {
           <div class="flex items-center gap-2 px-2 pt-2 text-xs text-text-secondary md:px-4" data-testid="hidden-cancelled-hint">
             <app-icon name="eye-off" [size]="14" />
@@ -295,6 +316,24 @@ export class SchedulingAgendaPageComponent {
     { value: 'day', label: 'Día', icon: 'list' },
   ]);
   readonly hasSources = computed(() => (this.sources()?.types.length ?? 0) > 0);
+  /** Tipos marcados en el filtro; vacío = todos (valor por defecto). */
+  private readonly selectedTypes = computed<SchedulingEventType[]>(
+    () => filterValuesToQuery(this.filterValues()).types ?? [],
+  );
+  /** QUI-1101: un chip por tipo disponible para ocultar o mostrar ese tipo. */
+  readonly typeChips = computed(() => {
+    const types = this.sources()?.types ?? [];
+    const selected = this.selectedTypes();
+    const active = (value: SchedulingEventType) => !selected.length || selected.includes(value);
+    const activeCount = types.filter((t) => active(t.value)).length;
+    return types.map((t) => ({
+      value: t.value,
+      label: t.label,
+      icon: TYPE_ICON[t.value],
+      active: active(t.value),
+      onlyActive: activeCount === 1,
+    }));
+  });
   readonly hasBookings = computed(() => !!this.sources()?.types.some((t) => t.value === 'booking'));
   /** Celular: la búsqueda se abre en la misma fila del encabezado. */
   readonly mobileSearchOpen = signal(false);
@@ -516,6 +555,21 @@ export class SchedulingAgendaPageComponent {
   onSearch(term: string): void {
     this.search.set(term ?? '');
     this.load();
+  }
+
+  /**
+   * Oculta o muestra un tipo. Con todos marcados el filtro vuelve a su valor
+   * por defecto (sin `types`); siempre queda al menos un tipo visible.
+   */
+  toggleType(type: SchedulingEventType): void {
+    const all = (this.sources()?.types ?? []).map((t) => t.value);
+    const selected = this.selectedTypes().length ? this.selectedTypes() : all;
+    const next = selected.includes(type) ? selected.filter((t) => t !== type) : [...selected, type];
+    if (!next.length) return;
+    const rest: FilterValues = { ...this.dropdownValues() };
+    delete rest['types'];
+    const ordered = all.filter((t) => next.includes(t));
+    this.onFilterChange(ordered.length === all.length ? rest : { ...rest, types: ordered });
   }
 
   onFilterChange(values: FilterValues): void {

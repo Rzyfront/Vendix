@@ -23,8 +23,9 @@ import {
   MODULE_ROUTE_ANY_OF,
   ORG_MODULE_ROUTES,
   STORE_MODULE_BY_KEY,
-  STORE_MODULE_CATALOG,
 } from '../../shared/constants/store-module-catalog.constant';
+import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
+import { applyAppsMenu } from '../../private/layouts/store-admin/apps-menu.util';
 import {
   AccessDecision,
   AccessGateApp,
@@ -117,6 +118,8 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
   'documents_expiring',
   'documents_retention',
   'documents_templates',
+  // QUI-1131: Marketing → Plantillas de correo, visible unless a map says false.
+  'marketing_email_templates',
 ];
 
 /**
@@ -151,6 +154,8 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/documents/retention': ['store:workflows:design'],
   '/admin/documents/templates': ['store:documents:read'],
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
+  // QUI-1131: Marketing → Plantillas de correo; its API needs this permission.
+  '/admin/marketing/email-templates': ['store:email_templates:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */
@@ -160,6 +165,7 @@ const CRM_PERMISSION_ROUTES = new Set([
   '/admin/customers/pipeline',
   '/admin/customers/tasks',
   '/admin/customers/segments',
+  '/admin/customers/whatsapp-templates',
 ]);
 
 export const APPS_CATALOG_ROUTE = '/admin/apps';
@@ -254,18 +260,14 @@ export class MenuFilterService {
   readonly scheduledOrdersEnabled = signal<boolean>(false);
 
   /**
-   * Árbol de menú del store-admin. Por defecto se reconstruye del catálogo
-   * (`STORE_MODULE_CATALOG`) para que el guard y el redirect de B.1 funcionen
-   * ANTES de que el layout se monte (los guards corren antes de la creación de
-   * componentes). El layout lo sobreescribe con su árbol real (con
-   * ítems audit-only, badges, etc.) al montarse vía `registerMenuTree`.
+   * Árbol de menú del store-admin registrado por el layout al montarse vía
+   * `registerMenuTree`. Mientras no exista (guards y redirect de B.1 corren
+   * antes de crear componentes), `currentMenuTree()` usa el mismo árbol del
+   * sidebar (`STORE_ADMIN_MENU_ITEMS`), no el orden del catálogo (QUI-1099).
    */
   private menuTree: MenuItem[] | null = null;
 
-  /** Caché del árbol reconstruido del catálogo. */
-  private catalogTreeCache: MenuItem[] | null = null;
-
-  /** QUI-773: divergencias ya advertidas (`sidebar→catálogo`), para no repetir. */
+  /** QUI-773: divergencias ya advertidas (`registrado→en frío`), para no repetir. */
   private readonly warnedMenuOrderDivergences = new Set<string>();
 
   /** Caché del índice ruta → keys panel_ui. */
@@ -378,6 +380,7 @@ export class MenuFilterService {
     Promociones: 'marketing_promotions',
     Cupones: 'marketing_coupons',
     Anuncios: 'marketing_anuncios',
+    'Plantillas de correo': 'marketing_email_templates',
 
     // STORE_ADMIN - Analíticas (padre + submódulos)
     // Solo mapear los que NO conflictuan con otros módulos
@@ -1638,6 +1641,9 @@ export class MenuFilterService {
     if (item.route === '/admin/customers/segments' && !this.canUseCrm('store:customers:read')) {
       return false;
     }
+    if (item.route === '/admin/customers/whatsapp-templates' && !this.canUseCrm('store:social_sales:read')) {
+      return false;
+    }
     if (item.route === APPS_CATALOG_ROUTE && !this.canOpenAppsCatalog()) {
       return false;
     }
@@ -1690,26 +1696,24 @@ export class MenuFilterService {
   }
 
   /**
-   * Árbol de menú actual (layout real si ya se montó, o el reconstruido del
-   * catálogo). Usado por `panelUiGuard`, `storeDashboardGuard` y el redirect
-   * de B.1, que corren antes de que el layout se monte — por eso el default
-   * es el catálogo y no un array vacío.
+   * Árbol de menú actual (layout real si ya se montó, o el del sidebar en
+   * frío). Usado por `panelUiGuard`, `storeDashboardGuard` y el redirect de
+   * B.1, que corren antes de que el layout se monte — por eso el default es el
+   * árbol del sidebar y no un array vacío.
    *
-   * QUI-773: el orden vive en dos fuentes que se sincronizan a mano:
-   * el catálogo (`APP_MODULES.STORE_ADMIN` → `STORE_MODULE_CATALOG`), que usa
-   * una carga en frío antes de montar el layout, y el sidebar
-   * (`STORE_ADMIN_MENU_ITEMS`), que gana una vez registrado. Hoy su orden de
-   * primer nivel ya difiere; `registerMenuTree` advierte en desarrollo cuando
-   * eso cambia el primer módulo visible.
+   * QUI-1099 (decisión 20B, derivada de QUI-773): al abrir el panel desde cero
+   * el admin entra al primer módulo visible de SU menú lateral. Antes la carga
+   * en frío usaba el orden del catálogo (`STORE_MODULE_CATALOG`), que difiere
+   * del sidebar; el catálogo y el editor «Módulos del Panel» no se reordenan.
    */
   currentMenuTree(): MenuItem[] {
-    return this.menuTree ?? this.catalogMenuTree();
+    return this.menuTree ?? this.coldMenuTree();
   }
 
   /**
    * El layout registra su árbol real (con ítems audit-only, badges, etc.).
-   * En desarrollo advierte si su primer módulo visible difiere del catálogo
-   * (QUI-773, diagnóstico: no cambia ningún orden ni redirect).
+   * En desarrollo advierte si su primer módulo visible difiere del que usó la
+   * carga en frío (QUI-773, diagnóstico: no cambia ningún orden ni redirect).
    */
   registerMenuTree(items: MenuItem[]): void {
     this.menuTree = items;
@@ -1717,67 +1721,42 @@ export class MenuFilterService {
   }
 
   /**
-   * QUI-773: primer destino visible del árbol registrado frente al del
-   * catálogo, con la misma noción de visible que `firstActiveModuleRoute`.
-   * Devuelve `null` si coinciden.
+   * QUI-773: primer destino visible del árbol registrado frente al de la carga
+   * en frío (`coldMenuTree`), con la misma noción de visible que
+   * `firstActiveModuleRoute`. Devuelve `null` si coinciden.
    */
   menuOrderDivergence(
     items: MenuItem[],
-  ): { sidebar: string; catalog: string } | null {
+  ): { sidebar: string; cold: string } | null {
     const sidebar = this.firstActiveModuleRoute(items);
-    const catalog = this.firstActiveModuleRoute(this.catalogMenuTree());
-    return sidebar === catalog ? null : { sidebar, catalog };
+    const cold = this.firstActiveModuleRoute(this.coldMenuTree());
+    return sidebar === cold ? null : { sidebar, cold };
   }
 
   private warnIfMenuOrderDiverges(items: MenuItem[]): void {
     const divergence = this.menuOrderDivergence(items);
     if (!divergence) return;
-    const key = `${divergence.sidebar}→${divergence.catalog}`;
+    const key = `${divergence.sidebar}→${divergence.cold}`;
     if (this.warnedMenuOrderDivergences.has(key)) return;
     this.warnedMenuOrderDivergences.add(key);
     console.warn(
       `[MenuFilterService] QUI-773: el primer módulo visible del sidebar ` +
-        `(${divergence.sidebar}) difiere del del catálogo (${divergence.catalog}). ` +
-        `Una carga en frío de /admin redirige con el orden del catálogo ` +
-        `(APP_MODULES.STORE_ADMIN) antes de montar el layout, y después manda ` +
-        `el orden del sidebar (STORE_ADMIN_MENU_ITEMS).`,
+        `registrado (${divergence.sidebar}) difiere del de la carga en frío ` +
+        `(${divergence.cold}). Una carga en frío de /admin redirige con ` +
+        `STORE_ADMIN_MENU_ITEMS antes de montar el layout; revisa que el ` +
+        `layout registre ese mismo árbol.`,
     );
   }
 
   /**
-   * Reconstruye un árbol `MenuItem[]` desde `STORE_MODULE_CATALOG` (orden
-   * top-down del catálogo), agrupando hijos por `parentKey`. Es el "orden del
-   * módulo catalog" que B.1/QUI-740 pide explícitamente, y evita depender del
-   * layout durante los guards.
+   * Árbol del sidebar en frío: `STORE_ADMIN_MENU_ITEMS` con el reagrupado de
+   * Apps de la tienda, igual que el `menuTree` del layout. Los ítems resuelven
+   * sus keys panel_ui por label (`moduleKeyMap`) o `panelUiKey`, así que el
+   * filtro aplica igual que en el sidebar renderizado (C1-b: un no-owner con
+   * cero módulos sigue cayendo en no-access).
    */
-  private catalogMenuTree(): MenuItem[] {
-    if (this.catalogTreeCache) return this.catalogTreeCache;
-    const roots: MenuItem[] = [];
-    const byKey = new Map<string, MenuItem>();
-
-    for (const entry of STORE_MODULE_CATALOG) {
-      // `panelUiKey` deja al filtro de panel_ui trabajar sobre este nodo
-      // aunque venga del catálogo (cuyos labels no resuelven en
-      // `moduleKeyMap`, el índice por label del sidebar). Sin esto, el
-      // árbol crudo es infiltrable y un no-owner con cero módulos acaba en
-      // la primera ruta del catálogo en vez del no-access (C1-b real).
-      const node: MenuItem = {
-        label: entry.label,
-        icon: '',
-        route: entry.route,
-        panelUiKey: entry.key,
-      };
-      byKey.set(entry.key, node);
-      if (entry.parentKey && byKey.has(entry.parentKey)) {
-        const parent = byKey.get(entry.parentKey)!;
-        (parent.children ??= []).push(node);
-      } else {
-        roots.push(node);
-      }
-    }
-
-    this.catalogTreeCache = roots;
-    return roots;
+  private coldMenuTree(): MenuItem[] {
+    return applyAppsMenu([...STORE_ADMIN_MENU_ITEMS], this.appsCatalogEnabled());
   }
 
   /**
@@ -2075,8 +2054,8 @@ export class MenuFilterService {
   }
 
   /**
-   * Primera ruta navegable de un módulo activo, en el orden del árbol/catálogo
-   * recibido. Es el terminal de la cadena de fallback: nunca devuelve `null`.
+   * Primera ruta navegable de un módulo activo, en el orden del árbol recibido
+   * (o del sidebar en frío si llega vacío). Es el terminal de la cadena de fallback: nunca devuelve `null`.
    *
    * - Si hay un módulo activo → su primera ruta.
    * - Si NO hay módulos activos:
@@ -2094,13 +2073,13 @@ export class MenuFilterService {
    * `/admin/pos` hardcodeado.
    */
   firstActiveModuleRoute(modules: MenuItem[]): string {
-    // QUI-XXX (c1-b): el árbol del catálogo ahora es filtrable (cada nodo
-    // lleva `panelUiKey`), por lo que `[]` y `undefined` siguen el flujo
-    // original de esta función: o el caller pasa el árbol y el filtro lo
-    // despuja a cero, o el caller no pasa nada y caemos al catálogo —
-    // que ahora pasa por el mismo filtro. El terminal correcto (NO_ACCESS
+    // c1-b: el árbol por defecto es filtrable, por lo que `[]` y `undefined`
+    // siguen el flujo original de esta función: o el caller pasa el árbol y
+    // el filtro lo despuja a cero, o el caller no pasa nada y caemos al
+    // árbol del sidebar en frío (QUI-1099; antes el catálogo), que pasa por
+    // el mismo filtro. El terminal correcto (NO_ACCESS
     // para no-owner, TERMINAL para owner) sale sin condicional nuevo.
-    const tree = modules?.length ? modules : this.catalogMenuTree();
+    const tree = modules?.length ? modules : this.coldMenuTree();
     const route = this.firstVisibleRoute(tree);
     if (route) return route;
     if (this.authFacade.isOwner()) return PANEL_UI_TERMINAL_ROUTE;

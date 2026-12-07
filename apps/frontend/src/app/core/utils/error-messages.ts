@@ -15,11 +15,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // System
   SYS_INTERNAL_001: 'Ocurrió un error inesperado. Intente de nuevo.',
-  SYS_VALIDATION_001: 'Los datos ingresados no son validos.',
+  SYS_VALIDATION_001: 'Los datos ingresados no son válidos.',
   SYS_NOT_FOUND_001: 'El recurso solicitado no fue encontrado.',
-  SYS_FORBIDDEN_001: 'No tiene permisos para realizar esta accion.',
-  SYS_UNAUTHORIZED_001: 'Debe iniciar sesion para continuar.',
-  SYS_CONFLICT_001: 'El recurso ya existe o esta en conflicto.',
+  SYS_FORBIDDEN_001: 'No tiene permisos para realizar esta acción.',
+  SYS_UNAUTHORIZED_001: 'Debe iniciar sesión para continuar.',
+  SYS_CONFLICT_001: 'El recurso ya existe o está en conflicto.',
   // 503: transacción vencida (P2028) o pool agotado (P2024). Reintentable.
   SYS_BUSY_001: 'El sistema está ocupado, intenta de nuevo en unos segundos',
   AUTH_STREAM_TICKET_UNAVAILABLE:
@@ -43,7 +43,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ROLE_SCOPE_001:
     'Este rol es de solo lectura en este nivel. Se administra desde el nivel al que pertenece.',
   ROLE_SCOPE_002:
-    'No hay una organizacion en contexto para resolver el alcance del rol.',
+    'No hay una organización en contexto para resolver el alcance del rol.',
   ROLE_SCOPE_003: 'Selecciona una tienda para administrar roles de tienda.',
   ROLE_SCOPE_004: 'El rol no existe o no es visible en este nivel.',
   ROLE_ASSIGN_001:
@@ -52,10 +52,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este rol no se puede asignar ni quitar desde esta pantalla.',
   ROLE_ASSIGN_003:
     'Solo el administrador de la plataforma puede asignar roles de sistema.',
-  ROLE_ASSIGN_004: 'Esa asignacion de rol ya no existe.',
+  ROLE_ASSIGN_004: 'Esa asignación de rol ya no existe.',
   ROLE_ASSIGN_005: 'El usuario ya tiene este rol en este alcance.',
   ROLE_ASSIGN_006: 'El usuario no existe o no pertenece a este alcance.',
-  ROLE_ASSIGN_007: 'La tienda indicada no corresponde a la organizacion del rol.',
+  ROLE_ASSIGN_007: 'La tienda indicada no corresponde a la organización del rol.',
 
   // Categories & Brands extra codes
   CAT_DELETE_HAS_PRODUCTS:
@@ -90,30 +90,30 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Uploads
   UPLOAD_FILE_001: 'Seleccione un archivo para subir.',
-  UPLOAD_CONTEXT_001: 'Debe seleccionar una organizacion para subir archivos.',
+  UPLOAD_CONTEXT_001: 'Debe seleccionar una organización para subir archivos.',
   UPLOAD_STORE_CONTEXT_001:
     'Debe seleccionar una tienda para subir este archivo.',
-  UPLOAD_ORG_001: 'No se encontro la organizacion para subir el archivo.',
-  UPLOAD_STORE_001: 'No se encontro la tienda para subir el archivo.',
-  UPLOAD_TYPE_001: 'El tipo de archivo no esta soportado en esta seccion.',
+  UPLOAD_ORG_001: 'No se encontró la organización para subir el archivo.',
+  UPLOAD_STORE_001: 'No se encontró la tienda para subir el archivo.',
+  UPLOAD_TYPE_001: 'El tipo de archivo no está soportado en esta sección.',
   UPLOAD_FORBIDDEN_001: 'No tiene permisos para acceder a este archivo.',
   UPLOAD_FAILED_001: 'No se pudo subir el archivo. Intente de nuevo.',
   UPLOAD_REMOTE_URL_001: 'La URL de la imagen no es valida.',
   UPLOAD_REMOTE_FORBIDDEN_001:
     'No se puede usar esa imagen remota por seguridad.',
   UPLOAD_REMOTE_TYPE_001: 'La URL no devolvio una imagen compatible.',
-  UPLOAD_REMOTE_SIZE_001: 'La imagen remota supera el tamano permitido.',
+  UPLOAD_REMOTE_SIZE_001: 'La imagen remota supera el tamaño permitido.',
   UPLOAD_REMOTE_FETCH_001:
     'No pudimos descargar la imagen remota. Intenta de nuevo.',
 
   // Payments
   PAY_INVALID_ORDER_001: 'La orden no es valida o no existe.',
-  PAY_INVALID_AMOUNT_001: 'El monto del pago no es valido.',
-  PAY_METHOD_DISABLED_001: 'El metodo de pago esta deshabilitado.',
-  PAY_PROCESSOR_001: 'Error en el procesador de pago. Intente mas tarde.',
+  PAY_INVALID_AMOUNT_001: 'El monto del pago no es válido.',
+  PAY_METHOD_DISABLED_001: 'El método de pago está deshabilitado.',
+  PAY_PROCESSOR_001: 'Error en el procesador de pago. Intente más tarde.',
   PAY_DUPLICATE_001: 'Ya se registro un pago para esta orden.',
   PAY_FIND_001: 'Pago no encontrado.',
-  PAY_VALIDATE_001: 'La validacion de los datos de pago fallo.',
+  PAY_VALIDATE_001: 'La validación de los datos de pago falló.',
   // QUI-1159 — abono inicial de la venta a crédito.
   PAY_CREDIT_INITIAL_METHOD_REQUIRED_001:
     'Elige un medio de pago válido para el abono inicial.',
@@ -128,25 +128,25 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Authentication
   AUTH_FIND_001: 'Usuario no encontrado.',
   AUTH_CREATE_001: 'Error al crear el usuario.',
-  AUTH_VALIDATE_001: 'La validacion de autenticacion fallo.',
+  AUTH_VALIDATE_001: 'La validación de autenticación falló.',
   AUTH_DUP_001: 'Ya existe un usuario con este email.',
   USER_USERNAME_TAKEN: 'Ese nombre de usuario ya está en uso.',
   STORE_SLUG_TAKEN:
     'Ese slug ya está en uso en otra tienda de la organización. Elige otro.',
   STORE_SLUG_INVALID:
     'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
-  AUTH_PERM_001: 'No tiene permisos para realizar esta accion.',
-  BANK_ACCOUNT_NOT_FOUND: 'No se encontro la cuenta bancaria.',
-  BANK_ACCOUNT_DUPLICATE: 'Ya existe una cuenta bancaria con ese numero.',
+  AUTH_PERM_001: 'No tiene permisos para realizar esta acción.',
+  BANK_ACCOUNT_NOT_FOUND: 'No se encontró la cuenta bancaria.',
+  BANK_ACCOUNT_DUPLICATE: 'Ya existe una cuenta bancaria con ese número.',
   BANK_ACCOUNT_ORG_MANAGED:
-    'En esta organizacion las cuentas bancarias las administra un usuario con permisos de organizacion.',
+    'En esta organización las cuentas bancarias las administra un usuario con permisos de organización.',
   BANK_ACCOUNT_NOT_ASSIGNED_TO_STORE:
-    'Ya existe una cuenta de la organizacion con ese numero, pero no esta asignada a esta tienda. Asignala desde Contabilidad → Bancos.',
+    'Ya existe una cuenta de la organización con ese número, pero no está asignada a esta tienda. Asígnala desde Contabilidad → Bancos.',
   BANK_ACCOUNT_INVALID_ASSIGNMENT:
     'Selecciona al menos una tienda valida para asignar esta cuenta bancaria.',
   PAYMENT_NOT_OWNED: 'No puedes operar este pago: pertenece a otra persona.',
   PRODUCT_VARIANT_MISMATCH: 'La variante seleccionada no corresponde al producto.',
-  AUTH_TOKEN_001: 'Token invalido o expirado.',
+  AUTH_TOKEN_001: 'Token inválido o expirado.',
   AUTH_RESET_TOKEN_001: 'El enlace no es válido o caducó. Pide uno nuevo.',
   AUTH_STORE_INACTIVE_001:
     'La tienda esta inactiva. Elige otra tienda o pide que la reactiven.',
@@ -156,23 +156,23 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya hay una sesión activa y alcanzaste el límite de tu plan. Cierra una sesión para entrar.',
   AUTH_SESSION_CLOSED_001:
     'El dueño de la tienda cerró tu sesión para entrar. Inicia sesión de nuevo cuando haya un cupo libre.',
-  AUTH_CREDENTIALS_001: 'Email o contrasena incorrectos.',
-  AUTH_PASSWORD_001: 'La contrasena es incorrecta.',
+  AUTH_CREDENTIALS_001: 'Email o contraseña incorrectos.',
+  AUTH_PASSWORD_001: 'La contraseña es incorrecta.',
   AUTH_ROLE_001: 'Rol no encontrado.',
   AUTH_STORE_001: 'Tienda no encontrada.',
   AUTH_VERIFY_001: 'Error al verificar el email.',
-  AUTH_CONTEXT_001: 'Contexto requerido para esta operacion.',
+  AUTH_CONTEXT_001: 'Contexto requerido para esta operación.',
 
   // Ecommerce
-  ECOM_CART_001: 'El carrito esta vacio.',
-  ECOM_CART_002: 'Item del carrito invalido.',
+  ECOM_CART_001: 'El carrito está vacío.',
+  ECOM_CART_002: 'Item del carrito inválido.',
   ECOM_CART_003: 'Stock insuficiente disponible.',
   ECOM_CART_004: 'Carrito no encontrado.',
   ECOM_PRODUCT_001: 'Producto no encontrado.',
   ECOM_PRODUCT_002: 'Producto no disponible.',
   ECOM_CHECKOUT_001: 'Error en el proceso de compra.',
-  ECOM_CHECKOUT_002: 'Metodo de pago invalido.',
-  ECOM_CHECKOUT_003: 'Metodo de envio invalido.',
+  ECOM_CHECKOUT_002: 'Método de pago inválido.',
+  ECOM_CHECKOUT_003: 'Método de envío inválido.',
   ECOM_CHECKOUT_PENDING_SHIPPING_001:
     'Esta tienda no recibe pedidos por WhatsApp. Marca tu ubicación en el mapa para calcular el envío.',
   // Ecommerce checkout — validación cliente de dirección de envío
@@ -191,34 +191,34 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ECOM_CHECKOUT_ADDR_SAVED_001:
     'Selecciona una dirección guardada para continuar.',
   ECOM_ACCOUNT_001: 'Cuenta no encontrada.',
-  ECOM_ACCOUNT_002: 'Contrasena actual incorrecta.',
+  ECOM_ACCOUNT_002: 'Contraseña actual incorrecta.',
   ECOM_WISHLIST_001: 'Lista de deseos no encontrada.',
-  ECOM_WISHLIST_002: 'El producto no esta en la lista de deseos.',
+  ECOM_WISHLIST_002: 'El producto no está en la lista de deseos.',
 
   // Support
   SUP_TICKET_001: 'Ticket de soporte no encontrado.',
   SUP_COMMENT_001: 'Comentario no encontrado.',
-  SUP_ORG_001: 'Organizacion no encontrada.',
+  SUP_ORG_001: 'Organización no encontrada.',
   SUP_USER_001: 'Usuario no encontrado.',
 
   // Organization
-  ORG_FIND_001: 'Organizacion no encontrada.',
-  ORG_CREATE_001: 'Error al crear la organizacion.',
-  ORG_VALIDATE_001: 'La validacion de la organizacion fallo.',
-  ORG_PERM_001: 'No tiene permisos para acceder a esta organizacion.',
-  ORG_CONTEXT_001: 'Debe seleccionar una organizacion.',
-  ORG_USER_001: 'Usuario de la organizacion no encontrado.',
-  ORG_USER_002: 'Ya existe un usuario con este email en la organizacion.',
+  ORG_FIND_001: 'Organización no encontrada.',
+  ORG_CREATE_001: 'Error al crear la organización.',
+  ORG_VALIDATE_001: 'La validación de la organización falló.',
+  ORG_PERM_001: 'No tiene permisos para acceder a esta organización.',
+  ORG_CONTEXT_001: 'Debe seleccionar una organización.',
+  ORG_USER_001: 'Usuario de la organización no encontrado.',
+  ORG_USER_002: 'Ya existe un usuario con este email en la organización.',
   ORG_USER_003: 'Estado de usuario no válido para esta operación.',
   ORG_STORE_001: 'Tienda no encontrada.',
   ORG_ROLE_001: 'Rol no encontrado.',
   ORG_DOMAIN_001: 'Dominio no encontrado.',
-  ORG_DOMAIN_002: 'Dominio invalido.',
+  ORG_DOMAIN_002: 'Dominio inválido.',
 
   // Store
   STORE_FIND_001: 'Tienda no encontrada.',
   STORE_CREATE_001: 'Error al crear la tienda.',
-  STORE_VALIDATE_001: 'La validacion de la tienda fallo.',
+  STORE_VALIDATE_001: 'La validación de la tienda falló.',
   STORE_PERM_001: 'No tiene permisos para acceder a esta tienda.',
   STORE_CONTEXT_001: 'Debe seleccionar una tienda.',
   ADDR_PRIMARY_REQUIRES_CUSTOMER_001:
@@ -228,11 +228,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Marketing
   MKT_AD_STORAGE_001:
-    'El modulo de Anuncios se esta preparando. Intenta de nuevo en unos minutos.',
+    'El módulo de Anuncios se está preparando. Intenta de nuevo en unos minutos.',
   MKT_AD_RATE_LIMIT_001:
-    'Alcanzaste el limite diario de 3 anuncios generados para esta tienda. Intenta de nuevo manana.',
+    'Alcanzaste el límite diario de 3 anuncios generados para esta tienda. Intenta de nuevo mañana.',
   MKT_AD_RATE_LIMIT_002:
-    'No pudimos verificar el limite diario de generacion. Intenta de nuevo en unos minutos.',
+    'No pudimos verificar el límite diario de generación. Intenta de nuevo en unos minutos.',
 
   // Reviews
   REV_FIND_001: 'Reseña no encontrada.',
@@ -247,17 +247,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Products
   PROD_FIND_001: 'Producto no encontrado.',
+  PROD_ARCHIVED_001: 'Este producto fue eliminado.',
+  PROD_ARCHIVE_VIA_DELETE_001:
+    'Un producto solo se elimina con la opción Eliminar: así se da de baja su inventario y queda registrado.',
   PROD_CREATE_001: 'Error al crear el producto.',
-  PROD_VALIDATE_001: 'La validacion del producto fallo.',
+  PROD_VALIDATE_001: 'La validación del producto falló.',
   PROD_PERM_001: 'No tiene permisos para acceder a este producto.',
   PROD_DUP_001: 'Ya existe un producto con estas caracteristicas.',
   // Fallback generico. El backend redacta un mensaje mas preciso (distingue si
   // el choque fue con un producto, una variante o una presentacion de venta),
   // asi que las superficies que puedan anclarlo a un campo deben mostrar
   // `message` tal cual en vez de este texto.
-  PROD_BARCODE_DUP_001: 'El codigo de barras ya esta en uso en esta tienda.',
+  PROD_BARCODE_DUP_001: 'El código de barras ya está en uso en esta tienda.',
   PROD_IMAGE_001: 'Imagen no encontrada.',
-  PROD_CAT_001: 'Categoria o marca invalida.',
+  PROD_CAT_001: 'Categoría o marca inválida.',
   PROD_SVC_001:
     'Los servicios no pueden tener peso, dimensiones ni inventario fisico.',
   PROD_SVC_002: 'No se puede cambiar el tipo de un producto existente.',
@@ -307,14 +310,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El valor de override de seguimiento de inventario no es válido.',
 
   // Bulk Products
-  BULK_PROD_FILE_INVALID: 'El archivo subido no es valido o esta corrupto.',
+  BULK_PROD_FILE_INVALID: 'El archivo subido no es válido o está corrupto.',
   BULK_PROD_EMPTY_FILE: 'El archivo no contiene filas de datos.',
   BULK_PROD_LIMIT_EXCEEDED:
-    'Se excedio el limite maximo de 10.000 productos por carga.',
+    'Se excedió el límite máximo de 10.000 productos por carga.',
   BULK_PROD_SESSION_EXPIRED:
-    'La sesion de analisis expiro. Suba el archivo nuevamente.',
+    'La sesión de análisis expiró. Suba el archivo nuevamente.',
   BULK_PROD_VALIDATE_001:
-    'Uno de los valores tiene un formato invalido. Verifique campos como marca o categoria.',
+    'Uno de los valores tiene un formato inválido. Verifique campos como marca o categoría.',
 
   // Bulk upload jobs (QUI-1009)
   BULK_JOB_ALREADY_ACTIVE:
@@ -332,9 +335,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Orders
   ORD_FIND_001: 'Orden no encontrada.',
   ORD_CREATE_001: 'Error al crear la orden.',
-  ORD_VALIDATE_001: 'La validacion de la orden fallo.',
+  ORD_VALIDATE_001: 'La validación de la orden falló.',
   ORD_PERM_001: 'No tiene permisos para acceder a esta orden.',
-  ORD_STATUS_001: 'Estado de orden invalido.',
+  ORD_STATUS_001: 'Estado de orden inválido.',
   // QUI-1063 — la orden nace de una reserva de hotel: su ciclo lo manda la reserva.
   ORD_RESERVATION_LOCKED_001:
     'Esta orden pertenece a una reserva de hotel. Gestiónala desde la reserva en Hotelería; no se reactiva desde Órdenes.',
@@ -374,7 +377,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden está cerrada y no admite cancelar platos. Revisa su estado antes de continuar.',
   ORD_STOCK_COMMIT_STATE_001:
     'No se puede entregar inventario de una orden cancelada o reembolsada.',
-  ORD_SHIP_001: 'Metodo de envio no encontrado.',
+  ORD_SHIP_001: 'Método de envío no encontrado.',
   ORD_SHIP_REQUIRED_001: 'Debes asignar un método de envío antes de continuar.',
   ORD_SHIP_CHARGE_001: 'Elige el método de envío antes de cobrar.',
   ORD_SHIP_INVALID_METHOD_001: 'El método de envío no pertenece a esta tienda.',
@@ -431,9 +434,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INV_RESERVATION_FIND_001: 'La reserva ya no está activa o no pertenece a esta tienda.',
   INV_RESERVATION_RELEASE_001: 'Solo las reservas de órdenes se liberan una por una. Las demás se gestionan desde su documento.',
   INV_CREATE_001: 'Error al crear el registro de inventario.',
-  INV_VALIDATE_001: 'La validacion del inventario fallo.',
+  INV_VALIDATE_001: 'La validación del inventario falló.',
   INV_PERM_001: 'No tiene permisos para acceder al inventario.',
-  INV_CONTEXT_001: 'Debe seleccionar una organizacion.',
+  INV_CONTEXT_001: 'Debe seleccionar una organización.',
   INV_STOCK_001: 'Stock insuficiente.',
   // No overselling — guardia de reserva/entrega (order-stock-commit.service.ts).
   // Este canned copy es sólo el respaldo: el backend ya manda el mensaje
@@ -444,43 +447,43 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No se puede entregar: no hay stock suficiente. Quita el producto de la orden o desactiva «Maneja inventario» en su ficha.',
   INV_STOCK_INSUFFICIENT_LINES:
     'No hay stock suficiente para uno o más productos o insumos. Quítalos de la orden o desactiva «Maneja inventario» en el producto.',
-  INV_LOC_001: 'Ubicacion no encontrada.',
+  INV_LOC_001: 'Ubicación no encontrada.',
   INV_ADJ_001: 'Ajuste no encontrado.',
-  INV_BULK_001: 'El archivo esta vacio o no contiene datos validos.',
-  INV_BULK_002: 'Se excedio el limite maximo de 10.000 items por carga.',
+  INV_BULK_001: 'El archivo está vacío o no contiene datos válidos.',
+  INV_BULK_002: 'Se excedió el límite máximo de 10.000 items por carga.',
 
   // Customers
   CUST_FIND_001: 'Cliente no encontrado.',
   CUST_PRICE_TIER_001:
     'La tarifa elegida no existe en esta tienda o no es una tarifa de cliente.',
   CUST_CREATE_001: 'Error al crear el cliente.',
-  CUST_VALIDATE_001: 'La validacion del cliente fallo.',
+  CUST_VALIDATE_001: 'La validación del cliente falló.',
   CUST_PERM_001: 'No tiene permisos para acceder a este cliente.',
-  CUST_BULK_001: 'El archivo excede el limite de 10.000 clientes.',
-  CUST_BULK_002: 'Error de validacion en los datos del cliente.',
+  CUST_BULK_001: 'El archivo excede el límite de 10.000 clientes.',
+  CUST_BULK_002: 'Error de validación en los datos del cliente.',
   CUST_BULK_003: 'Email duplicado en el archivo.',
   CUST_BULK_004: 'No se pudo determinar la tienda actual.',
 
   // Shipping
-  SHIP_FIND_001: 'Metodo de envio no encontrado.',
-  SHIP_CREATE_001: 'Error al crear el metodo de envio.',
-  SHIP_VALIDATE_001: 'La validacion del envio fallo.',
-  SHIP_PERM_001: 'No tiene permisos para acceder a este envio.',
+  SHIP_FIND_001: 'Método de envío no encontrado.',
+  SHIP_CREATE_001: 'Error al crear el método de envío.',
+  SHIP_VALIDATE_001: 'La validación del envío falló.',
+  SHIP_PERM_001: 'No tiene permisos para acceder a este envío.',
 
   // Categories & Brands
-  CAT_FIND_001: 'Categoria no encontrada.',
+  CAT_FIND_001: 'Categoría no encontrada.',
   BRAND_FIND_001: 'Marca no encontrada.',
 
   // Refunds
   REF_FIND_001: 'Reembolso no encontrado.',
   REF_CREATE_001: 'Error al crear el reembolso.',
-  REF_VALIDATE_001: 'La validacion del reembolso fallo.',
+  REF_VALIDATE_001: 'La validación del reembolso falló.',
   REF_PAYOUT_REQUIRED_001: 'Para completar se exigen referencia y canal del desembolso.',
   REF_RESOLUTION_CONFLICT_001: 'El reembolso cambió de estado; recarga e inténtalo de nuevo.',
 
   // Superadmin
   SUP_ADMIN_USER_001: 'Usuario de superadministrador no encontrado.',
-  SUP_ADMIN_ORG_001: 'Organizacion no encontrada.',
+  SUP_ADMIN_ORG_001: 'Organización no encontrada.',
   SUP_ADMIN_ROLE_001: 'Rol de superadministrador no encontrado.',
   SUP_ADMIN_ROLE_002:
     'El rol cliente no se asigna desde el Super Admin: identifica a los clientes finales de las tiendas.',
@@ -488,31 +491,31 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Payroll
   PAYROLL_FIND_001: 'Empleado no encontrado.',
-  PAYROLL_FIND_002: 'Liquidacion de nomina no encontrada.',
-  PAYROLL_FIND_003: 'Item de nomina no encontrado.',
+  PAYROLL_FIND_002: 'Liquidación de nómina no encontrada.',
+  PAYROLL_FIND_003: 'Item de nómina no encontrado.',
   PAYROLL_CREATE_001: 'Error al crear el empleado.',
-  PAYROLL_CREATE_002: 'Error al crear la liquidacion de nomina.',
-  PAYROLL_DUP_001: 'Ya existe un empleado con ese codigo.',
+  PAYROLL_CREATE_002: 'Error al crear la liquidación de nómina.',
+  PAYROLL_DUP_001: 'Ya existe un empleado con ese código.',
   PAYROLL_DUP_002: 'Ya existe un empleado con ese documento.',
-  PAYROLL_DUP_003: 'Ya existe una liquidacion con ese numero.',
+  PAYROLL_DUP_003: 'Ya existe una liquidación con ese número.',
   PAYROLL_CROSS_STORE_FISCAL_001:
     'El empleado ya pertenece a otra tienda con NIT distinto. No se puede asociar a esta tienda.',
   PAYROLL_ASSOCIATE_CONFIRM_001:
-    'El empleado ya existe en la organizacion. Confirma la asociacion a esta tienda.',
-  PAYROLL_VALIDATE_001: 'La validacion de nomina fallo.',
-  PAYROLL_STATUS_001: 'No se puede cambiar el estado de la liquidacion.',
+    'El empleado ya existe en la organización. Confirma la asociación a esta tienda.',
+  PAYROLL_VALIDATE_001: 'La validación de nómina falló.',
+  PAYROLL_STATUS_001: 'No se puede cambiar el estado de la liquidación.',
   PAYROLL_CALC_001: 'No se encontraron empleados activos para calcular.',
-  PAYROLL_PROVIDER_001: 'Error en el proveedor de nomina.',
-  PAYROLL_PERM_001: 'No tiene permisos para acceder a nomina.',
-  PAYROLL_BULK_001: 'El archivo excede el limite de 10.000 empleados.',
-  PAYROLL_BULK_002: 'Error de validacion en los datos del empleado.',
+  PAYROLL_PROVIDER_001: 'Error en el proveedor de nómina.',
+  PAYROLL_PERM_001: 'No tiene permisos para acceder a nómina.',
+  PAYROLL_BULK_001: 'El archivo excede el límite de 10.000 empleados.',
+  PAYROLL_BULK_002: 'Error de validación en los datos del empleado.',
   PAYROLL_BULK_003: 'Documento duplicado en el archivo.',
   PAYROLL_BULK_004: 'El email es obligatorio cuando se marca como usuario.',
-  PAYROLL_BULK_005: 'El usuario ya esta vinculado a otro empleado.',
+  PAYROLL_BULK_005: 'El usuario ya está vinculado a otro empleado.',
   PAYROLL_BULK_006:
-    'Ya existe un usuario con ese nombre de usuario en la organizacion.',
+    'Ya existe un usuario con ese nombre de usuario en la organización.',
   PAYROLL_BULK_007:
-    'Ya existe un usuario con ese correo electronico en la organizacion.',
+    'Ya existe un usuario con ese correo electrónico en la organización.',
   PAYROLL_BULK_008:
     'Error inesperado al procesar el empleado. Verifique los datos e intente de nuevo.',
   PAYROLL_VALIDATE_002:
@@ -523,7 +526,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ADV_INSTALLMENT_002: 'Esta cuota ya fue pagada',
 
   // AI Engine
-  AI_CONFIG_001: 'Configuracion de IA no encontrada.',
+  AI_CONFIG_001: 'Configuración de IA no encontrada.',
   AI_PROVIDER_001: 'No se pudo conectar con el proveedor de IA.',
   AI_PROVIDER_002: 'No hay un proveedor de IA configurado por defecto.',
   // QUI-1020: el proveedor rechazó por saldo/cuota o siguió limitando tras
@@ -532,12 +535,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El servicio de IA no está disponible en este momento (sin créditos). Ya avisamos al equipo de Vendix; intenta más tarde.',
   AI_PROVIDER_004:
     'El servicio de IA está saturado en este momento. Ya avisamos al equipo de Vendix; intenta de nuevo en unos minutos.',
-  AI_REQUEST_001: 'La solicitud al proveedor de IA fallo.',
-  AI_CONFIG_002: 'Ya existe una configuracion con ese proveedor y modelo.',
-  AI_APP_001: 'Aplicacion de IA no encontrada.',
-  AI_APP_002: 'Ya existe una aplicacion con esa clave.',
-  AI_APP_003: 'La aplicacion de IA esta deshabilitada.',
-  AI_APP_004: 'Se excedio el limite de solicitudes de esta aplicacion.',
+  AI_REQUEST_001: 'La solicitud al proveedor de IA falló.',
+  AI_CONFIG_002: 'Ya existe una configuración con ese proveedor y modelo.',
+  AI_APP_001: 'Aplicación de IA no encontrada.',
+  AI_APP_002: 'Ya existe una aplicación con esa clave.',
+  AI_APP_003: 'La aplicación de IA está deshabilitada.',
+  AI_APP_004: 'Se excedió el límite de solicitudes de esta aplicación.',
   AI_QUEUE_001: 'Error processing AI request. Please try again.',
   AI_QUEUE_002: 'AI task not found.',
   AI_CACHE_001: 'Temporary error. Please try again.',
@@ -565,7 +568,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Layaway (Plan Separe)
   LAY_FIND_001: 'El plan separe no fue encontrado.',
   LAY_STATE_001:
-    'No se puede realizar esta accion en el estado actual del plan.',
+    'No se puede realizar esta acción en el estado actual del plan.',
   LAY_PAYMENT_001: 'El monto del pago excede el saldo pendiente.',
   LAY_REFUND_METHOD_REQUIRED_001: 'Elige cómo se le devuelve el dinero al cliente.',
   RETURN_ORDER_SALES_USE_REFUND_001:
@@ -576,25 +579,25 @@ export const ERROR_MESSAGES: Record<string, string> = {
   LAY_INSTALLMENT_003: 'La cuota indicada no pertenece a este plan separe.',
 
   // Withholding Tax (Retención en la Fuente)
-  WHT_CONCEPT_NOT_FOUND: 'No se encontro el concepto de retencion.',
-  WHT_UVT_NOT_FOUND: 'No se encontro el valor UVT para el año especificado.',
-  WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese codigo.',
-  WHT_CALCULATION_ERROR: 'Error al calcular la retencion.',
+  WHT_CONCEPT_NOT_FOUND: 'No se encontró el concepto de retención.',
+  WHT_UVT_NOT_FOUND: 'No se encontró el valor UVT para el año especificado.',
+  WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese código.',
+  WHT_CALCULATION_ERROR: 'Error al calcular la retención.',
   WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING:
     'Esta venta no tiene retención del cliente; no requiere certificado de retención.',
 
   // Exogenous Reports (Informacion Exogena)
-  EXO_REPORT_NOT_FOUND: 'No se encontro el reporte exogeno.',
-  EXO_INVALID_FORMAT: 'Codigo de formato exogeno invalido.',
-  EXO_GENERATION_FAILED: 'Error al generar el reporte exogeno.',
+  EXO_REPORT_NOT_FOUND: 'No se encontró el reporte exógeno.',
+  EXO_INVALID_FORMAT: 'Código de formato exógeno inválido.',
+  EXO_GENERATION_FAILED: 'Error al generar el reporte exógeno.',
   EXO_VALIDATION_ERRORS: 'Se encontraron errores de completitud en los datos.',
 
   // AI MCP
-  AI_MCP_001: 'La autenticacion fallo. Verifique sus credenciales.',
-  AI_MCP_002: 'No tiene permisos para realizar esta accion.',
+  AI_MCP_001: 'La autenticación falló. Verifique sus credenciales.',
+  AI_MCP_002: 'No tiene permisos para realizar esta acción.',
   AI_MCP_003:
-    'Limite de solicitudes excedido. Espere antes de intentar de nuevo.',
-  AI_MCP_004: 'Formato de solicitud invalido.',
+    'Límite de solicitudes excedido. Espere antes de intentar de nuevo.',
+  AI_MCP_004: 'Formato de solicitud inválido.',
 
   // Dispatch Notes (Remisiones)
   DSP_FIND_001: 'Remisión no encontrada',
@@ -610,22 +613,22 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden no admite remisión en su estado actual. Revísala antes de despacharla.',
 
   // ICA Municipal Tax
-  ICA_RATE_NOT_FOUND: 'No se encontro tarifa ICA para el municipio.',
-  ICA_STORE_NO_ADDRESS: 'La tienda no tiene direccion con codigo de municipio.',
-  ICA_INVALID_PERIOD: 'Formato de periodo invalido. Use AAAA-TN o AAAA-MM.',
+  ICA_RATE_NOT_FOUND: 'No se encontró tarifa ICA para el municipio.',
+  ICA_STORE_NO_ADDRESS: 'La tienda no tiene dirección con código de municipio.',
+  ICA_INVALID_PERIOD: 'Formato de periodo inválido. Use AAAA-TN o AAAA-MM.',
 
   // Metadata Fields
   META_FIND_001: 'Campo de metadata no encontrado.',
   META_CREATE_001: 'Error al crear el campo de metadata.',
   META_DUP_001: 'Ya existe un campo con esa clave para este tipo de entidad.',
-  META_VALIDATE_001: 'El valor de metadata no es valido.',
+  META_VALIDATE_001: 'El valor de metadata no es válido.',
   META_DEL_001:
     'Este campo está siendo usado en una plantilla. Elimínalo de la plantilla primero.',
 
   // Data Collection
-  DCOL_FIND_001: 'Plantilla de recoleccion no encontrada.',
+  DCOL_FIND_001: 'Plantilla de recolección no encontrada.',
   DCOL_FIND_002: 'Formulario no encontrado.',
-  DCOL_TOKEN_001: 'El enlace del formulario es invalido o ha expirado.',
+  DCOL_TOKEN_001: 'El enlace del formulario es inválido o ha expirado.',
   DCOL_TOKEN_002: 'Este formulario ya fue completado.',
   DCOL_CREATE_001: 'Error al crear el formulario.',
   DCOL_DELETE_001:
@@ -682,7 +685,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CUST_HISTORY_003: 'Nota no encontrada.',
 
   // Booking Confirmation
-  BOOK_CONFIRM_001: 'El enlace de confirmacion es invalido o ha expirado.',
+  BOOK_CONFIRM_001: 'El enlace de confirmación es inválido o ha expirado.',
   BOOK_CONFIRM_002: 'Este enlace ya fue utilizado.',
   BOOK_CHECKIN_001: 'La reserva debe estar confirmada para hacer check-in.',
   BOOK_CHECKIN_002: 'Ya se realizo el check-in para esta reserva.',
@@ -691,50 +694,50 @@ export const ERROR_MESSAGES: Record<string, string> = {
   EMAIL_TPL_001: 'Plantilla de email no encontrada.',
 
   // SaaS Subscriptions
-  SUBSCRIPTION_001: 'Esta tienda no tiene una suscripcion activa.',
-  SUBSCRIPTION_002: 'La suscripcion esta en borrador; debe activarse.',
-  SUBSCRIPTION_003: 'La suscripcion fue cancelada o expiro.',
+  SUBSCRIPTION_001: 'Esta tienda no tiene una suscripción activa.',
+  SUBSCRIPTION_002: 'La suscripción está en borrador; debe activarse.',
+  SUBSCRIPTION_003: 'La suscripción fue cancelada o expiró.',
   SUBSCRIPTION_004:
-    'La tienda no tiene una suscripcion activa para funciones de IA.',
-  SUBSCRIPTION_005: 'Esta funcion no esta incluida en tu plan actual.',
-  SUBSCRIPTION_006: 'Se agoto la cuota de IA para este periodo de facturacion.',
+    'La tienda no tiene una suscripción activa para funciones de IA.',
+  SUBSCRIPTION_005: 'Esta función no está incluida en tu plan actual.',
+  SUBSCRIPTION_006: 'Se agotó la cuota de IA para este periodo de facturación.',
   // cuotas-ia-planes: the backend message names the window and when it is back.
   AI_POOL_001:
     'Tu tienda alcanzó el tope de IA de su plan. La IA se reactiva cuando se renueve esa ventana, o compra una recarga en Suscripción.',
   SUBSCRIPTION_007:
-    'Tu suscripcion esta vencida; algunas funciones de IA estan limitadas.',
-  SUBSCRIPTION_008: 'Suscripcion suspendida por falta de pago.',
-  SUBSCRIPTION_009: 'Suscripcion bloqueada. Regulariza tu pago para continuar.',
-  SUBSCRIPTION_010: 'El plan seleccionado no es valido.',
+    'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
+  SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',
+  SUBSCRIPTION_009: 'Suscripción bloqueada. Regulariza tu pago para continuar.',
+  SUBSCRIPTION_010: 'El plan seleccionado no es válido.',
   // REGLA DE NEGOCIO (no reescribir con lenguaje de cobranza): esta tienda NO
   // debe dinero. Su plan salio del catalogo y por eso la renovacion no pudo
   // ejecutarse. Decirle "falta de pago" a quien no debe nada genera tickets de
   // soporte y destruye la confianza; el codigo veraz manda. El copy de este
   // codigo jamas debe mencionar deuda, mora, cobro fallido ni saldo por pagar.
   SUBSCRIPTION_011:
-    'El plan de tu tienda fue retirado del catalogo. Elige un plan vigente para continuar operando.',
+    'El plan de tu tienda fue retirado del catálogo. Elige un plan vigente para continuar operando.',
   SUBSCRIPTION_INTERNAL_ERROR:
-    'Ocurrio un error al procesar tu suscripcion. Intenta de nuevo.',
+    'Ocurrió un error al procesar tu suscripción. Intenta de nuevo.',
   SUBSCRIPTION_VALIDATION:
-    'Hay datos faltantes o invalidos. Revisa los campos del formulario.',
+    'Hay datos faltantes o inválidos. Revisa los campos del formulario.',
   SUBSCRIPTION_PAY_001:
-    'No se pudo procesar el pago de la suscripcion. Verifica tu metodo de pago.',
+    'No se pudo procesar el pago de la suscripción. Verifica tu método de pago.',
   SUBSCRIPTION_PRORATION_001:
     'No se pudo calcular el ajuste prorrateado del cambio de plan.',
   SUBSCRIPTION_PROMO_002:
     'Este plan promocional ya no es elegible para tu tienda.',
   SUBSCRIPTION_TOKEN_INVALID:
-    'El metodo de pago caduco o no es valido. Reemplaza la tarjeta para continuar.',
+    'El método de pago caducó o no es válido. Reemplaza la tarjeta para continuar.',
   SUBSCRIPTION_CARD_DECLINED:
     'Tu tarjeta fue rechazada. Verifica los datos o usa otro medio de pago.',
   SUBSCRIPTION_PROVIDER_UNAVAILABLE:
-    'La pasarela de pago no responde. Intentalo nuevamente en unos minutos.',
+    'La pasarela de pago no responde. Inténtalo nuevamente en unos minutos.',
   SUBSCRIPTION_GATEWAY_001:
-    'Las credenciales de la pasarela no son validas. Contacta al administrador.',
+    'Las credenciales de la pasarela no son válidas. Contacta al administrador.',
   SUBSCRIPTION_GATEWAY_002:
-    'La pasarela aun no fue probada. Pidele al administrador que ejecute una prueba de conexion.',
+    'La pasarela aún no fue probada. Pídele al administrador que ejecute una prueba de conexión.',
   SUBSCRIPTION_GATEWAY_003:
-    'Pagos no disponibles temporalmente. La pasarela de Vendix no esta activa; contacta al soporte.',
+    'Pagos no disponibles temporalmente. La pasarela de Vendix no está activa; contacta al soporte.',
   SUBSCRIPTION_FISCAL_001:
     'Por favor ingresa los datos de facturación de tu empresa para continuar con la suscripción.',
   SUBSCRIPTION_FISCAL_002:
@@ -744,13 +747,13 @@ export const ERROR_MESSAGES: Record<string, string> = {
   VERIFICATION_DIGIT_MISMATCH:
     'El dígito de verificación no coincide con el número de NIT ingresado.',
   PROMO_NOT_ELIGIBLE:
-    'El cupon no aplica para esta tienda. Verifica el codigo o las condiciones del cupon.',
+    'El cupón no aplica para esta tienda. Verifica el código o las condiciones del cupón.',
 
   // Partner / Reseller
-  PARTNER_001: 'Esta organizacion no es un partner revendedor.',
-  PARTNER_002: 'El margen supera el maximo permitido por el plan base.',
+  PARTNER_001: 'Esta organización no es un partner revendedor.',
+  PARTNER_002: 'El margen supera el máximo permitido por el plan base.',
   PARTNER_003:
-    'No puedes habilitar funciones que no estan incluidas en el plan base.',
+    'No puedes habilitar funciones que no están incluidas en el plan base.',
   PARTNER_004: 'Este pago de comisiones ya fue procesado.',
 
   // Promotional plans
@@ -758,13 +761,13 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Plans (catalog)
   PLAN_001: 'Este plan esta archivado y no acepta nuevas suscripciones.',
-  PLAN_002: 'Este plan no esta disponible para reventa.',
+  PLAN_002: 'Este plan no está disponible para reventa.',
 
   // Trial
   TRIAL_001: 'Tu periodo de prueba termino. Elige un plan para continuar.',
 
   // DIAN Electronic Invoicing
-  DIAN_CONFIG_001: 'No se encontro la configuracion DIAN para esta tienda.',
+  DIAN_CONFIG_001: 'No se encontró la configuración DIAN para esta tienda.',
   DIAN_CONFIG_002:
     'Ya existe una configuración DIAN con ese NIT y tipo de documento en este alcance. Edita la existente en lugar de crear otra.',
   DIAN_CONFIG_003:
@@ -773,9 +776,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El PIN guardado no coincide con el del software ya habilitado. Revisa el PIN e inténtalo de nuevo.',
   DIAN_CONFIG_005:
     'En producción el Software ID y el Test Set ID deben tener el formato que entrega la DIAN. Cópialos de nuevo desde el portal de habilitación.',
-  DIAN_CERT_001: 'El archivo de certificado es invalido.',
-  DIAN_CERT_002: 'La contrasena del certificado es incorrecta.',
-  DIAN_CERT_003: 'El certificado digital esta vencido. Debes renovarlo.',
+  DIAN_CERT_001: 'El archivo de certificado es inválido.',
+  DIAN_CERT_002: 'La contraseña del certificado es incorrecta.',
+  DIAN_CERT_003: 'El certificado digital está vencido. Debes renovarlo.',
   DIAN_CONN_001: 'No se pudo conectar con la DIAN. Intenta de nuevo.',
   // Consulta de rangos de numeración (GetNumberingRange). Es una LECTURA: no
   // gasta consecutivos, así que reintentar es gratis y el mensaje lo dice —
@@ -784,9 +787,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   DIAN_NUMBERING_RANGE_001:
     'No se pudo consultar los rangos de numeración ante la DIAN. La consulta no gasta numeración, puedes reintentarla.',
   DIAN_SEND_001: 'La DIAN rechazo el documento.',
-  DIAN_SEND_002: 'La solicitud a la DIAN agoto el tiempo de espera.',
+  DIAN_SEND_002: 'La solicitud a la DIAN agotó el tiempo de espera.',
   DIAN_CERT_004: 'El certificado no coincide con el NIT de la entidad fiscal.',
-  DIAN_ENABLEMENT_001: 'Faltan requisitos para habilitar DIAN en produccion.',
+  DIAN_ENABLEMENT_001: 'Faltan requisitos para habilitar DIAN en producción.',
   // En modo proveedor tecnológico la transmisión no la firma Vendix, así que no
   // hay nada que habilitar: el mensaje nombra el modo y dónde se cambia.
   DIAN_PROVIDER_OWN_SOFTWARE_REQUIRED:
@@ -839,12 +842,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   FISCAL_UVT_INVOICE_REQUIRED:
     'Esta venta supera 5 UVT y requiere factura electrónica: identifica al comprador (documento y nombre) antes de cerrarla. El tiquete POS solo cubre ventas por debajo del tope.',
   FISCAL_CONFIG_INCOMPLETE:
-    'La configuracion fiscal de esta entidad esta incompleta.',
+    'La configuración fiscal de esta entidad está incompleta.',
   // Sin nombrar el area: `parseApiError` mapea por codigo y no lee el `message`
   // del backend, que si la nombra. Quien quiera decir cual —y enlazar la
   // seccion del asistente— la toma de `details.area`.
   FISCAL_AREA_INACTIVE:
-    'Este modulo fiscal no esta activo para tu tienda. Activalo en el asistente fiscal antes de usarlo.',
+    'Este módulo fiscal no está activo para tu tienda. Actívalo en el asistente fiscal antes de usarlo.',
   // Identidad fiscal del EMISOR: razon social, municipio DIAN o departamento.
   // El backend manda en `details.missing` la lista completa de huecos y el
   // `cta` al wizard, asi que este texto no enumera campos — la superficie que
@@ -855,7 +858,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   FISCAL_STATUS_INCOMPLETE:
     'No se puede activar: faltan pasos por completar. Revisa los datos marcados como pendientes.',
   FISCAL_SCOPE_INVALID:
-    'La operacion no corresponde a la entidad fiscal actual.',
+    'La operación no corresponde a la entidad fiscal actual.',
   FISCAL_OBLIGATION_NO_PERIODICITY:
     'Configura la periodicidad del IVA (bimestral o cuatrimestral) para generar tus obligaciones.',
   FISCAL_STORE_REQUIRED_001:
@@ -863,21 +866,21 @@ export const ERROR_MESSAGES: Record<string, string> = {
   FISCAL_DECLARATION_EVIDENCE_REQUIRED:
     'Adjunta el archivo de la declaración presentada o escribe el número de radicado para continuar.',
   FISCAL_IDEMPOTENCY_CONFLICT:
-    'El reintento fiscal no coincide con el envio original.',
+    'El reintento fiscal no coincide con el envío original.',
   FISCAL_ACCOUNTING_BLOCKED:
-    'La contabilidad fiscal esta bloqueada hasta que exista aceptacion DIAN.',
+    'La contabilidad fiscal está bloqueada hasta que exista aceptación DIAN.',
   FISCAL_RESOLUTION_MISSING:
-    'Este documento se numera contra una Autorizacion de Numeracion de la DIAN y no hay ninguna vigente. Registrala en Facturacion > Resoluciones.',
+    'Este documento se numera contra una Autorización de Numeración de la DIAN y no hay ninguna vigente. Regístrala en Facturación > Resoluciones.',
   FISCAL_RESOLUTION_EXHAUSTED:
-    'Se acabaron los consecutivos del rango que autorizo la DIAN. Registra un rango nuevo en Facturacion > Resoluciones.',
+    'Se acabaron los consecutivos del rango que autorizó la DIAN. Registra un rango nuevo en Facturación > Resoluciones.',
   FISCAL_DOCUMENT_UNSUPPORTED:
-    'Este tipo de documento fiscal aun no esta implementado para DIAN propio.',
+    'Este tipo de documento fiscal aún no está implementado para DIAN propio.',
   FISCAL_PERIOD_CLOSED:
-    'El periodo fiscal de esa fecha esta cerrado y no admite movimientos. Reabre el periodo o usa una fecha dentro de un periodo abierto.',
+    'El periodo fiscal de esa fecha está cerrado y no admite movimientos. Reabre el periodo o usa una fecha dentro de un periodo abierto.',
   FISCAL_STATUS_LOCKED:
-    'El manejo fiscal esta bloqueado porque ya existen documentos fiscales emitidos. Esta configuracion ya no se puede modificar.',
+    'El manejo fiscal está bloqueado porque ya existen documentos fiscales emitidos. Esta configuración ya no se puede modificar.',
   FISCAL_STATUS_INVALID_TRANSITION:
-    'No se puede cambiar el estado fiscal desde el estado actual. Refresca la pagina y vuelve a intentarlo.',
+    'No se puede cambiar el estado fiscal desde el estado actual. Refresca la página y vuelve a intentarlo.',
   FISCAL_SCOPE_MISSING_TAX_ID:
     'Falta el NIT de la entidad fiscal. Registralo en los datos legales antes de continuar.',
   // Responsabilidad de IVA (RUT). Cobrar IVA sin ser responsable produce una
@@ -920,20 +923,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CHART_ALREADY_SEEDED:
     'El plan de cuentas (PUC) ya fue creado para esta entidad fiscal. No lo vuelvas a sembrar; edita las cuentas existentes en el paso de PUC.',
   CHART_NOT_SEEDED:
-    'Aun no existe un plan de cuentas (PUC). Crealo en el paso de PUC antes de continuar.',
+    'Aún no existe un plan de cuentas (PUC). Crealo en el paso de PUC antes de continuar.',
   MISSING_ACCOUNTING_ENTITY:
-    'Falta la entidad fiscal de la tienda. Completa los datos legales (NIT y razon social) antes de crear el plan de cuentas.',
+    'Falta la entidad fiscal de la tienda. Completa los datos legales (NIT y razón social) antes de crear el plan de cuentas.',
 
   // Invoicing
   INVOICING_ACQUIRER_EMAIL_REQUIRED:
     'El correo del cliente es obligatorio para crear la factura electrónica.',
   INVOICING_ACQUIRER_EMAIL_INVALID:
     'El correo del cliente no es válido (ej. cliente@dominio.com).',
-  INVOICING_FIND_001: 'No se encontro la factura.',
+  INVOICING_FIND_001: 'No se encontró la factura.',
   INVOICING_PDF_001: 'Esta factura todavía no tiene PDF. Genéralo desde la tienda que la emitió.',
-  INVOICING_FIND_002: 'No se encontro la resolucion de facturacion.',
-  INVOICING_FIND_003: 'No se encontro la orden asociada.',
-  INVOICING_FIND_004: 'No se encontro la orden de venta asociada.',
+  INVOICING_FIND_002: 'No se encontró la resolución de facturación.',
+  INVOICING_FIND_003: 'No se encontró la orden asociada.',
+  INVOICING_FIND_004: 'No se encontró la orden de venta asociada.',
   INVOICING_CREATE_001:
     'No se pudo crear la factura. Revisa los datos e intenta de nuevo.',
   // Sin el numero de la factura existente: `parseApiError` mapea por codigo y
@@ -942,7 +945,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_CREATE_002:
     'Este documento ya tiene una factura emitida. Anulala antes de emitir otra.',
   INVOICING_CREATE_003:
-    'Los pedidos de venta no registran impuestos, asi que no se pueden facturar. Emite la factura desde la orden.',
+    'Los pedidos de venta no registran impuestos, así que no se pueden facturar. Emite la factura desde la orden.',
   // QUI-1161: todas las líneas en $0 sin impuesto. No es un error de la venta.
   INVOICING_CREATE_004:
     'Esta orden no tiene valor a facturar: todas sus líneas están en $0. No se emitió factura electrónica ni se usó ningún número.',
@@ -951,18 +954,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PLAN_MODULE_NOT_INCLUDED:
     'Tu plan no incluye esta funcionalidad. Revisa los planes que la incluyen para mejorarlo.',
   INVOICING_AREA_001:
-    'La facturacion electronica no esta activa para esta tienda. Activala en Configuracion fiscal.',
+    'La facturación electrónica no está activa para esta tienda. Actívala en Configuración fiscal.',
   INVOICING_ENABLEMENT_001:
-    'Tu habilitacion ante la DIAN aun no esta viva. Completa el set de pruebas y activa produccion antes de emitir.',
+    'Tu habilitación ante la DIAN aún no está viva. Completa el set de pruebas y activa producción antes de emitir.',
   INVOICING_VALIDATE_001:
     'La factura no cumple las validaciones. Revisa los datos.',
   INVOICING_STATUS_001:
     'No puedes pasar la factura a ese estado desde el actual.',
   INVOICING_STATUS_002: 'No puedes modificar la factura en su estado actual.',
+  INVOICING_REJECTED_CORRECTION_001:
+    'La DIAN rechazó esta factura: antes de reenviarla con el mismo número solo puedes corregir el cliente, los códigos y las descripciones. Si necesitas cambiar cantidades, precios, descuentos o impuestos, anula la factura y vuelve a facturar.',
   INVOICING_RESOLUTION_001:
-    'No hay una resolucion activa para numerar facturas. Configura una en Resoluciones.',
+    'No hay una resolución activa para numerar facturas. Configura una en Resoluciones.',
   INVOICING_RESOLUTION_002:
-    'La resolucion se agoto. Crea una nueva resolucion para seguir facturando.',
+    'La resolución se agotó. Crea una nueva resolución para seguir facturando.',
   // Una resolución que ya numeró documentos es evidencia fiscal: se desactiva,
   // no se borra. El backend manda el detalle (cuántos documentos, en qué número
   // va), así que estos textos son el respaldo cuando ese detalle no llega.
@@ -1093,9 +1098,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Es la serie de notas en uso: indica el prefijo de la serie nueva que la reemplazará (mayúsculas y números, máximo 10; no puede estar ya usado).',
   INVOICING_RESOLUTION_016:
     'La resolución está archivada: es de solo lectura y no admite cambios.',
-  INVOICING_DUP_001: 'Ya existe una factura con ese numero.',
+  INVOICING_DUP_001: 'Ya existe una factura con ese número.',
   INVOICING_PROVIDER_001:
-    'Fallo la comunicacion con el proveedor de facturacion electronica.',
+    'Falló la comunicación con el proveedor de facturación electrónica.',
   INVOICING_PROVIDER_002:
     'El proveedor de facturación electrónica no está configurado para esta tienda. Complétalo en Facturación → Configuración DIAN.',
   INVOICING_PROVIDER_003:
@@ -1344,15 +1349,15 @@ export const ERROR_MESSAGES: Record<string, string> = {
   KITCHEN_TICKET_ALREADY_CANCELLED:
     'Este plato fue cancelado en cocina. Revisa el ticket antes de intentar entregarlo.',
   KITCHEN_TICKET_ALREADY_IN_PREPARATION:
-    'El ticket ya esta en preparacion.',
+    'El ticket ya está en preparación.',
   KITCHEN_TICKET_ALREADY_READY:
-    'El ticket ya esta listo para entregar.',
+    'El ticket ya está listo para entregar.',
   KITCHEN_TICKET_INVALID_STATE:
-    'No se puede realizar esta transicion en el estado actual del ticket de cocina.',
+    'No se puede realizar esta transición en el estado actual del ticket de cocina.',
   KITCHEN_TICKET_NO_RECIPE:
-    'Este plato no tiene una receta activa: adjunta una receta antes de iniciar la preparacion.',
+    'Este plato no tiene una receta activa: adjunta una receta antes de iniciar la preparación.',
   KITCHEN_TICKET_CANNOT_REVERT:
-    'El ticket esta en su estado inicial y no se puede revertir.',
+    'El ticket está en su estado inicial y no se puede revertir.',
   KITCHEN_TICKET_REVERT_ORDER_FINISHED:
     'La orden ya esta finalizada; no se puede revertir la entrega del ticket.',
   KITCHEN_TICKET_NOT_FOUND: 'Ticket de cocina no encontrado.',

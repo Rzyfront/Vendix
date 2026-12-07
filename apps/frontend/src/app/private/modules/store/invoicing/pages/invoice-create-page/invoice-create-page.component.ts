@@ -3483,7 +3483,7 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
                               >{{ plan.aiuPercentLabel }} %</strong
                             >
                             del valor del contrato, deducido de
-                            {{ formatCurrency(plan.costBase) }} en lineas de
+                            {{ formatCurrency(plan.costBase) }} en líneas de
                             costo: contrato
                             {{ formatCurrency(plan.contractAmount) }}, AIU
                             {{ formatCurrency(plan.aiuAmount) }}.
@@ -3500,7 +3500,7 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
                         (clicked)="applyAiuBase()"
                       >
                         <app-icon slot="icon" name="calculator" [size]="14" />
-                        Aplicar a las lineas
+                        Aplicar a las líneas
                       </app-button>
                     }
                   </div>
@@ -3564,7 +3564,7 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
                         class="mt-2 text-[11px] text-[var(--color-text-secondary)]"
                       >
                         Reemplaza {{ plan.replaces }} linea(s) que ya llevan
-                        componente AIU. Las lineas de costo no se tocan.
+                        componente AIU. Las líneas de costo no se tocan.
                       </p>
                     }
                   }
@@ -3626,12 +3626,12 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
                   variant="warning"
                   icon="alert-triangle"
                   tone="token"
-                  heading="Las lineas cambiaron despues de aplicar la base AIU"
+                  heading="Las líneas cambiaron después de aplicar la base AIU"
                 >
                   El reparto escrito corresponde al documento de antes del
                   cambio. Revisa el desglose y, si quieres rehacerlo con las
-                  lineas actuales, vuelve a pulsar
-                  <strong>Aplicar a las lineas</strong>. No se re-aplica sola:
+                  líneas actuales, vuelve a pulsar
+                  <strong>Aplicar a las líneas</strong>. No se re-aplica sola:
                   sobrescribir un reparto corregido a mano seria peor que el
                   clic que ahorra.
                 </app-alert-banner>

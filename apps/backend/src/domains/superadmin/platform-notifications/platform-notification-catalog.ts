@@ -12,6 +12,10 @@ import { notification_type_enum } from '@prisma/client';
 export const PLATFORM_NOTIFICATION_TYPES = [
   'pqr_new',
   'pqr_update',
+  // QUI-1083 — resumen diario interno de alertas fiscales (`FiscalAlertsJob`).
+  'certificate_expiry_fiscal',
+  'resolution_range_low_fiscal',
+  'onboarding_stale_fiscal',
 ] as const satisfies readonly notification_type_enum[];
 
 export type PlatformNotificationType =

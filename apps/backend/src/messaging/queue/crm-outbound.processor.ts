@@ -1,5 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../common/context/request-context.service';
@@ -7,11 +7,13 @@ import { MessagingService } from '../messaging.service';
 import {
   MessagingMediaType,
   OutboundMessage,
+  OutboundCarouselCard,
   OutboundTemplate,
   SendResult,
 } from '../interfaces/messaging.interface';
 import { CRM_OUTBOUND_QUEUE, CrmOutboundJob } from './crm-outbound.constants';
 import { CrmInboxEventsService } from '../events/crm-inbox-events.service';
+import { CampaignEmailRendererRegistry } from './campaign-email-renderer.registry';
 
 const SENDABLE_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
 
@@ -43,6 +45,8 @@ export class CrmOutboundProcessor extends WorkerHost {
     private readonly prisma: GlobalPrismaService,
     private readonly messaging: MessagingService,
     private readonly events: CrmInboxEventsService,
+    @Optional()
+    private readonly emailRenderers?: CampaignEmailRendererRegistry,
   ) {
     super();
   }
@@ -99,6 +103,25 @@ export class CrmOutboundProcessor extends WorkerHost {
       return;
     }
 
+    // QUI-1131: a campaign email with a library template is rendered with
+    // THIS recipient's data right before sending. Done before the claim, so a
+    // transient error just retries the job; a template that is gone fails the
+    // message (never an empty email).
+    const rendered = await this.renderCampaignEmail(message);
+    if (rendered && !rendered.ok) {
+      const unavailable = await this.prisma.crm_messages.updateMany({
+        where: { id: messageId, status: 'queued' },
+        data: {
+          status: 'failed',
+          error_code: 'template_unavailable',
+          error_message: `La plantilla de correo de la campaña no está disponible (${rendered.reason})`,
+          failed_at: new Date(),
+        },
+      });
+      if (unavailable.count > 0) await this.notify(message, 'failed');
+      return;
+    }
+
     const claimed = await this.prisma.crm_messages.updateMany({
       where: { id: messageId, status: 'queued' },
       data: { status: 'sending' },
@@ -111,6 +134,11 @@ export class CrmOutboundProcessor extends WorkerHost {
     }
 
     const outbound = this.toOutbound(message);
+    if (rendered?.ok) {
+      outbound.html = rendered.html;
+      outbound.body = rendered.text;
+      outbound.subject = rendered.subject;
+    }
     const result = await RequestContextService.runIsolated(
       { store_id: message.store_id, is_super_admin: false, is_owner: false },
       () => this.messaging.send(outbound),
@@ -163,6 +191,28 @@ export class CrmOutboundProcessor extends WorkerHost {
       },
     });
     if (failed.count > 0) await this.notify(message, 'failed');
+  }
+
+  private async renderCampaignEmail(message: {
+    id: number;
+    store_id: number;
+    channel: string;
+    subject?: string | null;
+    campaign_id?: number | null;
+    conversation: { contact_address: string; customer_id: number | null };
+  }) {
+    const renderer = this.emailRenderers?.get();
+    if (!renderer || message.channel !== 'email' || !message.campaign_id) {
+      return null;
+    }
+    return renderer.render({
+      message_id: message.id,
+      campaign_id: message.campaign_id,
+      store_id: message.store_id,
+      customer_id: message.conversation.customer_id,
+      to: message.conversation.contact_address,
+      subject: message.subject ?? null,
+    });
   }
 
   private notify(
@@ -241,7 +291,10 @@ export class CrmOutboundProcessor extends WorkerHost {
     return outbound;
   }
 
-  /** `template_variables` is either `string[]` or `{ variables, header_media }`. */
+  /**
+   * `template_variables` is either `string[]` or
+   * `{ variables, header_media, header_text, buttons, carousel, limited_time_offer }`.
+   */
   private toTemplate(
     name: string,
     language: string | null,
@@ -258,10 +311,35 @@ export class CrmOutboundProcessor extends WorkerHost {
       const value = stored as {
         variables?: unknown;
         header_media?: OutboundTemplate['header_media'];
+        header_text?: unknown;
+        buttons?: unknown;
+        carousel?: unknown;
+        limited_time_offer?: { expiration_time_ms?: unknown } | null;
       };
       if (Array.isArray(value.variables))
         template.variables = value.variables.map(String);
       if (value.header_media?.url) template.header_media = value.header_media;
+      if (typeof value.header_text === 'string' && value.header_text) {
+        template.header_text = value.header_text;
+      }
+      if (Array.isArray(value.buttons)) {
+        template.buttons = value.buttons
+          .filter(
+            (b): b is { index: number; sub_type: 'url' | 'copy_code'; value: string } =>
+              !!b &&
+              Number.isInteger((b as { index?: unknown }).index) &&
+              ['url', 'copy_code'].includes(String((b as { sub_type?: unknown }).sub_type)) &&
+              typeof (b as { value?: unknown }).value === 'string',
+          )
+          .map((b) => ({ index: b.index, sub_type: b.sub_type, value: b.value }));
+      }
+      if (Array.isArray(value.carousel) && value.carousel.length) {
+        template.carousel = value.carousel.map((raw) => toCarouselCard(raw));
+      }
+      const expiration = Number(value.limited_time_offer?.expiration_time_ms);
+      if (Number.isFinite(expiration) && expiration > 0) {
+        template.limited_time_offer = { expiration_time_ms: expiration };
+      }
     }
     return template;
   }
@@ -272,4 +350,24 @@ export class CrmOutboundProcessor extends WorkerHost {
       : '';
     return `${prefix}${result.error_message ?? ''}`.trim();
   }
+}
+
+/** One stored carousel card, as queued by the template senders. */
+function toCarouselCard(raw: unknown): OutboundCarouselCard {
+  const card = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const media = (card.header_media ?? {}) as { type?: unknown; url?: unknown };
+  return {
+    card_index: Number(card.card_index) || 0,
+    header_media: { type: media.type === 'video' ? 'video' : 'image', url: String(media.url ?? '') },
+    body: (Array.isArray(card.body) ? card.body : []).map(String),
+    buttons: (Array.isArray(card.buttons) ? card.buttons : [])
+      .filter(
+        (b): b is { index: number; sub_type: 'quick_reply' | 'url'; value: string } =>
+          !!b &&
+          Number.isInteger((b as { index?: unknown }).index) &&
+          ['quick_reply', 'url'].includes(String((b as { sub_type?: unknown }).sub_type)) &&
+          typeof (b as { value?: unknown }).value === 'string',
+      )
+      .map((b) => ({ index: b.index, sub_type: b.sub_type, value: b.value })),
+  };
 }

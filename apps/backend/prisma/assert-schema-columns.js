@@ -39,6 +39,52 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Plantillas de WhatsApp: ciclo de vida y encabezado multimedia
+  // (20270301090000 y 20270301090100, QUI-1132) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // plantillas de WhatsApp y las campañas de WhatsApp dan 500.
+  'crm_message_templates.variable_bindings',
+  'crm_message_templates.header_media',
+  // --- Paquete estaciones (20270302090000) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // estaciones y abrir una atención dan 500.
+  'service_stations.cancel_retention_mode',
+  'service_stations.cancel_retention_value',
+  'service_stations.deposit_amount_mode',
+  'service_stations.deposit_percent',
+  'service_stations.accumulates_consumption',
+  'service_stations.pricing_mode',
+  'service_stations.booking_only',
+  'service_stations.inherits_type_rules',
+  'service_sessions.accumulates_consumption',
+  'service_sessions.rental_flat',
+  // --- Anticipo como pago de la orden (20270302090100) ---
+  'service_sessions.deposit_on_order',
+  'service_deposits.on_order',
+  'service_stations.rental_at_start_same_account',
+  // --- Campañas prediseñadas y lanzamientos a varios segmentos (QUI-1133,
+  // 20270223090000) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // campañas y el dispatcher del CRM dan 500.
+  'crm_campaigns.is_prepared',
+  'crm_campaigns.launched_from_id',
+  'crm_campaigns.segment_ids',
+  // --- Biblioteca de plantillas de correo (QUI-1131, 20270226090000 y 20270226090100) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, la
+  // pantalla de plantillas de correo da 500.
+  'email_templates.kind',
+  'email_templates.name',
+  'email_templates.design_json',
+  'template_assignments.enabled',
+  'crm_campaigns.coupon_id',
+  // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // órdenes, la agenda y el checkout dan 500.
+  'orders.contact_name',
+  'bookings.contact_name',
+  // --- Compra sin sesión: marca de invitado y documento escrito (20270224090000) ---
+  'orders.is_guest_checkout',
+  'orders.contact_document_number',
   // --- Documento origen del asiento y tercero de la línea (FT1 · M4/M5,
   // 20270207090000 y 20270207090100) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, crear o
@@ -96,15 +142,22 @@ const REQUIRED_COLUMNS = [
   'production_sessions.business_date',
   'production_sessions.plant_id',
   'manufacturing_plants.is_default',
-  // --- QUI-1013 fase 2: personas con acceso a una planta (20270123090000) ---
+  // --- QUI-1013 fase 2: personas con acceso a una planta (20270125090000) ---
   // Cada lectura de Planta (órdenes, día, sesión, reportes) consulta las
   // plantas del usuario: sin la tabla, toda la pantalla de Planta da 500.
   'manufacturing_plant_users.user_id',
   'manufacturing_plant_users.plant_id',
-  // --- QUI-1013 fase 2: entregas de producción con fecha (20270124090000) ---
+  // --- QUI-1013 fase 2: entregas de producción con fecha (20270125090100) ---
   // Cada `complete()` de una orden escribe aquí: sin la tabla, producir da 500.
   'production_order_outputs.produced_at',
   'production_order_output_lines.produced_at',
+  // --- Centros de costo (20270210090000) ---
+  // Alta y edición de empleados, la liquidación de nómina y sus asientos leen
+  // o escriben el centro de costo: sin las columnas, nómina da 500.
+  'cost_centers.kind',
+  'cost_centers.is_active',
+  'employees.cost_center_id',
+  'accounting_entry_lines.cost_center_id',
   // --- Promociones por días de la semana (20261216090000) ---
   // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
   // migración, cotizar, cobrar en POS o abrir el carrito ecommerce da 500.
@@ -244,6 +297,8 @@ const REQUIRED_COLUMNS = [
   // --- Incidente 14/08/2026 · el que originó este guard -------------------
   'order_items.sale_unit_code_snapshot',
   'order_items.sale_quantity_snapshot',
+  // QUI-1096 (migración 20261231190000): unidad del precio al vender.
+  'order_items.price_unit_code_snapshot',
   // QUI-1000 (migración 20261124100000): Prisma selecciona la columna en toda
   // lectura de order_items; sin ella cualquier pedido revienta con ColumnNotFound.
   'order_items.addons_consumed_at',
@@ -367,6 +422,10 @@ const REQUIRED_COLUMNS = [
   // CRM PR 10 (migración 20261106100500): toda lectura de crm_campaigns/crm_messages las selecciona.
   'crm_campaigns.template_variables',
   'crm_messages.subject',
+  // QUI-1135 (migración 20270224090000): STAGE_SELECT las nombra en el tablero,
+  // las etapas y el detalle de oportunidad; sin la migración el pipeline da 500.
+  'crm_pipeline_stages.on_enter_add_segment_id',
+  'crm_pipeline_stages.on_enter_remove_segment_id',
   // Proveedores de servicio como usuarios de tienda (migración 20261112090000):
   // crear un proveedor persiste `user_id`.
   'service_providers.user_id',
@@ -427,6 +486,15 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // Paquete estaciones (20270302090000): plantilla de reglas por tipo.
+  'service_station_type_rules',
+  // QUI-1135 (migración 20270224090000): historial de segmentos del cliente;
+  // agregar/quitar de un segmento y la línea de tiempo la usan.
+  'crm_segment_member_events',
+  // QUI-1081 — historial del onboarding fiscal (20270227090000): el listener
+  // lo escribe en cada transición; sin la tabla el registro falla (sin romper
+  // el flujo, pero se pierde el historial en silencio).
+  'fiscal_onboarding_events',
   // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
   'late_withholdings',
   'fiscal_scope_audit_log',
@@ -445,9 +513,9 @@ const REQUIRED_TABLES = [
   'store_sequences',
   // QUI-1013 — varias plantas (migración 20261208090000_manufacturing_plants).
   'manufacturing_plants',
-  // QUI-1013 fase 2 — acceso por planta (migración 20270123090000).
+  // QUI-1013 fase 2 — acceso por planta (migración 20270125090000).
   'manufacturing_plant_users',
-  // QUI-1013 fase 2 — entregas de producción (migración 20270124090000).
+  // QUI-1013 fase 2 — entregas de producción (migración 20270125090100).
   'production_order_outputs',
   'production_order_output_lines',
   // QUI-1010 — bot de monitoreo (migración 20261205100000_platform_alerts): el
@@ -466,6 +534,10 @@ const REQUIRED_TABLES = [
   'store_ai_topups',
   // PR A planes — aceptación de términos en el checkout (20270121100000).
   'subscription_terms_acceptances',
+  // Centros de costo por tienda (20270210090000).
+  'cost_centers',
+  // QUI-1113 FQ8 — gestiones de cobro de cartera (20270228090000).
+  'ar_collection_activities',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

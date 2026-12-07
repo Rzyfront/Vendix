@@ -15,6 +15,7 @@ function build(job: unknown) {
   const controller = new DispatchNotesController(
     service as any,
     {} as any,
+    {} as any, // returnReplacementService
     {} as any,
     response as any,
     queue as any,
@@ -61,6 +62,7 @@ describe('DispatchNotesController GET receipt-scan/:jobId', () => {
     const controller = new DispatchNotesController(
       service as any,
       {} as any,
+      {} as any, // returnReplacementService
       {} as any,
       response as any,
     );

@@ -1,4 +1,8 @@
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
+import {
+  isReplacementNote,
+  ownDispatchNotes,
+} from '../../../dispatch-notes/utils/return-replacement.util';
 import { SplitAccountsPanelComponent } from '../../../restaurant-ops/tables/components/split-accounts-panel/split-accounts-panel.component';
 import type {
   SplitFinancialAccount,
@@ -45,6 +49,17 @@ import {
   orderItemsCountLabel,
   pendingDeliveryItems,
 } from './order-delivery-summary.util';
+import { forcedTransitionTooltip } from './order-forced-transition.util';
+import {
+  auditEventLabel,
+  matchesOrderHistoryFilter,
+  legacyAuditRow,
+  ORDER_HISTORY_FILTERS,
+  orderEventChanges,
+  orderEventReason,
+  type OrderHistoryChangeView,
+  type OrderHistoryFilter,
+} from './order-history-audit.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -86,6 +101,11 @@ import {
 } from '../../../../../../shared/utils/date.util';
 import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
 import {
+  kitchenStatusVariant,
+  orderProductionStatusVariant,
+  orderStateVariant,
+} from '../../../../../../shared/utils/status-tone.util';
+import {
   BookingNotePill,
   bookingNotePills,
   bookingNoteText,
@@ -108,6 +128,7 @@ import {
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
+import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
   Order,
   OrderItem,
@@ -184,7 +205,14 @@ import {
   BadgeComponent,
   type BadgeVariant,
 } from '../../../../../../shared/components/badge/badge.component';
+import {
+  CancelRetentionState,
+  OrderCancelRetentionComponent,
+} from '../../components/order-cancel-retention/order-cancel-retention.component';
 import { ScheduledFulfillmentNoticeComponent } from '../../components/scheduled-fulfillment-notice/scheduled-fulfillment-notice.component';
+import { ScheduleExistingOrderModalComponent } from '../../../scheduled-orders/components/schedule-existing-order-modal/schedule-existing-order-modal.component';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
+import { canScheduleExistingOrder, hasActiveKitchenItems } from './schedule-existing-order.util';
 import { applyProductionOrderStatus } from '../../utils/production-order-live.util';
 import { SelectorComponent, type SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import {
@@ -197,6 +225,7 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
+import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
 export function pendingKitchenLabelsFromError(error: unknown): string[] {
@@ -1184,10 +1213,18 @@ export function orderEventLabel(
     'event_type' | 'from_state' | 'to_state' | 'amount' | 'payload'
   >,
   formatAmount: (amount: number | string | null | undefined) => string,
+  /** Fecha en la zona horaria de la tienda (pedido programado). */
+  formatDate?: (iso: string) => string,
 ): string {
   if (isLodgingDepositEvent(evt)) {
     return lodgingDepositEventLabel(evt, formatAmount);
   }
+  const auditLabel = auditEventLabel(
+    evt,
+    orderStateLabel,
+    formatDate ? { date: formatDate } : undefined,
+  );
+  if (auditLabel) return auditLabel;
   if (evt.event_type === 'state_changed') {
     return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
   }
@@ -1223,6 +1260,14 @@ export function orderEventLabel(
     if (count === 0) return base;
     return `${base} — ${count} ${count === 1 ? 'plato' : 'platos'}`;
   }
+  if (evt.event_type === 'balance_adjusted') {
+    // QUI-1127: partial route delivery collected only the delivered value.
+    const returnNumber = evt.payload?.['return_dispatch_number'];
+    const base = `Saldo ajustado por entrega parcial: −${formatAmount(evt.amount)}`;
+    return typeof returnNumber === 'string' && returnNumber
+      ? `${base} — devolución ${returnNumber}`
+      : base;
+  }
   const labels: Partial<Record<OrderEventType, string>> = {
     payment_cancelled: 'Pago anulado',
     refund_created: 'Reembolso creado',
@@ -1248,7 +1293,7 @@ export function orderEventActorLabel(
   evt: Pick<OrderEvent, 'actor' | 'actor_source'>,
 ): string {
   const name = evt.actor?.name?.trim();
-  if (name) return name;
+  if (name) return evt.actor?.type === 'customer' ? `${name} (cliente)` : name;
   const sourceLabels: Record<OrderEventSource, string> = {
     system: 'Sistema',
     webhook: 'Pasarela de pago',
@@ -1352,6 +1397,8 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
     ProductionOrderDetailModalComponent,
     BadgeComponent,
     ScheduledFulfillmentNoticeComponent,
+    ScheduleExistingOrderModalComponent,
+    OrderCancelRetentionComponent,
     TooltipComponent,
     CdkConnectedOverlay,
     CdkOverlayOrigin,
@@ -1360,6 +1407,12 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
   styleUrls: ['./order-details-page.component.css'],
 })
 export class OrderDetailsPageComponent {
+  /** Guest checkout: contact typed at purchase (never written to the profile nor used to invoice). */
+  protected readonly guestContact = computed(() => orderGuestContact(this.order()));
+  protected readonly guestContactDiffTooltip = computed(() => {
+    const differences = this.guestContact()?.differences ?? [];
+    return `Datos escritos al comprar sin sesión. La ficha del cliente no se cambió. Difiere en: ${differences.join(', ')}.`;
+  });
   private destroyRef = inject(DestroyRef);
   private injector = inject(Injector);
   private vexiHosts = inject(VexiUiHostRegistry);
@@ -1671,6 +1724,14 @@ export class OrderDetailsPageComponent {
    * "Despacho / Remisiones" traceability card.
    */
   dispatchNotes = signal<DispatchNote[]>([]);
+
+  /**
+   * QUI-1127 fase 2 — $0 replacement of a partial-delivery return annexed to
+   * this order: listed for traceability only (no totals, payments or state).
+   */
+  isReplacementNote(note: DispatchNote): boolean {
+    return isReplacementNote(note);
+  }
   /** La carga de remisiones falló: la tarjeta muestra el aviso y «Reintentar». */
   dispatchNotesError = signal(false);
   /** Etiqueta en español del estado de una cita (no el valor crudo). */
@@ -1707,6 +1768,11 @@ export class OrderDetailsPageComponent {
   /** Production order whose shared detail modal is open. */
   readonly productionDetailId = signal<number | null>(null);
   readonly showProductionDetail = signal(false);
+
+  /** QUI-1014: color of the order-level production pill (shared state scale). */
+  readonly orderProductionVariant = computed<BadgeVariant>(() =>
+    orderProductionStatusVariant(this.order()?.production_status),
+  );
 
   /** Order-level production state; null when the sale has no production. */
   readonly productionStatusLabel = computed<string | null>(() => {
@@ -1759,6 +1825,51 @@ export class OrderDetailsPageComponent {
       });
   }
 
+  /**
+   * QUI-1012 — «Programar entrega» for a sale made without a schedule. Only
+   * when the store uses scheduled orders (industry + setting), the order is
+   * still open (the backend's `SCHEDULABLE_ORDER_STATES`) and has no schedule
+   * yet (a scheduled one is moved from the agenda). The server re-validates
+   * all of it plus slot capacity and lead time.
+   */
+  private readonly menuFilter = inject(MenuFilterService);
+  readonly showScheduleExistingModal = signal(false);
+  readonly canScheduleExistingOrder = computed(() =>
+    canScheduleExistingOrder(this.order(), {
+      storeUsesScheduledOrders:
+        this.settingsFacade.settings()?.scheduled_orders?.enabled === true &&
+        this.menuFilter.industryAllowsModule('orders_scheduled'),
+      canCreate: this.hasNamedPermission('store:scheduled_orders:create'),
+    }),
+  );
+
+  /** Dishes still on the KDS: the modal warns that scheduling does not pull them. */
+  readonly scheduleExistingKitchenActive = computed(() => hasActiveKitchenItems(this.order()));
+
+  /** A scheduled order is delivered to someone: ask for the customer first. */
+  async openScheduleExistingOrder(): Promise<void> {
+    const order = this.order();
+    if (!order) return;
+    if (order.customer_id == null) {
+      const assign = await this.dialogService.confirm({
+        title: 'Asigna un cliente',
+        message:
+          'Para programar la entrega la orden necesita un cliente: a quién se entrega y a quién se le recuerda. Asígnalo y vuelve a «Programar entrega».',
+        confirmText: 'Asignar cliente',
+        cancelText: 'Cancelar',
+        confirmVariant: 'primary',
+      });
+      if (assign) await this.openChangeCustomer();
+      return;
+    }
+    this.showScheduleExistingModal.set(true);
+  }
+
+  onExistingOrderScheduled(): void {
+    this.showScheduleExistingModal.set(false);
+    this.refreshOrder();
+  }
+
   /** Suggestion for finished production on cancel; null = no question. */
   readonly cancelProductionSuggestion = computed<ProductionDisposition | null>(
     () => this.order()?.production_cancel_suggestion ?? null,
@@ -1803,10 +1914,9 @@ export class OrderDetailsPageComponent {
 
   /**
    * Variante del badge compartido (`app-badge`) del chip de la orden de
-   * producción: la misma escala del módulo de producción
-   * (`statusBadgeVariant`): en espera neutro, en producción azul, finalizada
-   * verde, cancelada roja. Tokens remapeados del tema, legibles en claro y
-   * oscuro (contraste AA).
+   * producción: la escala única de estados (QUI-1014, `status-tone.util`):
+   * en espera neutro, en producción ámbar, finalizada verde, cancelada roja.
+   * Tokens remapeados del tema, legibles en claro y oscuro (contraste AA).
    */
   productionStatusVariant(po: OrderItemProductionOrder): BadgeVariant {
     return ProductionOrdersService.statusBadgeVariant(po.status);
@@ -2852,7 +2962,7 @@ export class OrderDetailsPageComponent {
         icon: 'alert-triangle',
         label: pendingFromWhatsappFallback
           ? 'Envío por asignar — el cliente no pudo ubicarse en el mapa. Asigna método y tarifa antes de cobrar o despachar.'
-          : 'Asigna un metodo de envio para continuar con el flujo.',
+          : 'Asigna un método de envío para continuar con el flujo.',
       } as OrderActionConfig);
     }
 
@@ -2883,7 +2993,7 @@ export class OrderDetailsPageComponent {
         type: 'alert',
         color: 'warning',
         icon: 'clock',
-        label: 'Esperando confirmacion de pago',
+        label: 'Esperando confirmación de pago',
       } as OrderActionConfig);
     }
 
@@ -3001,7 +3111,7 @@ export class OrderDetailsPageComponent {
           showCarrier: !hasShippingInfo,
           showNotes: true,
           showShippingInfo: hasShippingInfo,
-          confirmLabel: 'Confirmar Envio',
+          confirmLabel: 'Confirmar Envío',
         };
       case 'pickup':
         return {
@@ -3059,7 +3169,7 @@ export class OrderDetailsPageComponent {
       { key: 'received', label: 'Orden recibida', status: 'pending' as string },
       {
         key: 'preparing',
-        label: 'Preparando envio',
+        label: 'Preparando envío',
         status: 'pending' as string,
       },
       { key: 'in_transit', label: 'En camino', status: 'pending' as string },
@@ -3087,6 +3197,17 @@ export class OrderDetailsPageComponent {
 
   // ── Timeline Computed Signals (mapped to TimelineStep[]) ──
 
+  /** Historial de auditoría — filtro por tipo de la línea de tiempo. */
+  readonly historyFilter = signal<OrderHistoryFilter>('all');
+  readonly historyFilters = ORDER_HISTORY_FILTERS;
+  readonly isEventTimeline = computed<boolean>(
+    () => !this.timelineLegacy() && this.sortedTimeline().length > 0,
+  );
+
+  setHistoryFilter(filter: OrderHistoryFilter): void {
+    this.historyFilter.set(filter);
+  }
+
   readonly history_timeline_steps = computed<TimelineStep[]>(() => {
     const logs = this.sortedTimeline();
     // CP-POS-SVC-PERF-001 / Bugfix — defensive: sortedTimeline already
@@ -3110,7 +3231,21 @@ export class OrderDetailsPageComponent {
     // `event_type` and store-timezone dates. `legacy:true` (orders older
     // than the change) keeps the exact `audit_logs` rendering below.
     if (!this.timelineLegacy()) {
-      const events = logs as OrderEvent[];
+      // Historial de auditoría: filtro simple por tipo (solo rama order_events).
+      const filter = this.historyFilter();
+      const events = (logs as OrderEvent[]).filter((evt) =>
+        matchesOrderHistoryFilter(evt, filter),
+      );
+      if (events.length === 0) {
+        return [
+          {
+            key: 'history-filter-empty',
+            label: 'Sin movimientos de este tipo',
+            status: 'current' as const,
+            date: '',
+          },
+        ];
+      }
       return events.map((evt, i) => ({
         key: `evt-${evt.id ?? i}`,
         label: this.getOrderEventLabel(evt),
@@ -3277,6 +3412,28 @@ export class OrderDetailsPageComponent {
     return order ? this.formatStatus(order.state) : '';
   });
 
+  /**
+   * QUI-578 — tooltip of the "Estado forzado" indicator; null hides it. Only
+   * changes that skipped the state machine (`forced === true`) are flagged.
+   */
+  readonly forcedTransitionHint = computed(() =>
+    forcedTransitionTooltip(
+      this.order()?.forced_transition,
+      (state) => this.formatStatus(state),
+      (iso) => this.formatDate(iso),
+    ),
+  );
+
+  /**
+   * QUI-1014 — the order state pill uses the shared `app-badge` with the
+   * platform-wide state scale (same color as «Entregado», «En preparación»…
+   * in KDS, agenda and Production). `headerBadgeColor` stays as the legacy
+   * fallback of the sticky header.
+   */
+  readonly headerBadgeVariant = computed<BadgeVariant>(() =>
+    orderStateVariant(this.order()?.state),
+  );
+
   readonly headerBadgeColor = computed<StickyHeaderBadgeColor>(() => {
     const order = this.order();
     if (!order) return 'gray';
@@ -3388,11 +3545,9 @@ export class OrderDetailsPageComponent {
   private ticketService = inject(PosTicketService);
   private orderTicketService = inject(OrderTicketService);
   private posShippingService = inject(PosShippingService);
-  // Plan F5 — `POST /store/invoicing/from-sales-order/:id` existe en el backend
-  // y no tenía botón en el frontend: la tienda creaba el pedido pero nunca
-  // emitía la factura de venta. Sale sólo si la orden NO tiene ya una
-  // `sales_invoice` aceptada — reintentar una emisión gastaría un consecutivo
-  // autorizado ante la DIAN.
+  // Plan F5 — la factura de venta se emite desde la orden. Sale sólo si la
+  // orden NO tiene ya una `sales_invoice` aceptada — reintentar una emisión
+  // gastaría un consecutivo autorizado ante la DIAN.
   private invoicingService = inject(InvoicingService);
   private documentPrintService = inject(DocumentPrintService);
   /**
@@ -3526,7 +3681,6 @@ export class OrderDetailsPageComponent {
         ofType(
           InvoicingActions.createInvoiceSuccess,
           InvoicingActions.createFromOrderSuccess,
-          InvoicingActions.createFromSalesOrderSuccess,
           InvoicingActions.updateInvoiceSuccess,
           InvoicingActions.deleteInvoiceSuccess,
           InvoicingActions.validateInvoiceSuccess,
@@ -3579,6 +3733,8 @@ export class OrderDetailsPageComponent {
         this.orderId = params.get('id');
         // QUI-885: al cambiar de orden se cierra la configuración de reparto.
         this.showSplitConfig.set(false);
+        // Historial: el filtro de la orden anterior no se arrastra a la nueva.
+        this.historyFilter.set('all');
         // QUI-886: se capturan los query params que el listado preservó en la
         // URL del detalle para devolverlos en "Volver".
         const qp = this.route.snapshot.queryParamMap;
@@ -4712,10 +4868,10 @@ export class OrderDetailsPageComponent {
 
     // Sin ruta: comportamiento clásico (solo "Ver remisión").
     const confirmed = await this.dialogService.confirm({
-      title: 'Remision generada',
-      message: 'La remision se creo correctamente. Deseas verla ahora?',
-      confirmText: 'Ver remision',
-      cancelText: 'Seguir aqui',
+      title: 'Remisión generada',
+      message: 'La remisión se creó correctamente. Deseas verla ahora?',
+      confirmText: 'Ver remisión',
+      cancelText: 'Seguir aquí',
       confirmVariant: 'primary',
     });
     if (confirmed) {
@@ -4797,7 +4953,7 @@ export class OrderDetailsPageComponent {
                 },
                 error: () => {
                   this.toastService.warning(
-                    'La entrega fue exitosa, pero no se pudo finalizar automaticamente. Usa el boton "Finalizar" como respaldo.',
+                    'La entrega fue exitosa, pero no se pudo finalizar automáticamente. Usa el botón "Finalizar" como respaldo.',
                   );
                   this.loadData();
                 },
@@ -5035,14 +5191,18 @@ export class OrderDetailsPageComponent {
     'reuse',
   );
 
+  /** QUI-1015 — último estado del bloque de retención del anticipo (vacío si no aplica). */
+  readonly cancelRetention = signal<CancelRetentionState | null>(null);
+
   /**
    * Gate del botón confirmar (además de `cancelForm.invalid`, que el
-   * template sigue leyendo directo como hoy): procesamiento en vuelo
-   * o decisión obligatoria sin elegir.
+   * template sigue leyendo directo como hoy): procesamiento en vuelo,
+   * decisión obligatoria sin elegir o retención del anticipo inválida.
    */
   readonly cancelConfirmBlocked = computed<boolean>(
     () =>
       this.isProcessingAction() ||
+      this.cancelRetention()?.valid === false ||
       (this.cancelRequiresDisposition() &&
         this.cancelKitchenDisposition() === null),
   );
@@ -5059,6 +5219,7 @@ export class OrderDetailsPageComponent {
       return;
     }
     this.cancelForm.reset();
+    this.cancelRetention.set(null);
     this.cancelKitchenDisposition.set('reuse');
     // Liberar is always preselected; the suggestion is only shown as a hint.
     this.cancelProductionDisposition.set('release');
@@ -5103,9 +5264,21 @@ export class OrderDetailsPageComponent {
       ...(disposition != null ? { kitchenDisposition: disposition } : {}),
       ...(productionDispositions.length > 0 ? { productionDispositions } : {}),
       ...(productionDisposition != null ? { productionDisposition } : {}),
+      ...this.cancelRetentionBody(),
     } as FlowCancelOrderDto;
 
     this.sendCancellation(payload);
+  }
+
+  /** QUI-1015 — solo viaja cuando la vista previa aplica; sin ella el body es el de siempre. */
+  private cancelRetentionBody(): Partial<FlowCancelOrderDto> {
+    const r = this.cancelRetention();
+    if (!r?.applies || r.retention_amount == null) return {};
+    return {
+      retention_amount: r.retention_amount,
+      ...(r.retention_reason ? { retention_reason: r.retention_reason } : {}),
+      ...(r.refund_destination ? { refund_destination: r.refund_destination } : {}),
+    };
   }
 
   private sendCancellation(payload: FlowCancelOrderDto): void {
@@ -5126,6 +5299,23 @@ export class OrderDetailsPageComponent {
           );
           // S1 — the sale is cancelled but what was produced could not be adjusted.
           // It names the production order to adjust: long enough to read it.
+          const retention = result?.retention;
+          const credit = retention?.store_credit_amount ?? 0;
+          if (retention && (retention.amount > 0 || credit > 0)) {
+            const parts: string[] = [];
+            if (retention.amount > 0) {
+              parts.push(
+                `Se retuvieron ${this.currencyService.format(retention.amount)} como gastos de reserva (orden ${retention.fee_order_number})`,
+              );
+            }
+            if (credit > 0) {
+              parts.push(`${this.currencyService.format(credit)} quedan como saldo a favor del cliente`);
+            }
+            const refunded = Math.max(0, retention.refund_amount - credit);
+            parts.push(`se devuelven ${this.currencyService.format(refunded)}`);
+            const message = parts.join(', ');
+            this.toastService.success(`${message.charAt(0).toUpperCase()}${message.slice(1)}.`, undefined, 10000);
+          }
           for (const warning of result?.warnings ?? []) {
             this.toastService.warning(warning, undefined, 10000);
           }
@@ -5459,7 +5649,7 @@ export class OrderDetailsPageComponent {
     const tracking = this.flowMetadata().tracking_number;
     if (tracking) {
       navigator.clipboard.writeText(tracking).then(() => {
-        this.toastService.success('Numero de rastreo copiado');
+        this.toastService.success('Número de rastreo copiado');
       });
     }
   }
@@ -5740,8 +5930,10 @@ export class OrderDetailsPageComponent {
     // No se re-filtran las anuladas: ese endpoint ya aplica
     // `status: { not: 'voided' }` del lado servidor.
     // Si dispatchNotes() aún no cargó, queda vacío (sin línea).
+    // QUI-1127 fase 2: a $0 replacement annexed to the order is not its dispatch.
+    const ownNotes = ownDispatchNotes(this.dispatchNotes());
     const courierName =
-      this.dispatchNotes()
+      ownNotes
         .find((n) => !!n.courier_name?.trim())
         ?.courier_name?.trim() || undefined;
 
@@ -5751,7 +5943,7 @@ export class OrderDetailsPageComponent {
     // despacho, hora de impresión (ahora), igual que el tiquete backend.
     const instantOf = (n: { confirmed_at?: string; created_at: string }) =>
       new Date(n.confirmed_at ?? n.created_at).getTime();
-    const latestDispatch = this.dispatchNotes()
+    const latestDispatch = ownNotes
       .filter((n) => n.status !== 'draft' && n.status !== 'voided')
       .sort((a, b) => instantOf(b) - instantOf(a))[0];
     const dispatchAt = latestDispatch
@@ -5833,7 +6025,7 @@ export class OrderDetailsPageComponent {
    */
   activeRoute(note: DispatchNote): { id: number; route_number: string } | null {
     const stop = (note.dispatch_route_stops ?? []).find(
-      (s) => s.status !== 'released' && !!s.route,
+      (s) => isActiveRouteStop(s) && !!s.route,
     );
     return stop?.route
       ? { id: stop.route.id, route_number: stop.route.route_number }
@@ -5895,7 +6087,7 @@ export class OrderDetailsPageComponent {
     if (!address || items.length === 0) {
       this.manualCostOverride.set(true);
       this.toastService.warning(
-        'Sin direccion o items: ingresa el costo manualmente',
+        'Sin dirección o items: ingresa el costo manualmente',
       );
       return;
     }
@@ -5932,7 +6124,7 @@ export class OrderDetailsPageComponent {
           } else {
             this.manualCostOverride.set(true);
             this.toastService.warning(
-              'Este metodo no tiene tarifa para la direccion del cliente. Ingresa el costo manual.',
+              'Este método no tiene tarifa para la dirección del cliente. Ingresa el costo manual.',
             );
           }
         },
@@ -5977,13 +6169,13 @@ export class OrderDetailsPageComponent {
           this.selectedShippingRateId.set(null);
           this.calculatedRate.set(null);
           this.manualCostOverride.set(false);
-          this.toastService.success('Metodo de envio asignado exitosamente');
+          this.toastService.success('Método de envío asignado exitosamente');
           this.loadData();
         },
         error: (err) => {
           this.isProcessingAction.set(false);
           this.toastService.error(
-            err.message || 'Error al asignar metodo de envio',
+            err.message || 'Error al asignar método de envío',
           );
         },
       });
@@ -6314,8 +6506,13 @@ export class OrderDetailsPageComponent {
    * formatter needs `this.currencyService`.
    */
   getOrderEventLabel(evt: OrderEvent): string {
-    return orderEventLabel(evt, (amount) =>
-      this.currencyService.format(amount),
+    // Fila previa de `audit_logs` (orden anterior al historial inmutable).
+    const legacyRow = legacyAuditRow(evt);
+    if (legacyRow) return this.getTimelineLabel(legacyRow);
+    return orderEventLabel(
+      evt,
+      (amount) => this.currencyService.format(amount),
+      (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
     );
   }
 
@@ -6333,6 +6530,19 @@ export class OrderDetailsPageComponent {
   /** Thin delegator to the pure `orderEventActorLabel()`. */
   getOrderEventActorLabel(evt: OrderEvent): string {
     return orderEventActorLabel(evt);
+  }
+
+  /** Historial de auditoría — cambios «de X a Y» de una edición. */
+  getOrderEventChanges(evt: OrderEvent): OrderHistoryChangeView[] {
+    return orderEventChanges(evt, {
+      money: (amount) => this.currencyService.format(amount),
+      date: (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
+    });
+  }
+
+  /** Historial de auditoría — motivo registrado (forzado, quitar ítems…). */
+  getOrderEventReason(evt: OrderEvent): string | null {
+    return orderEventReason(evt);
   }
 
   /** Thin delegator to the pure `isRefundOrderEvent()`. */
@@ -8024,24 +8234,12 @@ export class OrderDetailsPageComponent {
 
   /**
    * Variante del badge compartido (`app-badge`) para el estado KDS de la
-   * línea: pendiente neutro, en preparación amarillo, listo verde, entregado
-   * azul, cancelado rojo, vencido neutro. Contraste AA en claro y oscuro.
+   * línea, de la escala única de estados (QUI-1014): pendiente neutro, en
+   * preparación ámbar, listo verde, entregado azul, cancelado rojo, vencido
+   * neutro. Igual que en el KDS, la agenda y Producción; AA en claro y oscuro.
    */
   kitchenBadgeVariant(ks: { status: string }): BadgeVariant {
-    switch (ks.status) {
-      case 'expired':
-        return 'neutral';
-      case 'in_preparation':
-        return 'warning';
-      case 'ready':
-        return 'success';
-      case 'delivered':
-        return 'primary';
-      case 'cancelled':
-        return 'error';
-      default:
-        return 'neutral';
-    }
+    return kitchenStatusVariant(ks.status);
   }
 
   /**
@@ -9233,8 +9431,7 @@ export class OrderDetailsPageComponent {
    * Emite la factura electrónica de venta de ESTA orden en un clic
    * (`POST store/invoicing/orders/:id/emit`: crea, valida y envía).
    *
-   * Es el endpoint de orden, no `from-sales-order` (tabla `sales_orders` sin
-   * camino de creación en producto). Con división activa se factura por cuenta.
+   * Es el endpoint de orden. Con división activa se factura por cuenta.
    */
   createInvoiceFromOrder(): void {
     if (this.order()?.active_financial_split_id) {

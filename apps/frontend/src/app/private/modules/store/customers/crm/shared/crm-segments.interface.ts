@@ -83,6 +83,28 @@ export interface SaveManualCrmSegment {
   is_dynamic: false;
 }
 
+/** Outcome of adding customers to a segment by hand, in bulk. */
+export interface SegmentMembersAddResult {
+  added: number;
+  already: number;
+  not_found: number[];
+  total: number | null;
+}
+
+export interface SegmentMembersRemoveResult {
+  removed: number;
+  total: number | null;
+}
+
+/** Outcome of importing a file of emails, documents or phones. */
+export interface SegmentMembersImportResult {
+  added: number;
+  already: number;
+  matched: number;
+  not_found: string[];
+  total: number | null;
+}
+
 export type CampaignChannel = 'whatsapp' | 'sms' | 'email';
 export type CampaignStatus =
   | 'draft'
@@ -98,24 +120,77 @@ export interface CampaignTemplateInput {
   variables?: string[];
 }
 
-/** What is sent and to whom; shared by the estimate and the campaign itself. */
+/**
+ * What is sent and to whom; shared by the estimate and the campaign itself.
+ * The audience is `segment_ids` (one or more) or a single `segment_id`; a
+ * prepared campaign has neither.
+ */
 export interface CampaignContentInput {
-  segment_id: number;
+  segment_id?: number;
+  segment_ids?: number[];
   channel: CampaignChannel;
   template?: CampaignTemplateInput;
   body?: string;
   subject?: string;
+  /** QUI-1132 · «Enviar este WhatsApp» of the campaign template (off by default). */
+  whatsapp_template_enabled?: boolean;
+  /** Email only: library template of the campaign (QUI-1131). */
+  email_template_id?: number;
+  /** «Enviar este correo» switch: only on does the template replace `body`. */
+  email_template_enabled?: boolean;
+  /** Coupon that fills the `{{promotion.*}}` tokens of the template. */
+  coupon_id?: number;
+}
+
+/** Active store coupon offered to an email template campaign (QUI-1131). */
+export interface CampaignCoupon {
+  id: number;
+  code: string;
+  name: string;
+}
+
+/** Library email template as the campaign wizard lists it. */
+export interface CampaignEmailTemplate {
+  id: number;
+  name: string;
+  subject: string;
+  is_active: boolean;
+}
+
+export interface CampaignTestEmailResult {
+  sent_to: string;
 }
 
 export interface CreateCrmCampaign extends CampaignContentInput {
   name: string;
   scheduled_at?: string;
+  /** Saved ready to launch, without segments (QUI-1133). */
+  prepared?: boolean;
+}
+
+/** Launch of a prepared campaign to one or more segments (QUI-1133). */
+export interface LaunchCrmCampaign {
+  segment_ids: number[];
+  scheduled_at?: string;
+  confirm_estimated_cost: number;
+}
+
+/** What the first eligible recipient would receive. */
+export interface CampaignSample {
+  customer_name: string;
+  subject: string | null;
+  body: string | null;
+  template_variables: string[];
 }
 
 export interface CampaignEstimate {
   segment_id: number;
+  segment_ids: number[];
   channel: CampaignChannel;
+  /** Unique customers across the segments. */
   segment_total: number;
+  /** Customers in more than one segment, counted once. */
+  segments_overlap: number;
   recipients: number;
   excluded_no_consent: number;
   excluded_no_address: number;
@@ -128,6 +203,7 @@ export interface CampaignEstimate {
   max_recipients: number;
   exceeds_max_recipients: boolean;
   template_verified: boolean | null;
+  sample: CampaignSample | null;
 }
 
 export interface CrmCampaign {
@@ -148,9 +224,23 @@ export interface CrmCampaign {
   recipients_sent: number;
   recipients_failed: number;
   estimated_cost: string | number | null;
+  /** Prepared campaign: content only, launched to segments later. */
+  is_prepared: boolean;
+  launched_from_id: number | null;
+  launched_from: { id: number; name: string } | null;
+  segment_ids: number[];
+  /** Every segment of the send, in order. */
+  segments: Array<{ id: number; name: string }>;
+  _count?: { launches: number };
   created_at: string;
   updated_at: string;
   segment: { id: number; name: string } | null;
+  /** Email campaigns sent from a library template. */
+  email_template_id?: number | null;
+  email_template_name?: string | null;
+  /** «Enviar este correo» switch of the campaign template. */
+  email_template_enabled?: boolean;
+  coupon_id?: number | null;
 }
 
 export interface CampaignMetrics {
@@ -165,10 +255,13 @@ export interface CampaignMetrics {
 
 export interface CrmCampaignDetail extends CrmCampaign {
   metrics: CampaignMetrics;
+  /** Launches of a prepared campaign, newest first; empty for a send. */
+  launches: CrmCampaign[];
 }
 
 export interface CrmCampaignWithEstimate extends CrmCampaign {
-  estimate: CampaignEstimate;
+  /** `null` for a prepared campaign: it has no audience yet. */
+  estimate: CampaignEstimate | null;
 }
 
 export interface CampaignsPage {

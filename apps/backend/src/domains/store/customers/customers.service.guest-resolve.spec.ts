@@ -41,12 +41,28 @@ describe('CustomersService.resolveGuestCustomerForCheckout — phone matching', 
     expect(result).toMatchObject({ customer_id: 90, was_created: true });
   });
 
-  it('match_by_phone false: el cliente hallado por correo no recibe el teléfono del invitado', async () => {
+  it('match_by_phone false: el cliente hallado por correo no se modifica', async () => {
     const { service, prisma } = createService();
     prisma.users.findFirst.mockResolvedValueOnce({ id: 5 });
     const result = await service.resolveGuestCustomerForCheckout(1, guest, { match_by_phone: false });
-    expect(prisma.users.update).toHaveBeenCalledWith({ where: { id: 5 }, data: { first_name: 'Ana' } });
-    expect(result).toMatchObject({ customer_id: 5, was_created: false });
+    expect(prisma.users.update).not.toHaveBeenCalled();
+    expect(result).toEqual({ customer_id: 5, was_created: false, was_updated: false });
+  });
+
+  it('cliente existente por correo: otro nombre, apellido y documento no cambian su ficha', async () => {
+    const { service, prisma } = createService();
+    prisma.users.findFirst.mockResolvedValueOnce({ id: 5 });
+    const result = await service.resolveGuestCustomerForCheckout(1, {
+      first_name: 'Intruso',
+      last_name: 'Falso',
+      email: 'ana@example.com',
+      phone: '3110000000',
+      document_type: 'CC',
+      document_number: '999999',
+    });
+    expect(prisma.users.update).not.toHaveBeenCalled();
+    expect(prisma.users.create).not.toHaveBeenCalled();
+    expect(result).toEqual({ customer_id: 5, was_created: false, was_updated: false });
   });
 
   it('match_by_phone false sin correo: no resuelve a nadie', async () => {
@@ -56,15 +72,13 @@ describe('CustomersService.resolveGuestCustomerForCheckout — phone matching', 
     expect(prisma.users.findFirst).not.toHaveBeenCalled();
   });
 
-  it('por defecto sigue buscando por teléfono y lo actualiza (comportamiento previo)', async () => {
+  it('por defecto sigue buscando por teléfono, sin modificar al cliente hallado', async () => {
     const { service, prisma } = createService();
     prisma.users.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 6 });
     const result = await service.resolveGuestCustomerForCheckout(1, guest);
     expect(prisma.users.findFirst).toHaveBeenCalledTimes(2);
     expect(prisma.users.findFirst.mock.calls[1][0].where).toMatchObject({ phone: '3001234567' });
-    expect(prisma.users.update).toHaveBeenCalledWith({
-      where: { id: 6 }, data: { first_name: 'Ana', phone: '3001234567' },
-    });
-    expect(result).toMatchObject({ customer_id: 6, was_created: false });
+    expect(prisma.users.update).not.toHaveBeenCalled();
+    expect(result).toEqual({ customer_id: 6, was_created: false, was_updated: false });
   });
 });

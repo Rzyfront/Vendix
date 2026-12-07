@@ -44,7 +44,7 @@ export class DispatchNotePrintService {
     const result = await this.documentPrint.printViaGateway({
       formatType: 'dispatch_note',
       documentId: dispatch_note.id,
-      title: `Remision ${dispatch_note.dispatch_number}`,
+      title: `Remisión ${dispatch_note.dispatch_number}`,
     });
     if (!result) {
       this.toast.error(

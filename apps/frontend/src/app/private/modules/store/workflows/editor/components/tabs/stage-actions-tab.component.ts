@@ -131,6 +131,7 @@ import { ActionTestButtonComponent } from '../action-test/action-test-button.com
                   [map]="action.map"
                   [fields]="fields()"
                   [outputMap]="action.output"
+                  [definitionId]="store.definitionId()"
                   (mapChange)="patch(hook.id, i, { map: $event })"
                   (outputMapChange)="patch(hook.id, i, { output: $event })"
                 />

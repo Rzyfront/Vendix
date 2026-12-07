@@ -83,7 +83,7 @@ const PAYROLL_PAYABLE_STATUSES: PayrollStatus[] = ['approved', 'sent', 'accepted
  * withholding (no journal entry, no status change), so it reaches the
  * withholding declaration retroactively.
  */
-const PAYROLL_REGULARIZABLE_STATUSES: PayrollStatus[] = [
+export const PAYROLL_REGULARIZABLE_STATUSES: PayrollStatus[] = [
   ...PAYROLL_PAYABLE_STATUSES,
   'paid',
 ];

@@ -44,6 +44,21 @@ export interface OrderCancellationPolicy {
     | null;
 }
 
+/**
+ * QUI-578 — last state change made through the manual (forced) lane, typed by
+ * the backend from the order's audit trail. `forced` is true only when the
+ * change skipped the state machine.
+ */
+export interface OrderForcedTransition {
+  from: string;
+  to: string;
+  forced: boolean;
+  reason: string | null;
+  user_id: number | null;
+  user_name: string | null;
+  at: string | null;
+}
+
 // Core entities - Aligned with backend models
 /**
  * Titular de la orden (fila `users`) tal como lo proyecta el backend.
@@ -141,10 +156,21 @@ export interface Order {
   // El operador lo ve en lugar del nombre del cliente y conserva la
   // marca "CF" al lado para no perder que sigue siendo consumidor final.
   customer_alias?: string | null;
+  /** Contact typed by a guest at checkout; the customer profile is never overwritten with it. */
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
+  /** Document typed by a guest at checkout: contact data only, never used to invoice. */
+  contact_document_type?: string | null;
+  contact_document_number?: string | null;
+  /** Created by the storefront checkout without a session: always invoiced to Consumidor Final. */
+  is_guest_checkout?: boolean;
   store_id: number;
   order_number: string;
   state: OrderState;
   cancellation_policy?: OrderCancellationPolicy;
+  /** QUI-578 — detail only; null when the order was never forced. */
+  forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */
   production_status?: OrderProductionStatus;
   /** T13 — suggested disposition when cancelling with finished production; null = no question. */
@@ -160,6 +186,8 @@ export interface Order {
    * orden no está programada. Alimenta el aviso «Programado para …».
    */
   scheduled_fulfillment?: OrderScheduledFulfillment | null;
+  /** QUI-1012: a closed (`finished`) counter sale never delivered that can still be scheduled. */
+  closed_sale_schedulable?: boolean;
   /**
    * order-truth-and-invoice-tz plan (Objetivos 3/11/12) — verdad única de
    * botones de orden. `orders.service.ts` `findOne` la arma con
@@ -590,6 +618,8 @@ export interface OrderItem {
    */
   sale_unit_code_snapshot?: string | null;
   sale_quantity_snapshot?: number | string | null;
+  /** QUI-1096 — unidad del precio al vender ("kg" en "$25.000/kg"). */
+  price_unit_code_snapshot?: string | null;
   item_type?: string;
   created_at: string;
   updated_at: string;
@@ -957,12 +987,6 @@ export interface UpdateOrderStatusDto {
   notifyCustomer?: boolean;
 }
 
-export interface UpdatePaymentStatusDto {
-  paymentStatus: PaymentStatus;
-  transactionId?: string;
-  notes?: string;
-}
-
 // UI interfaces
 export interface OrderAction {
   id: string;
@@ -1155,6 +1179,47 @@ export interface DeliverOrderDto {
 
 export interface CancelOrderDto {
   reason: string;
+  /** QUI-1015 — anticipo retenido como «Gastos de reserva». Solo viaja si la vista previa aplica. */
+  retention_amount?: number;
+  /** QUI-1015 — motivo obligatorio cuando lo retenido difiere de lo sugerido. */
+  retention_reason?: string;
+  /** QUI-1015 — solo cuando quien tiene permiso cambia el destino de la política. */
+  refund_destination?: CancellationRefundDestination;
+}
+
+/** QUI-1015 — `GET store/orders/:id/flow/cancellation-preview`. */
+export interface CancellationPreview {
+  applies: boolean;
+  paid_amount: number;
+  retainable_amount: number;
+  mode: string;
+  percent: number | null;
+  fixed_amount: number | null;
+  suggested_retention: number;
+  refund_amount: number;
+  can_override: boolean;
+  /** A dónde va por defecto lo que no se retiene. */
+  refund_destination: CancellationRefundDestination;
+  /** `false` cuando la orden no tiene cliente: no puede quedar saldo a favor. */
+  store_credit_available: boolean;
+  store_credit_amount: number;
+  /** Regla de horas de la política; `within_window=false` = se cancela con más anticipación. */
+  retain_within_hours: number | null;
+  within_window: boolean;
+  scheduled_start: string | null;
+}
+
+export type CancellationRefundDestination = 'original_payment' | 'store_credit';
+
+/** QUI-1015 — resultado de retener parte del anticipo al cancelar. */
+export interface CancellationRetentionResult {
+  amount: number;
+  refund_amount: number;
+  fee_order_id: number;
+  fee_order_number: string | null;
+  refund_destination?: CancellationRefundDestination;
+  store_credit_amount?: number;
+  overridden: boolean;
 }
 
 export interface ReactivateOrderDto {
@@ -1246,6 +1311,8 @@ export type OrderEventType =
   | 'payment_cancelled'
   | 'refund_created'
   | 'refund_resolved'
+  // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
+  | 'balance_adjusted'
   | 'customer_changed'
   | 'item_delivered'
   | 'item_cancelled'
@@ -1255,6 +1322,18 @@ export type OrderEventType =
   | 'kitchen_fired'
   // #1512: reservas liberadas por un camino automático (vuelven con un pago tardío).
   | 'bookings_auto_released'
+  // Historial de auditoría inmutable: creación (trigger de base), cambio
+  // manual/forzado de estado y ediciones de campos e ítems.
+  | 'order_created'
+  | 'state_forced'
+  | 'order_updated'
+  | 'item_added'
+  | 'item_removed'
+  | 'item_updated'
+  | 'order_scheduled'
+  // Orden anterior al historial inmutable: fila previa de `audit_logs`
+  // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
+  | 'legacy_audit'
   // QUI-1063 — pasos sintéticos de solo lectura derivados del libro de
   // anticipos de la reserva (nunca filas de `order_events`).
   | 'lodging_deposit_received'
@@ -1264,9 +1343,15 @@ export type OrderEventType =
 /** Mirrors the backend's `OrderEventSource` (order-history.types.ts). */
 export type OrderEventSource = 'http' | 'webhook' | 'job' | 'listener' | 'system';
 
+/** Quién hizo el cambio (congelado en el evento). */
+export type OrderEventActorType = 'user' | 'customer' | 'system';
+
 export interface OrderEventActor {
-  user_id: number;
+  /** null si el usuario se borró después: el nombre sigue siendo el del evento. */
+  user_id: number | null;
+  /** Nombre al momento del evento (`order_events.actor_label`, inmutable). */
   name: string;
+  type?: OrderEventActorType | null;
 }
 
 /** One row from `order_events`, as mapped by `OrdersService.getTimeline`. */
@@ -1278,6 +1363,7 @@ export interface OrderEvent {
   to_state: OrderState | null;
   actor: OrderEventActor | null;
   actor_source: OrderEventSource;
+  actor_type?: OrderEventActorType | null;
   payment_id: number | null;
   order_item_id: number | null;
   amount: number | string | null;

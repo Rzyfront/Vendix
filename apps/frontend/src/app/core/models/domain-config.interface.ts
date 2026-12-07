@@ -174,6 +174,15 @@ export interface EcommerceConfig {
     whatsapp_number?: string;
     whatsapp_pitch?: string;
     require_payment_receipt?: boolean;
+    // Opt-in (QUI-1138): paso «¿Se te olvidó algo?» antes de pagar.
+    // Ausente o `enabled !== true` ⇒ el checkout no cambia.
+    cross_sell?: {
+      enabled?: boolean;
+      title?: string;
+      product_ids?: number[];
+      category_ids?: number[];
+      max_items?: number;
+    };
   };
   orders?: {
     // Opt-out: oculta la barra de progreso de seguimiento en /pedido/:token.

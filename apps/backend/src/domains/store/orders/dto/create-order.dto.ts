@@ -19,7 +19,6 @@ import {
   order_channel_enum,
   order_delivery_type_enum,
   order_state_enum,
-  payments_state_enum,
 } from '@prisma/client';
 
 export class CreateOrderItemDto {
@@ -168,6 +167,14 @@ export class CreateOrderItemDto {
   @Transform(({ value }) => (value == null ? undefined : parseFloat(value)))
   sale_quantity?: number;
 
+  // QUI-1096 — unidad en la que está expresado el precio ("kg" aunque la
+  // línea se pesara en "g"). Se guarda como snapshot para que la reimpresión
+  // diga "$25.000/kg" igual que el tiquete original.
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  price_unit_code?: string;
+
   /**
    * Multi-tarifa: id de la tarifa de precios aplicada a esta línea (opcional).
    * Si está presente y la tarifa no es la default, el caller debe tener
@@ -254,9 +261,10 @@ export class CreateOrderDto {
   @IsEnum(order_channel_enum)
   channel?: order_channel_enum;
 
-  @IsOptional()
-  @IsEnum(payments_state_enum)
-  payment_status?: payments_state_enum;
+  // QUI-577: no `payment_status` here. `orders` has no such column (payment is
+  // reflected by the `payments` table); declaring it let the field reach Prisma
+  // through `UpdateOrderDto` and leak the model schema. Not declaring it makes
+  // the global pipe (`forbidNonWhitelisted`) answer a clean 400.
 
   @Transform(({ value }) => parseFloat(value))
   @IsNumber({ maxDecimalPlaces: 2 })

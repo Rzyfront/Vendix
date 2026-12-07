@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { customerDisplayName } from '../../../../common/helpers/customer-display-name.helper';
 
 /** Estados de una cuenta por cobrar que cuentan como cartera abierta. */
 export const AR_AGING_OPEN_STATUSES = ['open', 'partial', 'overdue'] as const;
@@ -78,7 +79,7 @@ export class ArAgingService {
         balance: true,
         due_date: true,
         customer_id: true,
-        customer: { select: { id: true, first_name: true, last_name: true } },
+        customer: { select: { id: true, first_name: true, last_name: true, legal_name: true } },
       },
     });
 
@@ -107,8 +108,7 @@ export class ArAgingService {
         customer_breakdown[ar.customer_id] = {
           customer_id: ar.customer_id,
           customer_name:
-            `${ar.customer?.first_name || ''} ${ar.customer?.last_name || ''}`.trim() ||
-            'N/A',
+            customerDisplayName(ar.customer, 'N/A'),
           total: 0,
         };
       }
@@ -152,7 +152,7 @@ export class ArAgingService {
         paid_amount: true,
         balance: true,
         status: true,
-        customer: { select: { first_name: true, last_name: true } },
+        customer: { select: { first_name: true, last_name: true, legal_name: true } },
       },
       orderBy: [{ due_date: 'asc' }, { id: 'asc' }],
     });
@@ -163,8 +163,7 @@ export class ArAgingService {
         id: ar.id,
         customer_id: ar.customer_id,
         customer_name:
-          `${ar.customer?.first_name || ''} ${ar.customer?.last_name || ''}`.trim() ||
-          'N/A',
+          customerDisplayName(ar.customer, 'N/A'),
         document_number: ar.document_number ?? null,
         issue_date: ar.issue_date,
         due_date: ar.due_date,

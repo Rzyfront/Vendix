@@ -17,6 +17,16 @@ export const ErrorCodes = {
   EMAIL_RECEPTION_PAUSED: { code: 'EMAIL_RECEPTION_PAUSED', httpStatus: 409, devMessage: 'La recepción por correo está pausada.' },
   EMAIL_RECEPTION_NOT_FOUND: { code: 'EMAIL_RECEPTION_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la configuración de recepción por correo.' },
   EMAIL_RECEPTION_VERSION_CONFLICT: { code: 'EMAIL_RECEPTION_VERSION_CONFLICT', httpStatus: 409, devMessage: 'La configuración cambió. Vuelve a cargarla antes de guardar.' },
+  // QUI-1131 · Biblioteca de plantillas de correo de la tienda.
+  EMAIL_TEMPLATE_NOT_FOUND: { code: 'EMAIL_TEMPLATE_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la plantilla de correo.' },
+  EMAIL_TEMPLATE_INACTIVE: { code: 'EMAIL_TEMPLATE_INACTIVE', httpStatus: 409, devMessage: 'La plantilla de correo está inactiva.' },
+  EMAIL_TEMPLATE_DESIGN_INVALID: { code: 'EMAIL_TEMPLATE_DESIGN_INVALID', httpStatus: 400, devMessage: 'El diseño de la plantilla no es válido.' },
+  EMAIL_TEMPLATE_NO_TEST_RECIPIENT: { code: 'EMAIL_TEMPLATE_NO_TEST_RECIPIENT', httpStatus: 400, devMessage: 'Tu usuario no tiene un correo para recibir la prueba.' },
+  EMAIL_TEMPLATE_TEST_RATE_LIMITED: { code: 'EMAIL_TEMPLATE_TEST_RATE_LIMITED', httpStatus: 429, devMessage: 'Alcanzaste el límite de 10 correos de prueba por hora. Inténtalo más tarde.' },
+  EMAIL_TEMPLATE_TEST_SEND_FAILED: { code: 'EMAIL_TEMPLATE_TEST_SEND_FAILED', httpStatus: 502, devMessage: 'No se pudo enviar el correo de prueba. Inténtalo de nuevo.' },
+  // QUI-1131 · Asignación de plantillas a flujos (producto, orden, campaña, workflow).
+  TEMPLATE_ASSIGNMENT_INVALID: { code: 'TEMPLATE_ASSIGNMENT_INVALID', httpStatus: 400, devMessage: 'La asignación de plantilla no es válida.' },
+  CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID: { code: 'CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID', httpStatus: 400, devMessage: 'La plantilla de correo elegida no existe o está inactiva.' },
 
 
   // Pedidos programados (venta por encargo)
@@ -31,10 +41,18 @@ export const ErrorCodes = {
   SCHED_CUSTOMER_REQUIRED: { code: 'SCHED_CUSTOMER_REQUIRED', httpStatus: 400, devMessage: 'El pedido programado necesita un cliente.' },
   SCHED_NOT_FOUND: { code: 'SCHED_NOT_FOUND', httpStatus: 404, devMessage: 'Pedido programado no encontrado.' },
   SCHED_ALREADY_SCHEDULED: { code: 'SCHED_ALREADY_SCHEDULED', httpStatus: 409, devMessage: 'Esta orden ya tiene un agendamiento.' },
+  SCHED_ORDER_NOT_SCHEDULABLE: { code: 'SCHED_ORDER_NOT_SCHEDULABLE', httpStatus: 409, devMessage: 'Esta orden ya no se puede programar: está entregada, cancelada o anulada, o es una venta cerrada que ya se entregó.' },
   SCHED_INVALID_TRANSITION: { code: 'SCHED_INVALID_TRANSITION', httpStatus: 409, devMessage: 'Ese cambio de estado no está permitido para el pedido.' },
   SCHED_EXCEPTION_NOT_FOUND: { code: 'SCHED_EXCEPTION_NOT_FOUND', httpStatus: 404, devMessage: 'Excepción de agenda no encontrada.' },
   SCHED_KITCHEN_NOT_ALLOWED: { code: 'SCHED_KITCHEN_NOT_ALLOWED', httpStatus: 409, devMessage: 'Un pedido cancelado, entregado o no recogido no se puede enviar a cocina.' },
   SCHED_NOTHING_TO_SEND: { code: 'SCHED_NOTHING_TO_SEND', httpStatus: 409, devMessage: 'Este pedido no tiene platos pendientes por enviar a cocina.' },
+  SCHED_RETENTION_NOT_APPLICABLE: { code: 'SCHED_RETENTION_NOT_APPLICABLE', httpStatus: 400, devMessage: 'Este pedido no admite retención del anticipo al cancelar.' },
+  SCHED_RETENTION_EXCEEDS: { code: 'SCHED_RETENTION_EXCEEDS', httpStatus: 400, devMessage: 'La retención no puede superar lo pagado y retenible del pedido.' },
+  SCHED_RETENTION_REASON_REQUIRED: { code: 'SCHED_RETENTION_REASON_REQUIRED', httpStatus: 400, devMessage: 'Cambiar la retención sugerida exige indicar el motivo.' },
+  SCHED_RETENTION_OVERRIDE_FORBIDDEN: { code: 'SCHED_RETENTION_OVERRIDE_FORBIDDEN', httpStatus: 403, devMessage: 'No tienes permiso para cambiar la retención sugerida del anticipo. Si la política o los pagos cambiaron, cierra y vuelve a abrir «Cancelar» para ver la sugerencia actual.' },
+  SCHED_RETENTION_STORE_CREDIT_NO_CUSTOMER: { code: 'SCHED_RETENTION_STORE_CREDIT_NO_CUSTOMER', httpStatus: 400, devMessage: 'El pedido no tiene cliente: lo que no se retiene no puede quedar como saldo a favor.' },
+  SCHED_RETENTION_POLICY_INVALID: { code: 'SCHED_RETENTION_POLICY_INVALID', httpStatus: 400, devMessage: 'La política de cancelación no es válida: falta el porcentaje o el valor fijo a retener.' },
+  SCHED_RETENTION_REACTIVATE_BLOCKED: { code: 'SCHED_RETENTION_REACTIVATE_BLOCKED', httpStatus: 409, devMessage: 'Esta cancelación retuvo parte del anticipo en una orden de gastos de reserva: anúlala o reembólsala antes de reactivar el pedido.' },
 
   // Adiciones de producto
   OPT_DISABLED: { code: 'OPT_DISABLED', httpStatus: 400, devMessage: 'Las adiciones no están activas en esta tienda.' },
@@ -1170,6 +1188,23 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid user state for this operation',
   },
+  // Seguridad multi-tienda: la tienda principal o las tiendas de un usuario
+  // solo pueden ser tiendas de la organización del usuario.
+  ORG_USER_STORE_001: {
+    code: 'ORG_USER_STORE_001',
+    httpStatus: 404,
+    devMessage:
+      'La tienda elegida no pertenece a esta organización. Elige una de tus tiendas.',
+  },
+  // Seguridad multi-tienda: un admin de organización solo crea usuarios en
+  // SU organización; un `organization_id` ajeno en el body se trata como
+  // inexistente (404) para no revelar otras organizaciones.
+  ORG_USER_ORG_001: {
+    code: 'ORG_USER_ORG_001',
+    httpStatus: 404,
+    devMessage:
+      'La organización indicada no es la tuya. Los usuarios solo se crean en tu organización.',
+  },
   // La organización plataforma (`is_platform`) no pasa por el onboarding: el
   // wizard reescribe su alcance y con él la entidad fiscal que emite las
   // facturas de suscripción (incidente del 18-nov-2026).
@@ -1357,6 +1392,20 @@ export const ErrorCodes = {
     code: 'PROD_FIND_001',
     httpStatus: 404,
     devMessage: 'Producto no encontrado',
+  },
+  // QUI-1097 — «Archivado» = eliminado (soft delete): no hay camino para
+  // desarchivar ni para archivar fuera del flujo de eliminar.
+  PROD_ARCHIVED_001: {
+    code: 'PROD_ARCHIVED_001',
+    httpStatus: 404,
+    devMessage:
+      'Este producto fue eliminado: no se puede abrir, editar ni cambiar de estado.',
+  },
+  PROD_ARCHIVE_VIA_DELETE_001: {
+    code: 'PROD_ARCHIVE_VIA_DELETE_001',
+    httpStatus: 400,
+    devMessage:
+      'Un producto solo se elimina (archiva) con la opción Eliminar: así se da de baja su inventario y queda registrado.',
   },
   PROD_BULK_INITIAL_LOAD_ACK_001: {
     code: 'PROD_BULK_INITIAL_LOAD_ACK_001',
@@ -3223,6 +3272,15 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Cannot modify invoice in current state',
   },
+  // QUI-1114 — a DIAN-rejected invoice only accepts corrections that keep the
+  // amount charged (acquirer data, codes, descriptions); anything else is
+  // void + re-invoice.
+  INVOICING_REJECTED_CORRECTION_001: {
+    code: 'INVOICING_REJECTED_CORRECTION_001',
+    httpStatus: 400,
+    devMessage:
+      'A rejected invoice only accepts acquirer, code and description corrections',
+  },
   INVOICING_RESOLUTION_001: {
     code: 'INVOICING_RESOLUTION_001',
     httpStatus: 400,
@@ -4720,7 +4778,7 @@ export const ErrorCodes = {
     code: 'PAYROLL_WHT_REG_001',
     httpStatus: 409,
     devMessage:
-      'Esta nómina se aprobó antes de que Vendix registrara la retención en la fuente de la nómina. Antes de marcarla como pagada, tu contador debe usar «Regularizar retención» en el detalle de la nómina.',
+      'Esta nómina se aprobó antes de que Vendix registrara la retención en la fuente de la nómina. Antes de marcarla como pagada, tu contador debe usar «Regularizar retención»: en la tienda, desde el detalle de la nómina; en la organización, desde Nómina › Nóminas, en el aviso «Retención por regularizar».',
   },
   /** QUI-1125 · DT-88: regularization requested on a run that does not need it. */
   PAYROLL_WHT_REG_002: {
@@ -4863,17 +4921,17 @@ export const ErrorCodes = {
   ACC_FIND_001: {
     code: 'ACC_FIND_001',
     httpStatus: 404,
-    devMessage: 'Account not found',
+    devMessage: 'La cuenta no existe en el plan de cuentas.',
   },
   ACC_FIND_002: {
     code: 'ACC_FIND_002',
     httpStatus: 404,
-    devMessage: 'Journal entry not found',
+    devMessage: 'No encontramos ese asiento contable.',
   },
   ACC_FIND_003: {
     code: 'ACC_FIND_003',
     httpStatus: 404,
-    devMessage: 'Fiscal period not found',
+    devMessage: 'No encontramos ese periodo fiscal.',
   },
   ACC_ENTRY_FAILURE_NOT_FOUND: {
     code: 'ACC_ENTRY_FAILURE_NOT_FOUND',
@@ -4884,7 +4942,7 @@ export const ErrorCodes = {
   ACC_VALIDATE_001: {
     code: 'ACC_VALIDATE_001',
     httpStatus: 400,
-    devMessage: 'Accounting validation failed',
+    devMessage: 'Los datos contables no son válidos. Revisa el formulario.',
   },
   ACC_SOURCE_DOC_001: {
     code: 'ACC_SOURCE_DOC_001',
@@ -4898,20 +4956,45 @@ export const ErrorCodes = {
     devMessage:
       'No encontramos ese documento en esta tienda. Vuelve a la lista y ábrelo de nuevo.',
   },
+  // QUI-1112 (FQ7): mapeos, PUC y asientos manuales con mensajes claros.
+  ACC_MAPPING_001: {
+    code: 'ACC_MAPPING_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta elegida no se puede usar en un mapeo: elige una cuenta auxiliar activa (las cuentas de agrupación no reciben asientos).',
+  },
+  ACC_MAPPING_002: {
+    code: 'ACC_MAPPING_002',
+    httpStatus: 400,
+    devMessage: 'El concepto del mapeo no existe en el catálogo.',
+  },
+  ACC_ACCOUNT_CODE_LOCKED: {
+    code: 'ACC_ACCOUNT_CODE_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'No se puede cambiar el código de una cuenta que ya tiene movimientos contables. Puedes cambiar su nombre, o desactivarla y crear una cuenta nueva con el código que necesitas.',
+  },
+  ACC_NOTE_CONCEPT_REQUIRED: {
+    code: 'ACC_NOTE_CONCEPT_REQUIRED',
+    httpStatus: 400,
+    devMessage:
+      'Una nota de contabilidad (asiento sin documento origen) necesita un concepto que explique el ajuste.',
+    field: 'description',
+  },
   ACC_VALIDATE_002: {
     code: 'ACC_VALIDATE_002',
     httpStatus: 400,
-    devMessage: 'Invalid date range',
+    devMessage: 'El rango de fechas no es válido.',
   },
   ACC_CONFLICT_001: {
     code: 'ACC_CONFLICT_001',
     httpStatus: 409,
-    devMessage: 'Accounting resource conflict',
+    devMessage: 'La operación contable choca con datos existentes.',
   },
   ACC_PERM_001: {
     code: 'ACC_PERM_001',
     httpStatus: 403,
-    devMessage: 'Access denied to accounting resource',
+    devMessage: 'No tienes permiso para este recurso contable.',
   },
   CHART_ALREADY_SEEDED: {
     code: 'CHART_ALREADY_SEEDED',
@@ -5630,6 +5713,19 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Una de las reglas del concepto no es válida.',
   },
+  // FF3 (QUI-1110): copiar la configuración de otro año.
+  EXOGENOUS_COPY_SAME_YEAR: {
+    code: 'EXOGENOUS_COPY_SAME_YEAR',
+    httpStatus: 422,
+    devMessage:
+      'Elige un año de origen distinto al año que estás configurando.',
+  },
+  EXOGENOUS_COPY_SOURCE_EMPTY: {
+    code: 'EXOGENOUS_COPY_SOURCE_EMPTY',
+    httpStatus: 404,
+    devMessage:
+      'El año de origen no tiene formatos configurados para copiar.',
+  },
   EXOGENOUS_FISCAL_ENTITY_MISSING: {
     code: 'EXOGENOUS_FISCAL_ENTITY_MISSING',
     httpStatus: 409,
@@ -5658,6 +5754,13 @@ export const ErrorCodes = {
     code: 'WHT_LATE_NOT_FOUND',
     httpStatus: 404,
     devMessage: 'No encontramos esa retención pendiente.',
+  },
+  /** QUI-1142 — la retención tardía es de otra tienda de la organización. */
+  WHT_LATE_OTHER_STORE: {
+    code: 'WHT_LATE_OTHER_STORE',
+    httpStatus: 403,
+    devMessage:
+      'Esta retención pendiente es de una compra de otra tienda: solo esa tienda puede resolverla.',
   },
   WHT_LATE_ALREADY_RESOLVED: {
     code: 'WHT_LATE_ALREADY_RESOLVED',
@@ -5961,6 +6064,12 @@ export const ErrorCodes = {
     devMessage:
       'Partial deliveries are not enabled on dispatch routes; payment must be total (delivered) or the stop must be rejected/released',
   },
+  DISPATCH_ROUTE_PARTIAL_INVALID: {
+    code: 'DISPATCH_ROUTE_PARTIAL_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'Invalid partial delivery payload (items, quantities, disposition or collection mode)',
+  },
   DISPATCH_ROUTE_STOP_ALREADY_PAID: {
     code: 'DISPATCH_ROUTE_STOP_ALREADY_PAID',
     httpStatus: 400,
@@ -6042,6 +6151,15 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'A customer return dispatch note requires related_dispatch_id pointing to the original outbound dispatch',
+  },
+  // QUI-1127 fase 2 — the return cannot be reused for a free replacement
+  // (not from a partial stop, collected only the delivered part, voided, or
+  // already replaced) or a replacement draft edit tried to charge money.
+  DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED: {
+    code: 'DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED',
+    httpStatus: 400,
+    devMessage:
+      'The customer return cannot be reused for a no-charge replacement shipment',
   },
   DISPATCH_NOTE_RECEIPT_REQUIRES_SUPPLIER: {
     code: 'DISPATCH_NOTE_RECEIPT_REQUIRES_SUPPLIER',
@@ -7489,6 +7607,8 @@ export const ErrorCodes = {
   SERVICE_PLAN_032: { code: 'SERVICE_PLAN_032', httpStatus: 400, devMessage: 'Este plan se paga en el checkout de la tienda con sus personas y fecha, no por el pedido de WhatsApp.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
   SERVICE_BOOKING_PAST_DATE_001: { code: 'SERVICE_BOOKING_PAST_DATE_001', httpStatus: 400, devMessage: 'La fecha de la reserva no puede ser anterior a hoy.' },
+  // QUI-966: still racing after the write retries — a coded 409 the frontend can tell apart.
+  SERVICE_BOOKING_CONCURRENCY_001: { code: 'SERVICE_BOOKING_CONCURRENCY_001', httpStatus: 409, devMessage: 'Muchas reservas se están creando al mismo tiempo para este horario: vuelve a intentar.' },
   // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
   SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },
@@ -8261,6 +8381,33 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage:
       'Este producto se usa como insumo en una receta, así que no admite variantes. Quítalo de las recetas que lo consumen antes de variantizarlo.',
+  },
+  /**
+   * QUI-432: in restaurants a combo's components are its kitchen recipe and
+   * are edited only from Recetas (recipes permissions + restaurant gate), never
+   * through `combo_items` on the product endpoints.
+   */
+  COMBO_ITEMS_MANAGED_BY_RECIPES: {
+    code: 'COMBO_ITEMS_MANAGED_BY_RECIPES',
+    httpStatus: 422,
+    devMessage:
+      'En restaurante los productos de un combo se arman desde Recetas: combo_items no se acepta en el producto.',
+  },
+  /** QUI-432: a combo can only include active products. */
+  COMBO_COMPONENT_INACTIVE: {
+    code: 'COMBO_COMPONENT_INACTIVE',
+    httpStatus: 422,
+    devMessage: 'Un producto incluido en el combo no está activo.',
+  },
+  /**
+   * QUI-432: a component that requires serial numbers would be consumed by
+   * automatic FIFO when the combo is sold, so it cannot be part of a combo.
+   */
+  COMBO_COMPONENT_REQUIRES_SERIAL: {
+    code: 'COMBO_COMPONENT_REQUIRES_SERIAL',
+    httpStatus: 422,
+    devMessage:
+      'Un producto que exige número de serie no puede incluirse en un combo.',
   },
   /**
    * Recetas por variante (yield variantizado): si el producto tiene variantes,
@@ -9065,6 +9212,15 @@ export const ErrorCodes = {
       'The expected cash amount changed after the client read it; refresh the summary before closing',
   },
 
+  // QUI-1171 — «Cierre de caja ciego»: con el ajuste activo el servidor no
+  // entrega el resumen ni el esperado de una sesión abierta al navegador.
+  CASH_SESSION_BLIND_CLOSE_001: {
+    code: 'CASH_SESSION_BLIND_CLOSE_001',
+    httpStatus: 403,
+    devMessage:
+      'Blind cash close is enabled: the cash summary of an open session is not available',
+  },
+
   // QUI-920 — guardia transaccional al cerrar caja con órdenes pendientes.
   CASH_SESSION_PENDING_001: {
     code: 'CASH_SESSION_PENDING_001',
@@ -9703,6 +9859,62 @@ export const ErrorCodes = {
     code: 'CRM_CAMPAIGN_007',
     httpStatus: 400,
     devMessage: 'La fecha de programación debe ser futura.',
+  },
+  // QUI-1133: una campaña prediseñada no se envía ella misma; se lanza.
+  CRM_CAMPAIGN_008: {
+    code: 'CRM_CAMPAIGN_008',
+    httpStatus: 409,
+    devMessage:
+      'Esta campaña está prediseñada: elige los segmentos y lánzala desde «Lanzar campaña».',
+  },
+  // QUI-1133: un envío necesita al menos un segmento.
+  CRM_CAMPAIGN_009: {
+    code: 'CRM_CAMPAIGN_009',
+    httpStatus: 422,
+    devMessage: 'Elige al menos un segmento para la campaña.',
+  },
+
+  // Plantillas de WhatsApp (QUI-1132).
+  CRM_WA_TEMPLATE_001: {
+    code: 'CRM_WA_TEMPLATE_001',
+    httpStatus: 404,
+    devMessage: 'La plantilla no existe.',
+  },
+  CRM_WA_TEMPLATE_002: {
+    code: 'CRM_WA_TEMPLATE_002',
+    httpStatus: 422,
+    devMessage: 'Conecta el canal de WhatsApp de la tienda para crear plantillas.',
+  },
+  CRM_WA_TEMPLATE_003: {
+    code: 'CRM_WA_TEMPLATE_003',
+    httpStatus: 409,
+    devMessage: 'Ya existe una plantilla con ese nombre e idioma.',
+  },
+  CRM_WA_TEMPLATE_004: {
+    code: 'CRM_WA_TEMPLATE_004',
+    httpStatus: 409,
+    devMessage: 'La plantilla no está en un estado que permita esta acción.',
+  },
+  // `details.issues` lleva la lista de `WaTemplateIssue`.
+  CRM_WA_TEMPLATE_005: {
+    code: 'CRM_WA_TEMPLATE_005',
+    httpStatus: 400,
+    devMessage: 'La plantilla no cumple los límites de Meta.',
+  },
+  CRM_WA_TEMPLATE_006: {
+    code: 'CRM_WA_TEMPLATE_006',
+    httpStatus: 400,
+    devMessage: 'Meta rechazó la plantilla.',
+  },
+  CRM_WA_TEMPLATE_007: {
+    code: 'CRM_WA_TEMPLATE_007',
+    httpStatus: 400,
+    devMessage: 'Los datos de la plantilla no son válidos.',
+  },
+  CRM_WA_TEMPLATE_008: {
+    code: 'CRM_WA_TEMPLATE_008',
+    httpStatus: 502,
+    devMessage: 'No se pudo comunicar con Meta. Intenta de nuevo.',
   },
 
   // CRM Landing (QUI-719): fallo al encolar el job en BullMQ.

@@ -33,6 +33,7 @@ import {
   OrgPayrollOpsService,
   OrgPayrollRun,
   OrgPayrollRunCreate,
+  OrgWithholdingsPendingRun,
 } from '../services/org-payroll-ops.service';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -99,6 +100,49 @@ type RunAction = 'calculate' | 'approve' | 'mark-paid' | 'cancel' | 'send';
 
       @if (errorMessage(); as msg) {
         <app-alert-banner variant="danger" heading="No se pudo cargar la nómina">{{ msg }}</app-alert-banner>
+      }
+
+      <!-- QUI-1144: runs of every store blocked until their withholding is regularized (QUI-1125). -->
+      @if (pendingWithholdings().length) {
+        <app-alert-banner
+          variant="warning"
+          heading="Retención por regularizar ({{ pendingWithholdings().length }})"
+          class="block mb-3"
+          data-testid="org-withholdings-pending"
+        >
+          <p class="text-sm">
+            Estas nóminas se aprobaron antes de que Vendix registrara la retención en la fuente de la nómina, así que su
+            retención no está en la declaración de retenciones. Tu contador la registra una sola vez con
+            «Regularizar retención» (igual que desde la tienda); después las que están por pagar se pueden marcar como pagadas.
+            No cambia el pago ni los asientos contables y queda registro de quién lo hizo.
+          </p>
+          <ul class="mt-2 flex flex-col gap-2">
+            @for (run of pendingWithholdings(); track run.id) {
+              <li class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+                <span class="text-sm">
+                  <span class="font-semibold">{{ run.payroll_number }}</span>
+                  · {{ run.store?.name || 'Organización' }} · {{ formatPeriod(run) }} · {{ statusLabel(run.status) }}
+                  · Retención {{ formatMoney(run.total_retention) }}
+                </span>
+                @if (run.withholdings_cutoff_unverifiable) {
+                  <span class="text-xs text-text-secondary">
+                    No se puede verificar el corte de retención; contacta a soporte.
+                  </span>
+                } @else if (canManage()) {
+                  <app-button
+                    variant="primary"
+                    size="sm"
+                    [loading]="regularizingId() === run.id"
+                    [disabled]="regularizingId() !== null"
+                    (clicked)="regularize(run)"
+                  >
+                    Regularizar retención
+                  </app-button>
+                }
+              </li>
+            }
+          </ul>
+        </app-alert-banner>
       }
 
       <app-card [responsive]="true" [padding]="false">
@@ -172,6 +216,39 @@ type RunAction = 'calculate' | 'approve' | 'mark-paid' | 'cancel' | 'send';
               {{ formatPeriod(run) }} · {{ run.store?.name || 'Organización' }} · {{ statusLabel(run.status) }}
             </p>
           </div>
+
+          @if (run.withholdings_regularization_required) {
+            <app-alert-banner
+              variant="warning"
+              [heading]="run.status === 'paid'
+                ? 'La retención de esta nómina pagada no está registrada'
+                : 'Esta nómina necesita regularizar su retención antes de pagarse'"
+              class="block mt-3"
+            >
+              <p class="text-sm">
+                Se aprobó antes de que Vendix registrara la retención en la fuente de la nómina. Tu contador la registra
+                una sola vez con «Regularizar retención»; no cambia el pago ni los asientos contables.
+              </p>
+              @if (canManage()) {
+                <div class="mt-2">
+                  <app-button
+                    variant="primary"
+                    size="sm"
+                    [loading]="regularizingId() === run.id"
+                    [disabled]="regularizingId() !== null"
+                    (clicked)="regularize(run)"
+                  >
+                    Regularizar retención
+                  </app-button>
+                </div>
+              }
+            </app-alert-banner>
+          }
+          @if (run.withholdings_cutoff_unverifiable) {
+            <app-alert-banner variant="danger" heading="No se puede verificar el corte de retención" class="block mt-3">
+              Contacta a soporte. Mientras tanto esta nómina no se puede marcar como pagada ni regularizar su retención.
+            </app-alert-banner>
+          }
 
           @if (run.store_breakdown; as breakdown) {
             @if (breakdown.pending.length) {
@@ -258,12 +335,23 @@ export class OrgPayrollRunsComponent {
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly createOpen = signal(false);
+  /** QUI-1144: runs of every store whose withholding must be regularized. */
+  readonly pendingWithholdings = signal<OrgWithholdingsPendingRun[]>([]);
+  readonly regularizingId = signal<number | null>(null);
 
   readonly canCreate = computed(() => this.auth.hasPermission('organization:payroll:runs:create'));
   readonly canManage = computed(() => this.auth.hasPermission('organization:payroll:runs:manage'));
   readonly requiresStore = computed(() => this.auth.fiscalScope() === 'STORE');
   readonly totalNet = computed(() =>
     this.runs().reduce((sum, run) => sum + Number(run.total_net_pay ?? 0), 0),
+  );
+  readonly pendingIds = computed(
+    () =>
+      new Set(
+        this.pendingWithholdings()
+          .filter((run) => run.withholdings_regularization_required)
+          .map((run) => run.id),
+      ),
   );
   readonly hasActiveFilters = computed(
     () => !!this.searchTerm() || Object.values(this.filterValues()).some((v) => v !== '' && v != null),
@@ -348,6 +436,13 @@ export class OrgPayrollRunsComponent {
       act('Aprobar', 'check', 'approve', ['calculated']),
       act('Transmitir a la DIAN', 'send', 'send', ['approved', 'paid']),
       act('Marcar pagada', 'banknote', 'mark-paid', ['approved', 'sent', 'accepted']),
+      {
+        label: 'Regularizar retención',
+        icon: 'receipt',
+        variant: 'primary',
+        show: (row: OrgPayrollRun) => this.pendingIds().has(row.id),
+        action: (row: OrgPayrollRun) => void this.regularize(row),
+      },
       act('Cancelar', 'x', 'cancel', ['draft', 'calculated', 'approved']),
     ];
   });
@@ -377,11 +472,58 @@ export class OrgPayrollRunsComponent {
     return STATUS_LABELS[status] ?? status;
   }
 
-  formatPeriod(run: OrgPayrollRun): string {
+  formatPeriod(run: Pick<OrgPayrollRun, 'period_start' | 'period_end'>): string {
     return `${formatDateOnlyUTC(run.period_start)} - ${formatDateOnlyUTC(run.period_end)}`;
   }
 
+  /** QUI-1144: refreshes «Retención por regularizar» (all stores, or the filtered one). */
+  loadPendingWithholdings(): void {
+    this.api
+      .listWithholdingsPending({ store_id: this.filterValues()['store_id'] as string | undefined })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.pendingWithholdings.set(res.data ?? []),
+        error: () => this.pendingWithholdings.set([]),
+      });
+  }
+
+  /**
+   * QUI-1144: «Regularizar retención» from the organization, with the same
+   * confirmation and optional note as the store detail.
+   */
+  async regularize(run: Pick<OrgPayrollRun, 'id' | 'payroll_number'>): Promise<void> {
+    const note = await this.dialog.prompt({
+      title: 'Regularizar retención',
+      message:
+        `Se registrará una sola vez la retención en la fuente de la nómina ${run.payroll_number} ` +
+        'para que llegue a la declaración de retenciones. No cambia el pago ni los asientos contables.',
+      label: 'Nota (opcional)',
+      placeholder: 'p. ej. revisado con el contador',
+      maxLength: 500,
+      confirmText: 'Sí, registrar la retención',
+      cancelText: 'No, volver',
+    });
+    if (note === undefined) return;
+    this.regularizingId.set(run.id);
+    this.api
+      .regularizeWithholdings(run.id, note)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.regularizingId.set(null);
+          this.toast.success('Retención regularizada. Ya puedes marcar la nómina como pagada.');
+          this.load();
+          if (this.selected()?.id === run.id) this.refreshSelected(run.id, null);
+        },
+        error: (err) => {
+          this.regularizingId.set(null);
+          this.toast.error(this.errors.humanize(err, 'No se pudo regularizar la retención.'));
+        },
+      });
+  }
+
   load(): void {
+    this.loadPendingWithholdings();
     this.loading.set(true);
     this.errorMessage.set(null);
     const { page, limit } = this.pagination();

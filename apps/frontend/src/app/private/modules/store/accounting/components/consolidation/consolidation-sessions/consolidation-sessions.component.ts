@@ -118,7 +118,7 @@ import { SessionCreateModalComponent } from '../session-create-modal/session-cre
             [cardConfig]="card_config"
             [actions]="table_actions"
             [loading]="loading()"
-            emptyMessage="No se encontraron sesiones de consolidacion"
+            emptyMessage="No se encontraron sesiones de consolidación"
             emptyIcon="layers"
             (rowClick)="onRowClick($event)"
           ></app-responsive-data-view>

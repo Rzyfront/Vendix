@@ -51,6 +51,8 @@ const CONTROLLERS = [
       'POST :id/mark-paid': [`${R}:manage`],
       'POST :id/cancel': [`${R}:manage`],
       'POST :id/send': [`${R}:manage`],
+      'GET withholdings-pending': [`${R}:read`],
+      'POST :id/regularize-withholdings': [`${R}:manage`],
     },
   },
   {

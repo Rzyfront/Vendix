@@ -1,0 +1,108 @@
+import { Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsInt,
+  IsNotEmpty,
+  IsObject,
+  IsOptional,
+  Min,
+  IsString,
+  MaxLength,
+} from 'class-validator';
+
+/** Hard cap so a pasted template cannot bloat the row (≈ 512 KB). */
+export const EMAIL_TEMPLATE_HTML_MAX_LENGTH = 512_000;
+
+/** The MJML source of a visual design may weigh up to 500 KB. */
+export const EMAIL_TEMPLATE_MJML_MAX_LENGTH = 500_000;
+
+export class CreateEmailTemplateDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  name: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  subject: string;
+
+  @IsString()
+  @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
+  body_html: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
+  body_text?: string;
+
+  /** Visual design `{ mjml, project? }`; validated by the service. */
+  @IsOptional()
+  @IsObject()
+  design_json?: { mjml: string; project?: Record<string, unknown> };
+}
+
+export class UpdateEmailTemplateDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  subject?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
+  body_html?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
+  body_text?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  is_active?: boolean;
+
+  /** Visual design `{ mjml, project? }`; validated by the service. */
+  @IsOptional()
+  @IsObject()
+  design_json?: { mjml: string; project?: Record<string, unknown> };
+}
+
+export class PreviewEmailTemplateDto {
+  @IsString()
+  @MaxLength(255)
+  subject: string;
+
+  @IsString()
+  @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
+  body_html: string;
+
+  /** Real customer of the store whose data fills the tokens. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  customer_id?: number;
+}
+
+export class TestSendEmailTemplateDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  customer_id?: number;
+}
+
+export class QueryEmailTemplatesDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+}

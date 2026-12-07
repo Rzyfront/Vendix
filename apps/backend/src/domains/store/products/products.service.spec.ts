@@ -442,6 +442,21 @@ describe('ProductsService', () => {
       store_id: 1,
     };
 
+    // QUI-1097: un producto nunca nace archivado (eliminado).
+    it('rechaza crear un producto archivado con PROD_ARCHIVE_VIA_DELETE_001', async () => {
+      await expect(
+        service.create({
+          ...createProductDto,
+          state: ProductState.ARCHIVED,
+        } as CreateProductDto),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          error_code: 'PROD_ARCHIVE_VIA_DELETE_001',
+        }),
+      });
+      expect(mockPrismaService.products.create).not.toHaveBeenCalled();
+    });
+
     it('should create a product successfully', async () => {
       const expectedProduct = {
         id: 1,
@@ -1600,6 +1615,47 @@ describe('ProductsService', () => {
       expect(pos.data.map((p: any) => p.variant_count)).toEqual([0, 3, 0]);
     });
 
+    it('QUI-432: el POS muestra un combo con los combos que alcanzan sus productos incluidos (agotado si falta uno)', async () => {
+      const rows = [
+        { id: 10, name: 'Combo A', stock_levels: [], track_inventory: false, is_combo: true, _count: {} },
+        { id: 11, name: 'Combo B', stock_levels: [], track_inventory: false, is_combo: true, _count: {} },
+        { id: 12, name: 'Vaso', track_inventory: true, _count: {},
+          stock_levels: [{ product_variant_id: null, quantity_available: 5 }] },
+      ];
+      mockPrismaService.products.findMany.mockResolvedValue(rows);
+      mockPrismaService.products.count.mockResolvedValue(rows.length);
+      mockPrismaService.stores.findUnique.mockResolvedValue({ default_location_id: 1 });
+      const item = (id: number, name: string, quantity: number) => ({
+        component_product_id: id, quantity, waste_percent: 0, waste_mode: 'percent', waste_absolute: 0,
+        component_product: { id, name, track_inventory: true, is_batch_produced: false },
+      });
+      const raw = {
+        stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+        products: { findMany: jest.fn().mockResolvedValue([{ id: 10 }, { id: 11 }]) },
+        recipes: { findMany: jest.fn().mockResolvedValue([
+          { product_id: 10, yield_quantity: 1, waste_percent: 0, items: [item(12, 'Vaso', 2)] },
+          { product_id: 11, yield_quantity: 1, waste_percent: 0, items: [item(13, 'Licuadora', 1)] },
+        ]) },
+        stock_levels: { findMany: jest.fn().mockResolvedValue([
+          { product_id: 12, quantity_available: 5 },
+        ]) },
+      };
+      (mockPrismaService as any).withoutScope = jest.fn().mockReturnValue(raw);
+
+      try {
+        const pos = await service.findAll({ page: 1, limit: 10, pos_optimized: true });
+        const byId = new Map(pos.data.map((p: any) => [p.id, p]));
+        expect(byId.get(10)).toMatchObject({
+          available_stock: 2, is_available: true, effective_track_inventory: true, track_inventory: false,
+        });
+        expect(byId.get(11)).toMatchObject({ available_stock: 0, is_available: false });
+        // A regular product keeps its own stock.
+        expect(byId.get(12)).toMatchObject({ available_stock: 5, is_available: true });
+      } finally {
+        delete (mockPrismaService as any).withoutScope;
+      }
+    });
+
     describe('exclude_plans — el editor de pedidos del POS no lista planes (SERVICE_PLAN_030)', () => {
       // Positive form (not a NOT block): a normal service has a NULL
       // service_pricing_type and must keep showing.
@@ -1801,6 +1857,21 @@ describe('ProductsService', () => {
       await expect(service.findOne(999)).rejects.toThrow(VendixHttpException);
     });
 
+    // QUI-1097: abrir por URL un producto eliminado dice que fue eliminado.
+    it('un producto archivado de la tienda responde PROD_ARCHIVED_001 (no PROD_FIND_001)', async () => {
+      mockPrismaService.products.findFirst.mockImplementation(({ where }) =>
+        Promise.resolve(where.state === ProductState.ARCHIVED ? { id: 5 } : null),
+      );
+
+      await expect(service.findOne(5)).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'PROD_ARCHIVED_001' }),
+      });
+      expect(mockPrismaService.products.findFirst).toHaveBeenLastCalledWith({
+        where: { id: 5, state: ProductState.ARCHIVED, store_id: 1 },
+        select: { id: true },
+      });
+    });
+
     // The edit form patches both fields from this read: a missing one shows "No es un
     // alquiler" / minutes, and saving the form would silently overwrite the stored value.
     it('returns the rental pricing mode and the duration unit of a station service', async () => {
@@ -1880,10 +1951,101 @@ describe('ProductsService', () => {
       });
     });
 
-    // QUI-1069 — archivar desde Editar respondía 404 PROD_FIND_001 aunque el
-    // archivado quedaba guardado: la relectura final usaba findOne(), que
-    // oculta los archivados.
-    describe('archivar desde Editar (QUI-1069)', () => {
+    // QUI-1119 — borrar el SKU y guardar decía "guardado" pero no lo borraba.
+    describe('borrar el SKU (QUI-1119)', () => {
+      const existing = {
+        id: 1,
+        store_id: 1,
+        name: 'Camisa',
+        sku: 'ABC-001',
+        base_price: 99.99,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+
+      beforeEach(() => {
+        mockPrismaService.$transaction.mockImplementation((callback) =>
+          callback(mockPrismaService),
+        );
+        mockPrismaService.products.findFirst.mockResolvedValue(existing);
+        mockPrismaService.products.update.mockResolvedValue({
+          ...existing,
+          sku: null,
+        });
+      });
+
+      it("sku '' sin variantes: guarda null (no '') y no busca duplicados", async () => {
+        mockPrismaService.product_variants.count.mockResolvedValue(0);
+
+        await service.update(1, { sku: '' } as UpdateProductDto);
+
+        expect(mockPrismaService.products.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: expect.objectContaining({ sku: null }),
+        });
+        const skuLookups = mockPrismaService.products.findFirst.mock.calls
+          .map(([args]) => args?.where)
+          .filter((where) => where && 'sku' in where);
+        expect(skuLookups).toHaveLength(0);
+      });
+
+      it('sku solo espacios: también se guarda null', async () => {
+        mockPrismaService.product_variants.count.mockResolvedValue(0);
+
+        await service.update(1, { sku: '   ' } as UpdateProductDto);
+
+        expect(mockPrismaService.products.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: expect.objectContaining({ sku: null }),
+        });
+      });
+
+      it('con variantes existentes: rechaza con PROD_VALIDATE_002 y no guarda', async () => {
+        mockPrismaService.product_variants.count.mockResolvedValue(2);
+
+        await expect(
+          service.update(1, { sku: '' } as UpdateProductDto),
+        ).rejects.toMatchObject({ errorCode: 'PROD_VALIDATE_002' });
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+      });
+
+      it('con variantes en el payload: rechaza aunque el producto tenía SKU', async () => {
+        await expect(
+          service.update(1, {
+            sku: '',
+            variants: [{ sku: 'ABC-001-R', price_override: 10 }],
+          } as unknown as UpdateProductDto),
+        ).rejects.toMatchObject({ errorCode: 'PROD_VALIDATE_002' });
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+      });
+
+      it('sin sku en el payload: no toca el SKU guardado', async () => {
+        await service.update(1, { name: 'Camisa azul' } as UpdateProductDto);
+
+        const data = mockPrismaService.products.update.mock.calls[0][0].data;
+        expect(data).not.toHaveProperty('sku');
+      });
+
+      it('cambiar el SKU por otro valor sigue guardándolo', async () => {
+        mockPrismaService.products.findFirst.mockImplementation(({ where }) =>
+          Promise.resolve(where?.sku ? null : existing),
+        );
+
+        await service.update(1, { sku: 'XYZ-002' } as UpdateProductDto);
+
+        expect(mockPrismaService.products.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: expect.objectContaining({ sku: 'XYZ-002' }),
+        });
+      });
+    });
+
+    // QUI-1097 — «Archivado» = eliminado (soft delete): archivar solo por
+    // `remove()` y un archivado nunca vuelve a otro estado.
+    describe('archivado = eliminado (QUI-1097)', () => {
       const existing = {
         id: 1,
         store_id: 1,
@@ -1902,26 +2064,55 @@ describe('ProductsService', () => {
         );
       });
 
-      it('devuelve el producto archivado en vez de lanzar PROD_FIND_001', async () => {
-        const archived = { ...existing, state: ProductState.ARCHIVED };
-        // 1.ª lectura: guardia de existencia (no archivado). 2.ª: relectura
-        // final; la BD real ya no lo devolvería si filtrara archivados.
-        mockPrismaService.products.findFirst.mockImplementation(({ where }) =>
-          Promise.resolve(where.state ? existing : archived),
-        );
-        mockPrismaService.products.update.mockResolvedValue(archived);
+      it('rechaza archivar desde update con PROD_ARCHIVE_VIA_DELETE_001 y no escribe', async () => {
+        mockPrismaService.products.findFirst.mockResolvedValue(existing);
 
-        const result = await service.update(1, {
-          state: ProductState.ARCHIVED,
-        } as UpdateProductDto);
+        await expect(
+          service.update(1, { state: ProductState.ARCHIVED } as UpdateProductDto),
+        ).rejects.toMatchObject({
+          response: expect.objectContaining({
+            error_code: 'PROD_ARCHIVE_VIA_DELETE_001',
+          }),
+        });
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+      });
 
-        expect(result).toEqual(
-          expect.objectContaining({ id: 1, state: ProductState.ARCHIVED }),
-        );
-        // La relectura no filtra por estado pero conserva el alcance de tienda.
-        expect(mockPrismaService.products.findFirst).toHaveBeenLastCalledWith({
-          where: { id: 1, store_id: 1 },
-          include: expect.any(Object),
+      it.each([ProductState.ACTIVE, ProductState.INACTIVE])(
+        'un producto archivado no pasa a %s: PROD_ARCHIVED_001 y no escribe',
+        async (target) => {
+          // La guardia (no archivado) no lo encuentra; la segunda lectura sí
+          // lo ve archivado en la misma tienda.
+          mockPrismaService.products.findFirst.mockImplementation(({ where }) =>
+            Promise.resolve(
+              where.state === ProductState.ARCHIVED
+                ? { id: 1 }
+                : null,
+            ),
+          );
+
+          await expect(
+            service.update(1, { state: target } as UpdateProductDto),
+          ).rejects.toMatchObject({
+            response: expect.objectContaining({
+              error_code: 'PROD_ARCHIVED_001',
+              message: 'Este producto fue eliminado: no se puede abrir, editar ni cambiar de estado.',
+            }),
+          });
+          expect(mockPrismaService.products.findFirst).toHaveBeenLastCalledWith({
+            where: { id: 1, state: ProductState.ARCHIVED, store_id: 1 },
+            select: { id: true },
+          });
+          expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it('un id que no existe sigue respondiendo PROD_FIND_001', async () => {
+        mockPrismaService.products.findFirst.mockResolvedValue(null);
+
+        await expect(
+          service.update(999, { name: 'X' } as UpdateProductDto),
+        ).rejects.toMatchObject({
+          response: expect.objectContaining({ error_code: 'PROD_FIND_001' }),
         });
       });
 
@@ -2048,13 +2239,15 @@ describe('ProductsService', () => {
         expect(mockPrismaService.products.update).not.toHaveBeenCalled();
       });
 
+      // QUI-1097: archivar desde Editar ya no existe; se rechaza antes de
+      // mirar reservas (archivar solo por `remove()`).
       it('archivar desde Editar con reservas: sigue bloqueado', async () => {
         const thrown = await rejection({
           state: ProductState.ARCHIVED,
         } as UpdateProductDto);
 
         expect(thrown.errorCode).toBe(
-          ErrorCodes.PROD_HAS_RESERVATIONS_001.code,
+          ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001.code,
         );
         expect(mockPrismaService.products.update).not.toHaveBeenCalled();
       });

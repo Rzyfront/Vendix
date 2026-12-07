@@ -146,6 +146,24 @@ describe('buildOrderItemStateChips — todos los estados a la vez (P1-2)', () =>
     ).toEqual(['Producción']);
   });
 
+  it('QUI-1014: los chips de destino son neutros; solo los estados llevan color', () => {
+    const variants = (destination: 'kds' | 'production' | 'stock') =>
+      buildOrderItemStateChips(input({ destination }))
+        .filter((c) => c.kind === 'destination')
+        .map((c) => c.variant);
+    expect(variants('kds')).toEqual(['neutral']);
+    expect(variants('production')).toEqual(['neutral']);
+    expect(variants('stock')).toEqual(['neutral']);
+    // El estado de la OP sí trae su color (ámbar = en producción).
+    const chips = buildOrderItemStateChips(
+      input({
+        destination: 'production',
+        production: { number: 'OP-1', status: 'in_progress', statusText: 'En producción', variant: 'warning' },
+      }),
+    );
+    expect(chips.find((c) => c.kind === 'production')?.variant).toBe('warning');
+  });
+
   it('cocina física: «Cocina (KDS) · …» con su comanda (develop nombraba el destino y el estado)', () => {
     const [chip] = buildOrderItemStateChips(
       input({

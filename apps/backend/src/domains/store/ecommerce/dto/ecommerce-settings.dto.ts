@@ -15,6 +15,8 @@ import {
   IsUrl,
   Matches,
   ValidateIf,
+  Max,
+  ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -413,6 +415,54 @@ export class EcommerceCartDto {
 }
 
 /**
+ * Venta cruzada antes de pagar (QUI-1138): «¿Se te olvidó algo?».
+ */
+export class EcommerceCrossSellDto {
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Suggest products before payment. Absent ⇒ off.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiPropertyOptional({
+    example: '¿Se te olvidó algo?',
+    description: 'Step title. Empty ⇒ default title.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80, {
+    message: 'El título de la venta cruzada no puede superar los 80 caracteres',
+  })
+  title?: string;
+
+  @ApiPropertyOptional({ example: [12, 15], description: 'Suggested products' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsInt({ each: true })
+  product_ids?: number[];
+
+  @ApiPropertyOptional({ example: [3], description: 'Suggested categories' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  category_ids?: number[];
+
+  @ApiPropertyOptional({
+    example: 6,
+    description: 'Max products shown (1-12). Absent ⇒ 6.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  max_items?: number;
+}
+
+/**
  * DTO para la configuración del checkout
  */
 export class EcommerceCheckoutDto {
@@ -495,6 +545,15 @@ export class EcommerceCheckoutDto {
   @IsOptional()
   @IsBoolean()
   require_payment_receipt?: boolean;
+
+  @ApiPropertyOptional({
+    type: () => EcommerceCrossSellDto,
+    description: 'Cross-sell step before payment (QUI-1138)',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EcommerceCrossSellDto)
+  cross_sell?: EcommerceCrossSellDto;
 }
 
 /**

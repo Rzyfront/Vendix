@@ -28,6 +28,7 @@ import {
   SelectorOption,
   IconComponent,
   ToastService,
+  DialogService,
 } from '../../../../../../shared/components/index';
 import { ImageSourceModalComponent } from '../../../../../../shared/components/image-source-modal/image-source-modal.component';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
@@ -41,6 +42,10 @@ import {
   createStoreSlugFieldState,
   storeSlugAvailabilityValidator,
 } from '../../../../../../shared/utils/store-slug-availability.validator';
+import {
+  confirmStoreSlugChange,
+  detectStoreSlugChange,
+} from '../../../../../../shared/utils/store-slug-change-confirm';
 import { OrganizationStoresService } from '../../services/organization-stores.service';
 
 /**
@@ -294,6 +299,7 @@ export class StoreEditModalComponent {
   private imageUploadService = inject(ImageUploadService);
   private storesService = inject(OrganizationStoresService);
   private toastService = inject(ToastService);
+  private dialogService = inject(DialogService);
   private destroyRef = inject(DestroyRef);
 
   readonly isOpen = input(false);
@@ -488,8 +494,28 @@ export class StoreEditModalComponent {
     this.cancel.emit();
   }
 
-  onSubmit(): void {
+  async onSubmit(): Promise<void> {
     if (this.editForm.valid) {
+      // QUI-1149 — a slug change is confirmed with its impact first.
+      // «Cancelar» puts the saved slug back and keeps the modal open with the
+      // rest of the edits.
+      const slugChange = detectStoreSlugChange(
+        this.editForm.get('slug')?.value,
+        this.store()?.slug,
+      );
+      if (slugChange) {
+        const accepted = await confirmStoreSlugChange(
+          this.dialogService,
+          slugChange,
+        );
+        if (!accepted) {
+          const slugControl = this.editForm.get('slug')!;
+          slugControl.setValue(slugChange.from);
+          slugControl.markAsPristine();
+          return;
+        }
+      }
+
       const formVal = this.editForm.value;
       const addrVal = formVal.address;
       // Only the keys of StoreAddressPayload, which are what the backend reads.

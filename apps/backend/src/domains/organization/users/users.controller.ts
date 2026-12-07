@@ -17,7 +17,7 @@ import { Request } from 'express';
 import { UsersService } from './users.service';
 import {
   CreateUserDto,
-  UpdateUserDto,
+  UpdateOrganizationUserDto,
   UserQueryDto,
   UsersDashboardDto,
   AdminResetPasswordDto,
@@ -53,6 +53,10 @@ export class UsersController {
       // A taken username must reach the form as a real 409 with its code so
       // the username field can be flagged (instead of a 2xx error envelope).
       if (error?.errorCode === ErrorCodes.USER_USERNAME_TAKEN.code) throw error;
+      // A store of another organization is a real 404 (no 2xx envelope).
+      if (error?.errorCode === ErrorCodes.ORG_USER_STORE_001.code) throw error;
+      // An organization other than the caller's is a real 404 too.
+      if (error?.errorCode === ErrorCodes.ORG_USER_ORG_001.code) throw error;
       return this.responseService.error(
         error.message || 'Error al crear el usuario',
         error.response?.message || error.message,
@@ -177,24 +181,17 @@ export class UsersController {
   @Permissions('organization:users:update')
   async update(
     @Param('id', ParseIntPipe) id: number,
-    @Body() updateUserDto: UpdateUserDto,
+    @Body() updateUserDto: UpdateOrganizationUserDto,
   ) {
-    try {
-      const result = await this.usersService.update(id, updateUserDto);
-      return this.responseService.updated(
-        result,
-        'Usuario actualizado exitosamente',
-      );
-    } catch (error) {
-      // A taken username must reach the form as a real 409 with its code so
-      // the username field can be flagged (instead of a 2xx error envelope).
-      if (error?.errorCode === ErrorCodes.USER_USERNAME_TAKEN.code) throw error;
-      return this.responseService.error(
-        error.message || 'Error al actualizar el usuario',
-        error.response?.message || error.message,
-        error.status || 400,
-      );
-    }
+    // QUI-577: no catch that echoes `error.message` in a 2xx envelope. The
+    // global filter keeps typed errors (e.g. a taken username → 409 with its
+    // code) and turns raw Prisma errors into a safe message, so the server
+    // path and schema never reach the client.
+    const result = await this.usersService.update(id, updateUserDto);
+    return this.responseService.updated(
+      result,
+      'Usuario actualizado exitosamente',
+    );
   }
 
   @Delete(':id')
@@ -369,6 +366,13 @@ export class UsersController {
         'Configuración de usuario actualizada exitosamente',
       );
     } catch (error) {
+      // A user or store of another organization is a real 404.
+      if (
+        error?.errorCode === ErrorCodes.ORG_USER_STORE_001.code ||
+        error?.errorCode === ErrorCodes.ORG_USER_001.code
+      ) {
+        throw error;
+      }
       return this.responseService.error(
         error.message || 'Error al actualizar la configuración del usuario',
         error.response?.message || error.message,

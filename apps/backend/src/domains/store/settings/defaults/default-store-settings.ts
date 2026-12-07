@@ -177,6 +177,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         auto_create_default_register: true,
         require_closing_count: true,
         track_non_cash_payments: true,
+        blind_close: false,
       },
       // `enabled` se OMITE a propósito: sin valor la tienda resuelve por
       // industria (restaurante=true, resto=false). Un `enabled` aquí lo
@@ -279,6 +280,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         marketing_promotions: true,
         marketing_coupons: true,
         marketing_anuncios: true,
+        marketing_email_templates: true,
         marketing_social_sales: true,
 
         // Analíticas
@@ -564,6 +566,17 @@ export function getDefaultStoreSettings(): StoreSettings {
         { minutes_before: 1440, enabled: true, notify_staff: true, notify_customer: true },
         { minutes_before: 120, enabled: true, notify_staff: true, notify_customer: false },
       ],
+      cancellation_policy: {
+        mode: 'refund_all',
+        percent: null,
+        fixed_amount: null,
+        tax_category_id: null,
+        refund_destination: 'original_payment',
+        retain_within_hours: null,
+        show_on_ticket: false,
+        show_online: false,
+        customer_notice: null,
+      },
     },
 
     // Adiciones de producto - apagadas por defecto. `allow_online` (QUI-1005)

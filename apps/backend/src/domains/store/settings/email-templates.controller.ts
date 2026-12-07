@@ -14,6 +14,8 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
+import { ErrorCodes } from '../../../common/errors/error-codes';
 
 @Controller('store/email-templates')
 @UseGuards(PermissionsGuard)
@@ -30,8 +32,10 @@ export class EmailTemplatesController {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     // Get store-specific templates
+    // QUI-1131: library templates (`kind = 'library'`) belong to Marketing →
+    // Plantillas de correo, not to the automatic-email overrides.
     const storeTemplates = await this.prisma.email_templates.findMany({
-      where: { store_id },
+      where: { store_id, kind: 'event' },
       orderBy: { event_type: 'asc' },
     });
 
@@ -73,11 +77,19 @@ export class EmailTemplatesController {
       variables?: any;
     },
   ) {
+    // QUI-1131: `library_*` keys belong to Marketing → Plantillas de correo.
+    // Creating an event override with that key would collide with the
+    // library row on (store_id, event_type) and fail with a 500.
+    if (eventType.startsWith('library_')) {
+      throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND);
+    }
+
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
 
+    // QUI-1131: never touch Marketing → Plantillas de correo rows here.
     const existing = await this.prisma.email_templates.findFirst({
-      where: { event_type: eventType },
+      where: { event_type: eventType, kind: 'event' },
     });
 
     let result;
@@ -114,8 +126,9 @@ export class EmailTemplatesController {
   @Delete(':eventType')
   @Permissions('store:settings:write')
   async delete(@Param('eventType') eventType: string) {
+    // QUI-1131: never touch Marketing → Plantillas de correo rows here.
     const existing = await this.prisma.email_templates.findFirst({
-      where: { event_type: eventType },
+      where: { event_type: eventType, kind: 'event' },
     });
 
     if (existing) {

@@ -176,6 +176,21 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
           findUnique: jest.fn().mockResolvedValue({ total_amount: 500000 }),
           update: jest.fn().mockResolvedValue({}),
         },
+        purchase_order_payment_allocations: {
+          createMany: jest.fn().mockResolvedValue({ count: 0 }),
+        },
+        purchase_order_payment_schedules: {
+          update: jest.fn().mockResolvedValue({}),
+        },
+        ap_payment_schedules: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findUnique: jest
+            .fn()
+            .mockImplementation(({ where }: any) =>
+              Promise.resolve({ id: where.id, amount: 250000, status: 'scheduled' }),
+            ),
+          update: jest.fn().mockResolvedValue({}),
+        },
       };
       const prisma = {
         ...noGoverningFlow(),
@@ -191,7 +206,8 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
 
       await runAsStoreAdmin(() => service.registerPayment(60, dto as never, 7));
 
-      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      // 1.º el bloqueo de la orden; 2.º las cuotas del plan (QUI-1087).
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
       expect(rawSql(tx.$queryRaw.mock.calls[0])).toContain(
         'FROM purchase_orders WHERE id = ? FOR NO KEY UPDATE',
       );
@@ -199,6 +215,116 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
       expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
         tx.accounts_payable.update.mock.invocationCallOrder[0],
       );
+    });
+
+    describe('QUI-1087 (D12): el pago se aplica a la cuota más antigua', () => {
+      const plan = () => [
+        {
+          id: 1,
+          scheduled_date: new Date('2026-11-01T00:00:00Z'),
+          amount: 250000,
+          paid_amount: 0,
+          status: 'materialized',
+          ap_payment_schedule_id: 900,
+        },
+        {
+          id: 2,
+          scheduled_date: new Date('2026-12-01T00:00:00Z'),
+          amount: 250000,
+          paid_amount: 0,
+          status: 'materialized',
+          ap_payment_schedule_id: 901,
+        },
+      ];
+      const withPlan = (rows: any[]) => {
+        const built = build2({ source_type: 'purchase_order', source_id: 503 });
+        built.tx.$queryRaw
+          .mockResolvedValueOnce([]) // bloqueo de la orden
+          .mockResolvedValueOnce(rows); // cuotas FOR UPDATE
+        return built;
+      };
+      const pay = (service: AccountsPayableService, amount: number) =>
+        runAsStoreAdmin(() =>
+          service.registerPayment(60, { amount, payment_method: 'transfer' } as never, 7),
+        );
+
+      it('salda la cuota pendiente más antigua y deja el vínculo pago ↔ cuota en el pago de la OC', async () => {
+        const { tx, service } = withPlan(plan());
+
+        await pay(service, 250000);
+
+        expect(rawSql(tx.$queryRaw.mock.calls[1])).toContain(
+          'FROM purchase_order_payment_schedules WHERE purchase_order_id = ? ORDER BY scheduled_date ASC, id ASC FOR UPDATE',
+        );
+        expect(tx.$queryRaw.mock.calls[1][1]).toBe(503);
+        expect(tx.purchase_order_payment_allocations.createMany).toHaveBeenCalledWith({
+          data: [{ purchase_order_payment_id: 77, payment_schedule_id: 1, amount: 250000 }],
+        });
+        expect(tx.purchase_order_payment_schedules.update).toHaveBeenCalledTimes(1);
+        expect(tx.purchase_order_payment_schedules.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: { paid_amount: 250000, status: 'paid' },
+        });
+        // La cuota de CxP enlazada queda procesada: CxP y OC coinciden.
+        expect(tx.ap_payment_schedules.update).toHaveBeenCalledTimes(1);
+        const apUpdate = tx.ap_payment_schedules.update.mock.calls[0][0];
+        expect(apUpdate.where).toEqual({ id: 900 });
+        expect(apUpdate.data).toMatchObject({ paid_amount: 250000, status: 'processed' });
+      });
+
+      it('lo que sobra pasa a la cuota siguiente como abono parcial', async () => {
+        const { tx, service } = withPlan(plan());
+
+        await pay(service, 300000);
+
+        expect(tx.purchase_order_payment_allocations.createMany).toHaveBeenCalledWith({
+          data: [
+            { purchase_order_payment_id: 77, payment_schedule_id: 1, amount: 250000 },
+            { purchase_order_payment_id: 77, payment_schedule_id: 2, amount: 50000 },
+          ],
+        });
+        expect(tx.purchase_order_payment_schedules.update).toHaveBeenCalledWith({
+          where: { id: 2 },
+          data: { paid_amount: 50000, status: 'partial' },
+        });
+        const apUpdates = tx.ap_payment_schedules.update.mock.calls.map((c: any[]) => c[0]);
+        expect(apUpdates[1]).toEqual({ where: { id: 901 }, data: { paid_amount: 50000 } });
+      });
+
+      it('una cuota con abono previo recibe primero lo que le falta; la pagada no recibe nada', async () => {
+        const rows: any[] = plan();
+        rows[0].paid_amount = 200000;
+        rows[0].status = 'partial';
+        rows.unshift({
+          id: 9,
+          scheduled_date: new Date('2026-10-01T00:00:00Z'),
+          amount: 100000,
+          paid_amount: 100000,
+          status: 'paid',
+          ap_payment_schedule_id: 899,
+        });
+        const { tx, service } = withPlan(rows);
+
+        await pay(service, 100000);
+
+        expect(tx.purchase_order_payment_allocations.createMany).toHaveBeenCalledWith({
+          data: [
+            { purchase_order_payment_id: 77, payment_schedule_id: 1, amount: 50000 },
+            { purchase_order_payment_id: 77, payment_schedule_id: 2, amount: 50000 },
+          ],
+        });
+      });
+
+      it('una OC sin plan de cuotas registra el pago igual que hoy, sin vínculos', async () => {
+        const { tx, service } = withPlan([]);
+
+        await pay(service, 100000);
+
+        expect(tx.purchase_order_payment_allocations.createMany).not.toHaveBeenCalled();
+        expect(tx.ap_payment_schedules.update).not.toHaveBeenCalled();
+        expect(tx.purchase_order_payments.create).toHaveBeenCalledTimes(1);
+        expect(tx.accounts_payable.update).toHaveBeenCalled();
+      });
     });
 
     it('una CxP manual no bloquea ninguna orden', async () => {

@@ -46,6 +46,7 @@ import {
 } from '../../constants/dispatch-note.constants';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 import { AssignRouteModalComponent } from '../assign-route-modal/assign-route-modal.component';
+import { InvoiceModalComponent } from '../invoice-modal/invoice-modal.component';
 import {
   DispatchNote,
   DispatchNoteStatus,
@@ -56,6 +57,18 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
+import {
+  canCloseWithoutCollection,
+  canCollectAndClose,
+  CLOSE_ERROR,
+  CLOSE_LABEL,
+  CLOSE_MESSAGE,
+  CLOSE_SUCCESS,
+  COLLECT_AND_CLOSE_ERROR,
+  COLLECT_AND_CLOSE_LABEL,
+  COLLECT_AND_CLOSE_SUCCESS,
+} from '../../utils/dispatch-collection.util';
+import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
 @Component({
   selector: 'app-dispatch-note-list',
@@ -69,6 +82,7 @@ import { extractApiError } from '../../../../../../shared/utils/http-error.util'
     EmptyStateComponent,
     CardComponent,
     AssignRouteModalComponent,
+    InvoiceModalComponent,
   ],
   templateUrl: './dispatch-note-list.component.html',
   styleUrls: ['./dispatch-note-list.component.scss'],
@@ -95,6 +109,9 @@ export class DispatchNoteListComponent {
   // Assign-route modal state
   readonly showAssignModal = signal(false);
   readonly assignTargetNote = signal<DispatchNote | null>(null);
+  /** «Cobrar y cerrar»: same modal as the detail (amount + link to the order). */
+  readonly showCollectModal = signal(false);
+  readonly collectTargetNote = signal<DispatchNote | null>(null);
 
   // Pagination
   readonly filters = signal<{ page: number; limit: number }>({ page: 1, limit: 10 });
@@ -118,7 +135,7 @@ export class DispatchNoteListComponent {
         { value: 'confirmed', label: 'Confirmada' },
         { value: 'delivered', label: 'Entregada' },
         { value: 'received', label: 'Recibida' },
-        { value: 'invoiced', label: 'Facturada' },
+        { value: 'invoiced', label: 'Cerrada' },
         { value: 'voided', label: 'Anulada' },
       ],
     },
@@ -204,7 +221,7 @@ export class DispatchNoteListComponent {
   table_columns: TableColumn[] = [
     {
       key: 'dispatch_number',
-      label: 'No. Remision',
+      label: 'No. Remisión',
       sortable: true,
       width: '130px',
       priority: 1,
@@ -329,11 +346,18 @@ export class DispatchNoteListComponent {
         !this.activeRoute(dn) && ['draft', 'confirmed'].includes(dn.status),
     },
     {
-      label: 'Facturar',
-      icon: 'file-plus',
+      label: COLLECT_AND_CLOSE_LABEL,
+      icon: 'hand-coins',
       action: (dn: DispatchNote) => this.invoiceDispatchNote(dn),
       variant: 'primary',
-      show: (dn: DispatchNote) => dn.status === 'delivered',
+      show: (dn: DispatchNote) => canCollectAndClose(dn),
+    },
+    {
+      label: CLOSE_LABEL,
+      icon: 'circle-check',
+      action: (dn: DispatchNote) => this.invoiceDispatchNote(dn),
+      variant: 'primary',
+      show: (dn: DispatchNote) => canCloseWithoutCollection(dn),
     },
     {
       label: 'Imprimir',
@@ -535,16 +559,16 @@ export class DispatchNoteListComponent {
 
   getEmptyStateDescription(): string {
     if (this.hasFilters) {
-      return 'Intenta ajustar tus filtros para ver mas resultados';
+      return 'Intenta ajustar tus filtros para ver más resultados';
     }
-    return 'Comienza creando tu primera remision para despachar productos.';
+    return 'Comienza creando tu primera remisión para despachar productos.';
   }
 
   // Actions
   async confirmDispatchNote(dn: DispatchNote): Promise<void> {
     const confirmed = await this.dialogService.confirm({
-      title: 'Confirmar Remision',
-      message: `Confirmar la remision ${dn.dispatch_number}?`,
+      title: 'Confirmar Remisión',
+      message: `Confirmar la remisión ${dn.dispatch_number}?`,
       confirmText: 'Confirmar',
       cancelText: 'Volver',
     });
@@ -555,10 +579,10 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision confirmada');
+          this.toastService.success('Remisión confirmada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al confirmar la remision'),
+        error: () => this.toastService.error('Error al confirmar la remisión'),
       });
   }
 
@@ -569,7 +593,7 @@ export class DispatchNoteListComponent {
     const hasRoute = !!this.activeRoute(dn);
     const title = hasRoute ? 'Marcar como Entregada' : 'Entregar sin ruta';
     const message = hasRoute
-      ? `Marcar la remision ${dn.dispatch_number} como entregada?`
+      ? `Marcar la remisión ${dn.dispatch_number} como entregada?`
       : `Vas a entregar la remisión ${dn.dispatch_number} directamente, sin ruta. Esta acción no se puede deshacer: la mercancía sale de bodega, se descuenta el stock y se registra el costo de venta (COGS). ¿Continuar?`;
     const cancelText = hasRoute ? 'Volver' : 'Cancelar';
     const confirmVariant = hasRoute ? undefined : ('danger' as const);
@@ -614,10 +638,10 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision marcada como entregada');
+          this.toastService.success('Remisión marcada como entregada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al entregar la remision'),
+        error: () => this.toastService.error('Error al entregar la remisión'),
       });
   }
 
@@ -643,32 +667,69 @@ export class DispatchNoteListComponent {
   }
 
   async invoiceDispatchNote(dn: DispatchNote): Promise<void> {
-    const confirmed = await this.dialogService.confirm({
-      title: 'Facturar Remision',
-      message: `Generar factura para la remision ${dn.dispatch_number}?`,
-      confirmText: 'Facturar',
-      cancelText: 'Volver',
-    });
-    if (!confirmed) return;
-
+    if (canCloseWithoutCollection(dn)) {
+      const confirmed = await this.dialogService.confirm({
+        title: `${CLOSE_LABEL} ${dn.dispatch_number}`,
+        message: CLOSE_MESSAGE,
+        confirmText: CLOSE_LABEL,
+        cancelText: 'Volver',
+      });
+      if (confirmed) this.runInvoice(dn.id, true);
+      return;
+    }
+    // «Cobrar y cerrar» opens the detail modal with the fresh remisión: items,
+    // up-to-date pending balance and the link to the order.
     this.dispatchNotesService
-      .invoice(dn.id)
+      .getDispatchNote(dn.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (fresh) => {
+          if (!canCollectAndClose(fresh)) {
+            this.toastService.warning('La remisión ya no tiene saldo por cobrar.');
+            this.loadDispatchNotes();
+            return;
+          }
+          this.collectTargetNote.set(fresh);
+          this.showCollectModal.set(true);
+        },
+        error: (err) =>
+          this.toastService.error(extractApiError(err).message || COLLECT_AND_CLOSE_ERROR),
+      });
+  }
+
+  onCollectModalOpenChange(open: boolean): void {
+    this.showCollectModal.set(open);
+    if (!open) this.collectTargetNote.set(null);
+  }
+
+  /** The user confirmed «Cobrar y cerrar» in the modal. */
+  onCollectConfirmed(): void {
+    const dn = this.collectTargetNote();
+    this.onCollectModalOpenChange(false);
+    if (dn) this.runInvoice(dn.id, false);
+  }
+
+  private runInvoice(id: number, closeOnly: boolean): void {
+    this.dispatchNotesService
+      .invoice(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Factura generada exitosamente');
+          this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);
           this.loadDispatchNotes();
         },
-        // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.
+        // QUI-893 B3: "Abre tu caja para registrar pagos." / cuentas divididas.
         error: (err) =>
-          this.toastService.error(extractApiError(err).message || 'Error al facturar la remision'),
+          this.toastService.error(
+            extractApiError(err).message || (closeOnly ? CLOSE_ERROR : COLLECT_AND_CLOSE_ERROR),
+          ),
       });
   }
 
   async voidDispatchNote(dn: DispatchNote): Promise<void> {
     const confirmed = await this.dialogService.confirm({
-      title: 'Anular Remision',
-      message: `Anular la remision ${dn.dispatch_number}? Esta accion no se puede deshacer.`,
+      title: 'Anular Remisión',
+      message: `Anular la remisión ${dn.dispatch_number}? Esta acción no se puede deshacer.`,
       confirmText: 'Anular',
       cancelText: 'Volver',
       confirmVariant: 'danger',
@@ -680,17 +741,17 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision anulada');
+          this.toastService.success('Remisión anulada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al anular la remision'),
+        error: () => this.toastService.error('Error al anular la remisión'),
       });
   }
 
   async deleteDispatchNote(dn: DispatchNote): Promise<void> {
     const confirmed = await this.dialogService.confirm({
-      title: 'Eliminar Remision',
-      message: `Eliminar la remision ${dn.dispatch_number}? Esta accion no se puede deshacer.`,
+      title: 'Eliminar Remisión',
+      message: `Eliminar la remisión ${dn.dispatch_number}? Esta acción no se puede deshacer.`,
       confirmText: 'Eliminar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
@@ -702,10 +763,10 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision eliminada');
+          this.toastService.success('Remisión eliminada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al eliminar la remision'),
+        error: () => this.toastService.error('Error al eliminar la remisión'),
       });
   }
 
@@ -735,9 +796,7 @@ export class DispatchNoteListComponent {
     if (!dn.dispatch_route_stops || dn.dispatch_route_stops.length === 0) {
       return null;
     }
-    const active = dn.dispatch_route_stops.find(
-      (s) => s.status !== 'released',
-    );
+    const active = dn.dispatch_route_stops.find(isActiveRouteStop);
     if (!active || !active.route) return null;
     return {
       stop_id: active.id,

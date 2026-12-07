@@ -28,6 +28,10 @@ export interface Booking {
   created_at: string;
   updated_at: string;
   customer?: { id: number; first_name: string; last_name: string; email: string; phone?: string };
+  /** Contact typed at a guest booking (no session); shown before the profile's data, never copied onto it. */
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
   /** null/absent for a station-only booking (QUI-1167). */
   product?: null | { id: number; name: string; service_duration_minutes?: number; image_url?: string; base_price?: number; is_consultation?: boolean; requires_station?: boolean; booking_mode?: string };
   product_variant?: { id: number; name?: string; sku?: string };
@@ -152,6 +156,8 @@ export interface DepositDecisionInput {
   request_id: string;
   refund_method?: DepositRefundMethod;
   store_payment_method_id?: number;
+  /** Retain only this part (retain); absent = all. The rest stays as the customer's credit. */
+  retain_amount?: number;
   new_date?: string;
   new_start_time?: string;
   new_end_time?: string;
@@ -275,19 +281,6 @@ export interface BookingQuery {
   date_to?: string;
   sort_by?: string;
   sort_order?: 'asc' | 'desc';
-}
-
-/** QUI-1167: body of `POST /store/reservations` for a station marked «Usar sin servicio» (no product, order or price). */
-export interface CreateStationOnlyBookingDto {
-  station_id: number;
-  date: string;
-  start_time: string;
-  end_time: string;
-  end_date?: string;
-  customer_id?: number;
-  provider_id?: number;
-  notes?: string;
-  channel?: string;
 }
 
 export interface CreateBookingDto {

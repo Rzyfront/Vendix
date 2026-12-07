@@ -1,5 +1,6 @@
 import {
   isPlatformPermission,
+  isSuperadminPermission,
   seedPermissionsAndRoles,
 } from '../../../prisma/seeds/permissions-roles.seed';
 import {
@@ -9,6 +10,7 @@ import {
 import {
   PLATFORM_CRM_LINK_PERMISSIONS,
   PLATFORM_PERMISSION_PREFIX,
+  SUPERADMIN_PERMISSION_PREFIX,
 } from '../../common/constants/platform-permissions.constant';
 
 /**
@@ -156,6 +158,75 @@ describe('Vendix Platform · seed de permisos platform:*', () => {
     }
     expect(isPlatformPermission('store:customers:read')).toBe(false);
     expect(isPlatformPermission('superadmin:stores:read')).toBe(false);
+  });
+});
+
+/**
+ * QUI-771: los permisos del súper administrador (`superadmin:*`) nacen como
+ * permisos de SISTEMA. Esa marca es la barrera de `organization/roles`
+ * (ORG_PERM_001) que impide que un rol de una organización cliente los reciba.
+ *
+ * Como dueño de la plataforma Vendix, quiero que ningún rol de una organización
+ * cliente pueda recibir permisos del súper administrador, para que un comercio
+ * no obtenga acceso a funciones de la plataforma.
+ *
+ * El seed buscaba `super_admin` (con guion bajo) y el prefijo real es
+ * `superadmin:`, así que los creaba con la marca en false.
+ */
+describe('QUI-771 · seed de permisos superadmin:*', () => {
+  let logSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => logSpy.mockRestore());
+
+  it('creates every superadmin:* permission as a system permission', async () => {
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as any);
+
+    const superadmin = fake.permissions.filter((p) =>
+      String(p.name).startsWith(SUPERADMIN_PERMISSION_PREFIX),
+    );
+    expect(superadmin.length).toBeGreaterThan(0);
+    expect(
+      superadmin
+        .filter((p) => p.is_system_permission !== true)
+        .map((p) => p.name),
+    ).toEqual([]);
+  });
+
+  it('keeps tenant permissions as non-system permissions', async () => {
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as any);
+
+    const flagOf = (name: string) =>
+      fake.permissions.find((p) => p.name === name)?.is_system_permission;
+    expect(flagOf('auth.register.owner')).toBe(false);
+    expect(flagOf('store:customers:read')).toBe(false);
+  });
+
+  it('grants superadmin:* to super_admin only among the shared system roles', async () => {
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as any);
+
+    const holders = fake.roles
+      .filter((r) => r.organization_id == null)
+      .filter((r) =>
+        fake
+          .permissionNamesOf(r.name)
+          .some((name) => isSuperadminPermission(name)),
+      )
+      .map((r) => r.name);
+    expect(holders).toEqual(['super_admin']);
+  });
+
+  it('keeps the seed prefix and the backend constant in agreement', () => {
+    expect(SUPERADMIN_PERMISSION_PREFIX).toBe('superadmin:');
+    expect(isSuperadminPermission('superadmin:stores:read')).toBe(true);
+    expect(isSuperadminPermission('store:customers:read')).toBe(false);
+    expect(isSuperadminPermission('platform:crm_link:read')).toBe(false);
   });
 });
 

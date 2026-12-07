@@ -1950,7 +1950,7 @@ export class PlatformInvoiceCreateComponent implements OnInit {
         },
         error: () => {
           this.toast.error(
-            `No se pudo cargar la configuracion del perfil «${p.name}».`,
+            `No se pudo cargar la configuración del perfil «${p.name}».`,
             'Error',
           );
         },

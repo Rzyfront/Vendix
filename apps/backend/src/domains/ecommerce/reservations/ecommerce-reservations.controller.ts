@@ -33,6 +33,7 @@ import {
   CheckInDto,
 } from '../../store/reservations/dto';
 import { CreateEcommerceBookingDto } from './dto/create-ecommerce-booking.dto';
+import { GuestBookingDto } from './dto/guest-booking.dto';
 import { HoldBookingDto } from './dto/hold-booking.dto';
 import { GuestBookingService } from './guest-booking.service';
 
@@ -512,9 +513,12 @@ export class EcommerceReservationsController {
         'Para reservar a domicilio debes iniciar sesión. Elige "En el establecimiento".',
       );
     }
-    const customerId =
-      sessionCustomerId ??
-      (await this.guestBooking.resolveCustomerId(dto.guest));
+    // QUI-1095: a guest is only looked up here; a new one is created by the
+    // booking once its slot is validated (see `guestBookingCustomer`).
+    const { customerId, createCustomer } = await this.guestBookingCustomer(
+      sessionCustomerId,
+      dto.guest,
+    );
 
     // Appointment redesign phase 2 — gating per-product para
     // `service_location_type = 'home'`. Si el cliente eligió "En mi
@@ -555,7 +559,8 @@ export class EcommerceReservationsController {
       pax_adults: dto.pax_adults,
       pax_children: dto.pax_children,
       departure_id: dto.departure_id,
-    }, { storefrontDirect: true });
+    }, { storefrontDirect: true, ...(createCustomer ? { createCustomer } : {}) });
+    if (isGuest) await this.guestBooking.recordContact(booking.id, dto.guest);
 
     return {
       success: true,
@@ -569,9 +574,10 @@ export class EcommerceReservationsController {
   async holdBooking(@Req() req: any, @Body() dto: HoldBookingDto) {
     const sessionCustomerId: number | undefined = req.user?.id;
     const isGuest = !sessionCustomerId;
-    const customerId =
-      sessionCustomerId ??
-      (await this.guestBooking.resolveCustomerId(dto.guest));
+    const { customerId, createCustomer } = await this.guestBookingCustomer(
+      sessionCustomerId,
+      dto.guest,
+    );
 
     const hold = await this.reservationsService.hold({
       customer_id: customerId,
@@ -587,9 +593,30 @@ export class EcommerceReservationsController {
       pax_children: dto.pax_children,
       departure_id: dto.departure_id,
       prepay_amount: dto.prepay_amount,
-    });
+    }, createCustomer ? { createCustomer } : {});
+    if (isGuest) await this.guestBooking.recordContact(hold.id, dto.guest);
 
     return { success: true, data: isGuest ? toGuestBookingView(hold) : hold };
+  }
+
+  /**
+   * QUI-1095 — who owns a storefront booking, without writing anything yet:
+   * the session customer, or the existing customer of this store with the
+   * guest's email. A new guest has no id: `createCustomer` is handed to the
+   * reservations service, which runs it only after every slot check passed,
+   * so a refused booking leaves no guest customer behind.
+   */
+  private async guestBookingCustomer(
+    sessionCustomerId: number | undefined,
+    guest: GuestBookingDto | undefined,
+  ): Promise<{ customerId: number | undefined; createCustomer?: () => Promise<number> }> {
+    if (sessionCustomerId) return { customerId: sessionCustomerId };
+    const existingId = await this.guestBooking.findCustomerId(guest);
+    if (existingId != null) return { customerId: existingId };
+    return {
+      customerId: undefined,
+      createCustomer: () => this.guestBooking.createCustomerId(guest),
+    };
   }
 
   @Post(':id/confirm-hold')

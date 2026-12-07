@@ -176,7 +176,7 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
             @if (expense()?.state === 'pending') {
               <app-file-upload-dropzone
                 label="Subir comprobante"
-                helperText="Imagenes o PDF"
+                helperText="Imágenes o PDF"
                 accept="image/*,application/pdf"
                 (fileSelected)="onFileSelected($event)"
                 (fileRemoved)="onFileRemoved()"

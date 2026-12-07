@@ -669,6 +669,53 @@ describe('VexDesignChatPanelComponent (F4)', () => {
       }),
     );
   });
+
+  it('QUI-1132: con otro transport y copy habla con ese backend, sin fotos ni textos de apps', () => {
+    const waDraft = {
+      design: { name: '', language: 'es', category: 'MARKETING', header: null, body: { text: '', examples: [] }, footer: null, buttons: [] },
+      variable_bindings: { header: '', body: [], buttons: [] },
+    };
+    const transport = jasmine.createSpyObj('WaTransport', ['createStreamIntent', 'streamDesign', 'discardLast', 'resetConversation']);
+    transport.createStreamIntent.and.returnValue(
+      of({ conversation_id: 9, stream_id: 's-9', draft: waDraft, history_depth: 0, can_discard: false }),
+    );
+    transport.streamDesign.and.returnValue(stream$.asObservable());
+
+    fixture.componentRef.setInput('kind', 'new');
+    fixture.componentRef.setInput('draft', waDraft);
+    fixture.componentRef.setInput('transport', transport);
+    fixture.componentRef.setInput('allowPhotos', false);
+    fixture.componentRef.setInput('copy', { ideas: ['Una plantilla de confirmación'], emptyTitle: 'Cuéntale a Vex qué mensaje quieres enviar' });
+    fixture.detectChanges();
+
+    expect(el().querySelector('[data-testid="vex-design-attach"]')).toBeNull();
+    expect(el().textContent).toContain('Cuéntale a Vex qué mensaje quieres enviar');
+    expect(fixture.componentInstance.suggestions()).toEqual(['Una plantilla de confirmación']);
+
+    fixture.componentInstance.sendPrompt('Una plantilla de confirmación');
+    fixture.detectChanges();
+
+    expect(transport.createStreamIntent).toHaveBeenCalledWith('new', jasmine.objectContaining({ draft: waDraft }));
+    expect(chatService.createStreamIntent).not.toHaveBeenCalled();
+    expect(transport.streamDesign).toHaveBeenCalledWith('new', 9, 's-9');
+
+    stream$.next({
+      type: 'design_draft',
+      app_kind: 'wa_template:new',
+      op: 'apply',
+      document: { ...waDraft, design: { ...waDraft.design, name: 'confirmacion' } },
+      summary: 'Confirmación de pedido',
+      touched_block_id: null,
+      history_depth: 1,
+      can_discard: true,
+    } as VexDesignStreamChunk);
+    stream$.next({ type: 'done' });
+    fixture.detectChanges();
+
+    const apply = el().querySelector('[data-testid="vex-design-apply"]') as HTMLButtonElement | null;
+    expect(el().querySelector('[data-testid="vex-design-proposal-summary"]')?.textContent).toContain('Confirmación de pedido');
+    expect(apply).toBeTruthy();
+  });
 });
 
 

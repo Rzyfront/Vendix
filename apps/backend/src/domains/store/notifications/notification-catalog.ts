@@ -37,7 +37,9 @@ export type NotificationGroupKey =
   | 'credit'
   | 'accounts_payable'
   | 'restaurant'
-  | 'lodging';
+  | 'lodging'
+  | 'dispatch'
+  | 'fiscal';
 
 export interface NotificationGroup {
   key: NotificationGroupKey;
@@ -71,6 +73,8 @@ export const NOTIFICATION_GROUPS: readonly NotificationGroup[] = [
   { key: 'accounts_payable', label: 'Cuentas por pagar' },
   { key: 'restaurant', label: 'Restaurante' },
   { key: 'lodging', label: 'Hotelería' },
+  { key: 'dispatch', label: 'Rutas de despacho' },
+  { key: 'fiscal', label: 'Facturación electrónica' },
 ];
 
 /** Dispositivo encendido, correo apagado (D1). */
@@ -255,6 +259,34 @@ export const NOTIFICATION_CATALOG: readonly NotificationCatalogEntry[] = [
     'lodging',
     'Renovación del RNT',
     'Cada marzo, para renovar el Registro Nacional de Turismo antes del 31.',
+  ),
+
+  // ── Rutas de despacho: aviso personal a quien puede ver Rutas ─────────────
+  personal(
+    'dispatch_route_overdue',
+    'dispatch',
+    'Ruta pendiente de cierre',
+    'Una vez al día, a la hora del resumen diario de la tienda, por cada ruta que sigue en Borrador, Despachada o En ruta después de su fecha planeada.',
+  ),
+
+  // ── Alertas fiscales (QUI-1083, `FiscalAlertsJob`) ────────────────────────
+  broadcast(
+    'certificate_expiry_fiscal',
+    'fiscal',
+    'Certificado digital por vencer',
+    'Cuando al certificado de firma de la DIAN le quedan 30 días o menos, o ya venció.',
+  ),
+  broadcast(
+    'resolution_range_low_fiscal',
+    'fiscal',
+    'Numeración por agotarse',
+    'Cuando a una resolución de numeración le queda el 10 % o menos de su rango autorizado.',
+  ),
+  broadcast(
+    'onboarding_stale_fiscal',
+    'fiscal',
+    'Activación de facturación sin avanzar',
+    'Cuando la activación de la facturación electrónica lleva varios días hábiles sin avanzar.',
   ),
 ];
 

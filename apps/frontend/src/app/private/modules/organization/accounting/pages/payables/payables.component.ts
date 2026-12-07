@@ -19,12 +19,17 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { OrgCarteraService } from '../../services/org-cartera.service';
+import { carteraOriginLabel } from '../../../../store/accounting/components/shared/cartera-origin.label';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   AccountPayable,
   ApQueryParams,
   CarteraDashboard,
+  ApBankExportResult,
 } from '../../../../store/accounting/interfaces/cartera.interface';
+import { bankExportSummary, downloadBankExport } from '../../../../store/accounting/utils/ap-bank-export.util';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
   CardComponent,
@@ -86,7 +91,7 @@ import type {
         <app-stats
           title="Vencido"
           [value]="formatted_total_overdue()"
-          smallText="Requiere atencion"
+          smallText="Requiere atención"
           iconName="alert-triangle"
           iconBgColor="bg-red-100"
           iconColor="text-red-500"
@@ -95,7 +100,7 @@ import type {
         <app-stats
           title="Programado"
           [value]="formatted_scheduled()"
-          smallText="Proximo a vencer"
+          smallText="Próximo a vencer"
           iconName="calendar-clock"
           iconBgColor="bg-amber-100"
           iconColor="text-amber-500"
@@ -137,6 +142,7 @@ import type {
                 [filterValues]="filter_values()"
                 [actions]="dropdown_actions"
                 [isLoading]="is_loading()"
+                (actionClick)="onDropdownAction($event)"
                 (filterChange)="onFilterChange($event)"
                 (clearAllFilters)="onClearFilters()"
               ></app-options-dropdown>
@@ -200,12 +206,12 @@ import type {
                 <p class="text-sm">{{ d.supplier?.email || '—' }}</p>
               </div>
               <div>
-                <p class="text-xs text-text-secondary">Telefono</p>
+                <p class="text-xs text-text-secondary">Teléfono</p>
                 <p class="text-sm">{{ d.supplier?.phone || '—' }}</p>
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Origen</p>
-                <p class="text-sm">{{ d.source_type }} #{{ d.source_id }}</p>
+                <p class="text-sm">{{ originLabel(d) }}</p>
               </div>
             </div>
 
@@ -217,7 +223,7 @@ import type {
                 {{ getPriorityLabel(d.priority) }}
               </span>
               @if (d.days_overdue > 0) {
-                <span class="text-xs text-error font-medium">{{ d.days_overdue }} dias vencido</span>
+                <span class="text-xs text-error font-medium">{{ d.days_overdue }} días vencido</span>
               }
             </div>
 
@@ -276,7 +282,7 @@ import type {
             <div>
               <h4 class="text-sm font-semibold text-text-primary mb-3 flex items-center gap-2">
                 <app-icon name="calendar-clock" [size]="16"></app-icon>
-                Programacion de Pagos
+                Programación de Pagos
               </h4>
               @if (d.ap_payment_schedules && d.ap_payment_schedules.length > 0) {
                 <div class="space-y-2">
@@ -372,10 +378,10 @@ import type {
               ></app-input>
 
               <app-selector
-                label="Metodo de Pago"
+                label="Método de Pago"
                 formControlName="payment_method"
                 [options]="payment_method_options"
-                placeholder="Seleccionar metodo"
+                placeholder="Seleccionar método"
                 [required]="true"
                 (valueChange)="payment_form.get('payment_method')!.setValue('' + $event)"
               ></app-selector>
@@ -384,14 +390,14 @@ import type {
                 label="Referencia"
                 formControlName="reference"
                 [control]="payment_form.get('reference')"
-                placeholder="Numero de transaccion, cheque, etc."
+                placeholder="Número de transacción, cheque, etc."
               ></app-input>
 
               <app-input
-                label="Ref. Exportacion Bancaria"
+                label="Ref. Exportación Bancaria"
                 formControlName="bank_export_ref"
                 [control]="payment_form.get('bank_export_ref')"
-                placeholder="Referencia para exportacion bancaria"
+                placeholder="Referencia para exportación bancaria"
               ></app-input>
 
               <app-textarea
@@ -421,6 +427,9 @@ import type {
   `,
 })
 export class OrgPayablesComponent {
+  /** QUI-1112: origen en lenguaje de negocio, sin ids internos. */
+  readonly originLabel = carteraOriginLabel;
+
   private readonly destroyRef = inject(DestroyRef);
   private readonly service = inject(OrgCarteraService);
   private readonly currencyService = inject(CurrencyFormatService);
@@ -502,7 +511,12 @@ export class OrgPayablesComponent {
     },
   ];
 
-  dropdown_actions: DropdownAction[] = [];
+  private readonly auth = inject(AuthFacade);
+
+  // QUI-1113: archivo bancario para pagar a proveedores (exige una tienda).
+  dropdown_actions: DropdownAction[] = this.auth.hasPermission('organization:accounts_payable:export')
+    ? [{ label: 'Archivo bancario', icon: 'file-down', action: 'bank_export', variant: 'outline' }]
+    : [];
 
   columns: TableColumn[] = [
     { key: 'document_number', label: 'Documento', sortable: true, priority: 1, transform: (val: any) => val || '—' },
@@ -714,19 +728,19 @@ export class OrgPayablesComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Programacion cancelada');
+          this.toastService.success('Programación cancelada');
           const current = this.selected_payable();
           if (current) this.openDetailModal(current);
           this.reload();
         },
-        error: () => this.toastService.error('Error al cancelar la programacion'),
+        error: () => this.toastService.error('Error al cancelar la programación'),
       });
   }
 
   async confirmWriteOff(payable: AccountPayable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Pagar',
-      message: `Esta seguro que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta accion no se puede deshacer.`,
+      message: `¿Está seguro de que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
@@ -852,5 +866,41 @@ export class OrgPayablesComponent {
       cancelled: 'bg-[var(--color-surface-secondary)] text-text-secondary',
     };
     return classes[status] || 'bg-[var(--color-surface-secondary)] text-text-secondary';
+  }
+
+  // ─── ARCHIVO BANCARIO (QUI-1113) ───────────────────────────
+  onDropdownAction(action: string): void {
+    if (action === 'bank_export') this.generateBankExport();
+  }
+
+  generateBankExport(): void {
+    this.service
+      .batchExportAp(undefined, this.currentStoreId())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.handleBankExport(res.data),
+        error: (error) => {
+          const { errorCode, userMessage } = parseApiError(error);
+          this.toastService.error(errorCode ? userMessage : 'No se pudo generar el archivo bancario');
+        },
+      });
+  }
+
+  private handleBankExport(result: ApBankExportResult): void {
+    if (result.count === 0) {
+      this.toastService.warning(
+        result.skipped.length
+          ? 'Ninguna cuenta pendiente tiene la cuenta bancaria del proveedor registrada.'
+          : 'No hay cuentas por pagar pendientes para el archivo bancario.',
+      );
+      return;
+    }
+    downloadBankExport(result);
+    this.toastService.success(bankExportSummary(result, (v) => this.currencyService.format(v)));
+    if (result.skipped.length) {
+      this.toastService.warning(
+        `${result.skipped.length} cuenta(s) quedaron por fuera porque el proveedor no tiene cuenta bancaria registrada.`,
+      );
+    }
   }
 }

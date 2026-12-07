@@ -40,7 +40,7 @@ import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      title="Nueva Nomina"
+      title="Nueva Nómina"
       size="md"
     >
       <div class="p-4">
@@ -98,7 +98,7 @@ import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
             [disabled]="payrollRunForm.invalid || submitting()"
             [loading]="submitting()"
           >
-            Crear Nomina
+            Crear Nómina
           </app-button>
         </div>
       </div>

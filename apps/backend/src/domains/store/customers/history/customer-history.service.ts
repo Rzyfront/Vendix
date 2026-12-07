@@ -13,6 +13,7 @@ export const CRM_TIMELINE_TYPES = [
   'message',
   'task',
   'note',
+  'segment',
 ] as const;
 export type CrmTimelineType = (typeof CRM_TIMELINE_TYPES)[number];
 
@@ -44,6 +45,25 @@ export interface CrmTimelineOptions {
 
 const TIMELINE_PERSON = { id: true, first_name: true, last_name: true } as const;
 const TIMELINE_SUMMARY_LENGTH = 160;
+
+/** QUI-1135: how the timeline names where a segment change came from. */
+export function segmentChangeSummary(
+  source: string,
+  label: string | null,
+): string {
+  switch (source) {
+    case 'pipeline':
+      return label ? `Desde el pipeline · ${label}` : 'Desde el pipeline';
+    case 'stage_rule':
+      return label
+        ? `Automático al entrar a la etapa ${label}`
+        : 'Automático por etapa';
+    case 'task':
+      return label ? `Al completar la tarea · ${label}` : 'Al completar una tarea';
+    default:
+      return 'A mano desde la ficha';
+  }
+}
 
 @Injectable()
 export class CustomerHistoryService {
@@ -461,6 +481,39 @@ export class CustomerHistoryService {
                 amount: null,
                 currency: null,
                 ref: { kind: 'note' as const, id: row.id },
+                actor: row.created_by,
+              })),
+            )
+        : none,
+      types.has('segment')
+        ? this.prisma.crm_segment_member_events
+            .findMany({
+              where: { customer_id: customerId, ...createdBefore },
+              select: {
+                id: true,
+                segment_name: true,
+                action: true,
+                source: true,
+                source_label: true,
+                created_at: true,
+                created_by: { select: TIMELINE_PERSON },
+              },
+              orderBy: { created_at: 'desc' },
+              take,
+            })
+            .then((rows) =>
+              rows.map((row) => ({
+                type: 'segment' as const,
+                at: row.created_at,
+                title:
+                  row.action === 'removed'
+                    ? `Quitado del segmento ${row.segment_name}`
+                    : `Agregado al segmento ${row.segment_name}`,
+                summary: segmentChangeSummary(row.source, row.source_label),
+                status: row.source,
+                amount: null,
+                currency: null,
+                ref: { kind: 'segment' as const, id: row.id },
                 actor: row.created_by,
               })),
             )

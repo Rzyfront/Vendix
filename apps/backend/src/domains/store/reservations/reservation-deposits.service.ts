@@ -31,7 +31,9 @@ import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-sea
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
   formatMoneyEs,
+  STATION_CHARGE_SELECT,
   stationBookingCharge,
+  stationDepositMinimumCents,
   type StationBookingCharge,
 } from '../service-stations/station-booking-charge.util';
 
@@ -40,6 +42,23 @@ type Tx = Prisma.TransactionClient;
 /** Name of the fixed invoice line that keeps a retained deposit (D12, A2). */
 export const RESERVATION_FEE_LINE_NAME = 'Gastos de reserva';
 export const RESERVATION_FEE_LINE_KIND = 'reservation_fee';
+
+/**
+ * Paquete estaciones: amount a late cancellation retains of `heldAmount` under the station rule.
+ * `all` (default, previous behavior) retains everything; `percent` that share (half-up to cents);
+ * `amount` that value. Never more than what is held.
+ */
+export function lateCancelRetention(
+  station: { cancel_retention_mode?: string | null; cancel_retention_value?: Prisma.Decimal | number | string | null } | null | undefined,
+  heldAmount: number,
+): number {
+  const held = Math.max(0, Math.round(heldAmount * 100));
+  const value = station?.cancel_retention_value == null ? null : Number(station.cancel_retention_value);
+  let cents = held;
+  if (station?.cancel_retention_mode === 'percent' && value != null) cents = Math.round((held * value) / 100);
+  else if (station?.cancel_retention_mode === 'amount' && value != null) cents = Math.round(value * 100);
+  return Math.min(held, Math.max(0, cents)) / 100;
+}
 const PAYMENT_REQUEST_PURPOSE = 'service_deposit';
 /** Statuses that still allow a deposit decision. */
 const DECIDABLE_STATUSES: string[] = ['pending', 'confirmed', 'arriving', 'attending'];
@@ -55,6 +74,8 @@ export interface BookingDepositBlock {
     expires_at: Date | null;
   } | null;
   decision_due_at: Date | null;
+  /** S4: `order` = the money was paid on the booking order (rental charge); absent = consumable deposit. */
+  source?: 'order';
 }
 
 /**
@@ -142,6 +163,11 @@ export class ReservationDepositsService {
             booking_prepay_mode: true,
             booking_prepay_percent: true,
             booking_prepay_amount: true,
+            // Paquete estaciones: deposit minimum by percent and partial late-cancel retention.
+            deposit_amount_mode: true,
+            deposit_percent: true,
+            cancel_retention_mode: true,
+            cancel_retention_value: true,
           },
         },
       },
@@ -183,7 +209,11 @@ export class ReservationDepositsService {
     // QUI-1166: with a rental price the deposit is the minimum payment of the rental (the `prepay` block);
     // there is no consumable deposit to show unless one was already taken (bookings made before the rule).
     if (balance.received === 0 && !pendingRow && (await this.chargeOf(store_id, bookingId, allocation?.station ?? null)).mode === 'rental') {
-      return null;
+      // S4: a no-show whose money was paid on the booking order shows it here, so the decision is guided too.
+      const onOrder = decisionDueAt ? await this.lazy(RentalPrepayService)?.receivedCharge(store_id, bookingId) : null;
+      if (!onOrder || onOrder.orderState === 'cancelled') return null;
+      const paid = onOrder.receivedCents / 100;
+      return { required: null, received: paid, balance: paid, pending_request: null, decision_due_at: decisionDueAt, source: 'order' };
     }
     const request = pendingRow?.payment_request_id
       ? await this.prisma.payment_requests.findFirst({
@@ -192,10 +222,7 @@ export class ReservationDepositsService {
         })
       : null;
     return {
-      required:
-        policy !== 'none' && allocation?.station.deposit_amount != null
-          ? Number(allocation.station.deposit_amount)
-          : null,
+      required: policy !== 'none' ? await this.requiredDepositOf(store_id, bookingId, allocation?.station ?? null) : null,
       received: balance.received,
       balance: balance.balance,
       pending_request:
@@ -212,6 +239,24 @@ export class ReservationDepositsService {
   }
 
   // ------------------------------------------------ charge to reserve
+
+  /**
+   * Paquete estaciones: least consumable deposit the booking asks (fixed, or a percent of its frozen quote).
+   * Null when the station sets no minimum (no fixed amount and nothing to take a percent of).
+   */
+  private async requiredDepositOf(
+    storeId: number,
+    bookingId: number,
+    station: Parameters<typeof stationDepositMinimumCents>[0],
+  ): Promise<number | null> {
+    if (!station) return null;
+    const booking = await this.prisma.bookings.findFirst({
+      where: { id: bookingId, store_id: storeId },
+      select: { quoted_amount: true },
+    });
+    const cents = stationDepositMinimumCents(station, booking?.quoted_amount ?? null);
+    return cents > 0 || station.deposit_amount != null ? cents / 100 : null;
+  }
 
   /** QUI-1166: the station rule applied to the booking's frozen quote. */
   private async chargeOf(
@@ -355,15 +400,7 @@ export class ReservationDepositsService {
   } | null> {
     const station = await tx.service_stations.findFirst({
       where: { id: args.stationId, store_id: args.storeId },
-      select: {
-        deposit_policy: true,
-        deposit_amount: true,
-        hold_minutes: true,
-        name: true,
-        booking_prepay_mode: true,
-        booking_prepay_percent: true,
-        booking_prepay_amount: true,
-      },
+      select: { ...STATION_CHARGE_SELECT, hold_minutes: true, name: true },
     });
     const policy = station?.deposit_policy ?? 'none';
     const deposit = args.deposit;
@@ -386,7 +423,8 @@ export class ReservationDepositsService {
     }
     if (policy === 'none') throw new VendixHttpException(ErrorCodes.STATION_BOOKING_002);
     if (!args.customerId) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_008);
-    if (toCents(deposit.amount) < toCents(station?.deposit_amount)) {
+    // The configured value is the MINIMUM: a fixed amount or a percent of the booking quote (paquete estaciones).
+    if (toCents(deposit.amount) < stationDepositMinimumCents(station, quoted?.quoted_amount ?? null)) {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_003);
     }
 
@@ -490,10 +528,14 @@ export class ReservationDepositsService {
   ): Promise<{ publicToken: string; expiresAt: Date; amount: number } | null> {
     const station = await tx.service_stations.findFirst({
       where: { id: args.stationId, store_id: args.storeId },
-      select: { deposit_policy: true, deposit_amount: true, hold_minutes: true, name: true },
+      select: { ...STATION_CHARGE_SELECT, hold_minutes: true, name: true },
     });
-    if (station?.deposit_policy !== 'required' || station.deposit_amount == null) return null;
-    const amount = Number(station.deposit_amount);
+    if (station?.deposit_policy !== 'required') return null;
+    // Paquete estaciones: the minimum, fixed or a percent of the booking quote; nothing to collect → plain hold.
+    const booking = await tx.bookings.findFirst({ where: { id: args.bookingId, store_id: args.storeId }, select: { quoted_amount: true } });
+    const minimumCents = stationDepositMinimumCents(station, booking?.quoted_amount ?? null);
+    if (minimumCents <= 0) return null;
+    const amount = minimumCents / 100;
     const link = await this.openLinkInTx(tx, {
       storeId: args.storeId,
       bookingId: args.bookingId,
@@ -789,7 +831,10 @@ export class ReservationDepositsService {
   async deferNoShowIfDeposit(bookingId: number): Promise<boolean> {
     const store_id = this.requireStoreId();
     const balance = await this.deposits.balanceOf({ bookingId });
-    if (balance.balance <= 0) return false;
+    // S4: money paid on the booking order (rental charge) is decided the same way as a consumable deposit.
+    const onOrder = balance.balance > 0 ? null : await this.lazy(RentalPrepayService)?.receivedCharge(store_id, bookingId);
+    const onOrderAmount = onOrder && onOrder.orderState !== 'cancelled' ? onOrder.receivedCents / 100 : 0;
+    if (balance.balance <= 0 && onOrderAmount <= 0) return false;
     const claimed = await this.prisma.bookings.updateMany({
       where: { id: bookingId, store_id, deposit_decision_due_at: null },
       data: { deposit_decision_due_at: new Date(), updated_at: new Date() },
@@ -799,8 +844,10 @@ export class ReservationDepositsService {
         store_id,
         'booking_no_show',
         'Anticipo por decidir',
-        'Una reserva con anticipo no se presentó: decide si retienes el anticipo, reagendas, devuelves o dejas saldo a favor.',
-        { booking_id: bookingId, balance: balance.balance },
+        onOrderAmount > 0
+          ? 'Una reserva con un pago en su orden no se presentó: decide si retienes todo o parte, reagendas, devuelves o dejas saldo a favor.'
+          : 'Una reserva con anticipo no se presentó: decide si retienes el anticipo, reagendas, devuelves o dejas saldo a favor.',
+        { booking_id: bookingId, balance: onOrderAmount > 0 ? onOrderAmount : balance.balance },
       );
     }
     return true;
@@ -897,7 +944,11 @@ export class ReservationDepositsService {
     if (options.leftover_action === 'retain') {
       // Retaining is only for a late cancel (the same window that forbids returning it).
       if (refundable) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_017);
-      await this.decide(bookingId, { action: 'retain', request_id: options.request_id ?? `cancel:${bookingId}` });
+      await this.decide(bookingId, {
+        action: 'retain',
+        request_id: options.request_id ?? `cancel:${bookingId}`,
+        retain_amount: lateCancelRetention(allocation?.station, balance.balance),
+      });
       return { closed: true, emitted: true };
     }
     if (!refundable) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_004);
@@ -1029,7 +1080,9 @@ export class ReservationDepositsService {
       await this.moveLeftoverAndClose(storeId, booking, 'credit', 'cancelled', { request_id: requestId });
       return { closed: true };
     }
-    await this.decide(bookingId, { action: 'retain', request_id: requestId });
+    const lateRules = (await this.stationRulesOfBooking(this.prisma, storeId, bookingId))?.station;
+    const heldNow = await this.deposits.balanceOf({ bookingId });
+    await this.decide(bookingId, { action: 'retain', request_id: requestId, retain_amount: lateCancelRetention(lateRules, heldNow.balance) });
     return { closed: true, emitted: true };
   }
 
@@ -1104,8 +1157,18 @@ export class ReservationDepositsService {
     });
     if (!booking) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
     if (!DECIDABLE_STATUSES.includes(booking.status)) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_006);
-    const balance = await this.deposits.balanceOf({ bookingId });
-    if (balance.balance <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
+    let balance = await this.deposits.balanceOf({ bookingId });
+    if (balance.balance <= 0) {
+      // S4: the money of the no-show was paid on the booking order (rental charge): it is taken off the order first.
+      const prepaid = await this.takePrepayForDecision(store_id, booking, dto);
+      if (prepaid === 'none') throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
+      if (prepaid === 'closed') {
+        this.emitClosed('booking.cancelled', store_id, booking);
+        return { action: dto.action };
+      }
+      balance = await this.deposits.balanceOf({ bookingId });
+      if (balance.balance <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
+    }
 
     if (dto.action === 'refund' || dto.action === 'credit') {
       await this.moveLeftoverAndClose(store_id, booking, dto.action, 'cancelled', {
@@ -1120,6 +1183,11 @@ export class ReservationDepositsService {
     if (!booking.customer_id) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_008);
 
     const station = (await this.stationRulesOfBooking(this.prisma, store_id, bookingId))?.station;
+    // Paquete estaciones: `retain_amount` retains part of the deposit (capped at what is held); absent = all.
+    const retainedAmount = dto.retain_amount != null
+      ? Math.min(balance.balance, Math.round(dto.retain_amount * 100) / 100)
+      : balance.balance;
+    if (!(retainedAmount > 0)) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_009);
     const taxes = this.lazy(ShippingTaxService);
     const currency = (await this.lazy(SettingsService)?.getStoreCurrency()) ?? 'COP';
     const userId = RequestContextService.getUserId() ?? null;
@@ -1165,7 +1233,7 @@ export class ReservationDepositsService {
           item_type: 'service',
           service_line_kind: RESERVATION_FEE_LINE_KIND,
           updated_at: now,
-          ...buildSessionTaxedLine(balance.balance, 1, rows),
+          ...buildSessionTaxedLine(retainedAmount, 1, rows),
         },
       });
       await writeSessionOrderTotals(tx, order.id, now);
@@ -1176,14 +1244,149 @@ export class ReservationDepositsService {
         user_id: userId,
         strict: true,
       });
+      // Paquete estaciones: a partial retention leaves the rest as the customer's credit.
+      if (retainedAmount < balance.balance) {
+        await this.deposits.releaseInTx(tx, {
+          store_id,
+          customer_id: booking.customer_id!,
+          booking_id: booking.id,
+          request_id: `${dto.request_id}:release`,
+          user_id: userId,
+        });
+      }
       closeLinkIds = await this.closeBookingInTx(tx, store_id, booking.id, 'no_show');
-      return { orderId: order.id, paymentReceived: applied.payment_received };
+      return { orderId: order.id, paymentsReceived: applied.payments_received };
     });
     await this.lazy(RentalPrepayService)?.deactivateLinks(closeLinkIds);
-    await this.emitPaymentReceived(result.orderId, result.paymentReceived, currency, userId);
+    await this.emitPaymentReceived(result.orderId, result.paymentsReceived, currency, userId);
     await this.invoiceFeeOrder(result.orderId);
     this.emitClosed('booking.no_show', store_id, booking);
     return { action: 'retain' };
+  }
+
+  /**
+   * S4: no-show of a booking whose money was paid on its order (rental charge). Same mechanics as a late cancel
+   * (`cancelWithPrepay`), without the refund window: refund = the order is cancelled and every leg goes back by
+   * its own method (the booking closes as cancelled); credit / retain = the order is cancelled keeping the funds
+   * and each leg is taken in as a deposit of the booking, so the regular decision (credit, total or partial
+   * retention) runs on it. A retry finds the order cancelled by this flow and resumes.
+   */
+  private async takePrepayForDecision(
+    storeId: number,
+    booking: { id: number; customer_id: number | null; booking_number: string },
+    dto: DepositDecisionDto,
+  ): Promise<'none' | 'closed' | 'taken'> {
+    const prepay = this.lazy(RentalPrepayService);
+    const received = prepay ? await prepay.receivedCharge(storeId, booking.id) : null;
+    if (!received) return 'none';
+    const action: 'refund' | 'credit' | 'retain' | null =
+      dto.action === 'refund' || dto.action === 'credit' || dto.action === 'retain' ? dto.action : null;
+    if (!action) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_009);
+    const resumed = received.orderState === 'cancelled';
+    if (resumed && received.cancelledAction !== action) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_019);
+    if (action !== 'refund' && !booking.customer_id) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_008);
+    await this.assertCashGate();
+    if (!resumed) {
+      const orderFlow = this.lazy(OrderFlowService);
+      if (!orderFlow) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
+      await orderFlow.cancelOrder(
+        received.orderId,
+        { reason: prepayCancelReason(booking.booking_number, action) },
+        false,
+        { keepGatewayFunds: action !== 'refund' },
+      );
+    }
+    if (action === 'refund') {
+      await this.closeAfterPrepay(storeId, booking.id);
+      return 'closed';
+    }
+    const userId = RequestContextService.getUserId() ?? null;
+    const intake = received.legs.filter((leg) => resolveEffectiveRefundChannel('original_payment', leg.methodType) !== 'store_credit');
+    const announced = await this.prisma.$transaction(async (tx) => {
+      const events: Array<Parameters<ServiceDepositsService['announceReceived']>[0]> = [];
+      for (const leg of intake) {
+        const taken = await this.deposits.receiveInTx(tx, {
+          store_id: storeId,
+          customer_id: booking.customer_id,
+          booking_id: booking.id,
+          amount: leg.cents / 100,
+          method: leg.methodType ?? 'bank_transfer',
+          store_payment_method_id: leg.storePaymentMethodId,
+          request_id: `cancel-prepay:${booking.id}:received:${leg.paymentId}`,
+          user_id: userId,
+        });
+        if (taken.created) events.push(taken.event);
+      }
+      return events;
+    });
+    for (const event of announced) this.deposits.announceReceived(event);
+    if (!intake.length) {
+      // Only legs paid with the customer's credit: the order cancel already returned them to it.
+      await this.closeAfterPrepay(storeId, booking.id);
+      return 'closed';
+    }
+    return 'taken';
+  }
+
+  /**
+   * After the booking order exists (it is created once the booking committed): the deposit received with the
+   * booking becomes a payment of that order (S1). No-op for a wallet deposit or a booking without an order.
+   */
+  async attachToBookingOrder(bookingId: number): Promise<void> {
+    const storeId = this.requireStoreId();
+    const userId = RequestContextService.getUserId() ?? null;
+    await this.prisma.$transaction((tx) => this.deposits.attachToTargetOrderInTx(tx, storeId, { booking_id: bookingId }, userId));
+  }
+
+  /**
+   * A station booking completed without opening its station: the deposit paid on the booking order is
+   * recognized against it before the order is invoiced (the part the order needs gets its `applied` row and its
+   * deferred `payment.received`); what exceeds the order goes to the customer's credit. Without this the order
+   * would be invoiced with a deposit still held and refundable. Returns false when it could not run: the caller
+   * must not invoice then. No-op (true) for a wallet deposit, no deposit held or an order taken by a session.
+   */
+  async recognizeOnCompletion(storeId: number, bookingId: number): Promise<boolean> {
+    const userId = RequestContextService.getUserId() ?? null;
+    try {
+      const booking = await this.prisma.bookings.findFirst({
+        where: { id: bookingId, store_id: storeId },
+        select: { id: true, order_id: true, customer_id: true },
+      });
+      if (!booking?.order_id) return true;
+      const orderId = booking.order_id;
+      const order = await this.prisma.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: { service_session_id: true, state: true, currency: true },
+      });
+      if (!order || order.service_session_id != null || ['cancelled', 'finished', 'refunded'].includes(order.state)) return true;
+      const received = await this.prisma.$transaction(async (tx) => {
+        const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, bookingId });
+        if (held.balance <= 0 || !(await this.deposits.onOrderModeOf(tx, storeId, { booking_id: bookingId }))) return [];
+        const applied = await this.deposits.applyToOrderInTx(tx, {
+          store_id: storeId,
+          order_id: orderId,
+          booking_id: bookingId,
+          user_id: userId,
+        });
+        const after = await this.deposits.balanceOfInTx(tx, { store_id: storeId, bookingId });
+        if (after.balance > 0) {
+          const customerId = booking.customer_id ?? (await this.deposits.depositCustomerInTx(tx, storeId, { booking_id: bookingId }));
+          await this.deposits.releaseInTx(tx, {
+            store_id: storeId,
+            customer_id: customerId,
+            booking_id: bookingId,
+            request_id: `complete:${bookingId}:release`,
+            user_id: userId,
+          });
+        }
+        return applied.payments_received;
+      });
+      await this.emitPaymentReceived(orderId, received, order.currency ?? 'COP', userId);
+      return true;
+    } catch (error) {
+      this.logger.error(`[booking completed] deposit of booking=${bookingId} not recognized: ${(error as Error).message}`);
+      return false;
+    }
   }
 
   /**
@@ -1202,11 +1405,11 @@ export class ReservationDepositsService {
   /** `payment.received` of the fee order (wallet method books DR 2805), after commit. */
   private async emitPaymentReceived(
     orderId: number,
-    received: ServiceDepositPaymentReceived | null,
+    received: ServiceDepositPaymentReceived[],
     currency: string,
     userId: number | null,
   ) {
-    if (!received) return;
+    if (!received.length) return;
     const order = await this.prisma.orders.findFirst({ where: { id: orderId } });
     if (!order) return;
     const items = await this.prisma.order_items.findMany({
@@ -1228,14 +1431,16 @@ export class ReservationDepositsService {
       order,
       order_items: items,
     });
-    for (const payload of buildPaymentReceivedEvents({
-      order: received.order,
-      sale_tax,
-      payments: [received.payment],
-      currency,
-      user_id: userId,
-    })) {
-      this.eventEmitter.emit('payment.received', payload);
+    for (const one of received) {
+      for (const payload of buildPaymentReceivedEvents({
+        order: one.order,
+        sale_tax,
+        payments: [one.payment],
+        currency,
+        user_id: userId,
+      })) {
+        this.eventEmitter.emit('payment.received', payload);
+      }
     }
   }
 

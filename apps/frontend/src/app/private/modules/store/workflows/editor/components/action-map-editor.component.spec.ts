@@ -1,7 +1,13 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
+import { provideRouter } from '@angular/router';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { WORKFLOW_ACTION_CATALOG, WorkflowActionInputSpec } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { actionTokenOptions, vendixActionOptions } from '../workflow-editor-triggers.utils';
+import { of } from 'rxjs';
+import { TemplateAssignmentService } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { ActionMapEditorComponent } from './action-map-editor.component';
 
 describe('ActionMapEditorComponent', () => {
@@ -19,8 +25,59 @@ describe('ActionMapEditorComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [ActionMapEditorComponent],
-      providers: [provideZonelessChangeDetection()],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
+      ],
     });
+  });
+
+  const registerEmail = () =>
+    TestBed.inject(TemplateAssignmentService).registerSource('email', {
+      toggleLabel: 'Enviar este correo',
+      selectorLabel: 'Plantilla de correo',
+      manageRoute: '/admin/marketing/email-templates',
+      list: () => of([{ id: 12, name: 'Bienvenida' }]),
+    });
+
+  it('the send-template node uses the shared <app-template-assignment> with its switch (scope workflow_node)', () => {
+    registerEmail();
+    fixture = TestBed.createComponent(ActionMapEditorComponent);
+    fixture.componentRef.setInput('action', 'vendix.email.send_template');
+    fixture.componentRef.setInput('map', { node_key: 'n_ab12', to: 'a@b.co' });
+    fixture.componentRef.setInput('definitionId', 31);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const picker = el.querySelector('[data-testid="template-picker"]');
+    expect(picker).not.toBeNull();
+    const shared = picker!.querySelector('[data-testid="template-assignment"]');
+    expect(shared).not.toBeNull();
+    expect(picker!.textContent).toContain('Enviar este correo');
+    expect(Array.from(picker!.querySelectorAll('option')).map((o) => o.textContent?.trim())).toContain('Bienvenida');
+    expect(fixture.componentInstance.templateScopeRef()).toBe('31:n_ab12');
+    expect(el.textContent).toContain('Para (correo)');
+  });
+
+  it('gives a new send-template node a stable node_key', () => {
+    registerEmail();
+    fixture = TestBed.createComponent(ActionMapEditorComponent);
+    const emitted: Record<string, unknown>[] = [];
+    fixture.componentInstance.mapChange.subscribe((map) => emitted.push(map));
+    fixture.componentRef.setInput('action', 'vendix.email.send_template');
+    fixture.componentRef.setInput('map', { to: 'a@b.co' });
+    fixture.componentRef.setInput('definitionId', 31);
+    fixture.detectChanges();
+    expect(emitted.length).toBe(1);
+    expect(emitted[0]['to']).toBe('a@b.co');
+    expect(String(emitted[0]['node_key'])).toMatch(/^n_[0-9a-f]{16}$/);
+  });
+
+  it('keeps the generic editor (no template selector) for other actions', () => {
+    const el = render('vendix.email.send');
+    expect(el.querySelector('[data-testid="template-picker"]')).toBeNull();
   });
 
   it('renders every registry input with its label and a required mark', () => {
@@ -44,6 +101,49 @@ describe('ActionMapEditorComponent', () => {
     const el = render(name as keyof typeof WORKFLOW_ACTION_CATALOG);
     const optionTexts = Array.from(el.querySelectorAll('option')).map((o) => (o.textContent ?? '').trim());
     for (const value of enumInput.values ?? []) expect(optionTexts).toContain(value);
+  });
+
+  it('generates a node_key for the WhatsApp template action and shows the assignment with <definition_id>:<node_key>', async () => {
+    fixture = TestBed.createComponent(ActionMapEditorComponent);
+    const emitted: Record<string, unknown>[] = [];
+    fixture.componentInstance.mapChange.subscribe((m) => emitted.push(m));
+    fixture.componentRef.setInput('action', 'vendix.whatsapp.send_template');
+    fixture.componentRef.setInput('map', {});
+    fixture.componentRef.setInput('definitionId', 31);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(emitted.length).toBe(1);
+    const nodeKey = String(emitted[0]['node_key']);
+    expect(nodeKey).toMatch(/^n_[0-9a-f]{16}$/);
+    expect(emitted[0]['node_ref']).toBeUndefined();
+
+    fixture.componentRef.setInput('map', emitted[0]);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('app-template-assignment')).not.toBeNull();
+    expect(fixture.componentInstance.templateScopeRef()).toBe(`31:${nodeKey}`);
+    // One picker for both template nodes; this one only offers WhatsApp.
+    expect(el.querySelector('[data-testid="template-picker"]')).not.toBeNull();
+    expect(fixture.componentInstance.templateChannels()).toEqual(['whatsapp']);
+    expect(emitted.length).toBe(1);
+  });
+
+  it('asks to save the flow before choosing the template of an unsaved definition', async () => {
+    const el = render('vendix.whatsapp.send_template', { node_key: 'n_ab12' });
+    await fixture.whenStable();
+    expect(el.querySelector('app-template-assignment')).toBeNull();
+    expect(el.textContent).toContain('Guarda el flujo para elegir la plantilla de este nodo.');
+  });
+
+  it('keeps an existing node_key untouched', async () => {
+    fixture = TestBed.createComponent(ActionMapEditorComponent);
+    const emitted: unknown[] = [];
+    fixture.componentInstance.mapChange.subscribe((m) => emitted.push(m));
+    fixture.componentRef.setInput('action', 'vendix.whatsapp.send_template');
+    fixture.componentRef.setInput('map', { node_key: 'n_ab12' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(emitted.length).toBe(0);
   });
 
   it('offers the request record token with its label', () => {

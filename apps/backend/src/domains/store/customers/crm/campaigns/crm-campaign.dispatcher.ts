@@ -9,7 +9,17 @@ import { RequestContextService } from '../../../../../common/context/request-con
 import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.queue';
+import { S3Service } from '../../../../../common/services/s3.service';
+import { TemplateTokenResolver } from '../../../template-flows/template-token-resolver.service';
+import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
+import { signCarouselMedia, waTemplateStoredFiles } from '../../../template-flows/carousel-media';
+import { OutboundCarouselCard } from '../../../../../messaging/interfaces/messaging.interface';
 import {
+  buildWaTemplateSendParameters,
+  waTemplateSendBlocker,
+} from '../templates/whatsapp-templates';
+import {
+  CAMPAIGN_TOKENS,
   CampaignChannel,
   CampaignRecipient,
   PROVIDER_BY_CAMPAIGN_CHANNEL,
@@ -31,6 +41,29 @@ export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
 export const CAMPAIGN_COST_DRIFT = 0.1;
 const LOCK_TTL_SECONDS = 15 * 60;
 const BATCH = 20;
+/** The queue sends within minutes; a week covers retries and backoff. */
+const MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * QUI-1132: what a WhatsApp campaign sends besides the body variables the
+ * owner set: header text, header file and button parameters, each filled
+ * with the recipient's data from the template's own bindings.
+ */
+/** Why a WhatsApp campaign cannot start, and the reason its audit records. */
+type TemplatePartFailure = 'switch_off' | 'template_unavailable' | 'media_unavailable';
+const TEMPLATE_PART_FAILURES: Record<TemplatePartFailure, string> = {
+  switch_off: 'crm_campaign_whatsapp_switch_off',
+  template_unavailable: 'crm_campaign_template_unavailable',
+  media_unavailable: 'crm_campaign_template_media_unavailable',
+};
+
+interface CampaignTemplateParts {
+  components: unknown;
+  variable_bindings: unknown;
+  header_media: { type: string; url: string; filename?: string } | null;
+  /** Carousel: the signed file of each card, by card. */
+  card_media: OutboundCarouselCard['header_media'][] | null;
+}
 
 /**
  * Turns confirmed campaigns into outbound messages (PLAN-CRM §4.7).
@@ -60,6 +93,9 @@ export class CrmCampaignDispatcher {
     private readonly config: ConfigService,
     private readonly audit: AuditService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly tokens: TemplateTokenResolver,
+    private readonly s3: S3Service,
+    private readonly assignments: TemplateAssignmentsService,
   ) {}
 
   @OnEvent(CRM_CAMPAIGN_DISPATCH_EVENT, { async: true })
@@ -224,8 +260,51 @@ export class CrmCampaignDispatcher {
         return 0;
       }
     }
+    const storeTokens = await this.storeTokens(campaign.store_id, campaign.coupon_id);
+    let parts: CampaignTemplateParts | null = null;
+    if (channel === 'whatsapp' && content.template_name) {
+      const loaded = await this.templateParts(campaign, content);
+      if (typeof loaded === 'string') {
+        await this.fail(campaign, TEMPLATE_PART_FAILURES[loaded]);
+        return 0;
+      }
+      parts = loaded;
+    }
+    // QUI-1131: an email campaign with an active library template is rendered
+    // per recipient by the outbound worker (HTML footer + open pixel); a
+    // template that is gone fails the campaign instead of sending its name.
+    if (channel === 'email') {
+      const assignment = await this.prisma.template_assignments.findFirst({
+        where: {
+          store_id: campaign.store_id,
+          scope: 'campaign',
+          scope_ref: String(campaign.id),
+          channel: 'email',
+          enabled: true,
+        },
+        select: { template_id: true },
+      });
+      if (assignment) {
+        const usable = await this.prisma.email_templates.findFirst({
+          where: {
+            id: assignment.template_id,
+            store_id: campaign.store_id,
+            kind: 'library',
+            is_active: true,
+          },
+          select: { id: true },
+        });
+        if (!usable) {
+          await this.fail(campaign, 'crm_campaign_template_unavailable');
+          return 0;
+        }
+      }
+    }
     for (const recipient of audience.eligible) {
-      await this.messageFor(campaign, content, channel, recipient, store_name, now);
+      await this.messageFor(campaign, content, channel, recipient, store_name, now, {
+        storeTokens,
+        parts,
+      });
     }
 
     // Every message still queued is enqueued, including those of a crashed
@@ -312,6 +391,7 @@ export class CrmCampaignDispatcher {
     recipient: CampaignRecipient,
     storeName: string,
     now: Date,
+    extra: { storeTokens?: Record<string, string>; parts?: CampaignTemplateParts | null } = {},
   ): Promise<number | null> {
     const conversation = await this.prisma.crm_conversations.upsert({
       where: {
@@ -347,8 +427,13 @@ export class CrmCampaignDispatcher {
     });
     if (existing) return existing.status === 'queued' ? existing.id : null;
 
+    const storeTokens = extra.storeTokens ?? {};
     const render = (text: string | null) =>
-      text === null ? null : renderPlaceholders(text, recipient, storeName);
+      text === null ? null : renderPlaceholders(text, recipient, storeName, storeTokens);
+    // Every email carries the plain-text unsubscribe footer, templated ones
+    // too: the worker replaces body and HTML when it renders the template,
+    // and if the template can no longer be rendered as such the plain message
+    // still never leaves without its unsubscribe link.
     const body =
       channel === 'email'
         ? this.unsubscribe.appendFooter(render(content.body) ?? '', {
@@ -369,9 +454,7 @@ export class CrmCampaignDispatcher {
         template_name: content.template_name,
         template_language: content.template_language,
         template_variables: content.template_name
-          ? (content.template_variables.map((value) =>
-              renderPlaceholders(value, recipient, storeName),
-            ) as Prisma.InputJsonValue)
+          ? this.templateVariables(content, recipient, storeName, storeTokens, extra.parts ?? null)
           : Prisma.DbNull,
         subject: channel === 'email' ? render(content.subject) : null,
         provider: PROVIDER_BY_CAMPAIGN_CHANNEL[channel],
@@ -381,6 +464,157 @@ export class CrmCampaignDispatcher {
       select: { id: true },
     });
     return message.id;
+  }
+
+  /**
+   * Body variables are the ones the owner set in the campaign. Header text,
+   * header file and button parameters come from the template's bindings with
+   * this recipient's data; without any of them the older array shape is kept.
+   */
+  private templateVariables(
+    content: CampaignContent,
+    recipient: CampaignRecipient,
+    storeName: string,
+    storeTokens: Record<string, string>,
+    parts: CampaignTemplateParts | null,
+  ): Prisma.InputJsonValue {
+    const variables = content.template_variables.map((value) =>
+      renderPlaceholders(value, recipient, storeName, storeTokens),
+    );
+    if (!parts) return variables;
+    const params = buildWaTemplateSendParameters(
+      parts.components,
+      parts.variable_bindings,
+      // Data a campaign does not have (an order, a booking) gets the token's fallback.
+      (token) =>
+        CAMPAIGN_TOKENS.includes(token)
+          ? renderPlaceholders(`{${token}}`, recipient, storeName, storeTokens)
+          : '',
+    );
+    const cardMedia = parts.card_media ?? [];
+    const carousel = params.carousel?.map((card, i) => ({ ...card, header_media: cardMedia[i] }));
+    if (
+      !params.header_text &&
+      !parts.header_media &&
+      !params.buttons.length &&
+      !carousel &&
+      !params.limited_time_offer
+    ) {
+      return variables;
+    }
+    return {
+      variables,
+      ...(parts.header_media ? { header_media: parts.header_media } : {}),
+      ...(params.header_text ? { header_text: params.header_text } : {}),
+      ...(params.buttons.length ? { buttons: params.buttons } : {}),
+      ...(carousel ? { carousel } : {}),
+      ...(params.limited_time_offer ? { limited_time_offer: params.limited_time_offer } : {}),
+    } as Prisma.InputJsonValue;
+  }
+
+  /**
+   * Store data, send date and (QUI-1132) the campaign coupon of the catalog
+   * (`{store.phone}`, `{promotion.code}`), once per campaign.
+   */
+  private async storeTokens(
+    storeId: number,
+    couponId?: number | null,
+  ): Promise<Record<string, string>> {
+    try {
+      const data = await this.tokens.resolve(storeId, couponId ? { coupon_id: couponId } : {});
+      const flat: Record<string, string> = {};
+      for (const group of ['store', 'promotion', 'extra'] as const) {
+        const values = (data[group] ?? {}) as Record<string, unknown>;
+        for (const [key, value] of Object.entries(values)) {
+          if (typeof value === 'string' && value) flat[`${group}.${key}`] = value;
+        }
+      }
+      return flat;
+    } catch (error) {
+      this.logger.warn(`Store tokens unavailable for store ${storeId}: ${(error as Error)?.message}`);
+      return {};
+    }
+  }
+
+  /**
+   * The approved template of the campaign as Vendix keeps it, with its header
+   * file signed once.
+   *
+   * QUI-1132 · Contract of templates in flows: the campaign's template is its
+   * `campaign:<id>` assignment, read with `resolve`. `switch_off`: «Enviar este
+   * WhatsApp» is off, nothing is sent. `template_unavailable`: the assigned
+   * template is no longer approved or sendable. Campaigns saved before the
+   * contract have no assignment and keep sending by name and language.
+   * `media_unavailable`: the header needs a file Vendix cannot sign (every
+   * message would be rejected).
+   */
+  private async templateParts(
+    campaign: { id: number; store_id: number },
+    content: CampaignContent,
+  ): Promise<CampaignTemplateParts | null | TemplatePartFailure> {
+    const storeId = campaign.store_id;
+    const select = { components: true, variable_bindings: true, header_media: true } as const;
+    const assigned = await this.prisma.template_assignments.findFirst({
+      where: {
+        store_id: storeId,
+        scope: 'campaign',
+        scope_ref: String(campaign.id),
+        channel: 'whatsapp',
+      },
+      select: { enabled: true },
+    });
+    let row: { components: unknown; variable_bindings: unknown; header_media: unknown } | null;
+    if (assigned) {
+      if (!assigned.enabled) return 'switch_off';
+      const active = await this.assignments.resolve(storeId, 'campaign', campaign.id, 'whatsapp');
+      if (!active) return 'template_unavailable';
+      row = await this.prisma.crm_message_templates.findFirst({
+        where: { id: active.template_id, store_id: storeId, status: 'APPROVED' },
+        select,
+      });
+      if (!row) return 'template_unavailable';
+    } else {
+      row = await this.prisma.crm_message_templates.findFirst({
+        where: {
+          store_id: storeId,
+          name: content.template_name as string,
+          language: content.template_language as string,
+          status: 'APPROVED',
+        },
+        select,
+      });
+      if (!row) return null;
+    }
+    const media = (row.header_media ?? null) as { s3_key?: string; filename?: string } | null;
+    if (
+      waTemplateSendBlocker(row.components, waTemplateStoredFiles(row.header_media))
+    ) {
+      return assigned ? 'template_unavailable' : null;
+    }
+    const params = buildWaTemplateSendParameters(row.components, row.variable_bindings, () => '');
+    let header: CampaignTemplateParts['header_media'] = null;
+    if (params.header_media) {
+      const url = await this.s3
+        .getPresignedUrl(String(media?.s3_key ?? ''), MEDIA_URL_TTL_SECONDS)
+        .catch(() => null);
+      if (!url) return 'media_unavailable';
+      header = {
+        type: params.header_media.type,
+        url,
+        ...(media?.filename ? { filename: media.filename } : {}),
+      };
+    }
+    let cardMedia: CampaignTemplateParts['card_media'] = null;
+    if (params.carousel) {
+      cardMedia = await signCarouselMedia(this.s3, row.header_media, params.carousel, MEDIA_URL_TTL_SECONDS);
+      if (!cardMedia) return 'media_unavailable';
+    }
+    return {
+      components: row.components,
+      variable_bindings: row.variable_bindings,
+      header_media: header,
+      card_media: cardMedia,
+    };
   }
 
   private ratePerStore(): number {

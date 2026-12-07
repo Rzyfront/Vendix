@@ -11,6 +11,8 @@ export interface ChartAccount {
   level: number;
   is_active: boolean;
   accepts_entries: boolean;
+  /** Present when requested with `with_movements=true`. */
+  has_movements?: boolean;
   children?: ChartAccount[];
   created_at: string;
   updated_at: string;
@@ -342,6 +344,8 @@ export interface AccountMapping {
   account_id?: number;
   description: string;
   source: 'store' | 'organization' | 'default';
+  /** Whether the resolved account can take the entry (backend `getMappings`). */
+  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable';
 }
 
 // ── Query / List ───────────────────────────────────────────────────

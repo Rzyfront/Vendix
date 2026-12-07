@@ -23,7 +23,6 @@ import {
   CreateDispatchNoteDto,
   UpdateDispatchNoteDto,
   DispatchNoteQueryDto,
-  CreateFromSalesOrderDto,
   CreateFromOrderDto,
   CreateFromOrderItemDto,
   CreateFromOrdersBatchDto,
@@ -58,7 +57,14 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DispatchNumberGenerator } from './utils/dispatch-number-generator';
+import { buildCustomerReturnNoteData } from './utils/customer-return-note.builder';
+import {
+  NOT_ANNEXED_REPLACEMENT_WHERE,
+  isAnnexedReplacementNote,
+  replacementLinesChargeMoney,
+} from './utils/return-replacement.util';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
+import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
   buildStopsData,
   computeRouteTotals,
@@ -86,6 +92,10 @@ import {
 } from './types/dispatch-note-direction.type';
 import { DispatchFulfillmentListener } from './listeners/dispatch-fulfillment.listener';
 import { POOL_PUBLISHABLE_ORDER_STATES } from '../carrier/carrier-pool.contract';
+import {
+  COD_PENDING_COLLECTION_ORDER_SELECT,
+  resolveCodPendingCollection,
+} from './utils/cod-pending-collection.util';
 import {
   emitCarrierRouteUpdated,
   type CarrierRouteNoticeRow,
@@ -125,6 +135,8 @@ const DISPATCH_NOTE_INCLUDE = {
       delivery_type: true,
       shipping_tax_amount: true,
       shipping_tax_name: true,
+      // «Cobrar y cerrar»: saldo contra entrega pendiente (solo lectura).
+      ...COD_PENDING_COLLECTION_ORDER_SELECT,
     },
   },
   invoice: {
@@ -1525,22 +1537,7 @@ export class DispatchNotesService {
     const customer = related.customer;
     const customer_name = customerDisplayName(customer);
 
-    // Calculate totals from items
     const items: any[] = dto.items || [];
-    const subtotal = items.reduce(
-      (sum, item) =>
-        sum + Number(item.unit_price || 0) * item.dispatched_quantity,
-      0,
-    );
-    const total_discount = items.reduce(
-      (sum, item) => sum + Number(item.discount_amount || 0),
-      0,
-    );
-    const total_tax = items.reduce(
-      (sum, item) => sum + Number(item.tax_amount || 0),
-      0,
-    );
-    const grand_total = subtotal - total_discount + total_tax;
 
     // Resolve the restock location: explicit to_location_id, or the original
     // dispatch's dispatch_location_id, or the first item's location.
@@ -1557,47 +1554,24 @@ export class DispatchNotesService {
           await this.dispatchNumberGenerator.generateNextNumber(store_id);
 
         const dispatch_note = await this.prisma.dispatch_notes.create({
-          data: {
+          data: buildCustomerReturnNoteData({
             store_id,
             dispatch_number,
             status: dispatch_note_status_enum.draft,
-            direction: dispatch_note_direction_enum.inbound,
-            subtype: dispatch_note_subtype_enum.customer_return,
             reason: dto.reason as dispatch_note_reason_enum,
             customer_id: dto.customer_id,
             customer_name,
             customer_tax_id: customer?.document_number || null,
             related_dispatch_id: dto.related_dispatch_id,
-            to_location_id: restock_location_id,
-            dispatch_location_id: restock_location_id,
-            emission_date: dto.emission_date ? new Date(dto.emission_date) : new Date(),
-            subtotal_amount: subtotal,
-            discount_amount: total_discount,
-            tax_amount: total_tax,
-            grand_total,
-            currency: 'COP',
+            restock_location_id,
+            emission_date: dto.emission_date
+              ? new Date(dto.emission_date)
+              : new Date(),
             notes: dto.notes,
             internal_notes: dto.internal_notes,
             created_by_user_id: context?.user_id,
-            updated_at: new Date(),
-            dispatch_note_items: {
-              create: items.map((item) => ({
-                product_id: item.product_id,
-                product_variant_id: item.product_variant_id,
-                location_id: item.location_id ?? restock_location_id,
-                ordered_quantity: item.ordered_quantity,
-                dispatched_quantity: item.dispatched_quantity,
-                unit_price: item.unit_price ?? 0,
-                discount_amount: item.discount_amount || 0,
-                tax_amount: item.tax_amount || 0,
-                total_price:
-                  Number(item.unit_price || 0) * item.dispatched_quantity -
-                  Number(item.discount_amount || 0) +
-                  Number(item.tax_amount || 0),
-                lot_serial: item.lot_serial,
-              })),
-            },
-          },
+            lines: items,
+          }),
           include: DISPATCH_NOTE_INCLUDE,
         });
 
@@ -1825,154 +1799,6 @@ export class DispatchNotesService {
         throw error;
       }
     }
-  }
-
-  async createFromSalesOrder(
-    sales_order_id: number,
-    dto: CreateFromSalesOrderDto,
-  ) {
-    const context = RequestContextService.getContext();
-    const store_id = context?.store_id;
-    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
-
-    // Fetch the sales order with items + shipping address relation (sales_orders
-    // have no snapshot JSON, the relation row is the only address source).
-    const sales_order = await this.prisma.sales_orders.findFirst({
-      where: { id: sales_order_id },
-      include: {
-        sales_order_items: {
-          include: {
-            product: { select: { id: true, name: true } },
-            product_variant: { select: { id: true, sku: true } },
-          },
-        },
-        customer: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            legal_name: true,
-            document_number: true,
-          },
-        },
-        addresses: {
-          select: {
-            address_line1: true,
-            address_line2: true,
-            city: true,
-            state_province: true,
-            country_code: true,
-            postal_code: true,
-            // Captured by the checkout map-picker; copied into the snapshot
-            // so the carrier route-map can geolocate stops without a
-            // geocoding round-trip. See `buildCustomerAddressSnapshot`.
-            latitude: true,
-            longitude: true,
-          },
-        },
-      },
-    });
-
-    if (!sales_order) {
-      throw new NotFoundException('Orden de venta no encontrada');
-    }
-
-    // Delivery address gate + snapshot (same contract as createFromOrder).
-    const customer_address_snapshot = this.buildCustomerAddressSnapshot(
-      null,
-      sales_order.addresses,
-    );
-    if (!customer_address_snapshot) {
-      throw new VendixHttpException(
-        ErrorCodes.DISPATCH_NOTE_NO_SHIPPING_ADDRESS,
-      );
-    }
-
-    const customer_name = customerDisplayName(sales_order.customer);
-
-    // Build items from sales order items
-    const items_map = new Map(dto.items.map((i) => [i.sales_order_item_id, i]));
-
-    const dispatch_items: any[] = [];
-    for (const dto_item of dto.items) {
-      const so_item = sales_order.sales_order_items.find(
-        (si: any) => si.id === dto_item.sales_order_item_id,
-      );
-
-      if (!so_item) {
-        throw new BadRequestException(
-          `Item de orden de venta #${dto_item.sales_order_item_id} no encontrado`,
-        );
-      }
-
-      dispatch_items.push({
-        product_id: so_item.product_id,
-        product_variant_id: so_item.product_variant_id,
-        location_id: dto_item.location_id,
-        ordered_quantity: so_item.quantity,
-        dispatched_quantity: dto_item.dispatched_quantity,
-        unit_price: so_item.unit_price,
-        discount_amount: so_item.discount_amount || 0,
-        tax_amount: so_item.tax_amount || 0,
-        total_price:
-          Number(so_item.unit_price || 0) * dto_item.dispatched_quantity -
-          Number(so_item.discount_amount || 0) +
-          Number(so_item.tax_amount || 0),
-        lot_serial: dto_item.lot_serial,
-        sales_order_item_id: dto_item.sales_order_item_id,
-      });
-    }
-
-    const subtotal = dispatch_items.reduce(
-      (sum, item) =>
-        sum + Number(item.unit_price || 0) * item.dispatched_quantity,
-      0,
-    );
-    const total_discount = dispatch_items.reduce(
-      (sum, item) => sum + Number(item.discount_amount || 0),
-      0,
-    );
-    const total_tax = dispatch_items.reduce(
-      (sum, item) => sum + Number(item.tax_amount || 0),
-      0,
-    );
-    const grand_total = subtotal - total_discount + total_tax;
-
-    const dispatch_number =
-      await this.dispatchNumberGenerator.generateNextNumber(store_id);
-
-    const dispatch_note = await this.prisma.dispatch_notes.create({
-      data: {
-        store_id,
-        dispatch_number,
-        status: dispatch_note_status_enum.draft,
-        customer_id: sales_order.customer_id,
-        customer_name,
-        customer_tax_id: sales_order.customer?.document_number || null,
-        // Delivery-address snapshot read by the remisión PDF in cascade.
-        customer_address: customer_address_snapshot ?? Prisma.JsonNull,
-        sales_order_id,
-        dispatch_location_id: dto.dispatch_location_id,
-        emission_date: new Date(),
-        agreed_delivery_date: dto.agreed_delivery_date
-          ? new Date(dto.agreed_delivery_date)
-          : null,
-        subtotal_amount: subtotal,
-        discount_amount: total_discount,
-        tax_amount: total_tax,
-        grand_total,
-        currency: sales_order.currency || 'COP',
-        notes: dto.notes,
-        created_by_user_id: context?.user_id,
-        updated_at: new Date(),
-        dispatch_note_items: {
-          create: dispatch_items,
-        },
-      },
-      include: DISPATCH_NOTE_INCLUDE,
-    });
-
-    return dispatch_note;
   }
 
   /**
@@ -2815,7 +2641,11 @@ export class DispatchNotesService {
     // Al asignar la remisión a una ruta, la orden sale del pool de carriers
     // (misma tx). Limpiamos `dispatch_pool_at` y el claim para que no siga
     // apareciendo como disponible en los streams SSE de repartidores.
-    if (new_note.order_id != null) {
+    // QUI-1127 fase 2: an annexed $0 replacement leaves the order untouched.
+    if (
+      new_note.order_id != null &&
+      !(await isAnnexedReplacementNote(tx, new_note.id))
+    ) {
       await tx.orders.updateMany({
         where: { id: new_note.order_id, store_id },
         data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
@@ -3013,7 +2843,14 @@ export class DispatchNotesService {
             },
           },
           // QUI-1023: the list decides if «Entregar» asks for the courier.
-          order: { select: { id: true, delivery_type: true } },
+          // «Cobrar y cerrar»: saldo contra entrega pendiente (solo lectura).
+          order: {
+            select: {
+              id: true,
+              delivery_type: true,
+              ...COD_PENDING_COLLECTION_ORDER_SELECT,
+            },
+          },
           // Reverse relation so the list view can show which planilla
           // the remisión is currently assigned to (or '—' if unassigned).
           dispatch_route_stops: {
@@ -3046,6 +2883,7 @@ export class DispatchNotesService {
           note.customer_name,
           note.customer,
         ),
+        pending_collection_amount: resolveCodPendingCollection(note),
       })),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
@@ -3067,6 +2905,7 @@ export class DispatchNotesService {
         dispatch_note.customer_name,
         dispatch_note.customer,
       ),
+      pending_collection_amount: resolveCodPendingCollection(dispatch_note),
     };
   }
 
@@ -3107,6 +2946,42 @@ export class DispatchNotesService {
       throw new BadRequestException(
         'Solo se pueden editar remisiones en estado borrador',
       );
+    }
+
+    // QUI-1127 fase 2 — the replacement of a partial-delivery return ships
+    // goods the customer already paid: its lines stay at $0, and its link to
+    // the return (and to the order it is annexed to) cannot be edited — that
+    // link is what keeps it free of charge and unique per return.
+    if (
+      dispatch_note.reason === dispatch_note_reason_enum.replacement_shipment &&
+      dispatch_note.related_dispatch_id
+    ) {
+      const related = await this.prisma.dispatch_notes.findFirst({
+        where: { id: dispatch_note.related_dispatch_id },
+        select: { subtype: true },
+      });
+      if (related?.subtype === dispatch_note_subtype_enum.customer_return) {
+        if (dto.items && replacementLinesChargeMoney(dto.items)) {
+          throw new VendixHttpException(
+            ErrorCodes.DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED,
+            'La reposición de una devolución se envía sin cobrar: sus productos van en $0.',
+          );
+        }
+        const patch = dto as Record<string, unknown>;
+        const locked = (
+          ['reason', 'subtype', 'related_dispatch_id', 'order_id'] as const
+        ).filter(
+          (field) =>
+            patch[field] !== undefined &&
+            patch[field] !== (dispatch_note as Record<string, unknown>)[field],
+        );
+        if (locked.length > 0) {
+          throw new VendixHttpException(
+            ErrorCodes.DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED,
+            'La reposición de una devolución no puede cambiar su motivo, tipo, devolución ni orden.',
+          );
+        }
+      }
     }
 
     // If items are provided, delete and recreate
@@ -3396,25 +3271,6 @@ export class DispatchNotesService {
     };
   }
 
-  async getBySalesOrder(sales_order_id: number) {
-    const dispatch_notes = await this.prisma.dispatch_notes.findMany({
-      where: { sales_order_id },
-      orderBy: { created_at: 'desc' },
-      include: {
-        dispatch_note_items: {
-          select: {
-            id: true,
-            product_id: true,
-            dispatched_quantity: true,
-            sales_order_item_id: true,
-          },
-        },
-      },
-    });
-
-    return dispatch_notes;
-  }
-
   /**
    * Vendix Repartos — Fase B5. Publica una orden al pool de repartidores.
    *
@@ -3515,7 +3371,9 @@ export class DispatchNotesService {
         where: {
           order_id,
           status: { in: ['draft', 'confirmed'] },
-          dispatch_route_stops: { none: { status: { not: 'released' } } },
+          dispatch_route_stops: { none: activeStopWhere() },
+          // QUI-1127 fase 2: an annexed $0 replacement is not the order's.
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
         },
       });
       if (takeableNotes === 0) {
@@ -3536,7 +3394,11 @@ export class DispatchNotesService {
     // ADJUNTE al reclamar en vez de crearla. Si ya existe una remisión activa,
     // NO creamos otra (idempotente): otro flujo ya la despachó.
     const activeNotes = await this.prisma.dispatch_notes.count({
-      where: { order_id, status: { not: 'voided' } },
+      where: {
+        order_id,
+        status: { not: 'voided' },
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      },
     });
     if (activeNotes === 0) {
       try {

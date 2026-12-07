@@ -60,6 +60,10 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
     [CrmSegmentsController, 'create', 'store:crm_segments:manage'],
     [CrmSegmentsController, 'update', 'store:crm_segments:manage'],
     [CrmSegmentsController, 'remove', 'store:crm_segments:manage'],
+    [CrmSegmentsController, 'addMembers', 'store:crm_segments:manage'],
+    [CrmSegmentsController, 'removeMembers', 'store:crm_segments:manage'],
+    [CrmSegmentsController, 'importMembers', 'store:crm_segments:manage'],
+    [CrmSegmentsController, 'freeze', 'store:crm_segments:manage'],
   ] as const)('%p.%s exige %s', (controller, handler, permission) => {
     expect(permissionsOf(controller, handler)).toEqual([permission]);
   });

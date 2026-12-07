@@ -33,6 +33,8 @@ import { CreateCustomerDto } from '../customers/dto/create-customer.dto';
 import { InvoiceAddressDto } from './dto/invoice-address.dto';
 import { CustomersService } from '../customers/customers.service';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
+import { CorrectRejectedInvoiceDto } from './dto/correct-rejected-invoice.dto';
+import { DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER } from './validators/customer-fiscal-identity.validator';
 import { QueryInvoiceDto } from './dto/query-invoice.dto';
 import {
   InvoiceNumberGenerator,
@@ -113,6 +115,7 @@ import { InvoiceWithholdingInputDto } from './dto/invoice-withholding-input.dto'
 import {
   buildDeclaredAcquirer,
   evaluateOrderHolder,
+  isGuestCheckoutOrder,
   isCfOverridable,
 } from './utils/order-acquirer-holder.util';
 import { resolveAcquirerRail } from './validators/acquirer-rail.resolver';
@@ -161,6 +164,14 @@ import {
  * Listing rows whose send/transmission state is an error or a pending send get
  * their `retry_status` resolved from invoice_retry_queue (batch, no N+1).
  */
+/**
+ * QUI-1114 — what a DIAN-rejected invoice accepts before being resent with the
+ * same number (Rafael, option A). Shared by the generic PATCH refusal and the
+ * frontend copy so both say the same thing.
+ */
+export const REJECTED_INVOICE_CORRECTION_SCOPE_MESSAGE =
+  'La DIAN rechazó esta factura: antes de reenviarla con el mismo número solo puedes corregir el cliente, los códigos y las descripciones. Si necesitas cambiar cantidades, precios, descuentos o impuestos, anula la factura y vuelve a facturar.';
+
 const RETRY_ELIGIBLE_SEND_STATUSES = ['pending', 'sending', 'sent_error'];
 const RETRY_ELIGIBLE_TRANSMISSION_STATUSES = [
   'queued',
@@ -3239,10 +3250,19 @@ export class InvoicingService {
   private buildOrderAcquirerSnapshot(
     order: {
       users?: any;
+      is_guest_checkout?: boolean | null;
       invoice_data_requests?: any[] | null;
     },
     opts?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,
   ) {
+    // Compra sin sesión: Consumidor final por defecto (regla del 6-dic, opción
+    // B), igual que el opt-in explícito, sin copiar correo, teléfono ni ficha
+    // fiscal del cliente vinculado por correo o teléfono. Si el comprador
+    // envió «Datos de factura», `isGuestCheckoutOrder` es falso y la factura
+    // sale a la ficha que `processRequest` vinculó, como antes.
+    if (isGuestCheckoutOrder(order)) {
+      opts = { ...opts, force_final_consumer: true };
+    }
     const invoiceDataRequest = order.invoice_data_requests?.[0];
     const declaredAcquirer = opts?.force_final_consumer
       ? {}
@@ -3313,6 +3333,7 @@ export class InvoicingService {
             fiscal_responsibilities: true,
           },
         },
+        is_guest_checkout: true,
         invoice_data_requests: { orderBy: { created_at: 'desc' }, take: 1 },
       },
     });
@@ -4364,218 +4385,6 @@ export class InvoicingService {
     return invoice;
   }
 
-  async createFromSalesOrder(sales_order_id: number) {
-    const context = this.getContext();
-    await this.assertInvoicingAreaActive(context);
-    const accounting_entity_id =
-      await this.resolveAccountingEntityIdForContext(context);
-
-    const sales_order = await this.prisma.sales_orders.findFirst({
-      where: { id: sales_order_id },
-      include: {
-        sales_order_items: {
-          include: {
-            products: true,
-            product_variants: true,
-          },
-        },
-      },
-    });
-
-    if (!sales_order) {
-      throw new VendixHttpException(ErrorCodes.INVOICING_FIND_004);
-    }
-
-    await this.assertNotAlreadyInvoiced({ sales_order_id: sales_order.id });
-
-    /**
-     * EL PEDIDO DE VENTA NO LLEVA IMPUESTOS, Y ESO NO SE PUEDE FACTURAR.
-     *
-     * Abajo, la construcción de líneas fijaba `const tax = 0` con el comentario
-     * «sales_order_items don't have tax_amount». Es cierto —la tabla no tiene
-     * columna de impuesto, no existe una `sales_order_item_taxes` hermana de
-     * `order_item_taxes`, y `products` tampoco enlaza una `tax_rates`—, pero la
-     * conclusión que se sacaba de ese hecho era emitir con IVA cero.
-     *
-     * Una factura con IVA cero sobre líneas gravadas no es un número feo en
-     * pantalla: el `ValImp1` incorrecto entra en el hash del CUFE, la DIAN lo
-     * recomputa desde el XML recibido, los hashes difieren y el documento se
-     * rechaza — después de haber quemado el consecutivo. Es el mismo modo de
-     * fallo que costó la factura FVJL1.
-     *
-     * Se rechaza acá, antes de tomar numeración. La ruta no tiene clientes hoy
-     * (no hay controlador que cree `sales_orders` ni módulo que las muestre;
-     * ver el docblock de `createFromSalesOrder` en el servicio del frontend),
-     * así que la guarda no le quita capacidad a nadie: le quita la capacidad de
-     * emitir en silencio un documento fiscalmente inválido. El día que exista
-     * el módulo de pedidos de venta con su desglose tributario, se retira.
-     */
-    // `boolean` anotado a mano y no el literal `false`: con el tipo literal
-    // TypeScript daría por inalcanzable todo el resto del método, y el cuerpo
-    // que sigue es precisamente lo que se quiere conservar intacto para el día
-    // que los pedidos de venta sí traigan tributos.
-    const salesOrdersCarryTaxBreakdown: boolean = false;
-    if (!salesOrdersCarryTaxBreakdown) {
-      throw new VendixHttpException(
-        ErrorCodes.INVOICING_CREATE_003,
-        'Los pedidos de venta no registran el desglose de impuestos, así que ' +
-          'la factura saldría con IVA en cero y la DIAN la rechazaría. Crea ' +
-          'la factura desde la orden o captúrala manualmente.',
-        { sales_order_id: sales_order.id },
-      );
-    }
-
-    // Fetch customer info separately. Step 8 — select now carries the
-    // JURIDICA/legal_name fields so `customer_name` resolves correctly when
-    // the sales order's customer is a `legal_name`-bearing entity.
-    const customer = await this.prisma.users.findFirst({
-      where: { id: sales_order.customer_id },
-      select: {
-        id: true,
-        first_name: true,
-        last_name: true,
-        legal_name: true,
-        email: true,
-        phone: true,
-        document_type: true,
-        document_number: true,
-        verification_digit: true,
-        tax_regime: true,
-        person_type: true,
-        fiscal_responsibilities: true,
-        ciiu_code: true,
-        is_withholding_agent: true,
-      },
-    });
-
-    const { invoice_number, resolution_id } =
-      await this.invoice_number_generator.generateNextNumber({
-        document_type: 'sales_invoice',
-        accounting_entity_id,
-      });
-
-    const items = (sales_order.sales_order_items || []).map((item: any) => {
-      const description =
-        item.products?.name || item.product_variants?.name || 'Product';
-      const quantity = Number(item.quantity || 1);
-      const unit_price = Number(item.unit_price || 0);
-      const discount = Number(item.discount || 0);
-      // Cero porque `sales_order_items` no tiene columna de impuesto. NO es un
-      // valor aceptable para facturar: la guarda `INVOICING_CREATE_003` de
-      // arriba corta el método antes de llegar acá. Si algún día se retira esa
-      // guarda, esta línea debe reemplazarse por el desglose real, nunca
-      // dejarse como está.
-      const tax = 0;
-      const total_amount = quantity * unit_price - discount + tax;
-      return {
-        product_id: item.product_id,
-        product_variant_id: item.product_variant_id,
-        description,
-        quantity: new Prisma.Decimal(quantity),
-        unit_price: new Prisma.Decimal(unit_price),
-        discount_amount: new Prisma.Decimal(discount),
-        tax_amount: new Prisma.Decimal(tax),
-        total_amount: new Prisma.Decimal(total_amount),
-      };
-    });
-
-    const subtotal = items.reduce(
-      (acc: number, item: any) =>
-        acc + Number(item.quantity) * Number(item.unit_price),
-      0,
-    );
-    const discount = items.reduce(
-      (acc: number, item: any) => acc + Number(item.discount_amount),
-      0,
-    );
-    const tax = items.reduce(
-      (acc: number, item: any) => acc + Number(item.tax_amount),
-      0,
-    );
-    const total = subtotal - discount + tax;
-
-    // Step 8 — mirror of `createFromOrder`: prefer `legal_name` for JURIDICA,
-    // concat first/last otherwise. Falls back to undefined when no row.
-    const customer_name = customer
-      ? (customer.legal_name?.trim() ||
-        `${customer.first_name || ''} ${customer.last_name || ''}`.trim())
-      : undefined;
-
-    /**
-     * Par forma/medio de pago, por el MISMO contrato que `createFromOrder`.
-     *
-     * `sales_orders` no tiene columna `payment_form` ni relación `payments`: un
-     * pedido de venta registra qué se va a vender, no cómo se cobró. Por eso el
-     * contrato se invoca SIN evidencia, y con esa ausencia resuelve lo único
-     * cierto — `'2'` crédito (no hay cobro registrado) e instrumento `'1'` no
-     * definido. Lo que se evita es que la columna quede NULL y el emisor caiga
-     * en su fallback declarando «contado en efectivo» una venta que nadie
-     * cobró: el default silencioso afirma un movimiento de caja inexistente.
-     *
-     * Se llama al contrato, y no se escriben los literales a mano, para que el
-     * día que los pedidos de venta sí registren cobro la propagación ya esté
-     * puesta y baste con pasarle los pagos.
-     */
-    const { payment_form, payment_means_code } = resolveOrderDianPaymentMeans();
-
-    const invoice = await this.prisma.invoices.create({
-      data: {
-        organization_id: context.organization_id,
-        store_id: context.store_id,
-        accounting_entity_id,
-        fiscal_document_type: 'sales_invoice',
-        invoice_number,
-        invoice_type: 'sales_invoice',
-        status: 'draft',
-        customer_id: sales_order.customer_id,
-        customer_name,
-        customer_tax_id: customer?.document_number || undefined,
-        // Task E — el `select` de `customer` (arriba) YA carga estos siete
-        // campos; antes quedaban en memoria sin escribirse y la factura nacía
-        // con el snapshot a medias (nombre + NIT, nada más).
-        customer_document_type: customer?.document_type ?? undefined,
-        customer_verification_digit: customer?.verification_digit ?? undefined,
-        customer_email: customer?.email ?? undefined,
-        customer_phone: customer?.phone ?? undefined,
-        customer_tax_regime: customer?.tax_regime ?? undefined,
-        customer_fiscal_responsibilities: customer?.fiscal_responsibilities
-          ?.length
-          ? customer.fiscal_responsibilities
-          : undefined,
-        customer_person_type: customer?.person_type ?? undefined,
-        sales_order_id: sales_order.id,
-        resolution_id,
-        subtotal_amount: new Prisma.Decimal(subtotal),
-        discount_amount: new Prisma.Decimal(discount),
-        tax_amount: new Prisma.Decimal(tax),
-        total_amount: new Prisma.Decimal(total),
-        currency: 'COP',
-        issue_date: new Date(),
-        // `cac:PaymentMeans/cbc:ID` y `cbc:PaymentMeansCode` — ver arriba.
-        payment_form,
-        payment_means_code,
-        created_by_user_id: context.user_id,
-        invoice_items: {
-          create: items,
-        },
-      },
-      include: INVOICE_INCLUDE,
-    });
-
-    this.event_emitter.emit('invoice.created', {
-      invoice_id: invoice.id,
-      invoice_number: invoice.invoice_number,
-      invoice_type: 'sales_invoice',
-      source: 'sales_order',
-      sales_order_id,
-    });
-
-    this.logger.log(
-      `Invoice ${invoice.invoice_number} created from sales order #${sales_order_id}`,
-    );
-    return invoice;
-  }
-
   /**
    * D.1 (DB-05, FB-08, ERR-07; ADR-03) — borrador de factura AIU precargada
    * desde un contrato VIGENTE (`active`), sin marcarlo como facturado.
@@ -5219,6 +5028,214 @@ export class InvoicingService {
     return (error as { code?: string })?.code === 'P2002';
   }
 
+  /**
+   * QUI-1114 — corrects a DIAN-rejected invoice before resending it with the
+   * SAME number (Rafael, option A): acquirer data, codes and descriptions;
+   * nothing that changes the amount charged. If the amount must change, the
+   * path is void + re-invoice.
+   *
+   * The resend (`InvoiceFlowService.send`) rebuilds the XML from the invoice
+   * row, so what is written here is what the DIAN receives next:
+   *  - Lines: `description` → `cbc:Description`; `unit_code` → the snapshot
+   *    that wins over the live unit at send.
+   *  - Acquirer: only on invoices WITHOUT a linked customer. With a customer,
+   *    `resolveAcquirerIdentity` takes the customer record before the snapshot,
+   *    so writing the snapshot would change nothing the DIAN sees; the
+   *    correction is made in the customer record. The holder (`customer_id`)
+   *    never changes here: receivables and withholdings hang from it.
+   *  - A Consumidor final document stays Consumidor final: turning it into a
+   *    nominative invoice (or the reverse) is a holder change, not a fix.
+   *
+   * The write is guarded by `status = 'rejected'` so a concurrent resend or
+   * void cannot be overwritten.
+   */
+  async correctRejected(id: number, dto: CorrectRejectedInvoiceDto) {
+    const invoice = await this.findOne(id);
+
+    if (
+      invoice.invoice_type === 'credit_note' ||
+      invoice.invoice_type === 'debit_note'
+    ) {
+      this.assertNoteUsesSpecificRoute(invoice.invoice_type);
+    }
+
+    if (invoice.status !== 'rejected') {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+        `Solo una factura rechazada por la DIAN se corrige así. Esta factura está en estado «${invoice.status}».`,
+        { invoice_id: id, status: invoice.status },
+      );
+    }
+
+    const customer_keys = [
+      'customer_name',
+      'customer_tax_id',
+      'customer_document_type',
+      'customer_verification_digit',
+      'customer_tax_regime',
+      'customer_person_type',
+      'customer_fiscal_responsibilities',
+      'customer_email',
+      'customer_phone',
+      'customer_address',
+    ] as const;
+    const touched_customer_keys = customer_keys.filter(
+      (key) => dto[key] !== undefined,
+    );
+    const items = dto.items ?? [];
+
+    if (touched_customer_keys.length === 0 && items.length === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+        'No llegó ningún dato para corregir. Puedes corregir el cliente, los códigos y las descripciones de las líneas.',
+        { invoice_id: id },
+      );
+    }
+
+    if (touched_customer_keys.length > 0) {
+      if (invoice.contract_id != null || invoice.financial_account_id) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          invoice.contract_id != null
+            ? `El cliente de esta factura viene congelado del contrato #${invoice.contract_id}. Corrige los códigos y las descripciones aquí; si el cliente está mal, anula la factura y vuelve a facturar.`
+            : 'El cliente de esta factura viene de una cuenta de la orden que no cambia. Corrige los códigos y las descripciones aquí; si el cliente está mal, anula la factura y vuelve a facturar.',
+          { invoice_id: id, fields: touched_customer_keys },
+        );
+      }
+      if (invoice.customer_id != null) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          'Los datos del cliente de esta factura salen de su ficha: corrígelos en Clientes y vuelve a enviar la factura a la DIAN. Al reenviarla se toman los datos actualizados con el mismo número.',
+          {
+            invoice_id: id,
+            customer_id: invoice.customer_id,
+            fields: touched_customer_keys,
+          },
+        );
+      }
+      const is_final_consumer = (value: unknown) =>
+        String(value ?? '').replace(/\D/g, '') ===
+        DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER;
+      if (
+        dto.customer_tax_id !== undefined &&
+        is_final_consumer(invoice.customer_tax_id) !==
+          is_final_consumer(dto.customer_tax_id)
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          'Pasar una factura de Consumidor final a nombre de un cliente (o al revés) cambia su titular, no es una corrección. Anula la factura y vuelve a facturar.',
+          { invoice_id: id },
+        );
+      }
+    }
+
+    const line_ids = new Set(
+      (invoice.invoice_items ?? []).map((line) => Number(line.id)),
+    );
+    const seen_line_ids = new Set<number>();
+    for (const item of items) {
+      if (!line_ids.has(item.id)) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          `La línea #${item.id} no pertenece a esta factura.`,
+          { invoice_id: id, invoice_item_id: item.id },
+        );
+      }
+      if (seen_line_ids.has(item.id)) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          `La línea #${item.id} llegó dos veces en la corrección.`,
+          { invoice_id: id, invoice_item_id: item.id },
+        );
+      }
+      seen_line_ids.add(item.id);
+    }
+
+    // Same NIT/DV split as the draft PATCH: a NIT typed with its DV attached
+    // is stored apart, and a DV that does not match is refused before writing.
+    const touches_customer_document =
+      dto.customer_tax_id !== undefined ||
+      dto.customer_document_type !== undefined ||
+      dto.customer_verification_digit !== undefined;
+    const nit_split = touches_customer_document
+      ? this.splitInvoiceCustomerNitDv({
+          document_type:
+            dto.customer_document_type ?? invoice.customer_document_type,
+          document_number: dto.customer_tax_id ?? invoice.customer_tax_id,
+          verification_digit:
+            dto.customer_verification_digit ??
+            invoice.customer_verification_digit,
+        })
+      : null;
+
+    const header_data: Prisma.invoicesUpdateManyMutationInput = {
+      ...(dto.customer_name !== undefined && {
+        customer_name: dto.customer_name,
+      }),
+      ...(nit_split && {
+        customer_tax_id: nit_split.document_number,
+        customer_verification_digit: nit_split.verification_digit,
+      }),
+      ...(dto.customer_document_type !== undefined && {
+        customer_document_type: dto.customer_document_type,
+      }),
+      ...(dto.customer_tax_regime !== undefined && {
+        customer_tax_regime: dto.customer_tax_regime,
+      }),
+      ...(dto.customer_person_type !== undefined && {
+        customer_person_type: dto.customer_person_type,
+      }),
+      ...(dto.customer_fiscal_responsibilities !== undefined && {
+        customer_fiscal_responsibilities: dto.customer_fiscal_responsibilities,
+      }),
+      ...(dto.customer_email !== undefined && {
+        customer_email: dto.customer_email,
+      }),
+      ...(dto.customer_phone !== undefined && {
+        customer_phone: dto.customer_phone,
+      }),
+      ...(dto.customer_address !== undefined && {
+        customer_address: dto.customer_address,
+      }),
+      updated_at: new Date(),
+    };
+
+    await this.prisma.$transaction(async (tx) => {
+      const guarded = await tx.invoices.updateMany({
+        where: { id, status: 'rejected' },
+        data: header_data,
+      });
+      if (guarded.count !== 1) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          'La factura cambió de estado mientras la corregías (se reenvió o se anuló). Recarga el detalle antes de volver a intentarlo.',
+          { invoice_id: id },
+        );
+      }
+      for (const item of items) {
+        const line_data: Prisma.invoice_itemsUpdateManyMutationInput = {
+          ...(item.description !== undefined && {
+            description: item.description,
+          }),
+          ...(item.unit_code !== undefined && {
+            unit_code: item.unit_code.trim().toUpperCase(),
+          }),
+        };
+        if (Object.keys(line_data).length === 0) continue;
+        await tx.invoice_items.updateMany({
+          where: { id: item.id, invoice_id: id },
+          data: line_data,
+        });
+      }
+    });
+
+    this.logger.log(
+      `Invoice #${id} corrected while rejected (lines=${items.length}, acquirer_fields=${touched_customer_keys.join(',') || 'none'})`,
+    );
+
+    return this.findOne(id);
+  }
+
   async update(id: number, dto: UpdateInvoiceDto) {
     const invoice = await this.findOne(id);
     const attemptedType = (dto as UpdateInvoiceDto & { invoice_type?: string }).invoice_type;
@@ -5302,6 +5319,16 @@ export class InvoicingService {
         throw new VendixHttpException(
           ErrorCodes.INVOICING_STATUS_002,
           `La factura #${id} ya no está en borrador y su titular no se puede cambiar. Emite una nota crédito para corregir el adquiriente.`,
+          { invoice_id: id, status: invoice.status },
+        );
+      }
+      // QUI-1114 — a DIAN-rejected invoice is corrected through its own
+      // route, which only accepts what keeps the amount charged. Say so
+      // instead of the bare «cannot modify».
+      if (invoice.status === 'rejected') {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          REJECTED_INVOICE_CORRECTION_SCOPE_MESSAGE,
           { invoice_id: id, status: invoice.status },
         );
       }

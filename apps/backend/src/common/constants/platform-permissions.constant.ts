@@ -19,3 +19,20 @@ export const PLATFORM_CRM_LINK_PERMISSIONS = {
   MANAGE: 'platform:crm_link:manage',
   READ: 'platform:crm_link:read',
 } as const;
+
+/**
+ * QUI-771 · permisos del súper administrador (`superadmin:*`).
+ *
+ * También son de SISTEMA (`is_system_permission = true`, migración
+ * `20270225090000_superadmin_permissions_system_flag`) y solo los porta el rol
+ * `super_admin` (y, si existieran, roles de la org plataforma). Ningún tenant
+ * los hereda ni los puede asignar:
+ *   - `organization/roles` rechaza asignarlos (ORG_PERM_001).
+ *   - el ORG_ADMIN del onboarding los excluye (`createDefaultOrgAdminRole`).
+ *   - el seed los crea con la marca de sistema y los excluye de
+ *     owner/admin/manager (`isSuperadminPermission` en
+ *     `prisma/seeds/permissions-roles.seed.ts`, copia local por la misma razón
+ *     que `isPlatformPermission`). `platform-crm.seed.spec.ts` falla si ese
+ *     prefijo y este dejan de coincidir.
+ */
+export const SUPERADMIN_PERMISSION_PREFIX = 'superadmin:';

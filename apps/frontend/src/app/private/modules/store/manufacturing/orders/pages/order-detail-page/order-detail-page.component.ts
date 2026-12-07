@@ -42,6 +42,7 @@ import { ProductionOrdersService } from '../../../../restaurant-ops/production/s
 import { ProductionSseService } from '../../../../restaurant-ops/production/services/production-sse.service';
 import { ProductionOrder } from '../../../../restaurant-ops/production/interfaces/production-order.interface';
 import { CompleteOrderModalComponent } from '../../components/complete-order-modal/complete-order-modal.component';
+import { BatchDocumentViewerComponent } from '../../components/batch-document-viewer/batch-document-viewer.component';
 
 const LIST_ROUTE = '/admin/manufacturing/orders';
 
@@ -57,6 +58,7 @@ const LIST_ROUTE = '/admin/manufacturing/orders';
     CurrencyPipe,
     CompleteOrderModalComponent,
     ProductionSaleLinesComponent,
+    BatchDocumentViewerComponent,
   ],
   templateUrl: './order-detail-page.component.html',
 })
@@ -83,6 +85,8 @@ export class OrderDetailPageComponent implements OnInit {
   readonly isBusy = signal(false);
   readonly lotRequired = signal(false);
   readonly completeModalOpen = signal(false);
+  /** QUI-1011: batch record viewer, available in every state of the order. */
+  readonly batchDocumentOpen = signal(false);
   /** Same production order read through the shared detail: sale link, lines and add-ons (T13). */
   readonly saleDetail = signal<Pick<ProductionOrder, 'sale_order' | 'order_lines'> | null>(null);
 
@@ -144,6 +148,14 @@ export class OrderDetailPageComponent implements OnInit {
         variant: 'primary',
         // The backend decides: cancelled order, active sale, live production line.
         visible: status === 'cancelled' && this.order()?.can_restart === true,
+        disabled: busy,
+      },
+      {
+        id: 'batch_document',
+        label: 'Imprimir documentación del lote',
+        icon: 'printer',
+        variant: 'outline',
+        visible: !!status,
         disabled: busy,
       },
       {
@@ -301,6 +313,9 @@ export class OrderDetailPageComponent implements OnInit {
         break;
       case 'cancel':
         this.confirmTransition(order, 'cancel');
+        break;
+      case 'batch_document':
+        this.batchDocumentOpen.set(true);
         break;
     }
   }

@@ -36,6 +36,7 @@ export function runsForReal(action: WorkflowActionDef): boolean {
   return (
     action.action === 'vendix.http.request' ||
     action.action === 'vendix.email.send' ||
+    action.action === 'vendix.email.send_template' ||
     action.action === 'vendix.whatsapp.send'
   );
 }

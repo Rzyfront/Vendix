@@ -188,6 +188,7 @@ export class ExogenousEngineService {
         third_party_dv: true,
         third_party_document_type: true,
         account: { select: { code: true, name: true, nature: true } },
+        cost_center: { select: { code: true, name: true } },
         entry: {
           select: {
             entry_number: true,
@@ -212,6 +213,7 @@ export class ExogenousEngineService {
       account_code: row.account.code,
       account_name: row.account.name,
       account_nature: row.account.nature as 'debit' | 'credit',
+      cost_center: row.cost_center ? `${row.cost_center.code} · ${row.cost_center.name}` : null,
       debit: num(row.debit_amount),
       credit: num(row.credit_amount),
       third_party_tax_id: row.third_party_tax_id,

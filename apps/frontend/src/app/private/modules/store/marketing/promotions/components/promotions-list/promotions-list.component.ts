@@ -17,7 +17,7 @@ import { Promotion } from '../../interfaces/promotion.interface';
             (click)="create.emit()"
             class="inline-flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors"
           >
-            + Nueva Promocion
+            + Nueva Promoción
           </button>
         </div>
 
@@ -28,7 +28,7 @@ import { Promotion } from '../../interfaces/promotion.interface';
               type="text"
               [ngModel]="searchValue()"
               (ngModelChange)="onSearchInput($event)"
-              placeholder="Buscar por nombre o codigo..."
+              placeholder="Buscar por nombre o código..."
               class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
             />
           </div>
@@ -362,7 +362,7 @@ export class PromotionsListComponent {
     const labels: Record<string, string> = {
       order: 'Orden',
       product: 'Producto',
-      category: 'Categoria',
+      category: 'Categoría',
     };
     return labels[scope] || scope;
   }

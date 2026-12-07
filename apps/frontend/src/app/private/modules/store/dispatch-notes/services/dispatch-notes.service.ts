@@ -24,6 +24,8 @@ import {
   ConfirmDispatchNoteDto,
   CreateTransferDispatchDto,
   CreateReturnDispatchDto,
+  CreateReplacementResult,
+  ReplacementDestination,
   CreatePurchaseReceiptDispatchDto,
   ReceiptScanResult,
 } from '../interfaces/dispatch-note.interface';
@@ -176,17 +178,6 @@ export class DispatchNotesService {
     );
   }
 
-  createFromSalesOrder(sales_order_id: number, dto: any): Observable<DispatchNote> {
-    const url = `${this.apiUrl}/store/dispatch-notes/from-sales-order/${sales_order_id}`;
-    return this.http.post<any>(url, dto).pipe(
-      map((r) => r.data || r),
-      tap(() => this.invalidateCache()),
-      // Re-lanza el HttpErrorResponse crudo para preservar error_code/status;
-      // la traducción a mensaje la hace el componente vía extractApiError().
-      catchError((error) => throwError(() => error)),
-    );
-  }
-
   update(id: number, dto: Partial<CreateDispatchNoteDto>): Observable<DispatchNote> {
     const url = `${this.apiUrl}/store/dispatch-notes/${id}`;
     return this.http.patch<any>(url, dto).pipe(
@@ -270,16 +261,6 @@ export class DispatchNotesService {
     );
   }
 
-  getBySalesOrder(sales_order_id: number): Observable<DispatchNote[]> {
-    const url = `${this.apiUrl}/store/dispatch-notes/by-sales-order/${sales_order_id}`;
-    return this.http.get<any>(url).pipe(
-      map((r) => r.data || r),
-      // Re-lanza el HttpErrorResponse crudo para preservar error_code/status;
-      // la traducción a mensaje la hace el componente vía extractApiError().
-      catchError((error) => throwError(() => error)),
-    );
-  }
-
   createFromOrder(order_id: number, dto: CreateDispatchFromOrderDto): Observable<DispatchNote> {
     const url = `${this.apiUrl}/store/dispatch-notes/from-order/${order_id}`;
     return this.http.post<any>(url, dto).pipe(
@@ -355,6 +336,24 @@ export class DispatchNotesService {
       tap(() => this.invalidateCache()),
       // Re-lanza el HttpErrorResponse crudo para preservar error_code/status;
       // la traducción a mensaje la hace el componente vía extractApiError().
+      catchError((error) => throwError(() => error)),
+    );
+  }
+
+  /**
+   * QUI-1127 fase 2 — create the replacement of a partial-delivery return at
+   * the chosen destination: $0 draft remisión annexed to the original order
+   * (default), a new sales order, or a standalone $0 remisión. `id` may be the
+   * return or the original remisión.
+   */
+  createReplacement(
+    id: number,
+    destination: ReplacementDestination = 'original_order',
+  ): Observable<CreateReplacementResult> {
+    const url = `${this.apiUrl}/store/dispatch-notes/${id}/replacement`;
+    return this.http.post<any>(url, { destination }).pipe(
+      map((r) => r.data || r),
+      tap(() => this.invalidateCache()),
       catchError((error) => throwError(() => error)),
     );
   }

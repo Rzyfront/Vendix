@@ -9,12 +9,14 @@ import {
   offHourBands,
   filterValuesToQuery,
   hourRangeFor,
+  eventDurationMinutes,
   layoutDay,
   monthGrid,
   rangeForView,
   shiftAnchor,
 } from './scheduling-calendar.util';
 import { buildSchedulingFilters, schedulingConfigActions } from './scheduling-ui.util';
+import { fullyCoveredKeys } from '../../reservations/components/calendar/calendar-item-layout.util';
 import { schedulingParams } from '../services/scheduling-api.service';
 import type { SchedulingEvent, SchedulingSources } from '../interfaces/scheduling.interface';
 
@@ -70,17 +72,74 @@ describe('Agenda unificada F1 — cálculo del calendario', () => {
     expect(hourRangeFor([ev('c', '22:00', '01:00', { end_date: '2026-11-24' })]).end).toBe(1440);
   });
 
-  it('los eventos que se solapan comparten el ancho en carriles', () => {
+  it('QUI-1101: lo corto va encima de lo largo, a su hora real y sin tapar nada', () => {
     const placed = layoutDay(
       [ev('a', '09:00', '10:00'), ev('b', '09:30', '10:30'), ev('c', '11:00', '12:00')],
       { start: 480, end: 1080 },
     );
     const byId = Object.fromEntries(placed.map((p) => [p.event.id, p]));
-    expect(byId['a'].lanes).toBe(2);
-    expect(byId['b'].lane).toBe(1);
-    expect(byId['c'].lanes).toBe(1);
+    // Hora real: nunca se mueve.
     expect(byId['a'].top).toBeCloseTo(10, 5);
     expect(byId['a'].height).toBeCloseTo(10, 5);
+    // Solapados: el segundo queda corrido a la derecha, encima del primero.
+    expect(byId['a'].left).toBe(0);
+    expect(byId['b'].left).toBeGreaterThan(0);
+    expect(byId['b'].layer).toBeGreaterThan(byId['a'].layer);
+    expect(byId['b'].left + byId['b'].width).toBeCloseTo(100, 5);
+    // Sin cruces: ancho completo.
+    expect(byId['c'].left).toBe(0);
+    expect(byId['c'].width).toBe(100);
+  });
+
+  it('QUI-1101: reserva larga, pedido programado y tarea a la misma hora se ven y se pueden tocar', () => {
+    const placed = layoutDay(
+      [
+        ev('booking:1', '08:00', '18:00', { start: '2026-11-23T13:00:00Z', end: '2026-11-23T23:00:00Z' }),
+        ev('scheduled_order:2', '09:00', '10:00', {
+          type: 'scheduled_order',
+          start: '2026-11-23T14:00:00Z',
+          end: '2026-11-23T15:00:00Z',
+        }),
+        ev('crm_task:3', '09:00', '09:30', {
+          type: 'crm_task',
+          start: '2026-11-23T14:00:00Z',
+          end: '2026-11-23T14:30:00Z',
+        }),
+      ],
+      FULL_DAY_RANGE,
+      30,
+      '2026-11-23',
+    );
+    const byId = Object.fromEntries(placed.map((p) => [p.event.id, p]));
+    // Orden de pintado por duración: la reserva larga abajo, la tarea arriba.
+    expect(byId['booking:1'].layer).toBeLessThan(byId['scheduled_order:2'].layer);
+    expect(byId['scheduled_order:2'].layer).toBeLessThan(byId['crm_task:3'].layer);
+    // Cada uno deja una franja visible: nadie queda 100 % cubierto.
+    expect(byId['booking:1'].left).toBeLessThan(byId['scheduled_order:2'].left);
+    expect(byId['scheduled_order:2'].left).toBeLessThan(byId['crm_task:3'].left);
+    expect(
+      fullyCoveredKeys(
+        placed.map((p) => ({
+          key: p.event.id,
+          top: p.top,
+          height: p.height,
+          durationMinutes: eventDurationMinutes(p.event),
+          headerHeight: 0,
+          left: p.left,
+          width: p.width,
+          layer: p.layer,
+          overlapsBelow: p.left > 0,
+        })),
+      ),
+    ).toEqual([]);
+  });
+
+  it('QUI-1101: la duración cuenta los días de una reserva de varios días', () => {
+    // Sin ISO: se calcula con fecha y hora locales.
+    expect(eventDurationMinutes(ev('a', '10:00', '10:00', { end_date: '2026-11-25' }))).toBe(2 * 24 * 60);
+    expect(
+      eventDurationMinutes(ev('b', '22:00', '02:00', { start: '2026-11-24T03:00:00Z', end: '2026-11-24T07:00:00Z' })),
+    ).toBe(240);
   });
 
   it('los filtros del dropdown se traducen a la query del backend', () => {

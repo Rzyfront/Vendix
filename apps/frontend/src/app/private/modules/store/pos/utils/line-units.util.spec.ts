@@ -271,10 +271,10 @@ describe('resolveSaleUnitSnapshot · peso legado (PR #1062 ronda 4, punto 2)', (
         is_weight_product: true,
         weighed_as: { code: 'g', amount: 300 },
       }),
-    ).toEqual({ sale_unit_code: 'g', sale_quantity: 300 });
+    ).toEqual({ sale_unit_code: 'g', sale_quantity: 300, price_unit_code: 'kg' });
   });
 
-  it('sin unidad elegida la línea de peso no agrega llaves (weight + weight_unit)', () => {
+  it('sin unidad elegida la línea de peso solo anota la unidad del precio (QUI-1096)', () => {
     expect(
       resolveSaleUnitSnapshot({
         quantity: 1,
@@ -282,7 +282,7 @@ describe('resolveSaleUnitSnapshot · peso legado (PR #1062 ronda 4, punto 2)', (
         weight_unit: 'kg',
         is_weight_product: true,
       }),
-    ).toEqual({});
+    ).toEqual({ price_unit_code: 'kg' });
   });
 
   it('la unidad elegida no cambia el multiplicador del cobro', () => {
@@ -737,5 +737,32 @@ describe('resolvePromotionTierQuantity — tramos del carrito alineados con el b
         resolveSaleUnitDimension({ quantity: 1, sale_unit_code: 'm', sale_unit_dimension: 'count' }),
       ).toBe('count');
     });
+  });
+});
+
+describe('resolveSaleUnitSnapshot · unidad del precio (QUI-1096)', () => {
+  it('300 g a $25.000/kg anota "kg" como unidad del precio para la reimpresión', () => {
+    expect(
+      resolveSaleUnitSnapshot({
+        quantity: 300,
+        sale_unit_code: 'g',
+        stock_units_per_sale_unit: 1,
+        price_unit_code: 'kg',
+      }),
+    ).toEqual({ sale_unit_code: 'g', sale_quantity: 300, price_unit_code: 'kg' });
+  });
+
+  it('sin unidad de precio explícita no la inventa con la de venta (nunca "/g")', () => {
+    expect(
+      resolveSaleUnitSnapshot({
+        quantity: 300,
+        sale_unit_code: 'g',
+        stock_units_per_sale_unit: 1,
+      }),
+    ).toEqual({ sale_unit_code: 'g', sale_quantity: 300 });
+  });
+
+  it('la línea por pieza sigue sin llaves', () => {
+    expect(resolveSaleUnitSnapshot({ quantity: 2 })).toEqual({});
   });
 });

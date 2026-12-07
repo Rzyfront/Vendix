@@ -111,6 +111,7 @@ import { InvoicingModule } from '../invoicing/invoicing.module';
 import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.module';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { OrdersModule } from '../orders/orders.module';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 import { DocumentEmailMimeService } from '../../received-documents/services/document-email-mime.service';
 import { WorkflowInboundController } from './inbound/workflow-inbound.controller';
 import { WorkflowInboundHooksService } from './inbound/workflow-inbound-hooks.service';
@@ -175,6 +176,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     InvoiceDeliveryModule,
     OrderFlowModule,
     OrdersModule,
+    // QUI-1131/QUI-1132: nodos «Enviar correo/WhatsApp con plantilla» (TemplateDispatchService).
+    TemplateFlowsModule,
     // P7.1 / P7.2: shared with DocumentsModule (storage limit, download audit).
     WorkflowLimitsModule,
     WorkflowAuditModule,

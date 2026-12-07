@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { assertPlanDurationKeepsActivities } from '../reservations/service-plans/service-plan-duration.util';
 import { derivePlanDurationDays } from '../reservations/service-plans/service-plan-pricing.util';
-import { packageDurationUnit, shouldDerivePlanDays } from '@common/utils/service-rules.util';
+import { shouldDerivePlanDays } from '@common/utils/service-rules.util';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 // El ranking de "más vendidos" NO define su propio criterio de venta: reutiliza
@@ -121,6 +121,10 @@ import {
   isPosCatalogBlockedWithoutRegister,
   registerCatalogProductsWhere,
 } from '../inventory/shared/helpers/pos-stock-scope.helper';
+import {
+  resolveComboAvailability,
+  type ComboAvailability,
+} from '../inventory/shared/helpers/combo-availability.helper';
 import { resolveProductLowStockThreshold } from '../inventory/shared/helpers/low-stock-threshold.helper';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
 import type { StoreSettings } from '../settings/interfaces/store-settings.interface';
@@ -169,6 +173,12 @@ import {
 import type { SearchRankMeta } from '@common/responses/response.interface';
 import { createHash } from 'node:crypto';
 import { assertProductTaxComboValid } from './services/product-tax-combination.util';
+import {
+  assertBarcodeUnique as assertBarcodeUniqueIn,
+  findDuplicateBarcodes as findDuplicateBarcodesIn,
+  type BarcodeUniqueOptions,
+  type DuplicateBarcodesReport,
+} from './services/barcode-uniqueness.util';
 import type { SearchTextFieldMap } from '@common/utils/search-text.util';
 import type {
   ActiveProductPromotion,
@@ -1025,9 +1035,9 @@ export class ProductsService {
    * o el tipo de precio. Renombrar o cambiar el precio de un plan de QUI-1060
    * (p. ej. 2880 min con 3 días/2 noches) no le reescribe los días.
    *
-   * #1510 (P3-2): un paquete de días exactos (1440, 2880… min) guardado en horas o
-   * minutos se guarda en días (`packageDurationUnit`). Si no tenía días guardados,
-   * toma los de la duración (igual que la migración de datos).
+   * QUI-1122 (Rafael 6-dic, retira #1510 P3-2): la unidad de la duración se guarda
+   * tal como se escribió (24 h sigue en horas); los días salen de los minutos en
+   * cualquier unidad (`derivePlanDurationDays`).
    */
   private normalizePlanDurationDays(
     dto: Record<string, any>,
@@ -1057,13 +1067,6 @@ export class ProductsService {
           : (existing?.service_duration_minutes ?? null),
     };
     const derived = derivePlanDurationDays(effective);
-    const unit = packageDurationUnit(effective);
-    if (unit !== effective.service_duration_unit) {
-      dto.service_duration_unit = unit;
-      if (!shouldDerive && dto.plan_duration_days === undefined && existing?.plan_duration_days == null) {
-        dto.plan_duration_days = derived;
-      }
-    }
     // Un paquete con duración menor a un día (horas o minutos) no tiene días ni
     // noches: ambos quedan en null aunque el cliente los mande.
     const hasDuration = Number(effective.service_duration_minutes ?? 0) > 0;
@@ -1173,109 +1176,21 @@ export class ProductsService {
   }
 
   /**
-   * Enforce store-level uniqueness of a barcode across BOTH products and
-   * product variants. Source of truth in application logic because variants
-   * carry no DB unique constraint; for products it also yields a clean
-   * conflict error instead of a raw DB constraint violation.
-   *
-   * Scoped via StorePrismaService (store-bounded reads). `excludeProductId` /
-   * `excludeVariantId` let create/update skip the row being mutated.
+   * Store-level barcode uniqueness across products, variants and
+   * presentations. Shared with `ProductVariantService` (QUI-1118) so the
+   * standalone variant endpoints enforce the same rule.
    */
   private async assertBarcodeUnique(
     barcode: string | null | undefined,
-    options: { excludeProductId?: number; excludeVariantId?: number } = {},
+    options: BarcodeUniqueOptions = {},
     tx?: Prisma.TransactionClient,
   ): Promise<void> {
-    const normalized = barcode?.trim();
-    if (!normalized) return; // empty/undefined barcodes are not constrained
+    await assertBarcodeUniqueIn(tx || this.prisma, barcode, options);
+  }
 
-    const prisma = tx || this.prisma;
-
-    // Un producto archivado ya no ocupa su código de barras: solo bloquean
-    // los no archivados (el índice único parcial lo respalda en la base).
-    const productConflict = await prisma.products.findFirst({
-      where: {
-        barcode: { equals: normalized },
-        state: { not: ProductState.ARCHIVED },
-        ...(options.excludeProductId && { NOT: { id: options.excludeProductId } }),
-      },
-      select: { id: true, name: true },
-    });
-    if (productConflict) {
-      throw new VendixHttpException(
-        ErrorCodes.PROD_BARCODE_DUP_001,
-        `El código de barras ya está en uso por el producto "${productConflict.name}"`,
-        {
-          barcode: normalized,
-          conflict_type: 'product',
-          product_id: productConflict.id,
-          product_name: productConflict.name,
-        },
-      );
-    }
-
-    const variantConflict = await prisma.product_variants.findFirst({
-      where: {
-        barcode: { equals: normalized },
-        products: { state: { not: ProductState.ARCHIVED } },
-        ...(options.excludeVariantId && { NOT: { id: options.excludeVariantId } }),
-      },
-      select: {
-        id: true,
-        products: { select: { id: true, name: true } },
-      },
-    });
-    if (variantConflict) {
-      throw new VendixHttpException(
-        ErrorCodes.PROD_BARCODE_DUP_001,
-        `El código de barras ya está en uso por una variante del producto "${variantConflict.products.name}"`,
-        {
-          barcode: normalized,
-          conflict_type: 'variant',
-          product_id: variantConflict.products.id,
-          product_name: variantConflict.products.name,
-        },
-      );
-    }
-
-    // Tercera tabla del mismo espacio de nombres (QUI-648): la presentación
-    // "Caja x12" pistolea su propio código y no puede chocar con el del
-    // producto ni con el de una variante. El scoping por tienda lo aporta el
-    // cliente scopeado; el índice único parcial lo respalda en la base.
-    const presentationConflict =
-      await prisma.product_price_tier_assignments.findFirst({
-        where: {
-          barcode: { equals: normalized },
-          ...(options.excludeProductId && {
-            NOT: { product_id: options.excludeProductId },
-          }),
-        },
-        select: {
-          product_id: true,
-          price_tier_id: true,
-          product: { select: { id: true, name: true, state: true } },
-        },
-      });
-    if (presentationConflict) {
-      // Decisión del dueño: el bloqueo se mantiene aunque el producto dueño
-      // esté archivado (el índice único de la presentación no puede filtrar
-      // por el estado del producto), pero el mensaje debe nombrarlo.
-      const owner = presentationConflict.product;
-      const productArchived = owner?.state === ProductState.ARCHIVED;
-      throw new VendixHttpException(
-        ErrorCodes.PROD_BARCODE_DUP_001,
-        productArchived
-          ? `El código de barras lo usa una presentación del producto archivado "${owner.name}"`
-          : 'El código de barras ya está en uso por una presentación de venta en esta tienda',
-        {
-          barcode: normalized,
-          conflict_type: 'presentation',
-          product_id: owner?.id ?? presentationConflict.product_id,
-          product_name: owner?.name ?? null,
-          product_archived: productArchived,
-        },
-      );
-    }
+  /** Read-only audit of barcodes shared by more than one item (QUI-1118). */
+  async findDuplicateBarcodes(): Promise<DuplicateBarcodesReport> {
+    return findDuplicateBarcodesIn(this.prisma);
   }
 
   /**
@@ -1297,6 +1212,12 @@ export class ProductsService {
     // Fase 1: pure-ingredient sanitization. Idempotent.
     let sanitizedDto = this.sanitizeIngredientPayload(createProductDto);
     try {
+      // QUI-1097: un producto nunca nace archivado (eliminado); archivar solo
+      // por `remove()`.
+      if (sanitizedDto.state === ProductState.ARCHIVED) {
+        throw new VendixHttpException(ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001);
+      }
+
       // Validate service-specific constraints
       this.validateByProductType(sanitizedDto);
 
@@ -1503,6 +1424,9 @@ export class ProductsService {
         variants,
         enabled_price_tier_ids,
         sale_uoms,
+        // QUI-432: los productos del combo no son columnas de `products`; los
+        // guarda ComboComponentsService desde el controlador.
+        combo_items: _comboItems,
         ...productData
         // Igual que `update()`: se destructura `sanitizedDto`, no el DTO
         // original; si no, las neutralizaciones de insumo y de naturaleza de
@@ -1560,6 +1484,8 @@ export class ProductsService {
               // permite múltiples NULL bajo UNIQUE(store_id, barcode) pero NO
               // múltiples '', así que un '' debe persistirse como null.
               barcode: sanitizedDto.barcode?.trim() || null,
+              // QUI-1119 — igual que el barcode: un SKU vacío se guarda null.
+              sku: sanitizedDto.sku?.trim() ? sanitizedDto.sku : null,
               store_id: store_id, // Agregar el store_id del contexto
               slug: slug,
               stock_quantity: 0, // Se inicializará via stock_levels
@@ -3541,6 +3467,20 @@ export class ProductsService {
 
     // Para POS optimizado, retornar productos directamente con imágenes firmadas
     if (pos_optimized) {
+      // QUI-432: outside restaurants a combo sells the stock of the products
+      // it includes; the card shows the whole combos they allow, read from
+      // the same displayable stock scope as every other product.
+      const comboAvailability =
+        context?.store_id && products.some((p: any) => p.is_combo === true)
+          ? await resolveComboAvailability(
+              this.prisma.withoutScope(),
+              context.store_id,
+              products
+                .filter((p: any) => p.is_combo === true)
+                .map((p: any) => p.id),
+              { stockLevelsWhere: posStockLevelsWhere ?? null },
+            )
+          : new Map<number, ComboAvailability>();
       const productsWithSignedImages = await Promise.all(
         products.map(async (product) => {
           const raw_image_url = product.product_images?.[0]?.image_url || null;
@@ -3621,9 +3561,14 @@ export class ProductsService {
             (s: number, l: any) => s + (l.quantity_available ?? 0),
             0,
           );
+          const comboAvailable =
+            comboAvailability.get(product.id)?.available ?? null;
+          const productTracking =
+            comboAvailable !== null || !!product.track_inventory;
+          const productStockAvailable = comboAvailable ?? productStockQty;
           const productIsAvailable = hasVariantsRaw
             ? product_variants.some((v: any) => v.is_available)
-            : !product.track_inventory || productStockQty > 0;
+            : !productTracking || productStockAvailable > 0;
 
           const activePromotion =
             activePromotionsByProductId.get(product.id) ?? null;
@@ -3645,10 +3590,10 @@ export class ProductsService {
             min_stock_level: product.min_stock_level,
             reorder_point: product.reorder_point,
             low_stock_threshold: lowStockThreshold,
-            stock_quantity: productStockQty,
-            available_stock: product.track_inventory ? productStockQty : null,
+            stock_quantity: productStockAvailable,
+            available_stock: productTracking ? productStockAvailable : null,
             is_available: productIsAvailable,
-            effective_track_inventory: product.track_inventory,
+            effective_track_inventory: productTracking,
             state: product.state,
             pricing_type: String(product.pricing_type),
             product_type: product.product_type,
@@ -4030,19 +3975,35 @@ export class ProductsService {
   }
 
   async findOne(id: number) {
-    return this.loadProductDetail(id, { include_archived: false });
+    return this.loadProductDetail(id);
   }
 
   /**
-   * Lectura enriquecida del detalle. `findOne()` (GET público) oculta los
-   * archivados; solo `update()` la usa con `include_archived` para devolver
-   * el producto que acaba de archivar (QUI-1069). El alcance de tienda no
-   * cambia en ningún caso.
+   * QUI-1097 — «Archivado» es eliminado (soft delete). Cuando la lectura no
+   * encuentra el producto, distingue «fue eliminado» (`PROD_ARCHIVED_001`) de
+   * «no existe» (`PROD_FIND_001`), con el mismo alcance de tienda, para que el
+   * panel pueda decir «Este producto fue eliminado». Ambos responden 404.
    */
-  private async loadProductDetail(
-    id: number,
-    options: { include_archived: boolean },
-  ) {
+  private async throwProductMissing(id: number): Promise<never> {
+    const context = RequestContextService.getContext();
+    const archived = await this.prisma.products.findFirst({
+      where: {
+        id,
+        state: ProductState.ARCHIVED,
+        ...(!context?.is_super_admin && { store_id: context?.store_id }),
+      },
+      select: { id: true },
+    });
+    throw new VendixHttpException(
+      archived ? ErrorCodes.PROD_ARCHIVED_001 : ErrorCodes.PROD_FIND_001,
+    );
+  }
+
+  /**
+   * Lectura enriquecida del detalle. Nunca devuelve archivados (eliminados,
+   * QUI-1097); el alcance de tienda no cambia en ningún caso.
+   */
+  private async loadProductDetail(id: number) {
     // Obtener contexto para aplicar scope automático
     const context = RequestContextService.getContext();
     // QUI-727 (A.1) / ADR-10 — proyección por rol: `cocina` no ve dinero.
@@ -4051,10 +4012,8 @@ export class ProductsService {
     const product = await this.prisma.products.findFirst({
       where: {
         id,
-        // No mostrar productos archivados
-        ...(!options.include_archived && {
-          state: { not: ProductState.ARCHIVED },
-        }),
+        // No mostrar productos archivados (eliminados)
+        state: { not: ProductState.ARCHIVED },
         // Aplicar scope de store_id a menos que sea super admin
         ...(!context?.is_super_admin && {
           store_id: context?.store_id,
@@ -4173,7 +4132,7 @@ export class ProductsService {
     });
 
     if (!product) {
-      throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+      return this.throwProductMissing(id);
     }
 
     // Calcular stock totals dinámicamente.
@@ -4534,7 +4493,14 @@ export class ProductsService {
       });
 
       if (!existingProduct) {
-        throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+        // QUI-1097: un archivado (eliminado) no se edita ni se reactiva.
+        return await this.throwProductMissing(id);
+      }
+
+      // QUI-1097: archivar solo por `remove()` (baja de inventario, reservas y
+      // auditoría). Ni Editar, ni edición masiva, ni carga masiva, ni Vex.
+      if (sanitizedDto.state === ProductState.ARCHIVED) {
+        throw new VendixHttpException(ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001);
       }
 
       const effectiveProductType =
@@ -4650,6 +4616,17 @@ export class ProductsService {
         existingProduct,
       );
 
+      // QUI-1119 — vaciar el SKU lo borra. '' / solo espacios se guarda como
+      // null: el índice único parcial (store_id, sku) ignora los NULL pero no
+      // los '', así que varios productos sin SKU chocarían. `undefined` (el DTO
+      // no trae sku) conserva el SKU guardado (semántica PATCH).
+      const normalizedSku: string | null | undefined =
+        sanitizedDto.sku === undefined
+          ? undefined
+          : sanitizedDto.sku?.trim()
+            ? sanitizedDto.sku
+            : null;
+
       // Si se actualiza el slug, verificar que sea único dentro de la tienda
       if (sanitizedDto.slug) {
         const existingSlug = await this.prisma.products.findFirst({
@@ -4669,11 +4646,11 @@ export class ProductsService {
       }
 
       // Si se actualiza el SKU, verificar que sea único dentro de la tienda
-      if (sanitizedDto.sku) {
+      if (normalizedSku) {
         const existingSku = await this.prisma.products.findFirst({
           where: {
             store_id: existingProduct.store_id,
-            sku: sanitizedDto.sku,
+            sku: normalizedSku,
             state: { not: ProductState.ARCHIVED },
             NOT: { id },
           },
@@ -4721,8 +4698,18 @@ export class ProductsService {
 
       // Validate: variants require product to have SKU
       if (sanitizedDto.variants && sanitizedDto.variants.length > 0) {
-        const productSku = sanitizedDto.sku || existingProduct.sku;
+        const productSku =
+          normalizedSku !== undefined ? normalizedSku : existingProduct.sku;
         if (!productSku || productSku.trim() === '') {
+          throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_002);
+        }
+      } else if (normalizedSku === null && sanitizedDto.variants === undefined) {
+        // QUI-1119 — borrar el SKU de un producto que conserva sus variantes
+        // también se rechaza (antes respondía 200 sin borrar nada).
+        const keptVariantCount = await this.prisma.product_variants.count({
+          where: { product_id: id },
+        });
+        if (keptVariantCount > 0) {
           throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_002);
         }
       }
@@ -4873,6 +4860,8 @@ export class ProductsService {
         enabled_price_tier_ids,
         sale_uoms,
         price, // Exclude as it's not in DB
+        // QUI-432: igual que en create, no es columna de `products`.
+        combo_items: _comboItems,
         ...productData
       } = sanitizedDto as UpdateProductDto & { price?: number };
 
@@ -5003,6 +4992,7 @@ export class ProductsService {
               ...(sanitizedDto.barcode !== undefined
                 ? { barcode: sanitizedDto.barcode?.trim() || null }
                 : {}),
+              ...(normalizedSku !== undefined ? { sku: normalizedSku } : {}),
               ...(derivedFactor !== undefined
                 ? { purchase_to_stock_factor: derivedFactor }
                 : {}),
@@ -5720,15 +5710,6 @@ export class ProductsService {
       // extra.
       if (options?.lean) {
         return { id: result.id, name: result.name, sku: result.sku };
-      }
-
-      // QUI-1069 — archivar desde Editar: `findOne()` oculta los archivados y
-      // respondía 404 aunque el cambio ya estaba guardado. Se relee el mismo
-      // detalle incluyendo archivados solo para este retorno.
-      if (result.state === ProductState.ARCHIVED) {
-        return await this.loadProductDetail(result.id, {
-          include_archived: true,
-        });
       }
 
       return await this.findOne(result.id);
@@ -7707,6 +7688,7 @@ export class ProductsService {
         stock_quantity: true,
         track_inventory_override: true,
         service_duration_minutes: true,
+        service_duration_unit: true,
         service_pricing_type: true,
         buffer_minutes: true,
         preparation_time_minutes: true,

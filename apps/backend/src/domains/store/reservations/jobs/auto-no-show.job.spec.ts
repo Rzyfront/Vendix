@@ -58,6 +58,39 @@ describe('AutoNoShowJob.archiveStore', () => {
     expect(reservations.archiveToNoShow).toHaveBeenCalledTimes(2);
   });
 
+  it('QUI-966: also picks up today (store day), oldest first; today only without an open end', async () => {
+    const { job, prisma } = build([]);
+    await run(job);
+    const today = day(0);
+    expect(prisma.bookings.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [{ date: { lt: today } }, { date: today, is_open_ended: false }],
+        }),
+        orderBy: [{ date: 'asc' }, { end_time: 'asc' }],
+      }),
+    );
+  });
+
+  it('QUI-966: archives a booking of today that ended more than the grace ago', async () => {
+    const { job, reservations } = build([
+      { id: 6, date: day(0), end_date: null, start_time: '00:00', end_time: '00:01', status: 'confirmed' },
+    ]);
+    // 00:01 UTC + 2 h of grace has passed unless the test runs right after midnight.
+    const pastGrace = new Date().getUTCHours() >= 3;
+    await expect(run(job)).resolves.toBe(pastGrace ? 1 : 0);
+  });
+
+  it('QUI-966: only picks up confirmed bookings, so overdue pending ones never fill the batch', async () => {
+    const { job, prisma } = build([]);
+    await run(job);
+    expect(prisma.bookings.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'confirmed' }),
+      }),
+    );
+  });
+
   it('never picks up a booking that already waits for a deposit decision', async () => {
     const { job, prisma } = build([]);
     await run(job);

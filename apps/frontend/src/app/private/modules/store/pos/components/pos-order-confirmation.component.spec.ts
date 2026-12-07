@@ -95,6 +95,9 @@ class ShippingAddressStub {
   readonly submitEdit = output<unknown>();
 }
 
+@Component({ selector: 'app-direct-print-notice', standalone: true, template: `` })
+class DirectPrintNoticeStub {}
+
 describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-autoprint-sync)', () => {
   let component: PosOrderConfirmationComponent;
   let fixture: ComponentFixture<PosOrderConfirmationComponent>;
@@ -220,7 +223,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     })
       .overrideComponent(PosOrderConfirmationComponent, {
         set: {
-          imports: [ModalStub, ButtonStub, IconStub, InvoicingNotConfiguredStub, PosFiscalStatusStub, DispatchMethodSelectorStub, CourierNameStub, DispatchWizardStub, ShippingAddressStub],
+          imports: [ModalStub, ButtonStub, IconStub, InvoicingNotConfiguredStub, PosFiscalStatusStub, DispatchMethodSelectorStub, CourierNameStub, DispatchWizardStub, ShippingAddressStub, DirectPrintNoticeStub],
         },
       })
       .compileComponents();

@@ -90,6 +90,10 @@ export interface ReconciliationStopInput {
   anticipo_amount?: number | string | null;
   /** Grand total of the linked dispatch note (the COD amount to collect). */
   dispatch_note_grand_total?: number | string | null;
+  /** QUI-1127 — partial stops only: what the driver chose to collect. */
+  partial_collection_mode?: 'full' | 'delivered_only' | null;
+  /** QUI-1127 — value of the undelivered lines of a partial stop. */
+  undelivered_amount?: number | string | null;
 }
 
 /** Persisted route totals reused verbatim when the route is already closed. */
@@ -133,13 +137,10 @@ export interface RouteReconciliation {
 /**
  * Terminal stop results: the stop is considered settled/closed.
  *
- * `partial` es TOLERANCIA DE LECTURA, no un resultado que el sistema pueda
- * producir: la liquidación lo rechaza con `DISPATCH_ROUTE_PARTIAL_DISABLED`
- * porque una parada se entrega solo con pago total. Sobrevive aquí para las
- * paradas liquidadas antes de esa regla — quitarlo las volvería no-terminales
- * y `close()` rechazaría cerrar sus rutas históricas, además de contarlas como
- * cobro pendiente en la reconciliación. El valor sigue en el enum de Postgres
- * porque retirarlo exigiría una migración destructiva.
+ * `partial` (QUI-1127) es la entrega parcial: la parada recibió mercancía, se
+ * recaudó según `partial_collection_mode` y lo no entregado generó una
+ * devolución. Las paradas `partial` históricas (anteriores a QUI-1127) siguen
+ * siendo terminales con `undelivered_amount = 0`.
  */
 const SETTLED_RESULTS: ReadonlySet<string> = new Set([
   'delivered',
@@ -147,6 +148,35 @@ const SETTLED_RESULTS: ReadonlySet<string> = new Set([
   'rejected',
   'released',
 ]);
+
+/**
+ * Amount a stop is expected to collect, from its note total.
+ *
+ * Only a PARTIAL stop whose collection mode is `delivered_only` expects less
+ * than the note total: `grand_total - undelivered_amount` (never negative).
+ * Every other stop (delivered, rejected, 'full' partial, historical partial
+ * with mode NULL) expects the full `grand_total`.
+ */
+export function deriveExpectedCollection(stop: {
+  grand_total?: number | string | null;
+  result?: string | null;
+  partial_collection_mode?: string | null;
+  undelivered_amount?: number | string | null;
+}): number {
+  const grand_total = Number(stop.grand_total || 0);
+  if (
+    stop.result === 'partial' &&
+    stop.partial_collection_mode === 'delivered_only'
+  ) {
+    return (
+      Math.max(
+        0,
+        Math.round((grand_total - Number(stop.undelivered_amount || 0)) * 100),
+      ) / 100
+    );
+  }
+  return grand_total;
+}
 
 /**
  * Build the structured reconciliation summary for a route.
@@ -178,7 +208,14 @@ export function buildRouteReconciliation(
       stop_sequence: stop.stop_sequence,
       dispatch_note_id: stop.dispatch_note_id,
       is_prepaid: stop.is_prepaid,
-      expected: stop.is_prepaid ? 0 : grand_total,
+      expected: stop.is_prepaid
+        ? 0
+        : deriveExpectedCollection({
+            grand_total,
+            result: stop.result,
+            partial_collection_mode: stop.partial_collection_mode,
+            undelivered_amount: stop.undelivered_amount,
+          }),
       collected,
       result: stop.result,
       settled: stop.result != null && SETTLED_RESULTS.has(stop.result),
@@ -404,7 +441,7 @@ export function deriveStopIsPrepaid(stop: DerivableStopInput): boolean {
   // because of that very collection, so the live signal below would flip it
   // to prepaid and drop it from total_collected, the close cash filter and
   // the PDF. What was collected on the route stays a collection.
-  if (stop.status === 'delivered') {
+  if (stop.status === 'delivered' || stop.status === 'partial') {
     const settled =
       Number(stop.collected_amount ?? 0) +
       Number(stop.anticipo_amount ?? 0) +
@@ -463,6 +500,10 @@ export function aggregateRouteTotals<
     withholding_amount?: number | string | null;
     credit_amount?: number | string | null;
     dispatch_note_grand_total?: number | string | null;
+    /** QUI-1127 — partial stops: collection mode + undelivered value. */
+    result?: string | null;
+    partial_collection_mode?: string | null;
+    undelivered_amount?: number | string | null;
   },
 >(stops: ReadonlyArray<T>): RouteLiveTotals {
   const sum = (
@@ -477,7 +518,13 @@ export function aggregateRouteTotals<
   );
   const total_to_collect = sum(
     (s) => !s.is_prepaid,
-    (s) => s.dispatch_note_grand_total,
+    (s) =>
+      deriveExpectedCollection({
+        grand_total: s.dispatch_note_grand_total,
+        result: s.result,
+        partial_collection_mode: s.partial_collection_mode,
+        undelivered_amount: s.undelivered_amount,
+      }),
   );
   const total_collected = sum(
     (s) => !s.is_prepaid,

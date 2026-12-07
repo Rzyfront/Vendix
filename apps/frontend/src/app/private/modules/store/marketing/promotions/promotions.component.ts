@@ -206,8 +206,8 @@ export class PromotionsComponent {
   protected onCancel(id: number): void {
     this.dialog_service
       .confirm({
-        title: 'Cancelar promocion',
-        message: '¿Estas seguro de cancelar esta promocion? Esta accion no se puede deshacer.',
+        title: 'Cancelar promoción',
+        message: '¿Estás seguro de cancelar esta promoción? Esta acción no se puede deshacer.',
         confirmText: 'Si, cancelar',
         cancelText: 'No',
       })
@@ -221,8 +221,8 @@ export class PromotionsComponent {
   protected onDelete(id: number): void {
     this.dialog_service
       .confirm({
-        title: 'Eliminar promocion',
-        message: '¿Estas seguro de eliminar esta promocion?',
+        title: 'Eliminar promoción',
+        message: '¿Estás seguro de eliminar esta promoción?',
         confirmText: 'Si, eliminar',
         cancelText: 'No',
       })

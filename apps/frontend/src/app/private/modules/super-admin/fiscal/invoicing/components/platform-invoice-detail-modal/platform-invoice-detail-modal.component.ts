@@ -22,7 +22,6 @@ import {
   InputComponent,
   ModalComponent,
   ResponsiveDataViewComponent,
-  SelectorComponent,
   TableColumn,
   ToastService,
 } from '../../../../../../../shared/components';
@@ -53,7 +52,6 @@ import type { Invoice } from '../../../../../store/invoicing/interfaces/invoice.
 import type { PlatformResolution } from '../../../../subscriptions/interfaces/fiscal-billing.interface';
 import type {
   PlatformDianErrorRow,
-  PlatformDianEvent,
   PlatformInvoiceDetailPayload,
   PlatformInvoiceDocument,
   PlatformInvoiceKind,
@@ -107,7 +105,6 @@ interface NormalizedWithholding {
     InputComponent,
     ModalComponent,
     ResponsiveDataViewComponent,
-    SelectorComponent,
     PlatformInvoiceNoteModalComponent,
     PlatformInvoiceNotesSectionComponent,
   ],
@@ -160,8 +157,8 @@ interface NormalizedWithholding {
             </div>
           }
 
-          <!-- ── MATRIZ DE ESTADO FISCAL (3 FASES) ── -->
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <!-- ── MATRIZ DE ESTADO FISCAL ── -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div class="rounded-card border border-border bg-surface p-3.5 space-y-1">
               <div class="flex items-center justify-between">
                 <span class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
@@ -193,23 +190,6 @@ interface NormalizedWithholding {
               </div>
               <p class="text-xs text-text-secondary truncate">
                 {{ acquirerEmail() ?? 'Sin email registrado' }}
-              </p>
-            </div>
-
-            <div class="rounded-card border border-border bg-surface p-3.5 space-y-1">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                  3. Aceptación RADIAN
-                </span>
-                <span
-                  class="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium"
-                  [class]="radianStatusClass()"
-                >
-                  {{ radianStatusLabel() }}
-                </span>
-              </div>
-              <p class="text-xs text-text-secondary truncate">
-                {{ events().length }} eventos registrados
               </p>
             </div>
           </div>
@@ -276,7 +256,7 @@ interface NormalizedWithholding {
                 variant="outline"
                 size="sm"
                 (clicked)="openDeliverModal()"
-                [disabled]="!canUsePlatformActions() || !invoiceKeyedActionsAvailable"
+                [disabled]="!canResendEmail()"
               >
                 <app-icon slot="icon" name="mail" [size]="14"></app-icon>
                 Reenviar Correo
@@ -296,20 +276,6 @@ interface NormalizedWithholding {
                 </app-button>
               }
 
-              <app-button
-                variant="ghost"
-                size="sm"
-                (clicked)="openRegisterEventModal()"
-                [disabled]="
-                  !canUsePlatformActions() ||
-                  !invoiceKeyedActionsAvailable ||
-                  !transmission()?.cufe
-                "
-              >
-                <app-icon slot="icon" name="file-check" [size]="14"></app-icon>
-                Registrar Evento
-              </app-button>
-
               @if (canCreateNotes()) {
                 <app-button variant="outline" size="sm" (clicked)="openNoteModal('credit_note')">
                   <app-icon slot="icon" name="file-minus" [size]="14"></app-icon>
@@ -323,19 +289,10 @@ interface NormalizedWithholding {
             </div>
           </div>
 
-          @if (canUsePlatformActions() && !invoiceKeyedActionsAvailable) {
-            <app-alert-banner variant="info">
-              El reenvío por correo y los eventos RADIAN todavía no están
-              habilitados para las facturas emitidas desde la plataforma.
-              Mientras tanto, descargue el PDF o el XML y envíelos al adquirente
-              por su medio habitual.
-            </app-alert-banner>
-          }
-
           @if (!canUsePlatformActions()) {
             <app-alert-banner variant="info">
               Este documento pertenece al riel de facturas de suscripción (SaaS). El
-              PDF, el XML, el reenvío por correo y los eventos RADIAN sólo existen
+              PDF, el XML y el reenvío por correo sólo existen
               para las facturas emitidas por la plataforma.
             </app-alert-banner>
           }
@@ -569,45 +526,6 @@ interface NormalizedWithholding {
               (noteOpened)="onClose()"
             />
           }
-
-          <!-- ── EVENTOS RADIAN TIMELINE ── -->
-          <div class="space-y-3 pt-2">
-            <h3 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
-              Historial de Eventos RADIAN
-            </h3>
-            @if (canUsePlatformActions() && !invoiceKeyedActionsAvailable) {
-              <p class="text-xs text-text-secondary italic">
-                El historial RADIAN aún no está disponible para las facturas
-                emitidas desde la plataforma.
-              </p>
-            } @else if (eventsError(); as evErr) {
-              <app-alert-banner variant="warning">{{ evErr }}</app-alert-banner>
-            } @else if (events().length === 0) {
-              <p class="text-xs text-text-secondary italic">
-                No hay eventos registrados para esta factura.
-              </p>
-            } @else {
-              <div class="space-y-2">
-                @for (ev of events(); track ev.id) {
-                  <div class="flex items-center justify-between p-3 rounded-card border border-border bg-surface text-xs">
-                    <div class="space-y-0.5">
-                      <div class="font-medium text-text-primary flex items-center gap-2">
-                        <span>Evento {{ ev.event_code }}</span>
-                        <span
-                          class="px-2 py-0.5 rounded-full text-[10px]"
-                          [class]="ev.status === 'accepted' ? 'bg-success-light text-success' : 'bg-warning-light text-warning'"
-                        >
-                          {{ ev.status }}
-                        </span>
-                      </div>
-                      <p class="text-text-secondary font-mono">CUDE: {{ ev.cude ?? 'Pendiente' }}</p>
-                    </div>
-                    <span class="text-text-secondary">{{ ev.created_at | date: 'short' }}</span>
-                  </div>
-                }
-              </div>
-            }
-          </div>
         </div>
       }
 
@@ -644,24 +562,6 @@ interface NormalizedWithholding {
       </div>
     </app-modal>
 
-    <!-- Modal Registrar Evento RADIAN -->
-    <app-modal
-      [(isOpen)]="isEventModalOpen"
-      title="Registrar Evento RADIAN"
-      size="md"
-    >
-      <div class="p-4 space-y-4">
-        <app-selector
-          label="Tipo de Evento"
-          [(ngModel)]="selectedEventCode"
-          [options]="eventOptions"
-        />
-      </div>
-      <div slot="footer" class="flex justify-end gap-2">
-        <app-button variant="outline" (clicked)="isEventModalOpen.set(false)">Cancelar</app-button>
-        <app-button variant="primary" [loading]="registeringEvent()" (clicked)="onConfirmEvent()">Registrar</app-button>
-      </div>
-    </app-modal>
   `,
 })
 export class PlatformInvoiceDetailModalComponent {
@@ -687,8 +587,6 @@ export class PlatformInvoiceDetailModalComponent {
   readonly payload = signal<PlatformInvoiceDetailPayload | null>(null);
   readonly lines = signal<NormalizedLine[]>([]);
   readonly withholdings = signal<NormalizedWithholding[]>([]);
-  readonly events = signal<PlatformDianEvent[]>([]);
-  readonly eventsError = signal<string | null>(null);
   readonly resolution = signal<PlatformResolution | null>(null);
 
   readonly loadingPdf = signal(false);
@@ -696,7 +594,6 @@ export class PlatformInvoiceDetailModalComponent {
   readonly retrying = signal(false);
   readonly delivering = signal(false);
   readonly downloadingXml = signal(false);
-  readonly registeringEvent = signal(false);
   readonly cufeCopied = signal(false);
 
   /** Notes of the open invoice; null when it can't carry notes or the call failed. */
@@ -706,9 +603,6 @@ export class PlatformInvoiceDetailModalComponent {
 
   readonly isDeliverModalOpen = signal(false);
   readonly deliverEmail = signal('');
-
-  readonly isEventModalOpen = signal(false);
-  readonly selectedEventCode = signal('030');
 
   /**
    * Reglas que la DIAN nombró en el rechazo. Se alimenta de dos fuentes:
@@ -723,13 +617,6 @@ export class PlatformInvoiceDetailModalComponent {
   readonly toneClasses = toneClasses;
   readonly formatReason = formatReason;
 
-  readonly eventOptions = [
-    { value: '030', label: '030 - Acuse de recibo de factura electrónica' },
-    { value: '031', label: '031 - Reclamo de factura electrónica' },
-    { value: '032', label: '032 - Recibo del bien o prestación del servicio' },
-    { value: '033', label: '033 - Aceptación expresa' },
-  ];
-
   // ── Derivados del payload ────────────────────────────────────────────────
 
   readonly document = computed<PlatformInvoiceDocument | null>(
@@ -741,7 +628,7 @@ export class PlatformInvoiceDetailModalComponent {
   );
 
   /**
-   * Id que consumen PDF, XML, reenvío y eventos RADIAN.
+   * Id que consumen PDF, XML, reenvío y notas.
    *
    * Es el de la TRANSMISIÓN, no el de la cabecera: `PlatformInvoicePdfService`
    * resuelve por `fiscal_transmissions.id` filtrando
@@ -764,22 +651,11 @@ export class PlatformInvoiceDetailModalComponent {
     () => this.invoiceKind() === 'platform' && this.transmissionId() !== null,
   );
 
-  /**
-   * El reenvío por correo y los eventos RADIAN cuelgan de una fila de
-   * `invoices`: `invoice_delivery_events.invoice_id` y
-   * `dian_document_events.invoice_id` son FK a esa tabla, y los dos servicios
-   * de plataforma abren con `invoices.findFirst({ id, organization_id })`.
-   *
-   * Una factura del riel plataforma NO crea esa fila: se persiste como
-   * `fiscal_transmissions` (`source_type='platform_invoice'`, `source_id: 0`)
-   * más sus evidencias, y el id que viaja a la UI es el de la transmisión. Las
-   * dos rutas responden 404 por diseño, no por avería — habilitarlas exige una
-   * migración que haga `invoice_id` opcional y añada `transmission_id`.
-   *
-   * Mientras tanto se apagan y se dice por qué: un botón que siempre falla
-   * enseña al operador a desconfiar de los que sí funcionan.
-   */
-  readonly invoiceKeyedActionsAvailable: boolean = false;
+  // Eventos RADIAN: no se ofrecen en este riel (QUI-913). `dian_document_events`
+  // cuelga de `invoices` y las facturas de plataforma viven en
+  // `fiscal_transmissions`, así que registrar o listar fallaba siempre. Se
+  // quitaron el botón, la tarjeta de aceptación y el historial; vuelven cuando
+  // exista un modelo de eventos ligado a la transmisión.
 
   /**
    * AC1: credit/debit note actions exist only on an accepted sales invoice with
@@ -795,6 +671,17 @@ export class PlatformInvoiceDetailModalComponent {
       !!t?.cufe
     );
   });
+
+  /**
+   * The backend only emails documents the DIAN accepted
+   * (`PlatformDeliveryService`, INVOICING_DELIVERY_002), so the button stays
+   * disabled until then instead of failing after the user types an address.
+   */
+  readonly canResendEmail = computed<boolean>(
+    () =>
+      this.canUsePlatformActions() &&
+      this.transmission()?.dian_status === 'accepted',
+  );
 
   readonly documentNumber = computed<string | null>(
     () =>
@@ -1059,7 +946,6 @@ export class PlatformInvoiceDetailModalComponent {
     this.loading.set(true);
     this.error.set(null);
     this.liveRejectionReasons.set([]);
-    this.eventsError.set(null);
 
     const request$ =
       kind === 'platform'
@@ -1071,15 +957,6 @@ export class PlatformInvoiceDetailModalComponent {
         this.applyPayload(data);
         this.loading.set(false);
         const transmissionId = this.transmissionId();
-        // No se consulta una ruta que no puede resolver este id: ver
-        // `invoiceKeyedActionsAvailable`. Pedirla igual sólo deja un 404 en la
-        // consola y un mensaje que culpa a la organización equivocada.
-        if (kind === 'platform' && transmissionId && this.invoiceKeyedActionsAvailable) {
-          this.loadEvents(transmissionId);
-        } else {
-          this.events.set([]);
-          this.eventsError.set(null);
-        }
         this.loadResolution();
         this.loadNotes(kind, transmissionId);
       },
@@ -1186,26 +1063,6 @@ export class PlatformInvoiceDetailModalComponent {
     };
   }
 
-  loadEvents(transmissionId: number): void {
-    this.fiscal
-      .listPlatformDianEvents(transmissionId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (events) => {
-          this.events.set(events ?? []);
-          this.eventsError.set(null);
-        },
-        error: (err: unknown) => {
-          this.events.set([]);
-          // Silenciar el fallo pintaba «0 eventos registrados», que es una
-          // afirmación distinta de «no se pudieron consultar».
-          this.eventsError.set(
-            `No se pudieron consultar los eventos RADIAN: ${describeApiFailure(err).message}`,
-          );
-        },
-      });
-  }
-
   /**
    * Identifica la resolución que numeró el documento por su PREFIJO.
    *
@@ -1264,29 +1121,6 @@ export class PlatformInvoiceDetailModalComponent {
       return acc;
     }, []);
   }
-
-  // ── Estado RADIAN ────────────────────────────────────────────────────────
-
-  readonly radianStatusClass = computed<string>(() => {
-    const events = this.events();
-    if (events.some((e) => e.event_code === '033' && e.status === 'accepted')) {
-      return 'bg-success-light text-success border-success';
-    }
-    if (events.some((e) => e.event_code === '031')) {
-      return 'bg-error-light text-error border-error';
-    }
-    return 'bg-surface-secondary text-text-secondary border-border';
-  });
-
-  readonly radianStatusLabel = computed<string>(() => {
-    const events = this.events();
-    if (events.some((e) => e.event_code === '033' && e.status === 'accepted')) {
-      return 'Aceptada';
-    }
-    if (events.some((e) => e.event_code === '031')) return 'Reclamada';
-    if (events.some((e) => e.event_code === '030')) return 'Acuse';
-    return 'Sin acuse';
-  });
 
   readonly canRetry = computed<boolean>(
     () => this.transmission()?.transmission_status !== 'accepted',
@@ -1447,34 +1281,6 @@ export class PlatformInvoiceDetailModalComponent {
         error: (err: unknown) => {
           this.delivering.set(false);
           this.toast.error(describeApiFailure(err).message, 'Reenvío');
-        },
-      });
-  }
-
-  openRegisterEventModal(): void {
-    this.isEventModalOpen.set(true);
-  }
-
-  onConfirmEvent(): void {
-    const id = this.transmissionId();
-    const code = this.selectedEventCode();
-    if (!id || !code) return;
-
-    this.registeringEvent.set(true);
-    this.fiscal
-      .registerPlatformDianEvent(id, { event_code: code })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.registeringEvent.set(false);
-          this.isEventModalOpen.set(false);
-          this.toast.success('Evento RADIAN registrado', 'RADIAN');
-          this.loadEvents(id);
-          this.invoiceUpdated.emit();
-        },
-        error: (err: unknown) => {
-          this.registeringEvent.set(false);
-          this.toast.error(describeApiFailure(err).message, 'RADIAN');
         },
       });
   }

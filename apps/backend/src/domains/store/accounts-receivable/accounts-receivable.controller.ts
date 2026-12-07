@@ -16,10 +16,12 @@ import { AccountsReceivableService } from './accounts-receivable.service';
 import { ArAgingService } from './services/ar-aging.service';
 import { ArCollectionService } from './services/ar-collection.service';
 import { PaymentAgreementService } from './services/payment-agreement.service';
+import { ArCollectionActivityService } from './services/ar-collection-activity.service';
 import { ResponseService } from '../../../common/responses/response.service';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentDto } from './dto/register-ar-payment.dto';
 import { CreatePaymentAgreementDto } from './dto/create-payment-agreement.dto';
+import { CreateCollectionActivityDto } from './dto/create-collection-activity.dto';
 
 @ApiTags('Accounts Receivable')
 @Controller('store/accounts-receivable')
@@ -30,6 +32,7 @@ export class AccountsReceivableController {
     private readonly aging_service: ArAgingService,
     private readonly collection_service: ArCollectionService,
     private readonly agreement_service: PaymentAgreementService,
+    private readonly activity_service: ArCollectionActivityService,
     private readonly response_service: ResponseService,
   ) {}
 
@@ -102,6 +105,25 @@ export class AccountsReceivableController {
   async findOne(@Param('id', ParseIntPipe) id: number) {
     const result = await this.ar_service.findOne(id);
     return this.response_service.success(result);
+  }
+
+  // ─── COLLECTION ACTIVITIES (QUI-1113) ──────────────────────
+  @Get(':id/collection-activities')
+  @Permissions('store:accounts_receivable:read')
+  async listCollectionActivities(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.activity_service.list(id);
+    return this.response_service.success(result);
+  }
+
+  @Post(':id/collection-activities')
+  @Permissions('store:accounts_receivable:collection')
+  async createCollectionActivity(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateCollectionActivityDto,
+    @Req() req: any,
+  ) {
+    const result = await this.activity_service.create(id, dto, req.user.id);
+    return this.response_service.success(result, 'Gestión de cobro registrada');
   }
 
   // ─── REGISTER PAYMENT ──────────────────────────────────────

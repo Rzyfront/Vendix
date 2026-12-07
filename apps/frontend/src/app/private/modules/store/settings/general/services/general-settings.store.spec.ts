@@ -8,6 +8,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { ConfigFacade } from '../../../../../../core/store/config';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { InvoicingService } from '../../../invoicing/services/invoicing.service';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { StoreSettings } from '../../../../../../core/models/store-settings.interface';
 
 /**
@@ -20,12 +21,15 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
   let saveSettingsNow: jasmine.Spy;
   let toastError: jasmine.Spy;
   let updateStoreSlug: jasmine.Spy;
+  let confirm: jasmine.Spy;
   let store: GeneralSettingsStore;
 
   beforeEach(() => {
     saveSettingsNow = jasmine.createSpy('saveSettingsNow').and.returnValue(of({}));
     toastError = jasmine.createSpy('error');
     updateStoreSlug = jasmine.createSpy('updateStoreSlug');
+    // QUI-1149 — la confirmación del cambio de slug: por defecto se acepta.
+    confirm = jasmine.createSpy('confirm').and.returnValue(Promise.resolve(true));
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -57,6 +61,7 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
           },
         },
         { provide: InvoicingService, useValue: {} },
+        { provide: DialogService, useValue: { confirm } },
       ],
     });
     store = TestBed.inject(GeneralSettingsStore);
@@ -119,6 +124,8 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
     expect(saveSettingsNow).toHaveBeenCalledTimes(1);
     expect(sentGeneral()?.name).toBe('Tienda Renombrada');
     expect('slug' in (sentGeneral() ?? {})).toBeFalse();
+    // QUI-1149 — sin cambio de slug no hay nada que confirmar.
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it('un slug cambiado y verificado sí viaja en el PATCH', async () => {
@@ -130,6 +137,90 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
     await store.saveAllSettings();
 
     expect(sentGeneral()?.slug).toBe('tienda-nueva');
+  });
+
+  // QUI-1149 — cambiar el slug pide confirmación con el impacto.
+  describe('confirmación del cambio de slug (QUI-1149)', () => {
+    function changeSlug(slug: string): void {
+      store.settings.update((s) => ({
+        ...s,
+        general: { ...s.general, name: 'Tienda Renombrada', slug },
+      }));
+      store.hasUnsavedChanges.set(true);
+    }
+
+    it('antes de guardar un slug nuevo pide confirmar con el impacto', async () => {
+      changeSlug('tienda-nueva');
+
+      await store.saveAllSettings();
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      const [data, config] = confirm.calls.mostRecent().args;
+      expect(data.message).toContain('<strong>tienda-vieja</strong>');
+      expect(data.message).toContain('<strong>tienda-nueva</strong>');
+      expect(data.message).toContain('Enlaces viejos:');
+      expect(data.message).toContain('App instalada:');
+      expect(data.message).toContain('QR impresos:');
+      expect(data.message).toContain('No hay redirección desde el slug anterior');
+      expect(config).toEqual({ size: 'md' });
+      expect(saveSettingsNow).toHaveBeenCalledTimes(1);
+      expect(sentGeneral()?.slug).toBe('tienda-nueva');
+    });
+
+    it('Cancelar deja el slug igual: no guarda nada y el campo vuelve al slug guardado', async () => {
+      confirm.and.returnValue(Promise.resolve(false));
+      changeSlug('tienda-nueva');
+      const resetBefore = store.slugResetRequest();
+
+      await store.saveAllSettings();
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(saveSettingsNow).not.toHaveBeenCalled();
+      expect(store.isSaving()).toBeFalse();
+      expect(store.settings().general.slug).toBe('tienda-vieja');
+      // El resto del borrador sigue pendiente de guardar.
+      expect(store.settings().general.name).toBe('Tienda Renombrada');
+      expect(store.hasUnsavedChanges()).toBeTrue();
+      expect(store.slugResetRequest()).toBe(resetBefore + 1);
+    });
+
+    it('tras cancelar, guardar de nuevo envía el resto sin slug y sin volver a preguntar', async () => {
+      confirm.and.returnValue(Promise.resolve(false));
+      changeSlug('tienda-nueva');
+      await store.saveAllSettings();
+
+      await store.saveAllSettings();
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(saveSettingsNow).toHaveBeenCalledTimes(1);
+      expect(sentGeneral()?.name).toBe('Tienda Renombrada');
+      expect('slug' in (sentGeneral() ?? {})).toBeFalse();
+    });
+
+    it('mientras se espera la respuesta no se marca «guardando»', async () => {
+      let answer!: (value: boolean) => void;
+      confirm.and.returnValue(new Promise<boolean>((r) => (answer = r)));
+      changeSlug('tienda-nueva');
+
+      const saving = store.saveAllSettings();
+      expect(store.isSaving()).toBeFalse();
+      expect(saveSettingsNow).not.toHaveBeenCalled();
+
+      answer(true);
+      await saving;
+      expect(saveSettingsNow).toHaveBeenCalledTimes(1);
+    });
+
+    it('un slug que no pasó la verificación no llega a pedir confirmación', async () => {
+      changeSlug('tienda_mala');
+      store.setGeneralSlugStatus('invalid');
+      store.setGeneralFormValidity(false);
+
+      await store.saveAllSettings();
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(saveSettingsNow).not.toHaveBeenCalled();
+    });
   });
 
   it('lee el slug de `store_slug` para el formulario y el sidebar', () => {

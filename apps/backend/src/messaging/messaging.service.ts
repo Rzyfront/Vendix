@@ -386,6 +386,16 @@ export class MessagingService {
     };
   }
 
+  /** Meta app id: the Resumable Upload API of template media headers needs it (QUI-1132). */
+  async resolveMetaAppId(): Promise<string | null> {
+    const cfg = await resolveMetaWhatsappPlatformConfig(
+      this.prisma,
+      this.config,
+      this.encryption,
+    );
+    return cfg.app_id;
+  }
+
   private async resolveGraphVersion(): Promise<string> {
     const cfg = await resolveMetaWhatsappPlatformConfig(
       this.prisma,

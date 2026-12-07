@@ -5,7 +5,11 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { computeSuggestedTip } from '../../../../../core/utils/tip-policy.util';
 import type { CartState } from './pos-cart.service';
-import { formatSaleQuantity, isSaleUnitLine } from '../utils/line-units.util';
+import {
+  formatSaleQuantity,
+  isLegacyWeightLine,
+  isSaleUnitLine,
+} from '../utils/line-units.util';
 
 /** Modelo neutro de pre-cuenta (POS o mesa). */
 export interface PreCuentaDoc {
@@ -108,7 +112,11 @@ export class PosPreCuentaPrintService {
       lines: state.items.map((item) => ({
         // QUI-1080 — "300 g" en vez de "300" cuando la línea se pesó.
         qty: item.quantity,
-        ...(isSaleUnitLine(item) ? { qtyLabel: formatSaleQuantity(item) } : {}),
+        // QUI-1096 — la balanza legada (`is_weight_product`) imprimía "1 x":
+        // su cantidad real es el peso ("0,3 kg").
+        ...(isSaleUnitLine(item) || isLegacyWeightLine(item)
+          ? { qtyLabel: formatSaleQuantity(item) }
+          : {}),
         name:
           item.itemType === 'custom'
             ? (item.description ?? 'Ítem personalizado')

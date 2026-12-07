@@ -63,14 +63,14 @@ import {
             <app-selector
               [options]="locations()"
               [ngModel]="selectedLocation()"
-              placeholder="Seleccionar ubicacion"
+              placeholder="Seleccionar ubicación"
               (ngModelChange)="onLocationChange($event)"
             ></app-selector>
           </div>
 
           @if (selectedLocation()) {
             <div class="p-3 bg-primary/5 rounded-xl border border-primary/20 text-center">
-              <p class="text-sm text-text-secondary">Ubicacion seleccionada</p>
+              <p class="text-sm text-text-secondary">Ubicación seleccionada</p>
               <p class="text-lg font-bold text-primary">{{ getLocationName(selectedLocation()) }}</p>
             </div>
           }
@@ -243,7 +243,7 @@ import {
             <div class="flex items-center gap-3">
               <app-icon name="map-pin" [size]="18" class="text-primary"></app-icon>
               <div>
-                <p class="text-xs text-text-secondary">Ubicacion</p>
+                <p class="text-xs text-text-secondary">Ubicación</p>
                 <p class="text-sm font-medium text-text-primary">{{ getLocationName(selectedLocation()) }}</p>
               </div>
             </div>
@@ -406,10 +406,10 @@ import {
               class="mt-0.5 w-4 h-4 rounded border-border text-primary focus:ring-primary"
             />
             <div>
-              <p class="text-sm font-medium text-text-primary">Confirmar creacion de ajustes</p>
+              <p class="text-sm font-medium text-text-primary">Confirmar creación de ajustes</p>
               <p class="text-xs text-text-secondary mt-0.5">
-                Al crear y aplicar, los movimientos de inventario seran aplicados inmediatamente
-                y no podran ser revertidos.
+                Al crear y aplicar, los movimientos de inventario serán aplicados inmediatamente
+                y no podrán ser revertidos.
               </p>
             </div>
           </label>
@@ -546,7 +546,7 @@ export class AdjustmentCreateModalComponent {
     { label: 'Robo', value: 'theft', icon: 'shield-off' },
     { label: 'Vencido', value: 'expiration', icon: 'clock' },
     { label: 'Conteo', value: 'count_variance', icon: 'hash' },
-    { label: 'Correccion', value: 'manual_correction', icon: 'edit-3' },
+    { label: 'Corrección', value: 'manual_correction', icon: 'edit-3' },
   ];
 
   get hasPreselected(): boolean { return !!this.preselectedProduct(); }
@@ -556,7 +556,7 @@ export class AdjustmentCreateModalComponent {
   get isConfirmStep(): boolean { return this.hasPreselected ? this.currentStep() === 2 : this.currentStep() === 3; }
 
   get modalTitle(): string {
-    if (this.isLocationStep) return 'Seleccionar Ubicacion';
+    if (this.isLocationStep) return 'Seleccionar Ubicación';
     if (this.isProductsStep) return 'Agregar Productos';
     return 'Confirmar Ajustes';
   }
@@ -695,12 +695,12 @@ export class AdjustmentCreateModalComponent {
 
   getTypeLabel(type: AdjustmentType): string {
     const labels: Record<AdjustmentType, string> = {
-      damage: 'Dano',
-      loss: 'Perdida',
+      damage: 'Daño',
+      loss: 'Pérdida',
       theft: 'Robo',
       expiration: 'Vencido',
       count_variance: 'Conteo',
-      manual_correction: 'Correccion',
+      manual_correction: 'Corrección',
       initial_load: 'Carga inicial',
     };
     return labels[type] || type;

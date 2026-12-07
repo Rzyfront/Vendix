@@ -142,11 +142,15 @@ export class WorkflowActionTestService {
       });
       return { mode: 'http', executed: true, action: vendix, label, result };
     }
-    if (vendix === 'vendix.email.send' || vendix === 'vendix.whatsapp.send') {
+    if (
+      vendix === 'vendix.email.send' ||
+      vendix === 'vendix.email.send_template' ||
+      vendix === 'vendix.whatsapp.send'
+    ) {
       const resolved = applyActionList([vendixDef], data, instance).vendix[0].map_resolved;
       const asText = (key: string) =>
         typeof resolved[key] === 'string' ? (resolved[key] as string) : undefined;
-      const connector = vendix === 'vendix.email.send' ? 'email_out' : 'whatsapp';
+      const connector = vendix === 'vendix.whatsapp.send' ? 'whatsapp' : 'email_out';
       const result = await this.connectors.test(
         connector,
         connector === 'whatsapp'

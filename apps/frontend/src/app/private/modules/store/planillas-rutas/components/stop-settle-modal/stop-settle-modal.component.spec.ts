@@ -84,3 +84,109 @@ describe('StopSettleModalComponent — parada prepagada', () => {
     expect(component.collectedAmount).toBe(200);
   });
 });
+
+describe('StopSettleModalComponent — entrega parcial', () => {
+  let component: StopSettleModalComponent;
+
+  const stop = {
+    id: 56,
+    stop_sequence: 2,
+    status: 'pending',
+    is_prepaid: false,
+    dispatch_note: {
+      dispatch_number: 'REM-2',
+      customer_name: 'Cliente',
+      dispatch_note_items: [
+        {
+          id: 1,
+          product_id: 10,
+          dispatched_quantity: 2,
+          unit_price: 50000,
+          total_price: 100000,
+          product: { id: 10, name: 'Pantalón' },
+        },
+      ],
+    },
+  } as any;
+
+  const partialValue = (mode: 'full' | 'delivered_only') => ({
+    partial_items: [
+      {
+        dispatch_note_item_id: 1,
+        undelivered_quantity: 1,
+        reason: 'damaged' as const,
+        disposition: 'restock' as const,
+      },
+    ],
+    partial_collection_mode: mode,
+    undelivered_amount: 50000,
+    expected_amount: mode === 'full' ? 100000 : 50000,
+    valid: true,
+  });
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [StopSettleModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => undefined, format: (v: number) => `$${v}` },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(StopSettleModalComponent);
+    fixture.componentRef.setInput('stop', stop);
+    fixture.componentRef.setInput('grandTotal', 100000);
+    fixture.componentRef.setInput('isPrepaid', false);
+    fixture.componentRef.setInput('pendingAmount', 100000);
+    component = fixture.componentInstance;
+    component.ngOnInit();
+  });
+
+  it('ofrece «Entrega parcial» entre los resultados', () => {
+    expect(component.resultOptions.map((o) => o.label)).toContain('Entrega parcial');
+  });
+
+  it('sin editor válido no se puede confirmar', () => {
+    component.result = 'partial';
+    expect(component.canConfirm()).toBeFalse();
+  });
+
+  it('envía partial_items y modo; el recaudo se ajusta al esperado', () => {
+    component.result = 'partial';
+    component.partialValue.set(partialValue('delivered_only'));
+    component.collectedAmount = 50000;
+
+    expect(component.owed()).toBe(50000);
+    expect(component.canConfirm()).toBeTrue();
+
+    let dto: SettleStopDto | undefined;
+    component.submitted.subscribe((d) => (dto = d));
+    component.submit();
+
+    expect(dto).toEqual(
+      jasmine.objectContaining({
+        result: 'partial',
+        collected_amount: 50000,
+        partial_collection_mode: 'delivered_only',
+      }),
+    );
+    expect(dto!.partial_items!.length).toBe(1);
+  });
+
+  it('recaudo distinto al esperado bloquea la confirmación', () => {
+    component.result = 'partial';
+    component.partialValue.set(partialValue('delivered_only'));
+    component.collectedAmount = 100000;
+    expect(component.canConfirm()).toBeFalse();
+  });
+
+  it('entregada completa no envía partial_items (flujo intacto)', () => {
+    let dto: SettleStopDto | undefined;
+    component.submitted.subscribe((d) => (dto = d));
+    component.submit();
+    expect(dto!.result).toBe('delivered');
+    expect(dto!.partial_items).toBeUndefined();
+  });
+});

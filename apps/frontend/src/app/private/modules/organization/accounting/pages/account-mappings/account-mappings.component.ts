@@ -1,37 +1,59 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
-import { switchMap } from 'rxjs/operators';
+import { of } from 'rxjs';
+import { catchError, switchMap } from 'rxjs/operators';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
   AlertBannerComponent,
   CardComponent,
-  FilterConfig,
-  FilterValues,
-  InputsearchComponent,
-  ItemListCardConfig,
-  OptionsDropdownComponent,
-  PaginationComponent,
-  ResponsiveDataViewComponent,
+  EmptyStateComponent,
+  IconComponent,
   StatsComponent,
-  TableColumn,
 } from '../../../../../../shared/components/index';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import {
   AccountMappingRow,
   OrgAccountingService,
 } from '../../services/org-accounting.service';
+import {
+  MAPPING_GROUP_DEFINITIONS,
+  MappingGroupDefinition,
+  mappingGroupFor,
+} from '../../../../store/accounting/components/shared/mapping-groups';
+import {
+  MappingCriteria,
+  hasMappingCriteria,
+  mappingMatches,
+  mappingProblemLabel,
+  mappingRowState,
+  readSessionFilters,
+  writeSessionFilters,
+} from '../../../../store/accounting/components/shared/accounting-finder';
+import { MappingFinderBarComponent } from '../../../../store/accounting/components/shared/mapping-finder-bar.component';
 
+interface OrgMappingGroup extends MappingGroupDefinition {
+  rows: AccountMappingRow[];
+  total: number;
+  problems: number;
+}
+
+const CRITERIA_MEMORY_KEY = 'mappings:organization';
+
+/**
+ * Organization view of the account mappings (read-only): concepts grouped by
+ * flow, with search, filters and every row whose account is missing, inactive
+ * or a grouping account flagged up front.
+ */
 @Component({
   selector: 'vendix-org-account-mappings',
   standalone: true,
   imports: [
     AlertBannerComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
-    PaginationComponent,
-    ResponsiveDataViewComponent,
+    EmptyStateComponent,
+    IconComponent,
+    MappingFinderBarComponent,
     StatsComponent,
   ],
   template: `
@@ -82,69 +104,120 @@ import {
       }
 
       <app-card [responsive]="true" [padding]="false">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <div>
-              <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-                Mapeo de cuentas ({{ filteredRows().length }})
-              </h2>
-              <p class="hidden text-sm text-text-secondary md:block">
-                Vinculación entre eventos fiscales y cuentas del PUC.
-              </p>
-            </div>
-
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
-                size="sm"
-                placeholder="Buscar clave, cuenta o código..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-
-              <app-options-dropdown
-                class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [isLoading]="loading()"
-                triggerLabel="Filtros"
-                triggerIcon="filter"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-              />
-            </div>
-          </div>
+        <div class="px-2 pt-1.5 md:px-6 md:pt-4 md:pb-1">
+          <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
+            Mapeo de cuentas ({{ shownCount() }})
+          </h2>
+          <p class="hidden text-sm text-text-secondary md:block">
+            Vinculación entre eventos fiscales y cuentas del PUC.
+          </p>
         </div>
 
-        <div class="px-2 pb-2 pt-3 md:p-4">
-          <app-responsive-data-view
-            [data]="paginatedRows()"
-            [columns]="tableColumns"
-            [cardConfig]="cardConfig"
+        <div class="px-2 pb-2 md:px-6 md:pt-2">
+          <vendix-mapping-finder-bar
+            [(criteria)]="criteria"
+            [groups]="groupOptions()"
             [loading]="loading()"
-            [sortable]="true"
-            emptyTitle="Sin mapeos"
-            emptyMessage="Sin mapeos"
-            emptyDescription="No hay mapeos contables para el alcance fiscal seleccionado."
-            emptyIcon="link"
-            [showEmptyAction]="false"
-            [showEmptyClearFilters]="hasActiveFilters()"
-            (emptyClearFiltersClick)="clearFilters()"
+            [invalidCount]="invalidCount()"
+            [unassignedCount]="unassignedCount()"
+            [resultCount]="shownCount()"
+            [totalCount]="listedRows().length"
+            (expandAll)="collapsed.set(emptySet())"
+            (collapseAll)="collapseAll()"
           />
+        </div>
 
-          @if (totalPages() > 1) {
-            <div class="mt-4 flex justify-center border-t border-border pt-3">
-              <app-pagination
-                [currentPage]="displayPage()"
-                [totalPages]="totalPages()"
-                [total]="filteredRows().length"
-                [limit]="pageSize"
-                infoStyle="none"
-                (pageChange)="changePage($event)"
-              />
+        <div class="relative px-2 pb-2 pt-1 md:px-6 md:pb-4">
+          @if (loading()) {
+            <div class="flex items-center justify-center py-12">
+              <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--color-primary)]"></div>
             </div>
+          } @else if (groups().length === 0) {
+            <app-empty-state
+              [icon]="hasCriteria() ? 'search' : 'link'"
+              [title]="hasCriteria() ? 'Sin resultados' : 'Sin mapeos'"
+              [description]="
+                hasCriteria()
+                  ? 'Ningún concepto coincide con la búsqueda o los filtros.'
+                  : 'No hay mapeos contables para el alcance fiscal seleccionado.'
+              "
+              [showActionButton]="false"
+              [showRefreshButton]="false"
+              [showClearFilters]="hasCriteria()"
+              (clearFiltersClick)="criteria.set({})"
+            />
+          } @else {
+            @for (group of groups(); track group.key) {
+              <div class="mb-3 last:mb-0">
+                <button
+                  type="button"
+                  class="flex w-full items-center gap-2 rounded-lg bg-[var(--color-surface-secondary)] px-2 py-2 text-left md:px-4 md:py-3"
+                  [attr.aria-expanded]="!collapsed().has(group.key)"
+                  (click)="toggleGroup(group.key)"
+                >
+                  <app-icon
+                    [name]="collapsed().has(group.key) ? 'chevron-right' : 'chevron-down'"
+                    [size]="14"
+                    class="text-text-secondary"
+                  />
+                  <app-icon [name]="group.icon" [size]="16" class="text-text-secondary" />
+                  <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+                    {{ group.label }}
+                  </h3>
+                  <span class="rounded-full bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-text-secondary">
+                    {{ group.rows.length === group.total ? group.total : group.rows.length + ' de ' + group.total }}
+                  </span>
+                  @if (group.problems > 0) {
+                    <span class="inline-flex items-center gap-1 rounded bg-error-light px-1.5 py-0.5 text-[10px] font-medium text-error">
+                      <app-icon name="alert-triangle" [size]="10" />
+                      {{ group.problems }}
+                    </span>
+                  }
+                </button>
+
+                @if (!collapsed().has(group.key)) {
+                  <div class="mt-1 divide-y divide-border/50">
+                    @for (row of group.rows; track row.mapping_key) {
+                      <div
+                        class="grid grid-cols-1 gap-1 px-3 py-2.5 md:grid-cols-12 md:items-center md:gap-2 md:px-4"
+                        [class.border-l-4]="rowState(row) !== 'ok'"
+                        [class.border-l-error]="rowState(row) === 'invalid'"
+                        [class.border-l-warning]="rowState(row) === 'unassigned'"
+                      >
+                        <div class="md:col-span-5">
+                          <p class="text-sm font-medium text-text-primary">{{ conceptLabel(row) }}</p>
+                          @if (eventLabel(row); as event) {
+                            <p class="text-[11px] text-text-secondary">{{ event }}</p>
+                          }
+                        </div>
+                        <div class="text-xs text-text-secondary md:col-span-5">
+                          <span class="font-mono">{{ row.account_code || '—' }}</span>
+                          {{ row.account_name || row.description || '' }}
+                          @if (problemLabel(row); as problem) {
+                            <p
+                              class="mt-0.5 flex items-center gap-1 font-medium"
+                              [class.text-error]="rowState(row) === 'invalid'"
+                              [class.text-warning]="rowState(row) === 'unassigned'"
+                            >
+                              <app-icon name="alert-triangle" [size]="12" />
+                              {{ problem }}
+                            </p>
+                          }
+                        </div>
+                        <div class="md:col-span-2 md:text-center">
+                          <span
+                            class="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                            [class]="sourceClass(row.source)"
+                          >
+                            {{ sourceLabel(row.source || '') }}
+                          </span>
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+            }
           }
         </div>
       </app-card>
@@ -160,103 +233,72 @@ export class OrgAccountMappingsComponent {
   readonly loading = signal(true);
   readonly rows = signal<AccountMappingRow[]>([]);
   readonly errorMessage = signal<string | null>(null);
-  readonly searchTerm = signal('');
-  readonly filterValues = signal<FilterValues>({});
-  readonly currentPage = signal(1);
-  readonly pageSize = 15;
+  /** `mapping_key` → «Evento · Cuenta», from the backend catalog. */
+  readonly conceptLabels = signal<Record<string, string>>({});
+  readonly criteria = signal<MappingCriteria>(
+    readSessionFilters<MappingCriteria>(CRITERIA_MEMORY_KEY, {}),
+  );
+  readonly collapsed = signal<Set<string>>(new Set());
 
   readonly configuredCount = computed(() => this.rows().filter((row) => !!row.account_id || !!row.account_code).length);
   readonly defaultCount = computed(() => this.rows().filter((row) => row.source === 'default').length);
   readonly customCount = computed(() => this.rows().filter((row) => row.source === 'organization' || row.source === 'store').length);
+  /** Concepts that belong to a flow: the only ones the screen lists. */
+  readonly listedRows = computed(() =>
+    this.rows().filter((row) => mappingGroupFor(row.mapping_key) !== null),
+  );
+  readonly invalidCount = computed(() => this.listedRows().filter((row) => mappingRowState(row) === 'invalid').length);
+  readonly unassignedCount = computed(() => this.listedRows().filter((row) => mappingRowState(row) === 'unassigned').length);
+  readonly hasCriteria = computed(() => hasMappingCriteria(this.criteria()));
 
-  readonly filteredRows = computed(() => {
-    const search = this.searchTerm().trim().toLowerCase();
-    const source = this.filterValues()['source'] as string | undefined;
-    return this.rows().filter((row) => {
-      if (source && row.source !== source) return false;
-      if (!search) return true;
-      return [
-        row.mapping_key,
-        row.account_code,
-        this.accountName(row),
-        row.description,
-        row.source,
-      ]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(search));
-    });
+  readonly groupOptions = computed(() => {
+    const present = new Set(this.listedRows().map((row) => mappingGroupFor(row.mapping_key)!.key));
+    return MAPPING_GROUP_DEFINITIONS
+      .filter((def) => present.has(def.key))
+      .map((def) => ({ key: def.key, label: def.label }));
   });
 
-  readonly totalPages = computed(() => Math.ceil(this.filteredRows().length / this.pageSize));
-  readonly displayPage = computed(() => {
-    const totalPages = this.totalPages();
-    return totalPages > 0 ? Math.min(this.currentPage(), totalPages) : 1;
+  readonly groups = computed<OrgMappingGroup[]>(() => {
+    const criteria = this.criteria();
+    const byGroup = new Map<string, OrgMappingGroup>();
+    for (const def of MAPPING_GROUP_DEFINITIONS) {
+      byGroup.set(def.key, { ...def, rows: [], total: 0, problems: 0 });
+    }
+    for (const row of this.listedRows()) {
+      const group = byGroup.get(mappingGroupFor(row.mapping_key)!.key)!;
+      group.total++;
+      if (mappingRowState(row) !== 'ok') group.problems++;
+      const matches = mappingMatches(row, criteria, {
+        concept: this.conceptSearchText(row),
+        group_label: group.label,
+        group_key: group.key,
+      });
+      if (matches) group.rows.push(row);
+    }
+    return [...byGroup.values()].filter((g) => g.rows.length > 0);
   });
-  readonly paginatedRows = computed(() => {
-    const start = (this.displayPage() - 1) * this.pageSize;
-    return this.filteredRows().slice(start, start + this.pageSize);
-  });
 
-  readonly filterConfigs: FilterConfig[] = [
-    {
-      key: 'source',
-      label: 'Origen',
-      type: 'select',
-      options: [
-        { value: '', label: 'Todos' },
-        { value: 'store', label: 'Tienda' },
-        { value: 'organization', label: 'Organización' },
-        { value: 'default', label: 'Por defecto' },
-      ],
-    },
-  ];
-
-  readonly tableColumns: TableColumn[] = [
-    { key: 'mapping_key', label: 'Clave', sortable: true, priority: 1 },
-    { key: 'account_code', label: 'Código', priority: 1, defaultValue: '—' },
-    {
-      key: 'account_name',
-      label: 'Cuenta',
-      priority: 1,
-      transform: (_value, row) => this.accountName(row),
-    },
-    {
-      key: 'description',
-      label: 'Descripción',
-      priority: 2,
-      defaultValue: '—',
-    },
-    {
-      key: 'source',
-      label: 'Origen',
-      align: 'center',
-      priority: 1,
-      badgeConfig: {
-        type: 'status',
-        colorMap: { store: 'info', organization: 'success', default: 'default' },
-      },
-      transform: (value) => this.sourceLabel(String(value || '')),
-    },
-  ];
-
-  readonly cardConfig: ItemListCardConfig = {
-    titleKey: 'mapping_key',
-    subtitleTransform: (item) => this.accountName(item),
-    avatarFallbackIcon: 'link',
-    avatarShape: 'square',
-    badgeKey: 'source',
-    badgeConfig: {
-      type: 'status',
-      colorMap: { store: 'info', organization: 'success', default: 'default' },
-    },
-    badgeTransform: (value) => this.sourceLabel(String(value || '')),
-    detailKeys: [
-      { key: 'account_code', label: 'Código', icon: 'hash', transform: (value) => value || '—' },
-      { key: 'description', label: 'Descripción', icon: 'file-text', transform: (value) => value || '—' },
-    ],
-  };
+  readonly shownCount = computed(() => this.groups().reduce((n, g) => n + g.rows.length, 0));
 
   constructor() {
+    effect(() => {
+      writeSessionFilters(CRITERIA_MEMORY_KEY, this.criteria());
+      untracked(() => this.collapsed.set(new Set()));
+    });
+
+    this.service
+      .getAccountMappingKeys()
+      .pipe(
+        catchError(() => of(null)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((res) => {
+        const entries = res?.data ?? [];
+        this.conceptLabels.set(
+          Object.fromEntries(entries.map((e) => [e.key, e.label || e.description || e.key])),
+        );
+      });
+
     this.route.queryParamMap
       .pipe(
         switchMap((params) => {
@@ -272,7 +314,6 @@ export class OrgAccountMappingsComponent {
       .subscribe({
         next: (res) => {
           this.rows.set(res?.data ?? []);
-          this.currentPage.set(1);
           this.loading.set(false);
         },
         error: (err) => {
@@ -285,32 +326,48 @@ export class OrgAccountMappingsComponent {
       });
   }
 
-  onSearch(search: string): void {
-    this.searchTerm.set(search);
-    this.currentPage.set(1);
+  emptySet(): Set<string> {
+    return new Set();
   }
 
-  onFilterChange(values: FilterValues): void {
-    this.filterValues.set({ ...values });
-    this.currentPage.set(1);
+  toggleGroup(key: string): void {
+    this.collapsed.update((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   }
 
-  clearFilters(): void {
-    this.searchTerm.set('');
-    this.filterValues.set({});
-    this.currentPage.set(1);
+  collapseAll(): void {
+    this.collapsed.set(new Set(this.groups().map((g) => g.key)));
   }
 
-  changePage(page: number): void {
-    this.currentPage.set(page);
+  rowState(row: AccountMappingRow) {
+    return mappingRowState(row);
   }
 
-  hasActiveFilters(): boolean {
-    return !!(this.searchTerm() || this.filterValues()['source']);
+  problemLabel(row: AccountMappingRow): string | null {
+    return mappingRowState(row) === 'ok' ? null : mappingProblemLabel(row);
   }
 
-  accountName(row: AccountMappingRow): string {
-    return row.account_name || row.description || '—';
+  /** Account role half of the concept («Ingresos»); never the internal key. */
+  conceptLabel(row: AccountMappingRow): string {
+    const full = this.conceptLabels()[row.mapping_key];
+    if (!full) return row.description || 'Concepto contable';
+    const parts = full.split(' · ');
+    return parts.length > 1 ? parts.slice(1).join(' · ') : full;
+  }
+
+  /** Event half of the concept («Factura validada»). */
+  eventLabel(row: AccountMappingRow): string {
+    const full = this.conceptLabels()[row.mapping_key] ?? '';
+    const parts = full.split(' · ');
+    return parts.length > 1 ? parts[0] : '';
+  }
+
+  private conceptSearchText(row: AccountMappingRow): string {
+    return this.conceptLabels()[row.mapping_key] || row.description || '';
   }
 
   sourceLabel(source: string): string {
@@ -320,5 +377,11 @@ export class OrgAccountMappingsComponent {
       default: 'Por defecto',
     };
     return labels[source] || source || '—';
+  }
+
+  sourceClass(source: string | undefined): string {
+    if (source === 'store') return 'bg-[var(--color-info-light)] text-[var(--color-info)]';
+    if (source === 'organization') return 'bg-success-light text-success';
+    return 'bg-[var(--color-surface-secondary)] text-text-secondary';
   }
 }

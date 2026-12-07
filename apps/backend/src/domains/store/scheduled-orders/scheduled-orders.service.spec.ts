@@ -3,8 +3,17 @@ import { FulfillmentAvailabilityService } from './fulfillment-availability.servi
 import {
   ScheduledOrdersService,
   deriveFulfillmentDisplayStatus,
+  isUndeliveredTillSale,
   kitchenPendingItemsWhere,
+  type ClosedSaleTrace,
 } from './scheduled-orders.service';
+
+/** QUI-1012: a counter sale charged and closed at the till, never delivered. */
+const TILL_SALE_TRACE: ClosedSaleTrace = {
+  closings: [{ from_state: 'created', actor_source: 'http' }],
+  delivery_events: 0,
+  delivered_kitchen_items: 0,
+};
 
 /**
  * S28 — `order_items.count` answers only for the exact pending-kitchen filter of
@@ -54,10 +63,21 @@ interface Row {
  * Base en memoria + advisory lock simulado: `$executeRaw` toma un mutex que se
  * suelta al terminar la "transacción", como `pg_advisory_xact_lock`.
  */
-function makeHarness(storeSettings: unknown = settings) {
+function makeHarness(
+  storeSettings: unknown = settings,
+  /** QUI-1012: order the existing-order path reads inside the transaction. */
+  orderRow: Record<string, unknown> | null = null,
+  /** QUI-1012: audit trail of a `finished` order (how it was closed). */
+  trace: ClosedSaleTrace = TILL_SALE_TRACE,
+) {
   const rows: Row[] = [];
   const changes: Array<Record<string, unknown>> = [];
   let lock: Promise<void> = Promise.resolve();
+  /** QUI-1012: `SELECT … FOR UPDATE` on the order before scheduling it. */
+  const queryRaw = jest.fn(async () => []);
+  /** QUI-1012: writes to `orders` (estimated_ready_at mirror, reopening). */
+  const orderUpdates: Array<{ where: { id: number }; data: Record<string, unknown> }> = [];
+  const history = { record: jest.fn(async () => ({ id: 501 })) };
 
   const schedulesDelegate = {
     findMany: jest.fn(async ({ where }: any) =>
@@ -104,10 +124,25 @@ function makeHarness(storeSettings: unknown = settings) {
         await previous;
         return 1;
       }),
+      $queryRaw: queryRaw,
       order_fulfillment_schedules: schedulesDelegate,
       fulfillment_schedule_exceptions: { findMany: jest.fn(async () => []) },
       order_fulfillment_changes: { create: jest.fn(async ({ data }: any) => changes.push(data)) },
-      orders: { update: jest.fn(async () => ({})) },
+      order_events: {
+        findMany: jest.fn(async () => trace.closings),
+        count: jest.fn(async () => trace.delivery_events),
+      },
+      kitchen_ticket_items: { count: jest.fn(async () => trace.delivered_kitchen_items) },
+      workflow_definitions: { findFirst: jest.fn(async () => null) },
+      orders: {
+        update: jest.fn(async (args: any) => {
+          orderUpdates.push(args);
+          return {};
+        }),
+        findFirst: jest.fn(async ({ where }: any) =>
+          orderRow && orderRow.id === where.id && where.store_id === 1 ? { ...orderRow } : null,
+        ),
+      },
     };
   }
 
@@ -132,8 +167,8 @@ function makeHarness(storeSettings: unknown = settings) {
 
   const events = { emit: jest.fn() };
   const availability = new FulfillmentAvailabilityService(prisma);
-  const service = new ScheduledOrdersService(prisma, availability, events as any);
-  return { service, rows, changes, events, runInTx, schedulesDelegate };
+  const service = new ScheduledOrdersService(prisma, availability, events as any, history as any);
+  return { service, rows, changes, events, runInTx, schedulesDelegate, queryRaw, orderUpdates, history };
 }
 
 /** Applies a Prisma-like `select` (recursively) so a missing field in the query is missing in the result. */
@@ -193,6 +228,73 @@ describe('ScheduledOrdersService', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ order_id: 50, status: 'scheduled', fulfillment_type: 'pickup' });
       expect(changes[0]).toMatchObject({ change_type: 'created', to_status: 'scheduled' });
+    });
+
+    describe('historial: el pedido programado queda a nombre de quien lo programó', () => {
+      const withOrderRow = (row: Record<string, unknown>) => (tx: any) => {
+        tx.orders.update = jest.fn(async () => ({ stores: { organization_id: 3 }, ...row }));
+        return tx;
+      };
+
+      it('usuario del panel/POS: actor = ese usuario, canal programado, misma transacción', async () => {
+        const { service, runInTx } = makeHarness();
+        const record = jest.fn(async () => ({ id: 1 }));
+        (service as any).orderHistory = { record };
+        let usedTx: any;
+        await runInTx((tx) => {
+          usedTx = withOrderRow({ customer_id: 7, customer_alias: null })(tx);
+          return service.createForOrder(tx, { store_id: 1, order_id: 50, schedule: SLOT, user_id: 9, now: NOW });
+        });
+        expect(record).toHaveBeenCalledWith(usedTx, {
+          orderId: 50,
+          storeId: 1,
+          organizationId: 3,
+          type: 'order_scheduled',
+          actorUserId: 9,
+          payload: expect.objectContaining({
+            channel: 'scheduled',
+            scheduled_start: SLOT.start,
+            fulfillment_type: 'pickup',
+          }),
+        });
+      });
+
+      it('cliente en la tienda en línea sin user_id: actor = el cliente de la orden', async () => {
+        const { service, runInTx } = makeHarness();
+        const record = jest.fn(async () => ({ id: 1 }));
+        (service as any).orderHistory = { record };
+        await runInTx((tx) =>
+          service.createForOrder(withOrderRow({ customer_id: 7, customer_alias: null })(tx), {
+            store_id: 1, order_id: 50, schedule: SLOT, now: NOW,
+          }),
+        );
+        expect(record).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ actorUserId: 7, actorType: 'customer' }),
+        );
+      });
+
+      it('invitado sin cuenta: actor = el alias del cliente', async () => {
+        const { service, runInTx } = makeHarness();
+        const record = jest.fn(async () => ({ id: 1 }));
+        (service as any).orderHistory = { record };
+        await runInTx((tx) =>
+          service.createForOrder(withOrderRow({ customer_id: null, customer_alias: ' Rosa ' })(tx), {
+            store_id: 1, order_id: 50, schedule: SLOT, now: NOW,
+          }),
+        );
+        const evt = (record.mock.calls[0] as any[])[1];
+        expect(evt).toEqual(expect.objectContaining({ actorLabel: 'Rosa', actorType: 'customer' }));
+        expect(evt.actorUserId).toBeUndefined();
+      });
+
+      it('si el registro falla, el agendamiento falla con él (misma transacción)', async () => {
+        const { service, runInTx } = makeHarness();
+        (service as any).orderHistory = { record: jest.fn(async () => { throw new Error('registro falló'); }) };
+        await expect(
+          runInTx((tx) => service.createForOrder(tx, { store_id: 1, order_id: 50, schedule: SLOT, user_id: 9, now: NOW })),
+        ).rejects.toThrow('registro falló');
+      });
     });
 
     it('con el ajuste apagado rechaza con SCHED_DISABLED', async () => {
@@ -352,6 +454,177 @@ describe('ScheduledOrdersService', () => {
       await service.transition(1, 'in_production');
       await service.cancelForOrder(50);
       expect(rows[0].status).toBe('cancelled');
+    });
+  });
+
+  describe('isUndeliveredTillSale (QUI-1012)', () => {
+    it('acepta la venta de mostrador cobrada y cerrada en caja que nunca se entregó', () => {
+      expect(isUndeliveredTillSale(TILL_SALE_TRACE)).toBe(true);
+      expect(
+        isUndeliveredTillSale({ ...TILL_SALE_TRACE, closings: [{ from_state: 'pending_payment', actor_source: 'http' }] }),
+      ).toBe(true);
+    });
+
+    it('rechaza la que pasó por entrega, cocina, auto-cierre o no tiene historial', () => {
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, delivery_events: 1 })).toBe(false);
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, delivered_kitchen_items: 1 })).toBe(false);
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, closings: [{ from_state: 'created', actor_source: 'job' }] })).toBe(false);
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, closings: [{ from_state: 'delivered', actor_source: 'http' }] })).toBe(false);
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, closings: [] })).toBe(false);
+    });
+  });
+
+  describe('scheduleExistingOrder (QUI-1012)', () => {
+    const OPEN_ORDER = { id: 60, state: 'pending_payment', customer_id: 7, delivery_type: 'direct_delivery' };
+
+    it('programa una orden abierta sin programación: toma el cupo a nombre de quien la programa', async () => {
+      const { service, rows, changes } = makeHarness(settings, OPEN_ORDER);
+      const created = await service.scheduleExistingOrder(60, { ...SLOT, notes: 'Recoge la hermana' }, NOW);
+      expect(created).toMatchObject({
+        order_id: 60,
+        store_id: 1,
+        status: 'scheduled',
+        // Venta de mostrador: se recoge en la tienda.
+        fulfillment_type: 'pickup',
+        notes: 'Recoge la hermana',
+        created_by_user_id: 9,
+      });
+      expect(rows).toHaveLength(1);
+      expect(changes.at(-1)).toMatchObject({ change_type: 'created', changed_by_user_id: 9 });
+    });
+
+    it('a domicilio queda como entrega a domicilio', async () => {
+      const { service } = makeHarness(settings, { ...OPEN_ORDER, state: 'processing', delivery_type: 'home_delivery' });
+      await expect(service.scheduleExistingOrder(60, SLOT, NOW)).resolves.toMatchObject({
+        fulfillment_type: 'delivery',
+      });
+    });
+
+    it.each(['created', 'pending_payment', 'processing', 'pending_delivery', 'finished'])(
+      'acepta la orden en estado %s (contado en cocina, crédito, anticipo o contado de mostrador cerrado)',
+      async (state) => {
+        const { service } = makeHarness(settings, { ...OPEN_ORDER, state });
+        await expect(service.scheduleExistingOrder(60, SLOT, NOW)).resolves.toBeTruthy();
+      },
+    );
+
+    it('venta de contado cerrada (finished), decisión A: se programa y la venta se reabre (processing) sin tocar inventario, pago ni fecha de cierre', async () => {
+      const { service, rows, orderUpdates, history, events } = makeHarness(settings, {
+        ...OPEN_ORDER,
+        state: 'finished',
+        order_number: 'ORD-60',
+        grand_total: 50000,
+      });
+      await expect(service.scheduleExistingOrder(60, SLOT, NOW)).resolves.toMatchObject({
+        order_id: 60,
+        status: 'scheduled',
+      });
+      expect(rows).toHaveLength(1);
+      const reopen = orderUpdates.filter((u) => 'state' in u.data);
+      expect(reopen).toHaveLength(1);
+      expect(reopen[0].where).toEqual({ id: 60 });
+      // Solo el estado: líneas (`inventory_committed`), pagos y `completed_at` intactos.
+      expect(Object.keys(reopen[0].data).sort()).toEqual(['state', 'updated_at']);
+      expect(reopen[0].data.state).toBe('processing');
+      expect(history.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ orderId: 60, type: 'state_changed', fromState: 'finished', toState: 'processing' }),
+      );
+      expect(events.emit).toHaveBeenCalledWith(
+        'order.status_changed',
+        expect.objectContaining({ order_id: 60, old_state: 'finished', new_state: 'processing' }),
+      );
+    });
+
+    it('una orden abierta no cambia de estado al programarla', async () => {
+      const { service, orderUpdates, events } = makeHarness(settings, OPEN_ORDER);
+      await service.scheduleExistingOrder(60, SLOT, NOW);
+      expect(orderUpdates.filter((u) => 'state' in u.data)).toHaveLength(0);
+      expect(events.emit).not.toHaveBeenCalledWith('order.status_changed', expect.anything());
+    });
+
+    it.each<[string, Partial<ClosedSaleTrace>]>([
+      ['entregada y luego cerrada (delivered → finished)', { closings: [{ from_state: 'delivered', actor_source: 'http' }], delivery_events: 2 }],
+      ['cerrada sola por el auto-cierre', { closings: [{ from_state: 'created', actor_source: 'job' }] }],
+      ['mesa consumida y cerrada (processing → finished)', { closings: [{ from_state: 'processing', actor_source: 'http' }] }],
+      ['con platos entregados por cocina', { delivered_kitchen_items: 1 }],
+      ['antigua, sin historial que pruebe que no se entregó', { closings: [] }],
+    ])('venta finalizada %s: SCHED_ORDER_NOT_SCHEDULABLE y no toma cupo', async (_label, patch) => {
+      const { service, rows } = makeHarness(settings, { ...OPEN_ORDER, state: 'finished' }, { ...TILL_SALE_TRACE, ...patch });
+      await expect(service.scheduleExistingOrder(60, SLOT, NOW)).rejects.toMatchObject({
+        errorCode: 'SCHED_ORDER_NOT_SCHEDULABLE',
+      });
+      expect(rows).toHaveLength(0);
+    });
+
+    it('bloquea la fila de la orden (FOR UPDATE) antes de leer su estado', async () => {
+      const { service, queryRaw } = makeHarness(settings, OPEN_ORDER);
+      await service.scheduleExistingOrder(60, SLOT, NOW);
+      expect(queryRaw).toHaveBeenCalledTimes(1);
+      const [strings, ...values] = queryRaw.mock.calls[0] as unknown as [TemplateStringsArray, ...unknown[]];
+      expect(strings.join('?')).toMatch(/FROM orders WHERE id = \? AND store_id = \? FOR UPDATE/);
+      expect(values).toEqual([60, 1]);
+    });
+
+    it.each(['draft', 'shipped', 'delivered', 'cancelled', 'refunded'])(
+      'rechaza la orden en estado %s con SCHED_ORDER_NOT_SCHEDULABLE y no toma cupo',
+      async (state) => {
+        const { service, rows } = makeHarness(settings, { ...OPEN_ORDER, state });
+        await expect(service.scheduleExistingOrder(60, SLOT, NOW)).rejects.toMatchObject({
+          errorCode: 'SCHED_ORDER_NOT_SCHEDULABLE',
+        });
+        expect(rows).toHaveLength(0);
+      },
+    );
+
+    it('sin cliente pide asignarlo (SCHED_CUSTOMER_REQUIRED) y no toma cupo', async () => {
+      const { service, rows } = makeHarness(settings, { ...OPEN_ORDER, customer_id: null });
+      await expect(service.scheduleExistingOrder(60, SLOT, NOW)).rejects.toMatchObject({
+        errorCode: 'SCHED_CUSTOMER_REQUIRED',
+      });
+      expect(rows).toHaveLength(0);
+    });
+
+    it('una orden ya programada usa el cambio de fecha (SCHED_ALREADY_SCHEDULED)', async () => {
+      const { service, runInTx } = makeHarness(settings, OPEN_ORDER);
+      await runInTx((tx) => service.createForOrder(tx, { store_id: 1, order_id: 60, schedule: SLOT, now: NOW }));
+      await expect(service.scheduleExistingOrder(60, SLOT, NOW)).rejects.toMatchObject({
+        errorCode: 'SCHED_ALREADY_SCHEDULED',
+      });
+    });
+
+    it('franja sin cupo: no guarda y lo explica (SCHED_SLOT_FULL)', async () => {
+      const { service, rows, runInTx } = makeHarness(settings, OPEN_ORDER);
+      await runInTx((tx) => service.createForOrder(tx, { store_id: 1, order_id: 61, schedule: SLOT, now: NOW }));
+      await expect(service.scheduleExistingOrder(60, SLOT, NOW)).rejects.toMatchObject({
+        errorCode: 'SCHED_SLOT_FULL',
+      });
+      expect(rows.filter((r) => r.order_id === 60)).toHaveLength(0);
+    });
+
+    it.each([
+      ['abierta', OPEN_ORDER],
+      ['de contado cerrada', { ...OPEN_ORDER, state: 'finished' }],
+      ['sin cliente', { ...OPEN_ORDER, customer_id: null }],
+    ])('tienda sin pedidos programados, orden %s: 400 SCHED_DISABLED con mensaje claro, sin tocar la orden ni tomar cupo', async (_label, order) => {
+      const { service, rows, orderUpdates, queryRaw } = makeHarness(
+        { scheduled_orders: { ...settings.scheduled_orders, enabled: false } },
+        order,
+      );
+      const error: any = await service.scheduleExistingOrder(60, SLOT, NOW).catch((e) => e);
+      expect(error).toMatchObject({ errorCode: 'SCHED_DISABLED' });
+      expect(error.getStatus()).toBe(400);
+      expect(JSON.stringify(error.getResponse())).toContain('Los pedidos programados no están activos en esta tienda.');
+      expect(queryRaw).not.toHaveBeenCalled();
+      expect(orderUpdates).toHaveLength(0);
+      expect(rows).toHaveLength(0);
+    });
+
+    it('una orden de otra tienda no existe (ORD_FIND_001)', async () => {
+      const { service } = makeHarness(settings, OPEN_ORDER);
+      await expect(service.scheduleExistingOrder(999, SLOT, NOW)).rejects.toMatchObject({
+        errorCode: 'ORD_FIND_001',
+      });
     });
   });
 

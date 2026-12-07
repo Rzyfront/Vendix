@@ -1,8 +1,10 @@
 export {
   CreateTableDto,
+  BulkCreateTablesDto,
   UpdateTableDto,
   TableQueryDto,
   TABLE_STATUS_VALUES,
+  TABLE_BULK_MAX,
 } from './table.dto';
 export type { TableStatus } from './table.dto';
 

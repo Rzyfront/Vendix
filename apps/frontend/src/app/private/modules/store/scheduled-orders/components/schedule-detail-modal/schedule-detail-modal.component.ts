@@ -21,11 +21,17 @@ import {
   productionScopeFor,
 } from '../../../../../../shared/utils/production-site.util';
 import {
+  BadgeComponent,
   ButtonComponent,
   ModalComponent,
   SpinnerComponent,
   ToastService,
 } from '../../../../../../shared/components';
+import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
+import {
+  productionStatusVariant,
+  scheduledStatusVariant,
+} from '../../../../../../shared/utils/status-tone.util';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { ProductionOrdersService } from '../../../restaurant-ops/production/services/production-orders.service';
 import { ProductionSseService } from '../../../restaurant-ops/production/services/production-sse.service';
@@ -35,7 +41,6 @@ import { ScheduledOrdersApiService } from '../../services/scheduled-orders-api.s
 import {
   DESTINATION_LABELS,
   ScheduledOrderItem,
-  DISPLAY_STATUS_COLORS,
   DISPLAY_STATUS_LABELS,
   STATUS_LABELS,
   ScheduledOrderChange,
@@ -52,6 +57,7 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ModalComponent,
+    BadgeComponent,
     ButtonComponent,
     SpinnerComponent,
     CurrencyPipe,
@@ -59,15 +65,6 @@ import {
   ],
   styles: [
     `
-      .st-badge {
-        display: inline-block;
-        padding: 2px 10px;
-        border-radius: 999px;
-        font-size: var(--fs-xs, 0.75rem);
-        font-weight: 600;
-        color: var(--st);
-        background: color-mix(in srgb, var(--st) 15%, transparent);
-      }
       .section-title {
         font-size: var(--fs-sm, 0.875rem);
         font-weight: 600;
@@ -96,7 +93,9 @@ import {
       } @else if (detail(); as d) {
         <div class="flex flex-col gap-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="st-badge" [style.--st]="color(d.display_status)">{{ label(d.display_status) }}</span>
+            <app-badge [variant]="statusVariant(d.display_status)" size="sm" data-testid="schedule-status">
+              <span class="font-semibold whitespace-nowrap">{{ label(d.display_status) }}</span>
+            </app-badge>
             <span class="muted text-sm">
               {{ fulfillmentLabel(d) }} · {{ formatDateTime(d.scheduled_start) }}
             </span>
@@ -123,16 +122,22 @@ import {
                   </div>
                   @if (destinationState(d, item); as state) {
                     <div class="mt-1 flex flex-wrap items-center gap-1">
-                      <span class="st-badge" [style.--st]="'var(--color-text-muted)'">{{ state }}</span>
+                      <app-badge variant="neutral" size="sm">
+                        <span class="font-semibold whitespace-nowrap">{{ state }}</span>
+                      </app-badge>
                       @if (item.fulfillment_destination === 'production' && item.production_order; as po) {
                         <button
                           type="button"
-                          class="st-badge cursor-pointer"
-                          [style.--st]="'var(--color-text-primary)'"
+                          class="rounded-full cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
                           [attr.title]="'Ver la orden de producción'"
                           (click)="goToProduction(po.id)"
+                          data-testid="schedule-production-chip"
                         >
-                          {{ po.order_number || '#' + po.id }} · {{ productionStatus(po) }}
+                          <app-badge [variant]="productionVariant(po)" size="sm">
+                            <span class="font-semibold whitespace-nowrap">
+                              {{ po.order_number || '#' + po.id }} · {{ productionStatus(po) }}
+                            </span>
+                          </app-badge>
                         </button>
                       }
                     </div>
@@ -245,6 +250,11 @@ export class ScheduleDetailModalComponent {
     return ProductionOrdersService.statusLabelSafe(po.status);
   }
 
+  /** QUI-1014: same color as the production order everywhere else. */
+  productionVariant(po: ProductionOrderRef): BadgeVariant {
+    return productionStatusVariant(po.status);
+  }
+
   /**
    * Destination state of one line (QUI-999). A line KDS does not manage
    * (production / stock) never shows KDS state. For `kds` lines the contract
@@ -310,8 +320,8 @@ export class ScheduleDetailModalComponent {
   label(s: ScheduledOrderDisplayStatus): string {
     return DISPLAY_STATUS_LABELS[s];
   }
-  color(s: ScheduledOrderDisplayStatus): string {
-    return DISPLAY_STATUS_COLORS[s];
+  statusVariant(s: ScheduledOrderDisplayStatus): BadgeVariant {
+    return scheduledStatusVariant(s);
   }
   customer(d: ScheduledOrderDetail): string {
     return customerName(d.order.users, d.order.customer_alias);

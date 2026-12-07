@@ -4,7 +4,7 @@
  * them so every number on screen comes from one definition.
  */
 
-import { isDayLongDuration, packageDurationUnit } from '../../../../../shared/utils/service-rules.util';
+import { isDayLongDuration } from '../../../../../shared/utils/service-rules.util';
 import type { PlanPriceMode } from '../services/service-plans.service';
 
 export type ServiceDurationUnit = 'minute' | 'hour' | 'day';
@@ -63,45 +63,35 @@ export function perHourPriceFromTotal(total: unknown, hours: number | null): num
 }
 
 /**
- * Converts the visible duration number when the unit changes (S10): 3 h -> 180 min,
- * 2 days -> 48 h, 90 min -> 1.5 h, when the value is exact in the new unit (up to 2
- * decimals that round-trip to the same minutes). Otherwise the typed number is kept in the
- * unit the user picked (1 min -> «Horas» = 1 h): the picked unit always wins, so the form
- * never jumps back to minutes and saves 1 minute when the user meant 1 hour (hotfix 6-dic).
- * Empty or non-positive amounts are returned as typed.
+ * QUI-1122 (Rafael 6-dic): stored minutes shown in their saved unit as a whole number
+ * (750 days -> 1 080 000 min -> 750 days). The duration is always an integer in its unit,
+ * so legacy data that is not an exact multiple of its unit (90 min saved in hours) falls
+ * back to minutes. Showing it never changes the stored minutes.
  */
-export function convertDurationAmount(
-  amount: unknown,
-  fromUnit: unknown,
-  toUnit: unknown,
+export function durationInUnit(
+  minutes: number | null | undefined,
+  unit: unknown,
 ): { amount: number | null; unit: ServiceDurationUnit } {
-  const target: ServiceDurationUnit = toUnit === 'hour' || toUnit === 'day' ? toUnit : 'minute';
-  const minutes = serviceDurationMinutes(amount, fromUnit);
-  if (minutes == null) return { amount: toFiniteNumber(amount), unit: target };
+  if (!minutes || minutes <= 0) return { amount: null, unit: 'minute' };
+  const target: ServiceDurationUnit = unit === 'hour' || unit === 'day' ? unit : 'minute';
   const factor = UNIT_MINUTES[target];
-  const converted = Math.round((minutes / factor) * 100) / 100;
-  if (Math.abs(converted * factor - minutes) < 1e-6) return { amount: converted, unit: target };
-  return { amount: toFiniteNumber(amount), unit: target };
+  if (Number.isInteger(minutes / factor)) return { amount: minutes / factor, unit: target };
+  return { amount: Math.round(minutes), unit: 'minute' };
 }
 
+/** QUI-1122: message shown when a duration is not a whole number of at least 1. */
+export const DURATION_INTEGER_MESSAGE = 'La duración debe ser un número entero mayor que 0';
+
 /**
- * #1510 (P3-2): a package typed as an exact number of days (24/48 h, 1440/2880 min) is
- * shown and saved in days (48 h -> 2 days). Null when nothing changes: not a package, no
- * duration, already in days or not an exact number of days (36 h stays in hours).
+ * QUI-1122: error of a variant duration, or null when it is valid. Empty means the
+ * variant uses the service duration («Igual al servicio»); anything typed must be a
+ * whole number >= 1, so 0, negatives and decimals block the save instead of being
+ * dropped or rounded.
  */
-export function packageDurationInDays(
-  amount: unknown,
-  unit: unknown,
-  pricingType: unknown,
-): { amount: number; unit: 'day' } | null {
-  const minutes = serviceDurationMinutes(amount, unit);
-  if (minutes == null || unit === 'day') return null;
-  const target = packageDurationUnit({
-    service_pricing_type: typeof pricingType === 'string' ? pricingType : null,
-    service_duration_minutes: minutes,
-    service_duration_unit: typeof unit === 'string' ? unit : null,
-  });
-  return target === 'day' ? { amount: minutes / UNIT_MINUTES.day, unit: 'day' } : null;
+export function variantDurationError(amount: unknown): string | null {
+  if (amount === null || amount === undefined || amount === '') return null;
+  const value = Number(amount);
+  return Number.isInteger(value) && value >= 1 ? null : DURATION_INTEGER_MESSAGE;
 }
 
 /** One-line explanation of what each pricing type does to the charged price. */

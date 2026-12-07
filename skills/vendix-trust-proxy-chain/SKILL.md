@@ -71,7 +71,7 @@ El predicado **sólo protege el salto 0**; desde el salto 1 decide por conteo, a
 
 **Siempre gateway primero, `hops` después.** Al revés se abre una ventana de falsificación activa.
 
-**Sonda (obligatoria tras cualquier cambio de topología):** `/api/health` expone `client_ip` y `trust_proxy_hops`. A) sin cabecera debe devolver tu IP pública. B) con `-H 'X-Forwarded-For: 6.6.6.6'` debe devolver tu IP igual; si devuelve `6.6.6.6`, el valor está muy alto: bajarlo ya. B es la que importa.
+**Sonda (obligatoria tras cualquier cambio de topología):** `/api/health?detail=1` con la cabecera `x-health-token: $HEALTH_DETAILS_TOKEN` expone `client_ip` y `trust_proxy_hops` (sin token solo responde `{status, timestamp}`, QUI-1050). A) sin cabecera debe devolver tu IP pública. B) con `-H 'X-Forwarded-For: 6.6.6.6'` debe devolver tu IP igual; si devuelve `6.6.6.6`, el valor está muy alto: bajarlo ya. B es la que importa.
 
 **Trampa local:** en macOS el bridge de Docker es privado, así que la sonda B contra `localhost:3000` devuelve `6.6.6.6` y está bien. En local lo que discrimina es `-H 'X-Forwarded-For: 1.1.1.1, 2.2.2.2'`: con hops=1 debe dar `2.2.2.2`; si da `1.1.1.1`, el valor efectivo es `true` (emergencia).
 

@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { StoresService } from './stores.service';
 import { createPrismaMock } from '../../../testing/prisma-mock';
 import {
@@ -35,7 +36,10 @@ describe('Store StoresService.findOne — staff with minimal user columns', () =
       {} as never,
     );
 
-    const store = await service.findOne(4);
+    const store = await RequestContextService.runIsolated(
+      { store_id: 4, is_super_admin: false, is_owner: false },
+      () => service.findOne(4),
+    );
 
     expectNoSensitiveUserFields(store.store_users[0].user);
     expect(store.store_users[0].user).toEqual(

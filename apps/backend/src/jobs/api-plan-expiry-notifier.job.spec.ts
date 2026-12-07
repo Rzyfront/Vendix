@@ -8,6 +8,7 @@ import {
   ApiPlanExpiryNotifierJob,
   API_PLAN_EXPIRY_EMAIL_JOB,
   API_PLAN_EXPIRY_REMINDER_REASON,
+  API_PLAN_EXPIRY_PAGE_SIZE,
 } from './api-plan-expiry-notifier.job';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 
@@ -16,6 +17,14 @@ const NOW = new Date('2026-07-29T14:00:00.000Z');
 
 const API_PLAN = { id: 9, name: 'API Factura', is_api_plan: true };
 const NORMAL_PLAN = { id: 5, name: 'Pro', is_api_plan: false };
+
+/** Honors the `id > cursor` + `orderBy id` + `take` the job uses to paginate. */
+function applyQuery(rows: any[], args: any): any[] {
+  const filtered = applyWhere(rows, args.where)
+    .filter((row) => args.where.id?.gt === undefined || row.id > args.where.id.gt)
+    .sort((a, b) => a.id - b.id);
+  return args.take === undefined ? filtered : filtered.slice(0, args.take);
+}
 
 function applyWhere(rows: any[], where: any): any[] {
   return rows.filter((row) => {
@@ -55,7 +64,7 @@ describe('ApiPlanExpiryNotifierJob', () => {
   beforeEach(async () => {
     seeded = [];
     events = [];
-    subsFindMany = jest.fn(async (args: any) => applyWhere(seeded, args.where));
+    subsFindMany = jest.fn(async (args: any) => applyQuery(seeded, args));
     queueAdd = jest.fn().mockResolvedValue(undefined);
 
     const eventsFindFirst = jest.fn(async ({ where }: any) => {
@@ -170,6 +179,20 @@ describe('ApiPlanExpiryNotifierJob', () => {
     seeded = [sub(1, '2026-08-29T14:00:00.000Z')];
     const later = new Date('2026-08-26T14:00:00.000Z');
     expect(await job.runOnce(later)).toEqual({ enqueued: 1, skipped: 0 });
+  });
+
+  it('notifies every due subscription even beyond one page of results', async () => {
+    // 1d before the cutoff for all of them: more rows than one page.
+    seeded = Array.from({ length: API_PLAN_EXPIRY_PAGE_SIZE * 2 + 3 }, (_, i) =>
+      sub(i + 1, '2026-07-30T14:00:00.000Z'),
+    );
+    const result = await job.runOnce(NOW);
+    expect(result).toEqual({ enqueued: seeded.length, skipped: 0 });
+    expect(subsFindMany).toHaveBeenCalledTimes(3);
+    for (const [args] of subsFindMany.mock.calls) {
+      expect(args.take).toBe(API_PLAN_EXPIRY_PAGE_SIZE);
+      expect(args.orderBy).toEqual({ id: 'asc' });
+    }
   });
 
   it('never selects normal (non API) plans', async () => {

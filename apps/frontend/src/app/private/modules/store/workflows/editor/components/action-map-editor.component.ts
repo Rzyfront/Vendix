@@ -1,4 +1,4 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, effect, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ButtonComponent,
@@ -13,7 +13,15 @@ import {
   WorkflowFieldDef,
   WorkflowVendixActionName,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
+import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
+import type { TemplateChannel } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { actionTokenOptions } from '../workflow-editor-triggers.utils';
+import {
+  NODE_KEY_PATTERN,
+  TEMPLATE_NODE_ACTIONS,
+  WHATSAPP_TEMPLATE_ACTION,
+  newNodeKey,
+} from '../workflow-editor.utils';
 import { AssigneeEditorComponent } from './assignee-editor.component';
 import { HttpActionEditorComponent } from './http-action/http-action-editor.component';
 
@@ -38,7 +46,15 @@ interface MapKey {
 @Component({
   selector: 'app-action-map-editor',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, InputComponent, SelectorComponent, AssigneeEditorComponent, HttpActionEditorComponent],
+  imports: [
+    FormsModule,
+    ButtonComponent,
+    InputComponent,
+    SelectorComponent,
+    AssigneeEditorComponent,
+    HttpActionEditorComponent,
+    TemplateAssignmentComponent,
+  ],
   template: `
     <div class="flex flex-col gap-3" data-testid="action-map">
       @if (action() === 'vendix.http.request') {
@@ -63,6 +79,20 @@ interface MapKey {
               <div>
                 <app-button variant="outline" size="xsm" (clicked)="setValue(key.name, undefined)">Quitar responsable</app-button>
               </div>
+            }
+          </div>
+        } @else if (isTemplateNode(key)) {
+          <div class="flex flex-col gap-2" data-testid="template-picker">
+            @if (templateScopeRef(); as ref) {
+              <app-template-assignment
+                scope="workflow_node"
+                [scopeRef]="ref"
+                [channels]="templateChannels()"
+                [label]="isWhatsappTemplate() ? 'Plantilla de WhatsApp' : 'Plantilla del correo'"
+                description="Se envía con los datos reales del destinatario solo con el interruptor encendido."
+              />
+            } @else {
+              <p class="text-xs text-text-secondary">Guarda el flujo para elegir la plantilla de este nodo.</p>
             }
           </div>
         } @else if (key.spec.type === 'enum') {
@@ -110,6 +140,44 @@ export class ActionMapEditorComponent {
   readonly outputMapChange = output<Record<string, string> | undefined>();
 
   readonly literal = LITERAL;
+
+  /**
+   * QUI-1131 · Workflow definition being edited: with the node's `node_key`
+   * it forms the `workflow_node` scope_ref (`<definition_id>:<node_key>`) of
+   * the shared template assignment (template + «Enviar este correo/WhatsApp»
+   * switch). Same identity for the email and the WhatsApp (QUI-1132) node.
+   */
+  readonly definitionId = input<number | null>(null);
+
+  readonly templateScopeRef = computed(() => {
+    const definitionId = this.definitionId();
+    const nodeKey = this.map()['node_key'];
+    return definitionId && typeof nodeKey === 'string' && nodeKey ? `${definitionId}:${nodeKey}` : null;
+  });
+
+  readonly isWhatsappTemplate = computed(() => this.action() === WHATSAPP_TEMPLATE_ACTION);
+
+  /** Channel the template node sends by. */
+  readonly templateChannels = computed<TemplateChannel[]>(() =>
+    this.isWhatsappTemplate() ? ['whatsapp'] : ['email'],
+  );
+
+  constructor() {
+    // A template node («Enviar correo/WhatsApp con plantilla») gets a stable
+    // key once, so its template assignment survives edits, reordering and new
+    // versions.
+    effect(() => {
+      if (!TEMPLATE_NODE_ACTIONS.has(this.action())) return;
+      const current = this.map()['node_key'];
+      if (typeof current === 'string' && NODE_KEY_PATTERN.test(current)) return;
+      untracked(() => this.setValue('node_key', newNodeKey()));
+    });
+  }
+
+  isTemplateNode(key: MapKey): boolean {
+    return TEMPLATE_NODE_ACTIONS.has(this.action()) && key.name === 'node_key';
+  }
+
   /** Keys the user switched to "Texto fijo" but has not typed yet. */
   private readonly pendingLiteral = signal<ReadonlySet<string>>(new Set());
 

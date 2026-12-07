@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, effect, input, output, signal } from "@angular/core";
+import { Component, OnInit, computed, effect, input, output, signal, untracked } from "@angular/core";
 import { FormsModule } from '@angular/forms';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
@@ -8,6 +8,10 @@ import {
   SelectorOption,
 } from '../../../../../../shared/components/selector/selector.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import {
+  PartialDeliveryEditorComponent,
+  PartialDeliveryValue,
+} from '../partial-delivery-editor/partial-delivery-editor.component';
 import {
   DispatchRouteStop,
   DispatchRouteStopResult,
@@ -24,8 +28,11 @@ import {
  *   - Installments credit: any collection from 0 up to the pending amount; the
  *     rest stays in accounts receivable.
  *   - `rejected`: no collection.
+ * - `partial` (Entrega parcial): the shared partial-delivery editor lists the
+ *   note items; the amount owed is the one chosen there (whole order or only
+ *   what was delivered) and is collected like a delivery.
  * Withholding capture only for withholding agents. The payload never carries
- * `result='partial'`, `anticipo_amount` or `credit_amount`.
+ * `anticipo_amount` or `credit_amount`.
  */
 @Component({
   selector: 'app-stop-settle-modal',
@@ -37,6 +44,7 @@ import {
     InputComponent,
     SelectorComponent,
     IconComponent,
+    PartialDeliveryEditorComponent,
   ],
   template: `
     <app-modal
@@ -74,7 +82,7 @@ import {
 
         <!-- Valor de la remisión / monto a recaudar -->
         <div class="rounded-xl border border-border bg-surface p-3">
-          @if (isPaid()) {
+          @if (alreadyPaid()) {
             <div class="flex items-center justify-between gap-2">
               <div>
                 <span
@@ -104,9 +112,9 @@ import {
               A recaudar
             </span>
             <span class="font-mono text-xl font-bold text-text-primary">
-              {{ pending() | currency }}
+              {{ owed() | currency }}
             </span>
-            @if (pending() < grandTotalNum()) {
+            @if (!isPartial() && pending() < grandTotalNum()) {
               <p class="mt-1 text-xs text-text-secondary">
                 Valor de la remisión {{ grandTotal() | currency }}; ya se abonó
                 {{ grandTotalNum() - pending() | currency }}.
@@ -132,7 +140,17 @@ import {
           [(ngModel)]="result"
         ></app-selector>
 
-        @if (isDelivered() && !isPaid()) {
+        @if (isPartial()) {
+          <app-partial-delivery-editor
+            [items]="noteItems()"
+            [pendingAmount]="pending()"
+            [isPrepaid]="alreadyPaid()"
+            [isCredit]="isCredit()"
+            (valueChange)="partialValue.set($event)"
+          ></app-partial-delivery-editor>
+        }
+
+        @if (collects() && !isPaid()) {
           <div class="grid grid-cols-2 gap-2">
             <app-input
               label="Recaudado (efectivo)"
@@ -184,7 +202,7 @@ import {
                 class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
               >
                 El recaudo ({{ collectedAmount | currency }}) no puede superar
-                lo que se debe ({{ pending() | currency }}).
+                lo que se debe ({{ owed() | currency }}).
               </div>
             } @else if (balanceLeft() > 0) {
               <div
@@ -203,10 +221,10 @@ import {
               @if (isWithholdingAgent()) {
                 Efectivo ({{ collectedAmount | currency }}) + retención ({{
                   withholdingTotal() | currency
-                }}) debe ser igual a lo que se debe ({{ pending() | currency }}).
+                }}) debe ser igual a lo que se debe ({{ owed() | currency }}).
               } @else {
                 El monto recaudado ({{ collectedAmount | currency }}) debe ser
-                igual a lo que se debe ({{ pending() | currency }}). Cobra ese
+                igual a lo que se debe ({{ owed() | currency }}). Cobra ese
                 monto o registra la parada como <strong>rechazada</strong>.
               }
             </div>
@@ -272,14 +290,40 @@ export class StopSettleModalComponent implements OnInit {
     return Math.max(Math.round(base * 100) / 100, 0);
   });
 
-  /** Nothing left to collect: paid (prepaid) or zero pending. */
-  readonly isPaid = computed(() => this.isPrepaid() || this.pending() <= 0);
+  /** The order itself is already paid (prepaid or zero pending). */
+  readonly alreadyPaid = computed(() => this.isPrepaid() || this.pending() <= 0);
+
+  /** Nothing left to collect now: paid, or a partial delivery that owes 0. */
+  readonly isPaid = computed(() => this.isPrepaid() || this.owed() <= 0);
+
+  /** Dispatch-note lines handed to the partial-delivery editor. */
+  readonly noteItems = computed(() => this.stop()?.dispatch_note?.dispatch_note_items ?? []);
+
+  /** Latest value emitted by the partial-delivery editor. */
+  readonly partialValue = signal<PartialDeliveryValue | null>(null);
+
+  /**
+   * What must be collected now: the live pending amount, or, for a partial
+   * delivery, the amount of the collection mode chosen in the editor.
+   */
+  readonly owed = computed(() => {
+    const v = this.partialValue();
+    if (this.isPartial() && v) {
+      return Math.max(Math.round(v.expected_amount * 100) / 100, 0);
+    }
+    return this.pending();
+  });
 
   /**
    * Installments credit may be delivered with a partial (even 0) collection;
    * the balance stays in accounts receivable. Needs `order.payment_form` and
    * `order.credit_type` on the stop's dispatch note.
    */
+  /** Credit sale (payment_form '2'): a partial delivery collects the whole order. */
+  readonly isCredit = computed(
+    () => this.stop()?.dispatch_note?.order?.payment_form === '2',
+  );
+
   readonly isInstallments = computed(() => {
     const order = this.stop()?.dispatch_note?.order;
     return order?.payment_form === '2' && order?.credit_type === 'installments';
@@ -318,6 +362,16 @@ export class StopSettleModalComponent implements OnInit {
     effect(() => {
       if (!this.busy()) this.inFlight.set(false);
     });
+    // Partial delivery: when the amount owed changes (units / collection mode),
+    // the collection is prefilled with it again.
+    effect(() => {
+      const owed = this.owed();
+      if (!this.isPartial()) return;
+      untracked(() => {
+        this.collectedTouched = false;
+        this.applyCollected(owed - (this.isWithholdingAgent() ? this.withholdingTotal() : 0));
+      });
+    });
   }
 
   ngOnInit(): void {
@@ -336,17 +390,19 @@ export class StopSettleModalComponent implements OnInit {
   /** Keep cash = pending - withholding until the operator edits cash by hand. */
   private syncAutoCollected(): void {
     if (this.collectedTouched || !this.isWithholdingAgent()) return;
-    this.applyCollected(this.pending() - this.withholdingTotal());
+    this.applyCollected(this.owed() - this.withholdingTotal());
   }
 
   /**
-   * Only TWO outcomes are allowed: full delivery (cobro total) or rejection.
-   * "Partial" was removed entirely — half/credit/advance payments are not a
-   * supported flow on a dispatch route. A withholding agent is still a FULL
-   * delivery: cash + withholding certificate together cover the total.
+   * Outcomes: full delivery (cobro total), partial delivery (items not
+   * delivered, collection chosen in the editor) or rejection. Half/credit/
+   * advance payments are not a supported flow on a dispatch route. A
+   * withholding agent still settles 100% of what is owed: cash + withholding
+   * certificate together cover it.
    */
   readonly resultOptions: SelectorOption[] = [
     { value: 'delivered', label: 'Entregada y cobrada (total)' },
+    { value: 'partial', label: 'Entrega parcial' },
     { value: 'rejected', label: 'Rechazada' },
   ];
 
@@ -419,7 +475,10 @@ export class StopSettleModalComponent implements OnInit {
   private readonly reteicaSig = signal(0);
 
   readonly isDelivered = computed(() => this.resultSig() === 'delivered');
+  readonly isPartial = computed(() => this.resultSig() === 'partial');
   readonly isRejected = computed(() => this.resultSig() === 'rejected');
+  /** Delivered or partial: both collect what is owed. */
+  readonly collects = computed(() => this.isDelivered() || this.isPartial());
 
   /** Sum of the withholding breakdown = `withholding_amount` sent to the backend. */
   readonly withholdingTotal = computed(
@@ -440,17 +499,17 @@ export class StopSettleModalComponent implements OnInit {
    */
   readonly coversTotal = computed(() => {
     if (this.isPaid()) return true;
-    return this.toCents(this.paidSoFar()) === this.toCents(this.pending());
+    return this.toCents(this.paidSoFar()) === this.toCents(this.owed());
   });
 
   /** Installments credit: collected + withholding above the debt. */
   readonly overCollected = computed(
-    () => this.toCents(this.paidSoFar()) > this.toCents(this.pending()),
+    () => this.toCents(this.paidSoFar()) > this.toCents(this.owed()),
   );
 
   /** Installments credit: balance that stays in accounts receivable. */
   readonly balanceLeft = computed(() =>
-    Math.max(this.pending() - this.paidSoFar(), 0),
+    Math.max(this.owed() - this.paidSoFar(), 0),
   );
 
   /**
@@ -461,7 +520,8 @@ export class StopSettleModalComponent implements OnInit {
    */
   readonly canConfirm = computed(() => {
     if (this.isRejected()) return true;
-    if (!this.isDelivered()) return false;
+    if (!this.collects()) return false;
+    if (this.isPartial() && !this.partialValue()?.valid) return false;
     if (this.isPaid()) return true;
     if (this.isWithholdingAgent() && this.withholdingTotal() <= 0) return false;
     if (this.isInstallments()) return !this.overCollected();
@@ -486,11 +546,17 @@ export class StopSettleModalComponent implements OnInit {
     // must cover the full total (guarded by canConfirm). Withholding agents
     // settle the order 100% via cash + withholding certificate (no AR).
     const dto: SettleStopDto = {
-      result: 'delivered',
+      result: this.isPartial() ? 'partial' : 'delivered',
       collected_amount: this.isPaid() ? 0 : Number(this.collectedAmount) || 0,
       change_amount: 0,
-      payment_method: this.isPaid() ? 'prepaid' : this.paymentMethod,
+      payment_method: this.alreadyPaid() ? 'prepaid' : this.paymentMethod,
     };
+
+    const partial = this.partialValue();
+    if (this.isPartial() && partial) {
+      dto.partial_items = partial.partial_items;
+      dto.partial_collection_mode = partial.partial_collection_mode;
+    }
 
     if (this.isWithholdingAgent() && !this.isPaid()) {
       const breakdown: { retefuente?: number; reteiva?: number; reteica?: number } = {};

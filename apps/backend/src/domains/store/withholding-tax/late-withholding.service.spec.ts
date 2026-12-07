@@ -1,6 +1,8 @@
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
 import { ErrorCodes } from '@common/errors/error-codes';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import { RequestContextService } from '@common/context/request-context.service';
+import { storeVisibilityWhere } from '@common/helpers/store-visibility.helper';
 import { LateWithholdingService } from './late-withholding.service';
 import { WithholdingFlowService } from './withholding-flow.service';
 
@@ -51,13 +53,19 @@ const LINE: WithholdingLine = {
 function buildDb() {
   const lates: Late[] = [];
   const calculations: Array<Record<string, unknown>> = [];
-  const orders = new Map<number, { total_amount: number; order_number: string }>();
+  const orders = new Map<
+    number,
+    { total_amount: number; order_number: string; store_id?: number | null }
+  >();
   const payments: Array<{ purchase_order_id: number; amount: number }> = [];
 
   const matches = (row: Late, where: Record<string, any>): boolean =>
     Object.entries(where).every(([key, value]) => {
       if (key === 'OR') {
         return (value as Record<string, any>[]).some((w) => matches(row, w));
+      }
+      if (key === 'AND') {
+        return (value as Record<string, any>[]).every((w) => matches(row, w));
       }
       if (value && typeof value === 'object' && 'in' in value) {
         return (value.in as unknown[]).includes((row as any)[key]);
@@ -152,7 +160,12 @@ function buildDb() {
     purchase_orders: {
       findFirst: jest.fn(async ({ where }: any) => {
         const po = orders.get(where.id);
-        return po ? { total_amount: po.total_amount } : null;
+        return po
+          ? {
+              total_amount: po.total_amount,
+              location: { store_id: po.store_id ?? null },
+            }
+          : null;
       }),
     },
     purchase_order_payments: {
@@ -518,5 +531,382 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
       );
     });
   });
-});
 
+  /**
+   * QUI-1142 — «Como encargado de una tienda, quiero ver solo las retenciones
+   * tardías de las compras de mi tienda, para no resolver por error las de
+   * otra tienda.»
+   *
+   * El cliente de cada tienda aplica a `late_withholdings` el mismo filtro que
+   * `StorePrismaService` (`storeVisibilityWhere`). Las compras de ambas tiendas
+   * quedan visibles a propósito: el aislamiento lo da el filtro de la
+   * retención, no el saldo de la compra.
+   */
+  describe('QUI-1142 · aislamiento por tienda', () => {
+    const STORE_A = 10;
+    const STORE_B = 20;
+
+    /** Contexto de una petición de tienda, como lo deja el guard. */
+    const asStore = <T>(
+      store_id: number,
+      fn: () => Promise<T>,
+      organization_id = ORG,
+    ): Promise<T> =>
+      RequestContextService.runIsolated(
+        { organization_id, store_id, is_super_admin: false, is_owner: false },
+        fn,
+      );
+
+    /**
+     * Cliente con alcance como `StorePrismaService` en producción: el filtro de
+     * `late_withholdings` se arma con el contexto vigente cuando la consulta SE
+     * EJECUTA (también `updateMany`), y `$transaction` entrega ese mismo
+     * cliente con alcance como `tx` (override de `store-prisma.service.ts`).
+     * `withoutScope()` es el cliente sin filtro.
+     *
+     * Como `PrismaPromise`, cada operación devuelve un thenable perezoso: no
+     * corre al llamarla sino cuando alguien hace `await` (`.then`). Así, un
+     * `await` hecho fuera de un contexto hijo ve el contexto de fuera, igual
+     * que la extensión de alcance de Prisma 7 (revisión ronda 3, P1-1/P2-1).
+     */
+    const lazy = <T>(run: () => Promise<T>): PromiseLike<T> => ({
+      then: (onfulfilled, onrejected) => run().then(onfulfilled, onrejected),
+    });
+    const buildScopedClient = () => {
+      const withScope = (where: Record<string, unknown> | undefined) => {
+        const ctx = RequestContextService.getContext();
+        return {
+          AND: [
+            where ?? {},
+            { organization_id: ctx?.organization_id },
+            storeVisibilityWhere('late_withholdings', {
+              fiscal_scope: 'ORGANIZATION',
+              store_id: ctx?.store_id,
+            }),
+          ],
+        };
+      };
+      const late = db.client.late_withholdings;
+      const scoped: Record<string, any> = {
+        ...db.client,
+        late_withholdings: {
+          ...late,
+          findFirst: (args: any) =>
+            lazy(() => late.findFirst({ ...args, where: withScope(args?.where) })),
+          findMany: (args: any) =>
+            lazy(() => late.findMany({ ...args, where: withScope(args?.where) })),
+          updateMany: (args: any) =>
+            lazy(() =>
+              late.updateMany({ ...args, where: withScope(args?.where) }),
+            ),
+        },
+        withoutScope: () => db.client,
+      };
+      scoped.$transaction = async (cb: (tx: unknown) => unknown) => cb(scoped);
+      return scoped;
+    };
+
+    let scopedClient: ReturnType<typeof buildScopedClient>;
+    let scoped: LateWithholdingService;
+    /** Alcance fiscal de la organización (`FiscalScopeService`). */
+    let fiscalScope: { getFiscalScope: jest.Mock };
+
+    const seedFor = (store_id: number, purchase_order_id: number) =>
+      service.registerPending({
+        organization_id: ORG,
+        store_id,
+        purchase_order_id,
+        supplier_id: SUPPLIER,
+        invoice_id: purchase_order_id,
+        year: 2027,
+        base_amount: 1_000_000,
+        iva_amount: 190_000,
+      });
+
+    beforeEach(async () => {
+      scopedClient = buildScopedClient();
+      fiscalScope = {
+        getFiscalScope: jest.fn().mockResolvedValue('ORGANIZATION'),
+      };
+      scoped = new LateWithholdingService(
+        scopedClient as any,
+        flow,
+        audit as any,
+        events as any,
+        fiscalScope as any,
+      );
+      await seedFor(STORE_A, 100); // id 1
+      await seedFor(STORE_B, 200); // id 2
+      db.payments.push({ purchase_order_id: 100, amount: 1_190_000 });
+      db.payments.push({ purchase_order_id: 200, amount: 500_000 });
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('con dos tiendas y una retención tardía en cada una, cada tienda ve solo la suya', async () => {
+      const fromA = await asStore(STORE_A, () => scoped.list({}));
+      const fromB = await asStore(STORE_B, () => scoped.list({}));
+
+      expect(fromA).toHaveLength(1);
+      expect(fromA[0]).toMatchObject({
+        id: 1,
+        store_id: STORE_A,
+        purchase_order_number: 'OC-100',
+      });
+      expect(fromB).toHaveLength(1);
+      expect(fromB[0]).toMatchObject({
+        id: 2,
+        store_id: STORE_B,
+        purchase_order_number: 'OC-200',
+      });
+      // Pedirla por la compra de la otra tienda tampoco la trae.
+      expect(
+        await asStore(STORE_A, () => scoped.list({ purchase_order_id: 200 })),
+      ).toEqual([]);
+    });
+
+    it.each([
+      ['not_applicable', 'No aplica'],
+      ['absorb', undefined],
+      ['defer', undefined],
+    ] as const)(
+      'resolver la de otra tienda («%s») devuelve error de permiso y no la toca',
+      async (action, note) => {
+        const error = await asStore(STORE_A, () =>
+          scoped.resolve(2, action, note),
+        ).catch((e) => e);
+
+        expect(error).toBeInstanceOf(VendixHttpException);
+        expect(error).toMatchObject({ errorCode: 'WHT_LATE_OTHER_STORE' });
+        expect(error.getStatus()).toBe(403);
+        expect(db.lates[1]).toMatchObject({
+          status: 'pending',
+          resolution_note: null,
+          resolved_at: null,
+        });
+        expect(db.calculations).toHaveLength(0);
+        expect(audit.logCustom).not.toHaveBeenCalled();
+        expect(events.emit).not.toHaveBeenCalled();
+      },
+    );
+
+    it('la tienda dueña sí resuelve la suya', async () => {
+      const row = await asStore(STORE_A, () =>
+        scoped.resolve(1, 'not_applicable', 'Autorretenedor'),
+      );
+
+      expect(row).toMatchObject({
+        id: 1,
+        store_id: STORE_A,
+        status: 'not_applicable',
+      });
+      expect(db.lates[1].status).toBe('pending');
+    });
+
+    it('una retención que no existe en la organización sigue siendo «no encontrada»', async () => {
+      await expect(
+        asStore(STORE_A, () => scoped.resolve(999, 'not_applicable', 'x')),
+      ).rejects.toMatchObject({ errorCode: 'WHT_LATE_NOT_FOUND' });
+
+      // La de otra organización tampoco se delata como «de otra tienda».
+      await expect(
+        asStore(STORE_A, () => scoped.resolve(2, 'not_applicable', 'x'), 2),
+      ).rejects.toMatchObject({ errorCode: 'WHT_LATE_NOT_FOUND' });
+    });
+
+    describe('pago: de qué tiendas se descuenta la aplazada según el alcance fiscal', () => {
+      const STORE_A_PURCHASE = 300;
+
+      /** Pago de una compra, dentro del `$transaction` con alcance de la tienda. */
+      const payFrom = (
+        store_id: number,
+        purchase_order_id: number,
+        payment_id: number,
+      ) =>
+        asStore(store_id, () =>
+          scopedClient.$transaction((tx: unknown) =>
+            scoped.applyOnPaymentInTx(tx as any, {
+              organization_id: ORG,
+              purchase_order_id,
+              supplier_id: SUPPLIER,
+              payment_id,
+              payment_amount: 300_000,
+            }),
+          ),
+        ) as Promise<
+          Awaited<ReturnType<LateWithholdingService['applyOnPaymentInTx']>>
+        >;
+
+      beforeEach(async () => {
+        db.orders.set(STORE_A_PURCHASE, {
+          total_amount: 300_000,
+          order_number: 'OC-300',
+        });
+        // La compra de B ya está pagada: el contador la aplaza desde B.
+        await asStore(STORE_B, () => scoped.resolve(2, 'defer'));
+        expect(db.lates[1].status).toBe('deferred');
+      });
+
+      it('NIT de organización: el pago de la tienda A al mismo proveedor descuenta la aplazada de la tienda B, una sola vez', async () => {
+        const deduction = await payFrom(STORE_A, STORE_A_PURCHASE, 901);
+
+        expect(deduction).toMatchObject({
+          withholding_amount: 25_000,
+          late_withholding_ids: [2],
+        });
+        expect(db.lates[1]).toMatchObject({
+          status: 'applied',
+          withholding_amount: 25_000,
+          applied_payment_id: 901,
+        });
+        // Queda registrada en la compra de B, con la tienda de B.
+        expect(db.calculations).toEqual([
+          expect.objectContaining({
+            purchase_order_id: 200,
+            store_id: STORE_B,
+            role: 'practiced',
+          }),
+        ]);
+        // La pendiente de OTRA compra (la 100) no la toma este pago.
+        expect(db.lates[0].status).toBe('pending');
+
+        // Un segundo pago (de cualquier tienda) ya no la vuelve a descontar.
+        expect(await payFrom(STORE_B, 200, 902)).toMatchObject({
+          withholding_amount: 0,
+          late_withholding_ids: [],
+        });
+        expect(db.calculations).toHaveLength(1);
+      });
+
+      it('solo esa búsqueda va a nivel de organización: el cálculo corre en la tienda del pago y A sigue sin ver la de B', async () => {
+        const stores_seen: Array<number | undefined> = [];
+        resolvePracticed.mockImplementation(async () => {
+          stores_seen.push(RequestContextService.getStoreId());
+          return {
+            lines: [LINE],
+            uvt_value_used: 49_799,
+            counterparty_type: 'juridica',
+          };
+        });
+
+        await payFrom(STORE_A, STORE_A_PURCHASE, 901);
+
+        expect(stores_seen).toEqual([STORE_A]);
+        const fromA = await asStore(STORE_A, () =>
+          scoped.list({ include_resolved: true }),
+        );
+        expect(fromA.map((row) => row.id)).toEqual([1]);
+      });
+
+      describe('NIT por tienda (fiscal_scope STORE): «cada NIT practica sus retenciones»', () => {
+        const STORE_B_PURCHASE = 400;
+
+        beforeEach(() => {
+          fiscalScope.getFiscalScope.mockResolvedValue('STORE');
+          db.orders.set(STORE_B_PURCHASE, {
+            total_amount: 300_000,
+            order_number: 'OC-400',
+            store_id: STORE_B,
+          });
+        });
+
+        it('el pago de la tienda A NO descuenta la aplazada de la tienda B: sale completo y la de B sigue aplazada', async () => {
+          const deduction = await payFrom(STORE_A, STORE_A_PURCHASE, 901);
+
+          expect(fiscalScope.getFiscalScope).toHaveBeenCalledWith(ORG);
+          expect(deduction).toMatchObject({
+            withholding_amount: 0,
+            late_withholding_ids: [],
+          });
+          expect(db.lates[1]).toMatchObject({
+            status: 'deferred',
+            withholding_amount: null,
+            applied_payment_id: null,
+          });
+          expect(db.calculations).toHaveLength(0);
+        });
+
+        it('el siguiente pago de la MISMA tienda B al proveedor sí la descuenta', async () => {
+          await payFrom(STORE_A, STORE_A_PURCHASE, 901);
+          const deduction = await payFrom(STORE_B, STORE_B_PURCHASE, 902);
+
+          expect(deduction).toMatchObject({
+            withholding_amount: 25_000,
+            late_withholding_ids: [2],
+          });
+          expect(db.lates[1]).toMatchObject({
+            status: 'applied',
+            applied_payment_id: 902,
+          });
+          expect(db.calculations).toEqual([
+            expect.objectContaining({ purchase_order_id: 200, store_id: STORE_B }),
+          ]);
+        });
+
+        it('pagando desde la organización (sin tienda), cuenta la tienda de la bodega de la compra', async () => {
+          const asOrganization = <T>(fn: () => Promise<T>) =>
+            RequestContextService.runIsolated(
+              { organization_id: ORG, is_super_admin: false, is_owner: false },
+              fn,
+            );
+          const payFromOrg = (purchase_order_id: number, payment_id: number) =>
+            asOrganization(() =>
+              scopedClient.$transaction((tx: unknown) =>
+                scoped.applyOnPaymentInTx(tx as any, {
+                  organization_id: ORG,
+                  purchase_order_id,
+                  supplier_id: SUPPLIER,
+                  payment_id,
+                  payment_amount: 300_000,
+                }),
+              ),
+            ) as Promise<
+              Awaited<ReturnType<LateWithholdingService['applyOnPaymentInTx']>>
+            >;
+
+          // La compra 300 es de una bodega central (sin tienda): con NIT por
+          // tienda no se sabe quién paga, así que no toca la aplazada (sigue
+          // aplazada, no se pierde).
+          expect(await payFromOrg(STORE_A_PURCHASE, 901)).toMatchObject({
+            late_withholding_ids: [],
+          });
+          expect(db.lates[1].status).toBe('deferred');
+
+          // La compra 400 es de B: ese pago sí la descuenta.
+          expect(await payFromOrg(STORE_B_PURCHASE, 902)).toMatchObject({
+            withholding_amount: 25_000,
+            late_withholding_ids: [2],
+          });
+        });
+
+        it('la pendiente de la compra que se paga se descuenta siempre', async () => {
+          db.payments.length = 0; // la compra 100 (de A) vuelve a tener saldo
+          const deduction = await payFrom(STORE_A, 100, 903);
+
+          expect(deduction.late_withholding_ids).toEqual([1]);
+          expect(db.lates[0].status).toBe('applied');
+          expect(db.lates[1].status).toBe('deferred');
+        });
+      });
+    });
+
+    it('registrar la pendiente desde el contexto de otra tienda no la duplica', async () => {
+      const create = db.client.late_withholdings.create;
+      create.mockClear(); // el sembrado del beforeEach ya la usó
+
+      await asStore(STORE_B, () =>
+        scoped.registerPending({
+          organization_id: ORG,
+          store_id: STORE_A,
+          purchase_order_id: 100,
+          supplier_id: SUPPLIER,
+          year: 2027,
+          base_amount: 1_000_000,
+        }),
+      );
+
+      expect(create).not.toHaveBeenCalled();
+      expect(db.lates).toHaveLength(2);
+    });
+  });
+});

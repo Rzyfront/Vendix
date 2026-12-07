@@ -21,6 +21,8 @@ import { formatDateTime } from '../shared/crm.utils';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 import { SegmentFormModalComponent } from './segment-form-modal.component';
+import { SegmentMembersModalComponent } from './segment-members-modal.component';
+import { SegmentNameModalComponent } from './segment-name-modal.component';
 import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS, CAMPAIGN_STATUS_META } from './segments.utils';
 
 type SegmentsTab = 'segments' | 'campaigns';
@@ -48,18 +50,20 @@ const PAGE_SIZE = 25;
     CampaignDetailModalComponent,
     CampaignWizardModalComponent,
     SegmentFormModalComponent,
+    SegmentMembersModalComponent,
+    SegmentNameModalComponent,
   ],
   template: `
     <section class="w-full">
       <app-sticky-header
         title="Segmentos"
-        subtitle="Agrupa clientes con reglas y envíales campañas por WhatsApp, SMS o correo."
+        subtitle="Agrupa clientes con reglas o a mano y envíales campañas por WhatsApp, SMS o correo."
         icon="users"
         [actions]="headerActions()"
         [tabs]="headerTabs()"
         [activeTab]="tab()"
         tabsAriaLabel="Segmentos o campañas"
-        (actionClicked)="openNew()"
+        (actionClicked)="onHeaderAction($event)"
         (tabChanged)="tab.set($any($event))"
       ></app-sticky-header>
 
@@ -130,7 +134,22 @@ const PAGE_SIZE = 25;
                         Nueva campaña
                       </app-button>
                     }
+                    <app-button variant="outline" size="sm" (clicked)="openMembers(segment)">
+                      <app-icon name="users" [size]="14" slot="icon"></app-icon>
+                      Clientes
+                    </app-button>
                     @if (canManage()) {
+                      @if (segment.is_dynamic) {
+                        <app-button
+                          variant="outline"
+                          size="sm"
+                          title="Crea un segmento manual con los clientes que tiene ahora"
+                          (clicked)="openFreeze(segment)"
+                        >
+                          <app-icon name="lock" [size]="14" slot="icon"></app-icon>
+                          Congelar
+                        </app-button>
+                      }
                       <app-button variant="outline" size="sm" (clicked)="openEdit(segment, false)">
                         <app-icon name="pencil" [size]="14" slot="icon"></app-icon>
                         Editar
@@ -165,8 +184,10 @@ const PAGE_SIZE = 25;
             <app-empty-state
               icon="send"
               title="Aún no hay campañas"
-              description="Crea una desde un segmento: elige canal, contenido y confirma el costo."
-              [showActionButton]="false"
+              description="Crea una desde un segmento, o prediseña una para lanzarla después a uno o varios segmentos."
+              actionButtonText="Nueva campaña prediseñada"
+              [showActionButton]="true"
+              (actionClick)="openPrepared()"
             ></app-empty-state>
           } @else {
             <ul class="flex flex-col divide-y divide-[var(--color-border)]" role="list">
@@ -184,19 +205,33 @@ const PAGE_SIZE = 25;
                           <app-icon [name]="channelIcons[campaign.channel]" [size]="12"></app-icon>
                           {{ channelLabels[campaign.channel] }}
                         </span>
-                        @if (campaign.segment) {
-                          <span>{{ campaign.segment.name }}</span>
+                        @if (campaign.is_prepared) {
+                          <span>{{ campaign._count?.launches ?? 0 }} lanzamientos</span>
+                        } @else if (segmentLabel(campaign)) {
+                          <span>{{ segmentLabel(campaign) }}</span>
+                        }
+                        @if (campaign.launched_from) {
+                          <span class="inline-flex items-center gap-1">
+                            <app-icon name="layers" [size]="12"></app-icon>
+                            Lanzamiento de «{{ campaign.launched_from.name }}»
+                          </span>
                         }
                         <span>{{ dateTime(campaign.scheduled_at || campaign.created_at) }}</span>
                       </span>
                     </span>
                     <span class="flex flex-wrap items-center gap-3 text-xs text-[var(--color-text-secondary)]">
-                      <span>{{ campaign.recipients_total }} destinatarios</span>
-                      <span>{{ campaign.recipients_sent }} enviados</span>
-                      @if (campaign.recipients_failed) {
-                        <span class="text-[var(--color-error)]">{{ campaign.recipients_failed }} fallidos</span>
+                      @if (campaign.is_prepared) {
+                        <app-badge [variant]="campaign.status === 'draft' ? 'info' : 'neutral'">
+                          {{ campaign.status === 'draft' ? 'Prediseñada' : 'Archivada' }}
+                        </app-badge>
+                      } @else {
+                        <span>{{ campaign.recipients_total }} destinatarios</span>
+                        <span>{{ campaign.recipients_sent }} enviados</span>
+                        @if (campaign.recipients_failed) {
+                          <span class="text-[var(--color-error)]">{{ campaign.recipients_failed }} fallidos</span>
+                        }
+                        <app-badge [variant]="statusMeta[campaign.status].variant">{{ statusMeta[campaign.status].label }}</app-badge>
                       }
-                      <app-badge [variant]="statusMeta[campaign.status].variant">{{ statusMeta[campaign.status].label }}</app-badge>
                     </span>
                   </button>
                 </li>
@@ -221,6 +256,21 @@ const PAGE_SIZE = 25;
         (saved)="loadSegments()"
       ></app-crm-segment-form-modal>
 
+      <app-crm-segment-name-modal
+        [isOpen]="nameOpen()"
+        (isOpenChange)="nameOpen.set($event)"
+        [source]="freezing()"
+        (saved)="loadSegments()"
+      ></app-crm-segment-name-modal>
+
+      <app-crm-segment-members-modal
+        [isOpen]="membersOpen()"
+        (isOpenChange)="membersOpen.set($event)"
+        [segment]="membersSegment()"
+        [canManage]="canManage()"
+        (changed)="loadSegments()"
+      ></app-crm-segment-members-modal>
+
       <app-crm-campaign-wizard-modal
         [isOpen]="wizardOpen()"
         (isOpenChange)="wizardOpen.set($event)"
@@ -233,6 +283,7 @@ const PAGE_SIZE = 25;
         (isOpenChange)="detailOpen.set($event)"
         [campaignId]="detailId()"
         (changed)="loadCampaigns(true)"
+        (openCampaign)="detailId.set($event)"
       ></app-crm-campaign-detail-modal>
 
       <app-confirmation-modal
@@ -271,9 +322,16 @@ export class SegmentsComponent {
   protected readonly headerTabs = computed<StickyHeaderTab[]>(() =>
     this.canSend() ? this.tabs : [],
   );
-  protected readonly headerActions = computed<StickyHeaderActionButton[]>(() =>
-    this.canManage() ? [{ id: 'new', label: 'Nuevo segmento', icon: 'plus', variant: 'primary' }] : [],
-  );
+  protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
+    if (this.tab() === 'campaigns') {
+      return this.canSend()
+        ? [{ id: 'new-prepared', label: 'Nueva campaña prediseñada', icon: 'plus', variant: 'primary' }]
+        : [];
+    }
+    return this.canManage()
+      ? [{ id: 'new', label: 'Nuevo segmento', icon: 'plus', variant: 'primary' }]
+      : [];
+  });
 
   protected readonly tab = signal<SegmentsTab>('segments');
   protected readonly search = signal('');
@@ -302,6 +360,11 @@ export class SegmentsComponent {
   protected readonly campaignSegment = signal<CrmSegment | null>(null);
   protected readonly detailOpen = signal(false);
   protected readonly detailId = signal<number | null>(null);
+  protected readonly nameOpen = signal(false);
+  /** Segment being frozen; null when the name modal creates a manual one. */
+  protected readonly freezing = signal<CrmSegment | null>(null);
+  protected readonly membersOpen = signal(false);
+  protected readonly membersSegment = signal<CrmSegment | null>(null);
   protected readonly deleteOpen = signal(false);
   protected readonly deleting = signal<CrmSegment | null>(null);
 
@@ -312,10 +375,40 @@ export class SegmentsComponent {
     });
   }
 
+  onHeaderAction(id: string): void {
+    if (id === 'new-prepared') this.openPrepared();
+    else this.openNew();
+  }
+
+  /** The wizard without a segment saves a prepared campaign (QUI-1133). */
+  openPrepared(): void {
+    this.campaignSegment.set(null);
+    this.wizardOpen.set(true);
+  }
+
+  protected segmentLabel(campaign: CrmCampaign): string {
+    const segments = campaign.segments?.length
+      ? campaign.segments
+      : campaign.segment
+        ? [campaign.segment]
+        : [];
+    return segments.map((segment) => segment.name).join(', ');
+  }
+
   openNew(): void {
     this.editing.set(null);
     this.duplicating.set(false);
     this.formOpen.set(true);
+  }
+
+  openFreeze(segment: CrmSegment): void {
+    this.freezing.set(segment);
+    this.nameOpen.set(true);
+  }
+
+  openMembers(segment: CrmSegment): void {
+    this.membersSegment.set(segment);
+    this.membersOpen.set(true);
   }
 
   openEdit(segment: CrmSegment, duplicate: boolean): void {

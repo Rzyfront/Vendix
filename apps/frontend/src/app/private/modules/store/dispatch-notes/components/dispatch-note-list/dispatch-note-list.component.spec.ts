@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { DialogService, ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -118,5 +118,138 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
     await list().deliverDispatchNote(pickupNote);
     expect(dialog.prompt).not.toHaveBeenCalled();
     expect(service.deliver).not.toHaveBeenCalled();
+  });
+});
+
+/** «Cobrar y cerrar»: solo con saldo contra entrega pendiente y sin prometer factura. */
+describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
+  const withBalance = {
+    id: 21,
+    dispatch_number: 'REM-21',
+    status: 'delivered',
+    order_id: 5,
+    order: { id: 5, order_number: 'ORD-5' },
+    pending_collection_amount: 30000,
+  } as DispatchNote;
+  let service: jasmine.SpyObj<DispatchNotesService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  let toast: jasmine.SpyObj<ToastService>;
+
+  beforeEach(() => {
+    service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
+      'invoice',
+      'getDispatchNotes',
+      'getDispatchNote',
+    ]);
+    service.invoice.and.returnValue(of(withBalance));
+    service.getDispatchNote.and.returnValue(of(withBalance));
+    service.getDispatchNotes.and.returnValue(of({ data: [] } as any));
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm', 'prompt']);
+    dialog.confirm.and.resolveTo(true);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
+
+    TestBed.configureTestingModule({
+      imports: [DispatchNoteListComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: DispatchNotesService, useValue: service },
+        { provide: DialogService, useValue: dialog },
+        { provide: ToastService, useValue: toast },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
+        { provide: DispatchNotePrintService, useValue: {} },
+        { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
+        {
+          provide: AuthFacade,
+          useValue: { hasPermission: () => true, hasAnyPermission: () => true },
+        },
+      ],
+    });
+    TestBed.overrideComponent(DispatchNoteListComponent, {
+      set: { template: '', templateUrl: undefined, styleUrls: [], imports: [] },
+    });
+  });
+
+  const list = () => TestBed.createComponent(DispatchNoteListComponent).componentInstance;
+  const collectAction = () =>
+    list().table_actions.find((a) => a.label === 'Cobrar y cerrar');
+
+  it('la acción se llama «Cobrar y cerrar» (ya no «Facturar»)', () => {
+    expect(collectAction()).toBeDefined();
+    expect(list().table_actions.some((a) => a.label === 'Facturar')).toBeFalse();
+  });
+
+  it('visible con saldo; oculta sin saldo y ya cobrada', () => {
+    const show = collectAction()?.show as (dn: DispatchNote) => boolean;
+    expect(show(withBalance)).toBeTrue();
+    expect(show({ ...withBalance, pending_collection_amount: 0 } as DispatchNote)).toBeFalse();
+    expect(
+      show({ ...withBalance, status: 'invoiced', pending_collection_amount: 0 } as DispatchNote),
+    ).toBeFalse();
+  });
+
+  it('abre el mismo modal del detalle (con enlace a la orden) y avisa «Saldo cobrado y remisión cerrada»', async () => {
+    const cmp = list();
+    await cmp.invoiceDispatchNote(withBalance);
+    expect(service.getDispatchNote).toHaveBeenCalledWith(21);
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(cmp.showCollectModal()).toBeTrue();
+    expect(cmp.collectTargetNote()?.id).toBe(21);
+    expect(service.invoice).not.toHaveBeenCalled();
+
+    cmp.onCollectConfirmed();
+    expect(service.invoice).toHaveBeenCalledWith(21);
+    expect(cmp.showCollectModal()).toBeFalse();
+    expect(toast.success).toHaveBeenCalledWith('Saldo cobrado y remisión cerrada');
+  });
+
+  it('si al abrir ya no hay saldo (cobrada o cuenta dividida), no abre el modal ni cobra', async () => {
+    service.getDispatchNote.and.returnValue(
+      of({ ...withBalance, pending_collection_amount: 0 } as DispatchNote),
+    );
+    const cmp = list();
+    await cmp.invoiceDispatchNote(withBalance);
+    expect(cmp.showCollectModal()).toBeFalse();
+    expect(service.invoice).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith('La remisión ya no tiene saldo por cobrar.');
+  });
+
+  it('si el cobro falla, muestra el error del servidor en español y no avisa éxito', async () => {
+    service.invoice.and.returnValue(
+      throwError(() => ({
+        status: 409,
+        error: {
+          error_code: 'SPLIT_ACCOUNT_LOCKED',
+          message:
+            'No se puede cobrar y cerrar la remisión: la orden tiene cuentas divididas. Cobra cada cuenta desde la orden o cancela el reparto.',
+        },
+      })),
+    );
+    const cmp = list();
+    await cmp.invoiceDispatchNote(withBalance);
+    cmp.onCollectConfirmed();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      jasmine.stringContaining('cuentas divididas'),
+    );
+  });
+
+  it('orden de venta entregada: solo «Cerrar remisión», sin cobro, avisa «Remisión cerrada»', async () => {
+    const salesOrderNote = {
+      ...withBalance,
+      sales_order_id: 9,
+      pending_collection_amount: 0,
+    } as DispatchNote;
+    const closeShow = list().table_actions.find((a) => a.label === 'Cerrar remisión')
+      ?.show as (dn: DispatchNote) => boolean;
+    expect(closeShow(salesOrderNote)).toBeTrue();
+    expect(closeShow(withBalance)).toBeFalse();
+    expect((collectAction()?.show as (dn: DispatchNote) => boolean)(salesOrderNote)).toBeFalse();
+
+    await list().invoiceDispatchNote(salesOrderNote);
+    const data = dialog.confirm.calls.mostRecent().args[0];
+    expect(data.confirmText).toBe('Cerrar remisión');
+    expect(data.message).toBe('La remisión quedará cerrada. No se registra ningún cobro en tu caja.');
+    expect(service.invoice).toHaveBeenCalledWith(21);
+    expect(toast.success).toHaveBeenCalledWith('Remisión cerrada');
   });
 });

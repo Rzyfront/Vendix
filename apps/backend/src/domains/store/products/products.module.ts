@@ -41,6 +41,9 @@ import { SettingsModule } from '../settings/settings.module';
 // import a nivel de módulo compilado (swc iza los `export *`).
 import { AiScanHandlerRegistry } from '@common/ai-scan-jobs';
 import { AccountingModule } from '../accounting/accounting.module';
+// QUI-432: los productos de un combo se guardan como receta base.
+// `RecipesModule` solo importa Response/Prisma/S3: sin ciclo.
+import { RecipesModule } from '../recipes/recipes.module';
 
 @Module({
   imports: [
@@ -57,6 +60,7 @@ import { AccountingModule } from '../accounting/accounting.module';
     SettingsModule,
     // Exporta `AutoEntryService`: valida la subcuenta PUC del producto/variante.
     AccountingModule,
+    RecipesModule,
   ],
   controllers: [
     ProductsController,

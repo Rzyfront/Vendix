@@ -21,6 +21,7 @@ import { ProductVariantService } from './services/product-variant.service';
 import {
   CreateProductDto,
   UpdateProductDto,
+  ComboItemDto,
   CreateProductVariantDto,
   UpdateProductVariantDto,
   ProductImageDto,
@@ -31,6 +32,7 @@ import {
   UpdateProductPromotionsDto,
   LogSearchSelectionDto,
 } from './dto';
+import { ComboComponentsService } from '../recipes/combo-components.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { Req } from '@nestjs/common';
@@ -50,7 +52,50 @@ export class ProductsController {
     private readonly productVariantService: ProductVariantService,
     private readonly responseService: ResponseService,
     private readonly aiScanJobService: AiScanJobService,
+    private readonly comboComponents: ComboComponentsService,
   ) {}
+
+  /**
+   * QUI-432: validates the combo components BEFORE the product is persisted,
+   * so a bad list (repeated product, missing component, variants…) rejects
+   * the whole save instead of leaving a half-saved combo behind. A request
+   * that also adds variants is rejected too: a combo with variants is armed
+   * per variant from Recetas.
+   */
+  private async assertComboItems(
+    isComboRequested: boolean | undefined,
+    items: ComboItemDto[] | undefined,
+    variants: unknown[] | undefined,
+    productId?: number,
+  ): Promise<void> {
+    if (!items || isComboRequested === false) return;
+    if (variants?.length) {
+      throw new VendixHttpException(
+        ErrorCodes.RECIPE_VARIANT_REQUIRED,
+        'Este producto tiene variantes: arma los productos incluidos de cada variante desde Recetas.',
+      );
+    }
+    await this.comboComponents.assertComponentsValid(items, productId);
+  }
+
+  /**
+   * QUI-432: after the product is saved, its combo components (when sent and
+   * the product is a combo) replace the items of its base recipe. Returned
+   * with the product so the form shows exactly what was stored.
+   */
+  private async applyComboItems(
+    product: any,
+    isComboRequested: boolean | undefined,
+    items: ComboItemDto[] | undefined,
+  ) {
+    const isCombo = product?.is_combo ?? isComboRequested;
+    if (!items || !product?.id || isCombo !== true) return product;
+    const combo_items = await this.comboComponents.syncComponents(
+      product.id,
+      items,
+    );
+    return { ...product, combo_items };
+  }
   @ApiOperation({
     summary:
       'Redactar con IA la descripción comercial de un producto a partir de su nombre y sus datos',
@@ -174,7 +219,17 @@ export class ProductsController {
     @Req() req: AuthenticatedRequest,
   ) {
     try {
-      const result = await this.productsService.create(createProductDto);
+      const { combo_items, ...productDto } = createProductDto;
+      await this.assertComboItems(
+        productDto.is_combo,
+        combo_items,
+        productDto.variants,
+      );
+      const result = await this.applyComboItems(
+        await this.productsService.create(productDto as CreateProductDto),
+        productDto.is_combo,
+        combo_items,
+      );
       return this.responseService.created(
         result,
         'Producto creado exitosamente',
@@ -322,6 +377,28 @@ export class ProductsController {
     }
   }
 
+  /**
+   * GET /api/store/products/barcode-duplicates — QUI-1118.
+   *
+   * Consulta de solo lectura: códigos de barras que la tienda usa en más de
+   * un producto, variante o presentación (de productos no archivados). Son
+   * los códigos que el escáner del POS no puede resolver sin ambigüedad; la
+   * limpieza la decide la tienda. Debe declararse ANTES de `@Get(':id')`.
+   */
+  @ApiOperation({
+    summary:
+      'Listar los códigos de barras repetidos en varios productos, variantes o presentaciones de la tienda',
+  })
+  @Get('barcode-duplicates')
+  @Permissions('store:products:read')
+  async findDuplicateBarcodes() {
+    const result = await this.productsService.findDuplicateBarcodes();
+    return this.responseService.success(
+      result,
+      'Códigos de barras repetidos obtenidos exitosamente',
+    );
+  }
+
   @ApiOperation({
     summary:
       'Ver el detalle completo de un producto: precios, impuestos, stock, variantes, imágenes y presentaciones de venta',
@@ -330,7 +407,15 @@ export class ProductsController {
   @Permissions('store:products:read')
   async findOne(@Param('id', ParseIntPipe) id: number) {
     try {
-      const result = await this.productsService.findOne(id);
+      const product = await this.productsService.findOne(id);
+      // QUI-432: the combo form reopens with the products it includes.
+      const result =
+        product?.is_combo === true
+          ? {
+              ...product,
+              combo_items: await this.comboComponents.getComponents(id),
+            }
+          : product;
       return this.responseService.success(
         result,
         'Producto obtenido exitosamente',
@@ -402,7 +487,18 @@ export class ProductsController {
     @Body() updateProductDto: UpdateProductDto,
   ) {
     try {
-      const result = await this.productsService.update(id, updateProductDto);
+      const { combo_items, ...productDto } = updateProductDto;
+      await this.assertComboItems(
+        productDto.is_combo,
+        combo_items,
+        productDto.variants,
+        id,
+      );
+      const result = await this.applyComboItems(
+        await this.productsService.update(id, productDto as UpdateProductDto),
+        productDto.is_combo,
+        combo_items,
+      );
       return this.responseService.updated(
         result,
         'Producto actualizado exitosamente',

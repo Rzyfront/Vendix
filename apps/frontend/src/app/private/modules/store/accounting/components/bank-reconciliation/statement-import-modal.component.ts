@@ -124,7 +124,7 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
               [(ngModel)]="columnMapping.date_column"
             ></app-selector>
             <app-selector
-              label="Columna de Descripcion *"
+              label="Columna de Descripción *"
               placeholder="Seleccionar..."
               [options]="columnOptions()"
               [(ngModel)]="columnMapping.description_column"
@@ -136,13 +136,13 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
               [(ngModel)]="columnMapping.amount_column"
             ></app-selector>
             <app-selector
-              label="Columna de Debito"
+              label="Columna de Débito"
               placeholder="Seleccionar..."
               [options]="columnOptionsWithEmpty()"
               [(ngModel)]="columnMapping.debit_column"
             ></app-selector>
             <app-selector
-              label="Columna de Credito"
+              label="Columna de Crédito"
               placeholder="Seleccionar..."
               [options]="columnOptionsWithEmpty()"
               [(ngModel)]="columnMapping.credit_column"
@@ -180,7 +180,7 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
             <!-- Results -->
             <div class="bg-[var(--color-surface)] border rounded-lg overflow-hidden">
               <div class="bg-[var(--color-surface-secondary)] p-4 border-b">
-                <h4 class="font-medium text-text-primary">Resumen de Importacion</h4>
+                <h4 class="font-medium text-text-primary">Resumen de Importación</h4>
               </div>
               <div class="p-4 grid grid-cols-2 md:grid-cols-3 gap-4">
                 <div class="bg-success-light p-3 rounded border border-success">
@@ -242,7 +242,7 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
         }
 
         @if (currentStep() === 1) {
-          <app-button variant="outline" (clicked)="currentStep.set(0)">Atras</app-button>
+          <app-button variant="outline" (clicked)="currentStep.set(0)">Atrás</app-button>
           <app-button variant="outline" (clicked)="onCancel()">Cancelar</app-button>
           <app-button variant="primary" (clicked)="goToStep2()" [disabled]="!canAdvanceStep1()">
             Siguiente
@@ -253,7 +253,7 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
           @if (importResult()) {
             <app-button variant="outline" (clicked)="onCancel()">Cerrar</app-button>
           } @else {
-            <app-button variant="outline" (clicked)="currentStep.set(isCSV() ? 1 : 0)">Atras</app-button>
+            <app-button variant="outline" (clicked)="currentStep.set(isCSV() ? 1 : 0)">Atrás</app-button>
             <app-button variant="outline" (clicked)="onCancel()">Cancelar</app-button>
             <app-button variant="primary" (clicked)="executeImport()">
               <app-icon name="upload" [size]="16" slot="icon" ></app-icon>
@@ -450,7 +450,7 @@ export class StatementImportModalComponent {
 
   goToStep2(): void {
     if (!this.canAdvanceStep1()) {
-      this.toastService.error('Asigna al menos fecha, descripcion y monto (o debito/credito)');
+      this.toastService.error('Asigna al menos fecha, descripción y monto (o debito/credito)');
       return;
     }
     this.currentStep.set(2);
@@ -483,7 +483,7 @@ export class StatementImportModalComponent {
           this.toastService.success(`${res.data.imported} transacciones importadas`);
           this.importComplete.emit();
         } else {
-          this.toastService.warning('Importacion completada con advertencias');
+          this.toastService.warning('Importación completada con advertencias');
         }
       },
       error: (err) => {

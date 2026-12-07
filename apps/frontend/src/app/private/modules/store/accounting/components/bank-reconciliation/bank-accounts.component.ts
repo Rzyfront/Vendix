@@ -533,7 +533,7 @@ export class BankAccountsComponent {
     this.dialogService
       .confirm({
         title: 'Eliminar Cuenta Bancaria',
-        message: `¿Estas seguro de que deseas eliminar la cuenta "${account.name}"?`,
+        message: `¿Estás seguro de que deseas eliminar la cuenta "${account.name}"?`,
         confirmText: 'Eliminar',
         cancelText: 'Cancelar',
       })

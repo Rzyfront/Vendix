@@ -79,7 +79,7 @@ interface AdvanceFormControls {
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <app-input
-              label="Numero de Cuotas"
+              label="Número de Cuotas"
               type="number"
               formControlName="installments"
               [control]="form.controls.installments"

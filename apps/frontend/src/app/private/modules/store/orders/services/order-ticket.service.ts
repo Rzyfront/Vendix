@@ -148,6 +148,7 @@ export class OrderTicketService {
       appliedPriceTierName: item.applied_price_tier_name_snapshot ?? null,
       isPackageUnit: this.hasPackageStockConsumption(item),
       unitsPerPackage: this.packageMultiplier(item),
+      ...this.priceUnitFields(item),
     }));
 
     // Determine payment method from the latest succeeded payment.
@@ -369,6 +370,28 @@ export class OrderTicketService {
       .map((p) => (p ?? '').trim())
       .filter((p) => p.length > 0);
     return parts.length > 0 ? parts.join(', ') : undefined;
+  }
+
+  /**
+   * QUI-1096 — la reimpresión dice "300 g x $25.000/kg" igual que el tiquete
+   * original. Solo aplica a líneas que guardaron la unidad del precio; las
+   * órdenes viejas (sin `price_unit_code_snapshot`) se imprimen como antes.
+   */
+  private priceUnitFields(
+    item: OrderItem,
+  ): Pick<TicketItem, 'saleUnitCode' | 'saleQuantity' | 'priceUnitCode'> {
+    const priceUnitCode = item.price_unit_code_snapshot?.trim();
+    const saleUnitCode = item.sale_unit_code_snapshot?.trim();
+    const saleQuantity = Number(item.sale_quantity_snapshot);
+    if (
+      !priceUnitCode ||
+      !saleUnitCode ||
+      item.sale_quantity_snapshot == null ||
+      !Number.isFinite(saleQuantity)
+    ) {
+      return {};
+    }
+    return { saleUnitCode, saleQuantity, priceUnitCode };
   }
 
   /**

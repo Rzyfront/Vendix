@@ -19,6 +19,7 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { OrgCarteraService } from '../../services/org-cartera.service';
+import { carteraOriginLabel } from '../../../../store/accounting/components/shared/cartera-origin.label';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   AccountReceivable,
@@ -26,6 +27,7 @@ import {
   CarteraDashboard,
 } from '../../../../store/accounting/interfaces/cartera.interface';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { ArCollectionPanelComponent } from '../../../../store/accounting/components/collection-activities/ar-collection-panel.component';
 import {
   CardComponent,
   StatsComponent,
@@ -56,6 +58,7 @@ import type {
   standalone: true,
   imports: [
     DatePipe,
+    ArCollectionPanelComponent,
     FormsModule,
     ReactiveFormsModule,
     CardComponent,
@@ -200,21 +203,28 @@ import type {
                 <p class="text-sm">{{ d.customer?.email || '—' }}</p>
               </div>
               <div>
-                <p class="text-xs text-text-secondary">Telefono</p>
+                <p class="text-xs text-text-secondary">Teléfono</p>
                 <p class="text-sm">{{ d.customer?.phone || '—' }}</p>
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Origen</p>
-                <p class="text-sm">{{ d.source_type }} #{{ d.source_id }}</p>
+                <p class="text-sm">{{ originLabel(d) }}</p>
               </div>
             </div>
+
+            <!-- QUI-1113: documento, dirección y gestiones de cobro (Ley 2300) -->
+            <vendix-ar-collection-panel
+              [receivable]="d"
+              scope="organization"
+              [storeId]="currentStoreId()"
+            ></vendix-ar-collection-panel>
 
             <div class="flex items-center gap-3">
               <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full" [class]="getStatusClass(d.status)">
                 {{ getStatusLabel(d.status) }}
               </span>
               @if (d.days_overdue > 0) {
-                <span class="text-xs text-error font-medium">{{ d.days_overdue }} dias vencido</span>
+                <span class="text-xs text-error font-medium">{{ d.days_overdue }} días vencido</span>
               }
             </div>
 
@@ -367,6 +377,9 @@ import type {
   `,
 })
 export class OrgReceivablesComponent {
+  /** QUI-1112: origen en lenguaje de negocio, sin ids internos. */
+  readonly originLabel = carteraOriginLabel;
+
   private readonly destroyRef = inject(DestroyRef);
   private readonly service = inject(OrgCarteraService);
   private readonly currencyService = inject(CurrencyFormatService);
@@ -381,7 +394,7 @@ export class OrgReceivablesComponent {
     { initialValue: this.route.snapshot.queryParamMap },
   );
 
-  private currentStoreId(): string | null {
+  protected currentStoreId(): string | null {
     return this.storeId().get('store_id');
   }
 
@@ -445,7 +458,7 @@ export class OrgReceivablesComponent {
     { key: 'original_amount', label: 'Monto Original', sortable: true, align: 'right', priority: 2, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'balance', label: 'Saldo', sortable: true, align: 'right', priority: 1, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'due_date', label: 'Vencimiento', sortable: true, align: 'center', priority: 2, transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
-    { key: 'days_overdue', label: 'Dias Vencido', align: 'center', priority: 2, transform: (val: any) => (Number(val) > 0 ? `${val} dias` : '—') },
+    { key: 'days_overdue', label: 'Días Vencido', align: 'center', priority: 2, transform: (val: any) => (Number(val) > 0 ? `${val} días` : '—') },
     {
       key: 'status',
       label: 'Estado',
@@ -471,7 +484,7 @@ export class OrgReceivablesComponent {
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
       { key: 'due_date', label: 'Vencimiento', icon: 'calendar', transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
-      { key: 'days_overdue', label: 'Dias Vencido', icon: 'alert-triangle', transform: (val: any) => (Number(val) > 0 ? `${val} dias` : 'Al dia') },
+      { key: 'days_overdue', label: 'Días Vencido', icon: 'alert-triangle', transform: (val: any) => (Number(val) > 0 ? `${val} días` : 'Al día') },
     ],
     footerKey: 'balance',
     footerLabel: 'Saldo',
@@ -634,7 +647,7 @@ export class OrgReceivablesComponent {
   async confirmWriteOff(receivable: AccountReceivable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Cobrar',
-      message: `Esta seguro que desea castigar la cuenta ${receivable.document_number || '#' + receivable.id}? Esta accion no se puede deshacer.`,
+      message: `¿Está seguro de que desea castigar la cuenta ${receivable.document_number || '#' + receivable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',

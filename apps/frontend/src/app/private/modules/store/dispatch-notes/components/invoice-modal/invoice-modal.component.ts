@@ -10,8 +10,14 @@ import {
   ButtonComponent,
   IconComponent,
 } from '../../../../../../shared/components';
+import { RouterLink } from '@angular/router';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { DispatchNote, DispatchNoteItem } from '../../interfaces/dispatch-note.interface';
+import {
+  collectAndCloseMessage,
+  COLLECT_AND_CLOSE_LABEL,
+  pendingCollectionAmount,
+} from '../../utils/dispatch-collection.util';
 
 @Component({
   selector: 'app-invoice-modal',
@@ -20,28 +26,44 @@ import { DispatchNote, DispatchNoteItem } from '../../interfaces/dispatch-note.i
     ModalComponent,
     ButtonComponent,
     IconComponent,
+    RouterLink,
   ],
+  // «Cobrar y cerrar»: collects the pending contra entrega balance and closes
+  // the remisión. It does NOT issue an electronic invoice (done from the order).
   template: `
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      title="Generar Factura"
+      [title]="title"
       size="md"
     >
       <!-- Header icon -->
       <div slot="header" class="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100">
-        <app-icon name="file-plus" [size]="20" class="text-blue-600"></app-icon>
+        <app-icon name="hand-coins" [size]="20" class="text-blue-600"></app-icon>
       </div>
 
       <!-- Body -->
       <div class="space-y-5">
         <!-- Info Banner -->
-        <div class="rounded-xl bg-blue-50 border border-blue-200 p-4 flex items-center gap-3">
+        <div class="rounded-xl bg-blue-50 border border-blue-200 p-4 flex items-start gap-3">
           <app-icon name="info" [size]="20" class="text-blue-600 flex-shrink-0"></app-icon>
-          <p class="text-[var(--fs-sm)] text-blue-800">
-            Se generara una factura por el total de esta remision.
-          </p>
+          <div class="space-y-2">
+            <p class="text-[var(--fs-sm)] text-blue-800" data-testid="collect-close-message">
+              {{ message() }}
+            </p>
+            @if (dispatchNote().order_id) {
+              <a
+                [routerLink]="['/admin/orders', dispatchNote().order_id]"
+                (click)="onClose()"
+                class="inline-flex items-center gap-1 text-[var(--fs-sm)] font-[var(--fw-medium)] text-blue-700 hover:underline"
+                data-testid="collect-close-order-link"
+              >
+                Ver orden #{{ dispatchNote().order?.order_number || dispatchNote().order_id }}
+                <app-icon name="external-link" [size]="14"></app-icon>
+              </a>
+            }
+          </div>
         </div>
 
         <!-- Items Summary — Desktop Table -->
@@ -148,6 +170,13 @@ import { DispatchNote, DispatchNoteItem } from '../../interfaces/dispatch-note.i
               {{ formatCurrency(dispatchNote().grand_total) }}
             </span>
           </div>
+
+          <div class="flex items-center justify-between">
+            <span class="text-[var(--fs-sm)] font-[var(--fw-medium)] text-[var(--color-text-primary)]">Saldo a cobrar</span>
+            <span class="text-[var(--fs-base)] font-[var(--fw-semibold)] text-[var(--color-text-primary)]">
+              {{ formatCurrency(pendingAmount()) }}
+            </span>
+          </div>
         </div>
 
         <!-- Customer Info -->
@@ -190,10 +219,10 @@ import { DispatchNote, DispatchNoteItem } from '../../interfaces/dispatch-note.i
           </app-button>
           <app-button
             variant="primary"
-            iconName="file-plus"
+            iconName="hand-coins"
             (clicked)="onInvoice()"
           >
-            Generar Factura
+            {{ title }}
           </app-button>
         </div>
       </div>
@@ -207,6 +236,12 @@ export class InvoiceModalComponent {
   readonly isOpenChange = output<boolean>();
   readonly dispatchNote = input.required<DispatchNote>();
   readonly invoiced = output<void>();
+
+  readonly title = COLLECT_AND_CLOSE_LABEL;
+  readonly pendingAmount = computed(() => pendingCollectionAmount(this.dispatchNote()));
+  readonly message = computed(() =>
+    collectAndCloseMessage(this.formatCurrency(this.pendingAmount())),
+  );
 
   readonly items = computed(() => this.dispatchNote().dispatch_note_items || []);
   readonly shippingCost = computed(() => Number(this.dispatchNote().shipping_cost) || 0);

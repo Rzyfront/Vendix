@@ -27,8 +27,11 @@
 | `route_id` | FK, CASCADE desde la planilla |
 | `dispatch_note_id` | UNIQUE **parcial** `WHERE status != 'released'` (permite reasignar tras liberar) |
 | `stop_sequence` | 1..N |
-| `status` | `pending → in_progress → delivered | rejected`, o `released`. `partial` existe en el enum solo por filas históricas |
-| `result` | `delivered`, `rejected`, `released` (`partial` solo lectura histórica) |
+| `status` | `pending → in_progress → delivered | partial | rejected`, o `released` |
+| `result` | `delivered`, `partial` (QUI-1127), `rejected`, `released` |
+| `partial_collection_mode` | QUI-1127. Enum `dispatch_route_partial_collection_enum` (`full`, `delivered_only`); NULL fuera de `partial` y en parciales históricas |
+| `undelivered_amount` | QUI-1127. `Decimal(12,2)` default 0: valor de las líneas no entregadas |
+| `return_dispatch_note_id` | QUI-1127. FK → `dispatch_notes` (`ON DELETE SET NULL`): la devolución `customer_return` generada |
 | `is_extra_route` | Parada fuera de lo planeado |
 | `is_prepaid` | Derivado de `dispatch_note.invoice.payment_date IS NOT NULL`; excluido de `total_to_collect` y del cuadre |
 | `collected_amount` | Efectivo cobrado |

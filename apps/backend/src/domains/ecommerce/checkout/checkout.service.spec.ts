@@ -1950,6 +1950,91 @@ describe('CheckoutService - promotions and coupons', () => {
           { match_by_phone: false },
         );
       });
+
+      describe('QUI-1121 — una reserva sin cuenta nunca queda sin cliente', () => {
+        const enableGuestBooking = () =>
+          storePrisma.store_settings.findUnique.mockResolvedValue({
+            settings: { ecommerce: { checkout: { allow_guest_booking: true } } },
+          });
+
+        it.each([
+          ['sin correo', { first_name: 'Ana', phone: '3001234567' }],
+          ['sin teléfono', { first_name: 'Ana', email: 'ana@example.com' }],
+          ['con correo inválido', { first_name: 'Ana', email: 'ana@', phone: '3001234567' }],
+        ])('%s rechaza con STATION_BOOKING_014 sin crear cliente, reserva ni orden', async (_label, guest) => {
+          mockServiceProducts();
+          const { reservations } = mockBookingLinking();
+          mockOrderCreate(10000);
+          enableGuestBooking();
+          const resolve = (service as any).customersService.resolveGuestCustomerForCheckout;
+
+          await expect(
+            service.checkout({ ...guestDto, guest_customer: guest } as any),
+          ).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_014', status: 400 });
+
+          expect(resolve).not.toHaveBeenCalled();
+          expect(reservations.create).not.toHaveBeenCalled();
+          expect(prisma.orders.create).not.toHaveBeenCalled();
+        });
+
+        it('cliente existente por correo: la orden y la cita guardan el contacto escrito', async () => {
+          jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+          mockServiceProducts();
+          const { reservations, linkBookings } = mockBookingLinking();
+          reservations.create.mockResolvedValue({ id: 55 });
+          mockOrderCreate(10000);
+          enableGuestBooking();
+          (service as any).customersService.resolveGuestCustomerForCheckout.mockResolvedValue({
+            customer_id: 77,
+            was_created: false,
+            was_updated: false,
+          });
+
+          await service.checkout({
+            ...guestDto,
+            guest_customer: {
+              first_name: 'Otra',
+              last_name: 'Persona',
+              email: 'ana@example.com',
+              phone: '311 000 0000',
+              document_type: 'CC',
+              document_number: '1.098.765.432',
+            },
+          } as any);
+
+          const contact = {
+            contact_name: 'Otra Persona',
+            contact_phone: '3110000000',
+            contact_email: 'ana@example.com',
+          };
+          expect(prisma.orders.create.mock.calls[0][0].data).toMatchObject({
+            customer_id: 77,
+            ...contact,
+            contact_document_type: 'CC',
+            contact_document_number: '1098765432',
+            // Compra sin sesión: se factura siempre a Consumidor final.
+            is_guest_checkout: true,
+          });
+          expect(linkBookings).toHaveBeenCalledWith({
+            where: { id: 55, store_id: 1, order_id: null },
+            data: { order_id: 1, ...contact, updated_at: expect.any(Date) },
+          });
+        });
+
+        it('si el cliente invitado no se resuelve, rechaza en vez de crear la reserva sin cliente', async () => {
+          mockServiceProducts();
+          const { reservations } = mockBookingLinking();
+          mockOrderCreate(10000);
+          enableGuestBooking();
+          (service as any).customersService.resolveGuestCustomerForCheckout.mockResolvedValue(null);
+
+          await expect(service.checkout({ ...guestDto } as any)).rejects.toMatchObject({
+            errorCode: 'STATION_BOOKING_014',
+          });
+          expect(reservations.create).not.toHaveBeenCalled();
+          expect(prisma.orders.create).not.toHaveBeenCalled();
+        });
+      });
     });
 
     it('two bookings without station for two cart units are both created and linked to the order', async () => {
@@ -2920,6 +3005,119 @@ describe('CheckoutService - promotions and coupons', () => {
     });
   });
 
+  describe('QUI-432 — combo en la tienda en línea', () => {
+    const COMBO_ID = 400;
+    const VASO_ID = 401;
+    const LICUADORA_ID = 402;
+
+    function setupCombo(opts: { industries: string[]; vasoStock: number }) {
+      const combo = buildProduct({
+        id: COMBO_ID,
+        name: 'Combo licuadora',
+        product_type: 'physical',
+        track_inventory: false,
+        is_combo: true,
+      } as any);
+      prisma.products.findUnique.mockImplementation(({ where }: any) =>
+        Promise.resolve(where.id === COMBO_ID ? combo : null),
+      );
+      const raw = {
+        stores: {
+          findFirst: jest.fn().mockResolvedValue({ industries: opts.industries }),
+        },
+        products: { findMany: jest.fn().mockResolvedValue([{ id: COMBO_ID }]) },
+        recipes: {
+          findMany: jest.fn(({ where }: any) =>
+            Promise.resolve(
+              where.product_id.in.includes(COMBO_ID)
+                ? [
+                    {
+                      product_id: COMBO_ID,
+                      yield_quantity: 1,
+                      waste_percent: 0,
+                      items: [
+                        {
+                          component_product_id: VASO_ID,
+                          quantity: 2,
+                          waste_percent: 0,
+                          waste_mode: 'percent',
+                          waste_absolute: 0,
+                          component_product: {
+                            id: VASO_ID, name: 'Vaso', track_inventory: true, is_batch_produced: false,
+                          },
+                        },
+                        {
+                          component_product_id: LICUADORA_ID,
+                          quantity: 1,
+                          waste_percent: 0,
+                          waste_mode: 'percent',
+                          waste_absolute: 0,
+                          component_product: {
+                            id: LICUADORA_ID, name: 'Licuadora', track_inventory: true, is_batch_produced: false,
+                          },
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+            ),
+          ),
+        },
+      };
+      prisma.withoutScope = jest.fn().mockReturnValue(raw);
+      const validator = (service as any).stockValidatorService;
+      validator.validateAvailability.mockImplementation(
+        (productId: number, _v: unknown, qty: number) =>
+          Promise.resolve(
+            productId === VASO_ID
+              ? { isAvailable: opts.vasoStock >= qty, available: opts.vasoStock }
+              : { isAvailable: true, available: 100 },
+          ),
+      );
+      mockOrderCreate(10000);
+    }
+
+    function checkoutCombo(quantity: number) {
+      return service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: COMBO_ID, quantity }],
+      } as any);
+    }
+
+    it('reserva los productos incluidos (cantidad × combos), no el combo', async () => {
+      setupCombo({ industries: [], vasoStock: 10 });
+      await checkoutCombo(2);
+      const reserve = (service as any).stockLevelManager.reserveStock;
+      expect(reserve).toHaveBeenCalledTimes(2);
+      expect(reserve).toHaveBeenCalledWith(
+        VASO_ID, undefined, 1, 4, 'order', 1, undefined, false,
+      );
+      expect(reserve).toHaveBeenCalledWith(
+        LICUADORA_ID, undefined, 1, 2, 'order', 1, undefined, false,
+      );
+      expect(reserve).not.toHaveBeenCalledWith(
+        COMBO_ID, expect.anything(), expect.anything(), expect.anything(),
+        expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      );
+    });
+
+    it('rechaza el pago si falta un producto incluido, nombrándolo, sin crear la orden', async () => {
+      setupCombo({ industries: [], vasoStock: 3 });
+      await expect(checkoutCombo(2)).rejects.toMatchObject({
+        errorCode: ErrorCodes.ECOM_CART_003.code,
+      });
+      await expect(checkoutCombo(2)).rejects.toThrow(/Vaso/);
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+      expect((service as any).stockLevelManager.reserveStock).not.toHaveBeenCalled();
+    });
+
+    it('restaurante: el combo sigue como hoy (no reserva componentes)', async () => {
+      setupCombo({ industries: ['restaurant'], vasoStock: 0 });
+      await checkoutCombo(1);
+      expect((service as any).stockLevelManager.reserveStock).not.toHaveBeenCalled();
+    });
+  });
+
   /**
    * Impuesto opcional por tarifa de envío: el checkout (núcleo unificado y el
    * endpoint WhatsApp antiguo) congela la copia de la tarifa en la orden sin
@@ -3302,6 +3500,58 @@ describe('CheckoutService - promotions and coupons', () => {
         expect.objectContaining({ email: 'juan@example.com', phone: '3001234567' }),
         undefined,
       );
+    });
+
+    it('checkout con sesión: la orden no lleva contacto de invitado', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(5);
+      mockOrderCreate(10000);
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Juan', email: 'juan@example.com' },
+      } as any);
+      expect(prisma.orders.create.mock.calls[0][0].data).not.toHaveProperty('contact_name');
+    });
+
+    it('checkout con sesión: la orden no guarda el documento escrito', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(5);
+      mockOrderCreate(10000);
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Juan', document_type: 'CC', document_number: '1098765432' },
+      } as any);
+      const data = prisma.orders.create.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('contact_document_type');
+      expect(data).not.toHaveProperty('contact_document_number');
+      // Con sesión no es orden de invitado: factura con la ficha como hoy.
+      expect(data).not.toHaveProperty('is_guest_checkout');
+    });
+
+    it('whatsappCheckout: el invitado deja su contacto en la orden', async () => {
+      (service as any).customersService.resolveGuestCustomerForCheckout
+        .mockResolvedValue({ customer_id: 77, was_created: false, was_updated: false });
+      mockOrderCreate(10000);
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: {
+          first_name: 'María',
+          email: 'maria@example.com',
+          phone: '3001234567',
+          document_type: 'NIT',
+          document_number: '900123456-8',
+        },
+      } as any);
+
+      expect(prisma.orders.create.mock.calls[0][0].data).toMatchObject({
+        customer_id: 77,
+        contact_name: 'María',
+        contact_phone: '3001234567',
+        contact_email: 'maria@example.com',
+        contact_document_type: 'NIT',
+        contact_document_number: '900123456',
+        is_guest_checkout: true,
+      });
     });
 
     it('whatsappCheckout: guest solo-nombre también persiste el alias', async () => {

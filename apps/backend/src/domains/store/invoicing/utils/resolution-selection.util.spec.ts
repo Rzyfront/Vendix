@@ -447,6 +447,25 @@ describe('resolution-selection.util', () => {
       }
     });
 
+    it('QUI-1141 · reporta el rango DIAN agotado aunque la fila siga seleccionada', async () => {
+      const { client } = setup([
+        { ...base, ...valid, id: 7, document_type: 'sales_invoice', prefix: 'FE', is_active: true, created_at: 100, current_number: 1000 },
+      ]);
+      const inUse = await buildResolutionsInUse(client, { accounting_entity_id: 5, now });
+      const item = inUse.items.find((i) => i.document_type === 'sales_invoice')!;
+      expect(item).toEqual(
+        expect.objectContaining({ source: 'resolution', resolution_id: 7, exhausted: true }),
+      );
+    });
+
+    it('QUI-1141 · rango con números disponibles -> exhausted false', async () => {
+      const { client } = setup([
+        { ...base, ...valid, id: 7, document_type: 'sales_invoice', prefix: 'FE', is_active: true, created_at: 100 },
+      ]);
+      const inUse = await buildResolutionsInUse(client, { accounting_entity_id: 5, now });
+      expect(inUse.items.every((i) => i.exhausted === false)).toBe(true);
+    });
+
     it('tipo sin fila ni serie interna -> none', async () => {
       const { client } = setup([]);
       const inUse = await buildResolutionsInUse(client, {

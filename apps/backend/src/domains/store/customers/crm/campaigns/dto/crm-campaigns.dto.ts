@@ -1,7 +1,10 @@
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -43,12 +46,29 @@ export class CrmCampaignTemplateDto {
   variables?: string[];
 }
 
-/** What is sent and to whom; shared by the estimate and the campaign itself. */
+/** Most segments one send may combine (QUI-1133). */
+export const MAX_CAMPAIGN_SEGMENTS = 10;
+
+/**
+ * What is sent and to whom; shared by the estimate and the campaign itself.
+ * The audience is `segment_ids` (one or more, QUI-1133) or, as before, a
+ * single `segment_id`. A prepared campaign has neither.
+ */
 export class CrmCampaignContentDto {
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  segment_id!: number;
+  segment_id?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_CAMPAIGN_SEGMENTS)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  segment_ids?: number[];
 
   @IsIn(CAMPAIGN_CHANNELS)
   channel!: CampaignChannel;
@@ -69,6 +89,42 @@ export class CrmCampaignContentDto {
   @IsString()
   @MaxLength(200)
   subject?: string;
+
+  /**
+   * QUI-1132 · «Enviar este WhatsApp» switch of the campaign template (shared
+   * `<app-template-assignment>`, contract of templates in flows). Off by
+   * default: a WhatsApp campaign with it off is rejected (`CRM_CAMPAIGN_004`)
+   * on create and on send.
+   */
+  @IsOptional()
+  @IsBoolean()
+  whatsapp_template_enabled?: boolean;
+
+  /**
+   * Email only (QUI-1131): library template to send. The subject defaults to
+   * the template's and `body` becomes optional.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  email_template_id?: number;
+
+  /**
+   * QUI-1131 · «Enviar este correo» switch of the campaign template (shared
+   * `<app-template-assignment>`). Off by default: with it off the campaign
+   * sends its plain-text message, as before.
+   */
+  @IsOptional()
+  @IsBoolean()
+  email_template_enabled?: boolean;
+
+  /** QUI-1131 · Store coupon that fills the `{{promotion.*}}` tokens. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  coupon_id?: number;
 }
 
 export class CreateCrmCampaignDto extends CrmCampaignContentDto {
@@ -80,6 +136,39 @@ export class CreateCrmCampaignDto extends CrmCampaignContentDto {
   @IsOptional()
   @IsDateString()
   scheduled_at?: string;
+
+  /**
+   * Saves the content ready to launch later, without recipients (QUI-1133):
+   * segments and schedule are chosen on each launch.
+   */
+  @IsOptional()
+  @IsBoolean()
+  prepared?: boolean;
+}
+
+/** Segments of one launch of a prepared campaign (QUI-1133). */
+export class CrmCampaignLaunchAudienceDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_CAMPAIGN_SEGMENTS)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  segment_ids!: number[];
+}
+
+/** Launches a prepared campaign now or at `scheduled_at`, confirming its cost. */
+export class LaunchCrmCampaignDto extends CrmCampaignLaunchAudienceDto {
+  @IsOptional()
+  @IsDateString()
+  scheduled_at?: string;
+
+  /** Must equal the current estimate (USD, 4 decimals). */
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  confirm_estimated_cost!: number;
 }
 
 export class SendCrmCampaignDto {
@@ -117,7 +206,14 @@ export class CrmCampaignRecipientsQueryDto {
   status?: (typeof CAMPAIGN_RECIPIENT_STATUSES)[number];
 }
 
+/** `prepared`: only prepared campaigns; `sends`: everything else. */
+export const CAMPAIGN_LIST_KINDS = ['all', 'prepared', 'sends'] as const;
+
 export class CrmCampaignsQueryDto {
+  @IsOptional()
+  @IsIn(CAMPAIGN_LIST_KINDS)
+  kind?: (typeof CAMPAIGN_LIST_KINDS)[number];
+
   @IsOptional()
   @Transform(toInt)
   @IsInt()
@@ -130,4 +226,12 @@ export class CrmCampaignsQueryDto {
   @Min(1)
   @Max(100)
   limit?: number;
+}
+
+/** Test email of a library template to the current user (QUI-1131). */
+export class CrmCampaignTestEmailDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  email_template_id!: number;
 }

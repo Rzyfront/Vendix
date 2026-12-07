@@ -160,7 +160,7 @@ interface SelectedResourcePreview {
                     <app-textarea
                       formControlName="prompt"
                       label="Idea o instrucciones"
-                      placeholder="Ejemplo: quiero destacar mi tienda y que las personas escaneen el QR para ver el catalogo. Puedes escribirlo o usar Sugerir anuncio."
+                      placeholder="Ejemplo: quiero destacar mi tienda y que las personas escaneen el QR para ver el catálogo. Puedes escribirlo o usar Sugerir anuncio."
                       [rows]="5"
                     ></app-textarea>
 
@@ -451,7 +451,7 @@ interface SelectedResourcePreview {
                               name="refresh-cw"
                               [size]="16"
                             ></app-icon>
-                            Regenerar con correccion
+                            Regenerar con corrección
                           </app-button>
                         }
                         @if (generationResult()?.image_url) {
@@ -657,7 +657,7 @@ interface SelectedResourcePreview {
                     </div>
                   } @else {
                     <p class="mt-2 text-xs text-[var(--color-text-secondary)]">
-                      Aun no has elegido fotos, logos o QR.
+                      Aún no has elegido fotos, logos o QR.
                     </p>
                   }
                 </div>
@@ -924,7 +924,7 @@ interface SelectedResourcePreview {
       <app-modal
         [(isOpen)]="galleryModalOpen"
         title="Galeria de recursos disponibles"
-        subtitle="Logo, QR, sliders, fotos propias y las imagenes de tus productos para guiar la pieza visual."
+        subtitle="Logo, QR, sliders, fotos propias y las imágenes de tus productos para guiar la pieza visual."
         size="lg"
       >
         <div class="space-y-4">
@@ -1067,7 +1067,7 @@ interface SelectedResourcePreview {
           @if (selectedQrCount()) {
             <app-alert-banner variant="info" icon="barcode">
               El QR seleccionado se insertara identico en la imagen final, con
-              buen contraste y sin tapar el diseno.
+              buen contraste y sin tapar el diseño.
             </app-alert-banner>
           }
         </div>
@@ -1093,7 +1093,7 @@ interface SelectedResourcePreview {
 
       <app-modal
         [(isOpen)]="correctionModalOpen"
-        title="Regenerar con correccion"
+        title="Regenerar con corrección"
         subtitle="Describe que debe ajustar la IA y se generara sobre el mismo anuncio."
         size="md"
       >
@@ -1844,7 +1844,7 @@ export class AnuncioCreateWizardPageComponent {
     { value: 'highlight_product', label: 'Producto/servicio', icon: 'package' },
     { value: 'announcement', label: 'Novedad', icon: 'megaphone' },
     { value: 'contact', label: 'Contacto', icon: 'message-square' },
-    { value: 'promotion', label: 'Promocion', icon: 'tag' },
+    { value: 'promotion', label: 'Promoción', icon: 'tag' },
     { value: 'qr', label: 'QR', icon: 'barcode' },
   ];
   protected readonly formatOptions: InputButtonOption[] = [
@@ -2495,7 +2495,7 @@ export class AnuncioCreateWizardPageComponent {
           this.generationProgress.onFailed(err);
           this.generating.set(false);
           this.generatingPostCopy.set(false);
-          this.generationError.set('No se pudo conectar con la generacion.');
+          this.generationError.set('No se pudo conectar con la generación.');
           this.currentStep.set(1);
         },
         // The stream closed without `done`: do not leave the bar running.

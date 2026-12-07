@@ -496,6 +496,12 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'customers_segments',
       },
       {
+        label: 'Plantillas WhatsApp',
+        icon: 'message-circle',
+        route: '/admin/customers/whatsapp-templates',
+        panelUiKey: 'customers_segments',
+      },
+      {
         label: 'Reseñas',
         icon: 'star',
         route: '/admin/customers/reviews',
@@ -540,6 +546,11 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         label: 'Anuncios',
         icon: 'image',
         route: '/admin/marketing/anuncios',
+      },
+      {
+        label: 'Plantillas de correo',
+        icon: 'mail',
+        route: '/admin/marketing/email-templates',
       },
     ],
   },
@@ -777,6 +788,14 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         label: 'Contabilidad',
         icon: 'book-open',
         route: '/admin/accounting',
+        requiredFiscalScope: 'STORE',
+      },
+      {
+        // QUI-1113: Cartera is its own module; visibility keeps the existing
+        // `cartera_*` panel_ui keys (label map in MenuFilterService).
+        label: 'Cartera',
+        icon: 'wallet',
+        route: '/admin/cartera',
         requiredFiscalScope: 'STORE',
       },
       {

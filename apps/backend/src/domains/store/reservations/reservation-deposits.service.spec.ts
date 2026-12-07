@@ -1,5 +1,5 @@
 import { RequestContextService } from '@common/context/request-context.service';
-import { ReservationDepositsService } from './reservation-deposits.service';
+import { lateCancelRetention, ReservationDepositsService } from './reservation-deposits.service';
 import { PaymentLinksService } from '../payment-links/payment-links.service';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import { SettingsService } from '../settings/settings.service';
@@ -88,19 +88,16 @@ describe('ReservationDepositsService', () => {
       completePendingInTx: jest.fn().mockResolvedValue({ claimed: true, event: received }),
       refundInTx: jest.fn().mockResolvedValue({ created: true, deposit: { id: 4 }, amount: 400000, event: { deposit_id: 4 } }),
       releaseInTx: jest.fn().mockResolvedValue({ created: true, deposit: { id: 5 }, amount: 400000 }),
-      applyToOrderInTx: jest.fn().mockResolvedValue({
-        applied: true,
-        amount: 400000,
-        payment_id: 55,
-        deposit_id: 6,
-        payment_received: {
+      applyToOrderInTx: jest.fn().mockImplementation(async () => {
+        const one = {
           payment_id: 55,
           amount: 400000,
           currency: 'COP',
           accounting_method: 'wallet',
           order: { id: 900, order_number: 'RSV-77', store_id: 1, customer_id: 1, subtotal_amount: 400000, tip_amount: 0 },
           payment: { id: 55, amount: 400000, currency: 'COP', accounting_method: 'wallet' },
-        },
+        };
+        return { applied: true, amount: 400000, payment_id: 55, deposit_id: 6, payment_received: one, payments_received: [one] };
       }),
       announceReceived: jest.fn(),
       announceRefunded: jest.fn(),
@@ -167,6 +164,32 @@ describe('ReservationDepositsService', () => {
       await expect(anon.service.startInTx(anon.tx, { ...startArgs, customerId: null, deposit: link })).rejects.toMatchObject(code('STATION_BOOKING_008'));
       const low = build();
       await expect(low.service.startInTx(low.tx, { ...startArgs, deposit: { ...link, amount: 399999.99 } })).rejects.toMatchObject(code('STATION_BOOKING_003'));
+    });
+
+    it('paquete estaciones (P1-1): a percent deposit on a quoted booking is the rental minimum («Cobrar ahora»), not a desk deposit', async () => {
+      const { service, tx, deposits } = build({ booking: { id: 77, status: 'pending', customer_id: 1, quoted_amount: 200000 } });
+      tx.service_stations.findFirst.mockResolvedValue(
+        station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: null }),
+      );
+      await expect(service.startInTx(tx, { ...startArgs, deposit: { ...link, amount: 1 } })).rejects.toMatchObject(code('STATION_BOOKING_022'));
+      expect(tx.service_stations.findFirst.mock.calls[0][0].select).toEqual(
+        expect.objectContaining({ deposit_amount_mode: true, deposit_percent: true }),
+      );
+      expect(deposits.receiveInTx).not.toHaveBeenCalled();
+    });
+
+    it('paquete estaciones: a percent deposit keeps its floor as the least the desk can take', async () => {
+      const percent = station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: 50000 });
+      const low = build();
+      low.tx.service_stations.findFirst.mockResolvedValue(percent);
+      await expect(low.service.startInTx(low.tx, { ...startArgs, deposit: { ...link, mode: 'desk', amount: 49999 } })).rejects.toMatchObject(
+        code('STATION_BOOKING_003'),
+      );
+      const ok = build();
+      ok.tx.service_stations.findFirst.mockResolvedValue(percent);
+      await expect(ok.service.startInTx(ok.tx, { ...startArgs, deposit: { ...link, mode: 'desk', amount: 50000 } })).resolves.toMatchObject({
+        mode: 'desk',
+      });
     });
 
     it('S15 desk: receives the money with the idempotency key, defaults to cash and confirms the booking', async () => {
@@ -247,6 +270,28 @@ describe('ReservationDepositsService', () => {
         required.tx,
         expect.objectContaining({ request_id: 'hold:77', method: 'wompi' }),
       );
+    });
+
+    it('paquete estaciones (P1-1): a percent deposit reads its columns and holds for the minimum (floor when nothing is quoted)', async () => {
+      const { service, tx, paymentRequests } = build();
+      tx.service_stations.findFirst.mockResolvedValue(
+        station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: 50000 }),
+      );
+      const hold = await service.startHoldInTx(tx, args);
+      expect(tx.service_stations.findFirst.mock.calls[0][0].select).toEqual(
+        expect.objectContaining({ deposit_amount_mode: true, deposit_percent: true }),
+      );
+      expect(hold).toMatchObject({ amount: 50000 });
+      expect(paymentRequests.createInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ amount: 50000 }));
+    });
+
+    it('paquete estaciones: a required percent deposit with nothing to take it from and no floor keeps the plain hold', async () => {
+      const { service, tx, paymentRequests } = build();
+      tx.service_stations.findFirst.mockResolvedValue(
+        station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: null }),
+      );
+      await expect(service.startHoldInTx(tx, args)).resolves.toBeNull();
+      expect(paymentRequests.createInTx).not.toHaveBeenCalled();
     });
   });
 
@@ -678,6 +723,54 @@ describe('ReservationDepositsService', () => {
     });
   });
 
+  describe('cierre S4: no-show con el pago en la orden de la reserva', () => {
+    const booking = { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' };
+    const cashLeg = { paymentId: 501, cents: 10000000, methodType: 'cash', storePaymentMethodId: 3 };
+    const paid = { orderId: 900, orderState: 'created', receivedCents: 10000000, methodType: 'cash', legs: [cashLeg], cancelledAction: null };
+
+    it('no se archiva solo: queda «por decidir» y avisa al administrador con el monto pagado en la orden', async () => {
+      const { service, tx, notifications } = build({ balance: 0, received: paid });
+      await expect(service.deferNoShowIfDeposit(77)).resolves.toBe(true);
+      expect(tx.bookings.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ deposit_decision_due_at: expect.any(Date) }) }));
+      expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    });
+
+    it('el detalle de la reserva muestra el pago en la orden como el saldo por decidir', async () => {
+      const { service } = build({ balance: 0, received: paid, policy: 'required' });
+      jest.spyOn(service as any, 'chargeOf').mockResolvedValue({ mode: 'rental', min_cents: 5000000 });
+      jest.spyOn(service as any, 'requiredDepositOf').mockResolvedValue(null);
+      const due = new Date();
+      await expect(service.summary(77, due)).resolves.toMatchObject({ received: 100000, balance: 100000, decision_due_at: due, source: 'order' });
+    });
+
+    it('retener parte: cancela la orden guardando el dinero, lo toma como anticipo y retiene solo esa parte', async () => {
+      const { service, deposits, orderFlow } = build({ booking, received: paid });
+      deposits.balanceOf.mockResolvedValueOnce({ received: 0, balance: 0 }).mockResolvedValue({ received: 100000, balance: 100000 });
+      const cancelOrder = jest.fn().mockResolvedValue(undefined);
+      (orderFlow as any).cancelOrder = cancelOrder;
+      await expect(service.decide(77, { request_id: 'ns-1', action: 'retain', retain_amount: 30000 })).resolves.toEqual({ action: 'retain' });
+      expect(cancelOrder).toHaveBeenCalledWith(900, expect.anything(), false, { keepGatewayFunds: true });
+      expect(deposits.receiveInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ booking_id: 77, amount: 100000, method: 'cash' }));
+      expect(deposits.applyToOrderInTx).toHaveBeenCalledTimes(1);
+      expect(deposits.releaseInTx).toHaveBeenCalledTimes(1);
+    });
+
+    it('devolver: cancela la orden devolviendo cada pago por su medio y cierra la reserva', async () => {
+      const { service, deposits, orderFlow, emits } = build({ booking, received: paid, balance: 0 });
+      const cancelOrder = jest.fn().mockResolvedValue(undefined);
+      (orderFlow as any).cancelOrder = cancelOrder;
+      await expect(service.decide(77, { request_id: 'ns-2', action: 'refund' })).resolves.toEqual({ action: 'refund' });
+      expect(cancelOrder).toHaveBeenCalledWith(900, expect.anything(), false, { keepGatewayFunds: false });
+      expect(deposits.receiveInTx).not.toHaveBeenCalled();
+      expect(emits.some((e) => e.name === 'booking.cancelled')).toBe(true);
+    });
+
+    it('sin pago en la orden ni anticipo no hay nada que decidir', async () => {
+      const { service } = build({ booking, balance: 0, received: null });
+      await expect(service.decide(77, { request_id: 'ns-3', action: 'retain' })).rejects.toMatchObject(code('STATION_BOOKING_005'));
+    });
+  });
+
   describe('S3: cancelar con cobro para reservar (cancelWithPrepay)', () => {
     const confirmedBooking = { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' };
     const cashLeg = { paymentId: 501, cents: 7500000, methodType: 'cash', storePaymentMethodId: 3 };
@@ -928,6 +1021,19 @@ describe('ReservationDepositsService', () => {
       expect(emits.map((e) => e.name)).toContain('booking.no_show');
     });
 
+    it('paquete S6: retain_amount retiene solo esa parte como «Gastos de reserva» y el resto queda como saldo a favor', async () => {
+      const { service, tx, deposits } = build({ booking: { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' } });
+      await expect(service.decide(77, { ...base, action: 'retain', retain_amount: 100000 })).resolves.toEqual({ action: 'retain' });
+      expect(Number(tx.order_items.create.mock.calls[0][0].data.total_price)).toBe(100000);
+      expect(deposits.releaseInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ booking_id: 77, customer_id: 1, request_id: 'd-1:release' }));
+    });
+
+    it('paquete S6: sin retain_amount retiene todo, como antes (no libera nada)', async () => {
+      const { service, deposits } = build({ booking: { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' } });
+      await service.decide(77, { ...base, action: 'retain' });
+      expect(deposits.releaseInTx).not.toHaveBeenCalled();
+    });
+
     it('retain sends the paid fee order to the invoice emitter after commit', async () => {
       const { service, tx, orderFlow } = build({ booking: { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' } });
       await service.decide(77, { ...base, action: 'retain' });
@@ -1062,6 +1168,21 @@ describe('ReservationDepositsService', () => {
       expect(tx.service_deposits.findMany).toHaveBeenCalled();
     });
 
+    it('paquete estaciones (P1-1): the required amount of a percent deposit is the percent of the booking quote', async () => {
+      const { service, deposits } = build({
+        booking: { id: 77, status: 'confirmed', customer_id: 1, quoted_amount: 2000000 },
+        allocation: {
+          id: 1,
+          state: 'confirmed',
+          start_at: new Date(),
+          expires_at: null,
+          station: station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: null }),
+        },
+      });
+      deposits.balanceOf.mockResolvedValue({ received: 600000, balance: 600000 });
+      await expect(service.summary(77, null)).resolves.toMatchObject({ required: 600000, received: 600000 });
+    });
+
     it('is null for a booking that never had a deposit on a free station', async () => {
       const { service, deposits } = build({
         allocation: { id: 1, state: 'confirmed', start_at: new Date(), expires_at: null, station: station({ deposit_policy: 'none', deposit_amount: null }) },
@@ -1080,5 +1201,64 @@ describe('ReservationDepositsService', () => {
       expect(block?.pending_request).toEqual({ payment_request_id: 9, amount: 400000, status: 'pending', expires_at: expires });
       expect(block?.received).toBe(0);
     });
+  });
+
+  describe('recognizeOnCompletion (reserva completada sin abrir la estación)', () => {
+    function completed(opts: { held: number; after: number; onOrder?: boolean; order?: any }) {
+      const built = build({ booking: { id: 77, order_id: 900, customer_id: 1 } });
+      built.tx.orders.findFirst.mockResolvedValue(opts.order ?? { service_session_id: null, state: 'created', currency: 'COP' });
+      built.deposits.balanceOfInTx = jest
+        .fn()
+        .mockResolvedValueOnce({ received: opts.held, balance: opts.held })
+        .mockResolvedValueOnce({ received: opts.held, balance: opts.after });
+      built.deposits.onOrderModeOf = jest.fn().mockResolvedValue(opts.onOrder ?? true);
+      return built;
+    }
+
+    it('reconoce el anticipo contra la orden de la reserva y emite payment.received antes de facturar', async () => {
+      const { service, deposits, emits } = completed({ held: 400000, after: 0 });
+      await expect(service.recognizeOnCompletion(1, 77)).resolves.toBe(true);
+      expect(deposits.applyToOrderInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ store_id: 1, order_id: 900, booking_id: 77 }));
+      expect(deposits.releaseInTx).not.toHaveBeenCalled();
+      expect(emits.some((e) => e.name === 'payment.received')).toBe(true);
+    });
+
+    it('el sobrante del anticipo pasa a saldo a favor: no queda disponible para devolverse', async () => {
+      const { service, deposits } = completed({ held: 500000, after: 100000 });
+      await expect(service.recognizeOnCompletion(1, 77)).resolves.toBe(true);
+      expect(deposits.releaseInTx).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ booking_id: 77, customer_id: 1, request_id: 'complete:77:release' }),
+      );
+    });
+
+    it('anticipo en billetera (flujo anterior) u orden tomada por una atención: no toca nada', async () => {
+      const wallet = completed({ held: 400000, after: 400000, onOrder: false });
+      await expect(wallet.service.recognizeOnCompletion(1, 77)).resolves.toBe(true);
+      expect(wallet.deposits.applyToOrderInTx).not.toHaveBeenCalled();
+
+      const session = completed({ held: 400000, after: 400000, order: { service_session_id: 12, state: 'draft', currency: 'COP' } });
+      await expect(session.service.recognizeOnCompletion(1, 77)).resolves.toBe(true);
+      expect(session.deposits.applyToOrderInTx).not.toHaveBeenCalled();
+    });
+
+    it('si el reconocimiento falla responde false para que no se facture', async () => {
+      const { service, deposits } = completed({ held: 400000, after: 0 });
+      deposits.applyToOrderInTx.mockRejectedValue(new Error('lock'));
+      await expect(service.recognizeOnCompletion(1, 77)).resolves.toBe(false);
+    });
+  });
+});
+
+describe('lateCancelRetention (paquete estaciones S6)', () => {
+  it('all (o sin regla) retiene todo lo pagado', () => {
+    expect(lateCancelRetention({ cancel_retention_mode: 'all' }, 400000)).toBe(400000);
+    expect(lateCancelRetention(null, 400000)).toBe(400000);
+  });
+
+  it('percent retiene esa parte; amount ese valor; nunca más de lo pagado', () => {
+    expect(lateCancelRetention({ cancel_retention_mode: 'percent', cancel_retention_value: 25 }, 400000)).toBe(100000);
+    expect(lateCancelRetention({ cancel_retention_mode: 'amount', cancel_retention_value: '150000.00' }, 400000)).toBe(150000);
+    expect(lateCancelRetention({ cancel_retention_mode: 'amount', cancel_retention_value: 900000 }, 400000)).toBe(400000);
   });
 });

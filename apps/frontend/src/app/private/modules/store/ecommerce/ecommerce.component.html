@@ -772,14 +772,14 @@
                     <app-input
                       [formControl]="whatsappNumberControl"
                       type="tel"
-                      label="Numero de WhatsApp"
+                      label="Número de WhatsApp"
                       placeholder="+57 300 123 4567"
                       size="sm"
                     ></app-input>
                     <app-input
                       [formControl]="confirmWhatsappNumberControl"
                       type="tel"
-                      label="Confirmar Numero de WhatsApp"
+                      label="Confirmar Número de WhatsApp"
                       placeholder="+57 300 123 4567"
                       [error]="
                         confirmWhatsappNumberControl.value &&
@@ -811,6 +811,72 @@
                         Copiar pitch
                       </app-button>
                     </div>
+                  </div>
+                </div>
+              }
+              <!-- QUI-1138: venta cruzada antes de pagar -->
+              <app-setting-toggle
+                [formControl]="crossSellEnabledControl"
+                label="Sugerir productos antes de pagar"
+                description="Antes del pago, ofrecer productos que el cliente suele olvidar"
+              ></app-setting-toggle>
+              @if (crossSellEnabledControl.value) {
+                <div class="col-span-1 md:col-span-2">
+                  <div
+                    class="space-y-3 pl-3 border-l-2 border-primary-200 ml-1 mt-1"
+                  >
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div class="sm:col-span-2">
+                        <app-input
+                          [formControl]="crossSellTitleControl"
+                          label="Título del paso"
+                          placeholder="¿Se te olvidó algo?"
+                          size="sm"
+                          [error]="
+                            crossSellTitleControl.hasError('maxlength')
+                              ? 'Máximo 80 caracteres'
+                              : undefined
+                          "
+                        ></app-input>
+                      </div>
+                      <app-input
+                        [formControl]="crossSellMaxItemsControl"
+                        type="number"
+                        label="Máximo de productos"
+                        placeholder="6"
+                        size="sm"
+                        [error]="
+                          crossSellMaxItemsControl.invalid
+                            ? 'Entre 1 y 12'
+                            : undefined
+                        "
+                      ></app-input>
+                    </div>
+                    <app-multi-selector
+                      [formControl]="crossSellCategoryIdsControl"
+                      [options]="sliderCategoryOptions()"
+                      label="Categorías a sugerir"
+                      placeholder="Buscar categorías..."
+                      helpText="Por ejemplo Bebidas o Postres. Si el carrito ya lleva algo de la categoría, no se vuelve a ofrecer."
+                      size="sm"
+                    ></app-multi-selector>
+                    <app-multi-selector
+                      [formControl]="crossSellProductIdsControl"
+                      [options]="crossSellProductOptions()"
+                      label="Productos puntuales"
+                      placeholder="Buscar productos..."
+                      helpText="Se muestran primero. Nunca aparecen los que ya están en el carrito ni los agotados."
+                      size="sm"
+                    ></app-multi-selector>
+                    @if (
+                      (crossSellCategoryIdsControl.value?.length ?? 0) === 0 &&
+                      (crossSellProductIdsControl.value?.length ?? 0) === 0
+                    ) {
+                      <p class="text-xs text-amber-600">
+                        Elige al menos una categoría o un producto; sin ellos el
+                        paso no se muestra.
+                      </p>
+                    }
                   </div>
                 </div>
               }

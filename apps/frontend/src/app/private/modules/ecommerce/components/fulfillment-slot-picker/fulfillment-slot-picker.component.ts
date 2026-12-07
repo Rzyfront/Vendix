@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
 import {
   EcommerceScheduledOrdersService,
@@ -32,6 +33,7 @@ export interface FulfillmentSlotValue {
 @Component({
   selector: 'app-fulfillment-slot-picker',
   standalone: true,
+  imports: [IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (visible()) {
@@ -80,6 +82,13 @@ export interface FulfillmentSlotValue {
           </div>
         } @else {
           <p class="fsp__help">Selecciona un día para ver las franjas.</p>
+        }
+
+        @if (cancellationPolicy(); as policy) {
+          <p class="fsp__policy" role="note">
+            <app-icon name="info" [size]="16"></app-icon>
+            <span>{{ policy }}</span>
+          </p>
         }
       </section>
     }
@@ -160,6 +169,14 @@ export interface FulfillmentSlotValue {
         opacity: 0.5;
         cursor: not-allowed;
       }
+      .fsp__policy {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.4rem;
+        margin: 0.75rem 0 0;
+        font-size: var(--fs-xs);
+        color: var(--color-text-secondary);
+      }
       .fsp__note {
         font-size: var(--fs-xs);
         color: var(--color-text-secondary);
@@ -178,6 +195,8 @@ export class FulfillmentSlotPickerComponent {
 
   readonly days = signal<FulfillmentDay[]>([]);
   readonly selectedDate = signal<string | null>(null);
+  /** Aviso de la política de cancelación del anticipo; `null` = no se muestra. */
+  readonly cancellationPolicy = signal<string | null>(null);
 
   /** Solo se muestra si la carga salió bien y hay al menos una franja. */
   readonly visible = computed(() =>
@@ -189,6 +208,10 @@ export class FulfillmentSlotPickerComponent {
   );
 
   constructor() {
+    this.service
+      .getCancellationPolicyText()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((text) => this.cancellationPolicy.set(text));
     const from = new Date();
     const to = new Date();
     to.setDate(to.getDate() + DAYS_AHEAD);

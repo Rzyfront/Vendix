@@ -148,3 +148,25 @@ describe('Station DTOs — reglas de alquiler y cobro para reservar (S17)', () =
     });
   });
 });
+
+describe('Station DTOs — paquete estaciones', () => {
+  const props = (body: Record<string, unknown>) =>
+    validateSync(plainToInstance(UpdateServiceStationDto, body)).map((error) => error.property);
+
+  it('anticipo en porcentaje: no exige monto fijo, sí el porcentaje (máximo 100)', () => {
+    expect(props({ deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 30 })).toEqual([]);
+    expect(props({ deposit_policy: 'required', deposit_amount_mode: 'percent' })).toContain('deposit_percent');
+    expect(props({ deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 120 })).toContain('deposit_percent');
+  });
+
+  it('anticipo fijo sigue exigiendo el monto (comportamiento previo)', () => {
+    expect(props({ deposit_policy: 'required' })).toContain('deposit_amount');
+  });
+
+  it('valida los modos nuevos', () => {
+    expect(props({ pricing_mode: 'fixed', booking_only: true, accumulates_consumption: false, inherits_type_rules: true })).toEqual([]);
+    expect(props({ pricing_mode: 'monthly' })).toContain('pricing_mode');
+    expect(props({ cancel_retention_mode: 'percent' })).toContain('cancel_retention_value');
+    expect(props({ cancel_retention_mode: 'amount', cancel_retention_value: 50000 })).toEqual([]);
+  });
+});

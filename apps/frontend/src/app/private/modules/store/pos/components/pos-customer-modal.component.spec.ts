@@ -504,4 +504,60 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(component.existingCustomerMatch()).toBeNull();
     expect(notice()).toBeNull();
   });
+  // QUI-1085 — edición real desde el POS.
+  it('en edición no ofrece «Volver a buscar»: no se puede pasar a crear y pisar la ficha', () => {
+    fixture.componentRef.setInput('customer', existingAna);
+    openCreateStep();
+
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).not.toContain('Volver a buscar');
+    expect(text).not.toContain('Crear cliente nuevo');
+    expect(component.currentStep()).toBe('create');
+  });
+
+  it('en edición guarda con PATCH al mismo cliente y le pasa la ficha de origen', () => {
+    const updated = { ...existingAna, phone: '3009999999' };
+    service.updateCustomer.and.returnValue(of(updated));
+    const emitted: PosCustomer[] = [];
+    component.customerUpdated.subscribe((c) => emitted.push(c));
+    fixture.componentRef.setInput('customer', existingAna);
+    openCreateStep();
+    component.customerForm.patchValue({ phone: '3009999999' });
+
+    component.onSave();
+
+    expect(service.updateCustomer).toHaveBeenCalledWith(
+      7,
+      jasmine.objectContaining({ phone: '3009999999' }),
+      existingAna,
+    );
+    expect(service.createCustomer).not.toHaveBeenCalled();
+    expect(emitted).toEqual([updated]);
+  });
+
+  it('en edición un cliente sin correo, teléfono ni apellido se puede guardar', () => {
+    service.updateCustomer.and.returnValue(of(existingAna));
+    fixture.componentRef.setInput('customer', {
+      ...existingAna,
+      email: '',
+      last_name: '',
+      phone: undefined,
+    });
+    openCreateStep();
+
+    const invalid = Object.entries(component.customerForm.controls)
+      .filter(([, c]) => c.invalid)
+      .map(([name, c]) => `${name}:${JSON.stringify(c.errors)}:${JSON.stringify(c.value)}`);
+    expect(invalid).toEqual([]);
+    component.onSave();
+    expect(service.updateCustomer).toHaveBeenCalled();
+  });
+
+  it('al crear, correo y teléfono siguen siendo obligatorios', () => {
+    openCreateStep();
+    component.customerForm.patchValue({ email: '', phone: '' });
+
+    expect(component.customerForm.controls['email'].hasError('required')).toBeTrue();
+    expect(component.customerForm.controls['phone'].hasError('required')).toBeTrue();
+  });
 });

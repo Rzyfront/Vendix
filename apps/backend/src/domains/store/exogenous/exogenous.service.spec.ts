@@ -3,7 +3,10 @@ import { VendixHttpException } from '@common/errors/vendix-http.exception';
 import { ErrorCodes } from '@common/errors/error-codes';
 import { ExogenousService } from './exogenous.service';
 import { ExogenousAuxiliaryService } from './exogenous-auxiliary.service';
-import { BLOCKED_LEGACY_FORMATS } from './exogenous-generator.service';
+import {
+  BLOCKED_LEGACY_FORMATS,
+  EXOGENOUS_LEGACY_FORMAT_NOTICE,
+} from './exogenous-generator.service';
 
 /**
  * FQ5 · RQ5.5, RQ5.6, RQ5.7: exogenous report collision across stores,
@@ -60,7 +63,7 @@ describe('ExogenousService — colisión entre tiendas y formatos bloqueados', (
       file_builder,
       {} as any,
     );
-    return { service, raw, generator };
+    return { service, raw, generator, file_builder };
   };
 
   it('la tienda B no pisa el reporte de la tienda A: 409 con el nombre legible y la acción sugerida', async () => {
@@ -103,7 +106,7 @@ describe('ExogenousService — colisión entre tiendas y formatos bloqueados', (
     expect(raw.exogenous_reports.update).toHaveBeenCalled();
   });
 
-  it('los formatos bloqueados responden 422 al generar y al descargar', async () => {
+  it('los formatos bloqueados responden 422 al generar un reporte nuevo', async () => {
     expect([...BLOCKED_LEGACY_FORMATS.map((f) => f.code)]).toEqual([
       '1005',
       '1006',
@@ -125,20 +128,72 @@ describe('ExogenousService — colisión entre tiendas y formatos bloqueados', (
         'Descargar auxiliar por tercero',
       );
       expect(raw.exogenous_reports.create).not.toHaveBeenCalled();
+    }
+  });
 
+  it('QUI-1139: un reporte ya generado de un formato bloqueado se descarga con aviso de formato anterior', async () => {
+    for (const { code } of BLOCKED_LEGACY_FORMATS) {
       const dl = build({
         id: 3,
         store_id: 1,
+        fiscal_year: 2025,
         format_code: code,
-        status: 'generated',
+        status: 'submitted',
         file_key: 'old.txt',
       });
-      const err = await RequestContextService.run(ctx(1), () =>
-        catchError(() => dl.service.downloadReport(3)),
+      const result: any = await RequestContextService.run(ctx(1), () =>
+        dl.service.downloadReport(3),
       );
-      expect(err.errorCode).toBe(ErrorCodes.EXOGENOUS_FORMAT_UNAVAILABLE.code);
-      expect(err.getStatus()).toBe(422);
+      expect(result.download_url).toBe('https://x');
+      expect(result.file_key).toBe('old.txt');
+      expect(result.format_code).toBe(code);
+      expect(result.legacy_format_notice).toEqual(
+        EXOGENOUS_LEGACY_FORMAT_NOTICE,
+      );
+      expect(dl.raw.exogenous_reports.update).not.toHaveBeenCalled();
     }
+  });
+
+  it('QUI-1139: un 1006 generado sin archivo guardado arma el TXT desde sus líneas y se descarga', async () => {
+    const dl = build({
+      id: 4,
+      store_id: 1,
+      fiscal_year: 2025,
+      format_code: '1006',
+      status: 'generated',
+      file_key: null,
+    });
+    const result: any = await RequestContextService.run(ctx(1), () =>
+      dl.service.downloadReport(4),
+    );
+    expect(dl.file_builder.buildAndUpload).toHaveBeenCalledWith(
+      7,
+      4,
+      '1006',
+      2025,
+      [],
+    );
+    expect(dl.raw.exogenous_reports.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 4 } }),
+    );
+    expect(result.download_url).toBe('https://x');
+    expect(result.legacy_format_notice).toEqual(EXOGENOUS_LEGACY_FORMAT_NOTICE);
+  });
+
+  it('un formato vigente se descarga sin aviso de formato anterior', async () => {
+    const dl = build({
+      id: 5,
+      store_id: 1,
+      fiscal_year: 2025,
+      format_code: '1001',
+      status: 'generated',
+      file_key: 'f.txt',
+    });
+    const result: any = await RequestContextService.run(ctx(1), () =>
+      dl.service.downloadReport(5),
+    );
+    expect(result.download_url).toBe('https://x');
+    expect(result).not.toHaveProperty('legacy_format_notice');
   });
 
   it('un formato permitido se genera como hoy', async () => {
@@ -148,6 +203,122 @@ describe('ExogenousService — colisión entre tiendas y formatos bloqueados', (
     );
     expect(raw.exogenous_reports.create).toHaveBeenCalled();
     expect(generator.generateFormat1001).toHaveBeenCalled();
+  });
+});
+
+/**
+ * QUI-1140: the previous engine's report (generation_number NULL) shares
+ * organization, year and format with the new engine's generations (1, 2, …).
+ * Looking it up by those three columns alone may return a generation, whose
+ * lines would then be wiped and overwritten.
+ */
+describe('ExogenousService — el reporte original del motor anterior no se confunde con sus versiones', () => {
+  type ReportRow = {
+    id: number;
+    organization_id: number;
+    store_id: number | null;
+    fiscal_year: number;
+    format_code: string;
+    status: string;
+    generation_number: number | null;
+  };
+
+  const row = (id: number, generation_number: number | null): ReportRow => ({
+    id,
+    organization_id: 7,
+    store_id: 1,
+    fiscal_year: 2026,
+    format_code: '1001',
+    status: 'generated',
+    generation_number,
+  });
+
+  // Applies the `where` like the database does: `null` matches only NULL.
+  const matches = (r: ReportRow, where: Record<string, unknown>) =>
+    Object.entries(where).every(([key, value]) => {
+      const actual = (r as Record<string, unknown>)[key] ?? null;
+      return value === null ? actual === null : actual === value;
+    });
+
+  const build = (rows: ReportRow[]) => {
+    const raw = {
+      exogenous_reports: {
+        findFirst: jest.fn(
+          async ({ where }: { where: Record<string, unknown> }) =>
+            rows.find((r) => matches(r, where)) ?? null,
+        ),
+        create: jest.fn(async ({ data }: { data: Partial<ReportRow> }) => ({
+          id: 30,
+          generation_number: null,
+          ...data,
+        })),
+        update: jest.fn(async ({ where }: { where: { id: number } }) => ({
+          ...rows.find((r) => r.id === where.id),
+        })),
+      },
+      exogenous_report_lines: {
+        deleteMany: jest.fn(),
+        createMany: jest.fn(),
+      },
+      stores: { findFirst: jest.fn() },
+      $transaction: jest.fn().mockResolvedValue([]),
+    };
+    const prisma: any = { withoutScope: () => raw };
+    const generator: any = {
+      generateFormat1001: jest.fn().mockResolvedValue([]),
+    };
+    const service = new ExogenousService(
+      prisma,
+      generator,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    return { service, raw };
+  };
+
+  const updatedIds = (raw: ReturnType<typeof build>['raw']) =>
+    raw.exogenous_reports.update.mock.calls.map(([arg]) => arg.where.id);
+
+  it('con el original y dos versiones del mismo formato y año, regenera el original y no toca las versiones', async () => {
+    // Versions first: a lookup that ignores generation_number returns id 21.
+    const { service, raw } = build([row(21, 1), row(22, 2), row(20, null)]);
+
+    await RequestContextService.run(ctx(1), () =>
+      service.generateReport({ fiscal_year: 2026, format_code: '1001' }),
+    );
+
+    expect(raw.exogenous_reports.findFirst).toHaveBeenCalledWith({
+      where: {
+        organization_id: 7,
+        fiscal_year: 2026,
+        format_code: '1001',
+        generation_number: null,
+      },
+    });
+    expect(new Set(updatedIds(raw))).toEqual(new Set([20]));
+    expect(raw.exogenous_report_lines.deleteMany).toHaveBeenCalledWith({
+      where: { report_id: 20 },
+    });
+    expect(raw.exogenous_report_lines.deleteMany).toHaveBeenCalledTimes(1);
+    expect(raw.exogenous_reports.create).not.toHaveBeenCalled();
+  });
+
+  it('si solo hay versiones, crea un original nuevo en lugar de pisar una versión', async () => {
+    const { service, raw } = build([row(21, 1), row(22, 2)]);
+
+    await RequestContextService.run(ctx(1), () =>
+      service.generateReport({ fiscal_year: 2026, format_code: '1001' }),
+    );
+
+    expect(raw.exogenous_reports.create).toHaveBeenCalledTimes(1);
+    expect(
+      raw.exogenous_reports.create.mock.calls[0][0].data,
+    ).not.toHaveProperty('generation_number');
+    expect(new Set(updatedIds(raw))).toEqual(new Set([30]));
+    expect(raw.exogenous_report_lines.deleteMany).toHaveBeenCalledWith({
+      where: { report_id: 30 },
+    });
   });
 });
 

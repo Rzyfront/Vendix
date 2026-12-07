@@ -86,6 +86,22 @@ describe('campaign audience', () => {
         renderPlaceholders('Hola {first_name} {last_name}, {store_name} te espera', { first_name: 'Ana', last_name: 'Gil' }, 'Tienda Sol'),
       ).toBe('Hola Ana Gil, Tienda Sol te espera');
     });
+
+    it('accepts the customer, store and send-date tokens of the catalog, not order data', () => {
+      expect(unknownPlaceholders('{customer.full_name} · {store.phone} · {extra.current_year}')).toEqual([]);
+      expect(unknownPlaceholders('{order.number} {customer.password}')).toEqual(['{order.number}', '{customer.password}']);
+    });
+
+    it('renders catalog tokens with the recipient, the store data, then the fallback', () => {
+      const recipient = { first_name: 'Ana', last_name: '', address: '+573001234501' };
+      expect(
+        renderPlaceholders('{customer.full_name} {customer.phone} {store.phone} {store.email}', recipient, 'Tienda Sol', {
+          'store.phone': '605 111 2233',
+        }),
+      ).toBe('Ana +573001234501 605 111 2233 nuestros canales');
+      // Older placeholders keep rendering empty when the customer has no value.
+      expect(renderPlaceholders('[{last_name}]', recipient, 'Tienda Sol')).toBe('[]');
+    });
   });
 
   describe('cost estimate', () => {

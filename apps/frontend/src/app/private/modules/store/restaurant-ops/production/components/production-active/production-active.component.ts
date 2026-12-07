@@ -31,6 +31,8 @@ import {
   ToastService,
 } from '../../../../../../../shared/components';
 import { formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
+import type { BadgeVariant } from '../../../../../../../shared/components/badge/badge.component';
+import { productionStatusVariant } from '../../../../../../../shared/utils/status-tone.util';
 import { ManufacturingOrdersService, injectPlantSession } from '../../../../manufacturing/services';
 import { groupCardsByPlant, plantOrderCountLabel } from '../../utils/production-plant-groups.util';
 import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
@@ -964,22 +966,16 @@ export class ProductionActiveComponent {
     }
   }
 
-  cardBadgeVariant(status: ProductionDayCardStatus): 'neutral' | 'primary' | 'success' {
-    switch (status) {
-      case 'in_progress':
-        return 'primary';
-      case 'completed':
-        return 'success';
-      default:
-        return 'neutral';
-    }
+  /** QUI-1014: same scale as the production order (waiting → neutral). */
+  cardBadgeVariant(status: ProductionDayCardStatus): BadgeVariant {
+    return productionStatusVariant(status);
   }
 
   orderStatusLabel(status: string): string {
     return ProductionOrdersService.statusLabelSafe(status);
   }
 
-  orderBadgeVariant(status: string): 'neutral' | 'primary' | 'success' | 'error' {
+  orderBadgeVariant(status: string): BadgeVariant {
     return ProductionOrdersService.statusBadgeVariant(status);
   }
 

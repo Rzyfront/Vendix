@@ -43,7 +43,7 @@ export class TransfersService {
     const url = `${this.apiUrl}?${params.toString()}`;
     return this.http.get<any>(url).pipe(
       map((r) => r.data || r),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -59,7 +59,7 @@ export class TransfersService {
       tap(() => transferStatsCache.touch(storeId)),
       catchError((error) => {
         transferStatsCache.delete(storeId);
-        return throwError(() => new Error('Failed to fetch transfer stats'));
+        return throwError(() => error);
       }),
     );
     transferStatsCache.set(storeId, observable$);
@@ -69,7 +69,7 @@ export class TransfersService {
   getById(id: number): Observable<StockTransfer> {
     return this.http.get<any>(`${this.apiUrl}/${id}`).pipe(
       map((r) => r.data || r),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -77,7 +77,7 @@ export class TransfersService {
     return this.http.post<any>(this.apiUrl, dto).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -85,7 +85,7 @@ export class TransfersService {
     return this.http.post<any>(`${this.apiUrl}/complete`, dto).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -93,7 +93,7 @@ export class TransfersService {
     return this.http.patch<any>(`${this.apiUrl}/${id}`, dto).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -101,7 +101,7 @@ export class TransfersService {
     return this.http.patch<any>(`${this.apiUrl}/${id}/approve`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -109,7 +109,7 @@ export class TransfersService {
     return this.http.patch<any>(`${this.apiUrl}/${id}/complete`, { items }).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -124,7 +124,7 @@ export class TransfersService {
     return this.http.post<any>(`${this.apiUrl}/${id}/dispatch`, body).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -133,7 +133,7 @@ export class TransfersService {
     return this.http.post<any>(`${this.apiUrl}/${id}/close-with-loss`, body).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -141,14 +141,14 @@ export class TransfersService {
     return this.http.patch<any>(`${this.apiUrl}/${id}/cancel`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
   delete(id: number): Observable<void> {
     return this.http.delete<void>(`${this.apiUrl}/${id}`).pipe(
       tap(() => this.invalidateCache()),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
@@ -166,16 +166,11 @@ export class TransfersService {
     });
     return this.http.get<any>(`${this.apiUrl}/search-products?${params.toString()}`).pipe(
       map((r) => r.data || r),
-      catchError((error) => throwError(() => new Error(this.extractErrorMessage(error)))),
+      catchError((error) => throwError(() => error)),
     );
   }
 
   invalidateCache(): void {
     transferStatsCache.clear();
-  }
-
-  private extractErrorMessage(error: any): string {
-    const msg = error?.error?.message || error?.message || 'Error desconocido';
-    return Array.isArray(msg) ? msg.join('. ') : msg;
   }
 }

@@ -52,7 +52,7 @@ import { BackupStatus, SnapshotInfo } from './interfaces';
       <!-- Stats Cards -->
       <div class="stats-container">
         <app-stats
-          title="Ultimo Backup"
+          title="Último Backup"
           [value]="lastBackupValue()"
           [smallText]="lastBackupSmall()"
           iconName="clock"
@@ -70,7 +70,7 @@ import { BackupStatus, SnapshotInfo } from './interfaces';
           [loading]="loadingSnapshots()"
         ></app-stats>
         <app-stats
-          title="Retencion"
+          title="Retención"
           [value]="retentionValue()"
           [smallText]="instanceClassSmall()"
           iconName="calendar"
@@ -161,8 +161,8 @@ import { BackupStatus, SnapshotInfo } from './interfaces';
                     <th class="text-left py-3 px-3 text-xs font-medium uppercase tracking-wider" style="color: var(--color-text-muted);">Estado</th>
                     <th class="text-left py-3 px-3 text-xs font-medium uppercase tracking-wider" style="color: var(--color-text-muted);">Tipo</th>
                     <th class="text-left py-3 px-3 text-xs font-medium uppercase tracking-wider" style="color: var(--color-text-muted);">Nombre</th>
-                    <th class="text-left py-3 px-3 text-xs font-medium uppercase tracking-wider" style="color: var(--color-text-muted);">Fecha de Creacion</th>
-                    <th class="text-left py-3 px-3 text-xs font-medium uppercase tracking-wider" style="color: var(--color-text-muted);">Tamano</th>
+                    <th class="text-left py-3 px-3 text-xs font-medium uppercase tracking-wider" style="color: var(--color-text-muted);">Fecha de Creación</th>
+                    <th class="text-left py-3 px-3 text-xs font-medium uppercase tracking-wider" style="color: var(--color-text-muted);">Tamaño</th>
                     <th class="text-right py-3 px-3 text-xs font-medium uppercase tracking-wider" style="color: var(--color-text-muted);">Acciones</th>
                   </tr>
                 </thead>
@@ -263,7 +263,7 @@ import { BackupStatus, SnapshotInfo } from './interfaces';
                 </p>
               }
               <p class="text-xs mt-1" style="color: var(--color-text-muted);">
-                Solo letras, numeros y guiones
+                Solo letras, números y guiones
               </p>
             </div>
             <div class="flex justify-end gap-2 pt-2">
@@ -334,7 +334,7 @@ export class BackupsComponent {
   readonly retentionValue = computed<string>(() => {
     const s = this.status();
     if (!s) return '--';
-    return `${s.retention_days} dias`;
+    return `${s.retention_days} días`;
   });
 
   readonly instanceClassSmall = computed<string>(() => {
@@ -382,7 +382,7 @@ export class BackupsComponent {
     if (!name) return;
 
     if (!/^[a-zA-Z0-9-]+$/.test(name)) {
-      this.snapshotNameError.set('Solo se permiten letras, numeros y guiones');
+      this.snapshotNameError.set('Solo se permiten letras, números y guiones');
       return;
     }
 

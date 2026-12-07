@@ -1,5 +1,6 @@
 import {
   Component,
+  computed,
   inject,
   signal,
   effect,
@@ -20,23 +21,6 @@ import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade'
 import { AppType } from '../../../../../../core/models/environment.enum';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 
-/**
- * Fila del catálogo de mapping keys servido por
- * `GET /store/accounting/account-mappings/keys`. Refleja el contrato de
- * `MappingKeyCatalogEntry` en el backend (`account-mapping.service.ts`):
- * declarado acá para que el frontend NO tenga que importar del backend, y
- * cualquier drift entre los dos lados lo cazan las pruebas E2E que cruzan
- * ambos.
- */
-interface MappingKeyCatalogEntry {
-  key: string;
-  label: string;
-  event: string;
-  role: string;
-  default_code: string;
-  description: string;
-}
-
 import { AccountMapping } from '../../interfaces/accounting.interface';
 import {
   selectAccountMappings,
@@ -54,14 +38,32 @@ import {
   EmptyStateComponent,
   IconComponent,
 } from '../../../../../../shared/components/index';
+import {
+  MAPPING_GROUP_DEFINITIONS,
+  MappingGroupDefinition,
+  mappingGroupFor,
+} from '../shared/mapping-groups';
+import {
+  MappingCriteria,
+  MappingRowState,
+  hasMappingCriteria,
+  mappingMatches,
+  mappingProblemLabel,
+  mappingRowState,
+  readSessionFilters,
+  writeSessionFilters,
+} from '../shared/accounting-finder';
+import { MappingFinderBarComponent } from '../shared/mapping-finder-bar.component';
 
-interface MappingGroup {
-  key: string;
-  label: string;
-  icon: string;
-  prefixes: string[];
+interface MappingGroup extends MappingGroupDefinition {
   mappings: AccountMapping[];
+  /** Concepts in the flow before filtering. */
+  total: number;
+  /** Concepts in the flow whose account is invalid or missing. */
+  problems: number;
 }
+
+const CRITERIA_MEMORY_KEY = 'mappings:store';
 
 /**
  * One row of `GET /store/accounting/account-mappings/keys`.
@@ -85,179 +87,6 @@ interface MappingKeyCatalogEntry {
   /** Raw account description from the backend default mappings. */
   description: string;
 }
-
-const GROUP_DEFINITIONS: Array<{
-  key: string;
-  label: string;
-  icon: string;
-  prefixes: string[];
-}> = [
-  {
-    key: 'invoicing',
-    label: 'Facturacion',
-    icon: 'file-text',
-    prefixes: ['invoice.validated.'],
-  },
-  {
-    key: 'payments',
-    label: 'Pagos',
-    icon: 'credit-card',
-    prefixes: ['payment.received.'],
-  },
-  {
-    key: 'expenses',
-    label: 'Gastos',
-    icon: 'trending-down',
-    prefixes: [
-      'expense.approved.',
-      'expense.paid.',
-      'expense.cancelled.',
-      'expense.refunded.',
-    ],
-  },
-  {
-    key: 'payroll',
-    label: 'Nomina',
-    icon: 'users',
-    prefixes: ['payroll.approved.', 'payroll.paid.'],
-  },
-  {
-    key: 'credit_sales',
-    label: 'Ventas a Credito',
-    icon: 'file-plus',
-    prefixes: ['credit_sale.created.', 'credit_note.accepted.'],
-  },
-  {
-    key: 'inventory',
-    label: 'Inventario',
-    icon: 'package',
-    prefixes: [
-      'order.completed.',
-      'refund.completed.',
-      'purchase_order.received.',
-      'support_document.accepted.',
-      'purchase.vat_recognized.',
-      'purchase_order.payment.',
-      'inventory.adjusted.',
-      'dispatch_note.',
-    ],
-  },
-  {
-    key: 'lodging',
-    label: 'Hotelería',
-    icon: 'bed-double',
-    prefixes: [
-      'lodging.folio_payment.',
-      'lodging.deposit.',
-      'lodging.deposit_retained.',
-      'lodging.folio_settlement.',
-    ],
-  },
-  {
-    key: 'service_deposits',
-    label: 'Estaciones (anticipos)',
-    icon: 'clock',
-    prefixes: ['service_deposit.'],
-  },
-  {
-    key: 'layaway',
-    label: 'Plan Separe',
-    icon: 'clock',
-    prefixes: ['layaway.payment.', 'layaway.completed.', 'layaway.cancelled.'],
-  },
-  {
-    key: 'fixed_assets',
-    label: 'Activos Fijos',
-    icon: 'hard-drive',
-    prefixes: ['depreciation.monthly.', 'disposal.fixed_asset.'],
-  },
-  {
-    key: 'withholding',
-    label: 'Retencion en la Fuente',
-    icon: 'percent',
-    prefixes: [
-      'withholding.applied.',
-      'withholding.practiced.',
-      'withholding.suffered.',
-    ],
-  },
-  {
-    key: 'restaurant_ops',
-    label: 'Cocina y Produccion',
-    icon: 'chef-hat',
-    prefixes: [
-      'kitchen.fired.',
-      'production.completed.',
-      'order_item.prepared_waste.shrinkage',
-      'order_item.prepared_reuse.inventory',
-      'order_item.prepared_disposition.cogs',
-    ],
-  },
-  {
-    key: 'settlements',
-    label: 'Liquidaciones',
-    icon: 'user-minus',
-    prefixes: ['settlement.approved.', 'settlement.paid.'],
-  },
-  {
-    key: 'wallet',
-    label: 'Wallet / Monedero',
-    icon: 'wallet',
-    prefixes: ['wallet.topup.', 'wallet.debit.'],
-  },
-  {
-    key: 'accounts_payable',
-    label: 'Cuentas por Pagar',
-    icon: 'file-output',
-    prefixes: ['ap.payment.', 'ap.write_off.'],
-  },
-  {
-    key: 'accounts_receivable',
-    label: 'Cuentas por Cobrar (Castigos)',
-    icon: 'file-input',
-    prefixes: ['ar.write_off.'],
-  },
-  {
-    key: 'saas',
-    label: 'Suscripcion SaaS Vendix',
-    icon: 'server',
-    prefixes: [
-      'saas_revenue.',
-      'saas_refund.',
-      'saas_bad_debt.',
-      'saas_partner_payout.',
-      'saas_subscription_expense.',
-    ],
-  },
-  {
-    key: 'stock_transfers',
-    label: 'Transferencias de Stock',
-    icon: 'repeat',
-    prefixes: ['stock_transfer.completed.', 'intercompany_transfer.'],
-  },
-  {
-    key: 'commissions',
-    label: 'Comisiones',
-    icon: 'award',
-    prefixes: ['commission.calculated.'],
-  },
-  {
-    key: 'cash_register',
-    label: 'Caja Registradora',
-    icon: 'calculator',
-    prefixes: [
-      'cash_register.opened.',
-      'cash_register.closed.',
-      'cash_register.movement.',
-    ],
-  },
-  {
-    key: 'dispatch_routes',
-    label: 'Rutas (DSD)',
-    icon: 'truck',
-    prefixes: ['dispatch_route.closed.', 'dispatch_route.settlement.'],
-  },
-];
 
 const GROUP_FLOW_MAP: Record<string, string> = {
   invoicing: 'invoicing',
@@ -290,6 +119,7 @@ const GROUP_FLOW_MAP: Record<string, string> = {
     IconComponent,
     EmptyStateComponent,
     FormsModule,
+    MappingFinderBarComponent,
     NgClass,
   ],
   templateUrl: './account-mappings.component.html',
@@ -313,7 +143,62 @@ export class AccountMappingsComponent {
   // Local state
   /** `mapping_key` → short account label, from the backend key catalog. */
   readonly mapping_labels = signal<Record<string, string>>({});
-  readonly mapping_groups = signal<MappingGroup[]>([]);
+  /** `mapping_key` → full concept label («Factura validada · Ingresos»). */
+  readonly concept_labels = signal<Record<string, string>>({});
+  readonly all_mappings = signal<AccountMapping[]>([]);
+  readonly criteria = signal<MappingCriteria>(
+    readSessionFilters<MappingCriteria>(CRITERIA_MEMORY_KEY, {}),
+  );
+  readonly collapsed_groups = signal<Set<string>>(new Set());
+
+  /** Concepts that belong to a flow: the only ones the screen lists. */
+  readonly listed_mappings = computed(() =>
+    this.all_mappings().filter((m) => mappingGroupFor(m.mapping_key) !== null),
+  );
+
+  readonly group_options = computed(() => {
+    const present = new Set(
+      this.listed_mappings().map((m) => mappingGroupFor(m.mapping_key)!.key),
+    );
+    return MAPPING_GROUP_DEFINITIONS
+      .filter((def) => present.has(def.key))
+      .map((def) => ({ key: def.key, label: def.label }));
+  });
+
+  readonly mapping_groups = computed<MappingGroup[]>(() => {
+    const criteria = this.criteria();
+    const by_group = new Map<string, MappingGroup>();
+    for (const def of MAPPING_GROUP_DEFINITIONS) {
+      by_group.set(def.key, { ...def, mappings: [], total: 0, problems: 0 });
+    }
+    for (const mapping of this.listed_mappings()) {
+      const group = by_group.get(mappingGroupFor(mapping.mapping_key)!.key)!;
+      group.total++;
+      if (this.rowState(mapping) !== 'ok') group.problems++;
+      const matches = mappingMatches(
+        { ...mapping, account_status: this.effectiveStatus(mapping) },
+        criteria,
+        {
+          concept: this.getConceptLabel(mapping.mapping_key),
+          group_label: group.label,
+          group_key: group.key,
+        },
+      );
+      if (matches) group.mappings.push(mapping);
+    }
+    return [...by_group.values()].filter((g) => g.mappings.length > 0);
+  });
+
+  readonly has_criteria = computed(() => hasMappingCriteria(this.criteria()));
+  readonly shown_count = computed(() =>
+    this.mapping_groups().reduce((n, g) => n + g.mappings.length, 0),
+  );
+  readonly invalid_count = computed(
+    () => this.listed_mappings().filter((m) => this.rowState(m) === 'invalid').length,
+  );
+  readonly unassigned_count = computed(
+    () => this.listed_mappings().filter((m) => this.rowState(m) === 'unassigned').length,
+  );
   readonly changed_mappings = signal<Map<string, number>>(new Map());
   readonly has_changes = signal(false);
   readonly has_custom_mappings = signal(false);
@@ -331,13 +216,21 @@ export class AccountMappingsComponent {
       .select(selectAccountMappings)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((mappings) => {
-        this.mapping_groups.set(this.buildGroups(mappings));
+        this.all_mappings.set(mappings);
         this.has_custom_mappings.set(
           mappings.some((m) => m.source !== 'default'),
         );
         this.changed_mappings.set(new Map());
         this.has_changes.set(false);
       });
+
+    // Filters are remembered for the session, and a new search reopens every
+    // flow so no match stays hidden inside a collapsed group.
+    effect(() => {
+      const criteria = this.criteria();
+      writeSessionFilters(CRITERIA_MEMORY_KEY, criteria);
+      untracked(() => this.collapsed_groups.set(new Set()));
+    });
 
     // Reacciona al signal currentEnvironment. Guardado con flows_loaded
     // leído en untracked para evitar re-ejecutar cuando nosotros mismos
@@ -405,6 +298,11 @@ export class AccountMappingsComponent {
             entries.map((e) => [e.key, e.description || e.label || e.key]),
           ),
         );
+        this.concept_labels.set(
+          Object.fromEntries(
+            entries.map((e) => [e.key, e.label || e.description || e.key]),
+          ),
+        );
       });
   }
 
@@ -412,10 +310,62 @@ export class AccountMappingsComponent {
     return this.mapping_labels()[mapping_key] || mapping_key;
   }
 
+  /** Event half of the concept («Factura validada»), shown under the label. */
+  getEventLabel(mapping_key: string): string {
+    const full = this.concept_labels()[mapping_key] ?? '';
+    const [event] = full.split(' · ');
+    return event && event !== full ? event : '';
+  }
+
+  getConceptLabel(mapping_key: string): string {
+    return this.concept_labels()[mapping_key] || this.getLabel(mapping_key);
+  }
+
+  /**
+   * A row the person already re-pointed in this session is fine: the selector
+   * only offers active accounts that accept entries.
+   */
+  private effectiveStatus(mapping: AccountMapping): AccountMapping['account_status'] {
+    return this.changed_mappings().has(mapping.mapping_key)
+      ? 'ok'
+      : mapping.account_status;
+  }
+
+  rowState(mapping: AccountMapping): MappingRowState {
+    if (this.changed_mappings().has(mapping.mapping_key)) return 'ok';
+    return mappingRowState(mapping);
+  }
+
+  problemLabel(mapping: AccountMapping): string | null {
+    if (this.rowState(mapping) === 'ok') return null;
+    return mappingProblemLabel(mapping);
+  }
+
+  isGroupCollapsed(group_key: string): boolean {
+    return this.collapsed_groups().has(group_key);
+  }
+
+  toggleGroup(group_key: string): void {
+    this.collapsed_groups.update((current) => {
+      const next = new Set(current);
+      if (next.has(group_key)) next.delete(group_key);
+      else next.add(group_key);
+      return next;
+    });
+  }
+
+  expandAllGroups(): void {
+    this.collapsed_groups.set(new Set());
+  }
+
+  collapseAllGroups(): void {
+    this.collapsed_groups.set(new Set(this.mapping_groups().map((g) => g.key)));
+  }
+
   getSourceLabel(source: string): string {
     const labels: Record<string, string> = {
       default: 'Default',
-      organization: 'Organizacion',
+      organization: 'Organización',
       store: 'Tienda',
     };
     return labels[source] || source;
@@ -497,7 +447,7 @@ export class AccountMappingsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          const group = GROUP_DEFINITIONS.find((g) => g.key === group_key);
+          const group = MAPPING_GROUP_DEFINITIONS.find((g) => g.key === group_key);
           this.toast.success(
             `Flujo "${group?.label || group_key}" ${
               new_value ? 'activado' : 'desactivado'
@@ -510,21 +460,8 @@ export class AccountMappingsComponent {
             [flow_key]: !new_value,
           };
           this.flow_toggles.set(revertedToggles);
-          this.toast.error('Error al actualizar la configuracion del flujo');
+          this.toast.error('Error al actualizar la configuración del flujo');
         },
       });
-  }
-
-  private buildGroups(mappings: AccountMapping[]): MappingGroup[] {
-    return GROUP_DEFINITIONS.map((def) => ({
-      ...def,
-      mappings: mappings.filter((m) =>
-        def.prefixes.some((prefix) =>
-          prefix.endsWith('.')
-            ? m.mapping_key.startsWith(prefix)
-            : m.mapping_key === prefix,
-        ),
-      ),
-    })).filter((g) => g.mappings.length > 0);
   }
 }

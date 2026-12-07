@@ -472,6 +472,13 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
       .toBe('2 reservas liberadas al cancelar el pedido');
   });
 
+  it('QUI-1127: orderEventLabel arma balance_adjusted con el monto descontado y la devolución', () => {
+    expect(orderEventLabel(baseEvent({ event_type: 'balance_adjusted', amount: 100000, payload: { return_dispatch_number: 'REM-9' } }), formatAmount))
+      .toBe('Saldo ajustado por entrega parcial: −$100000 — devolución REM-9');
+    expect(orderEventLabel(baseEvent({ event_type: 'balance_adjusted', amount: 100000 }), formatAmount))
+      .toBe('Saldo ajustado por entrega parcial: −$100000');
+  });
+
   it('orderEventLabel arma invoice_issued con el número de factura cuando el payload lo trae', () => {
     expect(orderEventLabel(baseEvent({ event_type: 'invoice_issued', payload: { invoice_number: 'FE-001' } }), formatAmount))
       .toBe('Factura emitida — FE-001');
@@ -505,6 +512,15 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
   it('orderEventActorLabel usa el nombre del actor cuando existe', () => {
     const evt = baseEvent({ actor: { user_id: 9, name: 'Ana Pérez' }, actor_source: 'http' });
     expect(orderEventActorLabel(evt)).toBe('Ana Pérez');
+  });
+
+  it('orderEventActorLabel marca al cliente y usa la etiqueta congelada aunque el usuario ya no exista', () => {
+    expect(
+      orderEventActorLabel(baseEvent({ actor: { user_id: null, name: 'Luis Cliente', type: 'customer' }, actor_source: 'http' })),
+    ).toBe('Luis Cliente (cliente)');
+    expect(
+      orderEventActorLabel(baseEvent({ actor: { user_id: null, name: 'Ana Pérez', type: 'user' }, actor_source: 'http' })),
+    ).toBe('Ana Pérez');
   });
 
   it('orderEventActorLabel cae al label fijo por actor_source sin actor', () => {

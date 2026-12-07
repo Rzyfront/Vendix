@@ -121,6 +121,7 @@ export const MODULE_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   marketing_promotions: 'all',
   marketing_coupons: 'all',
   marketing_anuncios: 'all',
+  marketing_email_templates: 'all',
   marketing_social_sales: 'all',
 
   // ── Analytics ────────────────────────────────────────────────────────

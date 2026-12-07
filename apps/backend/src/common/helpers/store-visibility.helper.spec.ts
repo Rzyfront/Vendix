@@ -108,6 +108,10 @@ describe('storeVisibilityWhere (F1 T1.3/T1.4)', () => {
     expect(storeVisibilityWhere('accounts_receivable', ctx)).toEqual({
       store_id: 70,
     });
+    // QUI-1142: solo las retenciones tardías de las compras de esta tienda.
+    expect(storeVisibilityWhere('late_withholdings', ctx)).toEqual({
+      store_id: 70,
+    });
     expect(storeVisibilityWhere('employee_advances', ctx)).toEqual({
       employee: {
         employee_stores: { some: { store_id: 70, status: 'active' } },

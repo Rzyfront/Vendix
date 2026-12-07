@@ -58,7 +58,7 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
     findFirst: jest.fn(async ({ where }: any) => rows.find((r) => match(r, where)) ?? null),
     findMany: jest.fn(async ({ where }: any) => rows.filter((r) => match(r, where))),
     create: jest.fn(async ({ data }: any) => {
-      const row = { id: 40 + rows.length, ...data, amount: Number(data.amount) } as Row;
+      const row = { id: 40 + rows.length, on_order: false, ...data, amount: Number(data.amount) } as Row;
       rows.push(row);
       return { id: row.id, amount: row.amount };
     }),
@@ -115,6 +115,8 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
     orderHistory as any,
     eventEmitter as any,
   );
+  // These cases pin the previous flow (deposit in the wallet), kept for attentions opened before the change.
+  jest.spyOn(service, 'onOrderModeOf').mockResolvedValue(false);
   return { service, rows, wallet, order, orderUpdates, payments, tx: tx as any, walletBalance, wallets, movements, orderHistory, eventEmitter };
 }
 
@@ -538,5 +540,183 @@ describe('ServiceDepositsService', () => {
       expect(eventEmitter.emit).toHaveBeenCalledWith('service_deposit.refunded', event);
       expect(eventEmitter.emit).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+
+/**
+ * Paquete estaciones (cierre): session 11 opened after the change (`deposit_on_order`), its account order 500
+ * (customer 9). The deposit is a payment of that order from the moment it is received.
+ */
+function buildOnOrder(options: { orderGrand?: number } = {}) {
+  const rows: any[] = [];
+  const payments: any[] = [];
+  const order: any = {
+    id: 500,
+    store_id: 3,
+    customer_id: 9,
+    order_number: 'SVC-11',
+    currency: 'COP',
+    state: 'draft',
+    grand_total: new Prisma.Decimal(options.orderGrand ?? 0),
+    subtotal_amount: new Prisma.Decimal(options.orderGrand ?? 0),
+    tax_amount: new Prisma.Decimal(0),
+    discount_amount: new Prisma.Decimal(0),
+    shipping_cost: new Prisma.Decimal(0),
+    shipping_tax_amount: new Prisma.Decimal(0),
+    tip_amount: new Prisma.Decimal(0),
+    total_paid: new Prisma.Decimal(0),
+    remaining_balance: new Prisma.Decimal(0),
+  };
+  const withPayments = () => ({ ...order, payments: payments.filter((p) => p.order_id === order.id) });
+  const linked = (payment: any) => rows.some((row) => row.payment_id === payment.id);
+  const service_deposits = {
+    findFirst: jest.fn(async ({ where }: any) => rows.find((r) => match(r, where)) ?? null),
+    findMany: jest.fn(async ({ where }: any) => rows.filter((r) => match(r, where))),
+    create: jest.fn(async ({ data }: any) => {
+      const row = { id: 40 + rows.length, on_order: false, ...data, amount: Number(data.amount) };
+      rows.push(row);
+      return { id: row.id };
+    }),
+  };
+  const tx: any = {
+    $queryRaw: jest.fn(async () => [{ id: 500 }]),
+    service_deposits,
+    service_sessions: { findFirst: jest.fn(async () => ({ deposit_on_order: true, order_id: 500 })) },
+    bookings: { findFirst: jest.fn(async () => null) },
+    wallets: { findFirst: jest.fn(async () => null) },
+    orders: {
+      findFirst: jest.fn(async () => ({ state: order.state })),
+      findUnique: jest.fn(async () => withPayments()),
+      findUniqueOrThrow: jest.fn(async () => withPayments()),
+      update: jest.fn(async ({ data }: any) => Object.assign(order, data)),
+    },
+    payments: {
+      count: jest.fn(async ({ where }: any) => payments.filter((p) => p.transaction_id.startsWith(where.transaction_id.startsWith)).length),
+      findMany: jest.fn(async ({ where }: any) =>
+        payments
+          .filter((p) => (where?.id?.not == null || p.id !== where.id.not))
+          .filter((p) => !where?.OR || (p.state === where.state && !linked(p) && where.OR.some((w: any) => p.transaction_id.startsWith(w.transaction_id.startsWith))))
+          .map((p) => ({ ...p })),
+      ),
+      create: jest.fn(async ({ data }: any) => {
+        const payment = { id: 900 + payments.length, withheld_amount: null, ...data, amount: new Prisma.Decimal(data.amount) };
+        payments.push(payment);
+        return payment;
+      }),
+      update: jest.fn(async ({ where, data }: any) => {
+        const payment = payments.find((p) => p.id === where.id);
+        Object.assign(payment, data, data.amount != null ? { amount: new Prisma.Decimal(data.amount) } : {});
+        return payment;
+      }),
+    },
+  };
+  const walletBalance = {
+    creditInTransaction: jest.fn(async () => ({ transaction: { id: 801 } })),
+    debitInTransaction: jest.fn(),
+  };
+  const wallets = { getOrCreateWallet: jest.fn(async () => ({ id: 60 })) };
+  const movements = { recordModuleCashMovement: jest.fn(async () => ({ id: 1 })) };
+  const orderHistory = { record: jest.fn(async () => ({ id: 1 })) };
+  const service = new ServiceDepositsService(
+    { service_deposits, $transaction: jest.fn(async (fn: any) => fn(tx)) } as any,
+    wallets as any,
+    walletBalance as any,
+    movements as any,
+    orderHistory as any,
+    { emit: jest.fn() } as any,
+  );
+  return { service, rows, payments, order, tx, walletBalance, movements };
+}
+
+const receiveOnOrder = (service: ServiceDepositsService, tx: any, extra: Record<string, unknown> = {}) =>
+  service.receiveInTx(tx, {
+    store_id: 3,
+    customer_id: 9,
+    session_id: 11,
+    amount: 400000,
+    method: 'cash',
+    store_payment_method_id: 4,
+    request_id: 'dep-1',
+    user_id: 42,
+    ...extra,
+  });
+
+describe('ServiceDepositsService · deposit as a payment of the account (cierre)', () => {
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 3, organization_id: 1 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('S1: received = a succeeded payment of the session order (Órdenes shows it paid), one cash entry, no wallet', async () => {
+    const { service, tx, rows, payments, order, walletBalance, movements } = buildOnOrder();
+
+    const result = await receiveOnOrder(service, tx);
+
+    expect(walletBalance.creditInTransaction).not.toHaveBeenCalled();
+    expect(rows[0]).toMatchObject({ kind: 'received', status: 'completed', amount: 400000, on_order: true });
+    expect(payments).toHaveLength(1);
+    expect(payments[0]).toMatchObject({ order_id: 500, state: 'succeeded', transaction_id: 'SVC-11-ADVANCE-1' });
+    expect(payments[0].store_payment_method_id).toBeUndefined();
+    expect(Number(payments[0].amount)).toBe(400000);
+    expect(Number(order.total_paid)).toBe(400000);
+    expect(Number(order.remaining_balance)).toBe(0);
+    // The drawer gets the deposit once (its own movement); the order payment adds none.
+    expect(movements.recordModuleCashMovement).toHaveBeenCalledTimes(1);
+    // Accounting at receipt stays DR caja / CR 2805 (`service_deposit.received`).
+    expect(result.event).toMatchObject({ amount: 400000, payment_method_type: 'cash', session_id: 11 });
+  });
+
+  it('S1: settling recognizes only what the account uses; the rest leaves the order and stays held', async () => {
+    const { service, tx, rows, payments, order } = buildOnOrder({ orderGrand: 250000 });
+    await receiveOnOrder(service, tx);
+
+    const applied = await service.applyToOrderInTx(tx, { store_id: 3, order_id: 500, session_id: 11, user_id: 42 });
+
+    expect(applied.amount).toBe(250000);
+    expect(Number(payments[0].amount)).toBe(250000);
+    expect(Number(order.total_paid)).toBe(250000);
+    expect(rows.find((r) => r.kind === 'applied')).toMatchObject({ amount: 250000, payment_id: payments[0].id, on_order: true });
+    // Deferred `payment.received` with the wallet method (DR 2805), one per kept payment.
+    expect(applied.payments_received).toHaveLength(1);
+    expect(applied.payments_received[0]).toMatchObject({ amount: 250000, accounting_method: 'wallet', payment_id: payments[0].id });
+    expect((await service.balanceOfInTx(tx, { store_id: 3, sessionId: 11 })).balance).toBe(150000);
+  });
+
+  it('S1: «saldo a favor» of the leftover is the only moment the wallet receives money', async () => {
+    const { service, tx, rows, walletBalance } = buildOnOrder({ orderGrand: 250000 });
+    await receiveOnOrder(service, tx);
+    await service.applyToOrderInTx(tx, { store_id: 3, order_id: 500, session_id: 11, user_id: 42 });
+
+    const released = await service.releaseInTx(tx, { store_id: 3, customer_id: 9, session_id: 11, request_id: 'rel-1', user_id: 42 });
+
+    expect(released.amount).toBe(150000);
+    expect(walletBalance.creditInTransaction).toHaveBeenCalledWith(tx, 60, 150000, expect.objectContaining({ reference_type: 'service_deposit' }));
+    expect(rows.find((r) => r.kind === 'released')).toMatchObject({ amount: 150000, on_order: true, wallet_transaction_id: 801 });
+  });
+
+  it('S1: refunding a deposit still on the open account takes the payment off the order and moves cash out once', async () => {
+    const { service, tx, payments, order, walletBalance, movements } = buildOnOrder();
+    await receiveOnOrder(service, tx);
+
+    const refunded = await service.refundInTx(tx, { store_id: 3, customer_id: 9, session_id: 11, request_id: 'ref-1', user_id: 42, method: 'cash' });
+
+    expect(refunded.amount).toBe(400000);
+    expect(payments[0].state).toBe('cancelled');
+    expect(Number(order.total_paid)).toBe(0);
+    expect(walletBalance.debitInTransaction).not.toHaveBeenCalled();
+    expect(movements.recordModuleCashMovement).toHaveBeenLastCalledWith(tx, expect.objectContaining({ direction: 'out', amount: 400000 }));
+    expect(refunded.event).toMatchObject({ amount: 400000 });
+  });
+
+  it('S3: a session opened before the change keeps the wallet (compatibility decided at opening)', async () => {
+    const { service, tx, rows, payments, walletBalance } = buildOnOrder();
+    tx.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: false, order_id: 500 });
+
+    await receiveOnOrder(service, tx);
+
+    expect(walletBalance.creditInTransaction).toHaveBeenCalledTimes(1);
+    expect(payments).toHaveLength(0);
+    expect(rows[0].on_order).toBe(false);
   });
 });

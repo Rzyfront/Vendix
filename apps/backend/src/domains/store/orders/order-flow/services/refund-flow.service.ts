@@ -1,4 +1,5 @@
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
+import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
   Injectable,
   Inject,
@@ -866,7 +867,7 @@ export class RefundFlowService {
             // branch (`inventory_consumed_at_fire`/`skip_kds` already travel
             // on the row); the authoritative flag read happens in-tx under
             // the order lock (see the inventory loop below).
-            products: { select: { id: true, track_inventory: true, product_type: true } },
+            products: { select: { id: true, track_inventory: true, product_type: true, is_combo: true } },
             product_variants: { select: { id: true } },
           },
         },
@@ -928,6 +929,13 @@ export class RefundFlowService {
         }
         item.location_id = defaultLocationId;
       }
+    }
+    // QUI-432: a retail combo deducted its components; restocking them is not
+    // supported yet, so reject it instead of confirming a no-op restock.
+    for (const item of calculation.items) {
+      if (item.inventory_action !== 'restock') continue;
+      const orderItem = order.order_items.find((oi) => oi.id === item.order_item_id);
+      if (orderItem) await assertComboRestockSupported(this.prisma, orderItem);
     }
 
     const userId = RequestContextService.getUserId();

@@ -17,6 +17,9 @@ export function formatMoneyEs(cents: number): string {
 export interface StationChargeRules {
   deposit_policy?: string | null;
   deposit_amount?: MoneyLike;
+  /** Paquete estaciones: fixed = `deposit_amount`; percent = `deposit_percent` of the base, `deposit_amount` as floor. */
+  deposit_amount_mode?: string | null;
+  deposit_percent?: MoneyLike;
   booking_prepay_mode?: string | null;
   booking_prepay_percent?: MoneyLike;
   booking_prepay_amount?: MoneyLike;
@@ -63,13 +66,33 @@ export function stationPrepayCents(station: StationChargeRules, quotedAmount: Mo
 }
 
 /**
+ * Least deposit, in cents, a station asks (paquete estaciones). The configured value is always a MINIMUM:
+ * - `fixed` (default, previous behavior): `deposit_amount`.
+ * - `percent`: `deposit_percent` of `baseAmount` (half-up), never below `deposit_amount` when one is set.
+ * `baseAmount` is the expected account of the attention: the booking quote, or the service plus the planned
+ * rental of a walk-in. Zero when the station asks nothing.
+ */
+export function stationDepositMinimumCents(station: StationChargeRules | null | undefined, baseAmount: MoneyLike): number {
+  if (!station) return 0;
+  const floorCents = Math.max(0, toCents(station.deposit_amount));
+  if (station.deposit_amount_mode !== 'percent' || station.deposit_percent == null) return floorCents;
+  const baseCents = Math.max(0, toCents(baseAmount));
+  const percentCents = new Prisma.Decimal(station.deposit_percent.toString())
+    .mul(baseCents)
+    .div(100)
+    .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
+    .toNumber();
+  return Math.max(floorCents, percentCents);
+}
+
+/**
  * The one rule every channel (agenda, POS, online store, check-in) applies to a station booking.
  * `quotedAmount` is the rental of the booking (its frozen quote, or the gross of its rental line).
  */
 export function stationBookingCharge(station: StationChargeRules | null | undefined, quotedAmount: MoneyLike): StationBookingCharge {
   if (!station) return { mode: 'none', min_cents: 0, max_cents: null };
   const rentalCents = toCents(quotedAmount);
-  const depositCents = station.deposit_policy === 'required' ? toCents(station.deposit_amount) : 0;
+  const depositCents = station.deposit_policy === 'required' ? stationDepositMinimumCents(station, quotedAmount) : 0;
   if (rentalCents > 0) {
     const prepayCents = stationPrepayCents(station, quotedAmount);
     const minCents = Math.max(prepayCents, Math.min(depositCents, rentalCents));
@@ -86,6 +109,8 @@ export function stationBookingCharge(station: StationChargeRules | null | undefi
 export const STATION_CHARGE_SELECT = {
   deposit_policy: true,
   deposit_amount: true,
+  deposit_amount_mode: true,
+  deposit_percent: true,
   booking_prepay_mode: true,
   booking_prepay_percent: true,
   booking_prepay_amount: true,

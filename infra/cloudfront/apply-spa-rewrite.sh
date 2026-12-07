@@ -10,29 +10,135 @@
 #     Ojo: si la función ya estaba asociada y solo se publicó código nuevo, 'rollback' quita TODA la
 #     reescritura SPA. Para deshacer solo el código, publica la versión anterior de spa-rewrite.js
 #     (git) con 'test' + 'apply'.
+#
+# Deploy automático (SEO-TECH-15, .github/workflows/deploy-s3.yml). Estado en STATE_DIR (por defecto .work):
+#   ./apply-spa-rewrite.sh prepare        respalda el código LIVE real (get-function) y lo compara con CODE.
+#                                         Igual: escribe changed=false y no toca nada. Distinto: pruebas locales,
+#                                         exige que la función ya esté asociada a (*), sube CODE a DEVELOPMENT,
+#                                         corre test-function con el ETag devuelto y lo guarda (changed=true).
+#   ./apply-spa-rewrite.sh publish        publica DEVELOPMENT → LIVE con --if-match del ETag probado en prepare.
+#                                         Si DEVELOPMENT cambió desde las pruebas, no publica. No toca la distribución.
+#   ./apply-spa-rewrite.sh verify-pages   confirma que LIVE es CODE, espera la propagación y exige varias pasadas
+#                                         seguidas con MARKETING_PAGES en 200 y la ruta inexistente en 404
+#                                         (solo el PoP del runner, sobre VERIFY_HOST=vendix.online).
+#   ./apply-spa-rewrite.sh restore        republica el respaldo LIVE de prepare (o CODE=<archivo>) sin pruebas.
 set -euo pipefail
+shopt -s inherit_errexit 2>/dev/null || true
 
 DIST_ID="${DIST_ID:-E1I27OYFJX7VYJ}"
 FN_NAME="vendix-spa-rewrite"
 DIR="$(cd "$(dirname "$0")" && pwd)"
-CODE="$DIR/spa-rewrite.js"
+CODE_FROM_ENV="${CODE:-}"
+CODE="${CODE:-$DIR/spa-rewrite.js}"
 WORK="$DIR/.work"
 mkdir -p "$WORK"
+STATE_DIR="${STATE_DIR:-$WORK}"
+mkdir -p "$STATE_DIR"
+LIVE_BACKUP="$STATE_DIR/live-backup.js"
+TESTED_ETAG="$STATE_DIR/tested.etag"
 export AWS_PAGER=""
+FN_CONFIG="Comment=SPA rewrite a /index.html para rutas sin extension,Runtime=cloudfront-js-2.0"
+
+die() { echo "✘ $*" >&2; exit 1; }
 
 fn_etag() { aws cloudfront describe-function --name "$FN_NAME" --stage DEVELOPMENT --query ETag --output text; }
+fn_arn() { aws cloudfront describe-function --name "$FN_NAME" --stage DEVELOPMENT --query 'FunctionSummary.FunctionMetadata.FunctionARN' --output text; }
 
+# Código HTTP con timeout; un fallo de red da "000" en lugar de abortar el script.
+http_code() { curl -sS --connect-timeout 5 --max-time 15 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || true; }
+
+# Descarga el código de la etapa LIVE a $1 (lo que sirve CloudFront hoy).
+fetch_live() {
+  aws cloudfront get-function --name "$FN_NAME" --stage LIVE "$1" >/dev/null
+  [ -s "$1" ] || die "get-function LIVE devolvió un archivo vacío."
+}
+
+# 0 si existe, 1 si no existe; cualquier otro error (AccessDenied, red) aborta en vez de intentar crearla.
+function_exists() {
+  local err
+  if err=$(aws cloudfront describe-function --name "$FN_NAME" 2>&1 >/dev/null); then return 0; fi
+  if printf '%s' "$err" | grep -q 'NoSuchFunctionExists'; then return 1; fi
+  die "describe-function falló: $err"
+}
+
+# ¿La función ya está asociada como viewer-request al comportamiento (*) de DIST_ID?
+is_associated() {
+  local arn
+  arn=$(fn_arn)
+  aws cloudfront get-distribution-config --id "$DIST_ID" \
+    --query "DistributionConfig.DefaultCacheBehavior.FunctionAssociations.Items[?EventType=='viewer-request'].FunctionARN" \
+    --output text | tr '\t' '\n' | grep -Fqx "$arn"
+}
+
+# Rutas exactas de MARKETING_PAGES en el archivo $1 (sin /index.html). Falla si queda vacío.
+marketing_pages() {
+  local pages
+  pages=$(node -e 'const src=require("fs").readFileSync(process.argv[1],"utf8");
+const pages=new Function(src+"\n;return MARKETING_PAGES;")();
+console.log(Object.keys(pages).filter((p)=>pages[p]&&p!=="/index.html").join("\n"));' "$1")
+  [ -n "$pages" ] || die "MARKETING_PAGES vacío en $1."
+  printf '%s\n' "$pages"
+}
+
+# Confirma que LIVE es CODE, espera VERIFY_INITIAL_SLEEP s y exige VERIFY_PASSES pasadas limpias seguidas
+# (cada VERIFY_SLEEP s) antes de VERIFY_DEADLINE s. Una sola pasada podría ver la función LIVE anterior.
+verify_pages() {
+  local host="${VERIFY_HOST:-vendix.online}" initial="${VERIFY_INITIAL_SLEEP:-60}" pause="${VERIFY_SLEEP:-30}"
+  local need="${VERIFY_PASSES:-3}" deadline="${VERIFY_DEADLINE:-600}" pages i=0 passes=0 start bad code p
+  pages=$(marketing_pages "$CODE")
+  fetch_live "$STATE_DIR/live-now.js"
+  if ! cmp -s "$STATE_DIR/live-now.js" "$CODE"; then
+    echo "✘ El código LIVE de $FN_NAME no es el que se publicó ($CODE)."
+    return 1
+  fi
+  echo "→ LIVE coincide con $CODE. Esperando ${initial}s a que se propague antes del primer chequeo…"
+  sleep "$initial"
+  start=$SECONDS
+  while :; do
+    i=$((i + 1)); bad=""
+    while read -r p; do
+      [ -z "$p" ] && continue
+      code=$(http_code "https://$host$p")
+      [ "$code" = "200" ] || bad="$bad $p=$code"
+    done <<< "$pages"
+    code=$(http_code "https://$host/ruta-que-no-existe-seo-smoke")
+    [ "$code" = "404" ] || bad="$bad /ruta-que-no-existe-seo-smoke=$code(esperado 404)"
+    if [ -z "$bad" ]; then
+      passes=$((passes + 1))
+      echo "  Intento $i: OK ($passes/$need pasadas limpias seguidas)."
+      if [ "$passes" -ge "$need" ]; then
+        echo "✔ Todas las páginas comerciales en 200 y la ruta inexistente en 404 ($need pasadas seguidas)."
+        return 0
+      fi
+    else
+      passes=0
+      echo "  Intento $i:$bad"
+    fi
+    if [ $((SECONDS - start)) -ge "$deadline" ]; then
+      echo "✘ Las páginas no quedaron como se esperaba en ${deadline}s:${bad:- faltaron pasadas limpias seguidas}"
+      return 1
+    fi
+    sleep "$pause"
+  done
+}
+
+# Sube CODE a DEVELOPMENT (la función debe existir) e imprime el ETag nuevo que devuelve update-function.
+update_function() {
+  local cur
+  cur=$(fn_etag)
+  aws cloudfront update-function --name "$FN_NAME" --if-match "$cur" \
+    --function-config "$FN_CONFIG" --function-code "fileb://$CODE" --query ETag --output text
+}
+
+# Igual que update_function, pero crea la función si no existe (solo para el modo manual 'test').
 create_or_update() {
-  if aws cloudfront describe-function --name "$FN_NAME" >/dev/null 2>&1; then
-    echo "→ Actualizando función $FN_NAME"
-    aws cloudfront update-function --name "$FN_NAME" --if-match "$(fn_etag)" \
-      --function-config "Comment=SPA rewrite a /index.html para rutas sin extension,Runtime=cloudfront-js-2.0" \
-      --function-code "fileb://$CODE" >/dev/null
+  if function_exists; then
+    echo "→ Actualizando función $FN_NAME" >&2
+    update_function
   else
-    echo "→ Creando función $FN_NAME"
+    echo "→ Creando función $FN_NAME" >&2
     aws cloudfront create-function --name "$FN_NAME" \
-      --function-config "Comment=SPA rewrite a /index.html para rutas sin extension,Runtime=cloudfront-js-2.0" \
-      --function-code "fileb://$CODE" >/dev/null
+      --function-config "$FN_CONFIG" --function-code "fileb://$CODE" --query ETag --output text
   fi
 }
 
@@ -46,19 +152,21 @@ BASELINE="$WORK/baseline-$DIST_ID.txt"
 
 snapshot() {
   for u in "${URLS[@]}"; do
-    printf '%s %s\n' "$(curl -s -o /dev/null -w '%{http_code}' "$u")" "$u"
+    printf '%s %s\n' "$(http_code "$u")" "$u"
   done
 }
 
+# $1: ETag de DEVELOPMENT a probar (por defecto el actual). Pasarlo evita probar un código ajeno.
 run_tests() {
-  local fail=0
+  local fail=0 etag="${1:-}"
+  [ -n "$etag" ] || etag=$(fn_etag)
   # Cada caso: uri, resultado esperado y host opcional (por defecto vendix.online).
   # Un resultado "301:<url>" espera una redirección; si no, la uri reescrita.
   while read -r uri expected host; do
     [ -z "$uri" ] && continue
     host="${host:-vendix.online}"
     printf '{"version":"1.0","context":{"eventType":"viewer-request"},"viewer":{"ip":"1.2.3.4"},"request":{"method":"GET","uri":"%s","querystring":{},"headers":{"host":{"value":"%s"}},"cookies":{}}}' "$uri" "$host" > "$WORK/event.json"
-    out=$(aws cloudfront test-function --name "$FN_NAME" --if-match "$(fn_etag)" --stage DEVELOPMENT \
+    out=$(aws cloudfront test-function --name "$FN_NAME" --if-match "$etag" --stage DEVELOPMENT \
       --event-object "fileb://$WORK/event.json" --query 'TestResult.FunctionOutput' --output text)
     got=$(printf '%s' "$out" | python3 -c 'import json,sys
 o=json.load(sys.stdin)
@@ -106,9 +214,9 @@ CASES
 
 case "${1:-test}" in
   test)
-    create_or_update
+    etag=$(create_or_update)
     echo "→ Probando la función (etapa DEVELOPMENT, no afecta tráfico):"
-    run_tests && echo "✔ Todas las pruebas pasaron. Siguiente paso: ./apply-spa-rewrite.sh apply"
+    run_tests "$etag" && echo "✔ Todas las pruebas pasaron. Siguiente paso: ./apply-spa-rewrite.sh apply"
     ;;
 
   baseline)
@@ -122,7 +230,7 @@ case "${1:-test}" in
     # SEO-TECH-02/04: la función apunta a objetos que sube el deploy del frontend. Si no existen,
     # / o las rutas noindex responderían error: primero el deploy, después la función.
     for obj in /marketing/index.html /noindex/index.html; do
-      code=$(curl -s -o /dev/null -w '%{http_code}' "https://vendix.online$obj")
+      code=$(http_code "https://vendix.online$obj")
       [ "$code" = "200" ] || { echo "✘ https://vendix.online$obj responde $code. Despliega el frontend antes de aplicar la función."; exit 1; }
     done
 
@@ -213,5 +321,53 @@ PY
     echo "✔ Asociación quitada."
     ;;
 
-  *) echo "Uso: $0 {test|baseline|apply|verify|rollback}"; exit 1 ;;
+  prepare)
+    function_exists || die "La función $FN_NAME no existe. La primera creación y asociación son manuales: test + baseline + apply."
+    rm -f "$TESTED_ETAG" "$STATE_DIR/changed"
+    fetch_live "$LIVE_BACKUP"
+    if cmp -s "$LIVE_BACKUP" "$CODE"; then
+      echo "spa-rewrite.js igual al código LIVE de $FN_NAME: no se toca la función."
+      echo false > "$STATE_DIR/changed"
+      exit 0
+    fi
+    echo "→ spa-rewrite.js difiere del código LIVE (respaldo en $LIVE_BACKUP)."
+    node "$DIR/spa-rewrite.test.cjs"
+    is_associated || die "La función no está asociada a $DIST_ID. La primera asociación se hace a mano: baseline + apply."
+    echo "→ Subiendo $CODE a DEVELOPMENT (no afecta tráfico)"
+    etag=$(update_function)
+    [ -n "$etag" ] && [ "$etag" != "None" ] || die "update-function no devolvió ETag."
+    echo "→ Probando la función (etapa DEVELOPMENT, ETag $etag):"
+    run_tests "$etag" || die "Las pruebas de test-function fallaron. No se publicó nada (LIVE sigue igual)."
+    echo "$etag" > "$TESTED_ETAG"
+    echo true > "$STATE_DIR/changed"
+    echo "✔ Pruebas OK. Siguiente: $0 publish"
+    ;;
+
+  publish)
+    [ -s "$TESTED_ETAG" ] || die "No hay ETag probado en $TESTED_ETAG. Corre primero: $0 prepare"
+    etag=$(cat "$TESTED_ETAG")
+    cur=$(fn_etag)
+    [ "$cur" = "$etag" ] || die "DEVELOPMENT cambió desde las pruebas (ETag probado $etag, actual $cur). No se publicó nada."
+    echo "→ Publicando DEVELOPMENT → LIVE (ETag $etag)"
+    # --if-match con el ETag probado: si otro proceso tocó DEVELOPMENT, CloudFront rechaza la publicación.
+    aws cloudfront publish-function --name "$FN_NAME" --if-match "$etag" >/dev/null
+    echo "✔ Publicada. Siguiente: $0 verify-pages"
+    ;;
+
+  verify-pages)
+    verify_pages
+    ;;
+
+  restore)
+    CODE="${CODE_FROM_ENV:-$LIVE_BACKUP}"
+    [ -s "$CODE" ] || die "restore necesita el respaldo LIVE de prepare ($LIVE_BACKUP) o CODE=<archivo> no vacío."
+    function_exists || die "La función $FN_NAME no existe; restore no la crea."
+    etag=$(update_function)
+    aws cloudfront publish-function --name "$FN_NAME" --if-match "$etag" >/dev/null
+    fetch_live "$STATE_DIR/live-now.js"
+    cmp -s "$STATE_DIR/live-now.js" "$CODE" || die "Se publicó $CODE pero LIVE no coincide; revisa la función a mano."
+    echo "✔ Versión anterior publicada desde $CODE."
+    ;;
+
+  *) echo "Uso: $0 {test|baseline|apply|verify|rollback|prepare|publish|verify-pages|restore}"; exit 1 ;;
 esac

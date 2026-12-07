@@ -1,4 +1,7 @@
-import { formatTicketLineQuantity } from './ticket-line-quantity.util';
+import {
+  formatTicketLineQuantity,
+  formatTicketUnitPrice,
+} from './ticket-line-quantity.util';
 
 describe('formatTicketLineQuantity (QUI-978)', () => {
   it('prints the sale-unit snapshot chosen by the cashier', () => {
@@ -58,5 +61,26 @@ describe('formatTicketLineQuantity (QUI-978)', () => {
         products: { stock_uom: { code: 'unit', dimension: 'count' } },
       }),
     ).toBeUndefined();
+  });
+});
+
+describe('formatTicketUnitPrice (QUI-1096)', () => {
+  it('appends the price unit kept at sale time: "$25.000/kg"', () => {
+    expect(
+      formatTicketUnitPrice(25000, { price_unit_code_snapshot: 'kg' }),
+    ).toBe('$25.000/kg');
+  });
+
+  it('prints the price without suffix for old orders without the snapshot', () => {
+    expect(formatTicketUnitPrice(25000, { price_unit_code_snapshot: null })).toBe(
+      '$25.000',
+    );
+    expect(formatTicketUnitPrice(3000, {})).toBe('$3.000');
+  });
+
+  it('ignores a blank snapshot', () => {
+    expect(formatTicketUnitPrice(3000, { price_unit_code_snapshot: '  ' })).toBe(
+      '$3.000',
+    );
   });
 });

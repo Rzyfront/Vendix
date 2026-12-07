@@ -201,6 +201,9 @@ export interface EcommerceSettings {
     // Opt-in: comprobante obligatorio para bank_transfer en el checkout
     // ecommerce (voucher siempre opcional). Ausente ⇒ opcional (default `false`).
     require_payment_receipt?: boolean;
+    // Opt-in (QUI-1138): paso «¿Se te olvidó algo?» antes de pagar.
+    // Ausente o `enabled !== true` ⇒ el checkout no cambia.
+    cross_sell?: EcommerceCrossSellSettings;
   };
   orders?: {
     // Opt-out: oculta la barra de progreso de seguimiento en la vista
@@ -818,6 +821,13 @@ export interface CashRegisterSettings {
   auto_create_default_register: boolean;
   require_closing_count: boolean;
   track_non_cash_payments: boolean;
+  /**
+   * QUI-1171 — «Cierre de caja ciego». Activo: quien cierra solo escribe el
+   * efectivo contado; el servidor calcula el esperado y la diferencia, no los
+   * devuelve al navegador y envía el detalle del cierre al correo del dueño.
+   * Ausente = `false` (cierre normal).
+   */
+  blind_close?: boolean;
 }
 
 export interface TipsSettings {
@@ -1392,6 +1402,43 @@ export interface ScheduledOrderReminderRule {
   notify_customer: boolean;
 }
 
+/** What happens with the advance payment when a scheduled order is cancelled (QUI-1015). */
+export type ScheduledOrderCancellationMode =
+  | 'refund_all'
+  | 'retain_percent'
+  | 'retain_fixed'
+  | 'retain_all';
+
+export interface ScheduledOrderCancellationPolicy {
+  mode: ScheduledOrderCancellationMode;
+  /** 0-100; required with `retain_percent`. */
+  percent: number | null;
+  /** Pesos; required with `retain_fixed`. */
+  fixed_amount: number | null;
+  /** Tax of the "Gastos de reserva" line; `null` = no tax. */
+  tax_category_id: number | null;
+  /**
+   * Where the part that is NOT retained goes: back through the original payment
+   * (today) or to the customer's wallet as store credit. Optional on read: a
+   * policy saved before reads `original_payment`.
+   */
+  refund_destination?: ScheduledOrderRefundDestination;
+  /**
+   * The retention applies only when the order is cancelled less than this many
+   * hours before its scheduled time, after it, or when the customer did not
+   * pick it up (no show). `null` = always (today's behavior).
+   */
+  retain_within_hours?: number | null;
+  /** Print the policy on the ticket of a scheduled order. */
+  show_on_ticket?: boolean;
+  /** Show the policy in the online store when the customer schedules an order. */
+  show_online?: boolean;
+  /** Text shown to the customer; `null`/empty = generated from the policy. */
+  customer_notice?: string | null;
+}
+
+export type ScheduledOrderRefundDestination = 'original_payment' | 'store_credit';
+
 /**
  * Agenda de cumplimiento de pedidos programados. Apagada por defecto: con
  * `enabled: false` ningún flujo (POS, checkout, producción) cambia.
@@ -1413,6 +1460,8 @@ export interface ScheduledOrdersSettings {
    */
   fulfillment_types?: Array<'pickup' | 'delivery'>;
   reminders: ScheduledOrderReminderRule[];
+  /** Optional on read: stores saved before QUI-1015 lack it and read `refund_all`. */
+  cancellation_policy?: ScheduledOrderCancellationPolicy;
 }
 
 /** Regla de recordatorio de cuota a crédito: N días antes del vencimiento. */
@@ -1542,4 +1591,18 @@ export interface DispatchSettings {
   enable_dispatch_with_remision?: boolean;
   enable_dispatch_direct_delivery?: boolean;
   enable_dispatch_to_pool?: boolean;
+}
+
+/**
+ * Venta cruzada antes de pagar (QUI-1138). Productos puntuales y/o categorías
+ * que se sugieren en el checkout de la tienda en línea.
+ */
+export interface EcommerceCrossSellSettings {
+  enabled?: boolean;
+  /** Título del paso; vacío ⇒ «¿Se te olvidó algo?». */
+  title?: string;
+  product_ids?: number[];
+  category_ids?: number[];
+  /** Máximo de productos a mostrar; ausente ⇒ 6. */
+  max_items?: number;
 }

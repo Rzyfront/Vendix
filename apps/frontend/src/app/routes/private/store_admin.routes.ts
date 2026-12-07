@@ -707,6 +707,15 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.SegmentsComponent,
               ),
           },
+          // WhatsApp message templates (QUI-1132); the API is gated by
+          // store:social_sales:read / store:social_sales:manage.
+          {
+            path: 'whatsapp-templates',
+            loadComponent: () =>
+              import(
+                '../../private/modules/store/customers/crm/whatsapp-templates/whatsapp-templates.component'
+              ).then((c) => c.WhatsappTemplatesComponent),
+          },
           // Edición masiva de clientes. MUST stay BEFORE ':id': el segmento
           // literal 'bulk-edit' lo capturaría la ruta de detalle y mostraría
           // "Cliente no encontrado".
@@ -769,6 +778,13 @@ export const storeAdminRoutes: Routes = [
             loadChildren: () =>
               import('../../private/modules/store/marketing/anuncios/anuncios.routes').then(
                 (m) => m.anunciosRoutes,
+              ),
+          },
+          {
+            path: 'email-templates',
+            loadChildren: () =>
+              import('../../private/modules/store/marketing/email-templates/email-templates.routes').then(
+                (m) => m.emailTemplatesRoutes,
               ),
           },
           {
@@ -1121,6 +1137,14 @@ export const storeAdminRoutes: Routes = [
         loadChildren: () =>
           import('../../private/modules/store/accounting/accounting.routes').then(
             (m) => m.accountingRoutes,
+          ),
+      },
+      // Cartera Routes (own Finanzas module; formerly accounting/cartera)
+      {
+        path: 'cartera',
+        loadChildren: () =>
+          import('../../private/modules/store/cartera/cartera.routes').then(
+            (m) => m.carteraRoutes,
           ),
       },
       // Payroll Routes

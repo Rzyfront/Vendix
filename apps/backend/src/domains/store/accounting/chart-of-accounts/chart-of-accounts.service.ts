@@ -5,6 +5,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { QueryAccountDto } from './dto/query-account.dto';
+import { EntryLinesDelegate, withMovementFlags } from './movement-flags.util';
 import { Prisma } from '@prisma/client';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 
@@ -160,7 +161,12 @@ export class ChartOfAccountsService {
     ]);
 
     return {
-      data,
+      data: query.with_movements
+        ? await withMovementFlags(
+            this.prisma.accounting_entry_lines as unknown as EntryLinesDelegate,
+            data,
+          )
+        : data,
       meta: {
         total,
         page,
@@ -257,7 +263,7 @@ export class ChartOfAccountsService {
       if (!parent) {
         throw new VendixHttpException(
           ErrorCodes.ACC_FIND_001,
-          'Parent account not found',
+          'La cuenta padre no existe en el plan de cuentas.',
         );
       }
 
@@ -274,7 +280,7 @@ export class ChartOfAccountsService {
 
     if (existing) {
       throw new ConflictException(
-        `Account code '${create_dto.code}' already exists in this organization`,
+        `Ya existe una cuenta con el código ${create_dto.code} en este plan de cuentas.`,
       );
     }
 
@@ -315,7 +321,9 @@ export class ChartOfAccountsService {
       } else {
         // Prevent circular reference
         if (update_dto.parent_id === id) {
-          throw new ConflictException('An account cannot be its own parent');
+          throw new ConflictException(
+            'Una cuenta no puede ser su propia cuenta padre.',
+          );
         }
 
         const parent = await this.prisma.chart_of_accounts.findFirst({
@@ -328,7 +336,7 @@ export class ChartOfAccountsService {
         if (!parent) {
           throw new VendixHttpException(
             ErrorCodes.ACC_FIND_001,
-            'Parent account not found',
+            'La cuenta padre no existe en el plan de cuentas.',
           );
         }
 
@@ -338,6 +346,20 @@ export class ChartOfAccountsService {
 
     // If changing code, validate uniqueness
     if (update_dto.code && update_dto.code !== account.code) {
+      // QUI-1112 (FQ7): the code is what reports, exógena and the books show
+      // for every posted line; renaming it once it has movements would rewrite
+      // history silently. The name can still change, and the account can be
+      // deactivated and replaced by a new one.
+      const entry_lines_count = await this.prisma.accounting_entry_lines.count({
+        where: { account_id: id },
+      });
+      if (entry_lines_count > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_ACCOUNT_CODE_LOCKED,
+          `La cuenta ${account.code} ya tiene movimientos contables: su código no se puede cambiar. Puedes cambiar su nombre, o desactivarla y crear una cuenta nueva con el código que necesitas.`,
+        );
+      }
+
       const existing = await this.prisma.chart_of_accounts.findFirst({
         where: {
           code: update_dto.code,
@@ -348,7 +370,7 @@ export class ChartOfAccountsService {
 
       if (existing) {
         throw new ConflictException(
-          `Account code '${update_dto.code}' already exists in this organization`,
+          `Ya existe una cuenta con el código ${update_dto.code} en este plan de cuentas.`,
         );
       }
     }
@@ -383,7 +405,7 @@ export class ChartOfAccountsService {
     // Check if has children
     if (account.children && account.children.length > 0) {
       throw new ConflictException(
-        'Cannot delete account with child accounts. Remove children first.',
+        'No se puede eliminar una cuenta que tiene subcuentas. Elimina primero sus subcuentas.',
       );
     }
 
@@ -394,7 +416,7 @@ export class ChartOfAccountsService {
 
     if (entry_lines_count > 0) {
       throw new ConflictException(
-        'Cannot delete account with associated journal entry lines',
+        'No se puede eliminar una cuenta que ya tiene movimientos contables. Puedes desactivarla.',
       );
     }
 

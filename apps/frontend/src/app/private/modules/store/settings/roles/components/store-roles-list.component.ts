@@ -205,7 +205,7 @@ export class StoreRolesListComponent {
     },
     {
       key: 'description',
-      label: 'Descripcion',
+      label: 'Descripción',
       priority: 2,
     },
     {
@@ -244,7 +244,7 @@ export class StoreRolesListComponent {
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'description',
-    subtitleTransform: (value: any) => value || 'Sin descripcion',
+    subtitleTransform: (value: any) => value || 'Sin descripción',
     avatarFallbackIcon: 'shield',
     avatarShape: 'square',
     badgeKey: 'scope',

@@ -102,11 +102,11 @@ interface BreakdownRow {
               <span class="text-sm font-medium text-text-primary">{{ formatDate(s.hire_date) }}</span>
             </div>
             <div>
-              <span class="text-xs text-text-secondary block">Fecha Terminacion</span>
+              <span class="text-xs text-text-secondary block">Fecha Terminación</span>
               <span class="text-sm font-medium text-text-primary">{{ formatDate(s.termination_date) }}</span>
             </div>
             <div>
-              <span class="text-xs text-text-secondary block">Dias Trabajados</span>
+              <span class="text-xs text-text-secondary block">Días Trabajados</span>
               <span class="text-sm font-medium text-text-primary">{{ s.days_worked }}</span>
             </div>
             <div>
@@ -140,12 +140,12 @@ interface BreakdownRow {
               Como se Calcula
             </h3>
             <div class="space-y-1.5 text-xs text-text-secondary">
-              <p><span class="font-semibold text-text-primary">Cesantias:</span> Salario &times; Dias trabajados &divide; 360</p>
-              <p><span class="font-semibold text-text-primary">Intereses Cesantias:</span> Cesantias &times; Dias trabajados &times; 12% &divide; 360</p>
+              <p><span class="font-semibold text-text-primary">Cesantías:</span> Salario &times; Dias trabajados &divide; 360</p>
+              <p><span class="font-semibold text-text-primary">Intereses Cesantías:</span> Cesantias &times; Dias trabajados &times; 12% &divide; 360</p>
               <p><span class="font-semibold text-text-primary">Prima:</span> Salario &times; Dias trabajados en semestre &divide; 360</p>
               <p><span class="font-semibold text-text-primary">Vacaciones:</span> Salario &times; Dias trabajados &divide; 720</p>
               @if (s.indemnification > 0) {
-                <p><span class="font-semibold text-text-primary">Indemnizacion:</span> Aplica por despido sin justa causa segun tipo de contrato</p>
+                <p><span class="font-semibold text-text-primary">Indemnización:</span> Aplica por despido sin justa causa según tipo de contrato</p>
               }
             </div>
           </div>
@@ -189,13 +189,13 @@ interface BreakdownRow {
               @if (cancelConfirmStep === 0) {
                 <button (click)="cancelConfirmStep = 1"
                   class="text-xs text-[var(--color-error)] hover:opacity-80 underline underline-offset-2 transition-opacity">
-                  Cancelar esta liquidacion
+                  Cancelar esta liquidación
                 </button>
               }
               @if (cancelConfirmStep === 1) {
                 <div class="p-3 bg-[var(--color-error-light)] rounded-xl border border-[var(--color-error)]">
-                  <p class="text-sm font-semibold text-[var(--color-error)]">Cancelar liquidacion {{ s.settlement_number }}</p>
-                  <p class="text-xs text-text-secondary mt-1">Esta accion no se puede deshacer.</p>
+                  <p class="text-sm font-semibold text-[var(--color-error)]">Cancelar liquidación {{ s.settlement_number }}</p>
+                  <p class="text-xs text-text-secondary mt-1">Esta acción no se puede deshacer.</p>
                   <div class="flex items-center gap-2 mt-3">
                     <app-button variant="danger" size="sm" (clicked)="cancelConfirmStep = 2">
                       Si, quiero cancelar
@@ -208,13 +208,13 @@ interface BreakdownRow {
               }
               @if (cancelConfirmStep === 2) {
                 <div class="p-3 bg-[var(--color-error-light)] rounded-xl border-2 border-[var(--color-error)]">
-                  <p class="text-sm font-bold text-[var(--color-error)]">Confirmacion final</p>
+                  <p class="text-sm font-bold text-[var(--color-error)]">Confirmación final</p>
                   <p class="text-xs text-text-secondary mt-1">
                     Presione "Confirmar cancelacion" para cancelar definitivamente la liquidacion {{ s.settlement_number }}.
                   </p>
                   <div class="flex items-center gap-2 mt-3">
                     <app-button variant="danger" size="sm" (clicked)="onCancel(); cancelConfirmStep = 0" [loading]="actionLoading()">
-                      Confirmar cancelacion
+                      Confirmar cancelación
                     </app-button>
                     <app-button variant="ghost" size="sm" (clicked)="cancelConfirmStep = 0">
                       No, volver

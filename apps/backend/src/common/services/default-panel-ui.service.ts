@@ -150,12 +150,13 @@ export class DefaultPanelUIService {
         customers_segments: true,
         // Catálogo de apps (apps-module T6/T7). Solo aparece con
         // `store_settings.apps.enabled`; esta key permite ocultarlo por
-        // usuario. Default `true` (ver REPORTE.md: `false` lo ocultaría a todos).
+        // usuario. Default `true`: con `false` el catálogo quedaría oculto para todos.
         apps: true,
         marketing: true,
         marketing_promotions: true,
         marketing_coupons: true,
         marketing_anuncios: true,
+        marketing_email_templates: true,
         marketing_social_sales: true,
         analytics: true,
         analytics_sales: true,

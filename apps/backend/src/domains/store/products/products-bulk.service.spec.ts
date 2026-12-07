@@ -958,6 +958,70 @@ describe('ProductsBulkService', () => {
     });
   });
 
+  // QUI-1122: la duración es un número ENTERO ≥ 1 + su unidad; nunca se redondea.
+  describe('parseFile — duración del servicio entera con unidad (QUI-1122)', () => {
+    const csv = (header: string, rows: string[]) =>
+      Buffer.from('\uFEFF' + [header, ...rows].join('\n'), 'utf-8');
+    const H = 'Nombre,SKU,Precio Venta,Duración Servicio,Unidad Duración';
+
+    it('2 + horas guarda 120 minutos con la unidad hour', () => {
+      const [row] = service.parseFile(csv(H, ['Masaje,SVC-1,1000,2,horas']));
+      expect((row as any).service_duration_minutes).toBe(120);
+      expect((row as any).service_duration_unit).toBe('hour');
+      expect((row as any).__cell_errors).toBeUndefined();
+    });
+
+    it('750 + días guarda 1.080.000 minutos con la unidad day', () => {
+      const [row] = service.parseFile(csv(H, ['Plan,SVC-2,1000,750,Días']));
+      expect((row as any).service_duration_minutes).toBe(1080000);
+      expect((row as any).service_duration_unit).toBe('day');
+    });
+
+    it('sin columna de unidad (plantilla vieja en minutos) guarda minutos', () => {
+      const [row] = service.parseFile(
+        csv('Nombre,SKU,Precio Venta,Duración Servicio (min)', ['Corte,SVC-3,1000,45']),
+      );
+      expect((row as any).service_duration_minutes).toBe(45);
+      expect((row as any).service_duration_unit).toBe('minute');
+    });
+
+    it.each(['"1,5"', '1.5', '0', '-2', 'abc'])('rechaza %s como error de la fila, sin redondear', (bad) => {
+      const [row] = service.parseFile(csv(H, [`Masaje,SVC-4,1000,${bad},horas`]));
+      expect((row as any).service_duration_minutes).toBeUndefined();
+      expect((row as any).__cell_errors).toEqual([
+        expect.objectContaining({
+          code: 'INVALID_SERVICE_DURATION',
+          field: 'service_duration_minutes',
+          message: expect.stringContaining('La duración debe ser un número entero mayor que 0'),
+        }),
+      ]);
+    });
+
+    it('rechaza una unidad desconocida', () => {
+      const [row] = service.parseFile(csv(H, ['Masaje,SVC-5,1000,2,semanas']));
+      expect((row as any).__cell_errors).toEqual([
+        expect.objectContaining({ code: 'INVALID_SERVICE_DURATION_UNIT', field: 'service_duration_unit' }),
+      ]);
+    });
+
+    it('la vista previa marca la fila con error y muestra la duración en su unidad', async () => {
+      mockPrismaService.products.findMany.mockResolvedValue([]);
+      mockPrismaService.product_variants.findMany.mockResolvedValue([]);
+      mockPrismaService.product_price_tier_assignments.findMany.mockResolvedValue([]);
+      const result = await service.analyzeProducts(
+        csv('Tipo,' + H, ['servicio,Masaje,SVC-6,1000,"1,5",horas', 'servicio,Spa,SVC-7,1000,2,horas']),
+        1,
+      );
+      const [bad, good] = result.products as any[];
+      expect(bad.status).toBe('error');
+      expect(bad.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'INVALID_SERVICE_DURATION' })]),
+      );
+      expect(good.service_duration_minutes).toBe(120);
+      expect(good.service_duration_unit).toBe('hour');
+    });
+  });
+
   describe('código de balanza en carga masiva', () => {
     const csv = (header: string, rows: string[]) =>
       Buffer.from('\uFEFF' + [header, ...rows].join('\n'), 'utf-8');
@@ -2005,7 +2069,9 @@ describe('ProductsBulkService', () => {
       expect(ok).toHaveLength(0);
     });
   });
-  describe('reactivación de producto archivado por SKU', () => {
+  // QUI-1097: «Archivado» = eliminado. Un SKU que solo tuvo un producto
+  // eliminado crea uno nuevo; el eliminado nunca se reactiva.
+  describe('producto archivado (eliminado) por SKU: nunca se reactiva', () => {
     const csv = (rows: string[]) =>
       Buffer.from(
         '\uFEFF' + ['Nombre,SKU,Precio Venta', ...rows].join('\n'),
@@ -2018,19 +2084,77 @@ describe('ProductsBulkService', () => {
         mockPrismaService.products.findMany.mockReset();
       });
 
-      it('SKU solo en un archivado => action reactivate con su id', async () => {
+      it('SKU solo en un archivado => action create con aviso, sin tocar el eliminado', async () => {
         mockPrismaService.products.findMany.mockResolvedValue([
           { id: 9, sku: 'S-1', name: 'Viejo', slug: 'viejo', state: 'archived' },
         ]);
         const result = await service.analyzeProducts(csv(['Viejo,S-1,1000']), 1);
         const item = result.products[0];
-        expect(item.action).toBe('reactivate');
-        expect(item.existing_product_id).toBe(9);
+        expect(item.action).toBe('create');
+        expect(item.existing_product_id).toBeUndefined();
         expect(item.errors).toHaveLength(0);
-        // El pre-fetch ya no excluye archivados.
-        expect(
-          mockPrismaService.products.findMany.mock.calls[0][0].where,
-        ).toEqual({ store_id: 1 });
+        expect(item.warnings).toContainEqual({
+          code: 'ARCHIVED_SKU_CREATES_NEW',
+          message:
+            'El SKU era del producto eliminado "Viejo": se creará un producto nuevo (el eliminado no se reactiva)',
+          field: 'sku',
+        });
+      });
+
+      describe('columna Estado = Archivado (solo se elimina con Eliminar)', () => {
+        const csvState = (rows: string[]) =>
+          Buffer.from(
+            '\uFEFF' + ['Nombre,SKU,Precio Venta,Estado', ...rows].join('\n'),
+            'utf-8',
+          );
+        const archiveError = {
+          code: 'PROD_ARCHIVE_VIA_DELETE_001',
+          message:
+            'El Estado "Archivado" no se puede cargar: un producto solo se elimina con la opción Eliminar. Usa "Activo" o "Inactivo".',
+          field: 'state',
+        };
+
+        it.each(['Archivado', 'archived'])(
+          'fila nueva con Estado=%s => error en el análisis',
+          async (cell) => {
+            mockPrismaService.products.findMany.mockResolvedValue([]);
+            const result = await service.analyzeProducts(
+              csvState([`Nuevo,S-NEW,1000,${cell}`]),
+              1,
+            );
+            const item = result.products[0];
+            expect(item.status).toBe('error');
+            expect(item.errors).toContainEqual(archiveError);
+            expect(result.with_errors).toBe(1);
+          },
+        );
+
+        it('fila de un producto activo con Estado=Archivado => error en el análisis', async () => {
+          mockPrismaService.products.findMany.mockResolvedValue([
+            { id: 7, sku: 'S-1', name: 'Uno', slug: 'uno', state: 'active' },
+          ]);
+          const result = await service.analyzeProducts(
+            csvState(['Uno,S-1,1000,Archivado']),
+            1,
+          );
+          const item = result.products[0];
+          expect(item.action).toBe('update');
+          expect(item.status).toBe('error');
+          expect(item.errors).toContainEqual(archiveError);
+        });
+
+        it('Estado=Inactivo sigue siendo válido (sin error de estado)', async () => {
+          mockPrismaService.products.findMany.mockResolvedValue([
+            { id: 7, sku: 'S-1', name: 'Uno', slug: 'uno', state: 'active' },
+          ]);
+          const result = await service.analyzeProducts(
+            csvState(['Uno,S-1,1000,Inactivo']),
+            1,
+          );
+          expect(codes(result.products[0])).not.toContain(
+            'PROD_ARCHIVE_VIA_DELETE_001',
+          );
+        });
       });
 
       it('SKU en un activo => action update', async () => {
@@ -2092,24 +2216,21 @@ describe('ProductsBulkService', () => {
         }
       });
 
-      it('varios archivados con el mismo SKU => reactivate del más reciente', async () => {
+      it('varios archivados con el mismo SKU => create; el aviso nombra el más reciente', async () => {
         mockPrismaService.products.findMany.mockResolvedValue([
           { id: 11, sku: 'S-1', name: 'Reciente', slug: 'a', state: 'archived', updated_at: new Date('2026-06-01') },
           { id: 12, sku: 'S-1', name: 'Antiguo', slug: 'b', state: 'archived', updated_at: new Date('2026-01-01') },
         ]);
         const result = await service.analyzeProducts(csv(['X,S-1,1000']), 1);
-        expect(result.products[0].action).toBe('reactivate');
-        expect(result.products[0].existing_product_id).toBe(11);
+        expect(result.products[0].action).toBe('create');
+        expect(result.products[0].existing_product_id).toBeUndefined();
+        expect(
+          result.products[0].warnings.map((w: any) => w.message).join(' '),
+        ).toContain('"Reciente"');
       });
     });
 
     describe('uploadProducts (commit)', () => {
-      // Solo hay un archivado con ese SKU; slug/barcode libres.
-      const mockOnlyArchivedBySku = (arch: any) =>
-        mockPrismaService.products.findFirst.mockImplementation(
-          async (args: any) =>
-            args.where.sku && args.where.state === 'archived' ? arch : null,
-        );
       const row = (extra: Record<string, any> = {}): any => ({
         name: 'Camisa Roja',
         sku: 'S-1',
@@ -2117,83 +2238,41 @@ describe('ProductsBulkService', () => {
         ...extra,
       });
 
-      it('SKU archivado: no crea, reactiva y aplica el set completo (ausentes en default/null)', async () => {
-        mockOnlyArchivedBySku({
-          id: 9,
-          sku: 'S-1',
-          state: 'archived',
-          description: 'DESCRIPCION VIEJA',
-          is_featured: true,
-        });
-        mockProductsService.update.mockResolvedValue({ id: 9, state: 'active' });
-
-        const result = await service.uploadProducts(
-          { products: [row({ description: 'Nueva' })] },
-          mockUser,
+      it('SKU solo de un archivado: crea un producto nuevo y no reactiva el eliminado', async () => {
+        // Solo un archivado tiene ese SKU: la búsqueda (que excluye archivados)
+        // no lo encuentra.
+        mockPrismaService.products.findFirst.mockImplementation(
+          async (args: any) =>
+            args.where.sku && args.where.state === 'archived'
+              ? { id: 9, sku: 'S-1', state: 'archived' }
+              : null,
         );
+        mockProductsService.create.mockResolvedValue({ id: 20, sku: 'S-1' });
 
-        expect(mockProductsService.create).not.toHaveBeenCalled();
-        // Primero busca el NO archivado; luego el archivado más reciente.
-        const calls = mockPrismaService.products.findFirst.mock.calls;
-        expect(calls[0][0].where).toEqual({
-          store_id: 1,
-          sku: 'S-1',
-          state: { not: 'archived' },
-        });
-        expect(calls[1][0]).toMatchObject({
-          where: { store_id: 1, sku: 'S-1', state: 'archived' },
-          orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
-        });
-        expect(mockPrismaService.products.updateMany).toHaveBeenCalledWith(
+        const result = await service.uploadProducts({ products: [row()] }, mockUser);
+
+        const skuLookups = mockPrismaService.products.findFirst.mock.calls
+          .map((c: any[]) => c[0].where)
+          .filter((w: any) => w.sku);
+        expect(skuLookups).toEqual([
+          { store_id: 1, sku: 'S-1', state: { not: 'archived' } },
+        ]);
+        expect(mockProductsService.create).toHaveBeenCalledTimes(1);
+        expect(mockProductsService.update).not.toHaveBeenCalled();
+        expect(mockPrismaService.products.updateMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.audit_logs.create).not.toHaveBeenCalledWith(
           expect.objectContaining({
-            where: { id: 9, store_id: 1 },
-            data: expect.objectContaining({ state: 'active' }),
-          }),
-        );
-        expect(mockProductsService.update).toHaveBeenCalledTimes(1);
-        const [id, dto] = mockProductsService.update.mock.calls[0];
-        expect(id).toBe(9);
-        expect(dto.name).toBe('Camisa Roja');
-        expect(dto.description).toBe('Nueva');
-        expect(dto).not.toHaveProperty('store_id');
-        expect(dto).not.toHaveProperty('cost_price');
-        // Ausentes en el archivo: default de creación, no el valor viejo.
-        expect(dto.is_featured).toBe(false);
-        expect(dto.brand_id).toBeNull();
-        expect(dto.category_ids).toEqual([]);
-        expect(dto.tax_category_ids).toEqual([]);
-        expect(dto.state).toBe('active');
-        expect(dto.booking_mode).toBe('provider_required');
-        expect(dto.price_unit_quantity).toBe(1);
-        expect(mockPrismaService.audit_logs.create).toHaveBeenCalledWith(
-          expect.objectContaining({
-            data: expect.objectContaining({
-              action: 'PRODUCT_REACTIVATE',
-              resource_id: 9,
-            }),
+            data: expect.objectContaining({ action: 'PRODUCT_REACTIVATE' }),
           }),
         );
         expect(result.successful).toBe(1);
         expect(result.results[0]).toMatchObject({
           status: 'success',
-          action: 'reactivate',
-          message: 'Producto con SKU S-1 reactivado con los datos del archivo',
+          action: 'create',
         });
       });
 
-      it('SKU archivado: si el update falla vuelve a archived y reporta el error', async () => {
-        mockOnlyArchivedBySku({ id: 9, sku: 'S-1', state: 'archived' });
-        mockProductsService.update.mockRejectedValue(new Error('boom'));
-
-        const result = await service.uploadProducts({ products: [row()] }, mockUser);
-
-        expect(result.failed).toBe(1);
-        expect(result.results[0].message).toBe('boom');
-        const calls = mockPrismaService.products.updateMany.mock.calls;
-        expect(calls[calls.length - 1][0].data.state).toBe('archived');
-      });
-
-      it('activo + archivado con el mismo SKU: el commit prefiere el activo', async () => {
+      it('activo + archivado con el mismo SKU: el commit actualiza el activo', async () => {
         mockPrismaService.products.findFirst.mockImplementation(
           async (args: any) =>
             args.where.state?.not === 'archived'
@@ -2207,56 +2286,6 @@ describe('ProductsBulkService', () => {
         expect(mockPrismaService.products.updateMany).not.toHaveBeenCalled();
         expect(mockProductsService.update.mock.calls[0][0]).toBe(7);
         expect(result.results[0]).toMatchObject({ action: 'update' });
-      });
-
-      it('reactivación con barcode ocupado por un activo: PROD_BARCODE_DUP_001 y no cambia el estado', async () => {
-        mockPrismaService.products.findFirst.mockImplementation(
-          async (args: any) => {
-            if (args.where.sku)
-              return args.where.state === 'archived'
-                ? { id: 9, sku: 'S-1', state: 'archived' }
-                : null;
-            if (args.where.barcode)
-              return { id: 5, name: 'Camisa Azul' };
-            return null;
-          },
-        );
-
-        const result = await service.uploadProducts(
-          { products: [row({ barcode: '7701234567890' })] },
-          mockUser,
-        );
-
-        expect(result.failed).toBe(1);
-        expect(result.results[0]).toMatchObject({
-          status: 'error',
-          error_code: 'PROD_BARCODE_DUP_001',
-        });
-        expect(result.results[0].message).toContain('Camisa Azul');
-        expect(mockPrismaService.products.updateMany).not.toHaveBeenCalled();
-        expect(mockProductsService.update).not.toHaveBeenCalled();
-      });
-
-      it('reactivación con slug ocupado por un activo: PROD_DUP_001 y no cambia el estado', async () => {
-        mockPrismaService.products.findFirst.mockImplementation(
-          async (args: any) => {
-            if (args.where.sku)
-              return args.where.state === 'archived'
-                ? { id: 9, sku: 'S-1', state: 'archived' }
-                : null;
-            if (args.where.slug) return { id: 5, name: 'Camisa Roja 2' };
-            return null;
-          },
-        );
-
-        const result = await service.uploadProducts({ products: [row()] }, mockUser);
-
-        expect(result.results[0]).toMatchObject({
-          status: 'error',
-          error_code: 'PROD_DUP_001',
-        });
-        expect(result.results[0].message).toContain('Camisa Roja 2');
-        expect(mockPrismaService.products.updateMany).not.toHaveBeenCalled();
       });
 
       it('SKU activo: sigue la ruta update sparse, sin tocar estado ni crear', async () => {
@@ -2549,6 +2578,155 @@ describe('ProductsBulkService', () => {
         );
       });
 
+      describe('código de barras de variantes (QUI-1118)', () => {
+        const BC_HEADER =
+          'Nombre,SKU,Precio Venta,SKU Padre,Atributo 1,Valor 1,Código de barras';
+        // BOM: sin él SheetJS no lee la tilde de «Código de barras».
+        const analyzeBc = (rows: string[]) =>
+          service.analyzeProducts(
+            Buffer.from('\uFEFF' + [BC_HEADER, ...rows].join('\n'), 'utf-8'),
+            1,
+          );
+        const variantErr = (result: any, p: number, v: number) =>
+          (result.products[p].variants[v].errors as any[]).find(
+            (e) => e.field === 'barcode',
+          );
+
+        it('código de una variante en uso por otro producto de la tienda => BARCODE_IN_USE y el padre en error', async () => {
+          mockPrismaService.products.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [{ id: 50, barcode: '770111', name: 'Gaseosa' }]
+                : [],
+          );
+          const result = await analyzeBc([
+            'Camiseta,CAM,45000,,,,',
+            ',CAM-N,,CAM,Color,Negro,770111',
+          ]);
+          expect(variantErr(result, 0, 0)).toEqual({
+            code: 'BARCODE_IN_USE',
+            message:
+              'El código de barras 770111 ya está en uso por el producto "Gaseosa" de esta tienda',
+            field: 'barcode',
+          });
+          expect(result.products[0].variants![0].status).toBe('error');
+          expect(result.products[0].status).toBe('error');
+          expect(result.with_errors).toBe(1);
+          // Una sola consulta por tabla con los códigos de productos y variantes.
+          const barcodeQuery = mockPrismaService.products.findMany.mock.calls
+            .map((c: any) => c[0].where)
+            .filter((w: any) => w.barcode);
+          expect(barcodeQuery).toEqual([
+            { store_id: 1, barcode: { in: ['770111'] }, state: { not: 'archived' } },
+          ]);
+        });
+
+        it('código en uso por una variante de otro producto o por una presentación => BARCODE_IN_USE', async () => {
+          mockPrismaService.product_variants.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [
+                    {
+                      product_id: 60,
+                      sku: 'OTRA-1',
+                      barcode: '222',
+                      products: { name: 'Pantalón' },
+                    },
+                  ]
+                : [],
+          );
+          mockPrismaService.product_price_tier_assignments.findMany.mockResolvedValue(
+            [{ product_id: 61, barcode: '333', product: { name: 'Caja', state: 'active' } }],
+          );
+          const result = await analyzeBc([
+            'Camiseta,CAM,45000,,,,',
+            ',CAM-N,,CAM,Color,Negro,222',
+            ',CAM-R,,CAM,Color,Rojo,333',
+          ]);
+          expect(variantErr(result, 0, 0).message).toBe(
+            'El código de barras 222 ya está en uso por una variante del producto "Pantalón" de esta tienda',
+          );
+          expect(variantErr(result, 0, 1).message).toBe(
+            'El código de barras 333 ya está en uso por una presentación de venta del producto "Caja" de esta tienda',
+          );
+        });
+
+        it('repetido dentro del archivo (contra otro producto, otra variante o su propio padre) => DUPLICATE_BARCODE_IN_BATCH', async () => {
+          const result = await analyzeBc([
+            'Gaseosa,GAS,3000,,,,111',
+            'Camiseta,CAM,45000,,,,555',
+            ',CAM-N,,CAM,Color,Negro,111',
+            ',CAM-R,,CAM,Color,Rojo,444',
+            ',CAM-A,,CAM,Color,Azul,444',
+            ',CAM-V,,CAM,Color,Verde,555',
+          ]);
+          const camiseta: any = result.products[1];
+          expect(camiseta.variants.map((v: any) => v.errors.map((e: any) => e.code))).toEqual([
+            ['DUPLICATE_BARCODE_IN_BATCH'],
+            [],
+            ['DUPLICATE_BARCODE_IN_BATCH'],
+            ['DUPLICATE_BARCODE_IN_BATCH'],
+          ]);
+          expect(variantErr(result, 1, 0).message).toBe(
+            'Código de barras 111 duplicado en el archivo (primera aparición en fila 2)',
+          );
+          expect(camiseta.status).toBe('error');
+          expect(result.products[0].status).not.toBe('error');
+        });
+
+        it('mismo SKU = OK: la variante existente del padre que ya tiene ese código no es conflicto, aunque haya un duplicado viejo', async () => {
+          mockPrismaService.products.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [{ id: 50, barcode: '770111', name: 'Gaseosa' }]
+                : [{ id: 7, sku: 'CAM', name: 'Camiseta', slug: 'camiseta', state: 'active' }],
+          );
+          mockPrismaService.product_variants.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [
+                    {
+                      product_id: 7,
+                      sku: 'CAM-N',
+                      barcode: '770111',
+                      products: { name: 'Camiseta' },
+                    },
+                  ]
+                : [{ sku: 'CAM-N', product_id: 7, products: { name: 'Camiseta' } }],
+          );
+          const result = await analyzeBc([
+            'Camiseta,CAM,45000,,,,',
+            ',CAM-N,,CAM,Color,Negro,770111',
+          ]);
+          const item: any = result.products[0];
+          expect(item.variants[0].action).toBe('update');
+          expect(item.variants[0].errors).toEqual([]);
+          expect(item.status).not.toBe('error');
+        });
+
+        it('el código del padre existente pasa a una variante cuando el archivo le cambia el código al padre', async () => {
+          mockPrismaService.products.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [{ id: 7, barcode: '770111', name: 'Camiseta' }]
+                : [{ id: 7, sku: 'CAM', name: 'Camiseta', slug: 'camiseta', state: 'active' }],
+          );
+          const moved = await analyzeBc([
+            'Camiseta,CAM,45000,,,,770999',
+            ',CAM-N,,CAM,Color,Negro,770111',
+          ]);
+          expect(moved.products[0].variants![0].errors).toEqual([]);
+
+          const kept = await analyzeBc([
+            'Camiseta,CAM,45000,,,,',
+            ',CAM-N,,CAM,Color,Negro,770111',
+          ]);
+          expect(variantErr(kept, 0, 0).message).toBe(
+            'El código de barras 770111 ya está en uso por el producto "Camiseta" de esta tienda',
+          );
+        });
+      });
+
       it('una variante con warning deja al padre en warning', async () => {
         const result = await analyze([
           'Camiseta,CAM,45000,,,,,,,',
@@ -2832,6 +3010,119 @@ describe('ProductsBulkService', () => {
           ]);
           expect(result.results[0]).toMatchObject({ status: 'success', action: 'update' });
           expect(mockProductsService.updateVariant).toHaveBeenCalledTimes(1);
+        });
+
+        describe('código de barras de variantes (QUI-1118)', () => {
+          const BC_HEADER =
+            'Nombre,SKU,Precio Venta,SKU Padre,Atributo 1,Valor 1,Código de barras';
+          const parse = (rows: string[]) =>
+            service.parseFile(
+              Buffer.from('\uFEFF' + [BC_HEADER, ...rows].join('\n'), 'utf-8'),
+            );
+
+          it('update: una variante con código de otro producto rechaza la fila ANTES de actualizar el padre', async () => {
+            mockPrismaService.products.findFirst.mockResolvedValue({
+              id: 7,
+              sku: 'CAM',
+              state: 'active',
+            });
+            mockPrismaService.products.findMany.mockResolvedValue([
+              { id: 7, sku: 'CAM', state: 'active' },
+            ]);
+            mockPrismaService.product_variants.findMany.mockImplementation(
+              async (args: any) => {
+                if (args?.where?.sku?.in)
+                  return [{ sku: 'CAM-N', product_id: 7, products: { name: 'Camiseta' } }];
+                if (args?.where?.barcode)
+                  return [
+                    {
+                      product_id: 99,
+                      sku: 'GAS-1',
+                      barcode: '770111',
+                      products: { name: 'Gaseosa' },
+                    },
+                  ];
+                return [{ id: 70, sku: 'CAM-N' }];
+              },
+            );
+            const result = await service.uploadProducts(
+              {
+                products: parse([
+                  'Camiseta,CAM,45000,,,,',
+                  ',CAM-N,,CAM,Color,Negro,',
+                  ',CAM-R,,CAM,Color,Rojo,770111',
+                ]),
+              },
+              mockUser,
+            );
+            expect(result.results[0]).toMatchObject({ status: 'error', row_number: 2 });
+            expect(result.results[0].message).toBe(
+              'Variante fila 4: El código de barras 770111 ya está en uso por una variante del producto "Gaseosa" de esta tienda',
+            );
+            // Nada a medias: ni el padre ni la variante anterior se escribieron.
+            expect(mockProductsService.update).not.toHaveBeenCalled();
+            expect(mockProductsService.updateVariant).not.toHaveBeenCalled();
+            expect(mockProductsService.createVariant).not.toHaveBeenCalled();
+          });
+
+          it('código repetido entre filas del lote: rechaza al segundo producto sin crearlo; el primero sí', async () => {
+            const result = await service.uploadProducts(
+              {
+                products: parse([
+                  'Gaseosa,GAS,3000,,,,111',
+                  'Camiseta,CAM,45000,,,,',
+                  ',CAM-N,,CAM,Color,Negro,111',
+                ]),
+              },
+              mockUser,
+            );
+            expect(result.results.map((r) => r.status)).toEqual([
+              'success',
+              'error',
+            ]);
+            expect(result.results[1].message).toBe(
+              'Variante fila 4: Código de barras 111 duplicado en el archivo (primera aparición en fila 2)',
+            );
+            expect(
+              mockProductsService.create.mock.calls.map((c) => c[0].sku),
+            ).toEqual(['GAS']);
+          });
+
+          it('variante existente con su mismo código: no es conflicto y se actualiza', async () => {
+            mockPrismaService.products.findFirst.mockResolvedValue({
+              id: 7,
+              sku: 'CAM',
+              state: 'active',
+            });
+            mockPrismaService.products.findMany.mockResolvedValue([
+              { id: 7, sku: 'CAM', state: 'active' },
+            ]);
+            mockPrismaService.product_variants.findMany.mockImplementation(
+              async (args: any) => {
+                if (args?.where?.sku?.in)
+                  return [{ sku: 'CAM-N', product_id: 7, products: { name: 'Camiseta' } }];
+                if (args?.where?.barcode)
+                  return [
+                    { product_id: 7, sku: 'CAM-N', barcode: '770111', products: { name: 'Camiseta' } },
+                  ];
+                return [{ id: 70, sku: 'CAM-N' }];
+              },
+            );
+            const result = await service.uploadProducts(
+              {
+                products: parse([
+                  'Camiseta,CAM,45000,,,,',
+                  ',CAM-N,,CAM,Color,Negro,770111',
+                ]),
+              },
+              mockUser,
+            );
+            expect(result.results[0]).toMatchObject({ status: 'success', action: 'update' });
+            expect(mockProductsService.updateVariant).toHaveBeenCalledWith(
+              70,
+              expect.objectContaining({ barcode: '770111' }),
+            );
+          });
         });
 
         it('update con variantes nuevas y Estado inactivo: error de fila sin llamar update', async () => {

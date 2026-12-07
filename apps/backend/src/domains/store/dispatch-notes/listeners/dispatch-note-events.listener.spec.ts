@@ -1040,6 +1040,27 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
     expect(orderFlowMock.reconcileKitchenAfterDispatch).toHaveBeenCalledWith(7777, 100);
   });
 
+  it.each(['dispatch_note_flow', 'route_settle'] as const)(
+    '(QUI-750) origin %s: ambos emisores sellan y reconcilian igual',
+    async (origin) => {
+      arrange([{ id: 11, product_id: 1, product_variant_id: null }], [{ status: 'delivered' }]);
+
+      await listener.handleDelivered({
+        dispatch_note_id: 900,
+        dispatch_number: 'REM-1',
+        store_id: 100,
+        sales_order_id: null,
+        order_id: 7777,
+        origin,
+      } as any);
+
+      expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(1);
+      expect(prismaMock.order_items.updateMany.mock.calls[0][0].where.id.in).toEqual([11]);
+      expect(orderFlowMock.reconcileKitchenAfterDispatch).toHaveBeenCalledWith(7777, 100);
+      expect(orderFlowMock.reconcileOrderFromDispatch).toHaveBeenCalled();
+    },
+  );
+
   it('(dispatch KDS) projects the stamped delivery before order-state reconciliation', async () => {
     arrange([{ id: 11, product_id: 1, product_variant_id: null }], [{ status: 'delivered' }]);
     const calls: string[] = [];
@@ -1202,5 +1223,257 @@ describe('DispatchNoteEventsListener — handleInvoiced → no fake payment on c
     expect(orderFlowMock.applyDispatchCodPayment).toHaveBeenCalledWith(
       expect.not.objectContaining({ cashUserId: expect.anything() }),
     );
+  });
+});
+
+/**
+ * QUI-1127 — customer_return lines marked `discard` (damaged goods written off
+ * after a partial delivery) must NOT be restocked; the rest restock as before.
+ */
+describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-1127 discard)', () => {
+  let listener: DispatchNoteEventsListener;
+  let prismaMock: any;
+  let stockLevelManagerMock: any;
+
+  const buildReturnNote = (items: any[], over: Record<string, any> = {}) => ({
+    id: 901,
+    dispatch_number: 'REM-901',
+    store_id: 100,
+    direction: 'inbound',
+    subtype: 'customer_return',
+    purchase_order_id: null,
+    supplier_id: null,
+    sales_order_id: null,
+    order_id: null,
+    from_location_id: null,
+    to_location_id: 3,
+    dispatch_location_id: 3,
+    dispatch_note_items: items,
+    ...over,
+  });
+  const item = (over: Record<string, any>) => ({
+    id: 1,
+    product_id: 71,
+    product_variant_id: null,
+    location_id: 3,
+    dispatched_quantity: 1,
+    unit_price: 50,
+    return_disposition: null,
+    disposition_reason: null,
+    ...over,
+  });
+  const event = (note: any) => ({
+    dispatch_note_id: note.id,
+    dispatch_number: note.dispatch_number,
+    store_id: note.store_id,
+    direction: note.direction,
+    subtype: note.subtype,
+    supplier_id: null,
+    related_dispatch_id: 900,
+    from_location_id: null,
+    to_location_id: note.to_location_id,
+  });
+
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    prismaMock = {
+      dispatch_notes: { findFirst: jest.fn() },
+      withoutScope: jest.fn(() => prismaMock),
+      inventory_movements: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    stockLevelManagerMock = {
+      updateStock: jest.fn().mockResolvedValue({ cost_snapshot: null }),
+    };
+    listener = new DispatchNoteEventsListener(
+      prismaMock as unknown as StorePrismaService,
+      stockLevelManagerMock as unknown as StockLevelManager,
+      {} as unknown as OrderStockCommitService,
+    );
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('restocks restock/legacy lines and skips discard lines', async () => {
+    const note = buildReturnNote([
+      item({ id: 1, product_id: 71, return_disposition: 'discard', disposition_reason: 'roto' }),
+      item({ id: 2, product_id: 72, return_disposition: 'restock', dispatched_quantity: 2 }),
+      item({ id: 3, product_id: 73, return_disposition: null }),
+    ]);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+
+    await listener.handleReceived(event(note));
+
+    const restocked = stockLevelManagerMock.updateStock.mock.calls.map(
+      (c: any[]) => [c[0].product_id, c[0].quantity_change, c[0].movement_type],
+    );
+    expect(restocked).toEqual([
+      [72, 2, 'return'],
+      [73, 1, 'return'],
+    ]);
+  });
+
+  it('a return whose lines are all discarded moves no stock', async () => {
+    const note = buildReturnNote([
+      item({ id: 1, return_disposition: 'discard', disposition_reason: 'roto' }),
+    ]);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+
+    await listener.handleReceived(event(note));
+
+    expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
+  });
+
+  it('voiding a received partial return reverses only the restocked lines, never the discarded ones', async () => {
+    const note = buildReturnNote(
+      [
+        item({ id: 1, product_id: 71, return_disposition: 'discard', disposition_reason: 'roto' }),
+        item({ id: 2, product_id: 72, return_disposition: 'restock', dispatched_quantity: 2 }),
+      ],
+      {
+        confirmed_at: new Date('2026-12-06T10:00:00Z'),
+        // receive() stamps delivered_at on inbound notes → full reversal branch.
+        delivered_at: new Date('2026-12-06T11:00:00Z'),
+      },
+    );
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+    // No previous VOID-REV, but the original return movement exists.
+    prismaMock.inventory_movements.findFirst = jest.fn().mockResolvedValue(null);
+    prismaMock.inventory_movements.findMany.mockResolvedValue([
+      { id: 5, notes: `Customer return remisión #${note.id}` },
+    ]);
+
+    await listener.handleVoided({
+      dispatch_note_id: note.id,
+      dispatch_number: note.dispatch_number,
+      store_id: note.store_id,
+      order_id: null,
+      sales_order_id: null,
+      void_reason: 'prueba',
+    });
+
+    const reversed = stockLevelManagerMock.updateStock.mock.calls.map(
+      (c: any[]) => [c[0].product_id, c[0].quantity_change, c[0].movement_type],
+    );
+    expect(reversed).toEqual([[72, -2, 'stock_out']]);
+  });
+});
+
+/**
+ * QUI-1127 fase 2 (Rafael, 7-dic) — a $0 replacement annexed to the ORIGINAL
+ * order carries `order_id` only for traceability: the order must not react.
+ */
+describe('DispatchNoteEventsListener — reposición anexada a la orden original', () => {
+  const REPLACEMENT = {
+    id: 950,
+    dispatch_number: 'REM-950',
+    store_id: 100,
+    status: 'delivered',
+    subtype: 'customer_delivery',
+    reason: 'replacement_shipment',
+    related_dispatch_id: 920,
+    sales_order_id: null,
+    order_id: 7777,
+    direction: 'outbound',
+    dispatch_location_id: 10,
+    dispatch_note_items: [
+      { id: 1, product_id: 1, product_variant_id: null, location_id: 10, dispatched_quantity: 2, sales_order_item_id: null },
+    ],
+  };
+
+  const build = (annexed: boolean) => {
+    const prismaMock: any = {
+      dispatch_notes: {
+        findFirst: jest.fn().mockResolvedValue(REPLACEMENT),
+        count: jest.fn().mockResolvedValue(annexed ? 1 : 0),
+      },
+      withoutScope: jest.fn(() => prismaMock),
+      stock_reservations: { count: jest.fn().mockResolvedValue(0) },
+      orders: { findFirst: jest.fn().mockResolvedValue({ remaining_balance: 500, payment_form: '1' }) },
+      stores: { findUnique: jest.fn().mockResolvedValue({ organization_id: 1 }) },
+    };
+    const stockLevelManagerMock: any = { reserveStock: jest.fn().mockResolvedValue(undefined) };
+    const orderStockCommitMock: any = {
+      commitDispatchDelivery: jest.fn().mockResolvedValue({ totalCost: 3000, committedItemCount: 1 }),
+    };
+    const eventEmitter: any = { emit: jest.fn() };
+    const orderFlowMock: any = {
+      applyDispatchCodPayment: jest.fn().mockResolvedValue(undefined),
+      reconcileOrderFromDispatch: jest.fn().mockResolvedValue(undefined),
+      reconcileKitchenAfterDispatch: jest.fn().mockResolvedValue(undefined),
+    };
+    const runner: any = { runInStoreContext: jest.fn((_s: number, fn: () => unknown) => fn()) };
+    const listener = new DispatchNoteEventsListener(
+      prismaMock as unknown as StorePrismaService,
+      stockLevelManagerMock,
+      orderStockCommitMock,
+      undefined,
+      eventEmitter,
+      undefined,
+      orderFlowMock,
+      runner,
+    );
+    return { listener, prismaMock, stockLevelManagerMock, orderStockCommitMock, eventEmitter, orderFlowMock };
+  };
+  const event: any = {
+    dispatch_note_id: 950, dispatch_number: 'REM-950', store_id: 100,
+    order_id: 7777, sales_order_id: null,
+  };
+
+  it('al confirmar reserva su propio stock como remisión suelta', async () => {
+    const { listener, stockLevelManagerMock, prismaMock } = build(true);
+    await listener.handleConfirmed(event);
+
+    expect(prismaMock.dispatch_notes.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 950, reason: 'replacement_shipment' }),
+    });
+    expect(stockLevelManagerMock.reserveStock).toHaveBeenCalledWith(
+      1, undefined, 10, 2, 'dispatch_note', 950, undefined, false, undefined, null,
+    );
+  });
+
+  it('al entregar descuenta su stock y su costo sin tocar la orden', async () => {
+    const { listener, orderStockCommitMock, orderFlowMock, eventEmitter } = build(true);
+    await listener.handleDelivered(event);
+
+    // stock commit on the standalone path: no order matcher, so it deducts
+    // its own lines and returns the real cost for COGS.
+    expect(orderStockCommitMock.commitDispatchDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 950, order_id: null }),
+      expect.anything(),
+    );
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'dispatch_note.accounting.cogs',
+      expect.objectContaining({ dispatch_note_id: 950, total_cost: 3000 }),
+    );
+    expect(orderFlowMock.reconcileOrderFromDispatch).not.toHaveBeenCalled();
+    expect(orderFlowMock.reconcileKitchenAfterDispatch).not.toHaveBeenCalled();
+  });
+
+  it('al facturar no cobra el saldo de la orden ni la reconcilia', async () => {
+    const { listener, orderFlowMock } = build(true);
+    await listener.handleInvoiced(event);
+
+    expect(orderFlowMock.applyDispatchCodPayment).not.toHaveBeenCalled();
+    expect(orderFlowMock.reconcileOrderFromDispatch).not.toHaveBeenCalled();
+  });
+
+  it('una remisión de reposición creada desde la orden (líneas de la orden) conserva sus efectos', async () => {
+    const { listener, orderStockCommitMock, orderFlowMock } = build(false);
+    await listener.handleDelivered(event);
+
+    expect(orderStockCommitMock.commitDispatchDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 950, order_id: 7777 }),
+      expect.anything(),
+    );
+    expect(orderFlowMock.reconcileOrderFromDispatch).toHaveBeenCalledWith(7777, 100);
+  });
+
+  it('una remisión de venta no consulta nada extra', async () => {
+    const { listener, prismaMock } = build(true);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue({ ...REPLACEMENT, reason: 'sale', related_dispatch_id: null });
+    await listener.handleDelivered(event);
+    expect(prismaMock.dispatch_notes.count).not.toHaveBeenCalled();
   });
 });

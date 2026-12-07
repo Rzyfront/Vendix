@@ -85,9 +85,9 @@ export class ReportsShellComponent {
     'chart-of-accounts': '/admin/accounting/chart-of-accounts',
     'journal-entries': '/admin/accounting/journal-entries',
     'fixed-assets': '/admin/accounting/fixed-assets',
-    'receivables': '/admin/accounting/cartera/receivables',
-    'payables': '/admin/accounting/cartera/payables',
-    'aging-report': '/admin/accounting/cartera/aging',
+    'receivables': '/admin/cartera/receivables',
+    'payables': '/admin/cartera/payables',
+    'aging-report': '/admin/cartera/aging',
     // Payroll → /admin/payroll/*
     'payroll-employees': '/admin/payroll/employees',
     'payroll-runs': '/admin/payroll/runs',
@@ -193,7 +193,7 @@ export class ReportsShellComponent {
     // 3. Fallback: Ver Analítica
     return {
       id: 'view-analytics',
-      label: 'Ver Analitica',
+      label: 'Ver Analítica',
       icon: 'bar-chart-3',
       variant: 'outline',
     };

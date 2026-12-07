@@ -1741,6 +1741,39 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
     expect(targets(updateSpy)).toEqual(['shipped', 'delivered', 'finished']);
   });
 
+  it('QUI-1127 fase 2 — una reposición a $0 anexada a la orden no cuenta: la consulta la excluye', async () => {
+    const { service, prismaMock } = buildService({
+      order: {
+        state: 'delivered',
+        delivery_type: 'home_delivery',
+        remaining_balance: 0,
+      },
+      notes: [{ id: 1, status: 'delivered' }],
+    });
+
+    await service.reconcileOrderFromDispatch(ORDER_ID, STORE_ID);
+
+    expect(prismaMock.dispatch_notes.findMany).toHaveBeenCalledWith({
+      where: {
+        order_id: ORDER_ID,
+        store_id: STORE_ID,
+        status: { not: 'voided' },
+        OR: [
+          { reason: null },
+          {
+            NOT: {
+              subtype: 'customer_delivery',
+              reason: 'replacement_shipment',
+              related_dispatch: { is: { subtype: 'customer_return' } },
+              dispatch_note_items: { none: { sales_order_item_id: { not: null } } },
+            },
+          },
+        ],
+      },
+      select: { id: true, status: true },
+    });
+  });
+
   it('COD (balance > 0) + allFulfilled → delivered', async () => {
     const { service, updateSpy } = buildService({
       order: {
@@ -9341,6 +9374,32 @@ describe('OrderFlowService — ORD_FINISH_UNPAID_BALANCE_001 (guard único de sa
       await expect(service.autoFinishDeliveredOrders()).resolves.toBe(1);
       expect(update).toHaveBeenCalledTimes(1);
       expect(update).toHaveBeenCalledWith(2, 'finished', expect.anything(), { source: 'job' });
+    });
+
+    it('QUI-1012: el pase de restaurante (4h) no cierra un pedido programado activo hasta 4h después de su franja', async () => {
+      const { service, prisma } = build(codPending);
+      prisma.orders.findMany = jest.fn().mockResolvedValue([]);
+      const before = Date.now();
+      await service.autoFinishDeliveredOrders();
+      const restaurantPass = (prisma.orders.findMany as jest.Mock).mock.calls[1][0];
+      // Domicilio en proceso sigue excluido (no regresión).
+      expect(restaurantPass.where.NOT).toEqual([
+        { delivery_type: 'home_delivery', state: 'processing' },
+        {
+          state: 'processing',
+          fulfillment_schedule: {
+            is: {
+              status: { notIn: ['delivered', 'cancelled', 'no_show'] },
+              scheduled_end: { gt: expect.any(Date) },
+            },
+          },
+        },
+      ]);
+      // Una franja que ya empezó (o terminó hace menos de 4h) sigue abierta:
+      // el corte es fin de franja + 4h, no el inicio.
+      const cutoff = restaurantPass.where.NOT[1].fulfillment_schedule.is.scheduled_end.gt as Date;
+      expect(cutoff).toEqual(restaurantPass.where.updated_at.lte);
+      expect(before - cutoff.getTime()).toBeGreaterThanOrEqual(4 * 3600 * 1000 - 1000);
     });
   });
 });

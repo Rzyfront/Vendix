@@ -129,6 +129,12 @@ export interface StandardPrintDataModel {
      * presente y el validador lo exige en ese formato.
      */
     non_fiscal_disclaimer?: string;
+    /**
+     * QUI-1015 — política de cancelación del anticipo de un pedido programado.
+     * Solo la publica `pos_sale_ticket` cuando la orden tiene agendamiento y la
+     * tienda activó `show_on_ticket`; el footer la pinta solo si viene presente.
+     */
+    cancellation_policy_text?: string;
     payment_method?: string;
     amount_received?: number;
     amount_received_formatted?: string;

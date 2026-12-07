@@ -91,6 +91,7 @@ export class StorePrismaService extends BasePrismaService {
     'exogenous_reports',
     'bookings',
     'service_stations',
+    'service_station_type_rules',
     'service_station_services',
     'service_station_providers',
     'service_station_schedules',
@@ -162,6 +163,8 @@ export class StorePrismaService extends BasePrismaService {
     'employee_stores',
     'accounts_receivable',
     'payment_agreements',
+    // QUI-1113: gestiones de cobro, `store_id` propio y NO nullable.
+    'ar_collection_activities',
     'wallets',
     'commission_rules',
     'commission_calculations',
@@ -175,6 +178,7 @@ export class StorePrismaService extends BasePrismaService {
     'booking_confirmation_tokens',
     'store_business_hours',
     'email_templates',
+    'template_assignments',
     'messaging_channels',
     'social_channels',
     'social_webhook_events',
@@ -335,6 +339,7 @@ export class StorePrismaService extends BasePrismaService {
     'crm_tags',
     'crm_customer_tags',
     'crm_segment_members',
+    'crm_segment_member_events',
     'crm_segments',
     'crm_pipelines',
     'crm_pipeline_stages',
@@ -418,7 +423,8 @@ export class StorePrismaService extends BasePrismaService {
     fixed_assets: [],
     budgets: [],
     // R9 · DT-76 — la retención tardía es de la compra de UNA tienda: otra
-    // tienda de la organización no la ve ni la decide.
+    // tienda de la organización no la ve ni la decide. QUI-1142: el filtro
+    // vive en `storeVisibilityWhere` (antes no tenía caso y devolvía `{}`).
     late_withholdings: [],
   };
 
@@ -1893,6 +1899,9 @@ export class StorePrismaService extends BasePrismaService {
   get service_stations() {
     return this.scoped_client.service_stations;
   }
+  get service_station_type_rules() {
+    return this.scoped_client.service_station_type_rules;
+  }
   get service_station_services() {
     return this.scoped_client.service_station_services;
   }
@@ -2096,6 +2105,10 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.payment_agreements;
   }
 
+  get ar_collection_activities() {
+    return this.scoped_client.ar_collection_activities;
+  }
+
   get agreement_installments() {
     return this.scoped_client.agreement_installments;
   }
@@ -2221,6 +2234,11 @@ export class StorePrismaService extends BasePrismaService {
   // Email Templates (store_id nullable - system defaults have null)
   get email_templates() {
     return this.scoped_client.email_templates;
+  }
+
+  // QUI-1131 · Template assignments to business flows (per channel)
+  get template_assignments() {
+    return this.scoped_client.template_assignments;
   }
 
   // Messaging Channels
@@ -2437,6 +2455,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_segment_members() {
     return this.scoped_client.crm_segment_members;
+  }
+
+  get crm_segment_member_events() {
+    return this.scoped_client.crm_segment_member_events;
   }
 
   get crm_segments() {

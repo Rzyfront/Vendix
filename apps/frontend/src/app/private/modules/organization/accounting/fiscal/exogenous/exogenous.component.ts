@@ -29,6 +29,7 @@ import {
 } from '../../../../store/exogenous/interfaces/exogenous.interface';
 import { OrgExogenousService } from './services/org-exogenous.service';
 import { ExogenousPreviewComponent } from '../../../../store/exogenous/preview/exogenous-preview.component';
+import { ExogenousConfigEditorComponent } from '../../../../store/exogenous/config/exogenous-config-editor.component';
 
 interface ExogenousFormat {
   readonly code: string;
@@ -52,6 +53,7 @@ interface ExogenousFormat {
     ResponsiveDataViewComponent,
     StatsComponent,
     ExogenousPreviewComponent,
+    ExogenousConfigEditorComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -158,12 +160,16 @@ interface ExogenousFormat {
           </app-button>
         </div>
         <p class="mt-3 text-sm text-text-secondary">
-          1005, 1006, 1008 y 1009 están bloqueados: {{ blockedNotice }}
+          Generar 1005, 1006, 1008 y 1009 está bloqueado (los reportes ya generados se pueden descargar): {{ blockedNotice }}
         </p>
       </app-card>
 
       <!-- FF2 (RF3.1): vista previa del motor nuevo desde el libro -->
-      <app-exogenous-preview scope="organization" [storeId]="storeId()" />
+      <!-- FF3 (QUI-1110): configurador por año -->
+      <app-exogenous-config-editor scope="organization" [storeId]="storeId()"
+        (changed)="onConfigChanged()" />
+
+      <app-exogenous-preview scope="organization" [storeId]="storeId()" [reloadToken]="configChanges()" />
 
       <app-card [responsive]="true" [padding]="false" class="mt-3 block">
         <div
@@ -201,6 +207,12 @@ interface ExogenousFormat {
   `,
 })
 export class OrgExogenousComponent {
+  /** FF3: sube cuando el configurador guarda; la vista previa recarga sus formatos. */
+  readonly configChanges = signal(0);
+
+  onConfigChanged(): void {
+    this.configChanges.update((n) => n + 1);
+  }
   private readonly service = inject(OrgExogenousService);
   private readonly errors = inject(ApiErrorService);
   private readonly currencyService = inject(CurrencyFormatService);
@@ -254,9 +266,9 @@ export class OrgExogenousComponent {
       icon: 'download',
       variant: 'primary',
       action: (report: ExogenousReport) => this.download(report),
+      // QUI-1139: an existing report always downloads, even for blocked formats.
       show: (report: ExogenousReport) =>
-        ['generated', 'validated', 'submitted'].includes(report.status) &&
-        !isExogenousFormatBlocked(report.format_code),
+        ['generated', 'validated', 'submitted'].includes(report.status),
     },
     {
       label: 'Marcar enviado',
@@ -432,6 +444,8 @@ export class OrgExogenousComponent {
         next: (res) => {
           const url = res?.data?.download_url;
           if (url) {
+            const legacy = res?.data?.legacy_format_notice;
+            if (legacy) this.draftNotice.set(legacy);
             window.open(url, '_blank');
           } else {
             this.actionError.set('No se pudo obtener el enlace de descarga.');

@@ -12,6 +12,7 @@ import { SEGMENT_FILTER_VERSION } from './segment-filter.compiler';
 import {
   CreateCrmSegmentDto,
   CrmSegmentCustomersQueryDto,
+  FreezeCrmSegmentDto,
   UpdateCrmSegmentDto,
 } from './dto/crm-segments.dto';
 
@@ -52,6 +53,11 @@ export class CrmSegmentsService {
       this.query.page(segment, 1, SEGMENT_PREVIEW_SAMPLE),
     ]);
     return { count, sample, filter: segment.filter };
+  }
+
+  /** Cities offered by the guided `city` condition. */
+  cities() {
+    return this.query.cities();
   }
 
   async create(dto: CreateCrmSegmentDto) {
@@ -111,6 +117,51 @@ export class CrmSegmentsService {
     return this.findOrFail(id);
   }
 
+  /**
+   * Freezes a segment: a new manual segment with exactly the customers the
+   * original has right now (rules ∪ manual members). Later changes to the
+   * original or to the customers never move the copy.
+   */
+  async freeze(id: number, dto: FreezeCrmSegmentDto) {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_SEGMENT_002);
+    const saved = await this.findOrFail(id);
+    const members = await this.query.memberIds(await this.query.resolveSaved(saved));
+    const now = new Date();
+    try {
+      // The tx client is unscoped: every write names the store explicitly.
+      return await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const segment = await tx.crm_segments.create({
+          data: {
+            store_id: viewer.store_id,
+            name: dto.name.trim(),
+            description: dto.description?.trim() || null,
+            filter: MANUAL_SEGMENT_FILTER as unknown as Prisma.InputJsonValue,
+            filter_version: SEGMENT_FILTER_VERSION,
+            is_dynamic: false,
+            last_count: members.length,
+            last_counted_at: now,
+            created_by_user_id: viewer.user_id,
+          },
+          select: SEGMENT_SELECT,
+        });
+        for (let i = 0; i < members.length; i += FREEZE_CHUNK) {
+          await tx.crm_segment_members.createMany({
+            data: members.slice(i, i + FREEZE_CHUNK).map((customerId) => ({
+              store_id: viewer.store_id,
+              segment_id: segment.id,
+              customer_id: customerId,
+              created_by_user_id: viewer.user_id,
+            })),
+            skipDuplicates: true,
+          });
+        }
+        return segment;
+      }, FREEZE_TX_OPTIONS);
+    } catch (error) {
+      throw this.mapUnique(error);
+    }
+  }
+
   /** Campaigns keep their history: `crm_campaigns.segment_id` is `SET NULL`. */
   async remove(id: number) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_SEGMENT_002);
@@ -166,6 +217,11 @@ export class CrmSegmentsService {
     return error;
   }
 }
+
+/** Member rows written per statement when freezing a large segment. */
+/** Large segments take many chunks: the 5 s interactive default is too short. */
+const FREEZE_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 };
+const FREEZE_CHUNK = 1000;
 
 const SEGMENT_SELECT = {
   id: true,

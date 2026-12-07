@@ -35,7 +35,7 @@ import {
         </div>
         <div>
           <h2 class="ai-summary-title">Resumen IA del Cierre</h2>
-          <p class="ai-summary-subtitle">Analisis generado por inteligencia artificial · Solo lectura</p>
+          <p class="ai-summary-subtitle">Análisis generado por inteligencia artificial · Solo lectura</p>
         </div>
       </div>
 
@@ -62,7 +62,7 @@ import {
           @if (status() === 'done') {
             <div class="ai-saved-indicator">
               <app-icon name="check-circle" [size]="14"></app-icon>
-              Resumen guardado automaticamente
+              Resumen guardado automáticamente
             </div>
           }
         }

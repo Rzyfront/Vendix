@@ -419,6 +419,15 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   track_non_cash_payments?: boolean;
+
+  /**
+   * QUI-1171 — «Cierre de caja ciego»: el cajero solo escribe el efectivo
+   * contado; el detalle va a Cajas registradoras y al correo del dueño.
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  blind_close?: boolean;
 }
 
 /**
@@ -2425,6 +2434,64 @@ export class ScheduledOrderReminderRuleDto {
   notify_customer: boolean;
 }
 
+/** QUI-1015 — what happens with the advance payment when a scheduled order is cancelled. */
+export class ScheduledOrderCancellationPolicyDto {
+  @ApiProperty({ enum: ['refund_all', 'retain_percent', 'retain_fixed', 'retain_all'], example: 'refund_all' })
+  @IsIn(['refund_all', 'retain_percent', 'retain_fixed', 'retain_all'], {
+    message: 'El modo de la política de cancelación no es válido',
+  })
+  mode: 'refund_all' | 'retain_percent' | 'retain_fixed' | 'retain_all';
+
+  @ApiProperty({ example: 30, required: false, nullable: true })
+  @ValidateIf((o) => o.mode === 'retain_percent' || (o.percent !== null && o.percent !== undefined))
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Indica el porcentaje a retener (hasta 2 decimales)' })
+  @Min(0, { message: 'El porcentaje a retener debe estar entre 0 y 100' })
+  @Max(100, { message: 'El porcentaje a retener debe estar entre 0 y 100' })
+  percent: number | null;
+
+  @ApiProperty({ example: 50000, required: false, nullable: true })
+  @ValidateIf((o) => o.mode === 'retain_fixed' || (o.fixed_amount !== null && o.fixed_amount !== undefined))
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Indica el valor fijo a retener (hasta 2 decimales)' })
+  @Min(0, { message: 'El valor fijo a retener no puede ser negativo' })
+  fixed_amount: number | null;
+
+  @ApiProperty({ example: null, required: false, nullable: true })
+  @ValidateIf((o) => o.tax_category_id !== null && o.tax_category_id !== undefined)
+  @IsInt({ message: 'El impuesto de los gastos de reserva no es válido' })
+  @Min(1, { message: 'El impuesto de los gastos de reserva no es válido' })
+  tax_category_id: number | null;
+
+  @ApiProperty({ enum: ['original_payment', 'store_credit'], required: false })
+  @IsOptional()
+  @IsIn(['original_payment', 'store_credit'], {
+    message: 'El destino de lo que no se retiene no es válido',
+  })
+  refund_destination?: 'original_payment' | 'store_credit';
+
+  @ApiProperty({ example: 24, required: false, nullable: true })
+  @ValidateIf((o) => o.retain_within_hours !== null && o.retain_within_hours !== undefined)
+  @IsInt({ message: 'Las horas de anticipación deben ser un número entero' })
+  @Min(1, { message: 'Las horas de anticipación deben estar entre 1 y 720' })
+  @Max(720, { message: 'Las horas de anticipación deben estar entre 1 y 720' })
+  retain_within_hours?: number | null;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  show_on_ticket?: boolean;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  show_online?: boolean;
+
+  @ApiProperty({ required: false, nullable: true })
+  @ValidateIf((o) => o.customer_notice !== null && o.customer_notice !== undefined)
+  @IsString()
+  @MaxLength(500, { message: 'El texto de la política admite hasta 500 caracteres' })
+  customer_notice?: string | null;
+}
+
 /** Espejo de `store_settings.settings.scheduled_orders`. Se edita como un todo. */
 export class ScheduledOrdersSettingsDto {
   @ApiProperty({ example: false, required: false })
@@ -2490,6 +2557,12 @@ export class ScheduledOrdersSettingsDto {
   @ValidateNested({ each: true })
   @Type(() => ScheduledOrderReminderRuleDto)
   reminders?: ScheduledOrderReminderRuleDto[];
+
+  @ApiProperty({ type: ScheduledOrderCancellationPolicyDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ScheduledOrderCancellationPolicyDto)
+  cancellation_policy?: ScheduledOrderCancellationPolicyDto;
 }
 
 /** Regla de recordatorio de cuota a crédito: N días antes del vencimiento. */

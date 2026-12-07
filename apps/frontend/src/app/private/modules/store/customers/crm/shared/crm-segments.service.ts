@@ -4,6 +4,9 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
   CampaignContentInput,
+  CampaignCoupon,
+  CampaignEmailTemplate,
+  CampaignTestEmailResult,
   CampaignEstimate,
   CampaignRecipientStatus,
   CampaignRecipientsPage,
@@ -14,11 +17,15 @@ import {
   CrmCampaignDetail,
   CrmCampaignWithEstimate,
   CrmSegment,
+  LaunchCrmCampaign,
   SaveCrmSegment,
   SaveManualCrmSegment,
   SegmentCustomer,
   SegmentCustomersPage,
   SegmentGroup,
+  SegmentMembersAddResult,
+  SegmentMembersImportResult,
+  SegmentMembersRemoveResult,
   SegmentPreview,
 } from './crm-segments.interface';
 
@@ -73,6 +80,13 @@ export class CrmSegmentsService {
       .pipe(map((r) => r.data));
   }
 
+  /** Cities of the store customers, for the guided «Vive en» condition. */
+  segmentCities(): Observable<string[]> {
+    return this.http
+      .get<ApiResponse<string[]>>(`${this.segmentsUrl}/options/cities`)
+      .pipe(map((r) => r.data));
+  }
+
   previewSegment(filter: SegmentGroup): Observable<SegmentPreview> {
     return this.http
       .post<ApiResponse<SegmentPreview>>(`${this.segmentsUrl}/preview`, { filter })
@@ -108,6 +122,40 @@ export class CrmSegmentsService {
       .pipe(map(toPage));
   }
 
+  /** Adds customers by hand (at most 500 per call). */
+  addSegmentMembers(id: number, customerIds: number[]): Observable<SegmentMembersAddResult> {
+    return this.http
+      .post<ApiResponse<SegmentMembersAddResult>>(`${this.segmentsUrl}/${id}/members`, {
+        customer_ids: customerIds,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Removes the manual membership of customers; rules are not touched. */
+  removeSegmentMembers(id: number, customerIds: number[]): Observable<SegmentMembersRemoveResult> {
+    return this.http
+      .post<ApiResponse<SegmentMembersRemoveResult>>(`${this.segmentsUrl}/${id}/members/remove`, {
+        customer_ids: customerIds,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Adds the customers whose email, document or phone is in `identifiers`. */
+  importSegmentMembers(id: number, identifiers: string[]): Observable<SegmentMembersImportResult> {
+    return this.http
+      .post<ApiResponse<SegmentMembersImportResult>>(`${this.segmentsUrl}/${id}/members/import`, {
+        identifiers,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** A new manual segment with exactly the members the segment has now. */
+  freezeSegment(id: number, body: { name: string; description?: string | null }): Observable<CrmSegment> {
+    return this.http
+      .post<ApiResponse<CrmSegment>>(`${this.segmentsUrl}/${id}/freeze`, body)
+      .pipe(map((r) => r.data));
+  }
+
   // ── Campaigns ─────────────────────────────────────────────
   estimateCampaign(body: CampaignContentInput): Observable<CampaignEstimate> {
     return this.http
@@ -115,7 +163,43 @@ export class CrmSegmentsService {
       .pipe(map((r) => r.data));
   }
 
-  campaigns(query: { page?: number; limit?: number }): Observable<CampaignsPage> {
+  /** Active library templates an email campaign can send. */
+  emailTemplates(): Observable<CampaignEmailTemplate[]> {
+    return this.http
+      .get<ApiResponse<CampaignEmailTemplate[]>>(`${environment.apiUrl}/store/email-template-library`)
+      .pipe(map((r) => (r.data ?? []).filter((template) => template.is_active)));
+  }
+
+  /** Active coupons of the store, for the `{{promotion.*}}` tokens (QUI-1131). */
+  activeCoupons(): Observable<CampaignCoupon[]> {
+    return this.http
+      .get<ApiResponse<Array<{ id: number; code: string; name: string; is_active: boolean }>>>(
+        `${environment.apiUrl}/store/coupons`,
+        { params: { is_active: 'true', limit: '100', sort_by: 'created_at', sort_order: 'desc' } },
+      )
+      .pipe(
+        map((r) =>
+          (r.data ?? [])
+            .filter((coupon) => coupon.is_active)
+            .map(({ id, code, name }) => ({ id, code, name })),
+        ),
+      );
+  }
+
+  /** Sends the template, with sample data, to the current user. */
+  sendCampaignTestEmail(emailTemplateId: number): Observable<CampaignTestEmailResult> {
+    return this.http
+      .post<ApiResponse<CampaignTestEmailResult>>(`${this.campaignsUrl}/test-email`, {
+        email_template_id: emailTemplateId,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  campaigns(query: {
+    page?: number;
+    limit?: number;
+    kind?: 'all' | 'prepared' | 'sends';
+  }): Observable<CampaignsPage> {
     return this.http
       .get<ApiResponse<CrmCampaign[]>>(this.campaignsUrl, { params: toParams(query) })
       .pipe(map(toPage));
@@ -144,6 +228,22 @@ export class CrmSegmentsService {
       .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/send`, {
         confirm_estimated_cost: confirmEstimatedCost,
       })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Summary of launching a prepared campaign to these segments. */
+  estimateLaunch(id: number, segmentIds: number[]): Observable<CampaignEstimate> {
+    return this.http
+      .post<ApiResponse<CampaignEstimate>>(`${this.campaignsUrl}/${id}/launch/estimate`, {
+        segment_ids: segmentIds,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Launches a prepared campaign; returns the new send. */
+  launchCampaign(id: number, body: LaunchCrmCampaign): Observable<CrmCampaignDetail> {
+    return this.http
+      .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/launch`, body)
       .pipe(map((r) => r.data));
   }
 

@@ -94,7 +94,7 @@ describe('ERROR_MESSAGES — SUBSCRIPTION_011 (plan retired from catalog)', () =
     const copy = (ERROR_MESSAGES['SUBSCRIPTION_011'] ?? '').toLowerCase();
 
     expect(copy).toContain('retirado');
-    expect(copy).toContain('catalogo');
+    expect(copy).toContain('catálogo');
     expect(copy).toContain('vigente');
   });
 
@@ -191,13 +191,13 @@ describe('ERROR_MESSAGES — CASH_REGISTER_DISABLE_001 (caja con sesiones abiert
 describe('ERROR_MESSAGES — real unpaid-balance codes stay untouched', () => {
   it('SUBSCRIPTION_008 keeps its unpaid-balance copy', () => {
     expect(ERROR_MESSAGES['SUBSCRIPTION_008']).toBe(
-      'Suscripcion suspendida por falta de pago.',
+      'Suscripción suspendida por falta de pago.',
     );
   });
 
   it('SUBSCRIPTION_009 keeps its unpaid-balance copy', () => {
     expect(ERROR_MESSAGES['SUBSCRIPTION_009']).toBe(
-      'Suscripcion bloqueada. Regulariza tu pago para continuar.',
+      'Suscripción bloqueada. Regulariza tu pago para continuar.',
     );
   });
 

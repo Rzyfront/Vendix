@@ -77,6 +77,16 @@ function describeProductType(value: unknown): string {
   return BULK_EDIT_PRODUCT_TYPE_LABELS[key] ?? String(value ?? '—');
 }
 
+/**
+ * QUI-1097 — «Archivado» = eliminado: la edición masiva no lo lista ni lo
+ * ofrece como filtro (igual que el listado de productos).
+ */
+export const BULK_SELECTION_STATE_OPTIONS: SelectorOption[] = [
+  { value: '', label: 'Todos los estados' },
+  { value: ProductState.ACTIVE, label: 'Activo' },
+  { value: ProductState.INACTIVE, label: 'Inactivo' },
+];
+
 @Component({
   selector: 'app-bulk-selection-panel',
   standalone: true,
@@ -141,12 +151,7 @@ export class BulkSelectionPanelComponent {
     product_type: new FormControl<string>('', { nonNullable: true }),
   });
 
-  readonly stateOptions: SelectorOption[] = [
-    { value: '', label: 'Todos los estados' },
-    { value: ProductState.ACTIVE, label: 'Activo' },
-    { value: ProductState.INACTIVE, label: 'Inactivo' },
-    { value: ProductState.ARCHIVED, label: 'Archivado' },
-  ];
+  readonly stateOptions = BULK_SELECTION_STATE_OPTIONS;
 
   readonly typeOptions: SelectorOption[] = [
     { value: '', label: 'Todos los tipos' },

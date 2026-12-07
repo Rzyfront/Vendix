@@ -28,6 +28,7 @@ import { extractApiError } from '../../../../shared/utils/http-error.util';
 import { downloadBlob } from '../../../../shared/utils/download-blob.util';
 import { ExogenousValidationPanelComponent } from './components/exogenous-validation-panel.component';
 import { ExogenousPreviewComponent } from './preview/exogenous-preview.component';
+import { ExogenousConfigEditorComponent } from './config/exogenous-config-editor.component';
 
 @Component({
   selector: 'app-exogenous',
@@ -39,6 +40,7 @@ import { ExogenousPreviewComponent } from './preview/exogenous-preview.component
     ResponsiveDataViewComponent,
     ExogenousValidationPanelComponent,
     ExogenousPreviewComponent,
+    ExogenousConfigEditorComponent,
   ],
   template: `
     <div class="w-full">
@@ -102,7 +104,7 @@ import { ExogenousPreviewComponent } from './preview/exogenous-preview.component
           </button>
         </div>
         <p class="mt-3 text-sm text-text-secondary">
-          1005, 1006, 1008 y 1009 están bloqueados: {{ blockedNotice }}
+          Generar 1005, 1006, 1008 y 1009 está bloqueado (los reportes ya generados se pueden descargar): {{ blockedNotice }}
         </p>
       </div>
 
@@ -110,7 +112,10 @@ import { ExogenousPreviewComponent } from './preview/exogenous-preview.component
       <app-exogenous-validation-panel [validation]="validation()"></app-exogenous-validation-panel>
 
       <!-- FF2 (RF3.1): vista previa del motor nuevo desde el libro -->
-      <app-exogenous-preview scope="store" />
+      <!-- FF3 (QUI-1110): configurador por año -->
+      <app-exogenous-config-editor scope="store" (changed)="onConfigChanged()" />
+
+      <app-exogenous-preview scope="store" [reloadToken]="configChanges()" />
 
       <!-- Reports List -->
       <div class="bg-[var(--color-surface)] rounded-lg shadow mt-4">
@@ -131,6 +136,12 @@ import { ExogenousPreviewComponent } from './preview/exogenous-preview.component
   `,
 })
 export class ExogenousComponent {
+  /** FF3: sube cuando el configurador guarda; la vista previa recarga sus formatos. */
+  readonly configChanges = signal(0);
+
+  onConfigChanged(): void {
+    this.configChanges.update((n) => n + 1);
+  }
   private service = inject(ExogenousService);
   private currencyService = inject(CurrencyFormatService);
   private toastService = inject(ToastService);
@@ -245,8 +256,8 @@ export class ExogenousComponent {
       icon: 'download',
       variant: 'primary',
       action: (report: ExogenousReport) => this.download(report),
-      show: (report: ExogenousReport) =>
-        this.downloadableStatuses.includes(report.status) && !isExogenousFormatBlocked(report.format_code),
+      // QUI-1139: an existing report always downloads, even for blocked formats.
+      show: (report: ExogenousReport) => this.downloadableStatuses.includes(report.status),
     },
     {
       label: 'Marcar enviado',
@@ -355,6 +366,7 @@ export class ExogenousComponent {
         next: (res: any) => {
           const data: ExogenousDownloadResult | null = res.data || null;
           if (data?.download_url) {
+            if (data.legacy_format_notice) this.draftNotice.set(data.legacy_format_notice);
             window.open(data.download_url, '_blank');
           } else {
             this.toastService.show({ variant: 'error', description: 'No se pudo obtener el enlace de descarga' });

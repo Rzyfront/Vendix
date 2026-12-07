@@ -149,4 +149,59 @@ describe('ScheduledOrdersSettingsForm', () => {
       expect(options).toEqual([{ enabled: false, allow_online: false }]);
     });
   });
+  // QUI-1015 — el ajuste se guarda en cada cambio: elegir un modo con valor no
+  // puede mandar un vacío que el servidor rechaza.
+  it('elegir «Retener un porcentaje» guarda la política con 0 % y sin tocar las demás claves', () => {
+    const { component, emitted } = build();
+
+    component.onCancellationModeChange('retain_percent');
+
+    expect(emitted.length).toBe(1);
+    expect(emitted[0].cancellation_policy).toEqual({
+      mode: 'retain_percent',
+      percent: 0,
+      fixed_amount: null,
+      tax_category_id: null,
+      refund_destination: 'original_payment',
+      retain_within_hours: null,
+      show_on_ticket: false,
+      show_online: false,
+      customer_notice: null,
+    });
+    expect(emitted[0].max_days_ahead).toBe(60);
+  });
+
+  it('«Dejar como saldo a favor» y la regla de horas se guardan en la política', () => {
+    const { component, emitted } = build();
+
+    component.onRefundDestinationChange('store_credit');
+    expect(emitted[0].cancellation_policy?.refund_destination).toBe('store_credit');
+
+    component.onRetainWithinHoursChange('24');
+    expect(emitted[1].cancellation_policy?.retain_within_hours).toBe(24);
+    component.onRetainWithinHoursChange('');
+    expect(emitted[2].cancellation_policy?.retain_within_hours).toBeNull();
+    component.onRetainWithinHoursChange('2.5');
+    expect(emitted.length).toBe(3); // ni decimales ni fuera de rango se guardan
+  });
+
+  it('mostrar la política en ticket y tienda en línea y su texto se guardan', () => {
+    const { component, emitted } = build();
+
+    component.onPolicyFlagChange('show_on_ticket', true);
+    component.onPolicyFlagChange('show_online', true);
+    component.onCustomerNoticeChange('  ');
+    expect(emitted[0].cancellation_policy?.show_on_ticket).toBeTrue();
+    expect(emitted[1].cancellation_policy?.show_online).toBeTrue();
+    expect(emitted[2].cancellation_policy?.customer_notice).toBeNull();
+  });
+
+  it('un guardado sin política se lee como «Devolver todo» (sin cambios para la tienda)', () => {
+    const { component } = build();
+
+    expect(component.cancellationPolicy().mode).toBe('refund_all');
+    expect(component.retainsAdvance()).toBeFalse();
+    expect(component.policyActive()).toBeFalse();
+    expect(component.cancellationPolicy().refund_destination).toBe('original_payment');
+  });
 });

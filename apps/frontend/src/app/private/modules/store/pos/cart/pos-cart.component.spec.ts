@@ -38,7 +38,11 @@ function loose<T extends object>(base: Record<string, unknown>): T {
   }) as unknown as T;
 }
 
-function docenaLine(quantity: number, legacy = false): CartItem {
+function docenaLine(
+  quantity: number,
+  legacy = false,
+  stock?: number,
+): CartItem {
   return {
     id: 'line-huevos',
     itemType: 'product',
@@ -47,8 +51,8 @@ function docenaLine(quantity: number, legacy = false): CartItem {
       name: 'Huevos AA',
       price: 600,
       final_price: 600,
-      stock: 500,
-      track_inventory: false,
+      stock: stock ?? 500,
+      track_inventory: stock != null,
     } as unknown as CartItem['product'],
     quantity,
     unitPrice: 600,
@@ -138,9 +142,13 @@ describe('PosCartComponent · línea de caja/docena (QUI-1080 r4, 29A)', () => {
     totalItems: 24,
   };
 
-  async function mount(quantity: number, legacy = false): Promise<void> {
+  async function mount(
+    quantity: number,
+    legacy = false,
+    stock?: number,
+  ): Promise<void> {
     cartState = signal<CartState>({
-      items: [docenaLine(quantity, legacy)],
+      items: [docenaLine(quantity, legacy, stock)],
       customer: null,
       notes: '',
       internalNotes: '',
@@ -174,6 +182,8 @@ describe('PosCartComponent · línea de caja/docena (QUI-1080 r4, 29A)', () => {
           updateCartItem,
           getPromotionTierProgress: () => [],
           getCurrentState: () => cartState(),
+          allowNegativeStock: () => false,
+          getOversellWarningForItem: () => null,
         }),
         { showManualWeightModal },
       ),
@@ -251,6 +261,42 @@ describe('PosCartComponent · línea de caja/docena (QUI-1080 r4, 29A)', () => {
     expect(stepperInput().value).toBe('2');
     expect(label()).toBe('2 docena');
     expect(editButton()).not.toBeNull();
+  });
+
+  // QUI-1148 — con menos piezas que una docena el tope no puede quedar en 0.
+  it('QUI-1148: con 8 piezas en stock el tope de la docena es 1, no 0, y salir del campo no borra la línea', async () => {
+    await mount(12, false, 8);
+    const cmp = fixture.componentInstance;
+    const line = cartState().items[0];
+    expect(cmp.getSaleUnitMax(line)).toBe(1);
+    expect(stepperInput().value).toBe('1');
+    expect(plus().disabled).toBeTrue();
+    stepperInput().dispatchEvent(new Event('blur'));
+    await fixture.whenStable();
+    expect(updateCartItem).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1148: con 24 piezas en stock el tope de la docena es 2', async () => {
+    await mount(12, false, 24);
+    expect(fixture.componentInstance.getSaleUnitMax(cartState().items[0])).toBe(2);
+  });
+
+  it('QUI-1148: la reedición le pasa al modal las piezas disponibles', async () => {
+    await mount(12, false, 8);
+    editButton()!.click();
+    await fixture.whenStable();
+    expect(showManualWeightModal).toHaveBeenCalledWith(
+      jasmine.objectContaining({ availableStock: 8 }),
+    );
+  });
+
+  it('QUI-1148: sin inventario controlado no hay tope de piezas para el modal', async () => {
+    await mount(24);
+    editButton()!.click();
+    await fixture.whenStable();
+    expect(showManualWeightModal).toHaveBeenCalledWith(
+      jasmine.objectContaining({ availableStock: null }),
+    );
   });
 });
 

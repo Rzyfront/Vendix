@@ -47,6 +47,8 @@
       backRoute="/admin/orders"
       [badgeText]="headerBadgeText()"
       [badgeColor]="headerBadgeColor()"
+      [badgeVariant]="headerBadgeVariant()"
+      badgeIcon="receipt"
       [backQueryParams]="listReturnQuery()"
       [actions]="headerActions()"
       (actionClicked)="onHeaderAction($event)"
@@ -310,42 +312,48 @@
             </button>
           }
           <!-- Estado de producción de la orden (antes, barra dentro de
-               «Ítems de la Orden»). Desde sm va en esta fila; en celular la
-               fila no tiene espacio y va como segunda línea de la franja. -->
+               «Ítems de la Orden»). QUI-1014: píldora del badge compartido con
+               la escala única de estados (pendiente neutro, en producción
+               ámbar, finalizada verde), igual que el KDS, la agenda y
+               Producción; ya no pinta el texto con el color de marca. -->
           @if (productionStatusLabel(); as productionLabel) {
             <span class="hidden sm:block w-px h-3.5 bg-border"></span>
             <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="hidden sm:inline-block">
               <span
-                class="flex items-center gap-1.5 font-medium whitespace-nowrap"
-                [class.text-primary]="orderData.production_status === 'completed'"
-                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                class="inline-flex"
                 data-testid="production-status"
+                [attr.data-variant]="orderProductionVariant()"
               >
-                <app-icon
-                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                  size="14"
-                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
-                ></app-icon>
-                <span>{{ productionLabel }}</span>
+                <app-badge [variant]="orderProductionVariant()" size="sm">
+                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
+                    <app-icon
+                      [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                      [size]="12"
+                    ></app-icon>
+                    {{ productionLabel }}
+                  </span>
+                </app-badge>
               </span>
             </app-tooltip>
           }
-          <!-- Celular (ronda 3): en la misma línea, solo icono + estado. -->
+          <!-- Celular (ronda 3): en la misma línea, la misma píldora. -->
           @if (productionStatusLabel(); as productionLabel) {
             <span class="sm:hidden w-px h-3.5 bg-border shrink-0"></span>
             <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="sm:hidden shrink-0">
               <span
-                class="flex items-center gap-1 font-medium whitespace-nowrap"
-                [class.text-primary]="orderData.production_status === 'completed'"
-                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                class="inline-flex"
                 data-testid="production-status-mobile"
+                [attr.data-variant]="orderProductionVariant()"
               >
-                <app-icon
-                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                  size="14"
-                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
-                ></app-icon>
-                <span>{{ productionLabel }}</span>
+                <app-badge [variant]="orderProductionVariant()" size="sm">
+                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
+                    <app-icon
+                      [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                      [size]="12"
+                    ></app-icon>
+                    {{ productionLabel }}
+                  </span>
+                </app-badge>
               </span>
             </app-tooltip>
           }
@@ -372,6 +380,21 @@
                 <span class="text-[10px] text-text-secondary">({{ tableSession()?.table?.zone }})</span>
               }
             </div>
+          }
+          <!-- QUI-578: la orden saltó la máquina de estados por el carril
+               forzado; el tooltip dice de qué a qué, quién, cuándo y por qué. -->
+          @if (forcedTransitionHint(); as forcedHint) {
+            <span class="w-px h-3.5 bg-border shrink-0"></span>
+            <app-tooltip [content]="forcedHint" color="default" size="sm" class="shrink-0">
+              <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-forced-state">
+                <app-badge variant="warning" size="sm">
+                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
+                    <app-icon name="triangle-alert" [size]="12" />
+                    Estado forzado
+                  </span>
+                </app-badge>
+              </span>
+            </app-tooltip>
           }
           @if (isCreditOrder()) {
             <span class="w-px h-3.5 bg-border"></span>
@@ -426,8 +449,8 @@
                   <app-icon name="user-check" size="18"></app-icon>
                 </span>
                 <div class="min-w-0">
-                  <h3><span class="hidden sm:inline">Informacion del Cliente</span><span class="sm:hidden">Información del Cliente</span></h3>
-                  <p><span class="hidden sm:inline">Contacto, entrega y facturacion de esta orden</span><span class="sm:hidden">Contacto y entrega</span></p>
+                  <h3><span class="hidden sm:inline">Información del Cliente</span><span class="sm:hidden">Información del Cliente</span></h3>
+                  <p><span class="hidden sm:inline">Contacto, entrega y facturación de esta orden</span><span class="sm:hidden">Contacto y entrega</span></p>
                 </div>
               </div>
               <div class="customer-card-header-actions">
@@ -524,8 +547,35 @@
                         <app-icon name="phone" size="13"></app-icon>
                       </span>
                       <span class="customer-contact-copy">
-                        <strong>Sin telefono registrado</strong>
+                        <strong>Sin teléfono registrado</strong>
                       </span>
+                    </div>
+                  }
+
+                  @if (guestContact(); as typed) {
+                    <div class="guest-contact-block" data-testid="guest-contact-block">
+                      <div class="guest-contact-head">
+                        <span class="customer-contact-icon">
+                          <app-icon name="user" size="13"></app-icon>
+                        </span>
+                        <span class="guest-contact-title">Contacto escrito</span>
+                        @if (typed.differences.length) {
+                          <app-tooltip size="sm" position="top" [content]="guestContactDiffTooltip()">
+                            <span class="guest-contact-pill" tabindex="0">Difiere de la ficha</span>
+                          </app-tooltip>
+                        }
+                        @if (typed.invoices_to_final_consumer) {
+                          <app-tooltip size="sm" position="top" content="Compra sin sesión: la factura sale a Consumidor Final, salvo que el comprador pida la suya con el enlace «Datos de factura». Estos datos son solo de contacto.">
+                            <span class="guest-contact-pill is-info" tabindex="0" data-testid="guest-final-consumer-pill">Factura a Consumidor Final</span>
+                          </app-tooltip>
+                        }
+                      </div>
+                      <div class="guest-contact-values">
+                        @if (typed.name) { <span>{{ typed.name }}</span> }
+                        @if (typed.phone) { <span>{{ typed.phone }}</span> }
+                        @if (typed.email) { <span>{{ typed.email }}</span> }
+                        @if (typed.document) { <span>{{ typed.document }}</span> }
+                      </div>
                     </div>
                   }
                 </div>
@@ -539,7 +589,7 @@
                       <app-icon name="truck" size="16"></app-icon>
                     </span>
                     <div>
-                      <h3>Direccion de Entrega</h3>
+                      <h3>Dirección de Entrega</h3>
                     </div>
                   </div>
                   @if (
@@ -635,7 +685,7 @@
                       <app-icon name="file-text" size="16"></app-icon>
                     </span>
                     <div>
-                      <h3>Direccion de Facturacion</h3>
+                      <h3>Dirección de Facturación</h3>
                     </div>
                   </div>
                   @if (
@@ -901,6 +951,18 @@
             [timezone]="settingsFacade.timezone()"
           />
 
+          @if (showScheduleExistingModal()) {
+            <app-schedule-existing-order-modal
+              [orderId]="orderData.id"
+              [orderNumber]="orderData.order_number"
+              [deliveryType]="orderData.delivery_type"
+              [saleClosed]="orderData.state === 'finished'"
+              [kitchenActive]="scheduleExistingKitchenActive()"
+              (closed)="showScheduleExistingModal.set(false)"
+              (scheduled)="onExistingOrderScheduled()"
+            />
+          }
+
           <!-- 2. ÍTEMS DE LA ORDEN (rediseño items-orden-stitch): tabla
                Producto | Cocina/Estado | Subtotal | Acciones. Todas las
                acciones del ítem viven en el menú «…» (`itemMenu`), con las
@@ -948,6 +1010,19 @@
               </div>
 
               <div class="oi-header-actions flex flex-wrap items-center justify-end gap-2" data-testid="order-items-header-actions">
+                @if (canScheduleExistingOrder()) {
+                  <app-tooltip content="Programa la fecha y hora de entrega de esta venta" color="default" size="sm">
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      (clicked)="openScheduleExistingOrder()"
+                      data-testid="schedule-existing-order"
+                    >
+                      <app-icon slot="icon" name="calendar-plus" [size]="14" />
+                      Programar entrega
+                    </app-button>
+                  </app-tooltip>
+                }
                 @if (canSendScheduledToKitchen()) {
                   <app-tooltip content="Envía a cocina los platos de este pedido programado" color="default" size="sm">
                     <app-button
@@ -1558,7 +1633,7 @@
                     class="text-xs font-bold text-amber-800 uppercase tracking-wider mb-2 flex items-center gap-2"
                   >
                     <app-icon name="package" size="14" class="text-amber-700" title="Método de envío"></app-icon>
-                    Asignar Metodo de Envio
+                    Asignar Método de Envío
                   </h3>
 
                   @if (!showShippingMethodCard()) {
@@ -1570,7 +1645,7 @@
                       customClasses="!bg-amber-600 hover:!bg-amber-700"
                     >
                       <app-icon slot="icon" name="package" size="16"></app-icon>
-                      Seleccionar Metodo
+                      Seleccionar Método
                     </app-button>
                   } @else {
                     @if (isLoadingShippingMethods()) {
@@ -1653,7 +1728,7 @@
 
                       @if (manualCostOverride()) {
                         <div class="mb-3" [formGroup]="shippingAssignForm">
-                          <label class="block text-xs font-bold text-amber-800 mb-1">Costo de envio</label>
+                          <label class="block text-xs font-bold text-amber-800 mb-1">Costo de envío</label>
                           <input
                             type="number"
                             formControlName="shipping_cost"
@@ -1673,7 +1748,7 @@
                         [fullWidth]="true"
                         (clicked)="skipShippingAssignment()"
                       >
-                        Continuar sin metodo
+                        Continuar sin método
                       </app-button>
                       @if (selectedShippingMethodId()) {
                         <app-button
@@ -1705,7 +1780,7 @@
                         class="text-primary-600"
                         title="Información de envío"
                       ></app-icon>
-                      Informacion de Envio
+                      Información de Envío
                     </h3>
                     <div class="flex flex-col items-end gap-1.5 flex-shrink-0">
                       @if (canEditShipping() && !showShippingAssignment() && !showShippingMethodCard()) {
@@ -1732,7 +1807,7 @@
                   </div>
                   <div class="space-y-1.5 text-sm">
                     <div class="flex items-center gap-2">
-                      <span class="text-text-secondary font-medium">Metodo:</span>
+                      <span class="text-text-secondary font-medium">Método:</span>
                       <span class="font-semibold text-gray-900">{{ info.name }}</span>
                       <span
                         class="text-xs px-1.5 py-0.5 rounded font-medium"
@@ -1758,7 +1833,7 @@
                     @if (info.minDays && info.maxDays) {
                       <div class="flex items-center gap-2">
                         <span class="text-text-secondary font-medium">Entrega estimada:</span>
-                        <span class="text-gray-900">{{ info.minDays }}-{{ info.maxDays }} dias habiles</span>
+                        <span class="text-gray-900">{{ info.minDays }}-{{ info.maxDays }} días hábiles</span>
                       </div>
                     }
                   </div>
@@ -1796,7 +1871,7 @@
                     <div class="min-w-0">
                       <span
                         class="text-[10px] font-bold text-text-secondary uppercase block"
-                        >Numero de rastreo</span
+                        >Número de rastreo</span
                       >
                       <code
                         class="text-sm font-mono text-gray-900 truncate block"
@@ -1824,6 +1899,32 @@
             shadow="sm"
             [responsivePadding]="true"
           >
+            @if (isEventTimeline()) {
+              <!-- Historial de auditoría: filtro simple por tipo. -->
+              <div
+                class="flex flex-wrap gap-1.5 pt-1"
+                role="group"
+                aria-label="Filtrar historial por tipo"
+                data-testid="order-history-filters"
+              >
+                @for (f of historyFilters; track f.value) {
+                  <button
+                    type="button"
+                    class="oi-focus inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
+                    [class.bg-primary-50]="historyFilter() === f.value"
+                    [class.border-primary-300]="historyFilter() === f.value"
+                    [class.text-primary-700]="historyFilter() === f.value"
+                    [class.border-border]="historyFilter() !== f.value"
+                    [class.text-text-secondary]="historyFilter() !== f.value"
+                    [attr.aria-pressed]="historyFilter() === f.value"
+                    (click)="setHistoryFilter(f.value)"
+                  >
+                    <app-icon [name]="f.icon" [size]="12"></app-icon>
+                    {{ f.label }}
+                  </button>
+                }
+              </div>
+            }
             <app-timeline
               class="block pt-2"
               [steps]="history_timeline_steps()"
@@ -1903,6 +2004,46 @@
                             ></span>
                             Reembolso
                           </div>
+                        }
+                        @let changes = getOrderEventChanges(step.data);
+                        @if (changes.length > 0) {
+                          <!-- Historial de auditoría: «campo: X → Y» en
+                               píldoras; textos largos completos en tooltip. -->
+                          <div
+                            class="mt-2 flex flex-wrap gap-1.5"
+                            data-testid="order-history-changes"
+                          >
+                            @for (c of changes; track c.field) {
+                              <app-tooltip
+                                [content]="c.full ?? (c.label + ': ' + c.from + ' → ' + c.to)"
+                                color="default"
+                                size="sm"
+                              >
+                                <span
+                                  tabindex="0"
+                                  class="oi-focus inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-[var(--color-surface)] px-2 py-0.5 text-[11px] text-text-secondary"
+                                >
+                                  <span class="font-semibold text-gray-700">{{ c.label }}:</span>
+                                  <span class="line-through decoration-gray-400">{{ c.from }}</span>
+                                  <app-icon name="arrow-right" [size]="10"></app-icon>
+                                  <span class="font-medium text-gray-900">{{ c.to }}</span>
+                                </span>
+                              </app-tooltip>
+                            }
+                          </div>
+                        }
+                        @let reason = getOrderEventReason(step.data);
+                        @if (reason) {
+                          <app-tooltip [content]="'Motivo: ' + reason" color="default" size="sm">
+                            <span
+                              tabindex="0"
+                              class="oi-focus mt-2 inline-flex max-w-[16rem] items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] text-amber-800"
+                              data-testid="order-history-reason"
+                            >
+                              <app-icon name="info" [size]="10"></app-icon>
+                              <span class="truncate">Motivo: {{ reason }}</span>
+                            </span>
+                          </app-tooltip>
                         }
                       }
                     }
@@ -2168,6 +2309,16 @@
                         <p class="text-xs text-text-secondary">
                           {{ dispatchNoteStatusLabel(note) }}
                         </p>
+                        @if (isReplacementNote(note)) {
+                          <span
+                            class="mt-1 inline-flex items-center gap-1 rounded-full bg-[var(--color-background)] px-2 py-0.5 text-[10px] font-bold text-text-secondary"
+                            title="Envío sin cobro de los productos de una entrega parcial: no cambia los totales, pagos ni estado de esta orden."
+                            data-testid="replacement-note-pill"
+                          >
+                            <app-icon name="repeat" [size]="12" />
+                            Reposición sin cobro
+                          </span>
+                        }
                         @if (note.courier_name && note.courier_name.trim()) {
                           <p class="text-xs text-text-secondary">
                             Domiciliario: {{ note.courier_name.trim() }}
@@ -2367,7 +2518,7 @@
                   size="14"
                   class="text-blue-600"
                 ></app-icon>
-                Informacion de Envio
+                Información de Envío
               </h3>
               <div class="space-y-2 text-sm">
                 @if (flowMetadata().tracking_number) {
@@ -2410,7 +2561,7 @@
                   size="14"
                   class="text-green-600"
                 ></app-icon>
-                Informacion de Entrega
+                Información de Entrega
               </h3>
               <div class="space-y-2 text-sm">
                 @if (flowMetadata().delivered_to) {
@@ -3078,7 +3229,7 @@
                 }
               }
               <div class="flex justify-between items-center text-sm">
-                <span class="text-text-secondary">Envio</span>
+                <span class="text-text-secondary">Envío</span>
                 <span class="font-semibold text-gray-900">{{
                   orderData.shipping_cost || 0 | currency
                 }}</span>
@@ -3811,7 +3962,7 @@
         @if (shipModalConfig().showTracking) {
           <div>
             <label class="block text-sm font-bold text-gray-700 mb-1.5"
-              >Numero de Rastreo</label
+              >Número de Rastreo</label
             >
             <input
               type="text"
@@ -3931,7 +4082,7 @@
     <app-modal
       [isOpen]="showDispatchGeneratedModal()"
       (closed)="dismissDispatchGeneratedModal()"
-      title="Remision generada"
+      title="Remisión generada"
       size="sm"
     >
       <div class="p-4">
@@ -3945,10 +4096,10 @@
           ></app-icon>
           <div>
             <p class="text-sm font-bold text-emerald-800">
-              La remision se creo correctamente
+              La remisión se creó correctamente
             </p>
             <p class="text-xs text-emerald-600 mt-0.5">
-              Quedo asignada a una ruta. Puedes ver la remision o ir a la ruta.
+              Quedo asignada a una ruta. Puedes ver la remisión o ir a la ruta.
             </p>
           </div>
         </div>
@@ -3959,13 +4110,13 @@
         class="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 p-4 border-t border-border"
       >
         <app-button variant="outline" (clicked)="dismissDispatchGeneratedModal()"
-          >Seguir aqui</app-button
+          >Seguir aquí</app-button
         >
         <app-button variant="outline" (clicked)="goToGeneratedDispatchRoute()"
           >Ver ruta</app-button
         >
         <app-button variant="primary" (clicked)="goToGeneratedDispatchNote()"
-          >Ver remision</app-button
+          >Ver remisión</app-button
         >
       </div>
     </app-modal>
@@ -4120,10 +4271,10 @@
           ></app-icon>
           <div>
             <p class="text-sm font-bold text-amber-800">
-              La orden volvera al estado anterior a su cancelacion
+              La orden volverá al estado anterior a su cancelación
             </p>
             <p class="text-xs text-amber-600 mt-0.5">
-              Se re-reservara el stock. Si algun producto no tiene stock suficiente, la operacion se cancela y no se modifica la orden.
+              Se re-reservara el stock. Si algún producto no tiene stock suficiente, la operación se cancela y no se modifica la orden.
             </p>
           </div>
         </div>
@@ -4135,7 +4286,7 @@
           <textarea
             formControlName="reason"
             rows="3"
-            placeholder="Describe brevemente por que se reactiva (minimo 3 caracteres si la indicas)..."
+            placeholder="Describe brevemente por qué se reactiva (mínimo 3 caracteres si la indicas)..."
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
           ></textarea>
         </div>
@@ -4525,14 +4676,21 @@
           </div>
         }
 
+        @if (showCancelModal() && orderId) {
+          <app-order-cancel-retention
+            [orderId]="orderId"
+            (stateChange)="cancelRetention.set($event)"
+          />
+        }
+
         <div>
           <label class="block text-sm font-bold text-gray-700 mb-1.5"
-            >Razon de cancelacion *</label
+            >Razón de cancelación *</label
           >
           <textarea
             formControlName="reason"
             rows="3"
-            placeholder="Describe la razon de la cancelacion (minimo 3 caracteres)..."
+            placeholder="Describe la razón de la cancelación (mínimo 3 caracteres)..."
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
           ></textarea>
         </div>

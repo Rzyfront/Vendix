@@ -92,6 +92,23 @@ Alta antes del primer deploy que la necesite: `sudo grep -q '^VENDIX_PLATFORM_OR
 
 **Por que nunca rol `all`**: `all` arranca API + procesos de background (colas, cron, SSE) en el mismo proceso. Con dos slots, uno detenido y el otro activo, no pasa nada; pero durante la ventana de solape `all` duplicaria workers/cron y consumiria el doble de memoria. El API usa rol `api`; el trabajo de fondo vive solo en `vendix-backend-worker`.
 
+### Migraciones en tablas calientes
+
+Durante el paso 2 el slot viejo sigue atendiendo el POS contra la misma base: una migracion que bloquea una tabla caliente deja esperando ventas y asientos contables. Las reglas de SQL estan en `vendix-prisma-migrations` (Rule 8). Antes de un release cuyas migraciones toquen tablas calientes:
+
+1. Listar las migraciones nuevas del release (`git diff --name-only --diff-filter=A origin/main...origin/develop -- apps/backend/prisma/migrations`) y marcar las que crean indices sin `CONCURRENTLY`, agregan llaves o CHECK sin `NOT VALID`, cambian el tipo de una columna o alteran una tabla caliente sin `SET LOCAL lock_timeout`. Atajo: `node scripts/migration-lock-audit.mjs --base origin/main` desde `develop` actualizado.
+2. Medir el tamano real de esas tablas en produccion (solo lectura):
+
+   ```sql
+   SELECT relname, n_live_tup, pg_size_pretty(pg_total_relation_size(relid)) AS total
+   FROM pg_stat_user_tables
+   WHERE relname IN ('accounting_entries','accounting_entry_lines','orders','order_items','payments','withholding_calculations')
+   ORDER BY pg_total_relation_size(relid) DESC;
+   ```
+
+3. Si alguna marcada pasa de ~100.000 filas o ~100 MB, o hay una reescritura de tabla: desplegar en horario de poco trafico (noche Colombia) y con snapshot de RDS tomado antes.
+4. Mientras corre, vigilar bloqueos (solo lectura): `SELECT pid, wait_event_type, state, now() - query_start AS dur, left(query, 80) FROM pg_stat_activity WHERE wait_event_type = 'Lock';`. Si hay inserciones esperando mas de unos segundos, identificar que transaccion bloquea con `SELECT pid, pg_blocking_pids(pid) AS bloqueado_por, left(query, 80) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0;` y decidir sobre esa transaccion (normalmente un reporte o consulta larga: `pg_cancel_backend(<pid>)` con autorizacion), no sobre la migracion. Nunca matar la migracion a ciegas (deja P3009, ver `vendix-prisma-migrations` Rule 3); si la migracion tiene `lock_timeout` y aborta sola, se reintenta por esa misma Rule 3 cuando ya no haya bloqueo.
+
 ## Disk / Docker Cleanup
 
 Avoid blanket `docker system prune -a -f` as the default advice.

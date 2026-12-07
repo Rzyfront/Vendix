@@ -178,30 +178,43 @@ describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
     ).toMatchObject({ plan_duration_days: 2 });
   });
 
-  it('#1510 P3-2: un paquete creado con 48 h se guarda en días (2 días)', () => {
-    expect(
-      normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'hour' }),
-    ).toMatchObject({ service_duration_unit: 'day', service_duration_minutes: 2880, plan_duration_days: 2 });
+  it('QUI-1122: un paquete creado con 24 h se guarda en horas y toma 1 día', () => {
+    const dto = normalize({ service_pricing_type: 'package', service_duration_minutes: 1440, service_duration_unit: 'hour' });
+    expect(dto).toMatchObject({ service_duration_unit: 'hour', service_duration_minutes: 1440, plan_duration_days: 1 });
   });
 
-  it('#1510 P3-2: un paquete de 36 h no cambia de unidad', () => {
+  it('QUI-1122: un paquete creado con 48 h se guarda en horas y toma 2 días', () => {
+    expect(
+      normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'hour' }),
+    ).toMatchObject({ service_duration_unit: 'hour', service_duration_minutes: 2880, plan_duration_days: 2 });
+  });
+
+  it('QUI-1122: un paquete de 2880 min en minutos se guarda en minutos y toma 2 días', () => {
+    expect(
+      normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'minute' }),
+    ).toMatchObject({ service_duration_unit: 'minute', plan_duration_days: 2 });
+  });
+
+  it('QUI-1122: un paquete de 36 h no cambia de unidad', () => {
     const dto = normalize({ service_pricing_type: 'package', service_duration_minutes: 2160, service_duration_unit: 'hour' });
     expect(dto.service_duration_unit).toBe('hour');
   });
 
-  it('#1510 P3-2: renombrar un paquete viejo de 2880 min (unidad NULL, sin días) lo pasa a días y toma 2 días', () => {
+  it('QUI-1122: renombrar un paquete viejo de 2880 min (unidad NULL) no le cambia la unidad ni los días', () => {
     const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: null, plan_duration_days: null };
-    expect(normalize({ name: 'Tour' }, existing)).toMatchObject({ service_duration_unit: 'day', plan_duration_days: 2 });
-  });
-
-  it('#1510 P3-2: renombrar un paquete de 2880 min en minutos con 3 días guardados conserva los 3 días', () => {
-    const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'minute', plan_duration_days: 3 };
     const dto = normalize({ name: 'Tour' }, existing);
-    expect(dto.service_duration_unit).toBe('day');
+    expect(dto).not.toHaveProperty('service_duration_unit');
     expect(dto).not.toHaveProperty('plan_duration_days');
   });
 
-  it('#1510 P3-2: un servicio por sesión de 1440 min conserva minutos', () => {
+  it('QUI-1122: renombrar un paquete de 2880 min en minutos con 3 días guardados conserva unidad y días', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'minute', plan_duration_days: 3 };
+    const dto = normalize({ name: 'Tour' }, existing);
+    expect(dto).not.toHaveProperty('service_duration_unit');
+    expect(dto).not.toHaveProperty('plan_duration_days');
+  });
+
+  it('un servicio por sesión de 1440 min conserva minutos', () => {
     const dto = normalize({ service_pricing_type: 'per_session', service_duration_minutes: 1440, service_duration_unit: 'minute' });
     expect(dto.service_duration_unit).toBe('minute');
   });

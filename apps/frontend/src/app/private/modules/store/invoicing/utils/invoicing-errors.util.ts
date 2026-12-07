@@ -236,7 +236,7 @@ function describeNoteTaxTypeUnresolvable(details: unknown): string {
   return (
     `${subject} de la nota no se pudo clasificar: no trae tipo fiscal y no hay ` +
     'una tarifa configurada en esta tienda de la cual deducirlo. Revisa la ' +
-    'tarifa de impuesto de esa linea (o el `tax_rate_id` que envia) antes de ' +
+    'tarifa de impuesto de esa línea (o el `tax_rate_id` que envía) antes de ' +
     'continuar.'
   );
 }

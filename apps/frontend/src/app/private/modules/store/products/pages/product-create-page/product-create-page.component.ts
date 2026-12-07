@@ -71,7 +71,10 @@ import {
   SaleUomRead,
   TaxCategory,
 } from '../../interfaces';
-import { ProductsService } from '../../services/products.service';
+import {
+  PRODUCT_DELETED_MESSAGE,
+  ProductsService,
+} from '../../services/products.service';
 import { DataCollectionTemplatesService } from '../../../data-collection/services/data-collection-templates.service';
 import { CategoriesService } from '../../services/categories.service';
 import { BrandsService } from '../../services/brands.service';
@@ -94,6 +97,10 @@ import {
   ProductReservationsComponent,
   resolveReservedIndicator,
 } from '../../components/product-reservations/product-reservations.component';
+import {
+  ComboItemRow,
+  ComboItemsEditorComponent,
+} from '../../components/combo-items-editor/combo-items-editor.component';
 import {
   BatchCreateAdjustmentsRequest,
   PreselectedProduct,
@@ -157,13 +164,14 @@ import {
 } from '../../components/sale-unit-section/sale-unit-section.component';
 import { ServicePlanSectionComponent } from '../../components/service-plan-section/service-plan-section.component';
 import { ServiceConfigBlockComponent } from '../../components/service-config-block/service-config-block.component';
-import { packageDurationUnit, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
+import { parseDurationAmount, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
-  convertDurationAmount,
+  durationInUnit,
   initialPlanPriceMode,
   isDayLongService,
   isPackageUnsaved,
-  packageDurationInDays,
+  variantDurationError,
+  DURATION_INTEGER_MESSAGE,
   perHourPriceFromTotal,
   perHourTotal,
   pricingTypeEffect,
@@ -190,6 +198,7 @@ import {
   SerialSummary,
 } from '../../../serial-numbers/services/serial-numbers.service';
 import { ProductSerialsManagerModalComponent } from '../../../serial-numbers/components/product-serials-manager-modal/product-serials-manager-modal.component';
+import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import { SaveRequirementsModalComponent } from '../../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../../shared/components/save-requirements-modal/save-requirements.interface';
 import { mapBackendErrorToRequirements } from '../../utils/product-save-requirements';
@@ -206,6 +215,12 @@ import {
   USAGE_NATURE_LABELS,
   USAGE_NATURE_ORDER,
 } from '../../utils/usage-nature.util';
+import {
+  carriesCost,
+  costPerPurchaseUnit,
+  formatUnitCost,
+  resolveUnitCost,
+} from '../../utils/unit-cost.util';
 
 interface VariantAttribute {
   name: string;
@@ -291,10 +306,19 @@ interface PriceTierOverrideRow {
   barcode_error: string | null;
 }
 
+/**
+ * QUI-1097 — options of the «Estado» selector in Crear/Editar producto.
+ * «Archivado» = eliminado: it is never offered here (not even read-only).
+ */
+export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = [
+  { value: ProductState.ACTIVE, label: 'Activo' },
+  { value: ProductState.INACTIVE, label: 'Inactivo' },
+];
+
 @Component({
   selector: 'app-product-create-page',
   standalone: true,
-  imports: [ProviderNamePipe, ProductReservationsComponent, 
+  imports: [ProviderNamePipe, ProductReservationsComponent, ComboItemsEditorComponent, TemplateAssignmentComponent,
     RouterModule,
     AlertBannerComponent,
     ReactiveFormsModule,
@@ -740,6 +764,19 @@ export class ProductCreatePageComponent {
   readonly isRestaurant = computed(() =>
     this.storeIndustries().includes('restaurant'),
   );
+
+  /**
+   * QUI-432: productos que incluye el combo, editados dentro del formulario en
+   * cualquier industria. Se guardan con el producto (`combo_items`).
+   */
+  readonly comboItems = signal<ComboItemRow[]>([]);
+  /** Lo que se cargó del backend: en edición solo se reenvía si cambió. */
+  private comboItemsSnapshot = '[]';
+  /**
+   * QUI-432: «Controlar inventario» antes de que el usuario marcara «combo»,
+   * para devolverlo si lo desmarca. `null` = no hay nada que restaurar.
+   */
+  private trackInventoryBeforeCombo: boolean | null = null;
   /**
    * Dónde se produce: visible para productos producidos en lote en tiendas
    * con manufactura. Restaurante puro no lo ve (todo va a Cocina, como antes).
@@ -1525,47 +1562,8 @@ export class ProductCreatePageComponent {
     return label;
   });
 
-  private currentDurationUnit = 'minute';
-  private previousDurationUnit = 'minute';
-
-  /**
-   * S10: the user picked another duration unit — convert the visible number so the duration
-   * stays the same (3 h -> 180 min, 2 days -> 48 h). When the new unit cannot express it
-   * exactly, the typed number is kept in the picked unit (1 + «Horas» = 1 h). Only user picks
-   * reach here (selector output), never form loads.
-   */
-  onServiceDurationUnitPicked(): void {
-    const control = this.productForm.get('service_duration_minutes');
-    const unitControl = this.productForm.get('service_duration_unit');
-    if (!control || !unitControl) return;
-    const converted = convertDurationAmount(
-      control.value,
-      this.previousDurationUnit,
-      unitControl.value,
-    );
-    if (converted.amount == null) return;
-    control.setValue(converted.amount);
-    if (converted.unit !== unitControl.value) unitControl.setValue(converted.unit);
-  }
-
-  /**
-   * #1510 (P3-2): a package typed as an exact number of days (24/48 h, 1440/2880 min) is
-   * shown and sent in days (48 h -> 2 days). Runs when the duration loses focus, when the
-   * pricing type changes and before saving; 36 h stays in hours.
-   */
-  showPackageDurationInDays(): void {
-    const control = this.productForm.get('service_duration_minutes');
-    const unitControl = this.productForm.get('service_duration_unit');
-    if (!control || !unitControl) return;
-    const days = packageDurationInDays(
-      control.value,
-      unitControl.value,
-      this.productForm.get('service_pricing_type')?.value,
-    );
-    if (!days) return;
-    control.setValue(days.amount);
-    unitControl.setValue(days.unit);
-  }
+  /** QUI-1122: inline error of a variant duration (empty = «Igual al servicio»). */
+  readonly variantDurationError = variantDurationError;
 
   /** F2: editing the total recalculates the price per hour (total ÷ hours, 2 decimals). */
   onPerHourTotalChange(value: unknown): void {
@@ -1698,6 +1696,62 @@ export class ProductCreatePageComponent {
   readonly lodgingUnitType = signal<{ id: number; name: string } | null>(null);
   readonly onlinePurchaseProduct = signal<Product | null>(null);
   readonly isGeneratingOnlinePurchaseLink = signal(false);
+  /**
+   * QUI-1007 — Producto tal como llegó del servidor: fuente del costo que se
+   * muestra en la ficha del insumo. Se lee lo PERSISTIDO y no el formulario,
+   * porque el costo se guardó por la unidad de stock con la que llegó, y
+   * cambiar la unidad en pantalla no lo convierte.
+   */
+  private readonly loadedCostSource = signal<Product | null>(null);
+
+  /**
+   * QUI-1007 — Costo registrado del insumo, en modo lectura. La sección
+   * «Precios y Rentabilidad» se oculta en insumos (no se venden) y con ella se
+   * escondía su costo. `null` = no se muestra: creación, o respuesta sin
+   * `cost_price` (el backend se lo quita a quien no debe ver dinero, ADR-10).
+   * `perUnit` null = el insumo aún no tiene costo registrado.
+   */
+  readonly ingredientCost = computed<{
+    perUnit: string | null;
+    purchaseEquivalent: string | null;
+  } | null>(() => {
+    const product = this.loadedCostSource();
+    if (!product || !carriesCost(product)) return null;
+    const opts = this.uomOptions();
+    const stockUom = opts.find((u) => u.id === Number(product.stock_uom_id ?? 0));
+    const purchaseUom = opts.find(
+      (u) => u.id === Number(product.purchase_uom_id ?? 0),
+    );
+    const cost = resolveUnitCost({
+      cost_price: product.cost_price,
+      price_unit_quantity: product.price_unit_quantity,
+      stock_uom: stockUom ? { code: stockUom.code } : null,
+      sale_uoms: product.sale_uoms,
+    });
+    if (!cost) return { perUnit: null, purchaseEquivalent: null };
+
+    const format = (amount: number, decimals?: number) =>
+      this.currencyService.format(amount, decimals);
+    let purchaseEquivalent: string | null = null;
+    if (
+      stockUom &&
+      purchaseUom &&
+      purchaseUom.id !== stockUom.id &&
+      purchaseUom.dimension === stockUom.dimension
+    ) {
+      const perPurchase = costPerPurchaseUnit(
+        Number(product.cost_price),
+        Number(purchaseUom.factor_to_base) / Number(stockUom.factor_to_base),
+      );
+      if (perPurchase !== null) {
+        purchaseEquivalent = formatUnitCost(
+          { amount: perPurchase, unit: purchaseUom.code },
+          format,
+        );
+      }
+    }
+    return { perUnit: formatUnitCost(cost, format), purchaseEquivalent };
+  });
   readonly hasOnlinePurchaseLink = computed(() => {
     const product = this.onlinePurchaseProduct();
     return !!(product?.online_purchase_url && product?.online_purchase_qr_code);
@@ -1725,6 +1779,8 @@ export class ProductCreatePageComponent {
   readonly imagesTouched = signal(false);
   isStockDetailsOpen = false;
   private readonly reservationsPanel = viewChild(ProductReservationsComponent);
+  /** QUI-1131: plantilla de correo al comprar; en creación se guarda con el id nuevo. */
+  private readonly templateAssignment = viewChild(TemplateAssignmentComponent);
   /** QUI-575 (12C) — the panel's «Liberar todas» is running. */
   readonly isReleasingReservations = computed(
     () => this.reservationsPanel()?.releasingAll() ?? false,
@@ -1893,7 +1949,6 @@ export class ProductCreatePageComponent {
   stateOptions: SelectorOption[] = [
     { value: ProductState.ACTIVE, label: 'Activo' },
     { value: ProductState.INACTIVE, label: 'Inactivo' },
-    { value: ProductState.ARCHIVED, label: 'Archivado' },
   ];
 
   /**
@@ -1938,17 +1993,24 @@ export class ProductCreatePageComponent {
 
   /** Shown amount (in the chosen unit) to stored minutes. */
   private durationToMinutes(amount: unknown, unit: unknown): number | undefined {
-    const value = Number(amount);
-    if (!amount || !Number.isFinite(value) || value <= 0) return undefined;
-    return Math.round(value * (ProductCreatePageComponent.DURATION_UNIT_MINUTES[String(unit)] ?? 1));
+    // QUI-1122: only a whole number >= 1 (the typed text, "1,5" included, never rounds).
+    const value = parseDurationAmount(typeof amount === 'string' ? amount : Number(amount ?? NaN));
+    if (value === null) return undefined;
+    return value * (ProductCreatePageComponent.DURATION_UNIT_MINUTES[String(unit)] ?? 1);
   }
 
-  /** Stored minutes to the amount shown in its unit; falls back to minutes when the unit does not divide evenly. */
+  /** True when the duration block is on screen (QUI-1122 P3-3: hidden fields never block a save). */
+  private isDurationVisible(): boolean {
+    return this.isService && this.serviceAgenda().duration;
+  }
+
+  /**
+   * Stored minutes to the whole number shown in its saved unit (QUI-1122): 1 080 000 min
+   * saved in days reopens as 750 days. Legacy data that is not an exact multiple of its unit
+   * reopens in minutes.
+   */
   private durationForDisplay(minutes: number | null | undefined, unit: string | null | undefined): { amount: number | null; unit: string } {
-    if (!minutes) return { amount: null, unit: 'minute' };
-    const factor = ProductCreatePageComponent.DURATION_UNIT_MINUTES[unit ?? 'minute'] ?? 1;
-    if (factor > 1 && minutes % factor === 0) return { amount: minutes / factor, unit: unit as string };
-    return { amount: minutes, unit: 'minute' };
+    return durationInUnit(minutes, unit);
   }
 
   /** Loads a stored variant duration (minutes + unit) into the amount + unit shown in the form. */
@@ -2395,15 +2457,6 @@ export class ProductCreatePageComponent {
   }
 
   constructor() {
-    // S10: the unit selector tracks the unit currently shown; the previous one is what the
-    // typed number is expressed in when the user picks another unit.
-    this.productForm
-      .get('service_duration_unit')
-      ?.valueChanges.pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((unit) => {
-        this.previousDurationUnit = this.currentDurationUnit;
-        this.currentDurationUnit = (unit as string | null) ?? 'minute';
-      });
     // Hidrata la sección "Unidad de venta" en cuanto hay catálogo y producto.
     effect(() => {
       const source = this.saleUnitSource();
@@ -2493,6 +2546,14 @@ export class ProductCreatePageComponent {
         this.syncPricingTypeControlState(productType === 'service');
       });
     this.syncPricingTypeControlState(this.isService);
+
+    // QUI-432: fuera de restaurante el stock de un combo son sus productos
+    // incluidos; al marcarlo combo se deja de controlar su inventario propio
+    // para que POS y tienda en línea lo ofrezcan.
+    this.productForm
+      .get('is_combo')
+      ?.valueChanges.pipe(takeUntilDestroyed())
+      .subscribe((isCombo) => this.syncComboInventoryTracking(!!isCombo));
 
     // F4 — Gate "no responsable de IVA": si el comercio no es responsable y el
     // usuario agrega una categoría IVA, revertimos el cambio (emitEvent:false
@@ -3040,6 +3101,18 @@ export class ProductCreatePageComponent {
     }
   }
 
+  /** Modo diferido: guarda la plantilla elegida con el id del producto recién creado. */
+  private async syncTemplateAssignment(productId: number | undefined): Promise<void> {
+    if (!productId || this.isEditMode()) return;
+    try {
+      await this.templateAssignment()?.saveFor(productId);
+    } catch {
+      this.toastService.warning(
+        'Producto guardado, pero no se pudo guardar la plantilla del mensaje. Elígela de nuevo desde el producto.',
+      );
+    }
+  }
+
   private syncProductStations(productId: number | undefined, isService: boolean): Promise<void> {
     const next = isService && this.productForm.get('requires_station')?.value ? [...this.productStationIds()].sort() : [];
     const prev = [...this.originalProductStationIds()].sort();
@@ -3142,7 +3215,8 @@ export class ProductCreatePageComponent {
         state: [ProductState.ACTIVE],
         pricing_type: ['unit' as const],
         product_type: ['physical' as const],
-        service_duration_minutes: [null],
+        // QUI-1122: whole number (>= 1) in the picked unit; picking a unit never converts it.
+        service_duration_minutes: [null as number | null, [Validators.min(1), Validators.pattern(/^\d+$/)]],
         service_duration_unit: ['minute'],
         rental_pricing_mode: ['none'],
         service_modality: [null],
@@ -3419,7 +3493,13 @@ export class ProductCreatePageComponent {
   private loadProduct(id: number): void {
     this.productsService.getProductById(id).subscribe({
       next: (product: Product) => {
+        // QUI-1097: an archived product is a deleted one; it never opens for editing.
+        if (product?.state === ProductState.ARCHIVED) {
+          this.leaveDeletedProduct();
+          return;
+        }
         this.product = product;
+        this.loadedCostSource.set(product);
         this.savedServicePricingType.set(product?.service_pricing_type ?? null);
         this.loadedArrivalTime = product?.service_arrival_time ?? null;
         this.lodgingUnitType.set(product?.lodging_unit_type ?? null);
@@ -3445,11 +3525,21 @@ export class ProductCreatePageComponent {
         this.loadSerialSummary();
       },
       error: (error: any) => {
+        if (error === PRODUCT_DELETED_MESSAGE) {
+          this.leaveDeletedProduct();
+          return;
+        }
         console.error('Error loading product:', error);
         this.toastService.error('Error al cargar el producto');
         this.router.navigate(['/admin/products']);
       },
     });
+  }
+
+  /** QUI-1097: direct URL to a deleted (archived) product → message and back to the list. */
+  private leaveDeletedProduct(): void {
+    this.toastService.error(PRODUCT_DELETED_MESSAGE);
+    this.router.navigate(['/admin/products']);
   }
 
   private patchForm(product: Product): void {
@@ -3520,13 +3610,8 @@ export class ProductCreatePageComponent {
         (product.pricing_type as any)?.value || product.pricing_type || 'unit',
       product_type: product.product_type || 'physical',
       ...(() => {
-        // #1510 (P3-2): a package of exact days saved in hours/minutes is shown in days.
-        const unit = packageDurationUnit({
-          service_pricing_type: product.service_pricing_type,
-          service_duration_minutes: product.service_duration_minutes,
-          service_duration_unit: product.service_duration_unit,
-        });
-        const shown = this.durationForDisplay(product.service_duration_minutes, unit);
+        // QUI-1122: every duration (packages included) reopens in the unit it was saved in.
+        const shown = this.durationForDisplay(product.service_duration_minutes, product.service_duration_unit);
         return { service_duration_minutes: shown.amount, service_duration_unit: shown.unit };
       })(),
       rental_pricing_mode: product.rental_pricing_mode || 'none',
@@ -3647,6 +3732,17 @@ export class ProductCreatePageComponent {
     );
     this.imagesTouched.set(false);
     this.refreshImageList();
+
+    // QUI-432: productos incluidos del combo, tal cual se guardaron.
+    const loadedComboItems: ComboItemRow[] = (product.combo_items ?? []).map(
+      (item: { product_id: number; quantity: number; name?: string }) => ({
+        product_id: Number(item.product_id),
+        quantity: Number(item.quantity),
+        name: item.name,
+      }),
+    );
+    this.comboItems.set(loadedComboItems);
+    this.comboItemsSnapshot = this.comboItemsKey(loadedComboItems);
 
     // Capture original baseline for strict variant/stock transition guards
     this.originalBaseStock.set(Number(product.stock_quantity ?? 0));
@@ -5095,6 +5191,93 @@ export class ProductCreatePageComponent {
    * Es un colector puro: no dispara toasts ni efectos colaterales — lo consume
    * el modal de requisitos.
    */
+  /**
+   * QUI-1122: a typed variant duration must be a whole number >= 1; empty means the
+   * variant uses the service duration («Igual al servicio»). 0 or 1,5 blocks the save.
+   */
+  private variantDurationRequirement(): SaveRequirement | null {
+    if (!this.isDurationVisible()) return null;
+    const invalid = this.generatedVariants.find((v) => variantDurationError(v.duration_amount));
+    if (!invalid) return null;
+    return {
+      id: 'variant-duration-invalid',
+      label: 'Duración de variante inválida',
+      reason: `${DURATION_INTEGER_MESSAGE} (variante «${invalid.name || invalid.sku}»). Déjala vacía para usar la duración del servicio.`,
+      severity: 'required',
+      action: { label: 'Configurar variantes', kind: 'scroll', target: 'variants' },
+    };
+  }
+
+  /**
+   * QUI-432: el editor de productos incluidos aplica a combos sin variantes
+   * fuera de restaurante. En restaurante los componentes siguen viniendo de
+   * Recetas (cocina, permisos `store:recipes:*`): nada cambia allí.
+   */
+  /**
+   * QUI-432: fuera de restaurante, marcar «combo» apaga «Controlar inventario»
+   * (su stock son sus productos incluidos) y desmarcarlo lo devuelve como
+   * estaba. Solo ante un cambio del usuario (control `dirty`): cargar un combo
+   * existente con `patchValue` nunca toca su inventario.
+   */
+  syncComboInventoryTracking(isCombo: boolean): void {
+    if (this.isRestaurant() || !this.productForm.get('is_combo')?.dirty) return;
+    const trackInventory = this.productForm.get('track_inventory');
+    if (isCombo) {
+      this.trackInventoryBeforeCombo = trackInventory?.value !== false;
+      trackInventory?.setValue(false);
+    } else if (this.trackInventoryBeforeCombo !== null) {
+      trackInventory?.setValue(this.trackInventoryBeforeCombo);
+      this.trackInventoryBeforeCombo = null;
+    }
+  }
+
+  usesComboEditor(formValue: { is_combo?: boolean; is_ingredient?: boolean }): boolean {
+    return (
+      !!formValue.is_combo &&
+      !formValue.is_ingredient &&
+      !this.hasVariants &&
+      !this.isRestaurant()
+    );
+  }
+
+  /**
+   * QUI-432: combo guardado sin productos incluidos que el usuario no activó
+   * ni editó en esta sesión. Guardar otro campo no debe obligar a armarlo.
+   */
+  private isUntouchedLegacyCombo(): boolean {
+    return (
+      this.isEditMode() &&
+      this.comboItemsSnapshot === '[]' &&
+      this.comboItems().length === 0 &&
+      !this.productForm.get('is_combo')?.dirty
+    );
+  }
+
+  private comboItemsKey(rows: ComboItemRow[]): string {
+    return JSON.stringify(rows.map((row) => [row.product_id, Number(row.quantity)]));
+  }
+
+  /**
+   * QUI-432: `combo_items` viaja al crear un combo y, al editar, solo si sus
+   * productos cambiaron (así guardar otro campo nunca reescribe la receta).
+   */
+  private comboItemsPayload(formValue: {
+    is_combo?: boolean;
+    is_ingredient?: boolean;
+  }): { combo_items?: Array<{ product_id: number; quantity: number }> } {
+    if (!this.usesComboEditor(formValue)) return {};
+    const rows = this.comboItems();
+    if (this.isEditMode() && this.comboItemsKey(rows) === this.comboItemsSnapshot) {
+      return {};
+    }
+    return {
+      combo_items: rows.map((row) => ({
+        product_id: Number(row.product_id),
+        quantity: Number(row.quantity),
+      })),
+    };
+  }
+
   private collectSaveRequirements(): SaveRequirement[] {
     const requirements: SaveRequirement[] = [];
     const form = this.productForm;
@@ -5226,13 +5409,17 @@ export class ProductCreatePageComponent {
     const handledControls = new Set(['name', 'base_price']);
     Object.keys(form.controls).forEach((controlName) => {
       if (handledControls.has(controlName)) return;
+      // QUI-1122 P3-3: the duration is only validated while its block is on screen.
+      if (controlName === 'service_duration_minutes' && !this.isDurationVisible()) return;
       const control = form.get(controlName);
       if (control && control.invalid) {
         requirements.push({
           id: `field:${controlName}`,
           label: FIELD_LABELS[controlName] ?? 'Un campo del formulario',
           reason:
-            'Este campo tiene un valor inválido. Revísalo antes de guardar.',
+            controlName === 'service_duration_minutes'
+              ? `${DURATION_INTEGER_MESSAGE}.`
+              : 'Este campo tiene un valor inválido. Revísalo antes de guardar.',
           severity: 'required',
           action: { label: 'Ir al campo', kind: 'focus', target: controlName },
         });
@@ -5369,6 +5556,9 @@ export class ProductCreatePageComponent {
         const regularPrice = Number(v.price || 0);
         return salePrice <= 0 || salePrice >= regularPrice;
       });
+      const durationRequirement = this.variantDurationRequirement();
+      if (durationRequirement) requirements.push(durationRequirement);
+
       if (invalidSaleVariant) {
         requirements.push({
           id: 'variant-sale-invalid',
@@ -5416,6 +5606,31 @@ export class ProductCreatePageComponent {
           target: 'sale-unit-section',
         },
       });
+    }
+
+    // (b2) Combo sin productos incluidos (QUI-432) -----------------------
+    // Un combo que ya existía sin productos (creado por API, IA o antes de un
+    // cambio de industria) se sigue guardando como antes mientras nadie toque
+    // el combo: solo se exigen productos si el usuario lo activó o los editó.
+    if (this.usesComboEditor(form.getRawValue()) && !this.isUntouchedLegacyCombo()) {
+      const rows = this.comboItems();
+      const valid = rows.filter((row) => row.product_id != null && row.quantity > 0);
+      const repeated =
+        new Set(valid.map((row) => row.product_id)).size !== valid.length;
+      if (valid.length === 0 || valid.length !== rows.length || repeated) {
+        requirements.push({
+          id: 'combo_items',
+          label: 'Productos incluidos en el combo',
+          reason:
+            valid.length === 0
+              ? 'Agrega al menos un producto al combo, con su cantidad.'
+              : repeated
+                ? 'Un producto aparece en dos filas: deja una sola y ajusta su cantidad.'
+                : 'Cada fila del combo necesita un producto y una cantidad mayor a 0.',
+          severity: 'required',
+          action: { label: 'Ir al combo', kind: 'scroll', target: 'combo-items-section' },
+        });
+      }
     }
 
     // (c) Stock reservado (producto simple) -------------------------------
@@ -5691,7 +5906,6 @@ export class ProductCreatePageComponent {
     // product, neutralize retail fields right here so the payload cannot leak
     // sale data even if a UI race left a value behind. Idempotent.
     this.applyIngredientRetailControls();
-    this.showPackageDurationInDays();
     this.isSubmitting.set(true);
     const formValue = this.productForm.getRawValue();
 
@@ -5777,7 +5991,9 @@ export class ProductCreatePageComponent {
         !isIngredientAny && !!neutral(formValue.available_for_ecommerce, false),
       is_featured: !isIngredientAny && !!neutral(formValue.is_featured, false),
       allow_pos_price_override: !!neutral(formValue.allow_pos_price_override, false),
-      sku: formValue.sku || undefined,
+      // QUI-1119 — igual que el barcode: vaciar el SKU debe borrarlo. Con
+      // `undefined` el PATCH lo omitía y respondía 200 sin cambiar nada.
+      sku: formValue.sku?.trim() ?? '',
       // Vaciar el campo debe borrar el código: el PATCH ignora `undefined`, así
       // que se envía '' y el backend lo guarda como null (create y update).
       barcode: formValue.barcode?.trim() ?? '',
@@ -5833,9 +6049,10 @@ export class ProductCreatePageComponent {
           formValue.service_duration_minutes,
           formValue.service_duration_unit,
         ),
-        service_duration_unit: formValue.service_duration_minutes
-          ? formValue.service_duration_unit || 'minute'
-          : undefined,
+        service_duration_unit:
+          this.durationToMinutes(formValue.service_duration_minutes, formValue.service_duration_unit) !== undefined
+            ? formValue.service_duration_unit || 'minute'
+            : undefined,
         rental_pricing_mode:
           formValue.requires_station && formValue.rental_pricing_mode && formValue.rental_pricing_mode !== 'none'
             ? formValue.rental_pricing_mode
@@ -5900,6 +6117,7 @@ export class ProductCreatePageComponent {
       is_ingredient: usageNature === 'supply' || (!isNonSale && !!formValue.is_ingredient),
       // Un insumo no puede ser combo / menú fijo: se neutraliza por robustez.
       is_combo: formValue.is_ingredient ? false : !!formValue.is_combo,
+      ...this.comboItemsPayload(formValue),
       is_batch_produced: !!formValue.is_batch_produced,
       // Solo viaja donde el formulario lo muestra (tiendas con manufactura).
       ...(this.showProductionSite() && {
@@ -5974,6 +6192,9 @@ export class ProductCreatePageComponent {
           ...(this.isService
             ? (() => {
                 const minutes = this.durationToMinutes(v.duration_amount, v.duration_unit);
+                // An invalid amount can only reach here with the block hidden (P3-3):
+                // leave the variant's duration untouched instead of clearing it.
+                if (minutes === undefined && variantDurationError(v.duration_amount)) return {};
                 return {
                   service_duration_minutes: minutes ?? null,
                   service_duration_unit: minutes
@@ -6030,6 +6251,7 @@ export class ProductCreatePageComponent {
           Promise.all([
             this.syncIntakeTemplateLink(savedProduct?.id, isServiceType),
             this.syncProductStations(savedProduct?.id, isServiceType),
+            this.syncTemplateAssignment(savedProduct?.id),
           ]).then(() => {
             this.router.navigate(['/admin/products'], {
               queryParams: { page: returnPage },
@@ -6218,6 +6440,10 @@ export class ProductCreatePageComponent {
     const field = this.productForm.get(fieldName);
     if (!field || !field.errors || !field.touched) return '';
     if (field.errors['required']) return 'Campo obligatorio';
+    // QUI-1122: the duration is a whole number >= 1 (decimals and 0 get the same message).
+    if (fieldName === 'service_duration_minutes' && (field.errors['min'] || field.errors['pattern'])) {
+      return DURATION_INTEGER_MESSAGE;
+    }
     if (field.errors['min']) return `Valor mínimo: ${field.errors['min'].min}`;
     if (field.errors['max']) return `Valor máximo: ${field.errors['max'].max}`;
     if (field.errors['pattern'] && fieldName === 'scale_code') return 'Debe ser un número entero';
@@ -6333,12 +6559,12 @@ export class ProductCreatePageComponent {
   }
 
   // Product states
-  readonly productStateOptions = ['active', 'inactive', 'archived'] as const;
-  readonly productStateButtonOptions = [
-    { value: 'active', label: 'Active' },
-    { value: 'inactive', label: 'Inactive' },
-    { value: 'archived', label: 'Archived' },
-  ];
+  /**
+   * QUI-1097: «Archivado» = eliminado. The state selector never offers it, not
+   * even read-only: deleting only happens through the Delete action (inventory
+   * write-off, reservation check, audit) and an archived product never opens here.
+   */
+  readonly productStateButtonOptions = PRODUCT_STATE_BUTTON_OPTIONS;
 
   // Confirmación de cambio de estado (solo en edición)
   onStateChange(newState: string): void {

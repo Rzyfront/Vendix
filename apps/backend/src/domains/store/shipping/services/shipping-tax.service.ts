@@ -41,11 +41,15 @@ export type ShippingTaxDbClient = Pick<
 export type CategoryTaxDbClient = Pick<Prisma.TransactionClient, 'stores'>;
 
 /** Dónde vive la categoría configurada (mismo mecanismo, distinto texto). */
-export type ConfiguredTaxContext = 'shipping' | 'station_rental';
+export type ConfiguredTaxContext =
+  | 'shipping'
+  | 'station_rental'
+  | 'reservation_fee';
 
 const CONFIGURED_TAX_SUBJECT: Record<ConfiguredTaxContext, string> = {
   shipping: 'el envío',
   station_rental: 'el alquiler de la estación',
+  reservation_fee: 'los gastos de reserva',
 };
 
 /** Forma pública de la categoría de impuesto en las lecturas de tarifa. */
@@ -482,11 +486,14 @@ export class ShippingTaxService {
         { tax_category_id, reason: evaluation.reason_code },
       );
     }
+    // The fee line follows the station reservation fee: same fiscal gate context
+    // (`reservation_fee` has no entry in the shared fiscal helpers' unions).
+    const fiscalContext = context === 'reservation_fee' ? 'station_rental' : context;
     if (evaluation.tax_type === 'iva') {
-      assertCanChargeVat(issuer?.fiscal_data ?? null, context);
+      assertCanChargeVat(issuer?.fiscal_data ?? null, fiscalContext);
     }
     if (evaluation.tax_type === 'inc') {
-      assertCanChargeInc(issuer?.fiscal_data ?? null, context);
+      assertCanChargeInc(issuer?.fiscal_data ?? null, fiscalContext);
     }
   }
 

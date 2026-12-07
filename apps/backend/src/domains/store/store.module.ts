@@ -17,6 +17,8 @@ import { StoreAIAgentsModule } from './ai-agents/ai-agents.module';
 import { CustomersModule } from './customers/customers.module';
 import { CrmInboxModule } from './customers/crm/conversations/crm-inbox.module';
 import { CustomerCrmModule } from './customers/crm/customer-crm.module';
+import { TemplateFlowsModule } from './template-flows/template-flows.module';
+import { EmailVexDesignModule } from './email-vex-design/email-vex-design.module';
 import { StoreDomainsModule } from './domains/domains.module';
 import { ShippingModule } from './shipping/shipping.module';
 import { ExpensesModule } from './expenses/expenses.module';
@@ -124,6 +126,8 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     CustomersModule,
     CrmInboxModule,
     CustomerCrmModule,
+    TemplateFlowsModule,
+    EmailVexDesignModule,
     StoreDomainsModule,
     ShippingModule,
     ExpensesModule,
