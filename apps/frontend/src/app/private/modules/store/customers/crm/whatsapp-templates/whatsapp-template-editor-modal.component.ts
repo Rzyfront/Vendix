@@ -26,8 +26,7 @@ import {
   whatsappTemplateDesignKind,
 } from './whatsapp-template-design-chat.service';
 import {
-  WA_TEMPLATE_TOKENS,
-  WA_TEMPLATE_TOKEN_GROUP_LABEL,
+  WA_TEMPLATE_FORMAT_LABEL,
   WA_TEMPLATE_HEADER_FORMAT_LABEL,
   WA_TEMPLATE_MEDIA_RULES,
   WA_TEMPLATE_CATEGORY_LABEL,
@@ -35,15 +34,19 @@ import {
   WA_TEMPLATE_EDITABLE_STATUSES,
   WA_TEMPLATE_LANGUAGES,
   WA_TEMPLATE_LIMITS,
+  WA_TEMPLATE_SPECIAL_LIMITS,
   WA_TEMPLATE_STATUS_LABEL,
-  WaTemplateButton,
   WaTemplateAuthentication,
   WaTemplateBindings,
+  WaTemplateCardButton,
+  WaTemplateCarouselCard,
   WaTemplateCategory,
   WaTemplateDesign,
+  WaTemplateFormat,
   WaTemplateHeaderFormat,
   WaTemplateIssue,
   normalizeWaTemplateBindings,
+  waTemplateFormat,
   waTemplateHeaderFormat,
   waTemplateRejectionLabel,
   validateWaTemplate,
@@ -53,30 +56,26 @@ import {
 import { WhatsappTemplatesService } from './whatsapp-templates.service';
 import { WaTemplateRow, readWaTemplateIssues } from './whatsapp-templates.interface';
 import { WhatsappTemplatePreviewComponent } from './whatsapp-template-preview.component';
-
-type ButtonType = WaTemplateButton['type'];
-
-/** Editable form shape of one button; only the fields of its type are sent. */
-interface ButtonDraft {
-  type: ButtonType;
-  text: string;
-  url: string;
-  example: string;
-  phone_number: string;
-}
+import {
+  CarouselCardFormat,
+  WhatsappTemplateCarouselEditorComponent,
+} from './whatsapp-template-carousel-editor.component';
+import {
+  ButtonDraft,
+  ButtonType,
+  CarouselCardDraft,
+  MediaDraft,
+  WA_BINDING_OPTIONS,
+  emptyButton,
+  emptyCard,
+  fromWaButton,
+  toWaButton,
+} from './whatsapp-template-drafts';
 
 type Busy = 'save' | 'submit' | null;
 
 type MediaFormat = Exclude<WaTemplateHeaderFormat, 'TEXT'>;
 type HeaderKind = 'NONE' | WaTemplateHeaderFormat;
-
-/** Media of the header already uploaded (Meta handle + S3 key + preview URL). */
-interface MediaDraft {
-  media_handle: string;
-  media_key: string;
-  media_url: string;
-  filename: string;
-}
 
 const HEADER_KIND_OPTIONS: { value: HeaderKind; label: string }[] = [
   { value: 'NONE', label: 'Ninguno' },
@@ -86,6 +85,13 @@ const HEADER_KIND_OPTIONS: { value: HeaderKind; label: string }[] = [
   { value: 'DOCUMENT', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.DOCUMENT },
 ];
 
+/** A limited-time offer only admits an image or a video as header. */
+const OFFER_HEADER_KINDS: HeaderKind[] = ['NONE', 'IMAGE', 'VIDEO'];
+
+const FORMAT_OPTIONS: { value: WaTemplateFormat; label: string }[] = (
+  ['STANDARD', 'CAROUSEL', 'LIMITED_TIME_OFFER'] as const
+).map((value) => ({ value, label: WA_TEMPLATE_FORMAT_LABEL[value] }));
+
 const DEFAULT_AUTH_BUTTON = 'Copiar código';
 
 const BUTTON_TYPE_OPTIONS: { value: ButtonType; label: string }[] = [
@@ -94,23 +100,6 @@ const BUTTON_TYPE_OPTIONS: { value: ButtonType; label: string }[] = [
   { value: 'PHONE_NUMBER', label: 'Llamar' },
   { value: 'COPY_CODE', label: 'Copiar código' },
 ];
-
-/** Fixed text first, then every token ordered by data group («Cliente · Nombre»). */
-const BINDING_OPTIONS = [
-  { value: '', label: 'Texto fijo (usa el ejemplo)' },
-  ...WA_TEMPLATE_TOKENS.map((t) => ({
-    value: t.token,
-    label: `${WA_TEMPLATE_TOKEN_GROUP_LABEL[t.group]} · ${t.label}`,
-  })),
-];
-
-const emptyButton = (type: ButtonType = 'QUICK_REPLY'): ButtonDraft => ({
-  type,
-  text: '',
-  url: '',
-  example: '',
-  phone_number: '',
-});
 
 /** Meta limits per button type: how many of each may exist. */
 const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
@@ -136,6 +125,7 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
     SelectorComponent,
     TextareaComponent,
     WhatsappTemplatePreviewComponent,
+    WhatsappTemplateCarouselEditorComponent,
     VexDesignChatPanelComponent,
   ],
   template: `
@@ -256,10 +246,65 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                 ></app-input>
               </div>
             } @else {
+            @if (category() === 'MARKETING') {
+              <app-selector
+                label="Formato"
+                data-testid="wa-format"
+                [options]="formatOptions"
+                [value]="format()"
+                [disabled]="readOnly()"
+                [errorText]="fieldError('format') ?? ''"
+                [helpText]="formatHelper()"
+                (valueChange)="setFormat($event)"
+              ></app-selector>
+            }
+            @if (isOffer()) {
+              <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3" data-testid="wa-offer-section">
+                <p class="text-sm font-medium text-[var(--color-text-primary)]">Oferta por tiempo limitado</p>
+                <p class="text-xs text-[var(--color-text-secondary)]">
+                  El cliente ve el título de la oferta y, si la activas, una cuenta regresiva hasta que vence. Lleva un
+                  botón de copiar código (primero) y un botón de enlace.
+                </p>
+                <app-input
+                  label="Título de la oferta"
+                  placeholder="Ej.: Solo por hoy"
+                  [maxlength]="special.OFFER_TEXT_MAX"
+                  [disabled]="readOnly()"
+                  [error]="fieldError('limited_time_offer.text')"
+                  [helperText]="offerText().length + ' / ' + special.OFFER_TEXT_MAX + ' caracteres. Sin variables.'"
+                  [ngModel]="offerText()"
+                  (ngModelChange)="setOfferText($event)"
+                ></app-input>
+                <label class="flex items-center gap-2 text-sm text-[var(--color-text-primary)]">
+                  <input
+                    type="checkbox"
+                    class="h-4 w-4 accent-[var(--color-primary)]"
+                    data-testid="wa-offer-expires"
+                    [disabled]="readOnly()"
+                    [ngModel]="offerExpires()"
+                    (ngModelChange)="setOfferExpires(!!$event)"
+                  />
+                  Mostrar cuenta regresiva
+                </label>
+                @if (offerExpires()) {
+                  <app-input
+                    label="La oferta vence (horas después de cada envío)"
+                    type="number"
+                    data-testid="wa-offer-hours"
+                    [disabled]="readOnly()"
+                    [error]="fieldError('variable_bindings.offer_expiration_hours')"
+                    [helperText]="'De ' + special.OFFER_HOURS_MIN + ' a ' + special.OFFER_HOURS_MAX + ' horas (30 días). Cada cliente ve su propia cuenta regresiva.'"
+                    [ngModel]="offerHours()"
+                    (ngModelChange)="setOfferHours($event)"
+                  ></app-input>
+                }
+              </div>
+            }
+            @if (!isCarousel()) {
             <div class="flex flex-col gap-2 rounded-2xl border border-[var(--color-border)] p-3">
               <app-selector
                 label="Encabezado (opcional)"
-                [options]="headerKindOptions"
+                [options]="headerKindOptions()"
                 [value]="headerKind()"
                 [disabled]="readOnly()"
                 (valueChange)="setHeaderKind($event)"
@@ -327,7 +372,11 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                   }
                 </div>
               }
+              @if (fieldError('header'); as problem) {
+                <p class="text-sm text-[var(--color-error)]" role="alert">{{ problem }}</p>
+              }
             </div>
+            }
 
             <div class="flex flex-col gap-2">
               <app-textarea
@@ -340,8 +389,8 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                 (ngModelChange)="setBodyText($event)"
               ></app-textarea>
               <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
-                <span [class.text-[var(--color-error)]]="bodyText().length > limits.BODY_MAX">
-                  {{ bodyText().length }} / {{ limits.BODY_MAX }} caracteres
+                <span [class.text-[var(--color-error)]]="bodyText().length > bodyMax()">
+                  {{ bodyText().length }} / {{ bodyMax() }} caracteres
                 </span>
                 @if (!readOnly()) {
                   <app-button variant="outline" size="sm" (clicked)="insertVariable()">
@@ -380,6 +429,7 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
               </div>
             }
 
+            @if (format() === 'STANDARD') {
             <div class="flex flex-col gap-2 rounded-2xl border border-[var(--color-border)] p-3">
               <label class="flex items-center gap-2 text-sm font-medium text-[var(--color-text-primary)]">
                 <input
@@ -404,7 +454,17 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                 ></app-input>
               }
             </div>
+            }
 
+            @if (isCarousel()) {
+              <app-wa-carousel-editor
+                [(cards)]="cards"
+                [(cardFormat)]="cardFormat"
+                [readOnly]="readOnly()"
+                [errorOf]="errorOf"
+                (touched)="touch($event)"
+              />
+            } @else {
             <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3">
               <div class="flex items-center justify-between gap-2">
                 <p class="text-sm font-medium text-[var(--color-text-primary)]">
@@ -431,7 +491,7 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                     <div class="flex-1">
                       <app-selector
                         label="Tipo de botón"
-                        [options]="buttonTypeOptions"
+                        [options]="buttonTypeOptions()"
                         [value]="button.type"
                         [disabled]="readOnly()"
                         (valueChange)="setButtonType(i, $event)"
@@ -518,6 +578,7 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                 </div>
               }
             </div>
+            }
             }
 
             @if (summaryIssues().length) {
@@ -618,6 +679,8 @@ export class WhatsappTemplateEditorModalComponent {
   protected readonly bodyPlaceholder = 'Hola {{1}}, en {{2}} tenemos una oferta para ti.';
   protected readonly urlHelper = 'Opcional: una variable {{1}} al final del enlace.';
   protected readonly limits = WA_TEMPLATE_LIMITS;
+  protected readonly special = WA_TEMPLATE_SPECIAL_LIMITS;
+  protected readonly formatOptions = FORMAT_OPTIONS;
   protected readonly categoryOptions = WA_TEMPLATE_EDITABLE_CATEGORIES.map((c) => ({
     value: c,
     label: WA_TEMPLATE_CATEGORY_LABEL[c],
@@ -626,9 +689,9 @@ export class WhatsappTemplateEditorModalComponent {
     value: l.code,
     label: l.label,
   }));
-  protected readonly headerKindOptions = HEADER_KIND_OPTIONS;
-  protected readonly bindingOptions = BINDING_OPTIONS;
-  protected readonly buttonTypeOptions = BUTTON_TYPE_OPTIONS;
+  protected readonly bindingOptions = WA_BINDING_OPTIONS;
+  /** Bound once so the carousel editor reads errors through the same rules. */
+  protected readonly errorOf = (field: string): string | undefined => this.fieldError(field);
 
   protected readonly name = signal('');
   protected readonly category = signal<WaTemplateCategory>('MARKETING');
@@ -648,6 +711,12 @@ export class WhatsappTemplateEditorModalComponent {
   protected readonly hasFooter = signal(false);
   protected readonly footerText = signal('');
   protected readonly buttons = signal<ButtonDraft[]>([]);
+  protected readonly format = signal<WaTemplateFormat>('STANDARD');
+  protected readonly cards = signal<CarouselCardDraft[]>([]);
+  protected readonly cardFormat = signal<CarouselCardFormat>('IMAGE');
+  protected readonly offerText = signal('');
+  protected readonly offerExpires = signal(true);
+  protected readonly offerHours = signal(String(WA_TEMPLATE_SPECIAL_LIMITS.OFFER_HOURS_DEFAULT));
 
   protected readonly busy = signal<Busy>(null);
   protected readonly error = signal<string | null>(null);
@@ -679,6 +748,26 @@ export class WhatsappTemplateEditorModalComponent {
   });
 
   protected readonly isAuth = computed(() => this.category() === 'AUTHENTICATION');
+  protected readonly isCarousel = computed(() => !this.isAuth() && this.format() === 'CAROUSEL');
+  protected readonly isOffer = computed(() => !this.isAuth() && this.format() === 'LIMITED_TIME_OFFER');
+  protected readonly bodyMax = computed(() =>
+    this.isOffer() ? WA_TEMPLATE_SPECIAL_LIMITS.OFFER_BODY_MAX : WA_TEMPLATE_LIMITS.BODY_MAX,
+  );
+  protected readonly formatHelper = computed(() =>
+    this.isCarousel()
+      ? 'Un mensaje con tarjetas que el cliente desliza, cada una con su imagen o video y sus botones.'
+      : this.isOffer()
+        ? 'Un mensaje con título de oferta, cuenta regresiva y código de descuento.'
+        : 'Un mensaje con encabezado, cuerpo, pie y botones.',
+  );
+  protected readonly headerKindOptions = computed(() =>
+    this.isOffer() ? HEADER_KIND_OPTIONS.filter((o) => OFFER_HEADER_KINDS.includes(o.value)) : HEADER_KIND_OPTIONS,
+  );
+  protected readonly buttonTypeOptions = computed(() =>
+    this.isOffer()
+      ? BUTTON_TYPE_OPTIONS.filter((o) => o.value === 'COPY_CODE' || o.value === 'URL')
+      : BUTTON_TYPE_OPTIONS,
+  );
   protected readonly mediaFormat = computed<MediaFormat | null>(() => {
     const kind = this.headerKind();
     return kind === 'IMAGE' || kind === 'VIDEO' || kind === 'DOCUMENT' ? kind : null;
@@ -730,7 +819,7 @@ export class WhatsappTemplateEditorModalComponent {
     const count = waTemplateBodyVariableCount(this.bodyText());
     const examples = this.bodyExamples();
     const headerText = this.headerText();
-    return {
+    const design: WaTemplateDesign = {
       name: this.name().trim(),
       language: this.language(),
       category: this.category(),
@@ -740,11 +829,45 @@ export class WhatsappTemplateEditorModalComponent {
         examples: Array.from({ length: count }, (_, i) => examples[i] ?? ''),
       },
       footer: this.hasFooter() ? { text: this.footerText() } : null,
-      buttons: this.buttons().map((b) => this.toButton(b)),
+      buttons: this.buttons().map((b) => toWaButton(b)),
     };
+    if (this.isCarousel()) {
+      return {
+        ...design,
+        header: null,
+        footer: null,
+        buttons: [],
+        format: 'CAROUSEL',
+        carousel: { cards: this.cards().map((card) => this.toCard(card)) },
+      };
+    }
+    if (this.isOffer()) {
+      return {
+        ...design,
+        footer: null,
+        format: 'LIMITED_TIME_OFFER',
+        limited_time_offer: { text: this.offerText(), has_expiration: this.offerExpires() },
+      };
+    }
+    return design;
   });
 
-  protected readonly issues = computed(() => validateWaTemplate(this.design()));
+  /** Countdown hours: kept with the bindings, so the shared validator does not see them. */
+  private readonly offerIssues = computed<WaTemplateIssue[]>(() => {
+    if (!this.isOffer() || !this.offerExpires()) return [];
+    const S = WA_TEMPLATE_SPECIAL_LIMITS;
+    const hours = Number(this.offerHours());
+    return Number.isInteger(hours) && hours >= S.OFFER_HOURS_MIN && hours <= S.OFFER_HOURS_MAX
+      ? []
+      : [
+          {
+            field: 'variable_bindings.offer_expiration_hours',
+            message: `La oferta vence entre ${S.OFFER_HOURS_MIN} y ${S.OFFER_HOURS_MAX} horas (30 días) después de cada envío.`,
+          },
+        ];
+  });
+
+  protected readonly issues = computed(() => [...validateWaTemplate(this.design()), ...this.offerIssues()]);
 
   private readonly localIssueMap = computed(() => this.toMap(this.issues()));
   private readonly serverIssueMap = computed(() => this.toMap(this.serverIssues()));
@@ -916,7 +1039,40 @@ export class WhatsappTemplateEditorModalComponent {
   protected setCategory(value: string | number | null): void {
     const category = WA_TEMPLATE_EDITABLE_CATEGORIES.find((c) => c === value);
     if (category) this.category.set(category);
+    // Carousel and limited-time offer only exist in marketing templates.
+    if (category && category !== 'MARKETING') this.format.set('STANDARD');
     if (category === 'AUTHENTICATION') this.touch('authentication');
+  }
+
+  protected setFormat(value: string | number | null): void {
+    const format = FORMAT_OPTIONS.find((o) => o.value === value)?.value;
+    if (!format || format === this.format()) return;
+    this.format.set(format);
+    if (format === 'CAROUSEL' && !this.cards().length) {
+      this.cards.set([emptyCard(['QUICK_REPLY']), emptyCard(['QUICK_REPLY'])]);
+    }
+    if (format === 'LIMITED_TIME_OFFER') {
+      if (!OFFER_HEADER_KINDS.includes(this.headerKind())) this.setHeaderKind('NONE');
+      if (!this.buttons().length) {
+        this.buttons.set([emptyButton('COPY_CODE'), emptyButton('URL')]);
+      }
+    }
+    this.touch('format');
+  }
+
+  protected setOfferText(value: string): void {
+    this.offerText.set(value ?? '');
+    this.touch('limited_time_offer.text');
+  }
+
+  protected setOfferExpires(value: boolean): void {
+    this.offerExpires.set(value);
+    this.touch('buttons');
+  }
+
+  protected setOfferHours(value: unknown): void {
+    this.offerHours.set(value === null || value === undefined ? '' : String(value));
+    this.touch('variable_bindings.offer_expiration_hours');
   }
 
   protected setButtonType(index: number, value: string | number | null): void {
@@ -984,11 +1140,15 @@ export class WhatsappTemplateEditorModalComponent {
   private savedDesign(): WaTemplateDesign {
     const design = this.design();
     const header = design.header;
-    if (header && header.format && header.format !== 'TEXT') {
-      const { media_url: _url, ...rest } = header;
-      return { ...design, header: rest };
+    const withoutUrl = <T extends { media_url?: string }>({ media_url: _url, ...rest }: T) => rest;
+    const saved = header && header.format && header.format !== 'TEXT' ? { ...design, header: withoutUrl(header) } : design;
+    if (saved.carousel) {
+      return {
+        ...saved,
+        carousel: { cards: saved.carousel.cards.map((card) => ({ ...card, header: withoutUrl(card.header) })) },
+      };
     }
-    return design;
+    return saved;
   }
 
   private bindingsPayload(): WaTemplateBindings {
@@ -999,10 +1159,32 @@ export class WhatsappTemplateEditorModalComponent {
     const buttons = this.buttons().map((b, i) =>
       (b.type === 'COPY_CODE' || (b.type === 'URL' && this.urlHasVariable(b.url))) ? (bindings.buttons[i] ?? '') : '',
     );
+    const body = Array.from({ length: count }, (_, i) => bindings.body[i] ?? '');
+    if (this.isCarousel()) {
+      return {
+        header: '',
+        body,
+        buttons: [],
+        cards: this.cards().map((card) => ({
+          body: Array.from({ length: waTemplateBodyVariableCount(card.text) }, (_, i) => card.bindings[i] ?? ''),
+          buttons: card.buttons.map((b, j) =>
+            b.type === 'URL' && this.urlHasVariable(b.url) ? (card.button_bindings[j] ?? '') : '',
+          ),
+        })),
+      };
+    }
+    if (this.isOffer() && this.offerExpires()) {
+      return { header, body, buttons, offer_expiration_hours: Number(this.offerHours()) };
+    }
+    return { header, body, buttons };
+  }
+
+  private toCard(card: CarouselCardDraft): WaTemplateCarouselCard {
+    const count = waTemplateBodyVariableCount(card.text);
     return {
-      header,
-      body: Array.from({ length: count }, (_, i) => bindings.body[i] ?? ''),
-      buttons,
+      header: { format: this.cardFormat(), ...(card.media ?? {}) },
+      body: { text: card.text, examples: Array.from({ length: count }, (_, i) => card.examples[i] ?? '') },
+      buttons: card.buttons.map((b) => toWaButton(b) as WaTemplateCardButton),
     };
   }
 
@@ -1034,34 +1216,16 @@ export class WhatsappTemplateEditorModalComponent {
     this.error.set(parseApiError(error).userMessage);
   }
 
-  private toButton(draft: ButtonDraft): WaTemplateButton {
-    switch (draft.type) {
-      case 'URL':
-        return {
-          type: 'URL',
-          text: draft.text,
-          url: draft.url,
-          ...(waTemplateVariables(draft.url).length ? { example: draft.example } : {}),
-        };
-      case 'PHONE_NUMBER':
-        return { type: 'PHONE_NUMBER', text: draft.text, phone_number: draft.phone_number };
-      case 'COPY_CODE':
-        return { type: 'COPY_CODE', example: draft.example };
-      default:
-        return { type: 'QUICK_REPLY', text: draft.text };
-    }
-  }
-
   /** First button type that still has room under Meta's per-type limits. */
   private firstFreeType(): ButtonType {
     const list = this.buttons();
-    const free = BUTTON_TYPE_OPTIONS.find(
+    const free = this.buttonTypeOptions().find(
       (o) => list.filter((b) => b.type === o.value).length < (BUTTON_TYPE_MAX[o.value] ?? Infinity),
     );
     return free?.value ?? 'QUICK_REPLY';
   }
 
-  private touch(field: string): void {
+  protected touch(field: string): void {
     if (!this.touched().has(field)) this.touched.update((set) => new Set(set).add(field));
   }
 
@@ -1146,14 +1310,34 @@ export class WhatsappTemplateEditorModalComponent {
     });
     this.hasFooter.set(!!design?.footer);
     this.footerText.set(design?.footer?.text ?? '');
-    this.buttons.set(
-      (design?.buttons ?? []).map((b) => ({
-        ...emptyButton(b.type),
-        text: 'text' in b ? b.text : '',
-        url: b.type === 'URL' ? b.url : '',
-        example: b.type === 'URL' || b.type === 'COPY_CODE' ? (b.example ?? '') : '',
-        phone_number: b.type === 'PHONE_NUMBER' ? b.phone_number : '',
+    this.buttons.set((design?.buttons ?? []).map((b) => fromWaButton(b)));
+    const layout = waTemplateFormat(design);
+    this.format.set(design?.category === 'MARKETING' ? layout : 'STANDARD');
+    const cards = layout === 'CAROUSEL' ? (design?.carousel?.cards ?? []) : [];
+    this.cardFormat.set(waTemplateHeaderFormat(cards[0]?.header) === 'VIDEO' ? 'VIDEO' : 'IMAGE');
+    this.cards.set(
+      cards.map((card, i) => ({
+        media: card.header?.media_handle
+          ? {
+              media_handle: card.header.media_handle,
+              media_key: card.header.media_key ?? '',
+              media_url: card.header.media_url ?? '',
+              filename: card.header.filename ?? '',
+            }
+          : null,
+        text: card.body?.text ?? '',
+        examples: [...(card.body?.examples ?? [])],
+        bindings: [...(bindings.cards?.[i]?.body ?? [])],
+        buttons: (card.buttons ?? []).map((b) => fromWaButton(b)),
+        button_bindings: [...(bindings.cards?.[i]?.buttons ?? [])],
       })),
+    );
+    this.offerText.set(design?.limited_time_offer?.text ?? '');
+    this.offerExpires.set(
+      layout === 'LIMITED_TIME_OFFER' ? design?.limited_time_offer?.has_expiration === true : true,
+    );
+    this.offerHours.set(
+      String(bindings.offer_expiration_hours ?? WA_TEMPLATE_SPECIAL_LIMITS.OFFER_HOURS_DEFAULT),
     );
   }
 }

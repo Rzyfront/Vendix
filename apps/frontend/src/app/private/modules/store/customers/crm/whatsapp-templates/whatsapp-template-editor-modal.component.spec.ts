@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideMockStore } from '@ngrx/store/testing';
@@ -48,6 +48,8 @@ describe('WhatsappTemplateEditorModalComponent', () => {
     uploadMedia: jasmine.createSpy('uploadMedia'),
   };
 
+  let lastFixture: ComponentFixture<WhatsappTemplateEditorModalComponent>;
+
   function setup(template: WaTemplateRow | null) {
     TestBed.configureTestingModule({
       imports: [WhatsappTemplateEditorModalComponent],
@@ -66,6 +68,7 @@ describe('WhatsappTemplateEditorModalComponent', () => {
     fixture.componentRef.setInput('template', template);
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
+    lastFixture = fixture;
     return fixture.componentInstance as unknown as Record<string, any>;
   }
 
@@ -138,5 +141,132 @@ describe('WhatsappTemplateEditorModalComponent', () => {
     await cmp['onMediaPicked']({ target: { files: [file], value: '' } } as unknown as Event);
     expect(api.uploadMedia).not.toHaveBeenCalled();
     expect(cmp['mediaError']()).toContain('JPG o PNG');
+  });
+
+  describe('QUI-1132 · P2-3 · carrusel y oferta por tiempo limitado', () => {
+    const media = (n: number) => ({
+      media_handle: `h${n}`,
+      media_key: `k${n}`,
+      media_url: `https://s/${n}`,
+      filename: `c${n}.png`,
+    });
+    const filledCard = (n: number) => ({
+      media: media(n),
+      text: `Tarjeta ${n} para {{1}}`,
+      examples: ['Ana'],
+      bindings: [n === 1 ? 'customer.first_name' : ''],
+      buttons: [{ type: 'URL', text: 'Ver', url: 'https://tienda.co/p/{{1}}', example: 'https://tienda.co/p/42', phone_number: '' }],
+      button_bindings: ['order.number'],
+    });
+
+    it('el carrusel arranca con dos tarjetas y se guarda con su archivo, sin URL firmada, y sus datos por tarjeta', async () => {
+      const cmp = setup(row());
+      cmp['setFormat']('CAROUSEL');
+      expect(cmp['cards']().length).toBe(2);
+      cmp['cards'].set([filledCard(1), filledCard(2)]);
+      expect(cmp['issues']()).toEqual([]);
+
+      await cmp['saveDraft']();
+      const payload = api.update.calls.mostRecent().args[1];
+      expect(payload.design.format).toBe('CAROUSEL');
+      expect(payload.design.header).toBeNull();
+      expect(payload.design.footer).toBeNull();
+      expect(payload.design.buttons).toEqual([]);
+      expect(payload.design.carousel.cards[0]).toEqual({
+        header: { format: 'IMAGE', media_handle: 'h1', media_key: 'k1', filename: 'c1.png' },
+        body: { text: 'Tarjeta 1 para {{1}}', examples: ['Ana'] },
+        buttons: [{ type: 'URL', text: 'Ver', url: 'https://tienda.co/p/{{1}}', example: 'https://tienda.co/p/42' }],
+      });
+      expect(payload.variable_bindings).toEqual({
+        header: '',
+        body: ['customer.first_name', ''],
+        buttons: [],
+        cards: [
+          { body: ['customer.first_name'], buttons: ['order.number'] },
+          { body: [''], buttons: ['order.number'] },
+        ],
+      });
+    });
+
+    it('al abrir un carrusel guardado recupera tarjetas, archivo y datos', () => {
+      const design = {
+        ...row().design,
+        format: 'CAROUSEL' as const,
+        carousel: {
+          cards: [1, 2].map((n) => ({
+            header: { format: 'VIDEO' as const, media_handle: `h${n}`, media_key: `k${n}`, media_url: `https://s/${n}`, filename: `c${n}.mp4` },
+            body: { text: `Tarjeta ${n}`, examples: [] },
+            buttons: [{ type: 'QUICK_REPLY' as const, text: 'Lo quiero' }],
+          })),
+        },
+      };
+      const cmp = setup(
+        row({
+          design,
+          variable_bindings: {
+            header: '',
+            body: ['customer.first_name', ''],
+            buttons: [],
+            cards: [{ body: [], buttons: [''] }, { body: [], buttons: [''] }],
+          },
+        }),
+      );
+      expect(cmp['format']()).toBe('CAROUSEL');
+      expect(cmp['cardFormat']()).toBe('VIDEO');
+      expect(cmp['cards']().map((c: { media: { media_key: string } }) => c.media.media_key)).toEqual(['k1', 'k2']);
+      expect(cmp['design']().carousel.cards[1].header).toEqual(
+        jasmine.objectContaining({ format: 'VIDEO', media_key: 'k2' }),
+      );
+    });
+
+    it('muestra las tarjetas en lugar del encabezado y los botones, y la sección de la oferta', () => {
+      const cmp = setup(row());
+      cmp['setFormat']('CAROUSEL');
+      lastFixture.detectChanges();
+      const host = lastFixture.nativeElement as HTMLElement;
+      expect(host.querySelector('app-wa-carousel-editor')).not.toBeNull();
+      expect(host.querySelectorAll('[data-testid^="wa-carousel-card-"]').length).toBe(2);
+      expect(host.querySelector('[data-testid="wa-media-section"]')).toBeNull();
+
+      cmp['setFormat']('LIMITED_TIME_OFFER');
+      lastFixture.detectChanges();
+      expect(host.querySelector('app-wa-carousel-editor')).toBeNull();
+      expect(host.querySelector('[data-testid="wa-offer-section"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="wa-offer-hours"]')).not.toBeNull();
+    });
+
+    it('fuera de marketing el formato vuelve a estándar', () => {
+      const cmp = setup(row());
+      cmp['setFormat']('CAROUSEL');
+      cmp['setCategory']('UTILITY');
+      expect(cmp['format']()).toBe('STANDARD');
+      expect(cmp['design']().format).toBeUndefined();
+    });
+
+    it('la oferta propone código y enlace, guarda título, cuenta regresiva y horas, y rechaza horas fuera de rango', async () => {
+      const cmp = setup(row());
+      cmp['setFormat']('LIMITED_TIME_OFFER');
+      expect(cmp['buttons']().map((b: { type: string }) => b.type)).toEqual(['COPY_CODE', 'URL']);
+      expect(cmp['headerKindOptions']().map((o: { value: string }) => o.value)).toEqual(['NONE', 'IMAGE', 'VIDEO']);
+      expect(cmp['buttonTypeOptions']().map((o: { value: string }) => o.value)).toEqual(['URL', 'COPY_CODE']);
+      cmp['setOfferText']('Solo hoy');
+      cmp['patchButton'](0, 'example', 'NAVIDAD20');
+      cmp['patchButton'](1, 'text', 'Comprar');
+      cmp['patchButton'](1, 'url', 'https://tienda.co');
+      cmp['setOfferHours'](48);
+      expect(cmp['issues']()).toEqual([]);
+
+      await cmp['saveDraft']();
+      const payload = api.update.calls.mostRecent().args[1];
+      expect(payload.design.format).toBe('LIMITED_TIME_OFFER');
+      expect(payload.design.limited_time_offer).toEqual({ text: 'Solo hoy', has_expiration: true });
+      expect(payload.design.footer).toBeNull();
+      expect(payload.variable_bindings.offer_expiration_hours).toBe(48);
+
+      cmp['setOfferHours'](0);
+      expect(cmp['issues']().map((i: { field: string }) => i.field)).toContain('variable_bindings.offer_expiration_hours');
+      cmp['setOfferExpires'](false);
+      expect(cmp['issues']()).toEqual([]);
+    });
   });
 });

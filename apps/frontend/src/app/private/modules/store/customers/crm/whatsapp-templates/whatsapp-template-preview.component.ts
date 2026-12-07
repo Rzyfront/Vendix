@@ -1,12 +1,14 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { IconComponent } from '../../../../../../shared/components';
 import {
+  WA_TEMPLATE_SPECIAL_LIMITS,
   WaTemplateBindings,
   WaTemplateButton,
   WaTemplateDesign,
   normalizeWaTemplateBindings,
   renderWaTemplateText,
   waAuthenticationBodyText,
+  waTemplateFormat,
   waTemplateHeaderFormat,
   waTemplateToken,
 } from '../../../../../../shared/constants/whatsapp-templates';
@@ -21,6 +23,13 @@ const BUTTON_ICONS: Record<WaTemplateButton['type'], string> = {
 interface PreviewButton {
   icon: string;
   label: string;
+}
+
+interface PreviewCard {
+  format: 'IMAGE' | 'VIDEO';
+  url: string;
+  text: string;
+  buttons: PreviewButton[];
 }
 
 /** WhatsApp-like bubble that renders a template design with its examples. */
@@ -64,6 +73,17 @@ interface PreviewButton {
         @if (headerText()) {
           <p class="mb-1 break-words text-sm font-bold text-[var(--color-text-primary)]">{{ headerText() }}</p>
         }
+        @if (offer(); as offer) {
+          <div class="mb-2 flex items-center gap-2 rounded-lg bg-[var(--color-surface-muted)] p-2" data-testid="wa-preview-offer">
+            <app-icon name="timer" [size]="18" class="shrink-0 text-primary"></app-icon>
+            <div class="min-w-0">
+              <p class="truncate text-sm font-bold text-[var(--color-text-primary)]">{{ offer.title || 'Título de la oferta' }}</p>
+              @if (offer.countdown) {
+                <p class="text-xs text-[var(--color-text-secondary)]">{{ offer.countdown }}</p>
+              }
+            </div>
+          </div>
+        }
         @if (bodyText()) {
           <p class="whitespace-pre-wrap break-words text-sm text-[var(--color-text-primary)]">{{ bodyText() }}</p>
         } @else {
@@ -73,6 +93,30 @@ interface PreviewButton {
           <p class="mt-1 break-words text-xs text-[var(--color-text-muted)]">{{ footerText() }}</p>
         }
       </div>
+      @if (cards().length) {
+        <div class="mt-2 flex max-w-full gap-2 overflow-x-auto pb-1" data-testid="wa-preview-cards">
+          @for (card of cards(); track $index) {
+            <div class="bubble flex w-48 shrink-0 flex-col overflow-hidden rounded-2xl shadow-sm">
+              @if (card.format === 'IMAGE' && card.url) {
+                <img class="h-28 w-full object-cover" [src]="card.url" alt="Imagen de la tarjeta" />
+              } @else {
+                <div class="flex h-28 items-center justify-center bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]">
+                  <app-icon [name]="card.format === 'VIDEO' ? 'video' : 'image'" [size]="24"></app-icon>
+                </div>
+              }
+              <p class="whitespace-pre-wrap break-words px-3 py-2 text-xs text-[var(--color-text-primary)]">
+                {{ card.text || 'Texto de la tarjeta' }}
+              </p>
+              @for (button of card.buttons; track $index) {
+                <div class="flex items-center justify-center gap-1 border-t border-[var(--color-border)] px-2 py-1.5 text-xs font-medium text-primary">
+                  <app-icon [name]="button.icon" [size]="12"></app-icon>
+                  <span class="truncate">{{ button.label }}</span>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      }
       @if (buttons().length) {
         <div class="mt-1 flex max-w-[320px] flex-col gap-1">
           @for (button of buttons(); track $index) {
@@ -134,6 +178,40 @@ export class WhatsappTemplatePreviewComponent {
       this.sample(bound[i], body.examples?.[i] ?? ''),
     );
     return renderWaTemplateText(body.text ?? '', values);
+  });
+
+  /** Title and countdown of a limited-time offer (each customer gets their own deadline). */
+  protected readonly offer = computed(() => {
+    const design = this.design();
+    if (waTemplateFormat(design) !== 'LIMITED_TIME_OFFER') return null;
+    const offer = design.limited_time_offer;
+    const hours =
+      this.resolved().offer_expiration_hours ?? WA_TEMPLATE_SPECIAL_LIMITS.OFFER_HOURS_DEFAULT;
+    return {
+      title: offer?.text ?? '',
+      countdown: offer?.has_expiration ? `La oferta termina ${hours} h después de recibir el mensaje` : '',
+    };
+  });
+
+  protected readonly cards = computed<PreviewCard[]>(() => {
+    const design = this.design();
+    if (waTemplateFormat(design) !== 'CAROUSEL') return [];
+    return (design.carousel?.cards ?? []).map((card, i) => {
+      const bound = this.resolved().cards?.[i]?.body ?? [];
+      const examples = card.body?.examples ?? [];
+      const values = Array.from({ length: Math.max(examples.length, bound.length) }, (_, j) =>
+        this.sample(bound[j], examples[j] ?? ''),
+      );
+      return {
+        format: waTemplateHeaderFormat(card.header) === 'VIDEO' ? 'VIDEO' : 'IMAGE',
+        url: card.header?.media_url ?? '',
+        text: renderWaTemplateText(card.body?.text ?? '', values),
+        buttons: (card.buttons ?? []).map((button) => ({
+          icon: BUTTON_ICONS[button.type],
+          label: button.text || 'Botón',
+        })),
+      };
+    });
   });
 
   protected readonly footerText = computed(() =>
