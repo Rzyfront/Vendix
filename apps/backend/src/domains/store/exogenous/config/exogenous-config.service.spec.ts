@@ -113,6 +113,7 @@ function makeDb() {
           row.updated_by_user_id = data.updated_by_user_id;
         if (data.minor_amount_basis !== undefined)
           row.minor_amount_basis = data.minor_amount_basis;
+        if (data.template_id !== undefined) row.template_id = data.template_id;
         return { ...row };
       }),
     },
@@ -414,5 +415,153 @@ describe('ExogenousConfigService (FF1 · TF1.3)', () => {
     const templates = await service.listTemplates(2027);
     expect(templates).toHaveLength(1);
     expect(templates[0]).toMatchObject({ format_code: '1001', version: 2, format_version: '11' });
+  });
+
+  describe('FF3 (QUI-1110): copiar entre años y restaurar por defecto', () => {
+    const TEMPLATE_2028 = {
+      ...TEMPLATE_2027,
+      id: 601,
+      fiscal_year: 2028,
+      // 2028 retira la columna ret_renta y agrega el concepto 5003.
+      columns: [{ code: 'pago_deducible', name: 'Pago o abono en cuenta deducible' }],
+      concepts: [
+        { ...TEMPLATE_2027.concepts[0], alternative_source: null },
+        TEMPLATE_2027.concepts[1],
+        {
+          concept_code: '5003',
+          name: 'Comisiones',
+          default_source: 'ACCOUNTING',
+          alternative_source: null,
+          default_rules: [
+            { column_code: 'pago_deducible', account_pattern: '5115', match_type: 'PREFIX', exclude: false, movement: 'DEBIT' },
+          ],
+          sort_order: 2,
+        },
+      ],
+    };
+
+    const rulesOf = (config_id: number) =>
+      db.rules
+        .filter((r) => r.config_id === config_id)
+        .map((r) => [r.concept_code, r.column_code, r.source, r.account_pattern, r.movement, r.source_field]);
+
+    beforeEach(async () => {
+      db.templates.push(TEMPLATE_2028);
+      await service.createFromTemplate(ORG_A, 2027, '1001');
+      await service.updateConcept(ORG_A, 2027, '1001', '5001', {
+        rules: [{ column_code: 'pago_deducible', source: 'PAYROLL', source_field: 'total_earnings' }],
+      });
+      await service.updateConcept(ORG_A, 2027, '1001', '5002', {
+        rules: [
+          { column_code: 'pago_deducible', account_pattern: '5110', movement: 'NET_DEBIT_CREDIT' },
+          { column_code: 'ret_renta', account_pattern: '236515', movement: 'CREDIT' },
+        ],
+      });
+      await service.updateMinorAmountBasis(ORG_A, 2027, '1001', { minor_amount_basis: 'por_columna' });
+    });
+
+    it('copia 2027 → 2028: crea la copia con las reglas del origen, deja rastro y omite lo que la plantilla nueva no admite', async () => {
+      const source = db.configs.find((c) => c.fiscal_year === 2027)!;
+      const source_rules = JSON.stringify(rulesOf(source.id));
+
+      const result = await service.copyFromYear(ORG_A, 2028, 2027);
+
+      const target = db.configs.find((c) => c.fiscal_year === 2028)!;
+      expect(target).toMatchObject({
+        organization_id: 1,
+        accounting_entity_id: 10,
+        format_code: '1001',
+        template_id: 601,
+        version: 1,
+        minor_amount_basis: 'por_columna',
+      });
+      expect(rulesOf(target.id)).toEqual([
+        ['5002', 'pago_deducible', 'ACCOUNTING', '5110', 'NET_DEBIT_CREDIT', null],
+        ['5003', 'pago_deducible', 'ACCOUNTING', '5115', 'DEBIT', null],
+      ]);
+      expect(result.copied).toEqual([{ format_code: '1001', created: true, version: 1 }]);
+      expect(result.skipped_rules).toEqual([
+        expect.objectContaining({ format_code: '1001', concept_code: '5001', column_code: 'pago_deducible' }),
+        expect.objectContaining({ format_code: '1001', concept_code: '5002', column_code: 'ret_renta' }),
+      ]);
+      // El origen no cambia.
+      expect(JSON.stringify(rulesOf(source.id))).toBe(source_rules);
+      expect(source.version).toBe(4);
+
+      const audit = db.audit.find((a) => a.action === 'COPY_FROM_YEAR')!;
+      expect(audit).toMatchObject({ config_id: target.id, config_version: 1, user_id: 7, before: null });
+      expect(audit.after).toMatchObject({ source_year: 2027, minor_amount_basis: 'por_columna' });
+      expect(audit.after.skipped_rules).toHaveLength(2);
+      const history = await service.getHistory(ORG_A, 2028, '1001');
+      expect(history.map((h: Row) => h.action)).toEqual(['COPY_FROM_YEAR']);
+    });
+
+    it('copiar sobre una configuración existente reemplaza sus reglas, sube la versión y guarda el antes', async () => {
+      await service.createFromTemplate(ORG_A, 2028, '1001');
+      const target = db.configs.find((c) => c.fiscal_year === 2028)!;
+
+      const result = await service.copyFromYear(ORG_A, 2028, 2027);
+
+      expect(result.copied).toEqual([{ format_code: '1001', created: false, version: 2 }]);
+      expect(target.version).toBe(2);
+      expect(target.minor_amount_basis).toBe('por_columna');
+      expect(rulesOf(target.id).map((r) => r[3])).toEqual(['5110', '5115']);
+      const audit = db.audit.find((a) => a.action === 'COPY_FROM_YEAR')!;
+      expect(audit.before.minor_amount_basis).toBe('total_tercero');
+      expect(audit.before.rules.map((r: Row) => r.account_pattern)).toEqual(['5105', '5110', '236515', '5115']);
+    });
+
+    it('año destino sin plantilla publicada → bloquea con mensaje claro y no escribe', async () => {
+      const writes = db.audit.length;
+      await expectError(service.copyFromYear(ORG_A, 2031, 2027), 'EXOGENOUS_TEMPLATE_NOT_FOUND');
+      await service.copyFromYear(ORG_A, 2031, 2027).catch((e: VendixHttpException) => {
+        expect((e.getResponse() as any).message).toContain('2031');
+      });
+      expect(db.audit).toHaveLength(writes);
+      expect(db.configs.some((c) => c.fiscal_year === 2031)).toBe(false);
+    });
+
+    it('mismo año, u origen sin configuración, o de otra entidad → error y nada cambia', async () => {
+      await expectError(service.copyFromYear(ORG_A, 2027, 2027), 'EXOGENOUS_COPY_SAME_YEAR');
+      await expectError(service.copyFromYear(ORG_A, 2027, 2026), 'EXOGENOUS_COPY_SOURCE_EMPTY');
+      await expectError(service.copyFromYear(ORG_B, 2028, 2027), 'EXOGENOUS_COPY_SOURCE_EMPTY');
+      expect(db.configs.some((c) => c.fiscal_year === 2028)).toBe(false);
+    });
+
+    it('restaurar el formato vuelve a la última plantilla publicada y queda en el historial', async () => {
+      db.templates.push({ ...TEMPLATE_2027, id: 502, version: 2, format_version: '11' });
+      const config = db.configs.find((c) => c.fiscal_year === 2027)!;
+
+      await service.restoreFormat(ORG_A, 2027, '1001');
+
+      expect(config).toMatchObject({ version: 5, template_id: 502, minor_amount_basis: 'total_tercero' });
+      expect(rulesOf(config.id)).toEqual([
+        ['5001', 'pago_deducible', 'ACCOUNTING', '5105', 'DEBIT', null],
+        ['5002', 'pago_deducible', 'ACCOUNTING', '5110', 'DEBIT', null],
+        ['5002', 'ret_renta', 'ACCOUNTING', '236515', 'CREDIT', null],
+      ]);
+      const audit = db.audit.find((a) => a.action === 'RESTORE_FORMAT')!;
+      expect(audit).toMatchObject({ config_version: 5, user_id: 7 });
+      expect(audit.before).toMatchObject({ template_version: 1, minor_amount_basis: 'por_columna' });
+      expect(audit.before.rules.map((r: Row) => r.movement)).toEqual([null, 'NET_DEBIT_CREDIT', 'CREDIT']);
+      expect(audit.after.template).toMatchObject({ version: 2, format_version: '11' });
+    });
+
+    it('restaurar un concepto solo toca ese concepto y deja rastro', async () => {
+      const config = db.configs.find((c) => c.fiscal_year === 2027)!;
+
+      await service.restoreConcept(ORG_A, 2027, '1001', '5001');
+
+      expect(rulesOf(config.id)).toEqual([
+        ['5002', 'pago_deducible', 'ACCOUNTING', '5110', 'NET_DEBIT_CREDIT', null],
+        ['5002', 'ret_renta', 'ACCOUNTING', '236515', 'CREDIT', null],
+        ['5001', 'pago_deducible', 'ACCOUNTING', '5105', 'DEBIT', null],
+      ]);
+      const audit = db.audit.find((a) => a.action === 'RESTORE_CONCEPT')!;
+      expect(audit).toMatchObject({ concept_code: '5001', config_version: 5 });
+      expect(audit.before.rules[0]).toMatchObject({ source: 'PAYROLL', source_field: 'total_earnings' });
+      await expectError(service.restoreConcept(ORG_A, 2027, '1001', '9999'), 'EXOGENOUS_CONCEPT_NOT_IN_TEMPLATE');
+      await expectError(service.restoreFormat(ORG_B, 2027, '1001'), 'EXOGENOUS_CONFIG_NOT_FOUND');
+    });
   });
 });

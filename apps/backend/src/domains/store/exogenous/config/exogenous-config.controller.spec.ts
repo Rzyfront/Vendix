@@ -31,6 +31,10 @@ const routes_for = (prefix: string) => ({
   'PUT :year/:format_code/concepts/:concept_code': [`${prefix}exogenous:config:write`],
   'PUT :year/:format_code/minor-amount-basis': [`${prefix}exogenous:config:write`],
   'GET :year/:format_code/history': [`${prefix}exogenous:config:read`],
+  // FF3 (QUI-1110): copiar entre años y restaurar usan el mismo permiso de escritura.
+  'POST :year/copy-from/:source_year': [`${prefix}exogenous:config:write`],
+  'POST :year/:format_code/restore': [`${prefix}exogenous:config:write`],
+  'POST :year/:format_code/concepts/:concept_code/restore': [`${prefix}exogenous:config:write`],
 });
 
 describe.each([

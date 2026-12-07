@@ -281,6 +281,8 @@ export class ExogenousPreviewComponent {
   readonly scope = input<ExogenousPreviewScope>('store');
   /** Solo organización con `fiscal_scope` STORE: tienda a calcular. */
   readonly storeId = input<string | null>(null);
+  /** FF3: cambia cuando el configurador guarda; recarga los formatos del año. */
+  readonly reloadToken = input(0);
 
   private readonly api = inject(ExogenousPreviewApiService);
   private readonly auth = inject(AuthFacade);
@@ -324,11 +326,13 @@ export class ExogenousPreviewComponent {
   });
 
   constructor() {
-    // Recarga los formatos del año cuando cambian el alcance, la tienda o el año.
+    // Recarga los formatos del año cuando cambian el alcance, la tienda, el año
+    // o el configurador guarda un cambio (FF3).
     effect(() => {
       const scope = this.scope();
       const store_id = this.storeId();
       const year = this.year();
+      this.reloadToken();
       untracked(() => this.loadFormats(scope, year, store_id));
     });
   }
