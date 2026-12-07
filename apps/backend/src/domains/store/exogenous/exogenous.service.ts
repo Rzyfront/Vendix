@@ -164,13 +164,22 @@ export class ExogenousService {
     const org_id = context.organization_id!;
     const store_id = context.store_id || null;
 
-    // Upsert report record
+    // Upsert report record. QUI-1140: only the previous engine's report
+    // (generation_number NULL, the legacy partial unique key) is this report;
+    // the new engine's generations share year and format and are looked up by
+    // their number, so they are never picked up and overwritten here.
     let report = await (this.prisma as any).withoutScope().exogenous_reports.findFirst({
-      where: { organization_id: org_id, fiscal_year, format_code },
+      where: {
+        organization_id: org_id,
+        fiscal_year,
+        format_code,
+        generation_number: null,
+      },
     });
 
-    // RQ5.5: the unique key is (organization, year, format); a report owned by
-    // another store (or by the organization) must never be overwritten.
+    // RQ5.5: the previous engine's unique key is (organization, year, format);
+    // a report owned by another store (or by the organization) must never be
+    // overwritten.
     if (report && (report.store_id ?? null) !== store_id) {
       let owner = 'la organización';
       if (report.store_id) {
