@@ -91,6 +91,7 @@ export class StorePrismaService extends BasePrismaService {
     'exogenous_reports',
     'bookings',
     'service_stations',
+    'service_station_type_rules',
     'service_station_services',
     'service_station_providers',
     'service_station_schedules',
@@ -1897,6 +1898,9 @@ export class StorePrismaService extends BasePrismaService {
   // relationally scoped through their service session/proposal.
   get service_stations() {
     return this.scoped_client.service_stations;
+  }
+  get service_station_type_rules() {
+    return this.scoped_client.service_station_type_rules;
   }
   get service_station_services() {
     return this.scoped_client.service_station_services;

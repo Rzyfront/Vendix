@@ -45,6 +45,23 @@ const REQUIRED_COLUMNS = [
   // plantillas de WhatsApp y las campañas de WhatsApp dan 500.
   'crm_message_templates.variable_bindings',
   'crm_message_templates.header_media',
+  // --- Paquete estaciones (20270302090000) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // estaciones y abrir una atención dan 500.
+  'service_stations.cancel_retention_mode',
+  'service_stations.cancel_retention_value',
+  'service_stations.deposit_amount_mode',
+  'service_stations.deposit_percent',
+  'service_stations.accumulates_consumption',
+  'service_stations.pricing_mode',
+  'service_stations.booking_only',
+  'service_stations.inherits_type_rules',
+  'service_sessions.accumulates_consumption',
+  'service_sessions.rental_flat',
+  // --- Anticipo como pago de la orden (20270302090100) ---
+  'service_sessions.deposit_on_order',
+  'service_deposits.on_order',
+  'service_stations.rental_at_start_same_account',
   // --- Campañas prediseñadas y lanzamientos a varios segmentos (QUI-1133,
   // 20270223090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
@@ -469,6 +486,8 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // Paquete estaciones (20270302090000): plantilla de reglas por tipo.
+  'service_station_type_rules',
   // QUI-1135 (migración 20270224090000): historial de segmentos del cliente;
   // agregar/quitar de un segmento y la línea de tiempo la usan.
   'crm_segment_member_events',

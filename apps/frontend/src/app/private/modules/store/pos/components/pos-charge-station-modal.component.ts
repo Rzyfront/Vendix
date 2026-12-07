@@ -182,7 +182,10 @@ export interface StationChargedEvent {
           <app-open-session-deposit
             [station]="selectedStation()"
             [customerIdentified]="!!customer()?.id"
+            [productId]="planId()"
+            [variantId]="variantId()"
             [(value)]="deposit"
+            [(minimum)]="depositMinimum"
           />
           @if (openBlockReason(); as reason) {
             <p class="text-xs text-[var(--color-error)]">{{ reason }}</p>
@@ -330,6 +333,8 @@ export class PosChargeStationModalComponent {
   readonly variantId = signal<number | null>(null);
   readonly customer = signal<CustomerSelectOption | null>(null);
   readonly deposit = signal<OpenSessionDepositValue | null>(null);
+  /** Minimum of the deposit quote for the chosen station and service. */
+  readonly depositMinimum = signal<number | null>(null);
   readonly providerId = signal<number | null>(null);
   /** Staff availability of the chosen station right now; null when unknown (the list stays as is). */
   readonly providerAvailability = signal<ProviderAvailability[] | null>(null);
@@ -338,7 +343,10 @@ export class PosChargeStationModalComponent {
     () => this.stations().find((s) => s.id === this.stationId()) ?? null,
   );
   readonly stationOptions = computed(() =>
-    this.stations().map((s) => ({ value: s.id, label: s.name })),
+    // A "solo con reserva" station is never opened as walk-in.
+    this.stations()
+      .filter((s) => !s.booking_only)
+      .map((s) => ({ value: s.id, label: s.name })),
   );
   /** Plans the chosen station sells (its linked service products). */
   readonly stationPlans = computed<PosRentalPlan[]>(() => {
@@ -422,7 +430,13 @@ export class PosChargeStationModalComponent {
     ) {
       return 'Identifica al cliente para recibir el anticipo.';
     }
-    return openDepositError(station, this.customer()?.id, this.deposit());
+    return openDepositError(
+      station,
+      this.customer()?.id,
+      this.deposit(),
+      this.depositMinimum(),
+      (amount) => this.currencyService.format(amount),
+    );
   });
   /** Intake form of the chosen station/service (absent when it has no template). */
   private readonly intakeForm = viewChild(SessionIntakeFormComponent);

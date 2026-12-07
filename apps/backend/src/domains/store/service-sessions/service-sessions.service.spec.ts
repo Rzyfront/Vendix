@@ -8,6 +8,26 @@ import { ServiceAllocationCoordinator } from '../reservations/service-allocation
 import { ALLOCATION_OF_OCCUPYING_BOOKING } from '../reservations/booking-occupancy.util';
 import { matchesWhere } from '../../../testing/prisma-where-matcher';
 
+/**
+ * Paquete estaciones (cierre): the deposits double of these cases predates the deposit paid on the account. Any
+ * double without the new reads behaves as a session whose deposit holds nothing on its order (the previous math).
+ */
+Object.defineProperty(ServiceSessionsService.prototype, 'deposits', {
+  configurable: true,
+  get(this: { __deposits?: unknown }) {
+    return this.__deposits;
+  },
+  set(this: { __deposits?: unknown }, value: Record<string, unknown> | undefined) {
+    if (value && typeof value === 'object') {
+      value.onOrderCents ??= jest.fn().mockResolvedValue(0);
+      value.onOrderCentsInTx ??= jest.fn().mockResolvedValue(0);
+      value.bookingHoldsWalletDepositsInTx ??= jest.fn().mockResolvedValue(false);
+      value.moveToOrderInTx ??= jest.fn().mockResolvedValue(undefined);
+    }
+    this.__deposits = value;
+  },
+});
+
 const field = (id: number, overrides: Record<string, unknown> = {}) => ({
   id,
   store_id: 1,
@@ -460,7 +480,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
 
     it('sin presupuesto pactado crea el base con el total de la cuenta', async () => {
       const tx = setup(null);
-      await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+      await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
       expect(tx.service_budgets.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ session_id: 77, version: 1, currency: 'COP', approved_at: null, is_system: true }),
       });
@@ -477,7 +497,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
 
     it('el base del sistema sube con la cuenta: nunca bloquea el cobro', async () => {
       const tx = setup({ amount: 100000, currency: 'COP', version: 1, is_system: true });
-      await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+      await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
       expect(tx.service_budgets.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ version: 2, is_system: true }),
       });
@@ -486,7 +506,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
 
     it('acepta un presupuesto que cubre el total', async () => {
       const tx = setup({ amount: 150000, currency: 'COP' });
-      await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+      await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
       expect(tx.service_budgets.create).not.toHaveBeenCalled();
     });
 
@@ -496,7 +516,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       tx.service_stations.findFirst.mockResolvedValue({ name: 'Sala 2', rental_block_minutes: 60, rental_block_price: 15000 });
       tx.order_items.findFirst = jest.fn().mockResolvedValue(null);
       tx.order_items.create = jest.fn();
-      await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+      await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
       expect(tx.order_items.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ order_id: 88, service_session_id: 77, product_name: 'Alquiler Sala 2', quantity: 1, item_type: 'service' }),
       });
@@ -509,18 +529,134 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         const deposits = { applyToOrderInTx: jest.fn(), balanceOfInTx: jest.fn() };
         (service as any).deposits = deposits;
         const emit = jest.spyOn(service as any, 'emitDepositPaymentReceived');
-        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
         expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
         expect(emit).not.toHaveBeenCalled();
+      });
+
+      it('paquete S4: si el anticipo retenido cubre toda la cuenta, «Cobrar» lo informa (deposit_covers_all) sin mover dinero', async () => {
+        setup(null);
+        jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, booking_id: null, deposit_policy: 'required', settled_at: null } as any);
+        const deposits = { applyToOrderInTx: jest.fn(), balanceOf: jest.fn().mockResolvedValue({ balance: 900000 }) };
+        (service as any).deposits = deposits;
+        (service as any).prisma.orders = { findFirst: jest.fn().mockResolvedValue({ grand_total: "500000.00", payments: [] }) };
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: true });
+        expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
+      });
+
+      it('P3-1: una atención heredada con orden de alquiler SVC-<id>-R pendiente no ofrece «El anticipo cubre toda la cuenta»', async () => {
+        setup(null);
+        jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, rental_order_id: 89, booking_id: null, deposit_policy: 'required', settled_at: null } as any);
+        (service as any).deposits = { applyToOrderInTx: jest.fn(), balanceOf: jest.fn().mockResolvedValue({ balance: 900000 }) };
+        const findFirst = jest.fn().mockImplementation(({ where }: any) =>
+          Promise.resolve(where.id === 89 ? { grand_total: '80000.00', payments: [] } : { grand_total: '500000.00', payments: [] }));
+        (service as any).prisma.orders = { findFirst };
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
+        expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 89, store_id: expect.any(Number) } }));
+
+        // Once the legacy rental order is paid, the deposit covering the account is offered again.
+        findFirst.mockImplementation(({ where }: any) =>
+          Promise.resolve(where.id === 89
+            ? { grand_total: '80000.00', payments: [{ amount: '80000.00', withheld_amount: 0, state: 'succeeded' }] }
+            : { grand_total: '500000.00', payments: [] }));
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: true });
+      });
+
+      it('paquete S4: con saldo por cobrar después del anticipo, «Cobrar» sigue al cobro normal', async () => {
+        setup(null);
+        jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, booking_id: null, deposit_policy: 'required', settled_at: null } as any);
+        (service as any).deposits = { applyToOrderInTx: jest.fn(), balanceOf: jest.fn().mockResolvedValue({ balance: 100000 }) };
+        (service as any).prisma.orders = { findFirst: jest.fn().mockResolvedValue({ grand_total: "500000.00", payments: [] }) };
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
       });
 
       it('r1 P2-3: con el anticipo cubriendo todo lo consumido no bloquea «Cobrar» (sin SERVICE_DEPOSIT_010)', async () => {
         setup(null);
         jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, deposit: { balance: 900000, settled_at: null } } as any);
         (service as any).deposits = { applyToOrderInTx: jest.fn() };
-        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
       });
     });
+
+      describe('cierre: anticipo como pago de la cuenta (deposit_on_order)', () => {
+        it('S1: «Cobrar» no vuelve a descontar el anticipo: ya es un pago de la orden y solo se cobra el resto', async () => {
+          prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, booking_id: null, deposit_policy: 'required', settled_at: null, deposit_on_order: true });
+          const deposits = { applyToOrderInTx: jest.fn(), balanceOf: jest.fn(), balanceOfInTx: jest.fn() };
+          (service as any).deposits = deposits;
+          await expect(service.previewHeldDepositOnCharge(88)).resolves.toEqual({ applicable: 0 });
+          await expect(service.applyHeldDepositOnCharge(88)).resolves.toEqual({ applied: 0 });
+          expect(deposits.balanceOf).not.toHaveBeenCalled();
+          expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
+        });
+
+        it('S5: con el anticipo pagado en la orden cubriendo todo, «Cobrar» lo informa (deposit_covers_all) sin mover dinero', async () => {
+          setup(null);
+          jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, booking_id: null, deposit_policy: 'required', settled_at: null } as any);
+          const deposits = { applyToOrderInTx: jest.fn(), balanceOf: jest.fn().mockResolvedValue({ balance: 400000 }), onOrderCents: jest.fn().mockResolvedValue(40_000_000) };
+          (service as any).deposits = deposits;
+          (service as any).prisma.orders = { findFirst: jest.fn().mockResolvedValue({ grand_total: '250000.00', payments: [{ amount: '400000.00', withheld_amount: 0, state: 'succeeded' }] }) };
+          await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: true });
+          expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
+        });
+
+        it('S1: con consumo mayor que el anticipo pagado en la orden, «Cobrar» sigue al cobro normal del resto', async () => {
+          setup(null);
+          jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, booking_id: null, deposit_policy: 'required', settled_at: null } as any);
+          (service as any).deposits = { applyToOrderInTx: jest.fn(), balanceOf: jest.fn().mockResolvedValue({ balance: 100000 }), onOrderCents: jest.fn().mockResolvedValue(10_000_000) };
+          (service as any).prisma.orders = { findFirst: jest.fn().mockResolvedValue({ grand_total: '500000.00', payments: [{ amount: '100000.00', withheld_amount: 0, state: 'succeeded' }] }) };
+          await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
+        });
+
+        it('P3-1: cancelar o marcar no-show por la transición simple con anticipo sin decidir pide «Cancelar atención»', async () => {
+          for (const action of ['cancel', 'no_show']) {
+            jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, status: 'open', order_id: 88, deposit: { balance: 400000, settled_at: null } } as any);
+            await expect(service.transition(77, { action } as any)).rejects.toMatchObject({ errorCode: 'SERVICE_DEPOSIT_010' });
+          }
+        });
+
+        it('S1: cerrar una atención cuyo anticipo en la orden se consume completo lo liquida solo (sin pedir «Liquidar»)', async () => {
+          const findOne = jest.spyOn(service, 'findOne')
+            .mockResolvedValueOnce({ id: 77, status: 'open', order_id: null, booking_id: null, deposit: { balance: 100000, settled_at: null } } as any)
+            .mockResolvedValue({ id: 77, status: 'open', order_id: null, booking_id: null, deposit: { balance: 0, settled_at: new Date() } } as any);
+          prisma.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: true });
+          const getSettlement = jest.spyOn(service, 'getSettlement').mockResolvedValue({ leftover: 0 } as any);
+          const settle = jest.spyOn(service, 'settle').mockResolvedValue({} as any);
+          prisma.$transaction.mockImplementation((fn: any) => fn({
+            service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            service_allocations: { updateMany: jest.fn() },
+            service_session_tokens: { updateMany: jest.fn() },
+            service_session_progress: { create: jest.fn() },
+            bookings: { updateMany: jest.fn() },
+          }));
+          jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+          jest.spyOn(service as any, 'emit').mockImplementation(() => undefined);
+          await service.transition(77, { action: 'close' } as any);
+          expect(getSettlement).toHaveBeenCalledWith(77);
+          expect(settle).toHaveBeenCalledWith(77, { request_id: 'close-77' });
+          expect(findOne).toHaveBeenCalledTimes(2);
+        });
+
+        it('P2-2: «Cerrar» con saldo pendiente responde 409 sin liquidar antes el anticipo; «Dejar por cobrar» sí liquida', async () => {
+          jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, status: 'open', order_id: null, rental_order_id: null, deposit: { balance: 100000, settled_at: null } } as any);
+          prisma.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: true });
+          jest.spyOn(service, 'getSettlement').mockResolvedValue({ leftover: 0, to_collect: 30000 } as any);
+          const settle = jest.spyOn(service, 'settle').mockResolvedValue({} as any);
+          await expect(service.transition(77, { action: 'close' } as any)).rejects.toMatchObject({ errorCode: 'STATION_006' });
+          expect(settle).not.toHaveBeenCalled();
+
+          await expect(service.closePending(77)).rejects.toBeDefined();
+          expect(settle).toHaveBeenCalledWith(77, { request_id: 'close-77' });
+        });
+
+        it('S1: con sobrante del anticipo en la orden, cerrar sigue pidiendo «Liquidar» (devolver o saldo a favor)', async () => {
+          jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, status: 'open', order_id: null, deposit: { balance: 150000, settled_at: null } } as any);
+          prisma.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: true });
+          jest.spyOn(service, 'getSettlement').mockResolvedValue({ leftover: 150000 } as any);
+          const settle = jest.spyOn(service, 'settle');
+          await expect(service.transition(77, { action: 'close' } as any)).rejects.toMatchObject({ errorCode: 'SERVICE_DEPOSIT_010' });
+          expect(settle).not.toHaveBeenCalled();
+        });
+      });
   });
 
   describe('applyHeldDepositOnCharge (QUI-1169 r1, helper único de todos los canales)', () => {
@@ -542,7 +678,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       prisma.$transaction.mockImplementation((fn: any) => fn(tx));
       const deposits = {
         balanceOfInTx: jest.fn().mockResolvedValue({ received: heldCents / 100, applied: 0, balance: heldCents / 100 }),
-        applyToOrderInTx: jest.fn().mockResolvedValue({ applied: true, amount: heldCents / 100, payment_received: { payment_id: 3 } }),
+        applyToOrderInTx: jest.fn().mockResolvedValue({ applied: true, amount: heldCents / 100, payment_received: { payment_id: 3 }, payments_received: [{ payment_id: 3 }] }),
       };
       (service as any).deposits = deposits;
       const emit = jest.spyOn(service as any, 'emitDepositPaymentReceived').mockResolvedValue(undefined);
@@ -555,7 +691,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       expect(prisma.service_sessions.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: 1, order_id: 88 } }));
       expect(deposits.applyToOrderInTx).toHaveBeenCalledTimes(1);
       expect(deposits.applyToOrderInTx).toHaveBeenCalledWith(expect.anything(), { store_id: 1, order_id: 88, booking_id: 12, session_id: 77, user_id: 9 });
-      expect(emit).toHaveBeenCalledWith(88, { payment_id: 3 }, 'COP', 9);
+      expect(emit).toHaveBeenCalledWith(88, [{ payment_id: 3 }], 'COP', 9);
     });
 
     it('idempotente: con el anticipo ya aplicado (saldo del libro en 0) no vuelve a aplicarlo', async () => {
@@ -1637,6 +1773,27 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(orderCreate.mock.calls[0][0].data).toMatchObject({ channel: 'pos' });
     });
 
+    it('cierre S1/S3: una atención nueva nace con el anticipo como pago de su cuenta (deposit_on_order) y lo lleva a su orden', async () => {
+      stub(RULES);
+      deposits.balanceOfInTx.mockResolvedValue(balance(400000));
+      await service.open({ ...walkIn, deposit: { amount: 400000, method: 'cash', request_id: 'req-open-2' } } as any);
+      expect(sessionCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ deposit_on_order: true }) });
+      expect(deposits.moveToOrderInTx).toHaveBeenCalledWith(tx, { store_id: 1, booking_id: null, session_id: 30, order_id: 200, user_id: 9 });
+    });
+
+    it('cierre S3: una reserva que ya tenía el anticipo en la billetera abre con el flujo anterior (sin migrar datos)', async () => {
+      stub(RULES);
+      prisma.bookings.findFirst.mockResolvedValue({ id: 7, status: 'confirmed', customer_id: 5, product_id: 10, channel: 'pos', order_id: null, checked_in_at: null, customer: { email: null } });
+      prisma.service_allocations.findFirst.mockResolvedValue({ id: 3, state: 'confirmed', station_id: 3, provider_id: null, end_at: new Date(Date.now() + 3_600_000) });
+      prisma.service_sessions.findFirst.mockResolvedValue(null);
+      deposits.balanceOf.mockResolvedValue(balance(400000));
+      deposits.balanceOfInTx.mockResolvedValue(balance(400000));
+      deposits.bookingHoldsWalletDepositsInTx.mockResolvedValue(true);
+      await service.open({ booking_id: 7 } as any);
+      expect(sessionCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ deposit_on_order: false }) });
+      expect(deposits.moveToOrderInTx).not.toHaveBeenCalled();
+    });
+
     describe('QUI-1167 — estación sin servicio ni proveedor', () => {
       it('una estación service_optional abre sin servicio: sesión sin producto, orden propia y sin línea de servicio', async () => {
         stub({ id: 3, service_optional: true });
@@ -1960,6 +2117,18 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       });
     });
 
+    it('P2-2 · recarga con el alquiler «al abrir» en la misma cuenta: si el anticipo no cubre el alquiler, el primer consumo pide recargar por el faltante completo', async () => {
+      const { tx } = buildOrderTx([
+        { name: 'Alquiler Sala 1', gross: 400000, kind: 'rental' },
+        { name: 'Cerveza', gross: 10000 },
+      ]);
+      tx.service_sessions.findFirst.mockResolvedValue(live());
+      deposits.balanceOfInTx.mockResolvedValue(balance(300000));
+      await expect(service.addItem(30, { product_id: 5 } as any)).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_007', message: expect.stringContaining('$110.000') }),
+      });
+    });
+
     it('in recharge mode the cap still rejects consumption above the deposit when an extension line exists (shortfall includes it)', async () => {
       const { tx } = buildOrderTx([
         { name: 'Extensión +60 min', gross: 100000, kind: 'extension' },
@@ -2037,7 +2206,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         order.total_paid += amount;
         state.applied += amount;
         state.balance -= amount;
-        return { applied: amount > 0, amount, payment_id: 1, deposit_id: 2, payment_received: { ...received, amount } };
+        return { applied: amount > 0, amount, payment_id: 1, deposit_id: 2, payment_received: { ...received, amount }, payments_received: amount > 0 ? [{ ...received, amount }] : [] };
       });
       return state;
     };
@@ -2066,7 +2235,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(deposits.releaseInTx).not.toHaveBeenCalled();
       // S14: the account reaches the invoicing seam with the consumption line plus the fee line.
       expect(orderFlow.settlePaidServiceSessionOrder).toHaveBeenCalledWith(200, 9);
-      expect((service as any).emitDepositPaymentReceived).toHaveBeenCalledWith(200, expect.objectContaining({ amount: 400000 }), 'COP', 9);
+      expect((service as any).emitDepositPaymentReceived).toHaveBeenCalledWith(200, [expect.objectContaining({ amount: 400000 })], 'COP', 9);
     });
 
     it('consumo mínimo: la línea de alquiler y la extensión no cuentan como consumo (pregunta 6), pero sí se facturan', async () => {
@@ -2244,7 +2413,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(deposits.balanceOf).toHaveBeenCalledWith({ sessionId: 30, bookingId: null });
       expect(found.deposit).toEqual({
         required: 400000, received: 400000, applied: 0, balance: 400000, remaining_for_consumption: 150000,
-        policy: 'required', exhausted_policy: 'recharge', leftover_policy: 'minimum_spend', settled_at: null,
+        policy: 'required', exhausted_policy: 'recharge', leftover_policy: 'minimum_spend', settled_at: null, on_order: 0,
       });
     });
 
@@ -2285,7 +2454,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       deposits.applyToOrderInTx.mockImplementation(async () => {
         const amount = Math.min(state.balance, Number(settleOrder.grand_total) - Number(settleOrder.total_paid));
         settleOrder.total_paid += amount; state.applied += amount; state.balance -= amount;
-        return { applied: true, amount, payment_id: 1, deposit_id: 2, payment_received: { payment_id: 1, amount } };
+        return { applied: true, amount, payment_id: 1, deposit_id: 2, payment_received: { payment_id: 1, amount }, payments_received: [{ payment_id: 1, amount }] };
       });
       prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, status: 'open', order_id: 200, booking_id: null, station_id: 3, opened_at: new Date(Date.now() - 3_600_000), deposit_policy: 'required', deposit_exhausted_policy: 'recharge', leftover_policy: 'refund_or_credit', settled_at: null });
       jest.spyOn(service, 'findOne').mockResolvedValue({ deposit: { balance: 0 } } as any);
@@ -2315,7 +2484,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       deposits.applyToOrderInTx.mockImplementation(async () => {
         const amount = Math.min(state.balance, Number(settleOrder.grand_total) - Number(settleOrder.total_paid));
         settleOrder.total_paid += amount; state.applied += amount; state.balance -= amount;
-        return { applied: true, amount, payment_id: 1, deposit_id: 2, payment_received: { payment_id: 1, amount } };
+        return { applied: true, amount, payment_id: 1, deposit_id: 2, payment_received: { payment_id: 1, amount }, payments_received: [{ payment_id: 1, amount }] };
       });
       prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, status: 'open', order_id: 200, booking_id: null, station_id: 3, opened_at: new Date(Date.now() - 3_600_000), deposit_policy: 'required', deposit_exhausted_policy: 'recharge', leftover_policy: 'refund_or_credit', settled_at: null });
       jest.spyOn(service, 'findOne').mockResolvedValue({ deposit: { balance: 0 } } as any);
@@ -2448,29 +2617,67 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(tx.service_sessions.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ rental_order_id: expect.anything() }) }));
     });
 
-    it('at_start: crea la orden de alquiler SVC-<id>-R (pos, borrador, sin service_session_id) con la línea rental y la guarda en la sesión', async () => {
+    it('P2-1 · una estación existente con «al abrir» conserva la orden de alquiler aparte SVC-<id>-R (default seguro)', async () => {
       stub({ ...STATION, rental_charge_timing: 'at_start' });
       const opened: any = await service.open({ station_id: 3, product_id: 10, product_variant_id: 77 } as any);
-      expect(orderCreate).toHaveBeenCalledTimes(2);
-      const rentalOrder = orderCreate.mock.calls[1][0].data;
-      expect(rentalOrder).toMatchObject({ order_number: 'SVC-30-R', state: 'draft', channel: 'pos', customer_id: null });
-      expect(rentalOrder).not.toHaveProperty('service_session_id');
-      // The rental line lives on the rental order (no session id: the composite FK needs the order's null); the SVC order has none.
-      expect(itemsFor(201)).toEqual([expect.objectContaining({ product_id: 10, service_line_kind: 'rental', service_session_id: null, product_name: 'Alquiler cancha - 4 horas' })]);
+      expect(orderCreate.mock.calls.map((c: any) => c[0].data.order_number)).toEqual(['SVC-30', 'SVC-30-R']);
       expect(itemsFor(200)).toEqual([]);
-      expect(tx.service_sessions.updateMany).toHaveBeenCalledWith({ where: { id: 30, store_id: 1 }, data: { rental_order_id: 201 } });
+      expect(itemsFor(201)).toEqual([expect.objectContaining({ product_id: 10, service_line_kind: 'rental', service_session_id: null })]);
+      expect(tx.service_sessions.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { rental_order_id: 201 } }));
       expect(opened).toMatchObject({ order_id: 200, rental_order_id: 201 });
     });
 
-    it('at_start con un servicio común y tarifa por tiempo: bloques previstos en la orden de alquiler, el servicio en la cuenta SVC', async () => {
-      stub({ ...STATION, rental_charge_timing: 'at_start' }, { ...RENTAL_PRODUCT, rental_pricing_mode: null, service_duration_minutes: 60 });
+    it('paquete S3 · at_start: el alquiler va en la MISMA cuenta SVC-<id> (sin orden SVC-<id>-R ni rental_order_id)', async () => {
+      stub({ ...STATION, rental_charge_timing: 'at_start', rental_at_start_same_account: true });
+      const opened: any = await service.open({ station_id: 3, product_id: 10, product_variant_id: 77 } as any);
+      expect(orderCreate).toHaveBeenCalledTimes(1);
+      expect(orderCreate.mock.calls[0][0].data).toMatchObject({ order_number: 'SVC-30', service_session_id: 30 });
+      expect(itemsFor(200)).toEqual([expect.objectContaining({ product_id: 10, service_line_kind: 'rental', service_session_id: 30, product_name: 'Alquiler cancha - 4 horas' })]);
+      expect(itemsFor(201)).toEqual([]);
+      expect(tx.service_sessions.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ rental_order_id: expect.anything() }) }));
+      expect(opened).toMatchObject({ order_id: 200, rental_order_id: null });
+    });
+
+    it('paquete S3 · at_start con un servicio común y tarifa por tiempo: bloques previstos y servicio en la misma cuenta SVC', async () => {
+      stub({ ...STATION, rental_charge_timing: 'at_start', rental_at_start_same_account: true }, { ...RENTAL_PRODUCT, rental_pricing_mode: null, service_duration_minutes: 60 });
       prisma.product_variants.findFirst.mockResolvedValue(null);
       await service.open({ station_id: 3, product_id: 10 } as any);
-      const [rentalLine] = itemsFor(201);
-      expect(rentalLine).toMatchObject({ product_id: null, product_name: 'Alquiler Sala 1', quantity: 2, service_line_kind: 'rental', service_session_id: null });
+      expect(itemsFor(201)).toEqual([]);
+      const lines = itemsFor(200);
+      expect(lines[0]).toMatchObject({ product_id: 10, service_session_id: 30 });
+      expect(lines[0]).not.toHaveProperty('service_line_kind');
+      const rentalLine = lines.find((line: any) => line.service_line_kind === 'rental');
+      expect(rentalLine).toMatchObject({ product_id: null, product_name: 'Alquiler Sala 1', quantity: 2, service_session_id: 30 });
       expect(Number(rentalLine.total_price)).toBe(40000);
-      expect(itemsFor(200)).toEqual([expect.objectContaining({ product_id: 10, service_session_id: 30 })]);
-      expect(itemsFor(200)[0]).not.toHaveProperty('service_line_kind');
+    });
+
+    it('paquete S1 · tarifa fija: at_start cobra un solo bloque aunque el servicio dure más', async () => {
+      stub({ ...STATION, rental_charge_timing: 'at_start', rental_at_start_same_account: true, pricing_mode: 'fixed' }, { ...RENTAL_PRODUCT, rental_pricing_mode: null, service_duration_minutes: 60 });
+      prisma.product_variants.findFirst.mockResolvedValue(null);
+      await service.open({ station_id: 3, product_id: 10 } as any);
+      const rentalLine = itemsFor(200).find((line: any) => line.service_line_kind === 'rental');
+      expect(rentalLine).toMatchObject({ product_name: 'Alquiler Sala 1', quantity: 1 });
+      expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ rental_billing_mode: 'planned', rental_flat: true });
+    });
+
+    it('P2-1 · tarifa fija con un servicio station_rate: el walk-in cobra un bloque, sin exigir múltiplo del bloque', async () => {
+      stub({ ...STATION, pricing_mode: 'fixed' }, { ...RENTAL_PRODUCT, rental_pricing_mode: 'station_rate', service_duration_minutes: 45 });
+      prisma.product_variants.findFirst.mockResolvedValue(null);
+      await service.open({ station_id: 3, product_id: 10 } as any);
+      const line = itemsFor(200).find((l: any) => l.product_id === 10);
+      expect(Number(line.total_price)).toBe(20000);
+    });
+
+    it('P2-1 · tarifa por tiempo con un servicio station_rate sigue exigiendo un múltiplo del bloque (sin regresión)', async () => {
+      stub({ ...STATION, pricing_mode: 'time' }, { ...RENTAL_PRODUCT, rental_pricing_mode: 'station_rate', service_duration_minutes: 45 });
+      prisma.product_variants.findFirst.mockResolvedValue(null);
+      await expect(service.open({ station_id: 3, product_id: 10 } as any)).rejects.toMatchObject({ errorCode: 'STATION_009' });
+    });
+
+    it('paquete S1 · solo con reserva: un walk-in se rechaza con el mensaje de la estación', async () => {
+      stub({ ...STATION, booking_only: true });
+      await expect(service.open({ station_id: 3, product_id: 10, product_variant_id: 77 } as any)).rejects.toThrow('Esta estación solo se usa con reserva. Agéndala desde Reservas.');
+      expect(orderCreate).not.toHaveBeenCalled();
     });
 
     it('una reserva ya pagada en línea (su orden trae la línea de alquiler) pasa a ser rental_order_id y la cuenta SVC es nueva', async () => {
@@ -2557,13 +2764,14 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         expect(shippingTax.taxRowsForCategory).toHaveBeenCalledWith(tx, { tax_category_id: 8, tax_is_inclusive: false, store_id: 1 });
       });
 
-      it('H-2: un walk-in station_rate at_start lleva a la orden de alquiler el precio por bloques más el IVA sumado de la estación', async () => {
-        stub({ ...STATION, rental_charge_timing: 'at_start', rental_tax_category_id: 8, rental_tax_is_inclusive: false }, stationRateProduct);
+      it('H-2: un walk-in station_rate at_start lleva a la cuenta de la atención el precio por bloques más el IVA sumado de la estación', async () => {
+        stub({ ...STATION, rental_charge_timing: 'at_start', rental_at_start_same_account: true, rental_tax_category_id: 8, rental_tax_is_inclusive: false }, stationRateProduct);
         stationTax19Exclusive();
         prisma.product_variants.findFirst.mockResolvedValue({ ...VARIANT, price_override: 1, service_duration_minutes: 120 });
         await service.open({ station_id: 3, product_id: 10, product_variant_id: 77 } as any);
-        const [line] = itemsFor(201);
-        expect(line).toMatchObject({ product_id: 10, service_line_kind: 'rental' });
+        expect(itemsFor(201)).toEqual([]);
+        const [line] = itemsFor(200);
+        expect(line).toMatchObject({ product_id: 10, service_line_kind: 'rental', service_session_id: 30 });
         expect(Number(line.unit_price)).toBe(80000);
         expect(Number(line.tax_amount_item)).toBe(15200);
         expect(Number(line.final_unit_price)).toBe(95200);
@@ -2743,9 +2951,13 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
           return service.open({ booking_id: 7 } as any);
         };
 
-        it('regresión: una orden de la tienda en línea (ecommerce) mantiene la orden de alquiler aparte + SVC', async () => {
-          await expect(openWith({ channel: 'ecommerce' })).resolves.toMatchObject({ order_id: 200, rental_order_id: 55 });
-          expect(orderCreate.mock.calls.map((c: any) => c[0].data.order_number)).toEqual(['SVC-30']);
+        it('S2 · una reserva pagada en línea (ecommerce) usa SU orden como la cuenta de la atención y pasa al carril presencial', async () => {
+          await expect(openWith({ channel: 'ecommerce' })).resolves.toMatchObject({ order_id: 55, rental_order_id: null });
+          expect(orderCreate).not.toHaveBeenCalled();
+          expect(tx.orders.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ id: 55 }),
+            data: expect.objectContaining({ service_session_id: 30, state: 'draft', delivery_type: 'dine_in' }),
+          }));
         });
 
         it('regresión: una orden POS a domicilio mantiene el flujo anterior', async () => {
@@ -2952,6 +3164,15 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       const cava = buildTx();
       await service.extend(21, newEnd);
       expect(cava.order_items.create).not.toHaveBeenCalled();
+    });
+
+    it('tarifa fija (rental_flat): extiende sin cobrar bloques; el precio del bloque se cobra una sola vez', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue(sessionRow({ rental_flat: true }) as any);
+      const tx = buildTx();
+      await expect(service.extend(21, newEnd)).resolves.toEqual({ id: 21, planned_end_at: newEnd });
+      expect(tx.order_items.create).not.toHaveBeenCalled();
+      expect(tx.orders.update).not.toHaveBeenCalled();
+      expect(tx.service_progress_events.create.mock.calls[0][0].data).not.toHaveProperty('metadata');
     });
 
     it('una sesión anterior a la fase 3 (instantánea NULL) extiende como siempre, sin línea', async () => {
@@ -3371,4 +3592,81 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     });
   });
 
+});
+
+describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5) y consumos (S1)', () => {
+  let service: any;
+  let tx: any;
+  let deposits: any;
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 9 } as any);
+    tx = { service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
+    deposits = {
+      balanceOf: jest.fn().mockResolvedValue({ balance: 300000 }),
+      refundInTx: jest.fn().mockResolvedValue({ event: { id: 1 } }),
+      releaseInTx: jest.fn().mockResolvedValue({ created: true }),
+      announceRefunded: jest.fn(),
+    };
+    service = Object.create(ServiceSessionsService.prototype);
+    service.deposits = deposits;
+    service.prisma = {
+      orders: { findFirst: jest.fn().mockResolvedValue({ customer_id: 5 }) },
+      service_deposits: { findFirst: jest.fn() },
+      $transaction: jest.fn().mockImplementation((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+    jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, status: 'open', order_id: 88, booking_id: null, settled_at: null });
+    jest.spyOn(service, 'runTransition').mockResolvedValue({ updated: { id: 77, status: 'cancelled' }, balancePending: 0 });
+    jest.spyOn(service, 'assertCashGate').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('con anticipo retenido exige decidir qué pasa con él antes de cancelar', async () => {
+    await expect(service.cancelSession(77, { request_id: 'cancel-0001' })).rejects.toThrow('Decide qué pasa con el anticipo antes de cancelar.');
+    expect(service.runTransition).not.toHaveBeenCalled();
+  });
+
+  it('credit deja el anticipo como saldo a favor, liquida la atención y la cancela', async () => {
+    await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'credit' })).resolves.toEqual({ id: 77, status: 'cancelled' });
+    expect(deposits.releaseInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ customer_id: 5, session_id: 77, request_id: 'cancel-0001:release' }));
+    expect(tx.service_sessions.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77, store_id: 1, settled_at: null } }));
+    expect(service.runTransition).toHaveBeenCalledWith(77, expect.objectContaining({ action: 'cancel' }), false);
+  });
+
+  it('refund devuelve el anticipo por el medio elegido (con caja) y cancela', async () => {
+    await service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'refund', refund_method: 'bank_transfer' });
+    expect(service.assertCashGate).toHaveBeenCalledWith(9);
+    expect(deposits.refundInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ method: 'bank_transfer', request_id: 'cancel-0001:refund' }));
+    expect(deposits.announceRefunded).toHaveBeenCalledWith({ id: 1 });
+  });
+
+  it('retain factura lo retenido como «Gastos de reserva» y luego cancela', async () => {
+    const retain = jest.spyOn(service, 'retainDepositOnCancel').mockResolvedValue(undefined);
+    await service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain', retain_amount: 100000 });
+    expect(retain).toHaveBeenCalledWith(1, 77, expect.objectContaining({ customer_id: 5 }), 30_000_000, expect.objectContaining({ retain_amount: 100000 }));
+    expect(retain.mock.invocationCallOrder[0]).toBeLessThan(service.runTransition.mock.invocationCallOrder[0]);
+  });
+
+  it('P3-2: un «Retener» concurrente que choca con SVC-<id>-G responde como un reintento (no 500)', async () => {
+    service.settings = { getStoreCurrency: jest.fn().mockResolvedValue('COP') };
+    service.prisma.$transaction = jest.fn().mockRejectedValue(Object.assign(new Error('Unique constraint'), { code: 'P2002' }));
+    const emit = jest.spyOn(service, 'emitDepositPaymentReceived').mockResolvedValue(undefined);
+    const move = { store_id: 1, customer_id: 5, booking_id: null, session_id: 77, user_id: 9 };
+    await expect(service.retainDepositOnCancel(1, 77, move, 30_000_000, { request_id: 'cancel-0001' })).resolves.toBeUndefined();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('sin anticipo retenido cancela directo (no pide decisión)', async () => {
+    deposits.balanceOf.mockResolvedValue({ balance: 0 });
+    await service.cancelSession(77, { request_id: 'cancel-0001' });
+    expect(deposits.releaseInTx).not.toHaveBeenCalled();
+    expect(service.runTransition).toHaveBeenCalled();
+  });
+
+  it('S1: una estación que no acumula consumos rechaza agregar productos', async () => {
+    service.prisma.service_sessions = { findFirst: jest.fn().mockResolvedValue({ id: 77, status: 'open', order_id: 88, booking_id: null, settled_at: null, accumulates_consumption: false }) };
+    await expect(service.addItem(77, { product_id: 1, quantity: 1 })).rejects.toThrow('Esta estación no acumula consumos: cobra los productos en una venta aparte.');
+    expect(service.prisma.$transaction).not.toHaveBeenCalled();
+  });
 });

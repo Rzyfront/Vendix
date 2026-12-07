@@ -40,17 +40,74 @@ export type StationDepositPolicy = 'none' | 'optional' | 'required';
 export type StationDepositExhaustedPolicy = 'recharge' | 'overflow';
 export type StationLeftoverPolicy = 'refund_or_credit' | 'minimum_spend';
 export type StationBookingDurationMode = 'fixed' | 'free';
+export type StationDepositAmountMode = 'fixed' | 'percent';
+export type StationCancelRetentionMode = 'all' | 'percent' | 'amount';
 
 export interface StationRules {
   deposit_policy: StationDepositPolicy;
   deposit_amount: number | null;
+  /** 'fixed' = the amount is the minimum; 'percent' = max(amount, percent of the base). */
+  deposit_amount_mode: StationDepositAmountMode;
+  deposit_percent: number | null;
+  /** false = the session does not take consumptions (they are sold apart). */
+  accumulates_consumption: boolean;
+  /** true = the station is not opened as walk-in, only through a reservation. */
+  booking_only: boolean;
   deposit_exhausted_policy: StationDepositExhaustedPolicy;
   leftover_policy: StationLeftoverPolicy;
   booking_duration_mode: StationBookingDurationMode;
   hold_minutes: number;
   open_end_block_minutes: number;
+  /** Empty = no refund: past the deadline is always. */
   cancel_refund_hours: number | null;
+  /** Past the deadline: what is retained (cap: what was paid); the rest stays as credit. */
+  cancel_retention_mode: StationCancelRetentionMode;
+  cancel_retention_value: number | null;
+  /** true = the rules covered by the station-type template follow the template. */
+  inherits_type_rules: boolean;
   reservation_fee_tax_category_id: number | null;
+}
+
+/** Keys of the station-type template (S2); every one is optional. */
+export type StationTypeRulesBody = Partial<Omit<StationRules, 'open_end_block_minutes' | 'reservation_fee_tax_category_id' | 'inherits_type_rules'>> &
+  Partial<Pick<StationRentalRules, 'pricing_mode' | 'rental_billing_mode' | 'rental_charge_timing' | 'rental_at_start_same_account' | 'booking_prepay_mode' | 'booking_prepay_percent' | 'booking_prepay_amount'>>;
+
+export interface StationTypeRules {
+  station_type: string;
+  rules: StationTypeRulesBody;
+  updated_at: string | null;
+  inheriting_count: number;
+}
+
+export interface StationTypeRulesSaved {
+  station_type: string;
+  rules: StationTypeRulesBody;
+  updated_at: string | null;
+  applied_to: number;
+}
+
+/** GET /store/service-sessions/deposit-quote. */
+export interface DepositQuote {
+  policy: StationDepositPolicy;
+  minimum_amount: number;
+}
+
+/** POST /store/service-sessions/:id/prepare-charge. */
+export interface PrepareChargeResult {
+  order_id: number;
+  deposit_covers_all?: boolean;
+}
+
+export type CancelDepositAction = 'refund' | 'credit' | 'retain';
+
+/** POST /store/service-sessions/:id/cancel. */
+export interface CancelSessionInput {
+  request_id: string;
+  deposit_action?: CancelDepositAction;
+  refund_method?: string;
+  store_payment_method_id?: number;
+  retain_amount?: number;
+  public_text?: string;
 }
 
 /** Rental rate and "cobro para reservar" rules of a station (S1, phase 3). */
@@ -59,7 +116,11 @@ export type RentalBillingMode = 'elapsed' | 'planned';
 export type RentalChargeTiming = 'at_start' | 'at_end';
 export type BookingPrepayMode = 'none' | 'full' | 'partial';
 
+export type StationPricingMode = 'time' | 'fixed';
+
 export interface StationRentalRules {
+  /** 'fixed' = the rental is charged once (one block) whatever the time. */
+  pricing_mode: StationPricingMode;
   /** Stored measure of the block, always in minutes (1-1440); null with a null price = no rental rate. */
   rental_block_minutes: number | null;
   rental_block_price: number | null;
@@ -67,6 +128,8 @@ export interface StationRentalRules {
   rental_block_unit: RentalBlockUnit;
   rental_billing_mode: RentalBillingMode;
   rental_charge_timing: RentalChargeTiming;
+  /** «Al abrir»: true = the rental goes on the same account; false = its own rental order (stations created before). */
+  rental_at_start_same_account: boolean;
   booking_prepay_mode: BookingPrepayMode;
   /** Partial mode takes exactly one of percent or amount; none/full send both null. */
   booking_prepay_percent: number | null;
@@ -232,6 +295,14 @@ export interface ServiceStation {
   rental_tax_is_inclusive?: boolean;
   deposit_policy?: StationDepositPolicy;
   deposit_amount?: number | string | null;
+  deposit_amount_mode?: StationDepositAmountMode;
+  deposit_percent?: number | string | null;
+  accumulates_consumption?: boolean;
+  booking_only?: boolean;
+  pricing_mode?: StationPricingMode;
+  cancel_retention_mode?: StationCancelRetentionMode;
+  cancel_retention_value?: number | string | null;
+  inherits_type_rules?: boolean;
   deposit_exhausted_policy?: StationDepositExhaustedPolicy;
   leftover_policy?: StationLeftoverPolicy;
   booking_duration_mode?: StationBookingDurationMode;
@@ -244,6 +315,7 @@ export interface ServiceStation {
   rental_block_unit?: RentalBlockUnit;
   rental_billing_mode?: RentalBillingMode;
   rental_charge_timing?: RentalChargeTiming;
+  rental_at_start_same_account?: boolean;
   booking_prepay_mode?: BookingPrepayMode;
   booking_prepay_percent?: number | string | null;
   booking_prepay_amount?: number | string | null;
@@ -534,9 +606,9 @@ export class ServiceStationsService {
   }
 
   /** Asegura el presupuesto base para cobrar; falla si un tope del cliente no cubre el total. */
-  prepareCharge(sessionId: number): Observable<{ order_id: number }> {
+  prepareCharge(sessionId: number): Observable<PrepareChargeResult> {
     return this.http
-      .post<{ data?: { order_id: number } } | { order_id: number }>(`${environment.apiUrl}/store/service-sessions/${sessionId}/prepare-charge`, {})
+      .post<{ data?: PrepareChargeResult } | PrepareChargeResult>(`${environment.apiUrl}/store/service-sessions/${sessionId}/prepare-charge`, {})
       .pipe(map((r) => this.unwrap(r)));
   }
 
@@ -683,6 +755,36 @@ export class ServiceStationsService {
   settleDeposit(sessionId: number, body: SettleSessionInput): Observable<SettleSessionResult> {
     return this.http
       .post<{ data?: SettleSessionResult } | SettleSessionResult>(`${environment.apiUrl}/store/service-sessions/${sessionId}/settle`, body)
+      .pipe(map((r) => this.unwrap(r)));
+  }
+
+  /** S5: cancels an open session; the deposit decision is required when a balance is held. */
+  cancelSession(sessionId: number, body: CancelSessionInput): Observable<unknown> {
+    return this.http
+      .post<{ data?: unknown } | unknown>(`${environment.apiUrl}/store/service-sessions/${sessionId}/cancel`, body)
+      .pipe(map((r) => this.unwrap(r)));
+  }
+
+  /** Minimum deposit to open a session on the station (0 when it does not apply). */
+  getDepositQuote(stationId: number, productId?: number | null, productVariantId?: number | null): Observable<DepositQuote> {
+    let params = new HttpParams().set('station_id', String(stationId));
+    if (productId) params = params.set('product_id', String(productId));
+    if (productVariantId) params = params.set('product_variant_id', String(productVariantId));
+    return this.http
+      .get<{ data?: DepositQuote } | DepositQuote>(`${environment.apiUrl}/store/service-sessions/deposit-quote`, { params })
+      .pipe(map((r) => this.unwrap(r)));
+  }
+
+  /** S2: station-type rule templates. */
+  getTypeRules(): Observable<StationTypeRules[]> {
+    return this.http
+      .get<{ data?: StationTypeRules[] } | StationTypeRules[]>(`${this.base}/type-rules`)
+      .pipe(map((r) => this.unwrap<StationTypeRules[]>(r) ?? []));
+  }
+
+  saveTypeRules(stationType: string, rules: StationTypeRulesBody): Observable<StationTypeRulesSaved> {
+    return this.http
+      .put<{ data?: StationTypeRulesSaved } | StationTypeRulesSaved>(`${this.base}/type-rules/${encodeURIComponent(stationType)}`, { rules })
       .pipe(map((r) => this.unwrap(r)));
   }
 }

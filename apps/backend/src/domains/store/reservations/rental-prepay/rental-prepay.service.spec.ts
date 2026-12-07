@@ -397,6 +397,27 @@ describe('RentalPrepayService', () => {
         expect.objectContaining({ data: expect.objectContaining({ state: 'payment_pending' }) }),
       );
     });
+
+    it('paquete estaciones (P1-1): un anticipo obligatorio del 30 % sin piso cobra el 30 % de la cotización en línea', async () => {
+      const percentStation = {
+        ...stationRow,
+        booking_prepay_mode: 'none',
+        booking_prepay_percent: null,
+        deposit_policy: 'required',
+        deposit_amount: null,
+        deposit_amount_mode: 'percent',
+        deposit_percent: '30',
+      };
+      const { service, tx, paymentRequests } = build();
+      tx.service_stations = { findFirst: jest.fn().mockResolvedValue(percentStation) };
+      const hold = await service.startHoldInTx(tx, args(tx));
+      // The station columns the percent rule needs are read (without them the deposit read as $0).
+      expect(tx.service_stations.findFirst.mock.calls[0][0].select).toEqual(
+        expect.objectContaining({ deposit_amount_mode: true, deposit_percent: true }),
+      );
+      expect(paymentRequests.createInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ amount: 45000 }));
+      expect(hold).toEqual(expect.objectContaining({ amount: 45000 }));
+    });
   });
 
   describe('settlePaidRequest (payment_request.paid)', () => {
@@ -468,8 +489,9 @@ describe('RentalPrepayService', () => {
       expect(hook?.payload).toEqual({ store_id: 1, booking_id: 77, order_id: 555, fully_paid: true });
     });
 
-    it('la orden pagada del todo pasa al emisor de facturas', async () => {
-      const { service, orderFlow } = build({ order: { grand_total: '75000' } });
+    it('la orden pagada del todo pasa al emisor de facturas (reserva sin franja de estación)', async () => {
+      const { service, prisma, orderFlow } = build({ order: { grand_total: '75000' } });
+      prisma.service_allocations.findFirst.mockResolvedValue(null);
       await service.settlePaidRequest(paidEvent());
       expect(orderFlow.invoicePaidBookingRentalOrder).toHaveBeenCalledWith(555);
     });
@@ -489,9 +511,30 @@ describe('RentalPrepayService', () => {
     });
 
     it('QUI-1166 (no regresión): la orden de la reserva fuera de una atención (created, sin sesión) se factura al quedar pagada', async () => {
-      const { service, orderFlow } = build({ order: { grand_total: '75000', state: 'created', service_session_id: null } });
+      const { service, prisma, orderFlow } = build({ order: { grand_total: '75000', state: 'created', service_session_id: null } });
+      prisma.service_allocations.findFirst.mockResolvedValue(null);
       await service.settlePaidRequest(paidEvent());
       expect(orderFlow.invoicePaidBookingRentalOrder).toHaveBeenCalledWith(555);
+    });
+
+    it('S2: la reserva con estación pagada al 100 % no se factura antes de la visita (los consumos van a esa misma orden)', async () => {
+      const { service, orderFlow } = build({ order: { grand_total: '75000', state: 'created', service_session_id: null } });
+      await service.settlePaidRequest(paidEvent());
+      expect(orderFlow.invoicePaidBookingRentalOrder).not.toHaveBeenCalled();
+    });
+
+    it('S2: la reserva completada sin abrir la estación factura su orden pagada', async () => {
+      const { service, prisma, orderFlow } = build({ booking: { status: 'completed' }, order: { grand_total: '75000', state: 'created', service_session_id: null } });
+      prisma.bookings.findFirst.mockImplementation(async (args: any) => (args?.where?.status ? null : { order_id: 555 }));
+      await service.invoiceBookingOrderAfterVisit(1, 77);
+      expect(orderFlow.invoicePaidBookingRentalOrder).toHaveBeenCalledWith(555);
+    });
+
+    it('S2: una orden que una atención tomó como cuenta no se factura al completar la reserva (la factura sale al cerrar)', async () => {
+      const { service, prisma, orderFlow } = build({ order: { grand_total: '75000', state: 'draft', service_session_id: 30 } });
+      prisma.bookings.findFirst.mockResolvedValue({ order_id: 555 });
+      await service.invoiceBookingOrderAfterVisit(1, 77);
+      expect(orderFlow.invoicePaidBookingRentalOrder).not.toHaveBeenCalled();
     });
 
     it('un fallo del emisor no deshace el pago registrado', async () => {
@@ -698,6 +741,23 @@ describe('RentalPrepayService', () => {
         ],
         cancelledAction: null,
       });
+    });
+
+    it('cierre S1: el anticipo recibido como pago de la atención no cuenta como cobro para reservar', async () => {
+      const { service, tx } = build();
+      tx.orders.findFirst.mockResolvedValue({
+        id: 555,
+        state: 'processing',
+        internal_notes: null,
+        payments: [
+          { ...pay(1, '50000', 'succeeded', 'cash'), transaction_id: 'SVC-RENTAL-PR-31' },
+          { ...pay(2, '40000', 'succeeded', 'cash'), transaction_id: 'RSV-77-ADVANCE-1', store_payment_method_id: null },
+        ],
+      });
+      expect(await service.receivedCharge(1, 77)).toEqual(expect.objectContaining({
+        receivedCents: 5000000,
+        legs: [{ paymentId: 1, cents: 5000000, methodType: 'cash', storePaymentMethodId: 11 }],
+      }));
     });
 
     it('orden cancelada a mano (sin el marcador de la reserva): no hay nada que decidir', async () => {

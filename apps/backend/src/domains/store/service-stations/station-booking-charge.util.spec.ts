@@ -1,4 +1,4 @@
-import { stationBookingCharge, stationPrepayCents } from './station-booking-charge.util';
+import { stationBookingCharge, stationDepositMinimumCents, stationPrepayCents } from './station-booking-charge.util';
 
 describe('stationBookingCharge (QUI-1166)', () => {
   it('rental $400.000 + required deposit $200.000: pay at least $200.000 and at most $400.000', () => {
@@ -55,5 +55,28 @@ describe('stationBookingCharge (QUI-1166)', () => {
     expect(stationPrepayCents({ booking_prepay_mode: 'partial', booking_prepay_amount: 900 }, 500)).toBe(50000);
     expect(stationPrepayCents({ booking_prepay_mode: 'partial' }, 500)).toBe(0);
     expect(stationPrepayCents({ booking_prepay_mode: 'full' }, 0)).toBe(0);
+  });
+});
+
+describe('stationDepositMinimumCents (paquete estaciones: anticipo mínimo)', () => {
+  it('fixed (default) keeps the configured amount, whatever the base', () => {
+    expect(stationDepositMinimumCents({ deposit_amount: 100000 }, 500000)).toBe(10_000_000);
+    expect(stationDepositMinimumCents({ deposit_amount: 100000, deposit_amount_mode: 'fixed', deposit_percent: 50 }, 500000)).toBe(10_000_000);
+  });
+
+  it('percent takes that share of the base, half-up', () => {
+    expect(stationDepositMinimumCents({ deposit_amount_mode: 'percent', deposit_percent: 30, deposit_amount: null }, 333333)).toBe(10_000_000 - 10);
+  });
+
+  it('percent never goes below the fixed floor', () => {
+    expect(stationDepositMinimumCents({ deposit_amount_mode: 'percent', deposit_percent: 10, deposit_amount: 50000 }, 100000)).toBe(5_000_000);
+  });
+
+  it('a booking with a percent deposit asks that share of the quote as its minimum', () => {
+    expect(stationBookingCharge({ deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 50 }, 400000)).toEqual({
+      mode: 'rental',
+      min_cents: 20_000_000,
+      max_cents: 40_000_000,
+    });
   });
 });

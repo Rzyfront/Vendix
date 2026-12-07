@@ -93,6 +93,7 @@ export class RentalQuoteService {
         rental_block_price: true,
         rental_tax_category_id: true,
         rental_tax_is_inclusive: true,
+        pricing_mode: true,
       },
     });
     if (!station) throw new NotFoundException('Estación no encontrada');
@@ -144,10 +145,13 @@ export class RentalQuoteService {
     if (!blockMinutes || station.rental_block_price == null) {
       throw new VendixHttpException(ErrorCodes.STATION_009, 'La estación no tiene tarifa por tiempo configurada.');
     }
-    if (!minutes || minutes <= 0 || minutes % blockMinutes !== 0) {
+    // Paquete estaciones: a fixed-price station charges one block whatever the booked time (same as a walk-in).
+    const fixedPrice = station.pricing_mode === 'fixed';
+    if (!fixedPrice && (!minutes || minutes <= 0 || minutes % blockMinutes !== 0)) {
       throw new VendixHttpException(ErrorCodes.STATION_009, STATION_RATE_MESSAGE);
     }
-    const result = await this.priceStation(station, input.startAt, minutes / blockMinutes);
+    const blocks = fixedPrice ? 1 : (minutes as number) / blockMinutes;
+    const result = await this.priceStation(station, input.startAt, blocks);
     // The tax of a station rental is the station's in every channel (POS rule): the amount quoted,
     // shown and charged is the gross of that line.
     const taxRows = this.shippingTax
@@ -164,7 +168,7 @@ export class RentalQuoteService {
     return {
       amount: grossCents / 100,
       cents: grossCents,
-      blocks: minutes / blockMinutes,
+      blocks,
       block_minutes: blockMinutes,
       per_block: this.perBlock(result.perBlock),
       pricing_mode: 'station_rate',

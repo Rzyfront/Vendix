@@ -1,4 +1,4 @@
-import { IsDateString, IsIn, IsInt, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { payment_methods_type_enum } from '@prisma/client';
 
@@ -25,6 +25,13 @@ export class DepositDecisionDto {
   @IsInt()
   @Type(() => Number)
   store_payment_method_id?: number;
+
+  /** Paquete estaciones: part of the deposit retained (retain only). Absent = all; the rest stays as credit. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  retain_amount?: number;
 
   @IsOptional()
   @IsDateString()

@@ -156,6 +156,8 @@ export interface DepositDecisionInput {
   request_id: string;
   refund_method?: DepositRefundMethod;
   store_payment_method_id?: number;
+  /** Retain only this part (retain); absent = all. The rest stays as the customer's credit. */
+  retain_amount?: number;
   new_date?: string;
   new_start_time?: string;
   new_end_time?: string;

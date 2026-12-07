@@ -33,6 +33,7 @@ import {
 } from '../service-plans/service-plan-pricing.util';
 import { publicPaymentUrl, resolveStorePublicOrigin } from '../../../../common/utils/store-public-origin.util';
 import { markPlanLine } from '../../orders/utils/plan-line-price.util';
+import { isDepositAdvancePayment } from '../../service-deposits/service-deposits.service';
 
 type Tx = Prisma.TransactionClient;
 
@@ -190,6 +191,9 @@ const STATION_SELECT = {
   // QUI-1166: with a rental price, the station's deposit is the minimum payment of the rental.
   deposit_policy: true,
   deposit_amount: true,
+  // Paquete estaciones: a percent deposit is the minimum too; without these columns it would read as $0.
+  deposit_amount_mode: true,
+  deposit_percent: true,
 } as const;
 
 /**
@@ -674,6 +678,7 @@ export class RentalPrepayService {
             amount: true,
             state: true,
             paid_at: true,
+            transaction_id: true,
             store_payment_method_id: true,
             store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
           },
@@ -683,7 +688,8 @@ export class RentalPrepayService {
     if (!order) return null;
     const cancelledAction = order.state === 'cancelled' ? prepayCancelActionOf(order.internal_notes, booking.booking_number) : null;
     if (order.state === 'cancelled' && !cancelledAction) return null;
-    const rows = order.payments.filter((payment) =>
+    // A consumable deposit paid on the order (`…-ADVANCE-n`) belongs to the deposit ledger, never to the rental charge.
+    const rows = order.payments.filter((payment) => !isDepositAdvancePayment(payment.transaction_id)).filter((payment) =>
       cancelledAction ? payment.state === 'cancelled' && payment.paid_at != null : ['succeeded', 'captured', 'partially_refunded'].includes(payment.state),
     );
     const legs: ReceivedChargeLeg[] = rows
@@ -1057,10 +1063,37 @@ export class RentalPrepayService {
       // session is settled, with its consumption: never half-way through the session.
       const order = await this.prisma.orders.findFirst({ where: { id: orderId }, select: { state: true, service_session_id: true } });
       if (order?.service_session_id != null && order.state === 'draft') return;
+      // S2 (una sola cuenta): the order of a station booking not started yet is the account the session will take
+      // («Iniciar»): billing it now would leave the consumption on a second order. It is invoiced with the session,
+      // when the booking completes without one (`invoiceBookingOrderAfterVisit`) or by the no-show decision.
+      if (await this.awaitsStationVisit(orderId)) return;
       await this.moduleRef?.get(OrderFlowService, { strict: false })?.invoicePaidBookingRentalOrder(orderId);
     } catch (error) {
       this.logger.error(`[rental prepay invoice] order=${orderId}: ${(error as Error).message}`);
     }
+  }
+
+  /** A booking with a station slot that has not been started yet owns this order. */
+  private async awaitsStationVisit(orderId: number): Promise<boolean> {
+    const booking = await this.prisma.bookings.findFirst({
+      where: { order_id: orderId, status: { in: ['pending', 'confirmed', 'arriving'] } },
+      select: { id: true, store_id: true },
+    });
+    if (!booking) return false;
+    const allocation = await this.prisma.service_allocations.findFirst({
+      where: { store_id: booking.store_id, booking_id: booking.id },
+      select: { id: true },
+    });
+    return !!allocation;
+  }
+
+  /** S2: a station booking completed without a session: its paid order is invoiced now (idempotent). */
+  async invoiceBookingOrderAfterVisit(storeId: number, bookingId: number): Promise<void> {
+    const booking = await this.prisma.bookings.findFirst({ where: { id: bookingId, store_id: storeId }, select: { order_id: true } });
+    if (!booking?.order_id) return;
+    const order = await this.prisma.orders.findFirst({ where: { id: booking.order_id, store_id: storeId }, select: { state: true, service_session_id: true } });
+    if (!order || order.service_session_id != null || ['cancelled', 'finished', 'refunded'].includes(order.state)) return;
+    await this.invoiceRentalOrder(booking.order_id);
   }
 
   /** An online hold has no order yet: the first payment opens it with the frozen quote. */

@@ -100,6 +100,25 @@ interface DecisionOption {
             }
           }
 
+          @if (view() === 'decide' && action() === 'retain') {
+            <app-input
+              label="Monto a retener"
+              [currency]="true"
+              [ngModel]="retainAmount()"
+              (ngModelChange)="retainAmount.set($event === '' || $event == null ? null : +$event)"
+              [required]="true"
+            ></app-input>
+            @if (retainAmountInvalid()) {
+              <p class="text-xs text-[var(--color-error)]" role="alert">
+                El monto a retener debe ser mayor que cero y no superar {{ moneyOnBooking() | currency }}.
+              </p>
+            } @else {
+              <p class="text-xs text-[var(--color-text-secondary)]">
+                Retén todo o solo una parte: lo retenido se factura como "Gastos de reserva" y el resto queda como saldo a favor del cliente.
+              </p>
+            }
+          }
+
           @if (action() === 'reschedule') {
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <app-input label="Nueva fecha" type="date" [ngModel]="newDate()" (ngModelChange)="newDate.set($event)" [required]="true"></app-input>
@@ -158,6 +177,8 @@ export class BookingDepositDialogComponent {
   readonly view = signal<DialogView>('decide');
   readonly action = signal<DepositDecisionAction>('credit');
   readonly refundMethod = signal<DepositRefundMethod>('cash');
+  /** Part of the money retained on a no-show (decide → retain): prefilled with all of it, capped at it. */
+  readonly retainAmount = signal<number | null>(null);
   readonly newDate = signal('');
   readonly newStart = signal('');
   readonly newEnd = signal('');
@@ -178,7 +199,7 @@ export class BookingDepositDialogComponent {
   ];
 
   private readonly decisionOptions: DecisionOption[] = [
-    { value: 'retain', label: 'Retener como gastos de reserva', hint: 'Se factura como "Gastos de reserva" y la reserva queda como no asistida.', icon: 'check-circle' },
+    { value: 'retain', label: 'Retener como gastos de reserva', hint: 'Todo o una parte se factura como "Gastos de reserva" y la reserva queda como no asistida.', icon: 'check-circle' },
     { value: 'reschedule', label: 'Reagendar', hint: 'Se mueve la reserva a otra fecha y el anticipo la acompaña.', icon: 'calendar-clock' },
     ...this.leftoverOptions.slice().reverse(),
   ];
@@ -204,8 +225,15 @@ export class BookingDepositDialogComponent {
     return this.prepaySource() ? this.prepayCancelOptions : this.leftoverOptions;
   });
 
+  readonly retainAmountInvalid = computed(() => {
+    if (this.view() !== 'decide' || this.action() !== 'retain') return false;
+    const amount = Number(this.retainAmount());
+    return !(amount > 0) || amount > this.moneyOnBooking();
+  });
+
   readonly canSubmit = computed(() => {
     if (this.submitting() || !this.booking()) return false;
+    if (this.retainAmountInvalid()) return false;
     if (this.view() === 'decide' && this.action() === 'reschedule') {
       return !!this.newDate() && !!this.newStart() && !!this.newEnd();
     }
@@ -216,6 +244,7 @@ export class BookingDepositDialogComponent {
     this.view.set(this.mode());
     this.action.set(this.mode() === 'cancel' ? (this.prepaySource() ? 'refund' : 'credit') : 'retain');
     this.refundMethod.set('cash');
+    this.retainAmount.set(this.moneyOnBooking() > 0 ? this.moneyOnBooking() : null);
     this.newDate.set('');
     this.newStart.set('');
     this.newEnd.set('');
@@ -257,6 +286,10 @@ export class BookingDepositDialogComponent {
       action: this.action(),
       request_id: this.requestId,
       refund_method: refund,
+      // Retaining all of it sends no amount (the backend retains the whole balance, as before).
+      ...(this.action() === 'retain' && Number(this.retainAmount()) < this.moneyOnBooking()
+        ? { retain_amount: Number(this.retainAmount()) }
+        : {}),
       ...(this.action() === 'reschedule'
         ? { new_date: this.newDate(), new_start_time: this.newStart(), new_end_time: this.newEnd() }
         : {}),

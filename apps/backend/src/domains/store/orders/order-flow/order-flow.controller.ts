@@ -543,6 +543,7 @@ export class OrderFlowController {
     @Body() dto: CancelOrderDto,
     @Req() req: AuthenticatedRequest,
   ) {
+    await this.orderFlowService.assertNoLiveDepositAdvance?.(orderId);
     const order = this.scheduledOrderRetention
       ? await this.scheduledOrderRetention.cancel(orderId, dto, req?.user as any)
       : await this.orderFlowService.cancelOrder(orderId, dto);
