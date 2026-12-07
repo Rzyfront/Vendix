@@ -15006,7 +15006,9 @@ model dispatch_route_stops {
   // Plan Despacho Economía — FASE 6 paso 18. La unicidad activa en BD la da
   // el índice PARCIAL `dispatch_route_stops_dispatch_note_id_active_idx` (creado
   // en la migración 20260618200000_dispatch_routes) que aplica sólo cuando
-  // `status <> 'released'`. Mantenemos la columna sin `@unique` para no
+  // la parada está activa: `status NOT IN ('released', 'rejected')` desde
+  // QUI-1130 (migración 20261231190000; regla del código en
+  // `dispatch-routes/utils/active-stop.ts`). Mantenemos la columna sin `@unique` para no
   // invitar a `prisma migrate diff` a recrear un índice total que rompería
   // la reasignación de remisiones liberadas.
   dispatch_note_id      Int

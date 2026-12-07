@@ -21,6 +21,7 @@ import {
   isShippingDispatchNote,
   ROUTE_DRIVER_PREVAILS_HINT,
 } from '../../utils/dispatch-shipping.util';
+import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
 /** Body of `POST /store/dispatch-notes/:id/deliver` built by this modal. */
 export interface DeliverDispatchNotePayload {
@@ -169,7 +170,7 @@ export class DeliverModalComponent {
    */
   readonly hasActiveRoute = computed<boolean>(() =>
     (this.dispatchNote().dispatch_route_stops ?? []).some(
-      (s) => s.status !== 'released' && !!s.route,
+      (s) => isActiveRouteStop(s) && !!s.route,
     ),
   );
 

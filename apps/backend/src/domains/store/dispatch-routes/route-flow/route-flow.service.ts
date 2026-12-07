@@ -47,6 +47,8 @@ import {
   assertExpectedDriverInTx,
   emitCarrierRouteUpdated,
 } from '../utils/carrier-route-guard';
+import { refreshDispatchRouteTotals } from '../utils/release-note-stops';
+import { activeStopWhere, isActiveStop } from '../utils/active-stop';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
 
 /**
@@ -822,6 +824,28 @@ export class RouteFlowService {
       );
     }
 
+    // QUI-1130: a rejected stop no longer reserves its remisión, so the note
+    // may already sit on an active stop of another planilla. Re-settling the
+    // rejected stop as delivered would put two active stops on one remisión
+    // (the partial unique index rejects it with a 500) and deliver it twice.
+    if (stop.status === 'rejected' && isActiveStop({ status: dto.result })) {
+      const other_active = await this.prisma.dispatch_route_stops.findFirst({
+        where: {
+          dispatch_note_id: stop.dispatch_note_id,
+          id: { not: stop.id },
+          ...activeStopWhere(),
+        },
+        select: { route: { select: { route_number: true } } },
+      });
+      if (other_active) {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ROUTE_STOP_CONFLICT_001,
+          `La remisión ya está en la planilla ${other_active.route.route_number}. Libérala allí antes de cambiar el resultado de esta parada.`,
+          { stop_id: stop.id, reason: 'note_replanned_after_rejection' },
+        );
+      }
+    }
+
     // No hay entregas parciales / crédito en ruta: el pago es TOTAL o no hay
     // pago. Entregada ⇒ pagada al 100% (o prepaga). Resultados válidos:
     // 'delivered', 'rejected', 'released'. 'partial' queda deshabilitado.
@@ -1553,68 +1577,9 @@ export class RouteFlowService {
     prismaClient: Prisma.TransactionClient | StorePrismaService,
     route_id: number,
   ): Promise<void> {
-    const route = await prismaClient.dispatch_routes.findFirst({
-      where: { id: route_id },
-      select: { status: true },
-    });
-    if (!route) return;
-    if (route.status === 'closed' || route.status === 'voided') return;
-
-    const stops = await prismaClient.dispatch_route_stops.findMany({
-      where: { route_id },
-      select: {
-        status: true,
-        is_prepaid: true,
-        collected_amount: true,
-        anticipo_amount: true,
-        change_amount: true,
-        withholding_amount: true,
-        credit_amount: true,
-        dispatch_note: {
-          select: {
-            grand_total: true,
-            // Live payment signals so is_prepaid is DERIVED, not the frozen
-            // persisted boolean (mirrors getRoute / withDerivedStopPrepaid).
-            needs_collection: true,
-            invoice: { select: { payment_date: true } },
-            order: { select: { remaining_balance: true } },
-          },
-        },
-      },
-    });
-
-    // Prisma returns Decimal columns — normalise to number so the pure helper
-    // (which expects number | string | null) accepts them.
-    const totals = aggregateRouteTotals(
-      stops.map((s) => ({
-        is_prepaid: deriveStopIsPrepaid(s),
-        collected_amount: s.collected_amount == null ? 0 : Number(s.collected_amount),
-        anticipo_amount: s.anticipo_amount == null ? 0 : Number(s.anticipo_amount),
-        change_amount: s.change_amount == null ? 0 : Number(s.change_amount),
-        withholding_amount: s.withholding_amount == null ? 0 : Number(s.withholding_amount),
-        credit_amount: s.credit_amount == null ? 0 : Number(s.credit_amount),
-        dispatch_note_grand_total:
-          s.dispatch_note?.grand_total == null ? 0 : Number(s.dispatch_note.grand_total),
-      })),
-    );
-
-    await prismaClient.dispatch_routes.update({
-      where: { id: route_id },
-      data: {
-        total_collected: totals.total_collected,
-        total_to_collect: totals.total_to_collect,
-        total_prepaid: totals.total_prepaid,
-        // `total_credit` es un espejo denormalizado de `credit_amount` de las
-        // paradas, que la liquidación ya no escribe: para toda ruta nueva vale
-        // 0. Se conserva para que el espejo siga coherente con
-        // `aggregateRouteTotals` y para no alterar las rutas históricas
-        // (todas cerradas) que sí acumularon crédito antes de la regla.
-        total_credit: totals.total_credit,
-        total_withholdings: totals.total_withholdings,
-        total_changes: totals.total_changes,
-        updated_at: new Date(),
-      },
-    });
+    // QUI-1130 — single owner in utils/release-note-stops so the remisión
+    // flow (void / off-route delivery) refreshes the same aggregates.
+    await refreshDispatchRouteTotals(prismaClient, route_id);
   }
 
   /**

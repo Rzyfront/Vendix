@@ -46,7 +46,7 @@ describe('DispatchRoutesService — listAvailableNotes (remisiones disponibles)'
 
   afterEach(() => jest.restoreAllMocks());
 
-  it('excluye en la consulta las remisiones con parada no liberada (incluye rutas draft)', async () => {
+  it('excluye en la consulta las remisiones con parada activa (incluye rutas draft)', async () => {
     await service.listAvailableNotes();
 
     const args = prisma.dispatch_notes.findMany.mock.calls[0][0];
@@ -56,9 +56,11 @@ describe('DispatchRoutesService — listAvailableNotes (remisiones disponibles)'
         direction: 'outbound',
         subtype: 'customer_delivery',
         status: { in: ['draft', 'confirmed'] },
-        // Solo `released` libera: `rejected` sigue ocupando el índice único
-        // parcial de `dispatch_note_id`, así que también bloquea.
-        dispatch_route_stops: { none: { status: { not: 'released' } } },
+        // QUI-1130: `released` y `rejected` liberan la remisión (mismo filtro
+        // que el índice único parcial de `dispatch_note_id`).
+        dispatch_route_stops: {
+          none: { status: { notIn: ['released', 'rejected'] } },
+        },
       }),
     );
     // Ya no se consultan las paradas aparte para filtrar en memoria.
@@ -107,7 +109,7 @@ describe('DispatchRoutesService — listAvailableNotes (remisiones disponibles)'
     expect(where.OR).toBeDefined();
     expect(where.id).toEqual({ in: [7, 8] });
     expect(where.dispatch_route_stops).toEqual({
-      none: { status: { not: 'released' } },
+      none: { status: { notIn: ['released', 'rejected'] } },
     });
   });
 
@@ -148,7 +150,7 @@ describe('DispatchRoutesService — listAvailableNotes (remisiones disponibles)'
     ]);
     // La búsqueda se suma al filtro de bloqueo, no lo reemplaza.
     expect(where.dispatch_route_stops).toEqual({
-      none: { status: { not: 'released' } },
+      none: { status: { notIn: ['released', 'rejected'] } },
     });
   });
 
@@ -165,7 +167,7 @@ describe('DispatchRoutesService — listAvailableNotes (remisiones disponibles)'
     const { where } = prisma.dispatch_notes.findMany.mock.calls[0][0];
     expect(where.id).toEqual({ in: [12, 34] });
     expect(where.dispatch_route_stops).toEqual({
-      none: { status: { not: 'released' } },
+      none: { status: { notIn: ['released', 'rejected'] } },
     });
   });
 });

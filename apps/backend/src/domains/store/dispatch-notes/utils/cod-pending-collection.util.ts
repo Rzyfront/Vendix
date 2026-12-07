@@ -1,3 +1,5 @@
+import { isActiveStop } from '../../dispatch-routes/utils/active-stop';
+
 /**
  * Read-only projection of what «Cobrar y cerrar» (POST /dispatch-notes/:id/invoice)
  * would collect for a remisión. It mirrors, without changing them, the money
@@ -35,9 +37,8 @@ export function resolveCodPendingCollection(
   if (note.order_id == null || note.sales_order_id != null) return 0;
   if (!note.order) return 0;
   if (note.order.active_financial_split_id) return 0;
-  const onRoute = (note.dispatch_route_stops ?? []).some(
-    (stop) => stop.status !== 'released',
-  );
+  // QUI-1130: a released or rejected stop no longer holds the remisión.
+  const onRoute = (note.dispatch_route_stops ?? []).some(isActiveStop);
   if (onRoute) return 0;
   const balance = Number(note.order.remaining_balance?.toString() ?? 0);
   if (!(balance > 0)) return 0;

@@ -36,6 +36,7 @@ import {
   CLOSE_LABEL,
   COLLECT_AND_CLOSE_LABEL,
 } from '../../utils/dispatch-collection.util';
+import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
 const STATUS_LABELS: Record<DispatchNoteStatus, string> = {
   draft: 'Borrador',
@@ -210,7 +211,7 @@ export class DispatchNoteDetailComponent {
    */
   readonly activeRoute = computed<{ id: number; route_number: string } | null>(() => {
     const stop = (this.dispatch_note().dispatch_route_stops ?? []).find(
-      (s) => s.status !== 'released' && !!s.route,
+      (s) => isActiveRouteStop(s) && !!s.route,
     );
     return stop?.route
       ? { id: stop.route.id, route_number: stop.route.route_number }

@@ -67,6 +67,24 @@ describe('resolveCodPendingCollection', () => {
     ).toBe(50000);
   });
 
+  it('ignores rejected route stops (QUI-1130: they no longer hold the remisión)', () => {
+    expect(
+      resolveCodPendingCollection(
+        base({ dispatch_route_stops: [{ status: 'rejected' }] }),
+      ),
+    ).toBe(50000);
+  });
+
+  it('still returns 0 when a rejected stop coexists with an active one', () => {
+    expect(
+      resolveCodPendingCollection(
+        base({
+          dispatch_route_stops: [{ status: 'rejected' }, { status: 'pending' }],
+        }),
+      ),
+    ).toBe(0);
+  });
+
   it('returns 0 for a legacy sales-order remisión', () => {
     expect(resolveCodPendingCollection(base({ sales_order_id: 7 }))).toBe(0);
   });

@@ -59,6 +59,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DispatchNumberGenerator } from './utils/dispatch-number-generator';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
+import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
   buildStopsData,
   computeRouteTotals,
@@ -3530,7 +3531,7 @@ export class DispatchNotesService {
         where: {
           order_id,
           status: { in: ['draft', 'confirmed'] },
-          dispatch_route_stops: { none: { status: { not: 'released' } } },
+          dispatch_route_stops: { none: activeStopWhere() },
         },
       });
       if (takeableNotes === 0) {

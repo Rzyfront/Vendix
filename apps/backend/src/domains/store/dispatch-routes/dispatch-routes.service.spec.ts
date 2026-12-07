@@ -195,6 +195,35 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
     expect(createArg.data.total_prepaid).toBe(200);
   });
 
+  it('QUI-1130: a note whose previous stop was rejected or released can be planned again', async () => {
+    prismaMock.dispatch_notes.findMany.mockResolvedValue(buildExistingNotes());
+    prismaMock.dispatch_route_stops.findMany.mockResolvedValue([
+      { dispatch_note_id: 900, status: 'rejected', route: { status: 'in_transit' } },
+      { dispatch_note_id: 901, status: 'released', route: { status: 'closed' } },
+    ]);
+    prismaMock.dispatch_routes.create.mockImplementation((args: any) => ({
+      id: 1,
+      ...args.data,
+    }));
+
+    await service.create(baseDto() as any);
+
+    expect(prismaMock.dispatch_routes.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1130: a note on an active (pending) stop of another planilla still blocks', async () => {
+    prismaMock.dispatch_notes.findMany.mockResolvedValue(buildExistingNotes());
+    prismaMock.dispatch_route_stops.findMany.mockResolvedValue([
+      { dispatch_note_id: 900, status: 'rejected', route: { status: 'closed' } },
+      { dispatch_note_id: 900, status: 'pending', route: { status: 'draft' } },
+    ]);
+
+    await expect(service.create(baseDto() as any)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(prismaMock.dispatch_routes.create).not.toHaveBeenCalled();
+  });
+
   it('throws BadRequestException when a dispatch_note does not exist / belong to the store', async () => {
     // Only one of the two requested notes comes back.
     prismaMock.dispatch_notes.findMany.mockResolvedValue([
