@@ -3622,6 +3622,13 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/accounts-receivable/:id/write-off',
       method: 'POST',
     },
+    {
+      // QUI-1113: registrar gestiones de cobro (llamadas, mensajes, visitas).
+      name: 'store:accounts_receivable:collection',
+      description: 'Registrar gestiones de cobro en cartera',
+      path: '/api/store/accounts-receivable/:id/collection-activities',
+      method: 'POST',
+    },
 
     // ──── Cuentas por Pagar (CxP) ────
     {
@@ -4498,6 +4505,13 @@ export async function seedPermissionsAndRoles(
       name: 'organization:accounts_receivable:write_off',
       description: 'Castigar (write-off) cartera por cobrar a nivel organización',
       path: '/api/organization/accounts-receivable/:id/write-off',
+      method: 'POST',
+    },
+    {
+      // QUI-1113: registrar gestiones de cobro desde la organización.
+      name: 'organization:accounts_receivable:collection',
+      description: 'Registrar gestiones de cobro en cartera de la organización',
+      path: '/api/organization/accounts-receivable/:id/collection-activities',
       method: 'POST',
     },
 

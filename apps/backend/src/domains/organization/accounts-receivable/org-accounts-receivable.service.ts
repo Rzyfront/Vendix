@@ -1,9 +1,11 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 
 import { AccountsReceivableService as StoreAccountsReceivableService } from '../../store/accounts-receivable/accounts-receivable.service';
 import { ArAgingService } from '../../store/accounts-receivable/services/ar-aging.service';
 import { ArCollectionService } from '../../store/accounts-receivable/services/ar-collection.service';
 import { PaymentAgreementService } from '../../store/accounts-receivable/services/payment-agreement.service';
+import { ArCollectionActivityService } from '../../store/accounts-receivable/services/ar-collection-activity.service';
+import { CreateCollectionActivityDto } from '../../store/accounts-receivable/dto/create-collection-activity.dto';
 import { ArQueryDto } from '../../store/accounts-receivable/dto/ar-query.dto';
 import { RegisterArPaymentDto } from '../../store/accounts-receivable/dto/register-ar-payment.dto';
 import { CreatePaymentAgreementDto } from '../../store/accounts-receivable/dto/create-payment-agreement.dto';
@@ -40,6 +42,7 @@ export class OrgAccountsReceivableService {
     private readonly agingService: ArAgingService,
     private readonly collectionService: ArCollectionService,
     private readonly agreementService: PaymentAgreementService,
+    private readonly activityService: ArCollectionActivityService,
   ) {}
 
   // ─── LIST ──────────────────────────────────────────────────
@@ -347,6 +350,41 @@ export class OrgAccountsReceivableService {
     const store_id = await this.requireStoreForWrite(store_id_filter);
     return this.orgScope.runWithStoreContext(store_id, () =>
       this.arService.registerPayment(id, dto, user_id),
+    );
+  }
+
+  // ─── COLLECTION ACTIVITIES (QUI-1113) ──────────────────────
+  /** Historial de gestiones; en modo consolidado busca la tienda dueña. */
+  async listCollectionActivities(id: number, store_id_filter?: number) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+    if (scope.fiscal_scope === 'STORE' || scope.store_id != null) {
+      return this.orgScope.runWithStoreContext(scope.store_id!, () =>
+        this.activityService.list(id),
+      );
+    }
+    for (const sid of await this.orgScope.getStoreIdsForOrg()) {
+      try {
+        return await this.orgScope.runWithStoreContext(sid, () =>
+          this.activityService.list(id),
+        );
+      } catch {
+        // Not in this store (NotFound) — keep scanning the org's stores.
+      }
+    }
+    throw new NotFoundException(`Cuenta por cobrar #${id} no encontrada`);
+  }
+
+  async createCollectionActivity(
+    id: number,
+    dto: CreateCollectionActivityDto,
+    user_id: number,
+    store_id_filter?: number,
+  ) {
+    const store_id = await this.requireStoreForWrite(store_id_filter);
+    return this.orgScope.runWithStoreContext(store_id, () =>
+      this.activityService.create(id, dto, user_id),
     );
   }
 

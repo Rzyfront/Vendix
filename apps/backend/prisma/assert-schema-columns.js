@@ -503,6 +503,8 @@ const REQUIRED_TABLES = [
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).
   'cost_centers',
+  // QUI-1113 FQ8 — gestiones de cobro de cartera (20270228090000).
+  'ar_collection_activities',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

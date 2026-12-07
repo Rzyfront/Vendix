@@ -162,6 +162,8 @@ export class StorePrismaService extends BasePrismaService {
     'employee_stores',
     'accounts_receivable',
     'payment_agreements',
+    // QUI-1113: gestiones de cobro, `store_id` propio y NO nullable.
+    'ar_collection_activities',
     'wallets',
     'commission_rules',
     'commission_calculations',
@@ -2096,6 +2098,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get payment_agreements() {
     return this.scoped_client.payment_agreements;
+  }
+
+  get ar_collection_activities() {
+    return this.scoped_client.ar_collection_activities;
   }
 
   get agreement_installments() {
