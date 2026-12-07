@@ -137,6 +137,10 @@ export const STORE_VISIBILITY_EXCLUSIONS: Record<string, Reason> = {
     'lectura por un registro de la tienda ya aislado',
   'domains/store/analytics/services/financial-analytics.service.ts':
     'lectura por un registro de la tienda ya aislado',
+  // Busca asientos por `source_id` de órdenes, compras y pagos que ya leyó
+  // con el scope de tienda (`postedSources`).
+  'domains/store/accounting/reports/unposted-documents.service.ts':
+    'lectura por un registro de la tienda ya aislado',
 };
 
 function walk(dir: string): string[] {

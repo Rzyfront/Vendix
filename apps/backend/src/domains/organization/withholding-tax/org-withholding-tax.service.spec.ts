@@ -130,6 +130,37 @@ describe('OrgWithholdingTaxService · retenciones tardías (QUI-1142)', () => {
     expect(lateWithholding.list).not.toHaveBeenCalled();
   });
 
+  it('consulta las tiendas de a una para no saturar el pool de conexiones', async () => {
+    let in_flight = 0;
+    let max_in_flight = 0;
+    lateWithholding.list.mockImplementation(async () => {
+      in_flight += 1;
+      max_in_flight = Math.max(max_in_flight, in_flight);
+      await new Promise((resolve) => setImmediate(resolve));
+      in_flight -= 1;
+      const store_id = RequestContextService.getStoreId();
+      return store_id != null ? (byStore[store_id] ?? []) : [];
+    });
+
+    const rows = await asOrganization(() => service.listLateWithholdings({}));
+
+    expect(max_in_flight).toBe(1);
+    expect(rows.map((r) => r.id)).toEqual([2, 1, 3]);
+  });
+
+  it('si falla una tienda, falla la consulta entera en vez de ocultar sus pendientes', async () => {
+    lateWithholding.list.mockImplementation(async () => {
+      if (RequestContextService.getStoreId() === STORE_A) {
+        throw new Error('fallo de cálculo en la tienda A');
+      }
+      return byStore[STORE_B];
+    });
+
+    await expect(
+      asOrganization(() => service.listLateWithholdings({})),
+    ).rejects.toThrow('fallo de cálculo en la tienda A');
+  });
+
   it('la petición de la organización no queda fijada a ninguna tienda', async () => {
     const storeAfter = await asOrganization(async () => {
       await service.listLateWithholdings({});

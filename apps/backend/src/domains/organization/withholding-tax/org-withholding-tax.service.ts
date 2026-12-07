@@ -210,27 +210,26 @@ export class OrgWithholdingTaxService {
         orderBy: { id: 'asc' },
       });
 
-    const per_store = await Promise.all(
-      stores.map((store) =>
-        OrgAccountingScopeService.runInChildStoreContext(store.id, async () =>
-          (await this.lateWithholding.list(query)).map(
-            (row): OrgLateWithholdingView => ({
-              ...row,
-              store_id: store.id,
-              store_name: store.name,
-            }),
-          ),
-        ),
-      ),
-    );
-
-    return per_store
-      .flat()
-      .sort(
-        (a, b) =>
-          new Date(b.created_at).getTime() - new Date(a.created_at).getTime() ||
-          b.id - a.id,
+    // De a una tienda: cada `list()` hace varias consultas por fila (saldo de
+    // la compra y cálculo estimado); en paralelo sobre todas las tiendas
+    // saturaría el pool de Prisma. Si una tienda falla, falla la consulta
+    // entera: devolver una lista parcial ocultaría pendientes fiscales.
+    const rows: OrgLateWithholdingView[] = [];
+    for (const store of stores) {
+      const store_rows = await OrgAccountingScopeService.runInChildStoreContext(
+        store.id,
+        () => this.lateWithholding.list(query),
       );
+      for (const row of store_rows) {
+        rows.push({ ...row, store_id: store.id, store_name: store.name });
+      }
+    }
+
+    return rows.sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime() ||
+        b.id - a.id,
+    );
   }
 
   // ===== Stats =====
