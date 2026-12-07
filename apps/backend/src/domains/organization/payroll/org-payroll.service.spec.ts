@@ -51,6 +51,7 @@ describe('OrgPayrollService (F7b)', () => {
       settlement?: { id: number; store_id: number | null } | null;
       accrualEntry?: { id: number; store: { id: number; name: string } | null } | null;
       accrualLines?: Array<{ third_party_id: number; store: { id: number; name: string } | null }>;
+      regularizationStates?: Record<number, string>;
     } = {},
   ) => {
     const seen: Record<string, unknown> = {};
@@ -157,6 +158,13 @@ describe('OrgPayrollService (F7b)', () => {
       getDianStatus: jest.fn(async () => ({})),
       withTransmission: jest.fn(async (r: unknown) => r),
       sendToDian: jest.fn(async () => ({ dian_summary: { sent: 1 } })),
+      regularizeWithholdings: jest.fn(async () => {
+        seen.regularizeStore = RequestContextService.getStoreId();
+        return { id: 50, withholdings_regularized_now: true };
+      }),
+      getWithholdingsRegularizationState: jest.fn(
+        async (r: { id: number }) => opts.regularizationStates?.[r.id] ?? 'not_needed',
+      ),
     };
     const planGate = {
       assertIncludes: jest.fn(async (_family: string, ctx: { store_id: number }) => {
@@ -690,6 +698,84 @@ describe('OrgPayrollService (F7b)', () => {
         await expectHttp(service.approve(50), 422, 'FISCAL_PROCESS_NOT_READY');
       });
       expect(flow.calculate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1144 · regularize withholdings from the organization', () => {
+    const SUR = stores[1];
+    const storeRun = { id: 50, organization_id: ORG, store_id: SUR.id, status: 'approved', send_status: 'not_applicable' };
+
+    it('regularizes a blocked run of a store inside that store context, with the note', async () => {
+      const { service, flow, storeGate, seen } = build({ run: storeRun });
+      const result = await inOrg(() => service.regularizeWithholdings(50, 'revisado con el contador'));
+      expect(flow.regularizeWithholdings).toHaveBeenCalledWith(50, 'revisado con el contador');
+      expect(seen.regularizeStore).toBe(SUR.id);
+      expect(storeGate.assertStoreOperable).toHaveBeenCalledWith(SUR.id);
+      expect(result).toEqual(expect.objectContaining({ withholdings_regularized_now: true }));
+    });
+
+    it('a run of the organization (no store) is regularized without a store in context', async () => {
+      const { service, flow, storeGate, seen } = build();
+      await inOrg(() => service.regularizeWithholdings(50));
+      expect(flow.regularizeWithholdings).toHaveBeenCalledWith(50, undefined);
+      expect(seen.regularizeStore).toBeUndefined();
+      expect(storeGate.assertStoreOperable).not.toHaveBeenCalled();
+    });
+
+    it('a run of another organization answers 404 and books nothing', async () => {
+      const { service, flow } = build({ run: null });
+      await inOrg(() => expectHttp(service.regularizeWithholdings(999), 404, 'PAYROLL_FIND_002'));
+      expect(flow.regularizeWithholdings).not.toHaveBeenCalled();
+    });
+
+    it('a blocked store answers its subscription 403 and books nothing', async () => {
+      const { service, flow } = build({ run: storeRun, suspendedStores: [SUR.id] });
+      await inOrg(() => expectHttp(service.regularizeWithholdings(50), 403, 'SUBSCRIPTION_004'));
+      expect(flow.regularizeWithholdings).not.toHaveBeenCalled();
+    });
+
+    it('lists only the runs of the organization that need regularizing, from every store, without their items', async () => {
+      const { service, orgPrisma } = build({
+        regularizationStates: { 1: 'required', 2: 'not_needed', 3: 'required', 4: 'cutoff_unverifiable' },
+      });
+      orgPrisma.payroll_runs.findMany.mockResolvedValueOnce([
+        { id: 1, store_id: 1, store: stores[0], status: 'approved', payroll_items: [{ deductions: { retention: 1000 } }, { deductions: { retention: 500 } }], applied_rules: {} },
+        { id: 2, store_id: 2, store: SUR, status: 'approved', payroll_items: [], applied_rules: {} },
+        { id: 3, store_id: null, store: null, status: 'paid', payroll_items: [{ deductions: { retention: 200 } }], applied_rules: {} },
+        { id: 4, store_id: 2, store: SUR, status: 'sent', payroll_items: [], applied_rules: {} },
+      ] as never);
+      const result = await inOrg(() => service.listWithholdingsPending({}));
+      expect(orgPrisma.payroll_runs.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organization_id: ORG,
+            status: { in: ['approved', 'sent', 'accepted', 'paid'] },
+            dian_status: { not: 'accepted' },
+          }),
+        }),
+      );
+      expect(result.map((r) => r.id)).toEqual([1, 3, 4]);
+      expect(result[0]).toEqual(
+        expect.objectContaining({ withholdings_regularization_required: true, total_retention: 1500, store: stores[0] }),
+      );
+      expect(result[2]).toEqual(
+        expect.objectContaining({ withholdings_regularization_required: false, withholdings_cutoff_unverifiable: true }),
+      );
+      for (const row of result) {
+        expect(row).not.toHaveProperty('payroll_items');
+        expect(row).not.toHaveProperty('applied_rules');
+      }
+    });
+
+    it('filters by a store of the organization and rejects a store of another one', async () => {
+      const { service, orgPrisma } = build();
+      await inOrg(() => service.listWithholdingsPending({ store_id: 2 }));
+      expect(orgPrisma.payroll_runs.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ organization_id: ORG, store_id: 2 }) }),
+      );
+      orgPrisma.payroll_runs.findMany.mockClear();
+      await inOrg(() => expectHttp(service.listWithholdingsPending({ store_id: 99 }), 404, 'STORE_FIND_001'));
+      expect(orgPrisma.payroll_runs.findMany).not.toHaveBeenCalled();
     });
   });
 });

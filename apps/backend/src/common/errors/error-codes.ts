@@ -4737,7 +4737,7 @@ export const ErrorCodes = {
     code: 'PAYROLL_WHT_REG_001',
     httpStatus: 409,
     devMessage:
-      'Esta nómina se aprobó antes de que Vendix registrara la retención en la fuente de la nómina. Antes de marcarla como pagada, tu contador debe usar «Regularizar retención» en el detalle de la nómina.',
+      'Esta nómina se aprobó antes de que Vendix registrara la retención en la fuente de la nómina. Antes de marcarla como pagada, tu contador debe usar «Regularizar retención»: en la tienda, desde el detalle de la nómina; en la organización, desde Nómina › Nóminas, en el aviso «Retención por regularizar».',
   },
   /** QUI-1125 · DT-88: regularization requested on a run that does not need it. */
   PAYROLL_WHT_REG_002: {
