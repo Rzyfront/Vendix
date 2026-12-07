@@ -1,5 +1,5 @@
-import { BadRequestException } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { AiExtractionService } from '@common/ai-ingest/extraction/ai-extraction.service';
 import {
   TEMPLATE_BUILDER_APP_KEY,
   TemplateDraftContext,
@@ -41,20 +41,25 @@ const pdfFile = (): TemplateDraftFile => ({
 
 const page = (n: number, text = '') => ({
   page_number: n,
-  data_uri: `data:image/jpeg;base64,PAGE${n}`,
-  mime_type: 'image/jpeg' as const,
+  mode: (text ? 'text+image' : 'image') as 'text+image' | 'image',
   text,
+  image: `data:image/jpeg;base64,PAGE${n}`,
 });
 
+/** Real shared extractor over a mocked AI Engine: the same path production runs. */
 function makeCtx(answers: Array<Record<string, unknown>>, pageCount = 1) {
   const run = jest.fn();
   for (const answer of answers) run.mockResolvedValueOnce(answer);
+  const aiEngine = { run, assertVisionModelLinked: jest.fn().mockResolvedValue(undefined) };
   const ctx = {
-    aiEngine: { run, assertVisionModelLinked: jest.fn().mockResolvedValue(undefined) },
+    aiEngine,
+    extraction: new AiExtractionService(aiEngine as never),
     pages: {
-      prepare: jest.fn().mockResolvedValue({
+      prepareForAi: jest.fn().mockResolvedValue({
+        source: 'pdf',
         pages: Array.from({ length: pageCount }, (_, i) => page(i + 1, i === 0 ? 'FICHA DE INGRESO Nombre:' : '')),
         page_count: pageCount,
+        unreadable_pages: [],
       }),
     },
   };
@@ -133,7 +138,9 @@ describe('buildTemplateDraftFromFiles', () => {
 
     expect(result.errors).toEqual([]);
     expect(run).toHaveBeenCalledTimes(2);
-    expect(run.mock.calls[1][2][0].content).toContain('Invalid JSON');
+    // The shared extractor repairs a non-JSON answer with its own message.
+    const repair = run.mock.calls[1][2] as Array<{ role: string; content: unknown }>;
+    expect(String(repair[repair.length - 1].content)).toContain('not valid JSON');
   });
 
   it('fails with DCOL_AI_002 when the answer stays malformed after the repair', async () => {
@@ -155,19 +162,22 @@ describe('buildTemplateDraftFromFiles', () => {
     ctx.aiEngine.assertVisionModelLinked.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_VISION_001));
 
     await expect(buildTemplateDraftFromFiles([pdfFile()], ctx)).rejects.toMatchObject({ errorCode: 'AI_VISION_001' });
-    expect(ctx.pages.prepare).not.toHaveBeenCalled();
+    expect(ctx.pages.prepareForAi).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
 
   it('fails with a clear DCOL_AI_004 when the PDF pages cannot be prepared', async () => {
     const { ctx, run } = makeCtx([]);
-    ctx.pages.prepare.mockRejectedValue(new BadRequestException('No se pudo leer el PDF del documento.'));
+    ctx.pages.prepareForAi.mockRejectedValue(
+      new VendixHttpException(ErrorCodes.AI_INGEST_NO_PAGES, 'El PDF no tiene texto ni páginas que se puedan leer.'),
+    );
 
     const error = await buildTemplateDraftFromFiles([pdfFile()], ctx).catch((e) => e);
 
     expect(error).toBeInstanceOf(VendixHttpException);
     expect(error.errorCode).toBe('DCOL_AI_004');
     expect(error.message).toContain('foto del formulario');
+    expect(error.message).toContain('El PDF no tiene texto');
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -175,5 +185,39 @@ describe('buildTemplateDraftFromFiles', () => {
     const { ctx } = makeCtx([{ success: false, error_code: 'AI_PROVIDER_003' }]);
 
     await expect(buildTemplateDraftFromFiles([pdfFile()], ctx)).rejects.toMatchObject({ errorCode: 'AI_PROVIDER_003' });
+  });
+
+  it('reads the file with the shared page preparation: real type, 10-page cap, one photo image, layout image kept', async () => {
+    const { ctx } = makeCtx([ok(JSON.stringify(VALID))]);
+
+    await buildTemplateDraftFromFiles([pdfFile()], ctx);
+
+    expect(ctx.pages.prepareForAi).toHaveBeenCalledWith(
+      expect.objectContaining({ mimetype: 'application/pdf', size: 13 }),
+      expect.objectContaining({ maxPages: 10, imageMaxEdge: 2048, splitTallImages: false, renderTextPages: true }),
+    );
+  });
+
+  it('charges ONE quota unit per draft: every call (first + repair) shares the same quota key', async () => {
+    const { ctx, run } = makeCtx([ok(JSON.stringify(INVALID)), ok(JSON.stringify(VALID))]);
+
+    await buildTemplateDraftFromFiles([pdfFile()], ctx);
+
+    const keys = run.mock.calls.map((call) => call[3]?.quotaKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^ai-ingest:/);
+    expect(keys[1]).toBe(keys[0]);
+    // Logged as attempt 1 and 2 of the same load.
+    expect(run.mock.calls.map((call) => call[3]?.logContext?.attempt)).toEqual([1, 2]);
+  });
+
+  it('uses a new quota key for each draft', async () => {
+    const a = makeCtx([ok(JSON.stringify(VALID))]);
+    const b = makeCtx([ok(JSON.stringify(VALID))]);
+
+    await buildTemplateDraftFromFiles([pdfFile()], a.ctx);
+    await buildTemplateDraftFromFiles([pdfFile()], b.ctx);
+
+    expect(a.run.mock.calls[0][3].quotaKey).not.toBe(b.run.mock.calls[0][3].quotaKey);
   });
 });

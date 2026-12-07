@@ -5,18 +5,20 @@ import { AiScanJobService } from '@common/ai-scan-jobs/ai-scan-job.service';
 import { classifyAiJobFailure } from '@common/ai-scan-jobs/ai-job-failure.util';
 import type { AiUnavailableReason } from '@common/ai-scan-jobs/ai-job-failure.util';
 import { AIEngineService } from '../../../../ai-engine/ai-engine.service';
-import { ReceivedDocumentPagesService } from '../../../received-documents/services/received-document-pages.service';
+import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
+import { AiExtractionService } from '@common/ai-ingest/extraction/ai-extraction.service';
 import { matchesDeclaredSignature } from '../utils/file-signature.util';
 import type { TemplateJsonError } from '../template-json/template-json.contract';
 import {
   TEMPLATE_BUILDER_APP_KEY,
+  TEMPLATE_DRAFT_MAX_BYTES,
   TemplateDraftResult,
   buildTemplateDraftFromFiles,
 } from './template-ai-draft.builder';
 
+export { TEMPLATE_DRAFT_MAX_BYTES };
+
 export const TEMPLATE_DRAFT_SCAN_KIND = 'data_collection_template' as const;
-/** Upload ceiling; the page preparation refuses anything larger too. */
-export const TEMPLATE_DRAFT_MAX_BYTES = 10 * 1024 * 1024;
 /** Formats the page preparation reads (HEIC is not one of them). */
 export const TEMPLATE_DRAFT_MIMES: Readonly<Record<string, readonly string[]>> = {
   'application/pdf': ['pdf'],
@@ -119,21 +121,27 @@ export function toTemplateAiDraftStatus(status: {
 
 /**
  * «Crear plantilla con IA (PDF/foto)»: validates the upload, enqueues it on the
- * generic `ai-scan` queue and reads the draft back. The worker only runs
+ * generic `ai-scan` queue and reads the draft back. The worker reads the file
+ * with the shared ai-ingest reader (profile `data_collection_template`). The worker only runs
  * `buildTemplateDraftFromFiles`; nothing here writes templates or fields.
  */
 @Injectable()
 export class TemplateAiDraftService implements OnModuleInit {
   constructor(
     private readonly aiEngine: AIEngineService,
-    private readonly pages: ReceivedDocumentPagesService,
+    private readonly pages: DocumentPagesService,
+    private readonly extraction: AiExtractionService,
     private readonly registry: AiScanHandlerRegistry,
     private readonly jobs: AiScanJobService,
   ) {}
 
   onModuleInit(): void {
     this.registry.register<TemplateDraftResult>(TEMPLATE_DRAFT_SCAN_KIND, ({ files }) =>
-      buildTemplateDraftFromFiles(files, { aiEngine: this.aiEngine, pages: this.pages }),
+      buildTemplateDraftFromFiles(files, {
+        aiEngine: this.aiEngine,
+        pages: this.pages,
+        extraction: this.extraction,
+      }),
     );
   }
 
