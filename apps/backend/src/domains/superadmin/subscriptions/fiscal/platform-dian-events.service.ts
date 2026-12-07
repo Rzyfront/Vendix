@@ -38,6 +38,7 @@ import { RegisterDianEventDto } from '../../../store/invoicing/dto/register-dian
 import { assertSupportedEventCode } from '../../../store/invoicing/services/dian-events.service';
 import { DianDirectProvider } from '../../../store/invoicing/providers/dian-direct/dian-direct.provider';
 import { onlyDigits } from '../../../../common/utils/nit.util';
+import { PLATFORM_NOTE_SOURCE_TYPES } from './platform-note.helpers';
 import { DIAN_ID_TYPES } from '../../../store/invoicing/providers/dian-direct/constants/dian-document-types';
 import {
   DIAN_EVENT_CODES,
@@ -150,11 +151,7 @@ export class PlatformDianEventsService {
       },
     });
     if (!invoice) {
-      throw new VendixHttpException(
-        ErrorCodes.INVOICING_FIND_001,
-        `La factura ${invoice_id} no pertenece a la organización plataforma ${platformOrgId}.`,
-        { invoice_id, platform_organization_id: platformOrgId },
-      );
+      return this.throwInvoiceNotFound(invoice_id, platformOrgId);
     }
 
     // 4. Validar status='accepted' con CUFE — el evento referencia el doc
@@ -375,11 +372,7 @@ export class PlatformDianEventsService {
       select: { id: true },
     });
     if (!invoice) {
-      throw new VendixHttpException(
-        ErrorCodes.INVOICING_FIND_001,
-        `La factura ${invoice_id} no pertenece a la organización plataforma ${platformOrgId}.`,
-        { invoice_id, platform_organization_id: platformOrgId },
-      );
+      return this.throwInvoiceNotFound(invoice_id, platformOrgId);
     }
 
     return this.prisma.withoutScope().dian_document_events.findMany({
@@ -401,6 +394,40 @@ export class PlatformDianEventsService {
   }
 
   // ─── Private Helpers — espejo de DianEventsService (services/dian-events.service.ts) ─
+
+  /**
+   * QUI-913: platform invoices are emitted as `fiscal_transmissions`, not as
+   * `invoices` rows, so RADIAN events are not supported for them yet. When the
+   * id matches a platform transmission, say so explicitly instead of blaming
+   * the organization; otherwise keep the not-found error.
+   */
+  private async throwInvoiceNotFound(
+    invoice_id: number,
+    platformOrgId: number,
+  ): Promise<never> {
+    const transmission = await this.prisma
+      .withoutScope()
+      .fiscal_transmissions.findFirst({
+        where: {
+          id: invoice_id,
+          organization_id: platformOrgId,
+          source_type: { in: ['platform_invoice', ...PLATFORM_NOTE_SOURCE_TYPES] },
+        },
+        select: { id: true },
+      });
+    if (transmission) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_DOCUMENT_UNSUPPORTED,
+        'Los eventos RADIAN todavía no están habilitados para las facturas de plataforma.',
+        { invoice_id, platform_organization_id: platformOrgId },
+      );
+    }
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_FIND_001,
+      `La factura ${invoice_id} no pertenece a la organización plataforma ${platformOrgId}.`,
+      { invoice_id, platform_organization_id: platformOrgId },
+    );
+  }
 
   private assertOperationCode(
     event_code: DianEventCode,

@@ -16,7 +16,6 @@ import {
   ConfirmationModalComponent,
   ModalComponent,
   ResponsiveDataViewComponent,
-  SelectorComponent,
   TableColumn,
 } from '../../../../../../../shared/components';
 import {
@@ -221,7 +220,6 @@ interface SubscriptionInvoiceDetail {
     ConfirmationModalComponent,
     ModalComponent,
     ResponsiveDataViewComponent,
-    SelectorComponent,
     PlatformInvoicePaymentModalComponent,
     PlatformInvoiceNoteModalComponent,
     PlatformInvoiceNotesSectionComponent,
@@ -537,8 +535,8 @@ interface SubscriptionInvoiceDetail {
           </section>
         }
 
-        <!-- Acciones fiscales (delivery, RADIAN, PDF).
-             SÓLO RIEL PLATAFORMA: los cuatro endpoints resuelven contra
+        <!-- Acciones fiscales (delivery, PDF, notas).
+             SÓLO RIEL PLATAFORMA: estas acciones resuelven contra
              'fiscal_transmissions' de plataforma o contra 'invoices' bajo la
              organización plataforma. Disparados sobre una factura SaaS
              devuelven 404 o —peor— resuelven el documento de otro. -->
@@ -554,15 +552,6 @@ interface SubscriptionInvoiceDetail {
               [disabled]="actionLoading()"
             >
               Reenviar correo
-            </button>
-            <button
-              app-button
-              type="button"
-              variant="secondary"
-              (click)="openRadianModal(d.invoice.id)"
-              [disabled]="actionLoading()"
-            >
-              Registrar evento RADIAN
             </button>
             <button
               app-button
@@ -697,28 +686,6 @@ interface SubscriptionInvoiceDetail {
       </div>
     </app-modal>
 
-    <!-- PASO 11: Registro evento RADIAN — Modal con selector de códigos -->
-    <app-modal
-      [(isOpen)]="radianModalOpen"
-      title="Registrar evento RADIAN"
-      subtitle="Evento sobre documento electrónico"
-      size="sm"
-    >
-      <div class="space-y-4">
-        <app-selector
-          label="Código de evento"
-          [options]="radianEventOptions"
-          (valueChange)="radianSelectedCode.set(($event ?? '').toString())"
-        />
-        <p class="text-xs text-text-secondary">
-          Seleccione el evento según la normativa DIAN. Los códigos soportados son 030–051.
-        </p>
-      </div>
-      <div slot="footer" class="flex justify-end gap-2">
-        <app-button variant="secondary" (clicked)="radianModalOpen.set(false)">Cancelar</app-button>
-        <app-button variant="primary" (clicked)="onRadianSubmit()">Registrar</app-button>
-      </div>
-    </app-modal>
   `,
 })
 export class PlatformInvoiceDetailComponent {
@@ -1187,35 +1154,8 @@ export class PlatformInvoiceDetailComponent {
   readonly deliverModalOpen = signal(false);
   readonly deliverEmail = signal('');
   readonly deliverEmailError = signal('');
-  readonly radianModalOpen = signal(false);
-  readonly radianSelectedCode = signal<string | null>(null);
   readonly pendingInvoiceId = signal<number | null>(null);
   readonly deliverEmailControl = signal('');
-
-  readonly radianEventOptions = [
-    { value: '030', label: '030 — Acuse de recibo' },
-    { value: '031', label: '031 — Reclamo' },
-    { value: '032', label: '032 — Recibo del bien o servicio' },
-    { value: '033', label: '033 — Aceptación expresa' },
-    { value: '034', label: '034 — Aceptación tácita' },
-    { value: '035', label: '035 — Aval' },
-    { value: '036', label: '036 — Inscripción RADIAN' },
-    { value: '037', label: '037 — Endoso en propiedad' },
-    { value: '038', label: '038 — Endoso en garantía' },
-    { value: '039', label: '039 — Endoso en procuración' },
-    { value: '040', label: '040 — Cancelación de endoso' },
-    { value: '041', label: '041 — Limitación circulación' },
-    { value: '042', label: '042 — Terminación limitación' },
-    { value: '043', label: '043 — Mandato' },
-    { value: '044', label: '044 — Terminación mandato' },
-    { value: '045', label: '045 — Pago' },
-    { value: '046', label: '046 — Informe para el pago' },
-    { value: '047', label: '047 — Endoso con cesión ordinaria' },
-    { value: '048', label: '048 — Protesto' },
-    { value: '049', label: '049 — Transferencia derechos económicos' },
-    { value: '050', label: '050 — Notificación transferencia' },
-    { value: '051', label: '051 — Pago transferencia' },
-  ];
 
   openCancelModal(invoiceId: number): void {
     this.cancelInvoiceId.set(invoiceId);
@@ -1253,21 +1193,6 @@ export class PlatformInvoiceDetailComponent {
     const id = this.pendingInvoiceId();
     if (id !== null) {
       this.doDeliverEmail(id, email);
-    }
-  }
-
-  openRadianModal(invoiceId: number): void {
-    this.pendingInvoiceId.set(invoiceId);
-    this.radianSelectedCode.set(null);
-    this.radianModalOpen.set(true);
-  }
-
-  onRadianSubmit(): void {
-    const code = this.radianSelectedCode();
-    this.radianModalOpen.set(false);
-    const id = this.pendingInvoiceId();
-    if (id !== null && code) {
-      this.doRegisterRadianEvent(id, code);
     }
   }
 
@@ -1421,10 +1346,13 @@ export class PlatformInvoiceDetailComponent {
   /**
    * P3.6 — Acciones fiscales plataforma:
    * - deliver: reenvío por correo (C.3.5 ya real en P1.2)
-   * - radian: registro de evento RADIAN (C.4.5 ya real en P1.3)
    * - preview-pdf / regenerate: PDF pipeline (C.5.5 ya real en P1.4)
    *
-   * El path de la plataforma es /sales-invoices/:id/{deliver,events} y
+   * RADIAN no se ofrece en este riel (QUI-913): `dian_document_events` cuelga
+   * de `invoices` y las facturas de plataforma viven en `fiscal_transmissions`,
+   * así que el registro fallaba siempre. Queda para un ticket propio.
+   *
+   * El path de la plataforma es /sales-invoices/:id/deliver y
    * /invoices/:id/{preview-pdf,pdf,pdf/regenerate} — el backend mantiene
    * discriminadores por tipo de transmision.
    */
@@ -1439,22 +1367,6 @@ export class PlatformInvoiceDetailComponent {
       );
     } catch (err) {
       this.toast.error(describeApiFailure(err).message, 'Reenvío');
-    } finally {
-      this.actionLoading.set(false);
-    }
-  }
-
-  async doRegisterRadianEvent(invoiceId: number, eventCode: string): Promise<void> {
-    this.actionLoading.set(true);
-    try {
-      const event = await firstValueFrom(
-        this.fiscal.registerPlatformDianEvent(invoiceId, { event_code: eventCode }),
-      );
-      this.toast.success(
-        `Evento ${eventCode} registrado (id=${event?.id}, estado=${this.statusText(event?.status)})`,
-      );
-    } catch (err) {
-      this.toast.error(describeApiFailure(err).message, 'RADIAN');
     } finally {
       this.actionLoading.set(false);
     }
