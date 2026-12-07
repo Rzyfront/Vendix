@@ -15,6 +15,8 @@ import {
   ProductionDaySupplies,
   ProductionSaleMoveResult,
 } from '../interfaces';
+import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
+import { productionStatusVariant } from '../../../../../../shared/utils/status-tone.util';
 import { ProductionClockService } from './production-clock.service';
 import { ProductionSessionService } from './production-session.service';
 import {
@@ -388,20 +390,12 @@ export class ProductionOrdersService {
     }
   }
 
-  /** Badge variant by status; one neutral scale, no per-status palette. */
-  static statusBadgeVariant(
-    status: string,
-  ): 'neutral' | 'primary' | 'success' | 'error' {
-    switch (status) {
-      case 'in_progress':
-      case 'partially_completed':
-        return 'primary';
-      case 'completed':
-        return 'success';
-      case 'cancelled':
-        return 'error';
-      default:
-        return 'neutral';
-    }
+  /**
+   * Badge variant by status, from the platform-wide state scale (QUI-1014):
+   * en espera neutro, en producción ámbar (como «En preparación» del KDS),
+   * finalizada verde, cancelada roja.
+   */
+  static statusBadgeVariant(status: string): BadgeVariant {
+    return productionStatusVariant(status);
   }
 }

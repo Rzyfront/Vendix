@@ -1,4 +1,5 @@
 import type { ProductionOrderRef } from '../../restaurant-ops/production/interfaces/production-order.interface';
+import { scheduledStatusAccent } from '../../../../../shared/utils/status-tone.util';
 
 /**
  * Tipos mínimos del módulo "Pedidos programados". Reflejan el contrato de la
@@ -274,12 +275,17 @@ export function uomLabel(uom: string | null | undefined): string {
   return UOM_LABELS[key.toLowerCase()] ?? key;
 }
 
-/** Color de acento por estado (tokens del tema, un color distinto por estado). */
+/**
+ * Color de acento por estado (bordes, puntos de la leyenda y tintes; nunca
+ * texto). Sale de la escala única de estados (QUI-1014): el mismo color que el
+ * estado tiene en el detalle de la orden, Producción y KDS, y sin depender del
+ * color de marca de la tienda.
+ */
 export const DISPLAY_STATUS_COLORS: Record<ScheduledOrderDisplayStatus, string> = {
-  scheduled: 'var(--color-info, #3b82f6)',
-  in_production: 'var(--color-warning, #f59e0b)',
-  ready: 'var(--color-success, #16a34a)',
-  delivered: 'var(--color-primary, #7ed7a5)',
-  expired: 'var(--color-error, #dc2626)',
-  cancelled: 'var(--color-text-muted, #94a3b8)',
+  scheduled: scheduledStatusAccent('scheduled'),
+  in_production: scheduledStatusAccent('in_production'),
+  ready: scheduledStatusAccent('ready'),
+  delivered: scheduledStatusAccent('delivered'),
+  expired: scheduledStatusAccent('expired'),
+  cancelled: scheduledStatusAccent('cancelled'),
 };

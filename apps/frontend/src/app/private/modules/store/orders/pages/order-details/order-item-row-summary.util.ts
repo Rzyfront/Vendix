@@ -136,7 +136,9 @@ export function buildOrderItemStateChips(input: OrderItemStateInput): OrderItemS
     chips.push({
       kind: 'destination',
       testId: 'order-item-destination',
-      variant: 'warning',
+      // QUI-1014: a destination is not a state; destinations are neutral and
+      // only states carry the shared color (amber = en preparación).
+      variant: 'neutral',
       icon: 'chef-hat',
       label: 'KDS',
       hint: 'Va a la pantalla de cocina (KDS); todavía no se ha enviado',
@@ -148,7 +150,7 @@ export function buildOrderItemStateChips(input: OrderItemStateInput): OrderItemS
     chips.push({
       kind: 'destination',
       testId: 'order-item-destination',
-      variant: 'service',
+      variant: 'neutral',
       icon: 'factory',
       label: 'Producción',
       hint: 'Se fabrica por producción',

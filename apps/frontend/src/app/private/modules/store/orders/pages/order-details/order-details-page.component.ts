@@ -97,6 +97,11 @@ import {
 } from '../../../../../../shared/utils/date.util';
 import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
 import {
+  kitchenStatusVariant,
+  orderProductionStatusVariant,
+  orderStateVariant,
+} from '../../../../../../shared/utils/status-tone.util';
+import {
   BookingNotePill,
   bookingNotePills,
   bookingNoteText,
@@ -1734,6 +1739,11 @@ export class OrderDetailsPageComponent {
   readonly productionDetailId = signal<number | null>(null);
   readonly showProductionDetail = signal(false);
 
+  /** QUI-1014: color of the order-level production pill (shared state scale). */
+  readonly orderProductionVariant = computed<BadgeVariant>(() =>
+    orderProductionStatusVariant(this.order()?.production_status),
+  );
+
   /** Order-level production state; null when the sale has no production. */
   readonly productionStatusLabel = computed<string | null>(() => {
     switch (this.order()?.production_status) {
@@ -1829,10 +1839,9 @@ export class OrderDetailsPageComponent {
 
   /**
    * Variante del badge compartido (`app-badge`) del chip de la orden de
-   * producción: la misma escala del módulo de producción
-   * (`statusBadgeVariant`): en espera neutro, en producción azul, finalizada
-   * verde, cancelada roja. Tokens remapeados del tema, legibles en claro y
-   * oscuro (contraste AA).
+   * producción: la escala única de estados (QUI-1014, `status-tone.util`):
+   * en espera neutro, en producción ámbar, finalizada verde, cancelada roja.
+   * Tokens remapeados del tema, legibles en claro y oscuro (contraste AA).
    */
   productionStatusVariant(po: OrderItemProductionOrder): BadgeVariant {
     return ProductionOrdersService.statusBadgeVariant(po.status);
@@ -3338,6 +3347,16 @@ export class OrderDetailsPageComponent {
       (state) => this.formatStatus(state),
       (iso) => this.formatDate(iso),
     ),
+  );
+
+  /**
+   * QUI-1014 — the order state pill uses the shared `app-badge` with the
+   * platform-wide state scale (same color as «Entregado», «En preparación»…
+   * in KDS, agenda and Production). `headerBadgeColor` stays as the legacy
+   * fallback of the sticky header.
+   */
+  readonly headerBadgeVariant = computed<BadgeVariant>(() =>
+    orderStateVariant(this.order()?.state),
   );
 
   readonly headerBadgeColor = computed<StickyHeaderBadgeColor>(() => {
@@ -8107,24 +8126,12 @@ export class OrderDetailsPageComponent {
 
   /**
    * Variante del badge compartido (`app-badge`) para el estado KDS de la
-   * línea: pendiente neutro, en preparación amarillo, listo verde, entregado
-   * azul, cancelado rojo, vencido neutro. Contraste AA en claro y oscuro.
+   * línea, de la escala única de estados (QUI-1014): pendiente neutro, en
+   * preparación ámbar, listo verde, entregado azul, cancelado rojo, vencido
+   * neutro. Igual que en el KDS, la agenda y Producción; AA en claro y oscuro.
    */
   kitchenBadgeVariant(ks: { status: string }): BadgeVariant {
-    switch (ks.status) {
-      case 'expired':
-        return 'neutral';
-      case 'in_preparation':
-        return 'warning';
-      case 'ready':
-        return 'success';
-      case 'delivered':
-        return 'primary';
-      case 'cancelled':
-        return 'error';
-      default:
-        return 'neutral';
-    }
+    return kitchenStatusVariant(ks.status);
   }
 
   /**

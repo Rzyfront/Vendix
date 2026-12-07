@@ -13,7 +13,8 @@ import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
-import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
+import { BadgeComponent, type BadgeVariant } from '../../../../../../../shared/components/badge/badge.component';
+import { kitchenStatusVariant } from '../../../../../../../shared/utils/status-tone.util';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { TableNotePillComponent } from '../../../../../../../shared/components/table-note-pill/table-note-pill.component';
@@ -282,27 +283,10 @@ export class KdsTicketDetailModalComponent {
     return t ? KitchenTicketsService.statusLabel(t.status) : '';
   });
 
-  readonly statusVariant = computed<
-    'success' | 'neutral' | 'warning' | 'error' | 'info' | 'primary'
-  >(() => {
-    const status = this.ticketDisplay()?.status;
-    switch (status) {
-      case 'pending':
-        return 'neutral';
-      case 'in_preparation':
-        return 'warning';
-      case 'ready':
-        return 'success';
-      case 'delivered':
-        return 'info';
-      case 'cancelled':
-        return 'error';
-      case 'expired':
-        return 'neutral';
-      default:
-        return 'neutral';
-    }
-  });
+  /** QUI-1014: one color per state, shared with the order detail, agenda and Production. */
+  readonly statusVariant = computed<BadgeVariant>(() =>
+    kitchenStatusVariant(this.ticketDisplay()?.status),
+  );
 
   readonly isTerminal = computed(() => {
     const s = this.ticketDisplay()?.status;

@@ -49,4 +49,37 @@ describe('StickyHeaderComponent action identity and accessibility', () => {
     const backButton = fixture.debugElement.query(By.css('app-button button')).nativeElement;
     expect(backButton.getAttribute('aria-label')).toBe('Volver');
   });
+
+  // QUI-1014 — the order state pill uses the shared app-badge when a variant is given.
+  it('renders the shared app-badge pill (theme tokens, 12 px, icon) when badgeVariant is set', async () => {
+    fixture.componentRef.setInput('badgeText', 'Entregada');
+    fixture.componentRef.setInput('badgeColor', 'green');
+    fixture.componentRef.setInput('badgeVariant', 'info');
+    fixture.componentRef.setInput('badgeIcon', 'receipt');
+    await render();
+
+    const wrapper = fixture.debugElement.query(By.css('[data-testid="sticky-header-badge"]'));
+    expect(wrapper).not.toBeNull();
+    // Same responsive wrapper as the legacy badge, so pages that force it on mobile keep it.
+    expect(wrapper.nativeElement.classList).toContain('md:flex');
+    const pill = wrapper.query(By.css('app-badge span.rounded-full')).nativeElement as HTMLElement;
+    expect(pill.className).toContain('bg-blue-100');
+    expect(pill.className).toContain('text-blue-800');
+    expect(pill.className).toContain('text-xs');
+    expect(pill.textContent?.trim()).toBe('Entregada');
+    expect(wrapper.query(By.css('app-icon'))).not.toBeNull();
+    // badgeColor is ignored: no legacy 9 px badge next to it.
+    expect(fixture.nativeElement.querySelector('.text-\\[9px\\]')).toBeNull();
+  });
+
+  it('keeps the legacy badge untouched when no badgeVariant is given', async () => {
+    fixture.componentRef.setInput('badgeText', 'Activo');
+    fixture.componentRef.setInput('badgeColor', 'green');
+    await render();
+
+    expect(fixture.debugElement.query(By.css('[data-testid="sticky-header-badge"]'))).toBeNull();
+    const legacy = fixture.nativeElement.querySelector('.text-\\[9px\\]') as HTMLElement;
+    expect(legacy.textContent?.trim()).toBe('Activo');
+    expect(legacy.parentElement?.className).toContain('bg-green-100');
+  });
 });

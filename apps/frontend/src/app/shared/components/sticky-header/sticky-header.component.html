@@ -130,7 +130,25 @@
               {{ title() }}
             </h1>
             <!-- Badge - Hidden on mobile -->
-            @if (badgeText()) {
+            @if (badgeText() && badgeVariant(); as variant) {
+              <!-- QUI-1014: shared pill (theme tokens, AA, same size as the
+                   page pills). Same wrapper classes as the legacy badge so
+                   pages that show it on mobile keep doing so. -->
+              <div
+                class="hidden md:flex items-center flex-shrink-0"
+                [class.animate-pulse]="badgePulse()"
+                data-testid="sticky-header-badge"
+              >
+                <app-badge [variant]="variant" size="sm">
+                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
+                    @if (badgeIcon()) {
+                      <app-icon [name]="badgeIcon()" [size]="12" />
+                    }
+                    {{ badgeText() }}
+                  </span>
+                </app-badge>
+              </div>
+            } @else if (badgeText()) {
               <div
                 class="hidden md:flex items-center gap-1.5 px-1.5 py-0.5 rounded-md flex-shrink-0"
                 [ngClass]="[

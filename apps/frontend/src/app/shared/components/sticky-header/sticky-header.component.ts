@@ -15,6 +15,7 @@ import { CommonModule } from '@angular/common';
 import { Params, RouterLink, RouterLinkActive } from '@angular/router';
 import { IconComponent } from '../icon/icon.component';
 import { ButtonComponent } from '../button/button.component';
+import { BadgeComponent, type BadgeVariant } from '../badge/badge.component';
 
 export interface StickyHeaderActionButton {
   id: string;
@@ -74,6 +75,7 @@ export type StickyHeaderBadgeColor =
     RouterLinkActive,
     IconComponent,
     ButtonComponent,
+    BadgeComponent,
   ],
   templateUrl: './sticky-header.component.html',
   styleUrls: ['./sticky-header.component.scss'],
@@ -95,6 +97,14 @@ export class StickyHeaderComponent implements AfterViewInit {
   badgePulse = input<boolean>(false);
   badgeText = input<string>('');
   badgeColor = input<StickyHeaderBadgeColor>('blue');
+  /**
+   * QUI-1014 — optional: renders the badge with the shared `app-badge`
+   * (theme tokens, AA in light and dark, same size as the page pills) and
+   * `badgeColor` is ignored. `null` keeps the legacy mini badge.
+   */
+  badgeVariant = input<BadgeVariant | null>(null);
+  /** Optional icon inside the `badgeVariant` pill, to tell it apart from other pills. */
+  badgeIcon = input<string>('');
   actions = input<StickyHeaderActionButton[]>([]);
   tabs = input<StickyHeaderTab[]>([]);
   activeTab = input<string>('');
