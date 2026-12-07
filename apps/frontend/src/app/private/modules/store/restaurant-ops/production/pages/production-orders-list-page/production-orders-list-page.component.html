@@ -7,6 +7,14 @@
     variant="glass"
     [actions]="[
       {
+        id: 'active',
+        label: 'Producción activa',
+        icon: 'timer',
+        variant: 'outline',
+        loading: openingActive(),
+        disabled: openingActive(),
+      },
+      {
         id: 'day',
         label: 'Lista de producción',
         icon: 'clipboard-list',
@@ -150,4 +158,38 @@
       </div>
     }
   </app-card>
+
+  <!-- QUI-1098: plant of the session before entering Producción activa -->
+  <app-modal
+    [isOpen]="plantPickOpen()"
+    (isOpenChange)="onPlantPickOpenChange($event)"
+    title="Iniciar producción del día"
+    subtitle="Elige la planta en la que vas a producir"
+    size="sm"
+  >
+    <label class="flex flex-col gap-1 text-sm text-text-secondary">
+      Planta
+      <select
+        class="rounded-lg border border-border bg-surface px-2 py-2 text-sm text-text-primary"
+        aria-label="Planta de la sesión de producción"
+        [value]="plantPickId() ?? ''"
+        (change)="pickPlant($event)"
+      >
+        @if (plantPickId() == null) {
+          <option value="" disabled selected>Elige la planta</option>
+        }
+        @for (p of plants(); track p.id) {
+          <option [value]="p.id" [selected]="p.id === plantPickId()">
+            {{ p.name }}{{ p.is_default ? ' (por defecto)' : '' }}
+          </option>
+        }
+      </select>
+    </label>
+    <div slot="footer" class="flex justify-end gap-2">
+      <app-button variant="outline" (clicked)="cancelPlantPick()">Cancelar</app-button>
+      <app-button variant="primary" [disabled]="plantPickId() == null" (clicked)="confirmPlantPick()">
+        Iniciar y entrar
+      </app-button>
+    </div>
+  </app-modal>
 </div>
