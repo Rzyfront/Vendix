@@ -1597,8 +1597,8 @@ export class ServiceSessionsService {
   ) {
     const now = new Date();
     const snapshot = readSessionRentalSnapshot(session);
-    // `at_start`: the rental lives on its own order from the opening; the consumption order never gets it.
-    // A rental held on its own order (`rental_order_id`: `at_start`, or a booking order that already carries the
+    // `at_start` (paquete estaciones S3): the planned rental line is added to this same account at the opening, so
+    // it is never added again here. A rental held on its own order (`rental_order_id`: `at_start`, or a booking order that already carries the
     // rental line) is never charged again on the consumption order, whatever the timing.
     if (snapshot?.charge_timing === 'at_start' || session.rental_order_id) return;
     let plannedMinutes: number | null = null;
@@ -1691,7 +1691,7 @@ export class ServiceSessionsService {
    */
   private async depositCoversAccount(
     storeId: number,
-    session: { id: number; order_id: number | null; booking_id: number | null; deposit_policy?: string | null; settled_at?: Date | null },
+    session: { id: number; order_id: number | null; rental_order_id?: number | null; booking_id: number | null; deposit_policy?: string | null; settled_at?: Date | null },
   ): Promise<boolean> {
     if (!session.order_id || session.settled_at || !session.deposit_policy || !DEPOSIT_POLICIES.includes(session.deposit_policy)) return false;
     const held = await this.deposits.balanceOf({ sessionId: session.id, bookingId: session.booking_id });
@@ -1702,6 +1702,15 @@ export class ServiceSessionsService {
       select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
     });
     if (!order) return false;
+    // A session opened before the package with its rental on a separate order (`SVC-<id>-R`) still owes that
+    // order: the close checks both, so an unpaid rental order keeps the regular «Cobrar» path.
+    if (session.rental_order_id) {
+      const rentalOrder = await this.prisma.orders.findFirst({
+        where: { id: session.rental_order_id, store_id: storeId },
+        select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+      });
+      if (rentalOrder && toCents(rentalOrder.grand_total) - toCents(getSettledOrderAmount(rentalOrder)) > 0) return false;
+    }
     const owedCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
     return heldCents >= owedCents;
   }
@@ -1892,8 +1901,10 @@ export class ServiceSessionsService {
     if (!ACTIVE_SESSION_STATUSES.includes(session.status) || Number.isNaN(plannedEndAt.getTime())) throw new VendixHttpException(ErrorCodes.STATION_006);
     const now = new Date();
     // S10: only a `planned` session with a time rate charges the added time, in the same transaction.
+    // Paquete estaciones: a fixed-price session (`rental_flat`) charges its block once; extending never adds blocks.
     const snapshot = readSessionRentalSnapshot(session);
-    const chargeSnapshot = snapshot?.billing_mode === 'planned' && snapshotHasTimeRate(snapshot) && session.order_id ? snapshot : null;
+    const flat = (session as { rental_flat?: boolean | null }).rental_flat === true;
+    const chargeSnapshot = !flat && snapshot?.billing_mode === 'planned' && snapshotHasTimeRate(snapshot) && session.order_id ? snapshot : null;
     if (session.settled_at) throw this.settledDepositError();
     const tz = chargeSnapshot && chargeSnapshot.windows.length ? await resolveStoreTimezone(this.prisma, storeId) : null;
     const result = await this.prisma.$transaction(async (tx) => {

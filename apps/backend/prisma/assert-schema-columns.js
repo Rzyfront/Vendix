@@ -49,6 +49,7 @@ const REQUIRED_COLUMNS = [
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // estaciones y abrir una atención dan 500.
   'service_stations.cancel_retention_mode',
+  'service_stations.cancel_retention_value',
   'service_stations.deposit_amount_mode',
   'service_stations.deposit_percent',
   'service_stations.accumulates_consumption',

@@ -697,6 +697,25 @@ describe('ServiceStationsService — paquete estaciones: reglas por tipo y campo
     expect(data).not.toHaveProperty('rental_block_price');
   });
 
+  it('P3-2: activar «Usar las reglas del tipo» con una plantilla que cobra por tiempo exige la tarifa de la estación', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 2, name: 'Cava 1', station_type: 'cava', inherits_type_rules: false, deposit_policy: 'none', cancel_retention_mode: 'all', rental_block_minutes: null, rental_block_price: null });
+    prisma.service_station_type_rules.findFirst.mockResolvedValue({ rules: { rental_billing_mode: 'elapsed', rental_charge_timing: 'at_end' } });
+    await expect(run(() => service.update(2, { inherits_type_rules: true } as any))).rejects.toThrow(
+      'Las reglas del tipo cobran por tiempo, pero esta estación no tiene tarifa por tiempo. Configura la tarifa o desactiva «Usar las reglas del tipo».',
+    );
+    expect(prisma.service_stations.updateMany).not.toHaveBeenCalled();
+
+    // With its own time rate (stored or sent in the same edit) the inheritance applies.
+    await run(() => service.update(2, { inherits_type_rules: true, rental_block_minutes: 60, rental_block_price: 50000 } as any));
+    expect(prisma.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ inherits_type_rules: true, rental_billing_mode: 'elapsed' });
+  });
+
+  it('P3-2: sin cobro por tiempo en la plantilla, heredar no exige tarifa (sin regresión)', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 2, name: 'Cava 1', station_type: 'cava', inherits_type_rules: false, deposit_policy: 'none', cancel_retention_mode: 'all', rental_block_minutes: null, rental_block_price: null });
+    await run(() => service.update(2, { inherits_type_rules: true } as any));
+    expect(prisma.service_stations.updateMany).toHaveBeenCalledTimes(1);
+  });
+
   it('S1: la retención parcial exige su valor', async () => {
     prisma.service_stations.findFirst.mockResolvedValue({ id: 2, name: 'Cava 1', station_type: 'cava', inherits_type_rules: false, cancel_retention_mode: 'all' });
     await expect(run(() => service.update(2, { cancel_retention_mode: 'percent' } as any))).rejects.toThrow('Indica cuánto se retiene al cancelar fuera de plazo.');

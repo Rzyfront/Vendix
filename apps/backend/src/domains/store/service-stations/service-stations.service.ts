@@ -237,7 +237,10 @@ export class ServiceStationsService {
       : null;
     const stationType = dto.station_type ?? (template?.station_type as CreateServiceStationDto['station_type']) ?? 'general';
     // Paquete estaciones: a station that inherits takes the rules of its type template over the request.
-    if (dto.inherits_type_rules) dto = { ...dto, ...(await this.typeRulesOf(stationType)) };
+    if (dto.inherits_type_rules) {
+      dto = { ...dto, ...(await this.typeRulesOf(stationType)) };
+      this.assertInheritedTimeRate(dto, dto.rental_block_minutes, dto.rental_block_price);
+    }
     this.assertDepositRulesCoherent(dto);
     try {
       const station = await this.prisma.service_stations.create({
@@ -276,7 +279,14 @@ export class ServiceStationsService {
     let dto = rawDto;
     // Paquete estaciones: a station that inherits takes the rules of its (new) type template.
     const inherits = dto.inherits_type_rules ?? current.inherits_type_rules ?? false;
-    if (inherits) dto = { ...dto, ...(await this.typeRulesOf(dto.station_type ?? current.station_type)) };
+    if (inherits) {
+      dto = { ...dto, ...(await this.typeRulesOf(dto.station_type ?? current.station_type)) };
+      this.assertInheritedTimeRate(
+        dto,
+        dto.rental_block_minutes !== undefined ? dto.rental_block_minutes : current.rental_block_minutes,
+        dto.rental_block_price !== undefined ? dto.rental_block_price : current.rental_block_price,
+      );
+    }
     await this.assertIntakeTemplate(dto.intake_template_id);
     await this.shippingTax.assertCategoryAssignable(dto.rental_tax_category_id, 'station_rental');
     await this.shippingTax.assertCategoryAssignable(dto.reservation_fee_tax_category_id, 'station_rental');
@@ -534,6 +544,23 @@ export class ServiceStationsService {
         `La plantilla cobra por tiempo, pero estas estaciones que la heredan no tienen tarifa por tiempo: ${withoutRate
           .map((s) => s.name)
           .join(', ')}.`,
+      );
+    }
+  }
+
+  /**
+   * Paquete estaciones (P3-2): the twin of `assertTemplateFitsHeirs` for the station side. A station that starts
+   * (or keeps) inheriting a type template that bills time needs its own time rate.
+   */
+  private assertInheritedTimeRate(
+    rules: { rental_billing_mode?: string | null },
+    blockMinutes: unknown,
+    blockPrice: unknown,
+  ): void {
+    if (rules.rental_billing_mode == null) return;
+    if (blockMinutes == null || blockPrice == null) {
+      throw new BadRequestException(
+        'Las reglas del tipo cobran por tiempo, pero esta estación no tiene tarifa por tiempo. Configura la tarifa o desactiva «Usar las reglas del tipo».',
       );
     }
   }

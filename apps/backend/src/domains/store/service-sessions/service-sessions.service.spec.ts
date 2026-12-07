@@ -524,6 +524,24 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
       });
 
+      it('P3-1: una atención heredada con orden de alquiler SVC-<id>-R pendiente no ofrece «El anticipo cubre toda la cuenta»', async () => {
+        setup(null);
+        jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, rental_order_id: 89, booking_id: null, deposit_policy: 'required', settled_at: null } as any);
+        (service as any).deposits = { applyToOrderInTx: jest.fn(), balanceOf: jest.fn().mockResolvedValue({ balance: 900000 }) };
+        const findFirst = jest.fn().mockImplementation(({ where }: any) =>
+          Promise.resolve(where.id === 89 ? { grand_total: '80000.00', payments: [] } : { grand_total: '500000.00', payments: [] }));
+        (service as any).prisma.orders = { findFirst };
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: false });
+        expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 89, store_id: expect.any(Number) } }));
+
+        // Once the legacy rental order is paid, the deposit covering the account is offered again.
+        findFirst.mockImplementation(({ where }: any) =>
+          Promise.resolve(where.id === 89
+            ? { grand_total: '80000.00', payments: [{ amount: '80000.00', withheld_amount: 0, state: 'succeeded' }] }
+            : { grand_total: '500000.00', payments: [] }));
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88, deposit_covers_all: true });
+      });
+
       it('paquete S4: con saldo por cobrar después del anticipo, «Cobrar» sigue al cobro normal', async () => {
         setup(null);
         jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, booking_id: null, deposit_policy: 'required', settled_at: null } as any);
@@ -1978,6 +1996,18 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       });
     });
 
+    it('P2-2 · recarga con el alquiler «al abrir» en la misma cuenta: si el anticipo no cubre el alquiler, el primer consumo pide recargar por el faltante completo', async () => {
+      const { tx } = buildOrderTx([
+        { name: 'Alquiler Sala 1', gross: 400000, kind: 'rental' },
+        { name: 'Cerveza', gross: 10000 },
+      ]);
+      tx.service_sessions.findFirst.mockResolvedValue(live());
+      deposits.balanceOfInTx.mockResolvedValue(balance(300000));
+      await expect(service.addItem(30, { product_id: 5 } as any)).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_007', message: expect.stringContaining('$110.000') }),
+      });
+    });
+
     it('in recharge mode the cap still rejects consumption above the deposit when an extension line exists (shortfall includes it)', async () => {
       const { tx } = buildOrderTx([
         { name: 'Extensión +60 min', gross: 100000, kind: 'extension' },
@@ -2999,6 +3029,15 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       const cava = buildTx();
       await service.extend(21, newEnd);
       expect(cava.order_items.create).not.toHaveBeenCalled();
+    });
+
+    it('tarifa fija (rental_flat): extiende sin cobrar bloques; el precio del bloque se cobra una sola vez', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue(sessionRow({ rental_flat: true }) as any);
+      const tx = buildTx();
+      await expect(service.extend(21, newEnd)).resolves.toEqual({ id: 21, planned_end_at: newEnd });
+      expect(tx.order_items.create).not.toHaveBeenCalled();
+      expect(tx.orders.update).not.toHaveBeenCalled();
+      expect(tx.service_progress_events.create.mock.calls[0][0].data).not.toHaveProperty('metadata');
     });
 
     it('una sesión anterior a la fase 3 (instantánea NULL) extiende como siempre, sin línea', async () => {
