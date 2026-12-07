@@ -610,3 +610,69 @@ export function withStagePositions(
     return p ? { ...s, ui: { x: p.x, y: p.y } } : s;
   });
 }
+
+/** QUI-1132 · Action whose `map.node_ref` keys its WhatsApp template assignment. */
+export const WHATSAPP_TEMPLATE_ACTION = 'vendix.whatsapp.send_template';
+
+/**
+ * QUI-1132 · Every «Enviar WhatsApp con plantilla» node owns its template and
+ * switch through `map.node_ref` (the `workflow_node` scope_ref). Walks `value`
+ * (a stage or a whole definition, never mutated) and gives a new ref to every
+ * such node whose ref `needsNew` says is taken. Returns a copy.
+ */
+function renewWhatsappNodeRefs<T>(
+  value: T,
+  needsNew: (ref: string) => boolean,
+  newRef: () => string,
+): T {
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!node || typeof node !== 'object') return node;
+    const entries = Object.entries(node as Record<string, unknown>).map(
+      ([key, child]) => [key, walk(child)] as const,
+    );
+    const copy = Object.fromEntries(entries) as Record<string, unknown>;
+    const map = copy['map'];
+    if (copy['action'] === WHATSAPP_TEMPLATE_ACTION && map && typeof map === 'object' && !Array.isArray(map)) {
+      const ref = (map as Record<string, unknown>)['node_ref'];
+      if (typeof ref === 'string' && ref && needsNew(ref)) {
+        copy['map'] = { ...(map as Record<string, unknown>), node_ref: newRef() };
+      }
+    }
+    return copy;
+  };
+  return walk(value) as T;
+}
+
+/**
+ * A duplicated stage is a new node: its WhatsApp template actions get their
+ * own ref (no template chosen, switch off) instead of sharing the original's.
+ */
+export function withFreshWhatsappNodeRefs<T>(
+  value: T,
+  newRef: () => string = () => crypto.randomUUID(),
+): T {
+  return renewWhatsappNodeRefs(value, () => true, newRef);
+}
+
+/**
+ * A definition from outside the editor (Vex, the JSON panel) may repeat a
+ * ref: the first node keeps it, every repeat gets a new one.
+ */
+export function withUniqueWhatsappNodeRefs<T>(
+  value: T,
+  newRef: () => string = () => crypto.randomUUID(),
+): T {
+  const seen = new Set<string>();
+  return renewWhatsappNodeRefs(
+    value,
+    (ref) => {
+      if (!seen.has(ref)) {
+        seen.add(ref);
+        return false;
+      }
+      return true;
+    },
+    newRef,
+  );
+}
