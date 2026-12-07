@@ -310,19 +310,25 @@ export class LodgingGuestMessagesJob {
       const precheckin_url =
         key === 'pre_arrival' && !precheckin_done ? await this.precheckinUrl(reservation.id) : null;
       if (manual && !precheckin_url) throw new Error('online check-in link unavailable');
+      const review_url =
+        key === 'post_stay' && settings.post_stay_review ? await this.reviewUrl(reservation.id) : null;
       // QUI-1131: template assigned and switched on → it replaces the fixed email.
+      // The check-in and review links go as `{{stay.precheckin_url}}` and
+      // `{{stay.review_url}}`.
       const templated = await this.templates?.dispatchAutomaticEmail({
         storeId: store_id,
         key: `lodging_guest_${key}`,
         recipient: { customer_id: reservation.customer_id, email: to },
         context: {
           customer_id: reservation.customer_id,
+          lodging_reservation_id: reservation.id,
           extra: {
             booking: {
               number: reservation.reservation_number,
               service: reservation.rooms.map((room) => room.unit_type.name).join(', '),
               date: arrival,
             },
+            stay: { precheckin_url: precheckin_url ?? '', review_url: review_url ?? '' },
           },
         },
       });
@@ -339,7 +345,7 @@ export class LodgingGuestMessagesJob {
         check_out_time: settings.check_out_time,
         precheckin_done,
         precheckin_url,
-        review_url: key === 'post_stay' && settings.post_stay_review ? await this.reviewUrl(reservation.id) : null,
+        review_url,
         rnt_number: settings.rnt_number,
       });
       const result = await this.email.sendEmail(to, message.subject, message.html, message.text);

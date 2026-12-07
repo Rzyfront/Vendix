@@ -1123,6 +1123,7 @@ export class LodgingBookingEngineService {
       recipient: { customer_id: reservation.customer_id, email: to },
       context: {
         customer_id: reservation.customer_id,
+        lodging_reservation_id: reservation.id,
         extra: { booking: { number: reservation.reservation_number } },
       },
     });
@@ -1188,6 +1189,7 @@ export class LodgingBookingEngineService {
         recipient: { customer_id: reservation.customer_id, email: to },
         context: {
           customer_id: reservation.customer_id,
+          lodging_reservation_id: reservation_id,
           extra: {
             booking: {
               number: reservation.reservation_number,

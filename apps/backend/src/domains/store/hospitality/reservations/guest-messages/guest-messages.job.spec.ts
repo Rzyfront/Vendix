@@ -26,6 +26,7 @@ describe('LodgingGuestMessagesJob', () => {
     byStatus?: Record<string, unknown[]>;
     sendOk?: boolean;
     duplicate?: boolean;
+    templated?: boolean;
   }) => {
     const byStatus = opts.byStatus ?? {};
     const findMany = jest.fn(async (args: { where: { status: string } }) => byStatus[args.where.status] ?? []);
@@ -59,14 +60,16 @@ describe('LodgingGuestMessagesJob', () => {
     };
     const stayReview = { linkFor: jest.fn(async () => 'https://roku.example/calificar-estadia/tok') };
     const runner = { runInStoreContext: jest.fn(async (_id: number, fn: () => Promise<number>) => fn()) };
+    const templates = { dispatchAutomaticEmail: jest.fn(async () => opts.templated === true) };
     const job = new LodgingGuestMessagesJob(
       prisma as any,
       email as any,
       precheckin as any,
       stayReview as any,
       runner as any,
+      templates as any,
     );
-    return { job, findMany, create, deleteMany, email, precheckin, stayReview };
+    return { job, findMany, create, deleteMany, email, precheckin, stayReview, templates };
   };
 
   // 2026-11-10 10:00 Bogotá: 53 h before a 15:00 check-in on 2026-11-12.
@@ -108,6 +111,28 @@ describe('LodgingGuestMessagesJob', () => {
     expect(text).toContain('Hacer el pre-registro: https://roku.example/pre-registro/tok');
     expect(html).toContain('href="https://roku.example/pre-registro/tok"');
     expect(precheckin.getLink).toHaveBeenCalledWith(7);
+  });
+
+  it('QUI-1131: con plantilla, el recordatorio lleva el enlace de pre-registro en {{stay.precheckin_url}}', async () => {
+    const { job, email, templates } = build({
+      hospitality: { guest_email_confirmation: false, guest_email_post_stay: false },
+      byStatus: { confirmed: [reservation({ customer_id: 31 })] },
+      templated: true,
+    });
+    await job.run(IN_WINDOW);
+
+    expect(templates.dispatchAutomaticEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: 'lodging_guest_pre_arrival',
+        context: expect.objectContaining({
+          lodging_reservation_id: 7,
+          extra: expect.objectContaining({
+            stay: { precheckin_url: 'https://roku.example/pre-registro/tok', review_url: '' },
+          }),
+        }),
+      }),
+    );
+    expect(email.sendEmail).not.toHaveBeenCalled();
   });
 
   it('las horas del recordatorio se configuran por tienda', async () => {

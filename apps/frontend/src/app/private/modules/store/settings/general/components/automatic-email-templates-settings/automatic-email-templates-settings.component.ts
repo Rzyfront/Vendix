@@ -50,12 +50,12 @@ export const AUTOMATIC_EMAILS: ReadonlyArray<{
   {
     key: 'lodging_guest_pre_arrival',
     label: 'Mensaje al huésped: antes de llegar',
-    description: 'Antes de la llegada. El enlace de check-in en línea solo va en el correo de siempre.',
+    description: 'Antes de la llegada. En tu plantilla, el enlace de check-in en línea es la variable {{stay.precheckin_url}}.',
   },
   {
     key: 'lodging_guest_post_stay',
     label: 'Mensaje al huésped: después de la estadía',
-    description: 'Después de la salida. El enlace de reseña solo va en el correo de siempre.',
+    description: 'Después de la salida. En tu plantilla, el enlace de reseña es la variable {{stay.review_url}}.',
   },
 ];
 

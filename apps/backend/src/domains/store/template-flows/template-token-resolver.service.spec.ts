@@ -67,3 +67,223 @@ describe('TemplateTokenResolver · coupon (QUI-1131)', () => {
     expect(prisma.coupons.findFirst).not.toHaveBeenCalled();
   });
 });
+
+// Rafael (7-dic) · booking, service, stay, scheduled order and order tokens
+// from real records of the same store. An empty value is an empty string.
+describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
+  function build(overrides: Record<string, unknown> = {}) {
+    const prisma = {
+      stores: {
+        findFirst: jest.fn().mockResolvedValue({
+          name: 'Tienda Sol',
+          logo_url: null,
+          timezone: 'America/Bogota',
+          organizations: { email: 'hola@sol.co', phone: '300', website: null },
+          addresses: [{ address_line1: 'Calle 10 # 5-20', city: 'Riohacha' }],
+          store_settings: { settings: { general: { currency: 'COP' } } },
+        }),
+      },
+      bookings: { findFirst: jest.fn().mockResolvedValue(null) },
+      products: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: { findFirst: jest.fn().mockResolvedValue(null) },
+      lodging_reservations: { findFirst: jest.fn().mockResolvedValue(null) },
+      store_users: { findFirst: jest.fn().mockResolvedValue(null) },
+      wallets: { findFirst: jest.fn().mockResolvedValue(null) },
+      ...overrides,
+    };
+    const branding = { getStoreEcommerceUrl: jest.fn().mockResolvedValue('https://sol.vendix.com') };
+    const assets = { urlFor: jest.fn((key: string) => `https://x/${key}`) };
+    return {
+      resolver: new TemplateTokenResolver(prisma as never, branding as never, assets as never),
+      prisma,
+    };
+  }
+
+  const money = (text: unknown) => String(text).replace(/\s/g, ' ');
+
+  it('booking: duration as saved, place, status, price, deposit, balance, notes and «Mis reservas»', async () => {
+    const { resolver, prisma } = build({
+      bookings: {
+        findFirst: jest.fn().mockResolvedValue({
+          booking_number: 'BK-1',
+          date: new Date('2026-12-15T00:00:00Z'),
+          start_time: '10:00',
+          status: 'confirmed',
+          notes: 'Llego 5 minutos tarde',
+          quoted_amount: '120000',
+          service_location_type: 'shop',
+          service_address: null,
+          product: { name: 'Facial', base_price: '99000', service_duration_minutes: 120, service_duration_unit: 'hour' },
+          product_variants: null,
+          provider: { display_name: 'Ana' },
+          service_deposits_booking_fkey: [
+            { kind: 'received', status: 'completed', amount: '50000' },
+            { kind: 'received', status: 'pending', amount: '9999' },
+            { kind: 'refunded', status: 'completed', amount: '10000' },
+          ],
+        }),
+      },
+    });
+    const data = await resolver.resolve(3, { booking_id: 9 });
+    expect(prisma.bookings.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 9, store_id: 3 } }),
+    );
+    const booking = data.booking as Record<string, string>;
+    expect(booking.duration).toBe('2 horas');
+    expect(booking.location).toBe('Calle 10 # 5-20, Riohacha');
+    expect(booking.status).toBe('Confirmada');
+    expect(money(booking.price)).toMatch(/120\.000/);
+    expect(money(booking.deposit_paid)).toMatch(/40\.000/);
+    expect(money(booking.balance_due)).toMatch(/80\.000/);
+    expect(booking.notes).toBe('Llego 5 minutos tarde');
+    expect(booking.manage_url).toBe('https://sol.vendix.com/account/reservations');
+  });
+
+  it('booking at home: the customer address; a variant duration wins; no price → empty money tokens', async () => {
+    const { resolver } = build({
+      bookings: {
+        findFirst: jest.fn().mockResolvedValue({
+          booking_number: 'BK-2',
+          date: new Date('2026-12-15T00:00:00Z'),
+          start_time: '10:00',
+          status: 'no_show',
+          notes: null,
+          quoted_amount: null,
+          service_location_type: 'home',
+          service_address: { label: 'Casa', address_line1: 'Cra 7 # 1-2', address_line2: null, city: 'Maicao' },
+          product: { name: 'Plan', base_price: null, service_duration_minutes: 60, service_duration_unit: 'hour' },
+          product_variants: { service_duration_minutes: 2880, service_duration_unit: 'day' },
+          provider: null,
+          service_deposits_booking_fkey: [],
+        }),
+      },
+    });
+    const booking = (await resolver.resolve(3, { booking_id: 9 })).booking as Record<string, string>;
+    expect(booking.duration).toBe('2 días');
+    expect(booking.location).toBe('Casa · Cra 7 # 1-2, Maicao');
+    expect(booking.status).toBe('No asistió');
+    expect(booking.price).toBe('');
+    expect(booking.balance_due).toBe('');
+    expect(booking.notes).toBe('');
+  });
+
+  it('service product: duration «número + unidad» without converting and a short description', async () => {
+    const { resolver, prisma } = build({
+      products: {
+        findFirst: jest.fn().mockResolvedValue({
+          name: 'Masaje',
+          slug: 'masaje',
+          base_price: '80000',
+          description: '<p>Masaje relajante de cuerpo completo con aceites esenciales y piedras calientes, ideal para descansar después de una semana larga de trabajo y estrés acumulado.</p>',
+          service_duration_minutes: 90,
+          service_duration_unit: 'minute',
+          product_images: [],
+        }),
+      },
+    });
+    const product = (await resolver.resolve(3, { product_id: 4 })).product as Record<string, string>;
+    expect(prisma.products.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 4, store_id: 3 } }),
+    );
+    expect(product.duration).toBe('90 minutos');
+    expect(product.short_description.startsWith('Masaje relajante')).toBe(true);
+    expect(product.short_description).not.toContain('<');
+    expect(product.short_description.length).toBeLessThanOrEqual(141);
+  });
+
+  it('hotel stay: room type, room, dates, nights and guests of the same store', async () => {
+    const { resolver, prisma } = build({
+      lodging_reservations: {
+        findFirst: jest.fn().mockResolvedValue({
+          reservation_number: 'H-77',
+          arrival_date: new Date('2026-12-20T00:00:00Z'),
+          departure_date: new Date('2026-12-23T00:00:00Z'),
+          rooms: [
+            { adults: 2, children: 1, unit_type: { name: 'Doble' }, unit: { code: '201' } },
+            { adults: 1, children: 0, unit_type: { name: 'Sencilla' }, unit: null },
+          ],
+        }),
+      },
+    });
+    const data = await resolver.resolve(3, { lodging_reservation_id: 5 });
+    expect(prisma.lodging_reservations.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 5, store_id: 3 } }),
+    );
+    expect(data.stay).toEqual({
+      number: 'H-77',
+      room_type: 'Doble, Sencilla',
+      room: '201',
+      arrival_date: '20 de diciembre de 2026',
+      departure_date: '23 de diciembre de 2026',
+      nights: '3',
+      guests: '4',
+    });
+  });
+
+  it('order: scheduled date and slot, payment method, balance, shipping address and carrier', async () => {
+    const { resolver } = build({
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          order_number: 'ORD-9',
+          grand_total: '100000',
+          remaining_balance: '30000',
+          currency: 'COP',
+          state: 'processing',
+          created_at: new Date('2026-12-01T15:00:00Z'),
+          customer_id: null,
+          contact_name: null,
+          contact_email: null,
+          order_items: [],
+          shipping_address_snapshot: { address_line1: 'Av. 1 # 2-3', city: 'Riohacha' },
+          addresses_orders_shipping_address_idToaddresses: null,
+          shipping_method: { name: 'Envío nacional', provider_name: 'servientrega', default_carrier_supplier: { name: 'Servientrega S.A.' } },
+          payments: [
+            { state: 'failed', store_payment_method: { display_name: 'Tarjeta', system_payment_method: { display_name: 'Tarjeta' } } },
+            { state: 'succeeded', store_payment_method: { display_name: null, system_payment_method: { display_name: 'Efectivo' } } },
+          ],
+          fulfillment_schedule: {
+            scheduled_start: new Date('2026-12-24T15:00:00Z'),
+            scheduled_end: new Date('2026-12-24T17:00:00Z'),
+          },
+        }),
+      },
+    });
+    const order = (await resolver.resolve(3, { order_id: 8 })).order as Record<string, string>;
+    expect(order.scheduled_date).toBe('24 de diciembre de 2026');
+    expect(order.scheduled_slot).toBe('10:00 – 12:00');
+    expect(order.payment_method).toBe('Efectivo');
+    expect(money(order.balance_due)).toMatch(/30\.000/);
+    expect(order.shipping_address).toBe('Av. 1 # 2-3, Riohacha');
+    expect(order.shipping_method).toBe('Envío nacional');
+    expect(order.carrier).toBe('Servientrega S.A.');
+  });
+
+  it('order without schedule, payments or shipping: the new tokens are empty strings', async () => {
+    const { resolver } = build({
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          order_number: 'ORD-10',
+          grand_total: '5000',
+          remaining_balance: '0',
+          currency: 'COP',
+          state: 'finished',
+          created_at: new Date('2026-12-01T15:00:00Z'),
+          customer_id: null,
+          contact_name: null,
+          contact_email: null,
+          order_items: [],
+          shipping_address_snapshot: null,
+          addresses_orders_shipping_address_idToaddresses: null,
+          shipping_method: null,
+          payments: [],
+          fulfillment_schedule: null,
+        }),
+      },
+    });
+    const order = (await resolver.resolve(3, { order_id: 8 })).order as Record<string, string>;
+    for (const key of ['scheduled_date', 'scheduled_slot', 'payment_method', 'shipping_address', 'shipping_method', 'carrier']) {
+      expect(order[key]).toBe('');
+    }
+    expect(money(order.balance_due)).toMatch(/0/);
+  });
+});

@@ -4,6 +4,9 @@ import { EmailBrandingService } from '../../../email/services/email-branding.ser
 import { EmailTemplateData } from '../../../email/services/email-template-variables';
 import { EmailAssetUrlService } from './email-asset-url.service';
 import { TemplateContextRefs } from './template-flows.types';
+import { DURATION_UNIT_MINUTES } from '../../../common/utils/service-rules.util';
+import { resolveTimezoneCascade } from '../../../common/utils/store-timezone.util';
+import { depositBalance } from '../service-deposits/utils/service-deposit-math';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -18,7 +21,30 @@ const ORDER_STATE_LABELS: Record<string, string> = {
   pending_delivery: 'Pendiente de entrega',
 };
 
+const BOOKING_STATUS_LABELS: Record<string, string> = {
+  pending: 'Pendiente',
+  confirmed: 'Confirmada',
+  in_progress: 'En curso',
+  arriving: 'En camino',
+  attending: 'En atención',
+  completed: 'Completada',
+  cancelled: 'Cancelada',
+  no_show: 'No asistió',
+};
+
+/** Payments that actually collected money for the order. */
+const COLLECTED_PAYMENT_STATES = new Set(['succeeded', 'captured', 'authorized', 'partially_refunded']);
+
+const SHORT_DESCRIPTION_MAX = 140;
+
 type Group = Record<string, string>;
+
+interface AddressLike {
+  label?: string | null;
+  address_line1?: string | null;
+  address_line2?: string | null;
+  city?: string | null;
+}
 
 /**
  * QUI-1131 · Builds the token data (`{{customer.first_name}}`,
@@ -42,9 +68,13 @@ export class TemplateTokenResolver {
   async resolve(storeId: number, refs: TemplateContextRefs = {}): Promise<EmailTemplateData> {
     const store = await this.storeGroup(storeId);
     const currency = store.__currency || 'COP';
+    const timezone = store.__timezone || resolveTimezoneCascade();
     delete store.__currency;
+    delete store.__timezone;
 
-    const order = refs.order_id ? await this.orderGroup(storeId, refs.order_id, currency, store.url) : null;
+    const order = refs.order_id
+      ? await this.orderGroup(storeId, refs.order_id, currency, store.url, timezone)
+      : null;
     const customerId = refs.customer_id ?? order?.__customer_id ?? null;
     const customer = customerId ? await this.customerGroup(storeId, Number(customerId), currency) : {};
     if (order) delete order.__customer_id;
@@ -58,7 +88,12 @@ export class TemplateTokenResolver {
       delete order.__contact_name;
     }
 
-    const booking = refs.booking_id ? await this.bookingGroup(storeId, refs.booking_id) : {};
+    const booking = refs.booking_id
+      ? await this.bookingGroup(storeId, refs.booking_id, currency, store)
+      : {};
+    const stay = refs.lodging_reservation_id
+      ? await this.stayGroup(storeId, refs.lodging_reservation_id)
+      : {};
     const product = refs.product_id
       ? await this.productGroup(storeId, refs.product_id, currency, store.url)
       : {};
@@ -73,6 +108,7 @@ export class TemplateTokenResolver {
       store,
       order: order ?? {},
       booking,
+      stay,
       product,
       promotion,
       extra: {
@@ -89,6 +125,7 @@ export class TemplateTokenResolver {
       select: {
         name: true,
         logo_url: true,
+        timezone: true,
         organizations: { select: { email: true, phone: true, website: true } },
         addresses: {
           where: { is_primary: true },
@@ -115,6 +152,7 @@ export class TemplateTokenResolver {
       facebook: social.facebook ?? '',
       whatsapp: social.whatsapp ?? '',
       __currency: settings.general?.currency ?? 'COP',
+      __timezone: resolveTimezoneCascade(store.timezone, settings.general?.timezone),
     };
   }
 
@@ -155,6 +193,7 @@ export class TemplateTokenResolver {
     orderId: number,
     currency: string,
     storeUrl: string,
+    timezone: string,
   ): Promise<Group | null> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId, store_id: storeId },
@@ -167,44 +206,197 @@ export class TemplateTokenResolver {
         customer_id: true,
         contact_name: true,
         contact_email: true,
+        remaining_balance: true,
         order_items: { select: { product_name: true, quantity: true } },
+        shipping_address_snapshot: true,
+        addresses_orders_shipping_address_idToaddresses: {
+          select: { address_line1: true, address_line2: true, city: true },
+        },
+        shipping_method: {
+          select: {
+            name: true,
+            provider_name: true,
+            default_carrier_supplier: { select: { name: true } },
+          },
+        },
+        payments: {
+          select: {
+            state: true,
+            store_payment_method: {
+              select: {
+                display_name: true,
+                system_payment_method: { select: { display_name: true } },
+              },
+            },
+          },
+          orderBy: { id: 'asc' },
+        },
+        fulfillment_schedule: { select: { scheduled_start: true, scheduled_end: true } },
       },
     });
     if (!order) return null;
     const items = order.order_items ?? [];
     const count = items.reduce((sum, item) => sum + (item.quantity ?? 0), 0);
+    const orderCurrency = order.currency || currency;
+    const schedule = order.fulfillment_schedule;
+    const methods = (order.payments ?? [])
+      .filter((payment) => COLLECTED_PAYMENT_STATES.has(payment.state))
+      .map(
+        (payment) =>
+          payment.store_payment_method?.display_name ||
+          payment.store_payment_method?.system_payment_method?.display_name ||
+          '',
+      )
+      .filter(Boolean);
+    const shipping =
+      formatAddress(order.shipping_address_snapshot as AddressLike | null) ||
+      formatAddress(order.addresses_orders_shipping_address_idToaddresses);
     return {
       number: order.order_number,
-      total: formatMoney(Number(order.grand_total), order.currency || currency),
+      total: formatMoney(Number(order.grand_total), orderCurrency),
       status: ORDER_STATE_LABELS[order.state] ?? '',
       date: order.created_at ? formatDate(order.created_at) : '',
       items_count: String(count),
       items_summary: items.map((item) => `${item.quantity} × ${item.product_name}`).join(', '),
       url: storeUrl ? `${storeUrl}/account/orders` : '',
+      balance_due: formatMoney(Math.max(0, Number(order.remaining_balance ?? 0)), orderCurrency),
+      payment_method: [...new Set(methods)].join(', '),
+      shipping_address: shipping,
+      shipping_method: order.shipping_method?.name ?? '',
+      carrier:
+        order.shipping_method?.default_carrier_supplier?.name ??
+        order.shipping_method?.provider_name ??
+        '',
+      scheduled_date: schedule ? formatDate(schedule.scheduled_start, false, timezone) : '',
+      scheduled_slot: schedule
+        ? `${formatTime(schedule.scheduled_start, timezone)} – ${formatTime(schedule.scheduled_end, timezone)}`
+        : '',
       __customer_id: order.customer_id ? String(order.customer_id) : '',
       __contact_name: order.contact_name ?? '',
       __contact_email: order.contact_email ?? '',
     };
   }
 
-  private async bookingGroup(storeId: number, bookingId: number): Promise<Group> {
+  private async bookingGroup(
+    storeId: number,
+    bookingId: number,
+    currency: string,
+    store: Group,
+  ): Promise<Group> {
     const booking = await this.prisma.bookings.findFirst({
       where: { id: bookingId, store_id: storeId },
       select: {
         booking_number: true,
         date: true,
         start_time: true,
-        product: { select: { name: true } },
+        status: true,
+        notes: true,
+        quoted_amount: true,
+        service_location_type: true,
+        service_address: {
+          select: { label: true, address_line1: true, address_line2: true, city: true },
+        },
+        product: {
+          select: {
+            name: true,
+            base_price: true,
+            service_duration_minutes: true,
+            service_duration_unit: true,
+          },
+        },
+        product_variants: {
+          select: { service_duration_minutes: true, service_duration_unit: true },
+        },
         provider: { select: { display_name: true } },
+        service_deposits_booking_fkey: {
+          where: { store_id: storeId },
+          select: { kind: true, status: true, amount: true },
+        },
       },
     });
     if (!booking) return {};
+    const variant = booking.product_variants;
+    const duration = variant?.service_duration_minutes
+      ? formatServiceDuration(variant.service_duration_minutes, variant.service_duration_unit)
+      : formatServiceDuration(
+          booking.product?.service_duration_minutes,
+          booking.product?.service_duration_unit,
+        );
+    const priceSource = booking.quoted_amount ?? booking.product?.base_price ?? null;
+    const price = priceSource == null ? Number.NaN : Number(priceSource);
+    const totals = depositBalance(
+      (booking.service_deposits_booking_fkey ?? []).map((row) => ({
+        kind: row.kind,
+        status: row.status,
+        amount: row.amount,
+      })) as Parameters<typeof depositBalance>[0],
+    );
+    // Applied deposits were still paid by the customer: only refunds and
+    // released holds give the money back.
+    const paid = Math.max(0, totals.received_cents - totals.refunded_cents - totals.released_cents) / 100;
+    const hasPrice = Number.isFinite(price);
+    const location =
+      booking.service_location_type === 'home'
+        ? formatAddress(booking.service_address)
+        : (store.address ?? '');
     return {
       number: booking.booking_number,
       service: booking.product?.name ?? '',
       date: booking.date ? formatDate(booking.date, true) : '',
       time: booking.start_time ?? '',
       provider: booking.provider?.display_name ?? '',
+      duration,
+      location,
+      status: BOOKING_STATUS_LABELS[booking.status] ?? '',
+      price: hasPrice ? formatMoney(price, currency) : '',
+      deposit_paid: paid > 0 ? formatMoney(paid, currency) : '',
+      balance_due: hasPrice ? formatMoney(Math.max(0, price - paid), currency) : '',
+      notes: booking.notes?.trim() ?? '',
+      // The online store has no per-booking reschedule page: «Mis reservas»
+      // is where the customer reschedules or cancels.
+      manage_url: store.url ? `${store.url}/account/reservations` : '',
+    };
+  }
+
+  /** Hotel / PMS reservation (`lodging_reservations`) of the same store. */
+  private async stayGroup(storeId: number, reservationId: number): Promise<Group> {
+    const reservation = await this.prisma.lodging_reservations.findFirst({
+      where: { id: reservationId, store_id: storeId },
+      select: {
+        reservation_number: true,
+        arrival_date: true,
+        departure_date: true,
+        rooms: {
+          where: { cancelled_at: null },
+          select: {
+            adults: true,
+            children: true,
+            unit_type: { select: { name: true } },
+            unit: { select: { code: true } },
+          },
+        },
+      },
+    });
+    if (!reservation) return {};
+    const rooms = reservation.rooms ?? [];
+    const nights = Math.max(
+      0,
+      Math.round(
+        (reservation.departure_date.getTime() - reservation.arrival_date.getTime()) / 86_400_000,
+      ),
+    );
+    const guests = rooms.reduce((sum, room) => sum + (room.adults ?? 0) + (room.children ?? 0), 0);
+    return {
+      number: reservation.reservation_number,
+      room_type: [...new Set(rooms.map((room) => room.unit_type?.name).filter(Boolean))].join(', '),
+      room: rooms
+        .map((room) => room.unit?.code)
+        .filter(Boolean)
+        .join(', '),
+      arrival_date: formatDate(reservation.arrival_date, true),
+      departure_date: formatDate(reservation.departure_date, true),
+      nights: String(nights),
+      guests: guests > 0 ? String(guests) : '',
     };
   }
 
@@ -220,6 +412,9 @@ export class TemplateTokenResolver {
         name: true,
         slug: true,
         base_price: true,
+        description: true,
+        service_duration_minutes: true,
+        service_duration_unit: true,
         product_images: {
           select: { image_url: true },
           orderBy: [{ is_main: 'desc' }, { sort_order: 'asc' }],
@@ -233,6 +428,8 @@ export class TemplateTokenResolver {
       price: formatMoney(Number(product.base_price), currency),
       image_url: this.publicImage(product.product_images?.[0]?.image_url ?? ''),
       url: storeUrl && product.slug ? `${storeUrl}/products/${product.slug}` : '',
+      duration: formatServiceDuration(product.service_duration_minutes, product.service_duration_unit),
+      short_description: shortText(product.description ?? ''),
     };
   }
 
@@ -296,13 +493,70 @@ function formatMoney(amount: number, currency: string): string {
 }
 
 /** `dateOnly` values are stored at UTC midnight: format them in UTC. */
-function formatDate(value: Date, dateOnly = false): string {
+function formatDate(value: Date, dateOnly = false, timezone = 'America/Bogota'): string {
   return new Intl.DateTimeFormat('es-CO', {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
-    timeZone: dateOnly ? 'UTC' : 'America/Bogota',
+    timeZone: dateOnly ? 'UTC' : timezone,
   }).format(value);
+}
+
+/** `HH:mm` (24 h) of an instant in the store timezone. */
+function formatTime(value: Date, timezone: string): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: timezone,
+  }).formatToParts(value);
+  const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? '00';
+  return `${pick('hour')}:${pick('minute')}`;
+}
+
+const DURATION_UNIT_LABELS: Record<string, [string, string]> = {
+  minute: ['minuto', 'minutos'],
+  hour: ['hora', 'horas'],
+  day: ['día', 'días'],
+};
+
+/**
+ * The duration exactly as the admin typed it: a whole number plus its unit
+ * (it is saved as `amount × factor` minutes plus that unit, QUI-1122). Never
+ * converted to another unit; a value that does not divide evenly (legacy
+ * rows) is shown in minutes.
+ */
+export function formatServiceDuration(minutes?: number | null, unit?: string | null): string {
+  const total = Number(minutes ?? 0);
+  if (!Number.isInteger(total) || total <= 0) return '';
+  const key = unit && unit in DURATION_UNIT_MINUTES ? unit : 'minute';
+  const factor = DURATION_UNIT_MINUTES[key as keyof typeof DURATION_UNIT_MINUTES];
+  const [amount, label] = total % factor === 0 ? [total / factor, key] : [total, 'minute'];
+  const [one, many] = DURATION_UNIT_LABELS[label];
+  return `${amount} ${amount === 1 ? one : many}`;
+}
+
+function formatAddress(address: AddressLike | null | undefined): string {
+  if (!address || typeof address !== 'object') return '';
+  const line = [address.address_line1, address.address_line2, address.city]
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean)
+    .join(', ');
+  const label = typeof address.label === 'string' ? address.label.trim() : '';
+  return label && line ? `${label} · ${line}` : line;
+}
+
+/** Plain text of a (possibly HTML) description, cut at a word boundary. */
+function shortText(value: string): string {
+  const text = value
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length <= SHORT_DESCRIPTION_MAX) return text;
+  const cut = text.slice(0, SHORT_DESCRIPTION_MAX);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 80 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, '')}…`;
 }
 
 function mergeData(base: EmailTemplateData, extra: EmailTemplateData): EmailTemplateData {

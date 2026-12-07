@@ -7,6 +7,18 @@ import {
 } from './email-template-variables';
 import { sanitizeEmailHtml } from './email-html-sanitizer';
 
+// Tokens added on Rafael's request (7-dic): without data they are an empty
+// string, never a made-up default nor the raw key.
+const EMPTY_BY_DESIGN = [
+  'order.payment_method', 'order.balance_due', 'order.shipping_address', 'order.shipping_method',
+  'order.carrier', 'order.scheduled_date', 'order.scheduled_slot',
+  'booking.duration', 'booking.location', 'booking.status', 'booking.price', 'booking.deposit_paid',
+  'booking.balance_due', 'booking.notes', 'booking.manage_url',
+  'stay.number', 'stay.room_type', 'stay.room', 'stay.arrival_date', 'stay.departure_date',
+  'stay.nights', 'stay.guests', 'stay.precheckin_url', 'stay.review_url',
+  'product.duration', 'product.short_description',
+];
+
 describe('email template variables (QUI-1131)', () => {
   it('replaces customer, order and promotion variables with real data', () => {
     const rendered = renderEmailTemplate(
@@ -53,8 +65,20 @@ describe('email template variables (QUI-1131)', () => {
     const empty = EMAIL_TEMPLATE_VARIABLE_GROUPS.flatMap((g) => g.variables)
       .filter((v) => !v.fallback.trim())
       .map((v) => v.key)
-      .filter((key) => !emptyAllowed.test(key));
+      .filter((key) => !emptyAllowed.test(key) && !EMPTY_BY_DESIGN.includes(key));
     expect(empty).toEqual([]);
+  });
+
+  it('Rafael 7-dic: the extended booking, stay, service and order tokens render as empty strings without data', () => {
+    for (const key of EMPTY_BY_DESIGN) {
+      expect(renderEmailTemplateText(`[{{${key}}}]`, {})).toBe('[]');
+    }
+    expect(
+      renderEmailTemplateText('{{booking.duration}} · {{stay.nights}} noches', {
+        booking: { duration: '2 horas' },
+        stay: { nights: '3' },
+      }),
+    ).toBe('2 horas · 3 noches');
   });
 
   it('never leaks the technical name of an unknown variable', () => {

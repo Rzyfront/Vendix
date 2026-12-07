@@ -91,6 +91,22 @@ describe('vex_email_* tools (diseñador de correos)', () => {
     expect(out.issues[0].message).toContain('{{customer.first_name}}');
   });
 
+  it('acepta los tokens nuevos de reserva, estadía, servicio y orden (Rafael 7-dic)', async () => {
+    const { call } = await setup();
+    const tokens =
+      '{{booking.duration}} {{booking.location}} {{booking.status}} {{booking.balance_due}} ' +
+      '{{stay.room_type}} {{stay.nights}} {{stay.guests}} {{product.duration}} ' +
+      '{{order.scheduled_date}} {{order.scheduled_slot}} {{order.payment_method}} {{order.carrier}}';
+    const out = await call('vex_email_apply', {
+      mjml: wrap(`<mj-text>${tokens}</mj-text><mj-button href="{{booking.manage_url}}">Reprogramar</mj-button>`),
+      summary: 'Datos de la reserva',
+    });
+    expect(out.error).toBeUndefined();
+    expect(out.data.summary).toBe('Datos de la reserva');
+    const read = await call('vex_email_read');
+    expect(read.data.allowed_tokens).toEqual(expect.arrayContaining(['stay.precheckin_url', 'order.shipping_address']));
+  });
+
   it('rechaza documentos de más de 200 KB', async () => {
     const { call } = await setup();
     const big = wrap(`<mj-text>${'a'.repeat(205 * 1024)}</mj-text>`);

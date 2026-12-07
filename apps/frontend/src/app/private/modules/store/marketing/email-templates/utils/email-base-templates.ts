@@ -153,7 +153,7 @@ export const EMAIL_BASE_TEMPLATES: readonly EmailBaseTemplate[] = [
   {
     id: 'booking-reminder',
     name: 'Recordatorio de reserva',
-    description: 'Recuerda al cliente el servicio, la fecha y la hora de su reserva.',
+    description: 'Recuerda al cliente el servicio, la fecha, la hora, la duración y el lugar de su reserva.',
     icon: 'calendar',
     subject: 'Recordatorio: {{booking.service}} el {{booking.date}}',
     mjml: document(`
@@ -161,7 +161,8 @@ export const EMAIL_BASE_TEMPLATES: readonly EmailBaseTemplate[] = [
       <mj-column>
         <mj-text align="center" font-size="24px" line-height="32px" font-weight="bold" color="#111827" padding="8px 24px">Te esperamos, {{customer.first_name|amigo}}</mj-text>
         ${text('Este es un recordatorio de tu reserva.', 'align="center"')}
-        <mj-text font-size="15px" line-height="26px" color="#333333" background-color="#f9fafb" padding="16px 24px" container-background-color="#ffffff"><strong>Servicio:</strong> {{booking.service}}<br><strong>Fecha:</strong> {{booking.date}}<br><strong>Hora:</strong> {{booking.time}}<br><strong>Atiende:</strong> {{booking.provider}}<br><strong>Reserva:</strong> {{booking.number}}</mj-text>
+        <mj-text font-size="15px" line-height="26px" color="#333333" background-color="#f9fafb" padding="16px 24px" container-background-color="#ffffff"><strong>Servicio:</strong> {{booking.service}}<br><strong>Fecha:</strong> {{booking.date}}<br><strong>Hora:</strong> {{booking.time}}<br><strong>Duración:</strong> {{booking.duration}}<br><strong>Lugar:</strong> {{booking.location}}<br><strong>Atiende:</strong> {{booking.provider}}<br><strong>Reserva:</strong> {{booking.number}}</mj-text>
+        ${button('Reprogramar o cancelar', '{{booking.manage_url}}')}
         ${text('Si no puedes asistir, avísanos al {{store.phone}} para reprogramar.', 'align="center" color="#6b7280" font-size="14px"')}
       </mj-column>
     </mj-section>`),

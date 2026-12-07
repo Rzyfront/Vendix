@@ -70,6 +70,8 @@ export interface TemplateContextRefs {
   customer_id?: number | null;
   order_id?: number | null;
   booking_id?: number | null;
+  /** Hotel / PMS reservation (`lodging_reservations`) that fills `stay.*`. */
+  lodging_reservation_id?: number | null;
   product_id?: number | null;
   /** Coupon of the store that fills the `promotion.*` tokens. */
   coupon_id?: number | null;

@@ -1096,6 +1096,12 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.lodging_units;
   }
 
+  // QUI-1131: template tokens (`stay.*`) read the hotel reservation of a
+  // store; the resolver always filters by store_id.
+  get lodging_reservations() {
+    return this.baseClient.lodging_reservations;
+  }
+
   // Apps: the public booking page counts active room types by store_id
   // before deciding whether the page exists.
   get lodging_unit_types() {
