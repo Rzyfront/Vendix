@@ -1261,7 +1261,19 @@ export class WhatsappTemplateEditorModalComponent {
 
   /** Loads a document proposed by Vex (or discarded back) into the form. */
   private applyDocument(doc: WaTemplateDraftDocument): void {
+    // The server never keeps the signed preview URLs: files already on screen
+    // (same S3 key) keep showing their preview after a Vex proposal.
+    const previews = new Map<string, string>();
+    for (const media of [this.media(), ...this.cards().map((card) => card.media)]) {
+      if (media?.media_key && media.media_url) previews.set(media.media_key, media.media_url);
+    }
     this.applyDesign(doc.design, normalizeWaTemplateBindings(doc.variable_bindings));
+    const withPreview = <T extends { media_key: string; media_url: string }>(media: T | null): T | null =>
+      media && !media.media_url && previews.has(media.media_key)
+        ? { ...media, media_url: previews.get(media.media_key)! }
+        : media;
+    this.media.update(withPreview);
+    this.cards.update((cards) => cards.map((card) => ({ ...card, media: withPreview(card.media) })));
     this.serverIssues.set([]);
     this.attempted.set(true);
   }

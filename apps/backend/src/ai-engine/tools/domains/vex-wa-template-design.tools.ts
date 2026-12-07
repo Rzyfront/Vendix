@@ -159,12 +159,12 @@ export function createVexWaTemplateDesignTools({
           design: {
             type: 'object',
             description:
-              'Diseño completo: name, language, category, header, body { text, examples }, footer, buttons (y authentication si la categoría es AUTHENTICATION).',
+              'Diseño completo: name, language, category, header, body { text, examples }, footer, buttons (y authentication si la categoría es AUTHENTICATION). En un carrusel o una oferta por tiempo limitado, conserva format con carousel { cards } o limited_time_offer { text, has_expiration }; si lo omites, la plantilla pasa a estándar.',
           },
           variable_bindings: {
             type: 'object',
             description:
-              'Datos del negocio de cada variable: { header: "", body: ["customer.first_name", ...], buttons: [] }. "" = texto fijo con el ejemplo.',
+              'Datos del negocio de cada variable: { header: "", body: ["customer.first_name", ...], buttons: [] }, más cards [{ body, buttons }] por tarjeta en un carrusel y offer_expiration_hours en una oferta con cuenta regresiva. "" = texto fijo con el ejemplo.',
           },
           summary: {
             type: 'string',

@@ -198,6 +198,121 @@ describe('WaTemplateDesignService (borrador de «Diseñar con Vex»)', () => {
     expect(header.media_url).toBeUndefined();
   });
 
+  describe('QUI-1132 · P2-1 · Vex conserva el carrusel y la oferta por tiempo limitado', () => {
+    const card = (n: number, media: Record<string, string> = {}) => ({
+      header: { format: 'IMAGE', ...media },
+      body: { text: `Hola {{1}}, mira la tarjeta ${n} de hoy`, examples: ['Ana'] },
+      buttons: [{ type: 'QUICK_REPLY', text: 'Lo quiero' }],
+    });
+    const carouselDesign = (cards: unknown[], bodyText = 'Novedades de la semana para ti, {{1}}.') => ({
+      name: 'catalogo',
+      language: 'es',
+      category: 'MARKETING',
+      header: null,
+      body: { text: bodyText, examples: ['Ana'] },
+      footer: null,
+      buttons: [],
+      format: 'CAROUSEL',
+      carousel: { cards },
+    });
+    const carouselBindings = {
+      header: '',
+      body: ['customer.first_name'],
+      buttons: [],
+      cards: [
+        { body: ['customer.first_name'], buttons: [] },
+        { body: [''], buttons: [] },
+      ],
+    };
+
+    it('aplicar un cambio de texto deja el formato, las tarjetas y el archivo de cada una', async () => {
+      const service = new WaTemplateDesignService();
+      await service.initOrSyncSession({
+        storeId: 22, userId: 88, conversationId: 1, templateRef: '5',
+        draft: {
+          design: carouselDesign([
+            card(1, { media_handle: 'h:1', media_key: 'k/1.png', media_url: 'https://signed/1' }),
+            card(2, { media_handle: 'h:2', media_key: 'k/2.png', media_url: 'https://signed/2' }),
+          ]),
+          variable_bindings: carouselBindings,
+        },
+      });
+
+      // Vex envía las tarjetas sin archivos (no puede subirlos).
+      const result = await service.apply(
+        22, 1,
+        {
+          design: carouselDesign([card(1), card(2)], 'Mira nuestras novedades de la semana, {{1}}.'),
+          variable_bindings: carouselBindings,
+        },
+        'Texto general nuevo',
+      );
+      expect(result).toEqual(expect.objectContaining({ ok: true }));
+      const design = (result as any).document.design;
+      expect(design.format).toBe('CAROUSEL');
+      expect(design.body.text).toBe('Mira nuestras novedades de la semana, {{1}}.');
+      expect(design.carousel.cards).toHaveLength(2);
+      expect(design.carousel.cards[0].header).toEqual(
+        expect.objectContaining({ format: 'IMAGE', media_handle: 'h:1', media_key: 'k/1.png' }),
+      );
+      expect(design.carousel.cards[1].header).toEqual(
+        expect.objectContaining({ media_handle: 'h:2', media_key: 'k/2.png' }),
+      );
+      expect(design.carousel.cards[0].header.media_url).toBeUndefined();
+      expect((result as any).document.variable_bindings.cards).toHaveLength(2);
+    });
+
+    it('el borrador de una oferta conserva formato, título, vencimiento y horas', async () => {
+      const offer = {
+        name: 'oferta_hoy',
+        language: 'es',
+        category: 'MARKETING',
+        header: null,
+        body: { text: 'Hola {{1}}, tu descuento te espera en la tienda.', examples: ['Ana'] },
+        footer: null,
+        buttons: [
+          { type: 'COPY_CODE', example: 'NAVIDAD20' },
+          { type: 'URL', text: 'Comprar', url: 'https://tienda.co/oferta' },
+        ],
+        format: 'LIMITED_TIME_OFFER',
+        limited_time_offer: { text: 'Solo hoy', has_expiration: true },
+      };
+      const service = new WaTemplateDesignService();
+      await service.initOrSyncSession({
+        storeId: 22, userId: 88, conversationId: 1, templateRef: '6',
+        draft: {
+          design: offer,
+          variable_bindings: { header: '', body: ['customer.first_name'], buttons: [], offer_expiration_hours: 48 },
+        },
+      });
+      const result = await service.apply(
+        22, 1,
+        {
+          design: { ...offer, body: { text: 'Hola {{1}}, tu descuento vence pronto en la tienda.', examples: ['Ana'] } },
+          variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
+        },
+        'Texto más urgente',
+      );
+      expect(result).toEqual(expect.objectContaining({ ok: true }));
+      const doc = (result as any).document;
+      expect(doc.design.format).toBe('LIMITED_TIME_OFFER');
+      expect(doc.design.limited_time_offer).toEqual({ text: 'Solo hoy', has_expiration: true });
+      expect(doc.variable_bindings.offer_expiration_hours).toBe(48);
+    });
+
+    it('el contexto del turno describe los dos formatos y el del borrador', async () => {
+      const service = new WaTemplateDesignService();
+      await service.initOrSyncSession({
+        storeId: 22, userId: 88, conversationId: 1, templateRef: '5',
+        draft: { design: carouselDesign([card(1), card(2)]), variable_bindings: carouselBindings },
+      });
+      const prompt = (await service.buildPromptContext(22, 1)) as string;
+      expect(prompt).toContain('Formato de este borrador: CAROUSEL');
+      expect(prompt).toContain('LIMITED_TIME_OFFER');
+      expect(prompt).toContain('variable_bindings.cards');
+    });
+  });
+
   it('el contexto del turno sale de las constantes del contrato', async () => {
     const service = new WaTemplateDesignService();
     await openSession(service);

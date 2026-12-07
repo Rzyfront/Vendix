@@ -8,14 +8,19 @@ import {
   WA_TEMPLATE_LANGUAGES,
   WA_TEMPLATE_LIMITS,
   WA_TEMPLATE_MEDIA_RULES,
+  WA_TEMPLATE_SPECIAL_LIMITS,
   WA_TEMPLATE_TOKENS,
   WA_TEMPLATE_TOKEN_GROUP_LABEL,
   WaTemplateBindings,
   WaTemplateButton,
+  WaTemplateCardButton,
+  WaTemplateCarouselCard,
   WaTemplateDesign,
+  WaTemplateHeader,
   normalizeWaTemplateBindings,
   validateWaTemplate,
   waTemplateBodyVariableCount,
+  waTemplateFormat,
   waTemplateHeaderFormat,
   waTemplateRejectionLabel,
   waTemplateToken,
@@ -58,12 +63,8 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
  * helpers del contrato pueden leer. No decide si es válido: eso es
  * `validateWaTemplate`.
  */
-export function coerceWaTemplateDesign(raw: unknown): WaTemplateDesign {
-  const d = (isObj(raw) ? raw : {}) as Record<string, any>;
-  const body = isObj(d.body) ? d.body : {};
-  const headerRaw = isObj(d.header) ? d.header : null;
-  const footerRaw = isObj(d.footer) ? d.footer : null;
-  const buttons: WaTemplateButton[] = (Array.isArray(d.buttons) ? d.buttons : [])
+function coerceButtons(raw: unknown): WaTemplateButton[] {
+  return (Array.isArray(raw) ? raw : [])
     .filter(isObj)
     .map((b): WaTemplateButton | null => {
       switch (b.type) {
@@ -89,12 +90,49 @@ export function coerceWaTemplateDesign(raw: unknown): WaTemplateDesign {
       }
     })
     .filter((b): b is WaTemplateButton => b !== null);
+}
+
+/** Header without the signed preview URL (the API adds it on read; never stored). */
+function coerceHeader(raw: unknown): WaTemplateHeader | null {
+  if (!isObj(raw)) return null;
+  const header = clone(raw) as WaTemplateHeader;
+  delete header.media_url;
+  return header;
+}
+
+function coerceCard(raw: Record<string, unknown>): WaTemplateCarouselCard {
+  const body = isObj(raw.body) ? raw.body : {};
+  return {
+    header: coerceHeader(raw.header) ?? { format: 'IMAGE' },
+    body: {
+      text: str(body.text),
+      examples: (Array.isArray(body.examples) ? body.examples : []).map((e) =>
+        typeof e === 'string' ? e : String(e ?? ''),
+      ),
+    },
+    buttons: coerceButtons(raw.buttons).filter(
+      (b): b is WaTemplateCardButton => b.type !== 'COPY_CODE',
+    ),
+  };
+}
+
+/**
+ * Lleva un valor suelto (lo que manda el editor o Vex) a un diseño que los
+ * helpers del contrato pueden leer. No decide si es válido: eso es
+ * `validateWaTemplate`. Conserva el formato (carrusel u oferta por tiempo
+ * limitado) con sus tarjetas y su oferta: perderlos convertiría la plantilla
+ * en estándar al aplicar una propuesta de Vex.
+ */
+export function coerceWaTemplateDesign(raw: unknown): WaTemplateDesign {
+  const d = (isObj(raw) ? raw : {}) as Record<string, any>;
+  const body = isObj(d.body) ? d.body : {};
+  const footerRaw = isObj(d.footer) ? d.footer : null;
 
   const design: WaTemplateDesign = {
     name: str(d.name),
     language: str(d.language) || 'es',
     category: (str(d.category) || 'MARKETING') as WaTemplateDesign['category'],
-    header: headerRaw ? { ...(clone(headerRaw) as object) } : null,
+    header: coerceHeader(d.header),
     body: {
       text: str(body.text),
       examples: (Array.isArray(body.examples) ? body.examples : []).map((e) =>
@@ -102,7 +140,7 @@ export function coerceWaTemplateDesign(raw: unknown): WaTemplateDesign {
       ),
     },
     footer: footerRaw ? { text: str(footerRaw.text) } : null,
-    buttons,
+    buttons: coerceButtons(d.buttons),
   };
   if (isObj(d.authentication)) {
     const a = d.authentication;
@@ -115,8 +153,19 @@ export function coerceWaTemplateDesign(raw: unknown): WaTemplateDesign {
       button_text: str(a.button_text),
     };
   }
-  // La URL firmada de la vista previa la pone la API al leer; nunca se guarda.
-  if (design.header) delete design.header.media_url;
+  const format = waTemplateFormat(d);
+  if (format === 'CAROUSEL') {
+    design.format = format;
+    const cards = isObj(d.carousel) && Array.isArray(d.carousel.cards) ? d.carousel.cards : [];
+    design.carousel = { cards: cards.filter(isObj).map(coerceCard) };
+  } else if (format === 'LIMITED_TIME_OFFER') {
+    design.format = format;
+    const offer = isObj(d.limited_time_offer) ? d.limited_time_offer : {};
+    design.limited_time_offer = {
+      text: str(offer.text),
+      has_expiration: offer.has_expiration === true,
+    };
+  }
   return design;
 }
 
@@ -145,6 +194,10 @@ export function validateWaTemplateBindings(
   bindings.body.forEach((t, i) => check(t, `variable_bindings.body.${i}`));
   check(bindings.header, 'variable_bindings.header');
   bindings.buttons.forEach((t, i) => check(t, `variable_bindings.buttons.${i}`));
+  (bindings.cards ?? []).forEach((card, c) => {
+    card.body.forEach((t, i) => check(t, `variable_bindings.cards.${c}.body.${i}`));
+    card.buttons.forEach((t, i) => check(t, `variable_bindings.cards.${c}.buttons.${i}`));
+  });
 
   const bodyVars = waTemplateBodyVariableCount(design.body?.text ?? '');
   if (bindings.body.length > bodyVars) {
@@ -169,6 +222,26 @@ export function validateWaTemplateBindings(
     });
   }
   return issues;
+}
+
+/**
+ * Vex no sube archivos: cada tarjeta de la propuesta conserva el archivo que
+ * la persona ya subió a la tarjeta de la misma posición, si el formato (imagen
+ * o video) sigue igual.
+ */
+function keepCardFiles(next: WaTemplateDesign, current: WaTemplateDesign): void {
+  if (waTemplateFormat(next) !== 'CAROUSEL' || waTemplateFormat(current) !== 'CAROUSEL') return;
+  const before = current.carousel?.cards ?? [];
+  next.carousel?.cards.forEach((card, i) => {
+    const prev = before[i]?.header;
+    if (!prev || waTemplateHeaderFormat(prev) !== waTemplateHeaderFormat(card.header)) return;
+    card.header = {
+      ...card.header,
+      media_handle: card.header.media_handle || prev.media_handle,
+      media_key: card.header.media_key || prev.media_key,
+      filename: card.header.filename || prev.filename,
+    };
+  });
 }
 
 function limitIssues(issues: WaTemplateDesignIssue[]): WaTemplateDesignIssue[] {
@@ -287,7 +360,7 @@ export class WaTemplateDesignService {
     if (!isObj(input?.design)) {
       return {
         ok: false,
-        error: 'Envía la plantilla completa en «design» (name, language, category, header, body, footer, buttons).',
+        error: 'Envía la plantilla completa en «design» (name, language, category, header, body, footer, buttons y, si es carrusel u oferta, format con carousel o limited_time_offer).',
       };
     }
     const next = coerceWaTemplateDocument({
@@ -308,6 +381,18 @@ export class WaTemplateDesignService {
         media_key: next.design.header.media_key || current.header?.media_key,
         filename: next.design.header.filename || current.header?.filename,
       };
+    }
+    // Igual con el archivo de cada tarjeta del carrusel (por posición).
+    keepCardFiles(next.design, current);
+    // La oferta sin horas de Vex conserva las que la persona eligió.
+    if (
+      waTemplateFormat(next.design) === 'LIMITED_TIME_OFFER' &&
+      next.design.limited_time_offer?.has_expiration &&
+      next.variable_bindings.offer_expiration_hours === undefined &&
+      session.current_document.variable_bindings.offer_expiration_hours !== undefined
+    ) {
+      next.variable_bindings.offer_expiration_hours =
+        session.current_document.variable_bindings.offer_expiration_hours;
     }
 
     const issues = [
@@ -384,6 +469,8 @@ export class WaTemplateDesignService {
     if (!session) return null;
     const { design } = session.current_document;
     const L = WA_TEMPLATE_LIMITS;
+    const S = WA_TEMPLATE_SPECIAL_LIMITS;
+    const layout = waTemplateFormat(design);
     const categories = WA_TEMPLATE_EDITABLE_CATEGORIES.map(
       (c) => `${c} («${WA_TEMPLATE_CATEGORY_LABEL[c]}»)`,
     ).join(', ');
@@ -420,6 +507,11 @@ export class WaTemplateDesignService {
       'FORMA DE design',
       '{ name, language, category, header: null | { format, text?, example? }, body: { text, examples: [] }, footer: null | { text }, buttons: [] }. Para AUTHENTICATION usa además authentication: { security_recommendation, code_expiration_minutes (1-90 o null), button_text }; cuerpo, pie y botones son el preset de Meta.',
       'variable_bindings: { header: "", body: [token por cada {{n}}], buttons: [token por botón] }. Un token es un dato del negocio del catálogo; "" = enviar el ejemplo como texto fijo.',
+      '',
+      'FORMATOS (solo MARKETING; sin format = estándar)',
+      `- Formato de este borrador: ${layout}. CONSÉRVALO: envía siempre el mismo format con su carousel o su limited_time_offer, salvo que la persona pida cambiarlo. Si lo omites, la plantilla pasa a estándar y pierde las tarjetas o la oferta.`,
+      `- CAROUSEL: format: "CAROUSEL", carousel: { cards: [ { header: { format: "IMAGE" | "VIDEO" }, body: { text, examples: [] }, buttons: [] } ] }. De ${S.CAROUSEL_CARDS_MIN} a ${S.CAROUSEL_CARDS_MAX} tarjetas, todas con el mismo formato de archivo; texto de cada tarjeta hasta ${S.CARD_BODY_MAX} caracteres; 1 o ${S.CARD_BUTTONS_MAX} botones (QUICK_REPLY, URL o PHONE_NUMBER), iguales en tipo y orden en todas. El header, footer y buttons generales van vacíos (null, null, []). No puedes subir archivos: cada tarjeta conserva el que la persona ya subió en esa posición; no cambies el orden ni el formato de las tarjetas que ya tienen archivo. variable_bindings.cards: [ { body: [token por {{n}} de la tarjeta], buttons: [token por botón] } ], una entrada por tarjeta.`,
+      `- LIMITED_TIME_OFFER: format: "LIMITED_TIME_OFFER", limited_time_offer: { text (título de hasta ${S.OFFER_TEXT_MAX} caracteres, sin variables), has_expiration }. Cuerpo hasta ${S.OFFER_BODY_MAX} caracteres, sin pie; botones: COPY_CODE (obligatorio con cuenta regresiva) y un URL. variable_bindings.offer_expiration_hours: horas entre ${S.OFFER_HOURS_MIN} y ${S.OFFER_HOURS_MAX} (por defecto ${S.OFFER_HOURS_DEFAULT}) tras cada envío.`,
       '',
       'LÍMITES QUE IMPONE META',
       `- name: minúsculas, números y guion bajo; hasta ${L.NAME_MAX} caracteres.`,
