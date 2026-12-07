@@ -1,9 +1,14 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { IconComponent } from '../../../../../../shared/components';
 import {
+  WaTemplateBindings,
   WaTemplateButton,
   WaTemplateDesign,
+  normalizeWaTemplateBindings,
   renderWaTemplateText,
+  waAuthenticationBodyText,
+  waTemplateHeaderFormat,
+  waTemplateToken,
 } from '../../../../../../shared/constants/whatsapp-templates';
 
 const BUTTON_ICONS: Record<WaTemplateButton['type'], string> = {
@@ -38,6 +43,24 @@ interface PreviewButton {
   template: `
     <div class="chat rounded-2xl p-3 sm:p-4" aria-label="Vista previa del mensaje">
       <div class="bubble max-w-[320px] rounded-2xl rounded-tl-sm px-3 py-2 shadow-sm">
+        @if (media(); as media) {
+          @if (media.format === 'IMAGE' && media.url) {
+            <img
+              class="mb-2 max-h-48 w-full rounded-lg object-cover"
+              [src]="media.url"
+              [alt]="media.filename || 'Imagen del encabezado'"
+              data-testid="wa-preview-image"
+            />
+          } @else {
+            <div
+              class="mb-2 flex items-center gap-2 rounded-lg bg-[var(--color-surface-muted)] p-3 text-sm text-[var(--color-text-secondary)]"
+              data-testid="wa-preview-media"
+            >
+              <app-icon [name]="media.icon" [size]="20" class="shrink-0"></app-icon>
+              <span class="min-w-0 truncate">{{ media.filename || media.label }}</span>
+            </div>
+          }
+        }
         @if (headerText()) {
           <p class="mb-1 break-words text-sm font-bold text-[var(--color-text-primary)]">{{ headerText() }}</p>
         }
@@ -67,26 +90,67 @@ interface PreviewButton {
 })
 export class WhatsappTemplatePreviewComponent {
   readonly design = input.required<WaTemplateDesign>();
+  /** Tokens of the variables: a bound one shows the token's sample, the rest the example. */
+  readonly bindings = input<WaTemplateBindings | string[] | null>(null);
+
+  private readonly resolved = computed(() => normalizeWaTemplateBindings(this.bindings()));
+
+  private sample(token: string | undefined, example: string): string {
+    return (token ? waTemplateToken(token)?.sample : '') || example;
+  }
+
+  protected readonly isAuth = computed(
+    () => this.design().category === 'AUTHENTICATION' && !!this.design().authentication,
+  );
+
+  protected readonly media = computed(() => {
+    const header = this.design().header;
+    const format = waTemplateHeaderFormat(header);
+    if (!header || !format || format === 'TEXT') return null;
+    return {
+      format,
+      url: header.media_url ?? '',
+      filename: header.filename ?? '',
+      icon: format === 'VIDEO' ? 'video' : format === 'DOCUMENT' ? 'file-text' : 'image',
+      label: format === 'VIDEO' ? 'Video' : format === 'DOCUMENT' ? 'Documento' : 'Imagen',
+    };
+  });
 
   protected readonly headerText = computed(() => {
     const header = this.design().header;
-    return header?.text ? renderWaTemplateText(header.text, [header.example ?? '']) : '';
+    if (!header?.text || waTemplateHeaderFormat(header) !== 'TEXT') return '';
+    return renderWaTemplateText(header.text, [this.sample(this.resolved().header, header.example ?? '')]);
   });
 
   protected readonly bodyText = computed(() => {
-    const body = this.design().body;
-    return renderWaTemplateText(body.text ?? '', body.examples ?? []);
+    const design = this.design();
+    if (this.isAuth()) {
+      return renderWaTemplateText(waAuthenticationBodyText(design.authentication), ['123456']);
+    }
+    const body = design.body;
+    const bound = this.resolved().body;
+    const count = Math.max(body.examples?.length ?? 0, bound.length);
+    const values = Array.from({ length: count }, (_, i) =>
+      this.sample(bound[i], body.examples?.[i] ?? ''),
+    );
+    return renderWaTemplateText(body.text ?? '', values);
   });
 
-  protected readonly footerText = computed(() => this.design().footer?.text ?? '');
+  protected readonly footerText = computed(() =>
+    this.isAuth() ? '' : (this.design().footer?.text ?? ''),
+  );
 
-  protected readonly buttons = computed<PreviewButton[]>(() =>
-    this.design().buttons.map((button) => ({
+  protected readonly buttons = computed<PreviewButton[]>(() => {
+    const design = this.design();
+    if (this.isAuth()) {
+      return [{ icon: 'copy', label: design.authentication?.button_text || 'Copiar código' }];
+    }
+    return design.buttons.map((button) => ({
       icon: BUTTON_ICONS[button.type],
       label:
         button.type === 'COPY_CODE'
           ? 'Copiar código'
           : button.text || 'Botón',
-    })),
-  );
+    }));
+  });
 }

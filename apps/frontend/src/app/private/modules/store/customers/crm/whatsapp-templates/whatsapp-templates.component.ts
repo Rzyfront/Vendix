@@ -262,10 +262,22 @@ export class WhatsappTemplatesComponent {
       transform: (value) => this.statusLabel(String(value ?? '')),
     },
     {
+      key: 'metrics',
+      label: 'Enviados / Entregados / Leídos / Fallidos',
+      priority: 3,
+      transform: (_value, item) => this.metricsOf(item as WaTemplateRow),
+    },
+    {
       key: 'rejection_reason',
       label: 'Motivo de Meta',
       priority: 4,
       transform: (_value, item) => this.rejectionOf(item as WaTemplateRow),
+    },
+    {
+      key: 'send_blocker',
+      label: 'Aviso',
+      priority: 4,
+      transform: (_value, item) => this.blockerOf(item as WaTemplateRow),
     },
   ];
 
@@ -275,7 +287,12 @@ export class WhatsappTemplatesComponent {
       const row = item as WaTemplateRow;
       return `${this.categoryLabel(row.category)} · ${LANGUAGE_LABEL.get(row.language) ?? row.language}`;
     },
-    noteTransform: (item) => this.rejectionOf(item as WaTemplateRow),
+    noteTransform: (item) => {
+      const row = item as WaTemplateRow;
+      return [this.rejectionOf(row), this.metricsOf(row), this.blockerOf(row)]
+        .filter(Boolean)
+        .join(' · ');
+    },
     avatarFallbackIcon: 'message-circle',
     badgeKey: 'status',
     badgeConfig: { type: 'status' },
@@ -432,6 +449,17 @@ export class WhatsappTemplatesComponent {
   private rejectionOf(row: WaTemplateRow | undefined): string {
     if (row?.status !== 'REJECTED') return '';
     return waTemplateRejectionLabel(row.rejection_reason) || 'Sin motivo informado';
+  }
+
+  private metricsOf(row: WaTemplateRow | undefined): string {
+    const m = row?.metrics;
+    if (!m || m.sent + m.delivered + m.read + m.failed === 0) return '';
+    return `Enviados ${m.sent} · Entregados ${m.delivered} · Leídos ${m.read} · Fallidos ${m.failed}`;
+  }
+
+  private blockerOf(row: WaTemplateRow | undefined): string {
+    const blocker = row?.send_blocker ?? row?.campaign_blocker;
+    return blocker ? `Sin envío automático: ${blocker}` : '';
   }
 
   private statusLabel(status: string): string {

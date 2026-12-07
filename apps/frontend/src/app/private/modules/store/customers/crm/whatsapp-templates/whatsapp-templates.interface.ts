@@ -1,6 +1,8 @@
 import {
   WaTemplateCategory,
   WaTemplateDesign,
+  WaTemplateBindings,
+  WaTemplateHeaderFormat,
   WaTemplateIssue,
   WaTemplateStatus,
 } from '../../../../../../shared/constants/whatsapp-templates';
@@ -13,11 +15,14 @@ export interface WaTemplateRow {
   category: WaTemplateCategory;
   status: WaTemplateStatus;
   design: WaTemplateDesign;
-  /** `variable_bindings[i]` binds `{{i+1}}` of the body; '' = fixed text (the example). */
-  variable_bindings: string[];
+  /** Token per parameter (dotted keys); '' = fixed text (the example). */
+  variable_bindings: WaTemplateBindings;
   rejection_reason: string | null;
-  /** Why campaigns cannot send it yet; `null` = usable once approved. */
-  campaign_blocker: string | null;
+  /** Why Vendix cannot send it automatically; `null` = usable once approved. */
+  send_blocker: string | null;
+  /** Same value as `send_blocker`, kept for compatibility. */
+  campaign_blocker?: string | null;
+  metrics?: WaTemplateMetrics;
   /** False when it uses Meta pieces the editor cannot hold (edit it in Meta). */
   editable_in_vendix: boolean;
   meta_template_id: string | null;
@@ -25,6 +30,22 @@ export interface WaTemplateRow {
   synced_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface WaTemplateMetrics {
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+}
+
+/** Result of uploading the media of a header. */
+export interface WaTemplateMediaUpload {
+  format: Exclude<WaTemplateHeaderFormat, 'TEXT'>;
+  media_handle: string;
+  media_key: string;
+  media_url: string;
+  filename: string;
 }
 
 export interface WaTemplateListQuery {
@@ -35,7 +56,7 @@ export interface WaTemplateListQuery {
 
 export interface SaveWaTemplate {
   design: WaTemplateDesign;
-  variable_bindings: string[];
+  variable_bindings: WaTemplateBindings;
 }
 
 export interface WaTemplateSyncResult {

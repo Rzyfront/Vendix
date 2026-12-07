@@ -4,6 +4,7 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
   SaveWaTemplate,
+  WaTemplateMediaUpload,
   WaTemplateListQuery,
   WaTemplateRow,
   WaTemplateSyncResult,
@@ -54,6 +55,18 @@ export class WhatsappTemplatesService {
   submit(id: number): Observable<WaTemplateRow> {
     return this.http
       .post<ApiResponse<WaTemplateRow>>(`${this.url}/${id}/submit`, {})
+      .pipe(map((r) => r.data));
+  }
+
+  uploadMedia(
+    file: File,
+    format: WaTemplateMediaUpload['format'],
+  ): Observable<WaTemplateMediaUpload> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('format', format);
+    return this.http
+      .post<ApiResponse<WaTemplateMediaUpload>>(`${this.url}/media`, form)
       .pipe(map((r) => r.data));
   }
 

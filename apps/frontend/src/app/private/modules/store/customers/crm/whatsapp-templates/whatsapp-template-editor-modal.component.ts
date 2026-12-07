@@ -11,8 +11,25 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
+import type {
+  VexDesignApplyEvent,
+  VexDesignDiscardEvent,
+} from '../../../apps/page-builder/vex-design-chat-panel.component';
+import type { WaTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
 import {
-  WA_TEMPLATE_BINDINGS,
+  WHATSAPP_TEMPLATE_DESIGN_CHAT_COPY,
+  WhatsappTemplateDesignChatService,
+  whatsappTemplateDesignKind,
+} from './whatsapp-template-design-chat.service';
+import {
+  WA_TEMPLATE_TOKENS,
+  WA_TEMPLATE_TOKEN_GROUP_LABEL,
+  WA_TEMPLATE_HEADER_FORMAT_LABEL,
+  WA_TEMPLATE_MEDIA_RULES,
   WA_TEMPLATE_CATEGORY_LABEL,
   WA_TEMPLATE_EDITABLE_CATEGORIES,
   WA_TEMPLATE_EDITABLE_STATUSES,
@@ -20,9 +37,14 @@ import {
   WA_TEMPLATE_LIMITS,
   WA_TEMPLATE_STATUS_LABEL,
   WaTemplateButton,
+  WaTemplateAuthentication,
+  WaTemplateBindings,
   WaTemplateCategory,
   WaTemplateDesign,
+  WaTemplateHeaderFormat,
   WaTemplateIssue,
+  normalizeWaTemplateBindings,
+  waTemplateHeaderFormat,
   waTemplateRejectionLabel,
   validateWaTemplate,
   waTemplateBodyVariableCount,
@@ -45,6 +67,27 @@ interface ButtonDraft {
 
 type Busy = 'save' | 'submit' | null;
 
+type MediaFormat = Exclude<WaTemplateHeaderFormat, 'TEXT'>;
+type HeaderKind = 'NONE' | WaTemplateHeaderFormat;
+
+/** Media of the header already uploaded (Meta handle + S3 key + preview URL). */
+interface MediaDraft {
+  media_handle: string;
+  media_key: string;
+  media_url: string;
+  filename: string;
+}
+
+const HEADER_KIND_OPTIONS: { value: HeaderKind; label: string }[] = [
+  { value: 'NONE', label: 'Ninguno' },
+  { value: 'TEXT', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.TEXT },
+  { value: 'IMAGE', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.IMAGE },
+  { value: 'VIDEO', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.VIDEO },
+  { value: 'DOCUMENT', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.DOCUMENT },
+];
+
+const DEFAULT_AUTH_BUTTON = 'Copiar código';
+
 const BUTTON_TYPE_OPTIONS: { value: ButtonType; label: string }[] = [
   { value: 'QUICK_REPLY', label: 'Respuesta rápida' },
   { value: 'URL', label: 'Enlace' },
@@ -52,9 +95,13 @@ const BUTTON_TYPE_OPTIONS: { value: ButtonType; label: string }[] = [
   { value: 'COPY_CODE', label: 'Copiar código' },
 ];
 
+/** Fixed text first, then every token ordered by data group («Cliente · Nombre»). */
 const BINDING_OPTIONS = [
-  { value: '', label: 'Texto fijo' },
-  ...WA_TEMPLATE_BINDINGS.map((b) => ({ value: b.token, label: b.label })),
+  { value: '', label: 'Texto fijo (usa el ejemplo)' },
+  ...WA_TEMPLATE_TOKENS.map((t) => ({
+    value: t.token,
+    label: `${WA_TEMPLATE_TOKEN_GROUP_LABEL[t.group]} · ${t.label}`,
+  })),
 ];
 
 const emptyButton = (type: ButtonType = 'QUICK_REPLY'): ButtonDraft => ({
@@ -89,6 +136,7 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
     SelectorComponent,
     TextareaComponent,
     WhatsappTemplatePreviewComponent,
+    VexDesignChatPanelComponent,
   ],
   template: `
     <app-modal
@@ -112,16 +160,28 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
         @if (readOnly()) {
           <p class="mb-4 rounded-xl bg-[var(--color-surface-muted)] p-3 text-sm text-[var(--color-text-secondary)]">
             @if (template()?.editable_in_vendix === false) {
-              Esta plantilla usa formatos que el editor de Vendix aún no admite (multimedia, carrusel o autenticación). Edítala en Meta.
+              Esta plantilla usa formatos que el editor de Vendix aún no admite (por ejemplo carrusel). Edítala en Meta.
             } @else {
               Esta plantilla está en estado «{{ statusLabel() }}» y no se puede editar.
             }
           </p>
         }
-        @if (template()?.campaign_blocker; as blocker) {
-          <p class="mb-4 rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]">
-            No se podrá usar en campañas por ahora. {{ blocker }}
+        @if (template()?.send_blocker ?? template()?.campaign_blocker; as blocker) {
+          <p
+            class="mb-4 flex items-start gap-2 rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]"
+            data-testid="wa-send-blocker"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0"></app-icon>
+            <span>Vendix no podrá enviarla automáticamente por ahora. {{ blocker }}</span>
           </p>
+        }
+        @if (canUseVex() && !readOnly()) {
+          <div class="mb-4 flex justify-end">
+            <app-button variant="ai" size="sm" (clicked)="toggleVex()" data-testid="wa-vex-toggle">
+              <app-icon name="sparkles" [size]="14" slot="icon"></app-icon>
+              Diseñar con Vex
+            </app-button>
+          </div>
         }
 
         <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -160,18 +220,51 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
               ></app-selector>
             </div>
 
-            <div class="flex flex-col gap-2 rounded-2xl border border-[var(--color-border)] p-3">
-              <label class="flex items-center gap-2 text-sm font-medium text-[var(--color-text-primary)]">
-                <input
-                  type="checkbox"
-                  class="h-4 w-4 accent-[var(--color-primary)]"
+            @if (isAuth()) {
+              <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3" data-testid="wa-auth-section">
+                <p class="text-sm font-medium text-[var(--color-text-primary)]">Código de verificación</p>
+                <p class="text-xs text-[var(--color-text-secondary)]">
+                  Meta fija el mensaje de autenticación: el código llega en el cuerpo y el cliente lo copia con un botón.
+                </p>
+                <label class="flex items-center gap-2 text-sm text-[var(--color-text-primary)]">
+                  <input
+                    type="checkbox"
+                    class="h-4 w-4 accent-[var(--color-primary)]"
+                    data-testid="wa-auth-security"
+                    [disabled]="readOnly()"
+                    [ngModel]="authSecurity()"
+                    (ngModelChange)="authSecurity.set(!!$event)"
+                  />
+                  Recomendación de seguridad
+                </label>
+                <app-input
+                  label="Vence en (minutos)"
+                  type="number"
+                  placeholder="Opcional, de 1 a 90"
                   [disabled]="readOnly()"
-                  [ngModel]="hasHeader()"
-                  (ngModelChange)="hasHeader.set($event)"
-                />
-                Encabezado de texto (opcional)
-              </label>
-              @if (hasHeader()) {
+                  [error]="fieldError('authentication.code_expiration_minutes')"
+                  [ngModel]="authExpiry()"
+                  (ngModelChange)="authExpiry.set($event === null || $event === undefined ? '' : String($event))"
+                ></app-input>
+                <app-input
+                  label="Texto del botón"
+                  [maxlength]="limits.BUTTON_TEXT_MAX"
+                  [disabled]="readOnly()"
+                  [error]="fieldError('authentication.button_text')"
+                  [ngModel]="authButton()"
+                  (ngModelChange)="authButton.set($event ?? '')"
+                ></app-input>
+              </div>
+            } @else {
+            <div class="flex flex-col gap-2 rounded-2xl border border-[var(--color-border)] p-3">
+              <app-selector
+                label="Encabezado (opcional)"
+                [options]="headerKindOptions"
+                [value]="headerKind()"
+                [disabled]="readOnly()"
+                (valueChange)="setHeaderKind($event)"
+              ></app-selector>
+              @if (headerKind() === 'TEXT') {
                 <app-input
                   label="Encabezado"
                   placeholder="Ej.: Oferta para ti"
@@ -183,15 +276,56 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                   (ngModelChange)="setHeaderText($event)"
                 ></app-input>
                 @if (headerHasVariable()) {
-                  <app-input
-                    label="Ejemplo de la variable del encabezado"
-                    placeholder="Ej.: Laura"
-                    [disabled]="readOnly()"
-                    [error]="fieldError('header.example')"
-                    [ngModel]="headerExample()"
-                    (ngModelChange)="setHeaderExample($event)"
-                  ></app-input>
+                  <div class="grid items-start gap-3 sm:grid-cols-2">
+                    <app-input
+                      label="Ejemplo de la variable del encabezado"
+                      placeholder="Ej.: Laura"
+                      [disabled]="readOnly()"
+                      [error]="fieldError('header.example')"
+                      [ngModel]="headerExample()"
+                      (ngModelChange)="setHeaderExample($event)"
+                    ></app-input>
+                    <app-selector
+                      [label]="'Dato de ' + variableOne + ' del encabezado'"
+                      [options]="bindingOptions"
+                      [value]="bindings().header"
+                      [disabled]="readOnly()"
+                      (valueChange)="setHeaderBinding(String($event ?? ''))"
+                    ></app-selector>
+                  </div>
                 }
+              }
+              @if (mediaFormat(); as format) {
+                <div class="flex flex-col gap-2" data-testid="wa-media-section">
+                  <p class="text-xs text-[var(--color-text-secondary)]">
+                    Formato admitido: {{ mediaHint() }}. Este archivo es el ejemplo que Meta revisa y el mismo que se envía con cada mensaje.
+                  </p>
+                  @if (media(); as file) {
+                    <div class="flex items-center gap-2 rounded-xl bg-[var(--color-surface-muted)] p-2 text-sm">
+                      <app-icon [name]="mediaIcon()" [size]="16" class="shrink-0"></app-icon>
+                      <span class="min-w-0 flex-1 truncate">{{ file.filename }}</span>
+                    </div>
+                  }
+                  @if (!readOnly()) {
+                    <label class="inline-flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-[var(--color-border)] px-3 py-2 text-sm font-medium">
+                      <app-icon [name]="uploading() ? 'loader-2' : 'upload'" [size]="14" [class.animate-spin]="uploading()"></app-icon>
+                      {{ uploading() ? 'Subiendo…' : media() ? 'Reemplazar archivo' : 'Subir archivo' }}
+                      <input
+                        type="file"
+                        class="sr-only"
+                        data-testid="wa-media-input"
+                        [accept]="mediaAccept()"
+                        [disabled]="uploading()"
+                        (change)="onMediaPicked($event)"
+                      />
+                    </label>
+                  }
+                  @if (mediaError(); as problem) {
+                    <p class="text-sm text-[var(--color-error)]" role="alert">{{ problem }}</p>
+                  } @else if (fieldError('header.media'); as problem) {
+                    <p class="text-sm text-[var(--color-error)]" role="alert">{{ problem }}</p>
+                  }
+                </div>
               }
             </div>
 
@@ -343,6 +477,13 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                         [ngModel]="button.example"
                         (ngModelChange)="patchButton(i, 'example', $event)"
                       ></app-input>
+                      <app-selector
+                        [label]="'Dato de ' + variableOne + ' del enlace'"
+                        [options]="bindingOptions"
+                        [value]="buttonBindingAt(i)"
+                        [disabled]="readOnly()"
+                        (valueChange)="setButtonBinding(i, String($event ?? ''))"
+                      ></app-selector>
                     }
                   }
                   @if (button.type === 'PHONE_NUMBER') {
@@ -366,10 +507,18 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                       [ngModel]="button.example"
                       (ngModelChange)="patchButton(i, 'example', $event)"
                     ></app-input>
+                    <app-selector
+                      label="Dato del código"
+                      [options]="bindingOptions"
+                      [value]="buttonBindingAt(i)"
+                      [disabled]="readOnly()"
+                      (valueChange)="setButtonBinding(i, String($event ?? ''))"
+                    ></app-selector>
                   }
                 </div>
               }
             </div>
+            }
 
             @if (summaryIssues().length) {
               <div class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert">
@@ -387,9 +536,26 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
           </div>
 
           <div class="min-w-0">
+            @if (canUseVex() && vexOpen() && !readOnly()) {
+              @for (key of [vexKind()]; track key) {
+                <div class="mb-4 h-[28rem]">
+                  <app-vex-design-chat-panel
+                    [kind]="key"
+                    [draft]="vexDraft()"
+                    [open]="true"
+                    [transport]="vexChat"
+                    [copy]="vexCopy"
+                    [allowPhotos]="false"
+                    (close)="vexOpen.set(false)"
+                    (applyDraft)="onVexApply($event)"
+                    (discardDraft)="onVexDiscard($event)"
+                  />
+                </div>
+              }
+            }
             <div class="lg:sticky lg:top-0">
               <p class="mb-2 text-sm font-medium text-[var(--color-text-primary)]">Vista previa</p>
-              <app-wa-template-preview [design]="design()"></app-wa-template-preview>
+              <app-wa-template-preview [design]="design()" [bindings]="vexDraft().variable_bindings"></app-wa-template-preview>
               <p class="mt-2 text-xs text-[var(--color-text-muted)]">
                 Las variables se muestran con tus ejemplos. Cada cliente recibe sus propios datos.
               </p>
@@ -430,6 +596,16 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
 export class WhatsappTemplateEditorModalComponent {
   private readonly api = inject(WhatsappTemplatesService);
   private readonly toast = inject(ToastService);
+  private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly auth = inject(AuthFacade);
+  private readonly paywall = inject(PlanPaywallService);
+
+  protected readonly vexChat = inject(WhatsappTemplateDesignChatService);
+  protected readonly vexCopy = WHATSAPP_TEMPLATE_DESIGN_CHAT_COPY;
+  protected readonly vexOpen = signal(false);
+  protected readonly canUseVex = computed(
+    () => this.settingsFacade.vexEnabled() && (this.auth.isOwner() || this.auth.isAdmin()),
+  );
 
   readonly isOpen = model(false);
   /** Template to edit or view; `null` creates a new one. */
@@ -450,18 +626,25 @@ export class WhatsappTemplateEditorModalComponent {
     value: l.code,
     label: l.label,
   }));
+  protected readonly headerKindOptions = HEADER_KIND_OPTIONS;
   protected readonly bindingOptions = BINDING_OPTIONS;
   protected readonly buttonTypeOptions = BUTTON_TYPE_OPTIONS;
 
   protected readonly name = signal('');
   protected readonly category = signal<WaTemplateCategory>('MARKETING');
   protected readonly language = signal('es');
-  protected readonly hasHeader = signal(false);
+  protected readonly headerKind = signal<HeaderKind>('NONE');
+  protected readonly media = signal<MediaDraft | null>(null);
+  protected readonly uploading = signal(false);
+  protected readonly mediaError = signal<string | null>(null);
+  protected readonly authSecurity = signal(true);
+  protected readonly authExpiry = signal('');
+  protected readonly authButton = signal(DEFAULT_AUTH_BUTTON);
   protected readonly headerText = signal('');
   protected readonly headerExample = signal('');
   protected readonly bodyText = signal('');
   protected readonly bodyExamples = signal<string[]>([]);
-  protected readonly bindings = signal<string[]>([]);
+  protected readonly bindings = signal<WaTemplateBindings>({ header: '', body: [], buttons: [] });
   protected readonly hasFooter = signal(false);
   protected readonly footerText = signal('');
   protected readonly buttons = signal<ButtonDraft[]>([]);
@@ -495,6 +678,33 @@ export class WhatsappTemplateEditorModalComponent {
     return this.template() ? 'Editar plantilla' : 'Nueva plantilla';
   });
 
+  protected readonly isAuth = computed(() => this.category() === 'AUTHENTICATION');
+  protected readonly mediaFormat = computed<MediaFormat | null>(() => {
+    const kind = this.headerKind();
+    return kind === 'IMAGE' || kind === 'VIDEO' || kind === 'DOCUMENT' ? kind : null;
+  });
+  protected readonly mediaHint = computed(() => {
+    const format = this.mediaFormat();
+    return format ? WA_TEMPLATE_MEDIA_RULES[format].hint : '';
+  });
+  protected readonly mediaAccept = computed(() => {
+    const format = this.mediaFormat();
+    return format ? WA_TEMPLATE_MEDIA_RULES[format].mimes.join(',') : '';
+  });
+  protected readonly mediaIcon = computed(() => {
+    const format = this.mediaFormat();
+    return format === 'VIDEO' ? 'video' : format === 'DOCUMENT' ? 'file-text' : 'image';
+  });
+
+  protected readonly vexKind = computed(() =>
+    whatsappTemplateDesignKind(this.currentId() ?? this.template()?.id),
+  );
+  /** New object on every form change so the panel always sees the latest draft. */
+  protected readonly vexDraft = computed<WaTemplateDraftDocument>(() => ({
+    design: this.design(),
+    variable_bindings: this.bindingsPayload(),
+  }));
+
   protected readonly headerHasVariable = computed(() => waTemplateVariables(this.headerText()).length > 0);
   protected readonly variableRows = computed(() =>
     Array.from({ length: Math.min(waTemplateBodyVariableCount(this.bodyText()), 50) }, (_, i) => i),
@@ -505,6 +715,18 @@ export class WhatsappTemplateEditorModalComponent {
 
   /** Design assembled from the form; feeds the preview and the validator. */
   protected readonly design = computed<WaTemplateDesign>(() => {
+    if (this.isAuth()) {
+      return {
+        name: this.name().trim(),
+        language: this.language(),
+        category: 'AUTHENTICATION',
+        header: null,
+        body: { text: '', examples: [] },
+        footer: null,
+        buttons: [],
+        authentication: this.authDesign(),
+      };
+    }
     const count = waTemplateBodyVariableCount(this.bodyText());
     const examples = this.bodyExamples();
     const headerText = this.headerText();
@@ -512,12 +734,7 @@ export class WhatsappTemplateEditorModalComponent {
       name: this.name().trim(),
       language: this.language(),
       category: this.category(),
-      header: this.hasHeader()
-        ? {
-            text: headerText,
-            ...(waTemplateVariables(headerText).length ? { example: this.headerExample() } : {}),
-          }
-        : null,
+      header: this.headerDesign(headerText),
       body: {
         text: this.bodyText(),
         examples: Array.from({ length: count }, (_, i) => examples[i] ?? ''),
@@ -559,7 +776,11 @@ export class WhatsappTemplateEditorModalComponent {
   }
 
   protected bindingAt(index: number): string {
-    return this.bindings()[index] ?? '';
+    return this.bindings().body[index] ?? '';
+  }
+
+  protected buttonBindingAt(index: number): string {
+    return this.bindings().buttons[index] ?? '';
   }
 
   protected setName(value: string): void {
@@ -598,7 +819,80 @@ export class WhatsappTemplateEditorModalComponent {
   }
 
   protected setBinding(index: number, value: string): void {
-    this.bindings.update((list) => this.withAt(list, index, value));
+    this.bindings.update((b) => ({ ...b, body: this.withAt(b.body, index, value) }));
+  }
+
+  protected setHeaderBinding(value: string): void {
+    this.bindings.update((b) => ({ ...b, header: value }));
+  }
+
+  protected setButtonBinding(index: number, value: string): void {
+    this.bindings.update((b) => ({ ...b, buttons: this.withAt(b.buttons, index, value) }));
+  }
+
+  protected setHeaderKind(value: string | number | null): void {
+    const kind = HEADER_KIND_OPTIONS.find((o) => o.value === value)?.value;
+    if (!kind || kind === this.headerKind()) return;
+    this.headerKind.set(kind);
+    this.mediaError.set(null);
+    if (kind !== 'IMAGE' && kind !== 'VIDEO' && kind !== 'DOCUMENT') this.media.set(null);
+    else if (this.media() && this.mediaKindOfMedia !== kind) this.media.set(null);
+    if (kind !== 'TEXT') this.bindings.update((b) => ({ ...b, header: '' }));
+    this.touch('header.text');
+  }
+
+  /** Format the current media was uploaded for (a different type needs another file). */
+  private mediaKindOfMedia: MediaFormat | null = null;
+
+  protected async onMediaPicked(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0] ?? null;
+    input.value = '';
+    const format = this.mediaFormat();
+    if (!file || !format || this.uploading()) return;
+    const rules = WA_TEMPLATE_MEDIA_RULES[format];
+    if (!rules.mimes.includes(file.type)) {
+      this.mediaError.set(`Formato no admitido. Usa ${rules.hint}.`);
+      return;
+    }
+    if (file.size > rules.max_bytes) {
+      this.mediaError.set(`El archivo es muy pesado. Usa ${rules.hint}.`);
+      return;
+    }
+    this.mediaError.set(null);
+    this.uploading.set(true);
+    try {
+      const uploaded = await firstValueFrom(this.api.uploadMedia(file, format));
+      this.media.set({
+        media_handle: uploaded.media_handle,
+        media_key: uploaded.media_key,
+        media_url: uploaded.media_url,
+        filename: uploaded.filename || file.name,
+      });
+      this.mediaKindOfMedia = format;
+      this.touch('header.media');
+    } catch (error) {
+      this.mediaError.set(parseApiError(error).userMessage);
+    } finally {
+      this.uploading.set(false);
+    }
+  }
+
+  protected toggleVex(): void {
+    if (this.vexOpen()) {
+      this.vexOpen.set(false);
+      return;
+    }
+    if (!this.paywall.requireFeature('vex_editor')) return;
+    this.vexOpen.set(true);
+  }
+
+  protected onVexApply(event: VexDesignApplyEvent<WaTemplateDraftDocument>): void {
+    this.applyDocument(event.document);
+  }
+
+  protected onVexDiscard(event: VexDesignDiscardEvent<WaTemplateDraftDocument>): void {
+    this.applyDocument(event.document);
   }
 
   /** Appends the next `{{n}}` to the body (the caret position is not tracked). */
@@ -616,11 +910,13 @@ export class WhatsappTemplateEditorModalComponent {
 
   protected removeButton(index: number): void {
     this.buttons.update((list) => list.filter((_, i) => i !== index));
+    this.bindings.update((b) => ({ ...b, buttons: b.buttons.filter((_, i) => i !== index) }));
   }
 
   protected setCategory(value: string | number | null): void {
     const category = WA_TEMPLATE_EDITABLE_CATEGORIES.find((c) => c === value);
     if (category) this.category.set(category);
+    if (category === 'AUTHENTICATION') this.touch('authentication');
   }
 
   protected setButtonType(index: number, value: string | number | null): void {
@@ -675,7 +971,7 @@ export class WhatsappTemplateEditorModalComponent {
   }
 
   private async persist(): Promise<WaTemplateRow> {
-    const payload = { design: this.design(), variable_bindings: this.bindingsPayload() };
+    const payload = { design: this.savedDesign(), variable_bindings: this.bindingsPayload() };
     const id = this.currentId() ?? this.template()?.id ?? null;
     const row = id
       ? await firstValueFrom(this.api.update(id, payload))
@@ -684,9 +980,53 @@ export class WhatsappTemplateEditorModalComponent {
     return row;
   }
 
-  private bindingsPayload(): string[] {
+  /** Design to store: a media header carries Meta's handle and the S3 key, never the signed URL. */
+  private savedDesign(): WaTemplateDesign {
+    const design = this.design();
+    const header = design.header;
+    if (header && header.format && header.format !== 'TEXT') {
+      const { media_url: _url, ...rest } = header;
+      return { ...design, header: rest };
+    }
+    return design;
+  }
+
+  private bindingsPayload(): WaTemplateBindings {
+    if (this.isAuth()) return { header: '', body: [], buttons: [] };
     const count = waTemplateBodyVariableCount(this.bodyText());
-    return Array.from({ length: count }, (_, i) => this.bindings()[i] ?? '');
+    const bindings = this.bindings();
+    const header = this.headerKind() === 'TEXT' && this.headerHasVariable() ? bindings.header : '';
+    const buttons = this.buttons().map((b, i) =>
+      (b.type === 'COPY_CODE' || (b.type === 'URL' && this.urlHasVariable(b.url))) ? (bindings.buttons[i] ?? '') : '',
+    );
+    return {
+      header,
+      body: Array.from({ length: count }, (_, i) => bindings.body[i] ?? ''),
+      buttons,
+    };
+  }
+
+  private authDesign(): WaTemplateAuthentication {
+    const raw = this.authExpiry().trim();
+    return {
+      security_recommendation: this.authSecurity(),
+      code_expiration_minutes: raw === '' ? null : Number(raw),
+      button_text: this.authButton(),
+    };
+  }
+
+  private headerDesign(headerText: string): WaTemplateDesign['header'] {
+    const kind = this.headerKind();
+    if (kind === 'NONE') return null;
+    if (kind === 'TEXT') {
+      return {
+        format: 'TEXT',
+        text: headerText,
+        ...(waTemplateVariables(headerText).length ? { example: this.headerExample() } : {}),
+      };
+    }
+    const media = this.media();
+    return { format: kind, ...(media ?? {}) };
   }
 
   private showError(error: unknown): void {
@@ -740,15 +1080,70 @@ export class WhatsappTemplateEditorModalComponent {
 
   private load(row: WaTemplateRow | null): void {
     const design = row?.design;
-    this.name.set(design?.name ?? row?.name ?? '');
+    this.applyDesign(
+      design ?? null,
+      normalizeWaTemplateBindings(row?.variable_bindings),
+      row?.name,
+      row?.language,
+    );
+    this.currentId.set(null);
+    this.busy.set(null);
+    this.error.set(null);
+    this.serverIssues.set([]);
+    this.touched.set(new Set());
+    this.attempted.set(false);
+    this.vexOpen.set(false);
+  }
+
+  /** Loads a document proposed by Vex (or discarded back) into the form. */
+  private applyDocument(doc: WaTemplateDraftDocument): void {
+    this.applyDesign(doc.design, normalizeWaTemplateBindings(doc.variable_bindings));
+    this.serverIssues.set([]);
+    this.attempted.set(true);
+  }
+
+  private applyDesign(
+    design: WaTemplateDesign | null,
+    bindings: WaTemplateBindings,
+    rowName?: string,
+    rowLanguage?: string,
+  ): void {
+    this.name.set(design?.name ?? rowName ?? '');
     this.category.set(design?.category ?? 'MARKETING');
-    this.language.set(design?.language ?? row?.language ?? 'es');
-    this.hasHeader.set(!!design?.header);
+    this.language.set(design?.language ?? rowLanguage ?? 'es');
+    const format = waTemplateHeaderFormat(design?.header);
+    this.headerKind.set(format ?? 'NONE');
     this.headerText.set(design?.header?.text ?? '');
     this.headerExample.set(design?.header?.example ?? '');
-    this.bodyText.set(design?.body.text ?? '');
-    this.bodyExamples.set([...(design?.body.examples ?? [])]);
-    this.bindings.set([...(row?.variable_bindings ?? [])]);
+    const header = design?.header;
+    if (header && format && format !== 'TEXT' && header.media_handle) {
+      this.media.set({
+        media_handle: header.media_handle,
+        media_key: header.media_key ?? '',
+        media_url: header.media_url ?? '',
+        filename: header.filename ?? '',
+      });
+      this.mediaKindOfMedia = format;
+    } else {
+      this.media.set(null);
+      this.mediaKindOfMedia = null;
+    }
+    this.mediaError.set(null);
+    const auth = design?.authentication;
+    this.authSecurity.set(auth?.security_recommendation ?? true);
+    this.authExpiry.set(
+      auth?.code_expiration_minutes === null || auth?.code_expiration_minutes === undefined
+        ? ''
+        : String(auth.code_expiration_minutes),
+    );
+    this.authButton.set(auth?.button_text || DEFAULT_AUTH_BUTTON);
+    this.bodyText.set(design?.body?.text ?? '');
+    this.bodyExamples.set([...(design?.body?.examples ?? [])]);
+    this.bindings.set({
+      header: bindings.header,
+      body: [...bindings.body],
+      buttons: [...bindings.buttons],
+    });
     this.hasFooter.set(!!design?.footer);
     this.footerText.set(design?.footer?.text ?? '');
     this.buttons.set(
@@ -760,11 +1155,5 @@ export class WhatsappTemplateEditorModalComponent {
         phone_number: b.type === 'PHONE_NUMBER' ? b.phone_number : '',
       })),
     );
-    this.currentId.set(null);
-    this.busy.set(null);
-    this.error.set(null);
-    this.serverIssues.set([]);
-    this.touched.set(new Set());
-    this.attempted.set(false);
   }
 }
