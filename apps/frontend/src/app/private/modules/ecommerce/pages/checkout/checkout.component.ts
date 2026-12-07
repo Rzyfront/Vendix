@@ -26,6 +26,7 @@ import {
   merge,
   forkJoin,
   of,
+  timeout,
 } from 'rxjs';
 import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
@@ -77,6 +78,7 @@ import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import { focusFirstInvalid } from '../../../../../core/utils/focus-first-invalid';
 import { phoneDigitsValidator } from '../../utils/address-validators';
 import {
+  CatalogQuery,
   CatalogService,
   EcommerceProduct,
 } from '../../services/catalog.service';
@@ -89,6 +91,13 @@ import {
 
 import { ProductCarouselComponent } from '../../components/product-carousel/product-carousel.component';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
+import { CheckoutCrossSellPanelComponent } from '../../components/checkout-cross-sell-panel/checkout-cross-sell-panel.component';
+import {
+  CrossSellConfig,
+  crossSellNeedsSelector,
+  normalizeCrossSellConfig,
+  selectCrossSellSuggestions,
+} from '../../../../../shared/utils/checkout-cross-sell.util';
 import { BookingSlotPickerComponent } from '../../components/booking-slot-picker/booking-slot-picker.component';
 import {
   FulfillmentSlotPickerComponent,
@@ -147,6 +156,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     ReactiveFormsModule,
     ProductCarouselComponent,
     ProductQuickViewModalComponent,
+    CheckoutCrossSellPanelComponent,
     InputComponent,
     CurrencyPipe,
     ButtonComponent,
@@ -760,6 +770,34 @@ export class CheckoutComponent implements OnInit {
   // Recommendations
   readonly recommendedProducts = signal<EcommerceProduct[]>([]);
   readonly quickViewOpen = signal(false);
+
+  // ========== VENTA CRUZADA «¿Se te olvidó algo?» (QUI-1138) ==========
+  /** Panel abierto antes de entrar al pago. */
+  readonly crossSellOpen = signal(false);
+  readonly crossSellTitle = signal('');
+  readonly crossSellProducts = signal<EcommerceProduct[]>([]);
+  /** Productos que el cliente agregó desde el panel (botón «Agregado»). */
+  readonly crossSellAddedIds = signal<number[]>([]);
+  readonly crossSellAddingId = signal<number | null>(null);
+  /** Subtotal del carrito, en vivo mientras el cliente agrega. */
+  readonly crossSellSubtotal = computed(() => {
+    const cart = this.cart();
+    if (!cart) return 0;
+    return (cart.promotion_discount ?? 0) > 0
+      ? (cart.promotional_subtotal ?? cart.subtotal)
+      : cart.subtotal;
+  });
+  /** El paso se ofrece una sola vez por visita al checkout. */
+  private crossSellOffered = false;
+  /**
+   * Consulta de sugerencias en vuelo: frena un segundo «Continuar» y lo
+   * muestra cargando para que no parezca que no responde.
+   */
+  readonly crossSellChecking = signal(false);
+  /** Recotizando el envío tras agregar desde el panel. */
+  readonly crossSellContinuing = signal(false);
+  /** Paso de pago al abrir el panel; si cambia, el carrito cambió de forma. */
+  private crossSellPaymentStepAtOpen: number | null = null;
   readonly selectedProductSlug = signal<string | null>(null);
 
   // Location data (Country API)
@@ -1881,6 +1919,17 @@ export class CheckoutComponent implements OnInit {
       .subscribe((cart) => {
         this.cart.set(cart);
         this.restorePendingBooking();
+        // QUI-1138: si el pago es el primer paso (solo servicios sin reserva),
+        // no hay un «Continuar» previo: el panel se ofrece al llegar.
+        if (
+          cart &&
+          cart.items.length > 0 &&
+          this.step() === 1 &&
+          this.paymentStep === 1 &&
+          this.canOfferCrossSell()
+        ) {
+          void this.offerCrossSell(false);
+        }
         if (cart && cart.items.length > 0) {
           this.loadEtaPreview();
         }
@@ -3766,8 +3815,222 @@ export class CheckoutComponent implements OnInit {
    * para que cada etapa siempre se vea desde arriba.
    */
   private advanceStep(): void {
+    // QUI-1138: antes de entrar al pago se ofrece «¿Se te olvidó algo?».
+    if (this.crossSellChecking()) return;
+    if (this.step() + 1 === this.paymentStep && this.canOfferCrossSell()) {
+      void this.offerCrossSell(true);
+      return;
+    }
+    this.moveToNextStep();
+  }
+
+  private moveToNextStep(): void {
     this.step.set(this.step() + 1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  // ========== VENTA CRUZADA «¿Se te olvidó algo?» (QUI-1138) ==========
+
+  /** Configuración efectiva; `null` = apagado (el checkout no cambia). */
+  private crossSellConfig(): CrossSellConfig | null {
+    return normalizeCrossSellConfig(
+      this.tenant_facade.getCurrentDomainConfig()?.customConfig?.ecommerce
+        ?.checkout?.cross_sell,
+    );
+  }
+
+  private canOfferCrossSell(): boolean {
+    return (
+      !this.crossSellOffered &&
+      !this.crossSellChecking() &&
+      !this.is_submitting() &&
+      this.crossSellConfig() !== null
+    );
+  }
+
+  /**
+   * Busca las sugerencias y abre el panel. Sin sugerencias (o si el catálogo
+   * falla) el paso se salta solo: con `advance` sigue directo al pago.
+   */
+  private async offerCrossSell(advance: boolean): Promise<void> {
+    const config = this.crossSellConfig();
+    if (!config) {
+      if (advance) this.moveToNextStep();
+      return;
+    }
+    const stepAtStart = this.step();
+    this.crossSellChecking.set(true);
+    this.crossSellOffered = true;
+    let suggestions: EcommerceProduct[] = [];
+    try {
+      suggestions = await this.loadCrossSellSuggestions(config);
+    } catch {
+      suggestions = [];
+    } finally {
+      this.crossSellChecking.set(false);
+    }
+    // El cliente se movió mientras se consultaba: no se interrumpe.
+    if (this.step() !== stepAtStart) return;
+    if (suggestions.length === 0) {
+      if (advance) this.moveToNextStep();
+      return;
+    }
+    this.crossSellPaymentStepAtOpen = advance ? this.paymentStep : null;
+    this.crossSellTitle.set(config.title);
+    this.crossSellProducts.set(suggestions);
+    this.crossSellAddedIds.set([]);
+    this.crossSellOpen.set(true);
+  }
+
+  private async loadCrossSellSuggestions(
+    config: CrossSellConfig,
+  ): Promise<EcommerceProduct[]> {
+    const cartProductIds = Array.from(
+      new Set((this.cart()?.items ?? []).map((item) => item.product_id)),
+    );
+    const fetchProducts = (query: CatalogQuery) =>
+      this.catalogService
+        .getProducts(query)
+        .pipe(map((response) => response.data ?? []));
+
+    // Primero las categorías de lo que ya lleva, para pedir al catálogo solo
+    // las categorías pendientes: si no, el corte de 50 podría llenarse con
+    // una categoría ya cubierta y dejar fuera las demás.
+    const [explicit_products, cart_products] = await firstValueFrom(
+      forkJoin([
+        config.product_ids.length > 0
+          ? fetchProducts({
+              ids: config.product_ids.join(','),
+              limit: config.product_ids.length,
+            })
+          : of([] as EcommerceProduct[]),
+        config.category_ids.length > 0 && cartProductIds.length > 0
+          ? fetchProducts({
+              ids: cartProductIds.slice(0, 100).join(','),
+              limit: 100,
+            })
+          : of([] as EcommerceProduct[]),
+      ]).pipe(timeout({ first: 8000 })),
+    );
+    const cart_category_ids = cart_products.flatMap((p) =>
+      (p.categories ?? []).map((c) => c.id),
+    );
+    const pending_category_ids = config.category_ids.filter(
+      (id) => !cart_category_ids.includes(id),
+    );
+    const category_products =
+      pending_category_ids.length > 0
+        ? await firstValueFrom(
+            fetchProducts({
+              category_ids: pending_category_ids.join(','),
+              limit: 50,
+            }).pipe(timeout({ first: 8000 })),
+          )
+        : [];
+
+    return selectCrossSellSuggestions({
+      config,
+      explicit_products,
+      category_products,
+      cart_product_ids: cartProductIds,
+      cart_category_ids,
+    });
+  }
+
+  /** «Agregar» del panel: con variantes o presentaciones abre su selector. */
+  onCrossSellAdd(product: EcommerceProduct): void {
+    // Ya agregado o en vuelo: un segundo toque no suma otra unidad.
+    if (
+      this.crossSellAddedIds().includes(product.id) ||
+      this.crossSellAddingId() !== null
+    ) {
+      return;
+    }
+    if (crossSellNeedsSelector(product)) {
+      this.onQuickView(product);
+      return;
+    }
+    this.crossSellAddingId.set(product.id);
+    const result = this.cart_service.addProduct(product.id, 1);
+    if (!result) {
+      // Carrito de invitado: la línea ya quedó guardada (localStorage) aunque
+      // `cart()` se recargue después del catálogo por HTTP. Se marca ya.
+      this.crossSellAddingId.set(null);
+      this.markCrossSellAdded(product.id);
+      return;
+    }
+    result
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.crossSellAddingId.set(null)),
+      )
+      .subscribe({
+        next: () => this.markCrossSellAdded(product.id),
+        error: () =>
+          this.toast.error('No pudimos agregar el producto. Intenta de nuevo.'),
+      });
+  }
+
+  /** El selector (vista rápida) ya agregó: solo se marca en el panel. */
+  onQuickViewAddedToCart(product: { id: number }): void {
+    if (this.crossSellOpen()) this.markCrossSellAdded(product.id);
+  }
+
+  /**
+   * Marca «Agregado» en cuanto la adición se confirmó. No se consulta
+   * `cart()`: el carrito de invitado (y la vista rápida con sesión) se
+   * actualizan de forma asíncrona y la marca se perdería.
+   */
+  private markCrossSellAdded(productId: number): void {
+    if (this.crossSellAddedIds().includes(productId)) return;
+    this.crossSellAddedIds.update((ids) => [...ids, productId]);
+  }
+
+  /** «No, gracias» / «Continuar al pago». */
+  async onCrossSellContinue(): Promise<void> {
+    if (this.crossSellContinuing()) return;
+    const expectedPaymentStep = this.crossSellPaymentStepAtOpen;
+    if (expectedPaymentStep !== null && this.paymentStep === expectedPaymentStep) {
+      // Lo agregado puede cambiar el envío (peso, envío gratis por monto):
+      // se recotiza antes de mostrar el pago para que el total visto sea el
+      // que se cobra.
+      const key =
+        this.crossSellAddedIds().length > 0 ? this.currentAddressKey() : null;
+      if (key) {
+        this.crossSellContinuing.set(true);
+        try {
+          await this.refreshShippingQuote(key);
+        } finally {
+          this.crossSellContinuing.set(false);
+        }
+        // Cerró con la X mientras se recotizaba: se queda donde estaba.
+        if (!this.crossSellOpen()) {
+          this.crossSellPaymentStepAtOpen = null;
+          return;
+        }
+        if (this.shippableOptions().length === 0) {
+          this.closeCrossSell();
+          this.error_message.set(
+            'No hay envío a domicilio para esta dirección. Prueba con otra dirección o elige "Recoger en tienda".',
+          );
+          return;
+        }
+      }
+      this.closeCrossSell();
+      this.moveToNextStep();
+      return;
+    }
+    this.closeCrossSell();
+    if (expectedPaymentStep === null) return;
+    // Lo agregado cambió los pasos (p. ej. un producto con envío en un
+    // carrito de servicios): se vuelve al primero para completar la entrega.
+    this.step.set(1);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  private closeCrossSell(): void {
+    this.crossSellOpen.set(false);
+    this.crossSellPaymentStepAtOpen = null;
   }
 
   prevStep(): void {
