@@ -161,6 +161,7 @@ export const VEXI_INTERNAL_DENIED_TOOLS: readonly string[] = Object.freeze([
   'vex_batches',
   'vex_blocks',
   'vex_design',
+  'vex_email_design',
   'vex_flow_design',
   'withholding',
   'workflows',

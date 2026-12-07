@@ -79,6 +79,8 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
     'reads the ephemeral app-builder draft bound to an active design-chat conversation',
   vex_flow_read:
     'reads the ephemeral flow-editor draft bound to an active «Diseñar con Vex» conversation',
+  vex_email_read:
+    'reads the ephemeral email-designer draft bound to an active «Diseñar con Vex» conversation',
   // Vex bulk-import F3: read chat attachments and stage ephemeral Redis dry-run sessions
   bulk_products:
     'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
