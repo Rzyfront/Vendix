@@ -80,8 +80,25 @@ export const FULFILLMENT_TRANSITIONS: Record<FulfillmentStatus, FulfillmentStatu
 };
 
 /**
+ * QUI-1012 — a schedule taken AFTER the sale was closed (a counter sale paid in
+ * cash, `finished`, scheduled later from the order detail) is pure logistics:
+ * the sale stays closed (stock and cost of sales already recorded) and the
+ * agenda follows the schedule's own status, not the order's. A schedule taken
+ * at the POS / checkout is created inside the sale's transaction, before the
+ * order is closed, so its `created_at` is never after `completed_at`.
+ */
+export function isScheduledAfterClose(
+  order_completed_at: Date | null | undefined,
+  schedule_created_at: Date | null | undefined,
+): boolean {
+  if (!order_completed_at || !schedule_created_at) return false;
+  return schedule_created_at.getTime() > order_completed_at.getTime();
+}
+
+/**
  * Derives the agenda status from the sale and its production (S23):
- * cancelled (sale cancelled or refunded) > delivered (sale finished/delivered) > expired
+ * cancelled (sale cancelled or refunded) > delivered (sale finished/delivered,
+ * except a sale closed before it was scheduled — QUI-1012) > expired
  * (slot passed without delivery) > ready (all linked production completed and
  * nothing pending for the kitchen) > in_production (production started or sent
  * to the kitchen) > scheduled. Pure: callers batch the inputs.
@@ -96,6 +113,9 @@ export function deriveFulfillmentDisplayStatus(
     production_statuses: string[];
     /** Dishes still pending for "Enviar a cocina" (`kitchenPendingItemsWhere`). */
     pending_kitchen_count: number;
+    /** QUI-1012: `orders.completed_at` and the schedule's `created_at`. */
+    order_completed_at?: Date | null;
+    schedule_created_at?: Date | null;
   },
   now = new Date(),
 ): FulfillmentDisplayStatus {
@@ -106,8 +126,11 @@ export function deriveFulfillmentDisplayStatus(
   ) {
     return 'cancelled';
   }
+  const closedBeforeSchedule =
+    input.order_state === 'finished' &&
+    isScheduledAfterClose(input.order_completed_at, input.schedule_created_at);
   if (
-    input.order_state === 'finished' ||
+    (input.order_state === 'finished' && !closedBeforeSchedule) ||
     input.order_state === 'delivered' ||
     input.stored_status === 'delivered'
   ) {
@@ -140,14 +163,17 @@ export function deriveFulfillmentDisplayStatus(
 /**
  * QUI-1012: estados de una orden que aún se puede programar desde el detalle.
  * Abiertas: creada, por pagar (crédito / anticipo), en proceso (cocina,
- * producción, domicilio) o esperando entrega. Fuera: borrador, despachada,
- * entregada, finalizada (venta de mostrador cerrada), cancelada y reembolsada.
+ * producción, domicilio) o esperando entrega; y finalizada (venta de contado
+ * de mostrador ya cobrada), que se programa como logística pura sin reabrirla
+ * (ver `isScheduledAfterClose`). Fuera: borrador, despachada, entregada,
+ * cancelada y reembolsada.
  */
 export const SCHEDULABLE_ORDER_STATES = [
   'created',
   'pending_payment',
   'processing',
   'pending_delivery',
+  'finished',
 ] as const;
 
 export function isOrderSchedulableState(state: string | null | undefined): boolean {
@@ -200,6 +226,8 @@ const SCHEDULED_ORDER_SELECT = {
   order_number: true,
   grand_total: true,
   state: true,
+  // QUI-1012: tells a sale closed before it was scheduled (`isScheduledAfterClose`).
+  completed_at: true,
   customer_id: true,
   customer_alias: true,
   users: { select: { first_name: true, last_name: true, phone: true, email: true } },
@@ -438,7 +466,9 @@ export class ScheduledOrdersService {
    * No mueve inventario: las líneas ya descontadas o enviadas a cocina quedan
    * marcadas (`inventory_committed` / `inventory_consumed_at_fire`) y la
    * entrega y la producción las saltan; las demás siguen apartadas hasta la
-   * entrega. Una venta cerrada (`finished`) no se reabre aquí.
+   * entrega. Una venta de contado ya cerrada (`finished`) se programa sin
+   * reabrirla: inventario y costo de ventas quedan como están y la agenda
+   * sigue el estado de la programación (`isScheduledAfterClose`).
    */
   async scheduleExistingOrder(
     order_id: number,
@@ -447,6 +477,9 @@ export class ScheduledOrdersService {
   ) {
     const { store_id, user_id } = this.context();
     return this.prisma.$transaction(async (tx: Tx) => {
+      // Row lock: a concurrent cancellation waits for this schedule (and then
+      // cancels it with `cancelForOrder`) or wins and is seen as cancelled.
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE`;
       const order = await tx.orders.findFirst({
         where: { id: order_id, store_id },
         select: { id: true, state: true, customer_id: true, delivery_type: true },
@@ -720,7 +753,12 @@ export class ScheduledOrdersService {
       status: string;
       produced_at: Date | null;
       scheduled_end: Date;
-      order?: { state?: string | null; production_orders?: Array<{ status: string }> } | null;
+      created_at?: Date | null;
+      order?: {
+        state?: string | null;
+        completed_at?: Date | null;
+        production_orders?: Array<{ status: string }>;
+      } | null;
     },
     pending_kitchen_count: number,
     now: Date,
@@ -733,6 +771,8 @@ export class ScheduledOrdersService {
         order_state: row.order?.state,
         production_statuses: (row.order?.production_orders ?? []).map((o) => o.status),
         pending_kitchen_count,
+        order_completed_at: row.order?.completed_at ?? null,
+        schedule_created_at: row.created_at ?? null,
       },
       now,
     );

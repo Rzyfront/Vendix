@@ -948,6 +948,8 @@
               [orderId]="orderData.id"
               [orderNumber]="orderData.order_number"
               [deliveryType]="orderData.delivery_type"
+              [saleClosed]="orderData.state === 'finished'"
+              [kitchenActive]="scheduleExistingKitchenActive()"
               (closed)="showScheduleExistingModal.set(false)"
               (scheduled)="onExistingOrderScheduled()"
             />

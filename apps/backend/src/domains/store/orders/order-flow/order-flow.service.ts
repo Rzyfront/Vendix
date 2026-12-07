@@ -9657,10 +9657,21 @@ export class OrderFlowService {
         updated_at: { lte: cutoff4h },
         NOT: [
           { delivery_type: 'home_delivery', state: 'processing' },
-          // QUI-1012: a sale scheduled after the fact (from the order detail)
-          // keeps its kitchen tickets from the sale; it stays open until its
-          // slot starts instead of closing 4h after the sale.
-          { state: 'processing', fulfillment_schedule: { is: { scheduled_start: { gt: now } } } },
+          // QUI-1012: a scheduled order (POS or scheduled later from the
+          // detail) keeps its kitchen tickets from the sale; it stays open
+          // while its schedule is active (not delivered / cancelled / no-show)
+          // and up to 4h after its slot ends, instead of closing 4h after the
+          // sale or as soon as the slot starts. A forgotten schedule still
+          // closes 4h after its slot.
+          {
+            state: 'processing',
+            fulfillment_schedule: {
+              is: {
+                status: { notIn: ['delivered', 'cancelled', 'no_show'] },
+                scheduled_end: { gt: cutoff4h },
+              },
+            },
+          },
         ],
       },
       select: { id: true },

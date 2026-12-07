@@ -45,7 +45,9 @@ describe('ScheduleExistingOrderModalComponent (QUI-1012)', () => {
     },
   ];
 
-  function setup(opts: { deliveryType?: string; saveError?: boolean } = {}) {
+  function setup(
+    opts: { deliveryType?: string; saveError?: boolean; saleClosed?: boolean; kitchenActive?: boolean } = {},
+  ) {
     const api = {
       getAvailability: jasmine.createSpy('getAvailability').and.returnValue(of(DAYS)),
       scheduleExistingOrder: jasmine
@@ -74,6 +76,8 @@ describe('ScheduleExistingOrderModalComponent (QUI-1012)', () => {
     fixture.componentRef.setInput('orderId', 60);
     fixture.componentRef.setInput('orderNumber', 'ORD-60');
     fixture.componentRef.setInput('deliveryType', opts.deliveryType ?? 'direct_delivery');
+    if (opts.saleClosed !== undefined) fixture.componentRef.setInput('saleClosed', opts.saleClosed);
+    if (opts.kitchenActive !== undefined) fixture.componentRef.setInput('kitchenActive', opts.kitchenActive);
     fixture.detectChanges();
     return { fixture, cmp: fixture.componentInstance, el: fixture.nativeElement as HTMLElement, api, toast };
   }
@@ -101,6 +105,22 @@ describe('ScheduleExistingOrderModalComponent (QUI-1012)', () => {
       setup({ deliveryType: 'home_delivery' }).el.querySelector('[data-testid="schedule-existing-fulfillment-type"]')
         ?.textContent,
     ).toContain('Entrega a domicilio');
+  });
+
+  it('venta de contado cerrada: explica que sigue cerrada y solo se agenda la entrega', () => {
+    expect(setup().el.querySelector('[data-testid="schedule-existing-closed-notice"]')).toBeNull();
+    TestBed.resetTestingModule();
+    const notice = setup({ saleClosed: true }).el.querySelector('[data-testid="schedule-existing-closed-notice"]');
+    const text = notice?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(text).toContain('sigue cerrada');
+    expect(text).toContain('el inventario y la contabilidad no cambian');
+  });
+
+  it('platos en la pantalla de cocina: avisa que programar no los retira', () => {
+    expect(setup().el.querySelector('[data-testid="schedule-existing-kitchen-notice"]')).toBeNull();
+    TestBed.resetTestingModule();
+    const notice = setup({ kitchenActive: true }).el.querySelector('[data-testid="schedule-existing-kitchen-notice"]');
+    expect(notice?.textContent?.replace(/\s+/g, ' ')).toContain('Hay platos de esta orden en la pantalla de cocina');
   });
 
   it('guarda la franja elegida con la nota y avisa al detalle', () => {

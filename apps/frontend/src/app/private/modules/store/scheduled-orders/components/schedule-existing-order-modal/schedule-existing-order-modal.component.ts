@@ -60,6 +60,32 @@ const NOTES_MAX = 500;
             <span>{{ isHomeDelivery() ? 'Entrega a domicilio' : 'Recoge en la tienda' }}</span>
           </div>
 
+          @if (saleClosed()) {
+            <div
+              class="flex items-start gap-2 rounded-lg border border-border bg-surface-secondary px-3 py-2 text-sm text-text-secondary"
+              data-testid="schedule-existing-closed-notice"
+            >
+              <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-primary" />
+              <span>
+                La venta ya está cobrada y cerrada: sigue cerrada. Solo se agenda la entrega; el
+                inventario y la contabilidad no cambian.
+              </span>
+            </div>
+          }
+
+          @if (kitchenActive()) {
+            <div
+              class="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text-primary"
+              data-testid="schedule-existing-kitchen-notice"
+            >
+              <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" />
+              <span>
+                Hay platos de esta orden en la pantalla de cocina. Programar no los retira: avisa a
+                cocina si deben prepararse para la nueva fecha.
+              </span>
+            </div>
+          }
+
           @if (!days().length) {
             <p class="text-sm text-text-secondary">No hay días disponibles para programar.</p>
           }
@@ -147,6 +173,10 @@ export class ScheduleExistingOrderModalComponent {
   readonly orderNumber = input<string>('');
   /** `orders.delivery_type`: home delivery is delivered, anything else is picked up. */
   readonly deliveryType = input<string | null | undefined>(null);
+  /** The sale is already paid and closed (`finished`): logistics only. */
+  readonly saleClosed = input(false);
+  /** Some dish is still on the kitchen screen (KDS) for now. */
+  readonly kitchenActive = input(false);
   readonly closed = output<void>();
   readonly scheduled = output<void>();
 

@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import { OrderDetailsPageComponent } from './order-details-page.component';
-import { canScheduleExistingOrder } from './schedule-existing-order.util';
+import { canScheduleExistingOrder, hasActiveKitchenItems } from './schedule-existing-order.util';
 
 /**
  * QUI-1012 — «Programar entrega» en el detalle de una orden vendida sin
@@ -16,8 +16,12 @@ describe('QUI-1012 — Programar entrega desde el detalle', () => {
       }
     });
 
-    it('no aparece en órdenes entregadas, finalizadas, canceladas, anuladas, despachadas o en borrador', () => {
-      for (const state of ['delivered', 'finished', 'cancelled', 'refunded', 'shipped', 'draft']) {
+    it('aparece en una venta de contado de mostrador ya finalizada', () => {
+      expect(canScheduleExistingOrder({ state: 'finished', scheduled_fulfillment: null }, ON)).toBeTrue();
+    });
+
+    it('no aparece en órdenes entregadas, canceladas, anuladas, despachadas o en borrador', () => {
+      for (const state of ['delivered', 'cancelled', 'refunded', 'shipped', 'draft']) {
         expect(canScheduleExistingOrder({ state, scheduled_fulfillment: null }, ON)).withContext(state).toBeFalse();
       }
     });
@@ -38,6 +42,26 @@ describe('QUI-1012 — Programar entrega desde el detalle', () => {
       expect(
         canScheduleExistingOrder({ state: 'processing' }, { storeUsesScheduledOrders: true, canCreate: false }),
       ).toBeFalse();
+    });
+  });
+
+  describe('hasActiveKitchenItems', () => {
+    it('detecta platos que siguen en la pantalla de cocina', () => {
+      for (const status of ['pending', 'in_preparation', 'ready']) {
+        expect(hasActiveKitchenItems({ order_items: [{ kitchen_ticket_items: [{ status }] }] }))
+          .withContext(status)
+          .toBeTrue();
+      }
+    });
+
+    it('ignora platos entregados, cancelados o sin cocina', () => {
+      expect(hasActiveKitchenItems({ order_items: [{ kitchen_ticket_items: [{ status: 'delivered' }] }] })).toBeFalse();
+      expect(hasActiveKitchenItems({ order_items: [{ kitchen_ticket_items: [{ status: 'cancelled' }] }] })).toBeFalse();
+      expect(hasActiveKitchenItems({ order_items: [{ kitchen_ticket_items: [] }, {}] })).toBeFalse();
+      expect(
+        hasActiveKitchenItems({ order_items: [{ cancelled_at: '2026-12-06', kitchen_ticket_items: [{ status: 'pending' }] }] }),
+      ).toBeFalse();
+      expect(hasActiveKitchenItems(null)).toBeFalse();
     });
   });
 

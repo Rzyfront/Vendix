@@ -59,11 +59,14 @@ const SCHEDULE_SELECT = {
   fulfillment_type: true,
   status: true,
   produced_at: true,
+  // QUI-1012: a cash sale closed before it was scheduled is not "delivered".
+  created_at: true,
   order: {
     select: {
       id: true,
       order_number: true,
       state: true,
+      completed_at: true,
       customer_id: true,
       customer_alias: true,
       users: { select: { id: true, first_name: true, last_name: true } },
@@ -217,6 +220,8 @@ export class ScheduledOrderSchedulingSource implements SchedulingSource {
               order_state: row.order?.state,
               production_statuses: (row.order?.production_orders ?? []).map((o) => o.status),
               pending_kitchen_count: pendingByOrder.get(row.order_id) ?? 0,
+              order_completed_at: row.order?.completed_at ?? null,
+              schedule_created_at: row.created_at ?? null,
             },
             now,
           ),

@@ -199,7 +199,7 @@ import {
 import { ScheduledFulfillmentNoticeComponent } from '../../components/scheduled-fulfillment-notice/scheduled-fulfillment-notice.component';
 import { ScheduleExistingOrderModalComponent } from '../../../scheduled-orders/components/schedule-existing-order-modal/schedule-existing-order-modal.component';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
-import { canScheduleExistingOrder } from './schedule-existing-order.util';
+import { canScheduleExistingOrder, hasActiveKitchenItems } from './schedule-existing-order.util';
 import { applyProductionOrderStatus } from '../../utils/production-order-live.util';
 import { SelectorComponent, type SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import {
@@ -1806,6 +1806,9 @@ export class OrderDetailsPageComponent {
       canCreate: this.hasNamedPermission('store:scheduled_orders:create'),
     }),
   );
+
+  /** Dishes still on the KDS: the modal warns that scheduling does not pull them. */
+  readonly scheduleExistingKitchenActive = computed(() => hasActiveKitchenItems(this.order()));
 
   /** A scheduled order is delivered to someone: ask for the customer first. */
   async openScheduleExistingOrder(): Promise<void> {

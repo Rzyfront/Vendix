@@ -5802,6 +5802,9 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:reservations:read:one') ||
       p.name.includes('store:reservations:create') ||
       p.name.includes('store:reservations:queue:read') ||
+      // QUI-1012: el cajero programa la entrega de una venta ya hecha
+      // («Programar entrega» en el detalle de la orden).
+      p.name === 'store:scheduled_orders:create' ||
       // Remisiones - crear, leer, confirmar (no delete ni void)
       p.name.includes('store:dispatch_notes:create') ||
       p.name.includes('store:dispatch_notes:read') ||
