@@ -8,7 +8,10 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import { EmployeesService } from '../../store/payroll/employees/employees.service';
 import { PayrollRunsService } from '../../store/payroll/payroll-runs/payroll-runs.service';
-import { PayrollFlowService } from '../../store/payroll/payroll-runs/payroll-flow.service';
+import {
+  PAYROLL_REGULARIZABLE_STATUSES,
+  PayrollFlowService,
+} from '../../store/payroll/payroll-runs/payroll-flow.service';
 import { NoveltiesService } from '../../store/payroll/novelties/novelties.service';
 import { SettlementsService } from '../../store/payroll/settlements/settlements.service';
 import { SettlementFlowService } from '../../store/payroll/settlements/settlement-flow.service';
@@ -52,6 +55,13 @@ export const UNASSIGNED_STORE_LABEL = 'Sin establecimiento';
  * Distinct from the accrual lock (471207) of the auto entries.
  */
 export const PAYROLL_ORG_RUN_CREATE_LOCK_KEY = 471208;
+
+/**
+ * QUI-1144: most runs judged by «Retención por regularizar» of the
+ * organization. Only runs approved before the (past) cutoff qualify, and they
+ * are read first, so the bound never hides one in practice.
+ */
+export const WITHHOLDINGS_PENDING_SCAN_LIMIT = 500;
 
 /** `2026-12-01` + `2026-12-31` -> `diciembre de 2026` (a readable period, never ids). */
 export function formatPayrollPeriod(period_start: string, period_end: string): string {
@@ -528,6 +538,83 @@ export class OrgPayrollService {
   async cancel(id: number) {
     const run = await this.assertRun(id);
     return this.writeInContextOf(run.store_id, () => this.flow.cancel(id));
+  }
+
+  /**
+   * QUI-1144: «Regularizar retención» from the organization, with the same
+   * result as from the store (QUI-1125 · DT-88). It runs the store flow inside
+   * the context of the run's store (or of the organization when the run has
+   * no store), after the store's subscription gate, like «Marcar pagada».
+   */
+  async regularizeWithholdings(id: number, note?: string) {
+    const run = await this.assertRun(id);
+    return this.writeInContextOf(run.store_id, () =>
+      this.flow.regularizeWithholdings(id, note),
+    );
+  }
+
+  /**
+   * QUI-1144: runs of every store of the organization (and of the
+   * organization itself) whose labor withholding must be regularized: approved
+   * before the withholding tracking cutoff and never booked. Each candidate is
+   * judged by the same rule the store applies; the run items are only read to
+   * judge it and never returned. Oldest approvals first (the cutoff is in the
+   * past, so the affected runs come first), at most
+   * {@link WITHHOLDINGS_PENDING_SCAN_LIMIT} candidates.
+   */
+  async listWithholdingsPending(query: { store_id?: number } = {}) {
+    const organization_id = this.requireOrgId();
+    if (query.store_id) await this.assertStore(query.store_id);
+    const candidates = await this.orgPrisma.payroll_runs.findMany({
+      where: {
+        organization_id,
+        ...(query.store_id && { store_id: query.store_id }),
+        status: { in: PAYROLL_REGULARIZABLE_STATUSES },
+        dian_status: { not: 'accepted' as const },
+      },
+      orderBy: [{ approved_at: 'asc' }, { id: 'asc' }],
+      take: WITHHOLDINGS_PENDING_SCAN_LIMIT,
+      select: {
+        id: true,
+        payroll_number: true,
+        status: true,
+        frequency: true,
+        period_start: true,
+        period_end: true,
+        approved_at: true,
+        dian_status: true,
+        store_id: true,
+        total_net_pay: true,
+        applied_rules: true,
+        store: { select: { id: true, name: true } },
+        payroll_items: { select: { deductions: true } },
+      },
+    });
+
+    type PendingRun = Omit<(typeof candidates)[number], 'payroll_items' | 'applied_rules'> & {
+      total_retention: number;
+      withholdings_regularization_required: boolean;
+      withholdings_cutoff_unverifiable: boolean;
+    };
+    const pending: PendingRun[] = [];
+    for (const candidate of candidates) {
+      const state = await this.flow.getWithholdingsRegularizationState(candidate);
+      if (state === 'not_needed') continue;
+      const { payroll_items, applied_rules: _rules, ...run } = candidate;
+      const items = (payroll_items ?? []) as Array<{ deductions?: unknown }>;
+      const total_retention = items.reduce(
+        (sum, item) =>
+          sum + Number((item.deductions as { retention?: unknown } | null)?.retention || 0),
+        0,
+      );
+      pending.push({
+        ...run,
+        total_retention,
+        withholdings_regularization_required: state === 'required',
+        withholdings_cutoff_unverifiable: state === 'cutoff_unverifiable',
+      });
+    }
+    return pending;
   }
 
   async getDianStatus(id: number) {

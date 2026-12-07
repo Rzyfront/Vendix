@@ -1541,6 +1541,9 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       const message = (error.getResponse() as any).message as string;
       expect(message).toContain('antes de que Vendix registrara la retención');
       expect(message).toContain('«Regularizar retención»');
+      // QUI-1144: the notice says where to do it, in the store and in the organization.
+      expect(message).toContain('en la tienda, desde el detalle de la nómina');
+      expect(message).toContain('en la organización, desde Nómina › Nóminas');
       expect(message).not.toMatch(/#\d|\bid\b|RTE_SALARIOS/);
       expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
       expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();

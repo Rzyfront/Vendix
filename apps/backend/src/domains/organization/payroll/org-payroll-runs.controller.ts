@@ -17,7 +17,8 @@ import { ResponseService } from '@common/responses/response.service';
 import { OrgPayrollService } from './org-payroll.service';
 import { CreatePayrollRunDto } from '../../store/payroll/payroll-runs/dto/create-payroll-run.dto';
 import { RevertPayrollApprovalDto } from '../../store/payroll/payroll-runs/dto/revert-payroll-approval.dto';
-import { QueryOrgPayrollRunDto } from './dto/org-payroll.dto';
+import { RegularizePayrollWithholdingsDto } from '../../store/payroll/payroll-runs/dto/regularize-payroll-withholdings.dto';
+import { QueryOrgPayrollRunDto, QueryOrgWithholdingsPendingDto } from './dto/org-payroll.dto';
 
 /**
  * F7b · T7.3 (F7-R12, F7-R14, F7-R15): payroll runs from the organization.
@@ -48,6 +49,16 @@ export class OrgPayrollRunsController {
       result.meta.page,
       result.meta.limit,
     );
+  }
+
+  /**
+   * QUI-1144: runs of every store whose labor withholding must be regularized
+   * (approved before the withholding tracking cutoff). Declared before `:id`.
+   */
+  @Get('withholdings-pending')
+  @Permissions('organization:payroll:runs:read')
+  async withholdingsPending(@Query() query: QueryOrgWithholdingsPendingDto) {
+    return this.response.success(await this.payroll.listWithholdingsPending(query));
   }
 
   @Get(':id')
@@ -117,6 +128,18 @@ export class OrgPayrollRunsController {
   async markPaid(@Param('id', ParseIntPipe) id: number) {
     const result = await this.payroll.markPaid(id);
     return this.response.success(result, 'Nómina marcada como pagada');
+  }
+
+  /** QUI-1144: «Regularizar retención» from the organization (QUI-1125). */
+  @Post(':id/regularize-withholdings')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('organization:payroll:runs:manage')
+  async regularizeWithholdings(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RegularizePayrollWithholdingsDto,
+  ) {
+    const result = await this.payroll.regularizeWithholdings(id, dto?.note);
+    return this.response.success(result, 'Retención de la nómina regularizada');
   }
 
   @Post(':id/cancel')
