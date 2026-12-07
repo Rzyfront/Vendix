@@ -40,6 +40,23 @@ type Tx = Prisma.TransactionClient;
 /** Name of the fixed invoice line that keeps a retained deposit (D12, A2). */
 export const RESERVATION_FEE_LINE_NAME = 'Gastos de reserva';
 export const RESERVATION_FEE_LINE_KIND = 'reservation_fee';
+
+/**
+ * Paquete estaciones: amount a late cancellation retains of `heldAmount` under the station rule.
+ * `all` (default, previous behavior) retains everything; `percent` that share (half-up to cents);
+ * `amount` that value. Never more than what is held.
+ */
+export function lateCancelRetention(
+  station: { cancel_retention_mode?: string | null; cancel_retention_value?: Prisma.Decimal | number | string | null } | null | undefined,
+  heldAmount: number,
+): number {
+  const held = Math.max(0, Math.round(heldAmount * 100));
+  const value = station?.cancel_retention_value == null ? null : Number(station.cancel_retention_value);
+  let cents = held;
+  if (station?.cancel_retention_mode === 'percent' && value != null) cents = Math.round((held * value) / 100);
+  else if (station?.cancel_retention_mode === 'amount' && value != null) cents = Math.round(value * 100);
+  return Math.min(held, Math.max(0, cents)) / 100;
+}
 const PAYMENT_REQUEST_PURPOSE = 'service_deposit';
 /** Statuses that still allow a deposit decision. */
 const DECIDABLE_STATUSES: string[] = ['pending', 'confirmed', 'arriving', 'attending'];
@@ -142,6 +159,11 @@ export class ReservationDepositsService {
             booking_prepay_mode: true,
             booking_prepay_percent: true,
             booking_prepay_amount: true,
+            // Paquete estaciones: deposit minimum by percent and partial late-cancel retention.
+            deposit_amount_mode: true,
+            deposit_percent: true,
+            cancel_retention_mode: true,
+            cancel_retention_value: true,
           },
         },
       },
@@ -897,7 +919,11 @@ export class ReservationDepositsService {
     if (options.leftover_action === 'retain') {
       // Retaining is only for a late cancel (the same window that forbids returning it).
       if (refundable) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_017);
-      await this.decide(bookingId, { action: 'retain', request_id: options.request_id ?? `cancel:${bookingId}` });
+      await this.decide(bookingId, {
+        action: 'retain',
+        request_id: options.request_id ?? `cancel:${bookingId}`,
+        retain_amount: lateCancelRetention(allocation?.station, balance.balance),
+      });
       return { closed: true, emitted: true };
     }
     if (!refundable) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_004);
@@ -1029,7 +1055,9 @@ export class ReservationDepositsService {
       await this.moveLeftoverAndClose(storeId, booking, 'credit', 'cancelled', { request_id: requestId });
       return { closed: true };
     }
-    await this.decide(bookingId, { action: 'retain', request_id: requestId });
+    const lateRules = (await this.stationRulesOfBooking(this.prisma, storeId, bookingId))?.station;
+    const heldNow = await this.deposits.balanceOf({ bookingId });
+    await this.decide(bookingId, { action: 'retain', request_id: requestId, retain_amount: lateCancelRetention(lateRules, heldNow.balance) });
     return { closed: true, emitted: true };
   }
 
@@ -1120,6 +1148,11 @@ export class ReservationDepositsService {
     if (!booking.customer_id) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_008);
 
     const station = (await this.stationRulesOfBooking(this.prisma, store_id, bookingId))?.station;
+    // Paquete estaciones: `retain_amount` retains part of the deposit (capped at what is held); absent = all.
+    const retainedAmount = dto.retain_amount != null
+      ? Math.min(balance.balance, Math.round(dto.retain_amount * 100) / 100)
+      : balance.balance;
+    if (!(retainedAmount > 0)) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_009);
     const taxes = this.lazy(ShippingTaxService);
     const currency = (await this.lazy(SettingsService)?.getStoreCurrency()) ?? 'COP';
     const userId = RequestContextService.getUserId() ?? null;
@@ -1165,7 +1198,7 @@ export class ReservationDepositsService {
           item_type: 'service',
           service_line_kind: RESERVATION_FEE_LINE_KIND,
           updated_at: now,
-          ...buildSessionTaxedLine(balance.balance, 1, rows),
+          ...buildSessionTaxedLine(retainedAmount, 1, rows),
         },
       });
       await writeSessionOrderTotals(tx, order.id, now);
@@ -1176,6 +1209,16 @@ export class ReservationDepositsService {
         user_id: userId,
         strict: true,
       });
+      // Paquete estaciones: a partial retention leaves the rest as the customer's credit.
+      if (retainedAmount < balance.balance) {
+        await this.deposits.releaseInTx(tx, {
+          store_id,
+          customer_id: booking.customer_id!,
+          booking_id: booking.id,
+          request_id: `${dto.request_id}:release`,
+          user_id: userId,
+        });
+      }
       closeLinkIds = await this.closeBookingInTx(tx, store_id, booking.id, 'no_show');
       return { orderId: order.id, paymentReceived: applied.payment_received };
     });

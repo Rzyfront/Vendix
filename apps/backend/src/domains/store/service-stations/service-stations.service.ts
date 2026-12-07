@@ -16,7 +16,10 @@ import {
   SetStationProvidersDto,
   SetStationSchedulesDto,
   SetStationServicesDto,
+  STATION_TYPE_RULE_KEYS,
+  STATION_TYPES,
   StationDepositRulesDto,
+  StationTypeRulesBodyDto,
   UpdateServiceStationDto,
 } from './dto/station.dto';
 import { validateWeeklyBlocks } from '../../../common/utils/schedule-window.util';
@@ -214,8 +217,9 @@ export class ServiceStationsService {
     if (!template) throw new VendixHttpException(ErrorCodes.DCOL_FIND_001);
   }
 
-  async create(dto: CreateServiceStationDto) {
+  async create(rawDto: CreateServiceStationDto) {
     // Cada estación nace con su plantilla: define qué se pide al ingresar un cliente.
+    let dto = rawDto;
     if (!dto.intake_template_id) {
       throw new BadRequestException('Elige la plantilla de la estación (o diséñala primero).');
     }
@@ -230,12 +234,16 @@ export class ServiceStationsService {
           select: { station_type: true },
         })
       : null;
+    const stationType = dto.station_type ?? (template?.station_type as CreateServiceStationDto['station_type']) ?? 'general';
+    // Paquete estaciones: a station that inherits takes the rules of its type template over the request.
+    if (dto.inherits_type_rules) dto = { ...dto, ...(await this.typeRulesOf(stationType)) };
+    this.assertDepositRulesCoherent(dto);
     try {
       const station = await this.prisma.service_stations.create({
         data: {
           store_id: this.storeId,
           name: dto.name.trim(),
-          station_type: dto.station_type ?? (template?.station_type as CreateServiceStationDto['station_type']) ?? 'general',
+          station_type: stationType,
           capacity: dto.capacity ?? 1,
           status: dto.status ?? 'active',
           track_time: dto.track_time ?? false,
@@ -247,6 +255,7 @@ export class ServiceStationsService {
           intake_template_id: dto.intake_template_id ?? null,
           service_optional: dto.service_optional ?? false,
           provider_optional: dto.provider_optional ?? false,
+          inherits_type_rules: dto.inherits_type_rules ?? false,
           ...this.depositRulesData(dto),
           // A new station books free-length by default; an explicit value wins.
           booking_duration_mode: dto.booking_duration_mode ?? 'free',
@@ -261,18 +270,35 @@ export class ServiceStationsService {
     }
   }
 
-  async update(id: number, dto: UpdateServiceStationDto) {
+  async update(id: number, rawDto: UpdateServiceStationDto) {
     const current = await this.findOne(id);
+    let dto = rawDto;
+    // Paquete estaciones: a station that inherits takes the rules of its (new) type template.
+    const inherits = dto.inherits_type_rules ?? current.inherits_type_rules ?? false;
+    if (inherits) dto = { ...dto, ...(await this.typeRulesOf(dto.station_type ?? current.station_type)) };
     await this.assertIntakeTemplate(dto.intake_template_id);
     await this.shippingTax.assertCategoryAssignable(dto.rental_tax_category_id, 'station_rental');
     await this.shippingTax.assertCategoryAssignable(dto.reservation_fee_tax_category_id, 'station_rental');
     // The effective rule (what is stored plus what changes) must stay coherent.
     const policy = dto.deposit_policy ?? current.deposit_policy ?? 'none';
     const amount = dto.deposit_amount !== undefined ? dto.deposit_amount : current.deposit_amount;
-    const touchesDeposit = dto.deposit_policy !== undefined || dto.deposit_amount !== undefined;
-    if (touchesDeposit && policy !== 'none' && (amount === null || amount === undefined)) {
-      throw new BadRequestException('Indica el monto del anticipo para esta estación.');
+    const amountMode = dto.deposit_amount_mode ?? current.deposit_amount_mode ?? 'fixed';
+    const percent = dto.deposit_percent !== undefined ? dto.deposit_percent : current.deposit_percent;
+    const touchesDeposit = dto.deposit_policy !== undefined || dto.deposit_amount !== undefined
+      || dto.deposit_amount_mode !== undefined || dto.deposit_percent !== undefined;
+    if (touchesDeposit && policy !== 'none') {
+      if (amountMode === 'percent' && (percent === null || percent === undefined)) {
+        throw new BadRequestException('Indica el porcentaje del anticipo para esta estación.');
+      }
+      if (amountMode !== 'percent' && (amount === null || amount === undefined)) {
+        throw new BadRequestException('Indica el monto del anticipo para esta estación.');
+      }
     }
+    this.assertRetentionCoherent(
+      dto.cancel_retention_mode ?? current.cancel_retention_mode ?? 'all',
+      dto.cancel_retention_value !== undefined ? dto.cancel_retention_value : current.cancel_retention_value,
+      dto.cancel_retention_mode !== undefined || dto.cancel_retention_value !== undefined,
+    );
     this.assertPrepayCoherent(current, dto);
     // A new block must keep every station_rate service linked here a whole number of blocks. The form
     // resends the stored block on every save: only a change is checked, so legacy rows stay editable.
@@ -300,6 +326,7 @@ export class ServiceStationsService {
           ...(dto.intake_template_id !== undefined && { intake_template_id: dto.intake_template_id }),
           ...(dto.service_optional !== undefined && { service_optional: dto.service_optional }),
           ...(dto.provider_optional !== undefined && { provider_optional: dto.provider_optional }),
+          ...(dto.inherits_type_rules !== undefined && { inherits_type_rules: dto.inherits_type_rules }),
           ...this.depositRulesData(dto),
           updated_at: new Date(),
         },
@@ -324,6 +351,18 @@ export class ServiceStationsService {
       ...(dto.deposit_policy === 'none'
         ? { deposit_amount: null }
         : dto.deposit_amount !== undefined && { deposit_amount: dto.deposit_amount }),
+      ...(dto.deposit_amount_mode !== undefined && { deposit_amount_mode: dto.deposit_amount_mode }),
+      // A fixed minimum never keeps a stale percent; `none` keeps neither.
+      ...(dto.deposit_policy === 'none' || dto.deposit_amount_mode === 'fixed'
+        ? { deposit_percent: null }
+        : dto.deposit_percent !== undefined && { deposit_percent: dto.deposit_percent }),
+      ...(dto.accumulates_consumption !== undefined && { accumulates_consumption: dto.accumulates_consumption }),
+      ...(dto.pricing_mode !== undefined && { pricing_mode: dto.pricing_mode }),
+      ...(dto.booking_only !== undefined && { booking_only: dto.booking_only }),
+      ...(dto.cancel_retention_mode !== undefined && { cancel_retention_mode: dto.cancel_retention_mode }),
+      ...(dto.cancel_retention_mode === 'all'
+        ? { cancel_retention_value: null }
+        : dto.cancel_retention_value !== undefined && { cancel_retention_value: dto.cancel_retention_value }),
       ...(dto.deposit_exhausted_policy !== undefined && { deposit_exhausted_policy: dto.deposit_exhausted_policy }),
       ...(dto.leftover_policy !== undefined && { leftover_policy: dto.leftover_policy }),
       ...(dto.booking_duration_mode !== undefined && { booking_duration_mode: dto.booking_duration_mode }),
@@ -357,6 +396,105 @@ export class ServiceStationsService {
       ...(dto.booking_prepay_percent !== undefined && { booking_prepay_percent: dto.booking_prepay_percent }),
       ...(dto.booking_prepay_amount !== undefined && { booking_prepay_amount: dto.booking_prepay_amount }),
     };
+  }
+
+  /** Create: the minimum of the deposit and the late-cancel retention must be complete. */
+  private assertDepositRulesCoherent(dto: Partial<StationDepositRulesDto>): void {
+    const policy = dto.deposit_policy ?? 'none';
+    if (policy !== 'none') {
+      if (dto.deposit_amount_mode === 'percent' && dto.deposit_percent == null) {
+        throw new BadRequestException('Indica el porcentaje del anticipo para esta estación.');
+      }
+      if (dto.deposit_amount_mode !== 'percent' && dto.deposit_amount == null) {
+        throw new BadRequestException('Indica el monto del anticipo para esta estación.');
+      }
+    }
+    this.assertRetentionCoherent(dto.cancel_retention_mode ?? 'all', dto.cancel_retention_value ?? null, true);
+  }
+
+  /** A partial retention needs its value; a percent is at most 100. */
+  private assertRetentionCoherent(mode: string, value: unknown, touched: boolean): void {
+    if (!touched || mode === 'all') return;
+    const numeric = value == null ? null : Number(value);
+    if (numeric == null || !(numeric > 0)) {
+      throw new BadRequestException('Indica cuánto se retiene al cancelar fuera de plazo.');
+    }
+    if (mode === 'percent' && numeric > 100) {
+      throw new BadRequestException('El porcentaje de retención no puede pasar de 100.');
+    }
+  }
+
+  // ------------------------------------------------------- type templates
+
+  /** Template rules of a station type (only the template keys). Empty when the type has no template. */
+  private async typeRulesOf(stationType: string): Promise<Partial<StationDepositRulesDto>> {
+    const row = await this.prisma.service_station_type_rules.findFirst({
+      where: { store_id: this.storeId, station_type: stationType },
+      select: { rules: true },
+    });
+    return this.pickTypeRules((row?.rules ?? {}) as Partial<StationDepositRulesDto>);
+  }
+
+  private pickTypeRules(rules: Partial<StationDepositRulesDto>): Partial<StationDepositRulesDto> {
+    const picked: Record<string, unknown> = {};
+    for (const key of STATION_TYPE_RULE_KEYS) {
+      if (rules[key] !== undefined) picked[key] = rules[key];
+    }
+    return picked as Partial<StationDepositRulesDto>;
+  }
+
+  /** Paquete estaciones: the template of every station type of the store, with how many stations inherit it. */
+  async listTypeRules() {
+    const [rows, inheriting] = await Promise.all([
+      this.prisma.service_station_type_rules.findMany({
+        where: { store_id: this.storeId },
+        orderBy: { station_type: 'asc' },
+        select: { station_type: true, rules: true, updated_at: true },
+      }),
+      this.prisma.service_stations.groupBy({
+        by: ['station_type'],
+        where: { store_id: this.storeId, inherits_type_rules: true },
+        _count: { _all: true },
+      }),
+    ]);
+    const countByType = new Map(inheriting.map((row) => [row.station_type, row._count._all] as const));
+    return rows.map((row) => ({ ...row, inheriting_count: countByType.get(row.station_type) ?? 0 }));
+  }
+
+  /**
+   * Paquete estaciones: saves the template of a station type and copies its rules to every station of
+   * that type that inherits (`inherits_type_rules`). A station that does not inherit keeps its own rules.
+   */
+  async saveTypeRules(stationType: string, body: StationTypeRulesBodyDto) {
+    if (!(STATION_TYPES as readonly string[]).includes(stationType)) {
+      throw new BadRequestException('El tipo de estación no es válido.');
+    }
+    const rules = this.pickTypeRules(body.rules ?? {});
+    this.assertDepositRulesCoherent(rules);
+    this.assertPrepayTemplateCoherent(rules);
+    const storeId = this.storeId;
+    const now = new Date();
+    const result = await this.prisma.$transaction(async (tx) => {
+      const saved = await tx.service_station_type_rules.upsert({
+        where: { store_id_station_type: { store_id: storeId, station_type: stationType } },
+        create: { store_id: storeId, station_type: stationType, rules: rules as object, updated_at: now },
+        update: { rules: rules as object, updated_at: now },
+        select: { station_type: true, rules: true, updated_at: true },
+      });
+      const applied = await tx.service_stations.updateMany({
+        where: { store_id: storeId, station_type: stationType, inherits_type_rules: true },
+        data: { ...this.depositRulesData(rules), updated_at: now },
+      });
+      return { ...saved, applied_to: applied.count };
+    });
+    return result;
+  }
+
+  /** A template carries a complete charge-to-book rule (the DTO already checks the pair). */
+  private assertPrepayTemplateCoherent(rules: Partial<StationDepositRulesDto>): void {
+    if (rules.booking_prepay_mode === 'partial' && (rules.booking_prepay_percent == null) === (rules.booking_prepay_amount == null)) {
+      throw new BadRequestException('El cobro parcial lleva un porcentaje o un monto (solo uno).');
+    }
   }
 
   /** On update without a mode, loose percent/amount must fit the stored mode (the DTO checks the rest). */

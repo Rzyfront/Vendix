@@ -21,6 +21,7 @@ import {
   SetStationProvidersDto,
   SetStationSchedulesDto,
   SetStationServicesDto,
+  StationTypeRulesBodyDto,
   UpdateServiceStationDto,
 } from './dto/station.dto';
 import { ServiceStationsService } from './service-stations.service';
@@ -53,6 +54,19 @@ export class ServiceStationsController {
   @Permissions('store:reservations:update')
   async create(@Body() dto: CreateServiceStationDto) {
     return this.response.created(await this.service.create(dto), 'Estación creada');
+  }
+
+  /** Paquete estaciones: plantillas de reglas por tipo de estación. */
+  @Get('type-rules')
+  @Permissions('store:reservations:read')
+  async listTypeRules() {
+    return this.response.success(await this.service.listTypeRules());
+  }
+
+  @Put('type-rules/:stationType')
+  @Permissions('store:reservations:update')
+  async saveTypeRules(@Param('stationType') stationType: string, @Body() dto: StationTypeRulesBodyDto) {
+    return this.response.updated(await this.service.saveTypeRules(stationType, dto), 'Reglas del tipo de estación guardadas');
   }
 
   @Get('by-product/:productId')

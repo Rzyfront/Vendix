@@ -1,5 +1,5 @@
 import { RequestContextService } from '@common/context/request-context.service';
-import { ReservationDepositsService } from './reservation-deposits.service';
+import { lateCancelRetention, ReservationDepositsService } from './reservation-deposits.service';
 import { PaymentLinksService } from '../payment-links/payment-links.service';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import { SettingsService } from '../settings/settings.service';
@@ -928,6 +928,19 @@ describe('ReservationDepositsService', () => {
       expect(emits.map((e) => e.name)).toContain('booking.no_show');
     });
 
+    it('paquete S6: retain_amount retiene solo esa parte como «Gastos de reserva» y el resto queda como saldo a favor', async () => {
+      const { service, tx, deposits } = build({ booking: { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' } });
+      await expect(service.decide(77, { ...base, action: 'retain', retain_amount: 100000 })).resolves.toEqual({ action: 'retain' });
+      expect(Number(tx.order_items.create.mock.calls[0][0].data.total_price)).toBe(100000);
+      expect(deposits.releaseInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ booking_id: 77, customer_id: 1, request_id: 'd-1:release' }));
+    });
+
+    it('paquete S6: sin retain_amount retiene todo, como antes (no libera nada)', async () => {
+      const { service, deposits } = build({ booking: { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' } });
+      await service.decide(77, { ...base, action: 'retain' });
+      expect(deposits.releaseInTx).not.toHaveBeenCalled();
+    });
+
     it('retain sends the paid fee order to the invoice emitter after commit', async () => {
       const { service, tx, orderFlow } = build({ booking: { id: 77, status: 'confirmed', customer_id: 1, booking_number: 'BKG-1' } });
       await service.decide(77, { ...base, action: 'retain' });
@@ -1080,5 +1093,18 @@ describe('ReservationDepositsService', () => {
       expect(block?.pending_request).toEqual({ payment_request_id: 9, amount: 400000, status: 'pending', expires_at: expires });
       expect(block?.received).toBe(0);
     });
+  });
+});
+
+describe('lateCancelRetention (paquete estaciones S6)', () => {
+  it('all (o sin regla) retiene todo lo pagado', () => {
+    expect(lateCancelRetention({ cancel_retention_mode: 'all' }, 400000)).toBe(400000);
+    expect(lateCancelRetention(null, 400000)).toBe(400000);
+  });
+
+  it('percent retiene esa parte; amount ese valor; nunca más de lo pagado', () => {
+    expect(lateCancelRetention({ cancel_retention_mode: 'percent', cancel_retention_value: 25 }, 400000)).toBe(100000);
+    expect(lateCancelRetention({ cancel_retention_mode: 'amount', cancel_retention_value: '150000.00' }, 400000)).toBe(150000);
+    expect(lateCancelRetention({ cancel_retention_mode: 'amount', cancel_retention_value: 900000 }, 400000)).toBe(400000);
   });
 });

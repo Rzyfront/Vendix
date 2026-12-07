@@ -106,13 +106,66 @@ export class StationDepositRulesDto {
   @IsIn(['none', 'optional', 'required'])
   deposit_policy?: 'none' | 'optional' | 'required';
 
-  /** Minimum deposit; required when the policy is not `none`. */
-  @ValidateIf((o: StationDepositRulesDto) => (o.deposit_policy !== undefined && o.deposit_policy !== 'none') || (o.deposit_amount !== undefined && o.deposit_amount !== null))
+  /**
+   * Minimum deposit; required when the policy is not `none` and the minimum is a fixed amount.
+   * In `percent` mode it is an optional floor.
+   */
+  @ValidateIf((o: StationDepositRulesDto) =>
+    (o.deposit_policy !== undefined && o.deposit_policy !== 'none' && o.deposit_amount_mode !== 'percent') ||
+    (o.deposit_amount !== undefined && o.deposit_amount !== null))
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
   @Max(DEPOSIT_AMOUNT_MAX)
   deposit_amount?: number | null;
+
+  /** Paquete estaciones: fixed = `deposit_amount` is the minimum; percent = `deposit_percent` of the attention base. */
+  @IsOptional()
+  @IsIn(['fixed', 'percent'])
+  deposit_amount_mode?: 'fixed' | 'percent';
+
+  /** Share of the attention base asked as the minimum deposit (percent mode). */
+  @ValidateIf((o: StationDepositRulesDto) => o.deposit_amount_mode === 'percent' || (o.deposit_percent !== undefined && o.deposit_percent !== null))
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(100)
+  deposit_percent?: number | null;
+
+  /** Paquete estaciones: false = the attention takes no consumption (only its service and time). */
+  @IsOptional()
+  @IsBoolean()
+  accumulates_consumption?: boolean;
+
+  /** Paquete estaciones: time = rental by time blocks; fixed = the block price once, whatever the time. */
+  @IsOptional()
+  @IsIn(['time', 'fixed'])
+  pricing_mode?: 'time' | 'fixed';
+
+  /** Paquete estaciones: true = never opened as a walk-in, only from a booking. */
+  @IsOptional()
+  @IsBoolean()
+  booking_only?: boolean;
+
+  /** Paquete estaciones: what a late cancellation retains: all, a percent or an amount of what was paid. */
+  @IsOptional()
+  @IsIn(['all', 'percent', 'amount'])
+  cancel_retention_mode?: 'all' | 'percent' | 'amount';
+
+  /** Percent (0.01-100) or amount retained on a late cancellation; required unless the mode is `all`. */
+  @ValidateIf((o: StationDepositRulesDto) =>
+    o.cancel_retention_mode === 'percent' || o.cancel_retention_mode === 'amount' ||
+    (o.cancel_retention_value !== undefined && o.cancel_retention_value !== null))
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(DEPOSIT_AMOUNT_MAX)
+  cancel_retention_value?: number | null;
+
+  /** Paquete estaciones: true = the rules of the station type template are applied over this station. */
+  @IsOptional()
+  @IsBoolean()
+  inherits_type_rules?: boolean;
 
   /** What happens when the consumption passes the deposit. */
   @IsOptional()
@@ -145,7 +198,7 @@ export class StationDepositRulesDto {
   @Max(2880)
   open_end_block_minutes?: number;
 
-  /** Hours before the start up to which a cancellation returns the deposit (null = admin decides). */
+  /** Hours before the start up to which a cancellation returns the deposit (null = no refund: always late). */
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -196,6 +249,43 @@ export class StationDepositRulesDto {
   @Min(0.01)
   @Max(DEPOSIT_AMOUNT_MAX)
   booking_prepay_amount?: number | null;
+}
+
+/**
+ * Paquete estaciones: rule keys a station-type template carries. A station with `inherits_type_rules`
+ * gets exactly these keys copied from the template of its type; every other column stays its own.
+ */
+export const STATION_TYPE_RULE_KEYS = [
+  'deposit_policy',
+  'deposit_amount_mode',
+  'deposit_amount',
+  'deposit_percent',
+  'deposit_exhausted_policy',
+  'leftover_policy',
+  'accumulates_consumption',
+  'pricing_mode',
+  'booking_only',
+  'rental_billing_mode',
+  'rental_charge_timing',
+  'booking_prepay_mode',
+  'booking_prepay_percent',
+  'booking_prepay_amount',
+  'hold_minutes',
+  'cancel_refund_hours',
+  'cancel_retention_mode',
+  'cancel_retention_value',
+  'booking_duration_mode',
+] as const satisfies ReadonlyArray<keyof StationDepositRulesDto>;
+
+export type StationTypeRuleKey = (typeof STATION_TYPE_RULE_KEYS)[number];
+
+export const STATION_TYPES = ['carro', 'moto', 'peluqueria', 'barberia', 'salon_belleza', 'general', 'celular', 'cava', 'cancha', 'sala', 'finca'] as const;
+
+/** Body of `PUT /store/service-stations/type-rules/:station_type`. Only the template keys are kept. */
+export class StationTypeRulesBodyDto {
+  @ValidateNested()
+  @Type(() => StationDepositRulesDto)
+  rules: StationDepositRulesDto;
 }
 
 export class CreateServiceStationDto extends StationDepositRulesDto {
