@@ -1,9 +1,10 @@
-import { Component, OnInit, inject, computed } from '@angular/core';
+import { Component, OnInit, inject, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { PrintThumbnailService } from '../../../../../shared/services/print/print-thumbnail.service';
 import { PrintFormatsFacade } from './services/print-formats.facade';
+import { DirectPrintGuideModalComponent } from '../../../../../shared/components/direct-print-guide/direct-print-guide-modal.component';
 import { PrintFormatEditorComponent } from './components/print-format-editor/print-format-editor.component';
 import { PrintFormatType, StorePrintFormatSummary } from '../../../../../core/models/print-formats.model';
 
@@ -15,7 +16,7 @@ interface CategoryGroup {
 @Component({
   selector: 'app-print-formats-hub',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent, PrintFormatEditorComponent],
+  imports: [CommonModule, FormsModule, IconComponent, PrintFormatEditorComponent, DirectPrintGuideModalComponent],
   template: `
     <div class="space-y-6">
       @if (facade.selectedFormatDetail()) {
@@ -35,6 +36,16 @@ interface CategoryGroup {
             <p class="text-xs text-text-secondary max-w-2xl">
               Configura de manera centralizada el diseño, secciones, papel y tokens de los {{ facade.formats().length }} tipos de documentos impresos en tu tienda. Activa el <strong>Print Gateway</strong> para emisión uniforme en todos los módulos.
             </p>
+            <!-- QUI-951: per-device guide to print without the browser dialog. -->
+            <button
+              type="button"
+              (click)="directPrintGuideOpen.set(true)"
+              class="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-primary-400 hover:text-primary-300 transition"
+              data-testid="open-direct-print-guide"
+            >
+              <app-icon name="monitor" [size]="14"></app-icon>
+              Imprimir sin el cuadro de impresión
+            </button>
           </div>
 
           <!-- Header Stats Banner [print-editor-dsk P6] -->
@@ -242,11 +253,17 @@ interface CategoryGroup {
         }
       }
     </div>
+
+    @if (directPrintGuideOpen()) {
+      <app-direct-print-guide-modal [(isOpen)]="directPrintGuideOpen"></app-direct-print-guide-modal>
+    }
   `,
 })
 export class PrintFormatsHubComponent implements OnInit {
   readonly facade = inject(PrintFormatsFacade);
   private readonly thumbnails = inject(PrintThumbnailService);
+
+  readonly directPrintGuideOpen = signal(false);
 
   readonly gatewayActiveCount = computed(() => {
     return this.facade.formats().filter((f) => f.gateway_enabled).length;
