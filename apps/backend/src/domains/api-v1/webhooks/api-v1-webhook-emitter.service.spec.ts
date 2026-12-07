@@ -152,6 +152,34 @@ describe('ApiV1 webhook events (isolation and duplicates)', () => {
     expect(body.data.document.emission).toBeUndefined();
   });
 
+  it('a store without live subscriptions to the event never reads the invoice', async () => {
+    const t = setup();
+    const invoiceReads = jest.spyOn(t.prisma.invoices, 'findFirst');
+    // Store 30 has no subscriptions; store 20 only has live ones to other stores' events.
+    await t.listener.onAccepted({ invoice_id: 100, store_id: 30 });
+    t.prisma.api_webhook_subscriptions.rows.push(
+      sub(7, 30, { event_types: ['document.radian_event'] }),
+      sub(8, 30, { environment: 'test' }),
+    );
+    await t.listener.onAccepted({ invoice_id: 100, store_id: 30 });
+
+    expect(invoiceReads).not.toHaveBeenCalled();
+    expect(t.deliveries()).toEqual([]);
+  });
+
+  it('a store with a live subscription to any of the events reads the invoice once', async () => {
+    const t = setup();
+    const invoiceReads = jest.spyOn(t.prisma.invoices, 'findFirst');
+    await t.listener.onRejected({ invoice_id: 100, store_id: 10 });
+
+    expect(invoiceReads).toHaveBeenCalledTimes(1);
+    expect(t.deliveries().map((d) => [d.subscription_id, d.event_type]).sort()).toEqual([
+      [1, 'document.issued'],
+      [1, 'document.rejected'],
+      [4, 'document.rejected'],
+    ]);
+  });
+
   it('never throws: a database failure is swallowed', async () => {
     const t = setup();
     t.prisma.api_webhook_subscriptions.findMany = async () => {

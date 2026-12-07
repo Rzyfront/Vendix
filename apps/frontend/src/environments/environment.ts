@@ -14,7 +14,7 @@ export const environment = {
   sectorPagesEnabled: true,
   // SEO-OPS-19: página /implementacion, aprobada por Adel (Producto y Ventas) el 17-nov-2026.
   implementationPageEnabled: true,
-  // SEO-OPS-30: comparativa de POS. Apagada hasta la revisión legal y la firma de Adel.
+  // SEO-OPS-30: comparativa de POS, publicada tras la revisión legal y la aprobación de Adel Toro el 3-dic-2026 (#1610).
   comparisonPageEnabled: true,
   // SEO-TECH-19: calculadora de margen. Apagada hasta la revisión del contador.
   marginCalculatorEnabled: false,

@@ -1,6 +1,7 @@
 /**
  * In-memory stand-in of the Prisma models `/v1` webhooks use, for specs only.
- * `where` supports equality, `null`, `{ has }`, `{ in }` and `{ lte }`. The
+ * `where` supports equality, `null`, `{ has }`, `{ hasSome }`, `{ in }` and
+ * `{ lte }`. The
  * unique `(subscription_id, event_id)` index of deliveries is enforced, as in
  * the database, so duplicate events behave like production.
  */
@@ -12,6 +13,8 @@ function matches(row: Row, where: Row = {}): boolean {
     if (cond === null) return v === null || v === undefined;
     if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
       if ('has' in cond) return Array.isArray(v) && v.includes(cond.has);
+      if ('hasSome' in cond)
+        return Array.isArray(v) && (cond.hasSome as unknown[]).some((t) => v.includes(t));
       if ('in' in cond) return (cond.in as unknown[]).includes(v);
       if ('lte' in cond) return v <= cond.lte;
     }

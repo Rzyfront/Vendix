@@ -37,8 +37,9 @@ const V1_TYPES = Object.values(V1_DOCUMENT_TYPES) as invoice_type_enum[];
  * (sales invoice, credit/debit notes, support document and adjustment note),
  * of any origin (panel, POS, API).
  *
- * The document is re-read from the database with the store of the signal:
- * the payload is always the public `V1Document`, never the internal event.
+ * The document is re-read from the database with the store of the signal,
+ * only when the store has a live subscription to one of the events: the
+ * payload is always the public `V1Document`, never the internal event.
  * Errors are logged and swallowed: a webhook never fails an emission.
  */
 @Injectable()
@@ -93,6 +94,8 @@ export class ApiV1WebhookEventsListener {
       const store_id = Number(signal?.store_id);
       const invoice_id = Number(signal?.invoice_id);
       if (!Number.isInteger(store_id) || !Number.isInteger(invoice_id)) return;
+      // Most stores never subscribe: skip the document read for them.
+      if (!(await this.emitter.hasSubscribers(store_id, 'live', types))) return;
       const row = await this.prisma.withoutScope().invoices.findFirst({
         where: { id: invoice_id, store_id, invoice_type: { in: V1_TYPES } },
       });

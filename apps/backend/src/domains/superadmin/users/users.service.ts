@@ -372,8 +372,12 @@ export class UsersService {
       return this.deactivateUser(id);
     }
 
-    await this.prisma.users.delete({
-      where: { id },
+    // Plant access (`manufacturing_plant_users`, FK RESTRICT to users) is a
+    // grant of this user only: it goes away with the user instead of blocking
+    // the delete.
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.manufacturing_plant_users.deleteMany({ where: { user_id: id } });
+      await tx.users.delete({ where: { id } });
     });
 
     return { message: 'User deleted successfully' };
