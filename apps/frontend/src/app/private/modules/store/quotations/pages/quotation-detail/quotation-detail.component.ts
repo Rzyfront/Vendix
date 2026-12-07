@@ -23,6 +23,7 @@ import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ContractsService } from '../../../contracts/services/contracts.service';
+import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 
 const STATUS_LABELS: Record<QuotationStatus, string> = {
   draft: 'Borrador',
@@ -855,7 +856,7 @@ export class QuotationDetailComponent {
           this.loading.set(false);
         },
         error: (err) => {
-          this.toastService.error(err.message || 'Error al cargar la cotización');
+          this.toastService.error(extractApiError(err).message ?? 'Error al cargar la cotización');
           this.loading.set(false);
         },
       });

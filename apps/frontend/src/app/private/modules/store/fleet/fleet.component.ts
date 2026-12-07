@@ -13,6 +13,7 @@ import {
   CreateVehicleDto,
   VehicleListQuery,
 } from './interfaces/vehicle.interface';
+import { extractApiError } from '../../../../shared/utils/http-error.util';
 
 @Component({
   selector: 'app-fleet',
@@ -120,7 +121,7 @@ export class FleetComponent {
           this.loading.set(false);
         },
         error: (error) => {
-          this.toastService.error(error?.message || 'Error al cargar los vehículos');
+          this.toastService.error(extractApiError(error).message ?? 'Error al cargar los vehículos');
           this.loading.set(false);
         },
       });
@@ -199,7 +200,7 @@ export class FleetComponent {
             `El formulario tiene ${validationErrors.length} error(es). Revísalos en el modal.`,
           );
         } else {
-          this.toastService.error(error?.message || 'Error al guardar el vehículo');
+          this.toastService.error(extractApiError(error).message ?? 'Error al guardar el vehículo');
         }
       },
     });
@@ -224,7 +225,7 @@ export class FleetComponent {
           this.loadVehicles();
         },
         error: (error) => {
-          this.toastService.error(error?.message || 'Error al eliminar el vehículo');
+          this.toastService.error(extractApiError(error).message ?? 'Error al eliminar el vehículo');
         },
       });
   }
