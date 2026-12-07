@@ -565,6 +565,17 @@ export function getDefaultStoreSettings(): StoreSettings {
         { minutes_before: 1440, enabled: true, notify_staff: true, notify_customer: true },
         { minutes_before: 120, enabled: true, notify_staff: true, notify_customer: false },
       ],
+      cancellation_policy: {
+        mode: 'refund_all',
+        percent: null,
+        fixed_amount: null,
+        tax_category_id: null,
+        refund_destination: 'original_payment',
+        retain_within_hours: null,
+        show_on_ticket: false,
+        show_online: false,
+        customer_notice: null,
+      },
     },
 
     // Adiciones de producto - apagadas por defecto. `allow_online` (QUI-1005)

@@ -15,6 +15,10 @@ import { IDocumentDataProvider } from '../interfaces/document-data-provider.inte
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
+import {
+  describeCancellationPolicy,
+  readCancellationPolicy,
+} from '../../orders/order-flow/scheduled-order-retention/retention.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -108,6 +112,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
             },
           },
         },
+        // QUI-1015 — solo para saber si es un pedido programado.
+        fulfillment_schedule: { select: { id: true } },
         // CP-print-token-flow A.1 — dirección del cliente para el ticket.
         // `take: 1` sobre la relación vigente (misma forma que
         // `stores.addresses` arriba); sin direcciones el array queda vacío.
@@ -1317,6 +1323,15 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // del TOTAL. `overrideWithInvoiceSnapshot` la mueve debajo si hay factura.
     const tip = Number((order as any).tip_amount || 0);
 
+    // QUI-1015 — política de cancelación del anticipo: solo en pedidos
+    // programados y si la tienda activó `show_on_ticket`. Por defecto nada.
+    const scheduledSettings = (store.store_settings?.settings as any)?.scheduled_orders;
+    const cancellationPolicy = readCancellationPolicy(scheduledSettings);
+    const cancellationPolicyText =
+      (order as any).fulfillment_schedule && cancellationPolicy.show_on_ticket
+        ? describeCancellationPolicy(cancellationPolicy)
+        : null;
+
     // Propina SUGERIDA (informativa): sólo sin propina real y con política
     // `pos.tips.suggested_*`. Base = productos brutos (subtotal + IVA), igual
     // que order-flow; no entra en `grand_total`.
@@ -1412,6 +1427,9 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           : {}),
         // Leyenda no fiscal fija (el validador la exige en `pos_sale_ticket`).
         non_fiscal_disclaimer: NON_FISCAL_DISCLAIMER,
+        // QUI-1015 — política de cancelación del anticipo (pedido programado y
+        // `show_on_ticket` activo); sin ambos la clave no existe.
+        ...(cancellationPolicyText ? { cancellation_policy_text: cancellationPolicyText } : {}),
         // QUI-737 (B.4) — alias de venta rápida ("Mesa 5"). Va en la CABECERA
         // junto al número de orden, NO bajo el bloque "Datos del Cliente"
         // (`customer`): el alias no es un cliente formal y no debe leerse como

@@ -13,8 +13,10 @@ import {
   UseGuards,
   Req,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { OrderFlowService } from './order-flow.service';
+import { ScheduledOrderRetentionService } from './scheduled-order-retention/scheduled-order-retention.service';
 import { RefundFlowService } from './services/refund-flow.service';
 import { RefundCoverageService } from './services/refund-coverage.service';
 import { RefundMethodsService } from './services/refund-methods.service';
@@ -70,6 +72,12 @@ export class OrderFlowController {
     // directly via the store-scoped prisma. The query is single-row, scoped
     // to the store already in context.
     private readonly prisma: StorePrismaService,
+    // QUI-1015 — retention of the advance of a scheduled order on cancel.
+    // `@Optional()` + trailing so manual constructions in older specs keep
+    // compiling; in prod it always resolves (OrderFlowModule provider) and
+    // without it `cancel` is exactly the plain cancellation.
+    @Optional()
+    private readonly scheduledOrderRetention?: ScheduledOrderRetentionService,
   ) {}
 
   @Get('transitions')
@@ -512,14 +520,32 @@ export class OrderFlowController {
     );
   }
 
+  // QUI-1015 — what the store policy would keep from the advance of a scheduled
+  // order if it were cancelled now (the cancel modal reads it).
+  @Get('cancellation-preview')
+  @Permissions('store:orders:order_flow:create')
+  async cancellationPreview(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const preview = await this.scheduledOrderRetention!.preview(
+      orderId,
+      req.user as any,
+    );
+    return this.responseService.success(preview);
+  }
+
   @Post('cancel')
   @Permissions('store:orders:order_flow:create')
   @HttpCode(HttpStatus.OK)
   async cancelOrder(
     @Param('orderId', ParseIntPipe) orderId: number,
     @Body() dto: CancelOrderDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const order = await this.orderFlowService.cancelOrder(orderId, dto);
+    const order = this.scheduledOrderRetention
+      ? await this.scheduledOrderRetention.cancel(orderId, dto, req?.user as any)
+      : await this.orderFlowService.cancelOrder(orderId, dto);
     return this.responseService.success(order, 'Order cancelled successfully');
   }
 

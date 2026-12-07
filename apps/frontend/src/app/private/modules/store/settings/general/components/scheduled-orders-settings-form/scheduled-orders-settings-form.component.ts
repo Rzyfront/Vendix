@@ -20,13 +20,20 @@ import {
   ToastService,
 } from '../../../../../../../shared/components/index';
 import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
-import { SelectorComponent } from '../../../../../../../shared/components/selector/selector.component';
+import {
+  SelectorComponent,
+  SelectorOption,
+} from '../../../../../../../shared/components/selector/selector.component';
 import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
 import {
   ProductOptionsSettings,
+  ScheduledOrderCancellationMode,
+  ScheduledOrderCancellationPolicy,
   ScheduledOrderReminderRule,
   ScheduledOrdersSettings,
 } from '../../../../../../../core/models/store-settings.interface';
+import { ShippingMethodsService } from '../../../shipping/services/shipping-methods.service';
+import { ShippingRateTaxOptions } from '../../../shipping/interfaces/shipping-zones.interface';
 import { extractApiErrorMessage } from '../../../../../../../core/utils';
 import {
   FulfillmentException,
@@ -54,6 +61,31 @@ const DEFAULT_SETTINGS: ScheduledOrdersPayload = {
   max_days_ahead: 60,
   reminders: [],
 };
+
+/** QUI-1015 — devolver todo = comportamiento de siempre. */
+const DEFAULT_CANCELLATION_POLICY: ScheduledOrderCancellationPolicy = {
+  mode: 'refund_all',
+  percent: null,
+  fixed_amount: null,
+  tax_category_id: null,
+  refund_destination: 'original_payment',
+  retain_within_hours: null,
+  show_on_ticket: false,
+  show_online: false,
+  customer_notice: null,
+};
+
+const REFUND_DESTINATION_OPTIONS: SelectorOption[] = [
+  { value: 'original_payment', label: 'Devolver al cliente por el medio con el que pagó' },
+  { value: 'store_credit', label: 'Dejar como saldo a favor del cliente' },
+];
+
+const CANCELLATION_MODE_OPTIONS: SelectorOption[] = [
+  { value: 'refund_all', label: 'Devolver todo el anticipo' },
+  { value: 'retain_percent', label: 'Retener un porcentaje' },
+  { value: 'retain_fixed', label: 'Retener un valor fijo' },
+  { value: 'retain_all', label: 'Retener todo el anticipo' },
+];
 
 const DEFAULT_REMINDERS: ScheduledOrderReminderRule[] = [
   { minutes_before: 1440, enabled: true, notify_staff: true, notify_customer: true },
@@ -121,6 +153,7 @@ export function shortTime(time: string): string {
 export class ScheduledOrdersSettingsForm {
   private readonly exceptionsService = inject(ScheduledOrderExceptionsService);
   private readonly toast = inject(ToastService);
+  private readonly shippingService = inject(ShippingMethodsService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly settings = input<ScheduledOrdersSettings | undefined>();
@@ -138,6 +171,42 @@ export class ScheduledOrdersSettingsForm {
     };
     delete merged.fulfillment_types;
     return merged as ScheduledOrdersPayload;
+  });
+
+  /** QUI-1015 — política de cancelación; guardados viejos sin la clave leen `refund_all`. */
+  readonly cancellationPolicy = computed<ScheduledOrderCancellationPolicy>(() => ({
+    ...DEFAULT_CANCELLATION_POLICY,
+    ...(this.settings()?.cancellation_policy ?? {}),
+  }));
+  readonly cancellationModeOptions = CANCELLATION_MODE_OPTIONS;
+  readonly refundDestinationOptions = REFUND_DESTINATION_OPTIONS;
+  readonly retainsAdvance = computed(() => this.cancellationPolicy().mode !== 'refund_all');
+  /** La política cambia algo para el cliente: retiene o deja saldo a favor. */
+  readonly policyActive = computed(
+    () => this.retainsAdvance() || this.cancellationPolicy().refund_destination === 'store_credit',
+  );
+
+  private readonly taxOptions = signal<ShippingRateTaxOptions | null>(null);
+  readonly taxLoading = signal(false);
+  readonly taxSelectorOptions = computed<SelectorOption[]>(() => {
+    // `SelectorOption.value` no admite null en su tipo; el selector compara por identidad.
+    const options: SelectorOption[] = [{ value: null as unknown as number, label: 'Sin impuesto' }];
+    const categories = this.taxOptions()?.categories ?? [];
+    for (const c of categories) {
+      const taxLabel = this.shippingService.getRateTaxLabel(c);
+      const base = taxLabel ? `${c.name} (${taxLabel})` : c.name;
+      options.push({
+        value: c.id,
+        label: c.eligible ? base : `${base} — ${c.reason || 'No disponible'}`,
+        disabled: !c.eligible,
+        description: c.eligible ? undefined : c.reason,
+      });
+    }
+    const current = this.cancellationPolicy().tax_category_id;
+    if (current && !categories.some((c) => c.id === current)) {
+      options.push({ value: current, label: `Impuesto #${current}` });
+    }
+    return options;
   });
 
   /** Días con la tarjeta desplegada (por defecto todas plegadas). */
@@ -159,6 +228,10 @@ export class ScheduledOrdersSettingsForm {
 
   constructor() {
     // Carga perezosa: solo cuando el ajuste está activo y una sola vez.
+    // Los impuestos solo se piden cuando la política retiene algo.
+    effect(() => {
+      if (this.value().enabled && this.retainsAdvance()) this.loadTaxOptions();
+    });
     effect(() => {
       if (this.value().enabled && !this.exceptionsLoaded()) {
         this.exceptionsLoaded.set(true);
@@ -171,6 +244,90 @@ export class ScheduledOrdersSettingsForm {
 
   private emit(patch: Partial<ScheduledOrdersPayload>): void {
     this.settingsChange.emit({ ...this.value(), ...patch });
+  }
+
+  private loadTaxOptions(): void {
+    if (this.taxOptions() || this.taxLoading()) return;
+    this.taxLoading.set(true);
+    this.shippingService
+      .getRateTaxOptions()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (options) => {
+          this.taxOptions.set(options);
+          this.taxLoading.set(false);
+        },
+        error: () => this.taxLoading.set(false),
+      });
+  }
+
+  private emitPolicy(patch: Partial<ScheduledOrderCancellationPolicy>): void {
+    this.emit({ cancellation_policy: { ...this.cancellationPolicy(), ...patch } });
+  }
+
+  onCancellationModeChange(raw: unknown): void {
+    const mode = raw as ScheduledOrderCancellationMode;
+    if (!CANCELLATION_MODE_OPTIONS.some((o) => o.value === mode)) return;
+    // Los campos que el modo no usa se limpian para no guardar valores huérfanos.
+    // El ajuste se guarda en cada cambio: el modo nuevo arranca en 0 (válido)
+    // hasta que se escriba el valor, en vez de un vacío que el servidor rechaza.
+    this.emitPolicy({
+      mode,
+      percent: mode === 'retain_percent' ? (this.cancellationPolicy().percent ?? 0) : null,
+      fixed_amount: mode === 'retain_fixed' ? (this.cancellationPolicy().fixed_amount ?? 0) : null,
+      tax_category_id: mode === 'refund_all' ? null : this.cancellationPolicy().tax_category_id,
+    });
+  }
+
+  onCancellationPercentChange(raw: unknown): void {
+    const text = String(raw ?? '').trim();
+    if (text === '') {
+      this.emitPolicy({ percent: 0 });
+      return;
+    }
+    const n = Number(text);
+    if (Number.isFinite(n) && n >= 0 && n <= 100) {
+      this.emitPolicy({ percent: Math.round(n * 100) / 100 });
+    }
+  }
+
+  onCancellationFixedChange(raw: unknown): void {
+    if (raw === null || raw === '' || raw === undefined) {
+      this.emitPolicy({ fixed_amount: 0 });
+      return;
+    }
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) this.emitPolicy({ fixed_amount: n });
+  }
+
+  onRefundDestinationChange(raw: unknown): void {
+    if (raw !== 'original_payment' && raw !== 'store_credit') return;
+    this.emitPolicy({ refund_destination: raw });
+  }
+
+  /** Vacío = sin regla de horas (retiene siempre); entero entre 1 y 720. */
+  onRetainWithinHoursChange(raw: unknown): void {
+    const text = String(raw ?? '').trim();
+    if (text === '') {
+      this.emitPolicy({ retain_within_hours: null });
+      return;
+    }
+    const n = Number(text);
+    if (Number.isInteger(n) && n >= 1 && n <= 720) this.emitPolicy({ retain_within_hours: n });
+  }
+
+  onPolicyFlagChange(key: 'show_on_ticket' | 'show_online', value: boolean): void {
+    this.emitPolicy({ [key]: !!value });
+  }
+
+  onCustomerNoticeChange(raw: unknown): void {
+    const text = String(raw ?? '').slice(0, 500);
+    this.emitPolicy({ customer_notice: text.trim() ? text : null });
+  }
+
+  onCancellationTaxChange(raw: unknown): void {
+    const n = raw === null || raw === '' || raw === undefined ? null : Number(raw);
+    this.emitPolicy({ tax_category_id: n !== null && Number.isFinite(n) ? n : null });
   }
 
   onEnabledChange(enabled: boolean): void {

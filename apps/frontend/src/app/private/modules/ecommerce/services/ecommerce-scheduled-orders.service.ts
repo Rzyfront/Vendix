@@ -72,4 +72,25 @@ export class EcommerceScheduledOrdersService {
         catchError(() => of(null)),
       );
   }
+
+  /**
+   * Política de cancelación del anticipo (QUI-1015). `null` si la tienda no la
+   * muestra en línea o si falla la carga: el checkout queda como siempre.
+   */
+  getCancellationPolicyText(): Observable<string | null> {
+    return this.http
+      .get<
+        | { data?: { cancellation_policy_text?: string | null } }
+        | { cancellation_policy_text?: string | null }
+      >(`${this.api_url}/cancellation-policy`, { headers: this.headers() })
+      .pipe(
+        map((res) => {
+          const body = 'data' in res && res.data ? res.data : res;
+          const text = (body as { cancellation_policy_text?: string | null })
+            .cancellation_policy_text;
+          return typeof text === 'string' && text.trim() ? text.trim() : null;
+        }),
+        catchError(() => of(null)),
+      );
+  }
 }

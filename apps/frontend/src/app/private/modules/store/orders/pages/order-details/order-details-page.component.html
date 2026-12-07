@@ -4666,6 +4666,13 @@
           </div>
         }
 
+        @if (showCancelModal() && orderId) {
+          <app-order-cancel-retention
+            [orderId]="orderId"
+            (stateChange)="cancelRetention.set($event)"
+          />
+        }
+
         <div>
           <label class="block text-sm font-bold text-gray-700 mb-1.5"
             >Razón de cancelación *</label

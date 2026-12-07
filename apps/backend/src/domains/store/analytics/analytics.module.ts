@@ -12,6 +12,7 @@ import { PurchasesAnalyticsService } from './services/purchases-analytics.servic
 import { ReviewsAnalyticsService } from './services/reviews-analytics.service';
 import { DispatchAnalyticsService } from './services/dispatch-analytics.service';
 import { SalesDimensionAnalyticsService } from './services/sales-dimension-analytics.service';
+import { ReservationFeesAnalyticsService } from './services/reservation-fees-analytics.service';
 import { PaymentsAnalyticsService } from './services/payments-analytics.service';
 import { PaymentsAnalyticsController } from './payments-analytics.controller';
 import { SupportDocumentsReportService } from './services/support-documents-report.service';
@@ -42,6 +43,7 @@ import { PrismaModule } from '../../../prisma/prisma.module';
     PaymentsAnalyticsService,
     SupportDocumentsReportService,
     SalesDimensionAnalyticsService,
+    ReservationFeesAnalyticsService,
     FinancialAnalyticsCacheInvalidationListener,
   ],
   exports: [

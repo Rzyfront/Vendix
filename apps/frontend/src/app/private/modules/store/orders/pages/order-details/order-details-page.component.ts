@@ -201,6 +201,10 @@ import {
   BadgeComponent,
   type BadgeVariant,
 } from '../../../../../../shared/components/badge/badge.component';
+import {
+  CancelRetentionState,
+  OrderCancelRetentionComponent,
+} from '../../components/order-cancel-retention/order-cancel-retention.component';
 import { ScheduledFulfillmentNoticeComponent } from '../../components/scheduled-fulfillment-notice/scheduled-fulfillment-notice.component';
 import { ScheduleExistingOrderModalComponent } from '../../../scheduled-orders/components/schedule-existing-order-modal/schedule-existing-order-modal.component';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
@@ -1382,6 +1386,7 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
     BadgeComponent,
     ScheduledFulfillmentNoticeComponent,
     ScheduleExistingOrderModalComponent,
+    OrderCancelRetentionComponent,
     TooltipComponent,
     CdkConnectedOverlay,
     CdkOverlayOrigin,
@@ -5166,14 +5171,18 @@ export class OrderDetailsPageComponent {
     'reuse',
   );
 
+  /** QUI-1015 — último estado del bloque de retención del anticipo (vacío si no aplica). */
+  readonly cancelRetention = signal<CancelRetentionState | null>(null);
+
   /**
    * Gate del botón confirmar (además de `cancelForm.invalid`, que el
-   * template sigue leyendo directo como hoy): procesamiento en vuelo
-   * o decisión obligatoria sin elegir.
+   * template sigue leyendo directo como hoy): procesamiento en vuelo,
+   * decisión obligatoria sin elegir o retención del anticipo inválida.
    */
   readonly cancelConfirmBlocked = computed<boolean>(
     () =>
       this.isProcessingAction() ||
+      this.cancelRetention()?.valid === false ||
       (this.cancelRequiresDisposition() &&
         this.cancelKitchenDisposition() === null),
   );
@@ -5190,6 +5199,7 @@ export class OrderDetailsPageComponent {
       return;
     }
     this.cancelForm.reset();
+    this.cancelRetention.set(null);
     this.cancelKitchenDisposition.set('reuse');
     // Liberar is always preselected; the suggestion is only shown as a hint.
     this.cancelProductionDisposition.set('release');
@@ -5234,9 +5244,21 @@ export class OrderDetailsPageComponent {
       ...(disposition != null ? { kitchenDisposition: disposition } : {}),
       ...(productionDispositions.length > 0 ? { productionDispositions } : {}),
       ...(productionDisposition != null ? { productionDisposition } : {}),
+      ...this.cancelRetentionBody(),
     } as FlowCancelOrderDto;
 
     this.sendCancellation(payload);
+  }
+
+  /** QUI-1015 — solo viaja cuando la vista previa aplica; sin ella el body es el de siempre. */
+  private cancelRetentionBody(): Partial<FlowCancelOrderDto> {
+    const r = this.cancelRetention();
+    if (!r?.applies || r.retention_amount == null) return {};
+    return {
+      retention_amount: r.retention_amount,
+      ...(r.retention_reason ? { retention_reason: r.retention_reason } : {}),
+      ...(r.refund_destination ? { refund_destination: r.refund_destination } : {}),
+    };
   }
 
   private sendCancellation(payload: FlowCancelOrderDto): void {
@@ -5257,6 +5279,23 @@ export class OrderDetailsPageComponent {
           );
           // S1 — the sale is cancelled but what was produced could not be adjusted.
           // It names the production order to adjust: long enough to read it.
+          const retention = result?.retention;
+          const credit = retention?.store_credit_amount ?? 0;
+          if (retention && (retention.amount > 0 || credit > 0)) {
+            const parts: string[] = [];
+            if (retention.amount > 0) {
+              parts.push(
+                `Se retuvieron ${this.currencyService.format(retention.amount)} como gastos de reserva (orden ${retention.fee_order_number})`,
+              );
+            }
+            if (credit > 0) {
+              parts.push(`${this.currencyService.format(credit)} quedan como saldo a favor del cliente`);
+            }
+            const refunded = Math.max(0, retention.refund_amount - credit);
+            parts.push(`se devuelven ${this.currencyService.format(refunded)}`);
+            const message = parts.join(', ');
+            this.toastService.success(`${message.charAt(0).toUpperCase()}${message.slice(1)}.`, undefined, 10000);
+          }
           for (const warning of result?.warnings ?? []) {
             this.toastService.warning(warning, undefined, 10000);
           }

@@ -8,6 +8,10 @@ import {
 } from '../../../common/utils/store-timezone.util';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
 import { industryAllowsKey } from '../../../common/access/module-industries';
+import {
+  describeCancellationPolicy,
+  readCancellationPolicy,
+} from '../orders/order-flow/scheduled-order-retention/retention.util';
 import { ScheduledOrdersSettings } from '../settings/interfaces/store-settings.interface';
 
 /** Estados que ocupan cupo. `cancelled` libera la franja. */
@@ -235,6 +239,18 @@ export class FulfillmentAvailabilityService {
       throw new VendixHttpException(ErrorCodes.SCHED_DISABLED);
     }
     return config;
+  }
+
+  /**
+   * QUI-1015 — texto de la política de cancelación del anticipo para la tienda
+   * en línea. `null` salvo que la tienda active `show_online` y la política
+   * cambie algo para el cliente. Endpoint aparte: `availability` devuelve un
+   * arreglo y cambiar su forma rompería a sus consumidores.
+   */
+  async getCancellationPolicyText(store_id: number): Promise<string | null> {
+    const config = await this.getEnabledConfig(store_id);
+    const policy = readCancellationPolicy(config);
+    return policy.show_online ? describeCancellationPolicy(policy) : null;
   }
 
   async getAvailability(

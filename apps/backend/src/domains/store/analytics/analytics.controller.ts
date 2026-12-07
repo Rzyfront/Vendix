@@ -8,6 +8,7 @@ import {
   calculateLowStockTotals,
   toMovementExportSheetRows,
 } from './services/inventory-analytics.service';
+import { ReservationFeesAnalyticsService } from './services/reservation-fees-analytics.service';
 import { ProductsAnalyticsService } from './services/products-analytics.service';
 import { OverviewAnalyticsService } from './services/overview-analytics.service';
 import { CustomersAnalyticsService } from './services/customers-analytics.service';
@@ -76,6 +77,7 @@ export class AnalyticsController {
     private readonly sales_dimension_analytics_service: SalesDimensionAnalyticsService,
     private readonly response_service: ResponseService,
     private readonly prisma: StorePrismaService,
+    private readonly reservation_fees_analytics_service: ReservationFeesAnalyticsService,
   ) {}
 
   // ==================== REPORT EMISSION HELPERS ====================
@@ -215,6 +217,48 @@ export class AnalyticsController {
       result.meta.pagination.page,
       result.meta.pagination.limit,
     );
+  }
+
+  @Get('sales/reservation-fees')
+  @Permissions('store:analytics:read')
+  async getReservationFeesRetained(@Query() query: SalesAnalyticsQueryDto) {
+    const report =
+      await this.reservation_fees_analytics_service.getRetainedFees(query);
+    return this.response_service.success(report.rows);
+  }
+
+  @Get('sales/reservation-fees/export')
+  @Permissions('store:analytics:read')
+  async exportReservationFeesRetained(
+    @Query() query: SalesAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const report =
+      await this.reservation_fees_analytics_service.getRetainedFees(query);
+
+    const columns: ReportColumn[] = [
+      { key: 'created_at', header: 'Fecha', type: 'datetime' },
+      { key: 'order_number', header: 'Nº Gastos de reserva', type: 'text' },
+      { key: 'source_order_number', header: 'Pedido cancelado', type: 'text' },
+      { key: 'customer_name', header: 'Cliente', type: 'text' },
+      { key: 'subtotal', header: 'Base', type: 'currency' },
+      { key: 'tax', header: 'Impuesto', type: 'currency' },
+      { key: 'total_retained', header: 'Total retenido', type: 'currency' },
+      { key: 'payment_method', header: 'Medio de pago', type: 'text' },
+      { key: 'suggested', header: 'Sugerido', type: 'currency' },
+      { key: 'adjusted', header: 'Ajustado', type: 'text' },
+      { key: 'reason', header: 'Motivo', type: 'text' },
+      { key: 'store_credit', header: 'Saldo a favor', type: 'currency' },
+      { key: 'refunded', header: 'Devuelto', type: 'currency' },
+    ];
+
+    await this.emitReport(res, 'gastos_de_reserva_retenidos', tz, [
+      this.toSheet('Gastos de reserva', columns, report.rows, tz, {
+        total_retained: report.summary.total_retained,
+        tax: report.summary.tax,
+      }),
+    ]);
   }
 
   @Get('sales/by-channel')

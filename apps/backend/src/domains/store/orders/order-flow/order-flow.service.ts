@@ -9444,6 +9444,30 @@ export class OrderFlowService {
    * the whole transaction is rolled back and a 400 is returned listing the
    * missing products. The cancelled payments are left as-is (audit trail).
    */
+  private async assertNoLiveRetentionFeeOrder(
+    tx: Prisma.TransactionClient,
+    internalNotes: string | null,
+  ): Promise<void> {
+    let retention: { fee_order_id?: unknown; fee_order_number?: unknown } | undefined;
+    try {
+      retention = internalNotes ? JSON.parse(internalNotes)?._flow_metadata?.retention : undefined;
+    } catch {
+      return;
+    }
+    const feeOrderId = Number(retention?.fee_order_id);
+    if (!Number.isInteger(feeOrderId) || feeOrderId <= 0) return;
+    const feeOrder = await tx.orders.findFirst({
+      where: { id: feeOrderId },
+      select: { id: true, state: true },
+    });
+    if (!feeOrder || ['cancelled', 'refunded'].includes(feeOrder.state as string)) return;
+    throw new VendixHttpException(
+      ErrorCodes.SCHED_RETENTION_REACTIVATE_BLOCKED,
+      undefined,
+      { fee_order_id: feeOrderId, fee_order_number: retention?.fee_order_number ?? null },
+    );
+  }
+
   async reactivateOrder(orderId: number, dto: ReactivateOrderDto) {
     const ALLOWED_TARGET_STATES: OrderState[] = [
       'created',
@@ -9523,6 +9547,11 @@ export class OrderFlowService {
           // Not JSON (e.g. job-cancelled orders): keep fallback 'pending_payment'.
         }
       }
+
+      // QUI-1015 — a cancellation that retained part of the advance left a paid
+      // and invoiced `GR-<id>` order. Reactivating while it is alive would charge
+      // the customer the reservation fee AND the order: void it first.
+      await this.assertNoLiveRetentionFeeOrder(tx, order.internal_notes);
 
       // 4. Re-reserve stock (BLOCKING).
       const missing: { product_id: number; product_name: string; available: number; required: number }[] = [];
