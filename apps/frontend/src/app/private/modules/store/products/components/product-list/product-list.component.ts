@@ -61,6 +61,11 @@ import {
   USAGE_NATURE_ORDER,
   USAGE_NATURE_TAB_LABELS,
 } from '../../utils/usage-nature.util';
+import {
+  carriesCost,
+  formatUnitCost,
+  resolveUnitCost,
+} from '../../utils/unit-cost.util';
 
 // Import styles
 import './product-list.component.css';
@@ -146,6 +151,18 @@ export class ProductListComponent {
       ...p,
       usage_nature_effective: effectiveUsageNature(p),
     })),
+  );
+
+  /**
+   * QUI-1007 — El costo se muestra en las pestañas donde viven los insumos
+   * (Todos · Insumos · Uso interno); Venta queda como estaba. Y solo si la
+   * respuesta trae `cost_price`: el backend se lo quita a quien no debe ver
+   * dinero (rol cocina, ADR-10), así que la UI no repite la regla de roles.
+   */
+  readonly showCost = computed(
+    () =>
+      this.activeNature() !== 'sale' &&
+      this.products().some((p) => carriesCost(p)),
   );
 
   readonly refresh = output<void>();
@@ -288,7 +305,7 @@ export class ProductListComponent {
   });
 
   // Table configuration
-  tableColumns: TableColumn[] = [
+  private readonly baseTableColumns: TableColumn[] = [
     {
       key: 'image_url',
       label: '', // Empty label for symmetry
@@ -392,6 +409,29 @@ export class ProductListComponent {
     },
   ];
 
+  /** QUI-1007 — costo por la unidad del producto (insumo en g → "$ 20 / g"). */
+  private readonly costColumn: TableColumn = {
+    key: 'cost_price',
+    label: 'Costo',
+    sortable: false,
+    width: '110px',
+    align: 'right',
+    priority: 2,
+    transform: (_value: unknown, item?: Product) => this.formatListCost(item),
+  };
+
+  /** Columnas de la pestaña activa: el costo va justo después del precio. */
+  readonly tableColumns = computed<TableColumn[]>(() => {
+    if (!this.showCost()) return this.baseTableColumns;
+    const at =
+      this.baseTableColumns.findIndex((c) => c.key === 'base_price') + 1;
+    return [
+      ...this.baseTableColumns.slice(0, at),
+      this.costColumn,
+      ...this.baseTableColumns.slice(at),
+    ];
+  });
+
   tableActions: TableAction[] = [
     {
       label: 'Editar',
@@ -421,7 +461,7 @@ export class ProductListComponent {
   ];
 
   // Card Config
-  cardConfig: ItemListCardConfig = {
+  private readonly baseCardConfig: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'brand',
     subtitleTransform: (item: any) => item?.brand?.name || '-',
@@ -458,6 +498,24 @@ export class ProductListComponent {
       },
     ],
   };
+
+  /** Tarjeta móvil: el costo se suma a los detalles donde se muestra. */
+  readonly cardConfig = computed<ItemListCardConfig>(() =>
+    this.showCost()
+      ? {
+          ...this.baseCardConfig,
+          detailKeys: [
+            ...(this.baseCardConfig.detailKeys ?? []),
+            {
+              key: 'cost_price',
+              label: 'Costo',
+              transform: (_value: unknown, item?: Product) =>
+                this.formatListCost(item),
+            },
+          ],
+        }
+      : this.baseCardConfig,
+  );
 
   constructor() {
     effect(() => {
@@ -657,6 +715,16 @@ export class ProductListComponent {
       return FREE_SERVICE_LABEL;
     }
     return this.formatCurrency(value);
+  }
+
+  /** QUI-1007: "$ 20 / g"; «—» cuando el producto no tiene costo registrado. */
+  formatListCost(item?: Product): string {
+    const cost = resolveUnitCost(item);
+    return cost
+      ? formatUnitCost(cost, (amount, decimals) =>
+          this.currencyService.format(amount, decimals),
+        )
+      : '—';
   }
 
   getEmptyStateTitle(): string {

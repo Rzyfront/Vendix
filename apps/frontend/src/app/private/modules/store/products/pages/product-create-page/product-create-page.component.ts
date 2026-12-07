@@ -210,6 +210,12 @@ import {
   USAGE_NATURE_LABELS,
   USAGE_NATURE_ORDER,
 } from '../../utils/usage-nature.util';
+import {
+  carriesCost,
+  costPerPurchaseUnit,
+  formatUnitCost,
+  resolveUnitCost,
+} from '../../utils/unit-cost.util';
 
 interface VariantAttribute {
   name: string;
@@ -1672,6 +1678,62 @@ export class ProductCreatePageComponent {
   readonly lodgingUnitType = signal<{ id: number; name: string } | null>(null);
   readonly onlinePurchaseProduct = signal<Product | null>(null);
   readonly isGeneratingOnlinePurchaseLink = signal(false);
+  /**
+   * QUI-1007 — Producto tal como llegó del servidor: fuente del costo que se
+   * muestra en la ficha del insumo. Se lee lo PERSISTIDO y no el formulario,
+   * porque el costo se guardó por la unidad de stock con la que llegó, y
+   * cambiar la unidad en pantalla no lo convierte.
+   */
+  private readonly loadedCostSource = signal<Product | null>(null);
+
+  /**
+   * QUI-1007 — Costo registrado del insumo, en modo lectura. La sección
+   * «Precios y Rentabilidad» se oculta en insumos (no se venden) y con ella se
+   * escondía su costo. `null` = no se muestra: creación, o respuesta sin
+   * `cost_price` (el backend se lo quita a quien no debe ver dinero, ADR-10).
+   * `perUnit` null = el insumo aún no tiene costo registrado.
+   */
+  readonly ingredientCost = computed<{
+    perUnit: string | null;
+    purchaseEquivalent: string | null;
+  } | null>(() => {
+    const product = this.loadedCostSource();
+    if (!product || !carriesCost(product)) return null;
+    const opts = this.uomOptions();
+    const stockUom = opts.find((u) => u.id === Number(product.stock_uom_id ?? 0));
+    const purchaseUom = opts.find(
+      (u) => u.id === Number(product.purchase_uom_id ?? 0),
+    );
+    const cost = resolveUnitCost({
+      cost_price: product.cost_price,
+      price_unit_quantity: product.price_unit_quantity,
+      stock_uom: stockUom ? { code: stockUom.code } : null,
+      sale_uoms: product.sale_uoms,
+    });
+    if (!cost) return { perUnit: null, purchaseEquivalent: null };
+
+    const format = (amount: number, decimals?: number) =>
+      this.currencyService.format(amount, decimals);
+    let purchaseEquivalent: string | null = null;
+    if (
+      stockUom &&
+      purchaseUom &&
+      purchaseUom.id !== stockUom.id &&
+      purchaseUom.dimension === stockUom.dimension
+    ) {
+      const perPurchase = costPerPurchaseUnit(
+        Number(product.cost_price),
+        Number(purchaseUom.factor_to_base) / Number(stockUom.factor_to_base),
+      );
+      if (perPurchase !== null) {
+        purchaseEquivalent = formatUnitCost(
+          { amount: perPurchase, unit: purchaseUom.code },
+          format,
+        );
+      }
+    }
+    return { perUnit: formatUnitCost(cost, format), purchaseEquivalent };
+  });
   readonly hasOnlinePurchaseLink = computed(() => {
     const product = this.onlinePurchaseProduct();
     return !!(product?.online_purchase_url && product?.online_purchase_qr_code);
@@ -3397,6 +3459,7 @@ export class ProductCreatePageComponent {
           return;
         }
         this.product = product;
+        this.loadedCostSource.set(product);
         this.savedServicePricingType.set(product?.service_pricing_type ?? null);
         this.loadedArrivalTime = product?.service_arrival_time ?? null;
         this.lodgingUnitType.set(product?.lodging_unit_type ?? null);
