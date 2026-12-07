@@ -28,6 +28,7 @@ import { NotificationSoundsModule } from './notification-sounds/notification-sou
 import { PlatformNotificationsModule } from './platform-notifications/platform-notifications.module';
 import { SuperadminAccountingModule } from './accounting/superadmin-accounting.module';
 import { SuperadminFiscalOperationsModule } from './fiscal-operations/superadmin-fiscal-operations.module';
+import { SuperadminFiscalOnboardingModule } from './fiscal-onboarding/fiscal-onboarding.module';
 import { SuperadminInvoicingModule } from './invoicing/superadmin-invoicing.module';
 import { SuperadminTenantConfigModule } from './tenant-config/superadmin-tenant-config.module';
 import { VideoLibraryAdminModule } from './video-library/video-library-admin.module';
@@ -65,6 +66,7 @@ import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
     PlatformNotificationsModule,
     SuperadminAccountingModule,
     SuperadminFiscalOperationsModule,
+    SuperadminFiscalOnboardingModule,
     SuperadminInvoicingModule,
     SuperadminTenantConfigModule,
     WorkflowsOpsModule,
