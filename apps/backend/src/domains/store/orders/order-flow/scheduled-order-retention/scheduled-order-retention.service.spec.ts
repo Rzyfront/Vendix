@@ -190,7 +190,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
   it('a store saved before the change (no policy in settings) reads refund_all', async () => {
     const legacy = new ScheduledOrderRetentionService(
       prisma, orderFlow, { getSettings: async () => ({ scheduled_orders: { enabled: true } }) } as any,
-      taxes, sessions, movements, history, events,
+      taxes, sessions, movements, history, events, wallet,
     );
     const preview = await legacy.preview(10, ownerUser);
     expect(preview).toMatchObject({ applies: false, mode: 'refund_all', suggested_retention: 0, refund_destination: 'original_payment' });

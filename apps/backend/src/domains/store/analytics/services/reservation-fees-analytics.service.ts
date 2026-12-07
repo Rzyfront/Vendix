@@ -129,7 +129,7 @@ export class ReservationFeesAnalyticsService {
     const sourceIds = [
       ...new Set(withMeta.map(({ meta }) => Number(meta.source_order_id))),
     ];
-    const sources = sourceIds.length
+    const sources: Array<{ id: number; order_number: string; internal_notes: string | null }> = sourceIds.length
       ? await this.prisma.orders.findMany({
           where: { id: { in: sourceIds } },
           select: { id: true, order_number: true, internal_notes: true },
