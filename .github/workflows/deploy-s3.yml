@@ -11,10 +11,16 @@ env:
   S3_BUCKET: vendix-online-frontend
   CLOUDFRONT_DISTRIBUTION_ID: E1I27OYFJX7VYJ
 
+# SEO-TECH-15: un solo deploy a la vez sobre el bucket y la función vendix-spa-rewrite.
+concurrency:
+  group: deploy-frontend-aws
+  cancel-in-progress: false
+
 jobs:
   deploy-frontend:
     name: Build and Deploy Frontend
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     
     steps:
       - name: Checkout code
@@ -65,6 +71,19 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # SEO-TECH-15: compara infra/cloudfront/spa-rewrite.js con el código LIVE real de vendix-spa-rewrite
+      # (no con git: cubre force-push, primer push, merges y deploys anteriores fallidos o revertidos).
+      # Si difiere: pruebas locales, exige que ya esté asociada, sube a DEVELOPMENT y corre test-function.
+      # Va antes del sync a S3: si las pruebas fallan, no se sube ni se publica nada y el job queda en rojo.
+      - name: Test CloudFront function (SEO-TECH-15)
+        id: spa_rewrite
+        env:
+          DIST_ID: ${{ env.CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          export STATE_DIR="$RUNNER_TEMP/spa-rewrite"
+          infra/cloudfront/apply-spa-rewrite.sh prepare
+          echo "changed=$(cat "$STATE_DIR/changed")" >> "$GITHUB_OUTPUT"
+
       - name: Deploy to S3
         run: |
           # Sync browser directory with all assets
@@ -112,3 +131,30 @@ jobs:
           aws cloudfront create-invalidation \
             --distribution-id ${{ env.CLOUDFRONT_DISTRIBUTION_ID }} \
             --paths "/*"
+
+      # SEO-TECH-15: publica DEVELOPMENT → LIVE con el ETag probado en "Test CloudFront function".
+      # Va después del sync y la invalidación porque la función apunta a /marketing/index.html y
+      # /noindex/index.html. Nunca asocia ni quita la función de la distribución.
+      # IAM del deploy: cloudfront:DescribeFunction, GetFunction, UpdateFunction, TestFunction,
+      # PublishFunction (vendix-spa-rewrite) y GetDistributionConfig (E1I27OYFJX7VYJ).
+      - name: Publish CloudFront function (SEO-TECH-15)
+        if: steps.spa_rewrite.outputs.changed == 'true'
+        env:
+          DIST_ID: ${{ env.CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          export STATE_DIR="$RUNNER_TEMP/spa-rewrite"
+          infra/cloudfront/apply-spa-rewrite.sh publish
+
+      # Confirma que LIVE es el código nuevo, espera la propagación y exige varias pasadas seguidas con
+      # MARKETING_PAGES en 200 y la ruta inexistente en 404. Si no, republica el código LIVE anterior
+      # (respaldado de AWS en "Test CloudFront function") y deja el job en rojo.
+      - name: Verify marketing pages or roll back (SEO-TECH-15)
+        if: steps.spa_rewrite.outputs.changed == 'true'
+        env:
+          DIST_ID: ${{ env.CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          export STATE_DIR="$RUNNER_TEMP/spa-rewrite"
+          if infra/cloudfront/apply-spa-rewrite.sh verify-pages; then exit 0; fi
+          echo "::error::Las páginas comerciales no responden como se esperaba; se republica el código LIVE anterior de vendix-spa-rewrite."
+          infra/cloudfront/apply-spa-rewrite.sh restore
+          exit 1
