@@ -1,6 +1,9 @@
 import {
   allocateRetentionToLegs,
   computeSuggestedRetentionCents,
+  describeCancellationPolicy,
+  isWithinRetentionWindow,
+  policyIsActive,
   readCancellationPolicy,
   toCents,
 } from './retention.util';
@@ -72,7 +75,7 @@ describe('retention.util (QUI-1015)', () => {
 
   describe('readCancellationPolicy', () => {
     it('falls back to refund_all when the section lacks the policy', () => {
-      expect(readCancellationPolicy({ enabled: true } as unknown as RawSection)).toEqual({
+      expect(readCancellationPolicy({ enabled: true } as unknown as RawSection)).toMatchObject({
         mode: 'refund_all',
         percent: null,
         fixed_amount: null,
@@ -86,8 +89,55 @@ describe('retention.util (QUI-1015)', () => {
         readCancellationPolicy({
           cancellation_policy: { mode: 'retain_percent', percent: 30, fixed_amount: null, tax_category_id: 4 },
         }),
-      ).toEqual({ mode: 'retain_percent', percent: 30, fixed_amount: null, tax_category_id: 4 });
+      ).toMatchObject({ mode: 'retain_percent', percent: 30, fixed_amount: null, tax_category_id: 4 });
       expect(readCancellationPolicy({ cancellation_policy: { mode: 'bogus' } } as unknown as RawSection).mode).toBe('refund_all');
+    });
+  });
+  describe('QUI-1015 round 2 policy fields', () => {
+    const base = { mode: 'retain_percent' as const, percent: 30, fixed_amount: null, tax_category_id: null };
+
+    it('a policy saved before reads the new fields with today\'s behavior', () => {
+      const policy = readCancellationPolicy({ cancellation_policy: base });
+      expect(policy).toEqual({
+        ...base,
+        refund_destination: 'original_payment',
+        retain_within_hours: null,
+        show_on_ticket: false,
+        show_online: false,
+        customer_notice: null,
+      });
+      expect(policyIsActive(readCancellationPolicy(null))).toBe(false);
+    });
+
+    it('"saldo a favor" alone (refund_all + store_credit) is an active policy', () => {
+      const policy = readCancellationPolicy({
+        cancellation_policy: { mode: 'refund_all', percent: null, fixed_amount: null, tax_category_id: null, refund_destination: 'store_credit' },
+      });
+      expect(policyIsActive(policy)).toBe(true);
+      expect(describeCancellationPolicy(policy)).toBe(
+        'Política de cancelación: si cancelas, el anticipo queda como saldo a favor para tu próxima compra.',
+      );
+    });
+
+    it('time window: less than X hours before, after the start or no show retains; more anticipation does not', () => {
+      const now = new Date('2026-12-10T10:00:00Z');
+      const policy = { retain_within_hours: 24 };
+      expect(isWithinRetentionWindow(policy, { scheduled_start: '2026-12-11T09:00:00Z' }, now)).toBe(true);
+      expect(isWithinRetentionWindow(policy, { scheduled_start: '2026-12-11T11:00:00Z' }, now)).toBe(false);
+      expect(isWithinRetentionWindow(policy, { scheduled_start: '2026-12-10T08:00:00Z' }, now)).toBe(true);
+      expect(isWithinRetentionWindow(policy, { scheduled_start: '2026-12-20T08:00:00Z', status: 'no_show' }, now)).toBe(true);
+      expect(isWithinRetentionWindow({ retain_within_hours: null }, { scheduled_start: '2026-12-20T08:00:00Z' }, now)).toBe(true);
+    });
+
+    it('describes the rules for the customer; the store text wins; refund_all says nothing', () => {
+      const policy = readCancellationPolicy({ cancellation_policy: { ...base, retain_within_hours: 24 } });
+      expect(describeCancellationPolicy(policy)).toBe(
+        'Política de cancelación: si cancelas con menos de 24 horas de anticipación o no recoges el pedido, ' +
+          'se retiene el 30 % del anticipo como gastos de reserva; el resto se devuelve. ' +
+          'Con más anticipación, se devuelve el anticipo completo.',
+      );
+      expect(describeCancellationPolicy({ ...policy, customer_notice: 'No hay devoluciones.' })).toBe('No hay devoluciones.');
+      expect(describeCancellationPolicy(readCancellationPolicy(null))).toBeNull();
     });
   });
 });

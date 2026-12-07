@@ -5,7 +5,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { SettingsService } from '../../../settings/settings.service';
-import type { ScheduledOrderCancellationPolicy } from '../../../settings/interfaces/store-settings.interface';
+import type {
+  ScheduledOrderCancellationPolicy,
+  ScheduledOrderRefundDestination,
+} from '../../../settings/interfaces/store-settings.interface';
+import { WalletService } from '../../../wallet/wallet.service';
 import { ShippingTaxService } from '../../../shipping/services/shipping-tax.service';
 import { SessionsService } from '../../../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../../../cash-registers/movements/movements.service';
@@ -28,6 +32,8 @@ import { API_REVERSIBLE_REFUND_PROCESSORS, resolveEffectiveRefundChannel } from 
 import {
   allocateRetentionToLegs,
   computeSuggestedRetentionCents,
+  isWithinRetentionWindow,
+  policyIsActive,
   readCancellationPolicy,
   toCents,
   type RetentionLeg,
@@ -78,6 +84,13 @@ interface RetentionContext {
   retainable_cents: number;
   suggested_cents: number;
   legs: ReceivedLeg[];
+  /** S2 — the cancellation happens inside the policy's time window (or no show). */
+  within_window: boolean;
+  scheduled_start: Date | null;
+  /** S1 — store credit needs a customer; without one it falls back to the original payment. */
+  store_credit_available: boolean;
+  /** Policy destination, after the customer fallback. */
+  destination: ScheduledOrderRefundDestination;
 }
 
 export interface CancellationPreview {
@@ -90,6 +103,15 @@ export interface CancellationPreview {
   suggested_retention: number;
   refund_amount: number;
   can_override: boolean;
+  /** S1 — where the part that is not retained goes by default. */
+  refund_destination: ScheduledOrderRefundDestination;
+  store_credit_available: boolean;
+  /** S1 — of `refund_amount`, what would go to the customer's wallet by default. */
+  store_credit_amount: number;
+  /** S2 — time rule of the policy and whether this cancellation falls inside it. */
+  retain_within_hours: number | null;
+  within_window: boolean;
+  scheduled_start: string | null;
 }
 
 interface FeePaymentRecord {
@@ -108,6 +130,14 @@ const feeLine = () =>
   (require('../../../reservations/reservation-deposits.service') as typeof import('../../../reservations/reservation-deposits.service'));
 
 const amount = (cents: number): number => Math.round(cents) / 100;
+
+/** S1 — what is left of each retainable leg after its retained portion. */
+function creditPerLeg(legs: RetentionLeg[], portions: RetentionLeg[]): RetentionLeg[] {
+  const retained = new Map(portions.map((p) => [p.payment_id, p.cents]));
+  return legs
+    .map((leg) => ({ payment_id: leg.payment_id, cents: leg.cents - (retained.get(leg.payment_id) ?? 0) }))
+    .filter((leg) => leg.cents > 0);
+}
 
 /**
  * QUI-1015 — what happens with the advance of a scheduled order when it is
@@ -130,12 +160,14 @@ export class ScheduledOrderRetentionService {
     private readonly movementsService: MovementsService,
     private readonly orderHistory: OrderHistoryService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly walletService: WalletService,
   ) {}
 
   // ---------------------------------------------------------------- preview
 
   async preview(orderId: number, user?: RetentionUser): Promise<CancellationPreview> {
     const ctx = await this.evaluate(orderId);
+    const suggested = ctx.applies ? ctx.suggested_cents : 0;
     return {
       applies: ctx.applies,
       paid_amount: amount(ctx.paid_cents),
@@ -143,20 +175,28 @@ export class ScheduledOrderRetentionService {
       mode: ctx.policy.mode,
       percent: ctx.policy.percent,
       fixed_amount: ctx.policy.fixed_amount,
-      suggested_retention: amount(ctx.applies ? ctx.suggested_cents : 0),
-      refund_amount: amount(ctx.paid_cents - (ctx.applies ? ctx.suggested_cents : 0)),
+      suggested_retention: amount(suggested),
+      refund_amount: amount(ctx.paid_cents - suggested),
       can_override: hasActivePermission(user, OVERRIDE_RETENTION_PERMISSION),
+      refund_destination: ctx.destination,
+      store_credit_available: ctx.store_credit_available,
+      store_credit_amount: amount(
+        ctx.applies && ctx.destination === 'store_credit' ? ctx.retainable_cents - suggested : 0,
+      ),
+      retain_within_hours: ctx.policy.retain_within_hours ?? null,
+      within_window: ctx.within_window,
+      scheduled_start: ctx.scheduled_start ? ctx.scheduled_start.toISOString() : null,
     };
   }
 
   // ----------------------------------------------------------------- cancel
 
   async cancel(orderId: number, dto: CancelOrderDto, user?: RetentionUser): Promise<any> {
-    const { retention_amount, retention_reason, ...cancelDto } = dto;
+    const { retention_amount, retention_reason, refund_destination, ...cancelDto } = dto;
     const ctx = await this.evaluate(orderId);
 
     if (!ctx.applies || !ctx.order) {
-      if ((retention_amount ?? 0) > 0) {
+      if ((retention_amount ?? 0) > 0 || refund_destination === 'store_credit') {
         throw new VendixHttpException(ErrorCodes.SCHED_RETENTION_NOT_APPLICABLE);
       }
       // Exactly today's call and payload.
@@ -178,7 +218,12 @@ export class ScheduledOrderRetentionService {
     if (retained > ctx.retainable_cents) {
       throw new VendixHttpException(ErrorCodes.SCHED_RETENTION_EXCEEDS);
     }
-    const overridden = retained !== ctx.suggested_cents;
+    // S1 — omitted destination = the policy's (after the no-customer fallback).
+    const destination: ScheduledOrderRefundDestination = refund_destination ?? ctx.destination;
+    if (destination === 'store_credit' && !ctx.store_credit_available) {
+      throw new VendixHttpException(ErrorCodes.SCHED_RETENTION_STORE_CREDIT_NO_CUSTOMER);
+    }
+    const overridden = retained !== ctx.suggested_cents || destination !== ctx.destination;
     const reason = (retention_reason ?? '').trim();
     if (overridden) {
       if (!hasActivePermission(user, OVERRIDE_RETENTION_PERMISSION)) {
@@ -189,26 +234,33 @@ export class ScheduledOrderRetentionService {
 
     const userId = user?.id ?? RequestContextService.getUserId() ?? null;
     const refundCents = ctx.paid_cents - retained;
+    const retainableLegs = ctx.legs
+      .filter((leg) => !leg.not_retainable)
+      .map((leg): RetentionLeg => ({ payment_id: leg.payment_id, cents: leg.cents }));
+    // Portions are fixed BEFORE cancelling: the cancellation flips these payments to `cancelled`.
+    const portions = allocateRetentionToLegs(retained, retainableLegs);
+    // S1 — what is left of each retainable leg goes to the wallet; the rest of the
+    // legs (wallet, gateway, cash on delivery...) are returned exactly as today.
+    const credits = destination === 'store_credit' ? creditPerLeg(retainableLegs, portions) : [];
+    const creditCents = credits.reduce((sum, leg) => sum + leg.cents, 0);
     const base = {
       amount: amount(retained),
       suggested: amount(ctx.suggested_cents),
       refund_amount: amount(refundCents),
+      refund_destination: destination,
+      store_credit_amount: amount(creditCents),
+      within_window: ctx.within_window,
       mode: ctx.policy.mode,
       overridden,
       reason: overridden ? reason : null,
       user_id: userId,
     };
 
-    // Portions are fixed BEFORE cancelling: the cancellation flips these payments to `cancelled`.
-    const portions = allocateRetentionToLegs(
-      retained,
-      ctx.legs.filter((leg) => !leg.not_retainable).map((leg): RetentionLeg => ({ payment_id: leg.payment_id, cents: leg.cents })),
-    );
     const legById = new Map(ctx.legs.map((leg) => [leg.payment_id, leg]));
 
     // Cash gate: a portion that re-enters the drawer needs the acting user's open session.
     let session: { id: number } | null = null;
-    if (portions.some((p) => legById.get(p.payment_id)?.entered_drawer)) {
+    if ([...portions, ...credits].some((p) => legById.get(p.payment_id)?.entered_drawer)) {
       // Without an acting user `getActiveSession` would pick any open session of the store.
       session = userId
         ? ((await this.sessionsService.getActiveSession(userId)) as { id: number } | null)
@@ -217,8 +269,10 @@ export class ScheduledOrderRetentionService {
     }
 
     let fee: { order_id: number; order_number: string; payments: FeePaymentRecord[]; currency: string } | null = null;
+    let walletCredit: { wallet_id: number; amount: number } | null = null;
     const afterStateWrite = async (tx: Prisma.TransactionClient): Promise<void> => {
       fee = null;
+      walletCredit = null;
       const now = new Date();
       if (retained > 0) {
         fee = await this.createFeeOrder(tx, {
@@ -232,13 +286,22 @@ export class ScheduledOrderRetentionService {
           now,
         });
       }
-      if (fee) {
-        await this.annotatePendingRefunds(tx, orderId, portions, legById, fee.order_number);
+      if (creditCents > 0) {
+        walletCredit = await this.creditStoreCredit(tx, {
+          source: ctx.order!,
+          credits,
+          legById,
+          user_id: userId,
+        });
+      }
+      if (fee || walletCredit) {
+        await this.annotatePendingRefunds(tx, orderId, portions, credits, legById, fee?.order_number ?? null);
       }
       await this.writeRetentionMetadata(tx, orderId, {
         ...base,
         fee_order_id: fee?.order_id ?? null,
         fee_order_number: fee?.order_number ?? null,
+        wallet_id: (walletCredit as { wallet_id: number } | null)?.wallet_id ?? null,
         at: now.toISOString(),
       });
     };
@@ -252,6 +315,8 @@ export class ScheduledOrderRetentionService {
       await this.emitPaymentReceived(created, userId);
       await this.invoiceFeeOrder(created.order_id);
     }
+    const credited = walletCredit as { wallet_id: number; amount: number } | null;
+    if (credited) this.emitWalletCredited(ctx.order, credited, userId);
 
     return {
       ...(cancelled as object),
@@ -260,6 +325,8 @@ export class ScheduledOrderRetentionService {
         refund_amount: base.refund_amount,
         fee_order_id: created?.order_id ?? null,
         fee_order_number: created?.order_number ?? null,
+        refund_destination: destination,
+        store_credit_amount: base.store_credit_amount,
         overridden,
       },
     };
@@ -276,9 +343,15 @@ export class ScheduledOrderRetentionService {
       retainable_cents: 0,
       suggested_cents: 0,
       legs: [],
+      within_window: true,
+      scheduled_start: null,
+      store_credit_available: false,
+      destination: 'original_payment',
     });
     const settings = (await this.settingsService.getSettings()) as { scheduled_orders?: Parameters<typeof readCancellationPolicy>[0] };
     const policy = readCancellationPolicy(settings?.scheduled_orders);
+    // P3-1 — a policy that changes nothing (the default) costs no extra reads.
+    if (!policyIsActive(policy)) return none(policy);
 
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
@@ -327,21 +400,33 @@ export class ScheduledOrderRetentionService {
     const retainable_cents = legs.filter((leg) => !leg.not_retainable).reduce((sum, leg) => sum + leg.cents, 0);
 
     let applies = false;
-    if (policy.mode !== 'refund_all' && retainable_cents > 0 && (CANCELABLE_ORDER_STATES as readonly string[]).includes(order.state)) {
-      const schedule = await this.prisma.order_fulfillment_schedules.findFirst({
+    let schedule: { scheduled_start: Date; status: string } | null = null;
+    if (policyIsActive(policy) && retainable_cents > 0 && (CANCELABLE_ORDER_STATES as readonly string[]).includes(order.state)) {
+      schedule = await this.prisma.order_fulfillment_schedules.findFirst({
         where: { order_id: orderId },
-        select: { id: true },
+        select: { scheduled_start: true, status: true },
       });
       applies = !!schedule;
     }
+    const store_credit_available = order.customer_id != null;
+    const destination: ScheduledOrderRefundDestination =
+      policy.refund_destination === 'store_credit' && store_credit_available ? 'store_credit' : 'original_payment';
+    // S2 — outside the time window the suggestion is to retain nothing.
+    const within_window = isWithinRetentionWindow(policy, schedule);
+    // A store-credit-only policy (refund_all + store_credit) without a customer changes nothing.
+    if (applies && policy.mode === 'refund_all' && destination === 'original_payment') applies = false;
     return {
       applies,
       order,
       policy,
       paid_cents,
       retainable_cents,
-      suggested_cents: computeSuggestedRetentionCents(policy, retainable_cents),
+      suggested_cents: within_window ? computeSuggestedRetentionCents(policy, retainable_cents) : 0,
       legs,
+      within_window,
+      scheduled_start: schedule?.scheduled_start ?? null,
+      store_credit_available,
+      destination,
     };
   }
 
@@ -371,21 +456,29 @@ export class ScheduledOrderRetentionService {
     tx: Prisma.TransactionClient,
     orderId: number,
     portions: RetentionLeg[],
+    credits: RetentionLeg[],
     legById: Map<number, ReceivedLeg>,
-    feeOrderNumber: string,
+    feeOrderNumber: string | null,
   ): Promise<void> {
-    for (const portion of portions) {
-      const leg = legById.get(portion.payment_id);
-      if (!leg || leg.entered_drawer || portion.cents <= 0) continue;
+    const retainedBy = new Map(portions.map((p) => [p.payment_id, p.cents]));
+    const creditBy = new Map(credits.map((c) => [c.payment_id, c.cents]));
+    for (const paymentId of new Set([...retainedBy.keys(), ...creditBy.keys()])) {
+      const leg = legById.get(paymentId);
+      const retainedCents = retainedBy.get(paymentId) ?? 0;
+      const creditCents = creditBy.get(paymentId) ?? 0;
+      if (!leg || leg.entered_drawer || retainedCents + creditCents <= 0) continue;
       const refunds = await tx.refunds.findMany({
-        where: { order_id: orderId, payment_id: portion.payment_id, state: { in: ['requested', 'processing'] } },
+        where: { order_id: orderId, payment_id: paymentId, state: { in: ['requested', 'processing'] } },
         select: { id: true, amount: true, notes: true },
       });
       for (const refund of refunds) {
-        const net = Math.max(0, toCents(refund.amount) - portion.cents);
-        const note =
-          `Retención del anticipo: ${amount(portion.cents)} de este pago se cobró como gastos de reserva ` +
-          `(orden ${feeOrderNumber}). Devolver al cliente ${amount(net)}.`;
+        const net = Math.max(0, toCents(refund.amount) - retainedCents - creditCents);
+        const parts: string[] = [];
+        if (retainedCents > 0) {
+          parts.push(`${amount(retainedCents)} de este pago se cobró como gastos de reserva (orden ${feeOrderNumber})`);
+        }
+        if (creditCents > 0) parts.push(`${amount(creditCents)} quedó como saldo a favor del cliente`);
+        const note = `Retención del anticipo: ${parts.join('; ')}. Devolver al cliente ${amount(net)}.`;
         await tx.refunds.update({
           where: { id: refund.id },
           data: { notes: refund.notes ? `${refund.notes}\n${note}` : note, updated_at: new Date() },
@@ -530,6 +623,51 @@ export class ScheduledOrderRetentionService {
     return { order_id: feeOrder.id, order_number, payments, currency };
   }
 
+  /**
+   * S1 — the part that is not retained stays as the customer's store credit.
+   * Same gross shape as the fee order: the cancellation returned each leg in
+   * full (cash out / pending refund), and here that money re-enters as a
+   * wallet credit — a drawer leg re-enters the acting user's session, like a
+   * wallet top-up — so cash, bank and the 2805 advance balance net correctly.
+   */
+  private async creditStoreCredit(
+    tx: Prisma.TransactionClient,
+    input: {
+      source: NonNullable<RetentionContext['order']>;
+      credits: RetentionLeg[];
+      legById: Map<number, ReceivedLeg>;
+      user_id: number | null;
+    },
+  ): Promise<{ wallet_id: number; amount: number }> {
+    const { source } = input;
+    const totalCents = input.credits.reduce((sum, leg) => sum + leg.cents, 0);
+    const credited = await this.walletService.creditInTransaction(tx, source.customer_id!, amount(totalCents), {
+      reference_type: 'scheduled_order_cancellation',
+      reference_id: source.id,
+      description: `Saldo a favor por cancelación del pedido ${source.order_number}`,
+      created_by: input.user_id ?? undefined,
+    });
+    if (input.user_id) {
+      for (const credit of input.credits) {
+        const leg = input.legById.get(credit.payment_id);
+        if (!leg?.entered_drawer) continue;
+        await this.movementsService.recordModuleCashMovement(tx, {
+          store_id: source.store_id,
+          user_id: input.user_id,
+          direction: 'in',
+          amount: amount(credit.cents),
+          payment_method: leg.method_type,
+          // One movement per returned leg: the idempotency key is (source_type, source_id, type).
+          source_type: 'scheduled_order_store_credit',
+          source_id: credit.payment_id,
+          reference: `Saldo a favor por cancelación ${source.order_number}`,
+          include_non_cash: true,
+        });
+      }
+    }
+    return { wallet_id: credited.wallet_id, amount: amount(totalCents) };
+  }
+
   /** Merges the decision into the cancelled order's `_flow_metadata.retention`, never touching other keys. */
   private async writeRetentionMetadata(
     tx: Prisma.TransactionClient,
@@ -604,6 +742,29 @@ export class ScheduledOrderRetentionService {
     } catch (error) {
       // The cancellation is committed: the entry can be regenerated, the decision cannot be undone.
       this.logger.error(`[retention payment.received] order=${fee.order_id}: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * S1 — the store credit is booked through the wallet top-up lane (DR cash/bank,
+   * CR customer advances 2805): the money the cancellation returned came back in.
+   */
+  private emitWalletCredited(
+    order: RetentionContext['order'],
+    credit: { wallet_id: number; amount: number },
+    userId: number | null,
+  ): void {
+    try {
+      this.eventEmitter.emit('wallet.credited', {
+        wallet_id: credit.wallet_id,
+        store_id: order?.store_id,
+        organization_id: RequestContextService.getContext()?.organization_id ?? null,
+        amount: credit.amount,
+        reference_type: 'scheduled_order_cancellation',
+        user_id: userId ?? undefined,
+      });
+    } catch (error) {
+      this.logger.error(`[retention wallet.credited] order=${order?.id}: ${(error as Error).message}`);
     }
   }
 

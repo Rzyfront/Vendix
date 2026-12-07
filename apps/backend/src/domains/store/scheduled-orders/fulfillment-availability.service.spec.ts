@@ -263,3 +263,35 @@ describe('FulfillmentAvailabilityService', () => {
     expect(prisma.order_fulfillment_schedules.findMany.mock.calls[0][0].where.id).toEqual({ not: 7 });
   });
 });
+
+describe('FulfillmentAvailabilityService.getCancellationPolicyText (QUI-1015)', () => {
+  function serviceWith(scheduled_orders: Record<string, unknown>) {
+    const prisma = {
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({
+          settings: { scheduled_orders: { enabled: true, ...scheduled_orders } },
+          stores: { industries: ['restaurant'] },
+        }),
+      },
+    };
+    return new FulfillmentAvailabilityService(prisma as any);
+  }
+  const policy = { mode: 'retain_percent', percent: 50, show_online: true };
+
+  it('con show_online encendido devuelve el texto de la política', async () => {
+    const text = await serviceWith({ cancellation_policy: policy }).getCancellationPolicyText(1);
+    expect(typeof text).toBe('string');
+    expect(text!.length).toBeGreaterThan(0);
+  });
+
+  it('con show_online apagado devuelve null', async () => {
+    const text = await serviceWith({
+      cancellation_policy: { ...policy, show_online: false },
+    }).getCancellationPolicyText(1);
+    expect(text).toBeNull();
+  });
+
+  it('sin política configurada devuelve null (comportamiento previo)', async () => {
+    expect(await serviceWith({}).getCancellationPolicyText(1)).toBeNull();
+  });
+});

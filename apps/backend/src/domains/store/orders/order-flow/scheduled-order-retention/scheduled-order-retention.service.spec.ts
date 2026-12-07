@@ -7,6 +7,7 @@ jest.mock('../../../shipping/services/shipping-tax.service', () => ({ ShippingTa
 jest.mock('../../../cash-registers/sessions/sessions.service', () => ({ SessionsService: class SessionsService {} }));
 jest.mock('../../../cash-registers/movements/movements.service', () => ({ MovementsService: class MovementsService {} }));
 jest.mock('../../order-history/order-history.service', () => ({ OrderHistoryService: class OrderHistoryService {} }));
+jest.mock('../../../wallet/wallet.service', () => ({ WalletService: class WalletService {} }));
 jest.mock('../../../../../prisma/services/store-prisma.service', () => ({ StorePrismaService: class StorePrismaService {} }));
 jest.mock('../../../reservations/reservation-deposits.service', () => ({
   RESERVATION_FEE_LINE_NAME: 'Gastos de reserva',
@@ -65,6 +66,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
   let history: any;
   let events: any;
   let taxes: any;
+  let wallet: any;
   let service: ScheduledOrderRetentionService;
   let cancelledNotes: string;
 
@@ -113,7 +115,13 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
       invoicePaidReservationFeeOrder: jest.fn().mockResolvedValue(undefined),
     };
     sessions = { getActiveSession: jest.fn().mockResolvedValue({ id: 77 }) };
-    movements = { recordSaleMovement: jest.fn().mockResolvedValue({ id: 1 }) };
+    movements = {
+      recordSaleMovement: jest.fn().mockResolvedValue({ id: 1 }),
+      recordModuleCashMovement: jest.fn().mockResolvedValue({ id: 2 }),
+    };
+    wallet = {
+      creditInTransaction: jest.fn().mockResolvedValue({ transaction: { id: 600 }, balance_after: 70000, wallet_id: 44 }),
+    };
     history = { record: jest.fn().mockResolvedValue({ id: 1 }) };
     events = { emit: jest.fn() };
     taxes = { taxRowsForCategory: jest.fn().mockResolvedValue([]) };
@@ -126,7 +134,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     });
     const settings = { getSettings: jest.fn().mockImplementation(async () => ({ scheduled_orders: { cancellation_policy: policy } })) };
     service = new ScheduledOrderRetentionService(
-      prisma, orderFlow, settings as any, taxes, sessions, movements, history, events,
+      prisma, orderFlow, settings as any, taxes, sessions, movements, history, events, wallet,
     );
   });
 
@@ -159,6 +167,15 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     expect(events.emit).not.toHaveBeenCalled();
   });
 
+  it('P3-1: with the default policy (refund_all) cancelling reads no payments or schedule', async () => {
+    policy = { mode: 'refund_all', percent: null, fixed_amount: null, tax_category_id: null };
+    await service.cancel(10, { reason: 'abc' } as any, cashierUser);
+    expect(prisma.orders.findFirst).not.toHaveBeenCalled();
+    expect(prisma.payments.findMany).not.toHaveBeenCalled();
+    expect(prisma.order_fulfillment_schedules.findFirst).not.toHaveBeenCalled();
+    expect(orderFlow.cancelOrder.mock.calls[0]).toEqual([10, { reason: 'abc' }]);
+  });
+
   it('(b) refund_all with retention_amount > 0 is rejected', async () => {
     policy = { mode: 'refund_all', percent: null, fixed_amount: null, tax_category_id: null };
     const res = await code(service.cancel(10, { reason: 'abc', retention_amount: 5 } as any, ownerUser));
@@ -176,7 +193,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
       taxes, sessions, movements, history, events,
     );
     const preview = await legacy.preview(10, ownerUser);
-    expect(preview).toMatchObject({ applies: false, mode: 'refund_all', paid_amount: 100000, suggested_retention: 0, refund_amount: 100000 });
+    expect(preview).toMatchObject({ applies: false, mode: 'refund_all', suggested_retention: 0, refund_destination: 'original_payment' });
   });
 
   it('(c) an override without the permission is forbidden', async () => {
@@ -248,7 +265,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     expect(orderFlow.invoicePaidReservationFeeOrder).toHaveBeenCalledWith(500);
 
     expect(result).toMatchObject({ id: 10, state: 'cancelled' });
-    expect(result.retention).toEqual({ amount: 30000, refund_amount: 70000, fee_order_id: 500, fee_order_number: 'GR-10', overridden: false });
+    expect(result.retention).toEqual({ amount: 30000, refund_amount: 70000, fee_order_id: 500, fee_order_number: 'GR-10', refund_destination: 'original_payment', store_credit_amount: 0, overridden: false });
   });
 
   it('(g) a cash leg that never entered the drawer needs no session and records no movement', async () => {
@@ -349,12 +366,128 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     expect(JSON.parse(written.data.internal_notes)._flow_metadata.retention).toMatchObject({
       amount: 0, suggested: 30000, refund_amount: 100000, overridden: true, reason: 'cliente frecuente', user_id: 7, fee_order_id: null,
     });
-    expect(result.retention).toEqual({ amount: 0, refund_amount: 100000, fee_order_id: null, fee_order_number: null, overridden: true });
+    expect(result.retention).toEqual({
+      amount: 0, refund_amount: 100000, fee_order_id: null, fee_order_number: null,
+      refund_destination: 'original_payment', store_credit_amount: 0, overridden: true,
+    });
   });
 
   it('preview is not applicable for a non-cancelable state', async () => {
     order = { ...order, state: 'delivered' };
     const preview = await service.preview(10, cashierUser);
     expect(preview).toMatchObject({ applies: false, suggested_retention: 0, refund_amount: 100000, can_override: false });
+  });
+  // ------------------------------------------------------------ S1 store credit
+
+  describe('S1 store credit', () => {
+    beforeEach(() => {
+      policy = { ...policy, refund_destination: 'store_credit' };
+    });
+
+    it('30 % retained and the rest (70000) stays as the customer\'s store credit, re-entering the drawer', async () => {
+      const result: any = await service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser);
+
+      expect(tx.orders.create).toHaveBeenCalledTimes(1); // GR-10 keeps the retained part
+      expect(wallet.creditInTransaction).toHaveBeenCalledWith(tx, 3, 70000, {
+        reference_type: 'scheduled_order_cancellation',
+        reference_id: 10,
+        description: 'Saldo a favor por cancelación del pedido ORD-10',
+        created_by: 8,
+      });
+      expect(movements.recordModuleCashMovement).toHaveBeenCalledWith(tx, expect.objectContaining({
+        store_id: 1, user_id: 8, direction: 'in', amount: 70000, payment_method: 'cash',
+        source_type: 'scheduled_order_store_credit', source_id: 21, include_non_cash: true,
+      }));
+      expect(events.emit).toHaveBeenCalledWith('wallet.credited', expect.objectContaining({
+        wallet_id: 44, store_id: 1, amount: 70000, reference_type: 'scheduled_order_cancellation', user_id: 8,
+      }));
+      const written = tx.orders.update.mock.calls.map((c: any) => c[0]).find((a: any) => a.where.id === 10);
+      expect(JSON.parse(written.data.internal_notes)._flow_metadata.retention).toMatchObject({
+        amount: 30000, refund_destination: 'store_credit', store_credit_amount: 70000, wallet_id: 44, overridden: false,
+      });
+      expect(result.retention).toMatchObject({ amount: 30000, refund_destination: 'store_credit', store_credit_amount: 70000 });
+    });
+
+    it('policy "saldo a favor" (refund_all + store credit): the whole advance stays in the customer\'s wallet', async () => {
+      policy = { mode: 'refund_all', percent: null, fixed_amount: null, tax_category_id: null, refund_destination: 'store_credit' };
+      const preview = await service.preview(10, cashierUser);
+      expect(preview).toMatchObject({
+        applies: true, suggested_retention: 0, refund_destination: 'store_credit', store_credit_amount: 100000,
+      });
+      await service.cancel(10, { reason: 'abc', retention_amount: 0 } as any, cashierUser);
+      expect(tx.orders.create).not.toHaveBeenCalled();
+      expect(wallet.creditInTransaction).toHaveBeenCalledWith(tx, 3, 100000, expect.anything());
+    });
+
+    it('a non-cash leg annotates its pending refund: part store credit, nothing to return', async () => {
+      policy = { mode: 'refund_all', percent: null, fixed_amount: null, tax_category_id: null, refund_destination: 'store_credit' };
+      drawerPaymentIds = [];
+      tx.refunds.findMany.mockResolvedValue([{ id: 70, amount: 100000, notes: null }]);
+      await service.cancel(10, { reason: 'abc', retention_amount: 0 } as any, cashierUser);
+      expect(movements.recordModuleCashMovement).not.toHaveBeenCalled();
+      expect(tx.refunds.update.mock.calls[0][0].data.notes).toBe(
+        'Retención del anticipo: 100000 quedó como saldo a favor del cliente. Devolver al cliente 0.',
+      );
+    });
+
+    it('without a customer the policy falls back to refunding, and asking for store credit is rejected', async () => {
+      order = { ...order, customer_id: null };
+      const preview = await service.preview(10, cashierUser);
+      expect(preview).toMatchObject({ refund_destination: 'original_payment', store_credit_available: false, store_credit_amount: 0 });
+      const err = await code(service.cancel(10, { reason: 'abc', retention_amount: 30000, refund_destination: 'store_credit' } as any, ownerUser));
+      expect(err?.error_code ?? err?.code).toBe(ErrorCodes.SCHED_RETENTION_STORE_CREDIT_NO_CUSTOMER.code);
+      expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
+    });
+
+    it('changing the destination is an override: needs the permission and a reason', async () => {
+      const forbidden = await code(service.cancel(10, { reason: 'abc', retention_amount: 30000, refund_destination: 'original_payment' } as any, cashierUser));
+      expect(forbidden?.error_code ?? forbidden?.code).toBe(ErrorCodes.SCHED_RETENTION_OVERRIDE_FORBIDDEN.code);
+      await service.cancel(
+        10, { reason: 'abc', retention_amount: 30000, refund_destination: 'original_payment', retention_reason: 'pidió su dinero' } as any, ownerUser,
+      );
+      expect(wallet.creditInTransaction).not.toHaveBeenCalled();
+    });
+
+    it('a cancellation without the explicit confirmation (POS) refunds as today, no store credit', async () => {
+      await service.cancel(10, { reason: 'abc' } as any, cashierUser);
+      expect(orderFlow.cancelOrder).toHaveBeenCalledWith(10, { reason: 'abc' });
+      expect(wallet.creditInTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  // ------------------------------------------------------------ S2 time rule
+
+  describe('S2 time rule', () => {
+    const hoursFromNow = (h: number) => new Date(Date.now() + h * 3_600_000);
+
+    it('cancelling with more anticipation than the window suggests retaining nothing', async () => {
+      policy = { ...policy, retain_within_hours: 24 };
+      schedule = { scheduled_start: hoursFromNow(48), status: 'scheduled' };
+      const preview = await service.preview(10, cashierUser);
+      expect(preview).toMatchObject({
+        applies: true, within_window: false, retain_within_hours: 24, suggested_retention: 0, refund_amount: 100000,
+      });
+    });
+
+    it('cancelling inside the window suggests the policy retention', async () => {
+      policy = { ...policy, retain_within_hours: 24 };
+      schedule = { scheduled_start: hoursFromNow(5), status: 'scheduled' };
+      const preview = await service.preview(10, cashierUser);
+      expect(preview).toMatchObject({ within_window: true, suggested_retention: 30000, refund_amount: 70000 });
+    });
+
+    it('a no show applies the retention even long before the window', async () => {
+      policy = { ...policy, retain_within_hours: 24 };
+      schedule = { scheduled_start: hoursFromNow(-2), status: 'no_show' };
+      const preview = await service.preview(10, cashierUser);
+      expect(preview).toMatchObject({ within_window: true, suggested_retention: 30000 });
+    });
+
+    it('outside the window, retaining the policy amount anyway is an override', async () => {
+      policy = { ...policy, retain_within_hours: 24 };
+      schedule = { scheduled_start: hoursFromNow(48), status: 'scheduled' };
+      const err = await code(service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser));
+      expect(err?.error_code ?? err?.code).toBe(ErrorCodes.SCHED_RETENTION_OVERRIDE_FORBIDDEN.code);
+    });
   });
 });

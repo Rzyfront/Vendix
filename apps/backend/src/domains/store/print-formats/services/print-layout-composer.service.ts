@@ -1652,10 +1652,19 @@ export class PrintLayoutComposerService {
         ? `<div class="footer-disclaimer" data-element-id="f_disclaimer" data-section-id="sec_footer" data-token="document.non_fiscal_disclaimer">${legendHtml}</div>`
         : '';
 
+    // QUI-1015 — política de cancelación del anticipo (pedido programado):
+    // solo `pos_sale_ticket` la publica y solo si la tienda la activó; sin
+    // texto la salida queda idéntica a la histórica.
+    const policyRaw = (data.document as any)?.cancellation_policy_text;
+    const policyText = typeof policyRaw === 'string' ? policyRaw.trim() : '';
+    const policyLine = policyText
+      ? `<div class="footer-cancellation-policy" data-element-id="f_cancellation_policy" data-section-id="sec_footer" data-token="document.cancellation_policy_text">${this.compiler.escapeHtml(policyText)}</div>`
+      : '';
+
     return `
       <div class="print-section section-footer" data-section-id="sec_footer">
         ${showMsg ? `<div class="footer-msg" data-element-id="f_msg" data-section-id="sec_footer" data-token="receipts.receipt_footer">${msgVal}</div>` : ''}
-        ${extraFooter}${courierLine ? `\n        ${courierLine}` : ''}${routeLine ? `\n        ${routeLine}` : ''}${legendLine ? `\n        ${legendLine}` : ''}
+        ${extraFooter}${courierLine ? `\n        ${courierLine}` : ''}${routeLine ? `\n        ${routeLine}` : ''}${policyLine ? `\n        ${policyLine}` : ''}${legendLine ? `\n        ${legendLine}` : ''}
         ${showPowered ? `<div class="powered-by" data-element-id="f_powered" data-section-id="sec_footer" data-token="system.powered_by">${poweredVal}</div>` : ''}
       </div>
     `;

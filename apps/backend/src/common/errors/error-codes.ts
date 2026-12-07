@@ -39,7 +39,8 @@ export const ErrorCodes = {
   SCHED_RETENTION_NOT_APPLICABLE: { code: 'SCHED_RETENTION_NOT_APPLICABLE', httpStatus: 400, devMessage: 'Este pedido no admite retención del anticipo al cancelar.' },
   SCHED_RETENTION_EXCEEDS: { code: 'SCHED_RETENTION_EXCEEDS', httpStatus: 400, devMessage: 'La retención no puede superar lo pagado y retenible del pedido.' },
   SCHED_RETENTION_REASON_REQUIRED: { code: 'SCHED_RETENTION_REASON_REQUIRED', httpStatus: 400, devMessage: 'Cambiar la retención sugerida exige indicar el motivo.' },
-  SCHED_RETENTION_OVERRIDE_FORBIDDEN: { code: 'SCHED_RETENTION_OVERRIDE_FORBIDDEN', httpStatus: 403, devMessage: 'No tienes permiso para cambiar la retención sugerida del anticipo.' },
+  SCHED_RETENTION_OVERRIDE_FORBIDDEN: { code: 'SCHED_RETENTION_OVERRIDE_FORBIDDEN', httpStatus: 403, devMessage: 'No tienes permiso para cambiar la retención sugerida del anticipo. Si la política o los pagos cambiaron, cierra y vuelve a abrir «Cancelar» para ver la sugerencia actual.' },
+  SCHED_RETENTION_STORE_CREDIT_NO_CUSTOMER: { code: 'SCHED_RETENTION_STORE_CREDIT_NO_CUSTOMER', httpStatus: 400, devMessage: 'El pedido no tiene cliente: lo que no se retiene no puede quedar como saldo a favor.' },
   SCHED_RETENTION_POLICY_INVALID: { code: 'SCHED_RETENTION_POLICY_INVALID', httpStatus: 400, devMessage: 'La política de cancelación no es válida: falta el porcentaje o el valor fijo a retener.' },
   SCHED_RETENTION_REACTIVATE_BLOCKED: { code: 'SCHED_RETENTION_REACTIVATE_BLOCKED', httpStatus: 409, devMessage: 'Esta cancelación retuvo parte del anticipo en una orden de gastos de reserva: anúlala o reembólsala antes de reactivar el pedido.' },
 

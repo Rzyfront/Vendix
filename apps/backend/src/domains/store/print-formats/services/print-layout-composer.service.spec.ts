@@ -459,3 +459,29 @@ describe('PrintLayoutComposerService — adiciones por línea (QUI-994)', () => 
     expect(html).toContain('<small class="item-sub item-modifier">Sin cebolla</small>');
   });
 });
+
+describe('PrintLayoutComposerService — política de cancelación en el footer (QUI-1015)', () => {
+  const service = new PrintLayoutComposerService({
+    escapeHtml: (v: any) =>
+      String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+  } as any);
+
+  function renderFooter(document: any): string {
+    return (service as any).renderFooterSection(
+      { id: 'sec_footer', fields: [] },
+      { document, receipts: {} },
+      'dummy',
+    );
+  }
+
+  it('pinta la política escapada cuando el documento la trae', () => {
+    const html = renderFooter({ cancellation_policy_text: 'Se retiene <el 50%> del anticipo' });
+    expect(html).toContain('footer-cancellation-policy');
+    expect(html).toContain('Se retiene &lt;el 50%&gt; del anticipo');
+  });
+
+  it('sin política la salida no la incluye (comportamiento previo)', () => {
+    expect(renderFooter({})).not.toContain('footer-cancellation-policy');
+    expect(renderFooter({ cancellation_policy_text: '  ' })).not.toContain('footer-cancellation-policy');
+  });
+});

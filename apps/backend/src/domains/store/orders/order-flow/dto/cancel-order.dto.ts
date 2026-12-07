@@ -72,6 +72,14 @@ export class CancelOrderDto {
   @Min(0)
   retention_amount?: number;
 
+  /**
+   * QUI-1015 S1 — where the part that is not retained goes. Omitted = the store
+   * policy's. A different one needs the override permission and a reason.
+   */
+  @IsOptional()
+  @IsIn(['original_payment', 'store_credit'])
+  refund_destination?: 'original_payment' | 'store_credit';
+
   /** QUI-1015 — why the retention differs from the suggestion. */
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))

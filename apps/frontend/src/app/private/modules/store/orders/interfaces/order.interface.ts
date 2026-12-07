@@ -1183,6 +1183,8 @@ export interface CancelOrderDto {
   retention_amount?: number;
   /** QUI-1015 — motivo obligatorio cuando lo retenido difiere de lo sugerido. */
   retention_reason?: string;
+  /** QUI-1015 — solo cuando quien tiene permiso cambia el destino de la política. */
+  refund_destination?: CancellationRefundDestination;
 }
 
 /** QUI-1015 — `GET store/orders/:id/flow/cancellation-preview`. */
@@ -1196,14 +1198,27 @@ export interface CancellationPreview {
   suggested_retention: number;
   refund_amount: number;
   can_override: boolean;
+  /** A dónde va por defecto lo que no se retiene. */
+  refund_destination: CancellationRefundDestination;
+  /** `false` cuando la orden no tiene cliente: no puede quedar saldo a favor. */
+  store_credit_available: boolean;
+  store_credit_amount: number;
+  /** Regla de horas de la política; `within_window=false` = se cancela con más anticipación. */
+  retain_within_hours: number | null;
+  within_window: boolean;
+  scheduled_start: string | null;
 }
+
+export type CancellationRefundDestination = 'original_payment' | 'store_credit';
 
 /** QUI-1015 — resultado de retener parte del anticipo al cancelar. */
 export interface CancellationRetentionResult {
   amount: number;
   refund_amount: number;
   fee_order_id: number;
-  fee_order_number: string;
+  fee_order_number: string | null;
+  refund_destination?: CancellationRefundDestination;
+  store_credit_amount?: number;
   overridden: boolean;
 }
 

@@ -101,3 +101,41 @@ describe('pos-sale-ticket: leyenda no fiscal', () => {
     expect(paths).toContain('document.non_fiscal_disclaimer');
   });
 });
+
+describe('pos-sale-ticket: política de cancelación del anticipo (QUI-1015)', () => {
+  const provider = new PosSaleTicketDataProvider({} as any);
+  const withPolicy = (policy: Record<string, any> | null, scheduled: boolean) => {
+    const order = baseOrder({ fulfillment_schedule: scheduled ? { id: 9 } : null });
+    order.stores.store_settings = {
+      settings: policy ? { scheduled_orders: { cancellation_policy: policy } } : {},
+    };
+    return (provider as any).mapOrderToStandardModel(order);
+  };
+  const active = { mode: 'retain_percent', percent: 50, show_on_ticket: true };
+
+  it('pedido programado con show_on_ticket publica el texto de la política', () => {
+    const model = withPolicy(active, true);
+    expect(typeof model.document.cancellation_policy_text).toBe('string');
+    expect(model.document.cancellation_policy_text.length).toBeGreaterThan(0);
+  });
+
+  it('el aviso propio de la tienda manda sobre el texto generado', () => {
+    const model = withPolicy({ ...active, customer_notice: 'Aviso de la tienda' }, true);
+    expect(model.document.cancellation_policy_text).toBe('Aviso de la tienda');
+  });
+
+  it('con show_on_ticket apagado no publica nada', () => {
+    const model = withPolicy({ ...active, show_on_ticket: false }, true);
+    expect(model.document).not.toHaveProperty('cancellation_policy_text');
+  });
+
+  it('orden que no es programada no publica nada', () => {
+    const model = withPolicy(active, false);
+    expect(model.document).not.toHaveProperty('cancellation_policy_text');
+  });
+
+  it('sin política configurada el documento queda como antes', () => {
+    const model = withPolicy(null, true);
+    expect(model.document).not.toHaveProperty('cancellation_policy_text');
+  });
+});

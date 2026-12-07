@@ -5260,6 +5260,7 @@ export class OrderDetailsPageComponent {
     return {
       retention_amount: r.retention_amount,
       ...(r.retention_reason ? { retention_reason: r.retention_reason } : {}),
+      ...(r.refund_destination ? { refund_destination: r.refund_destination } : {}),
     };
   }
 
@@ -5282,12 +5283,21 @@ export class OrderDetailsPageComponent {
           // S1 — the sale is cancelled but what was produced could not be adjusted.
           // It names the production order to adjust: long enough to read it.
           const retention = result?.retention;
-          if (retention && retention.amount > 0) {
-            this.toastService.success(
-              `Se retuvieron ${this.currencyService.format(retention.amount)} como gastos de reserva (orden ${retention.fee_order_number}) y se devuelven ${this.currencyService.format(retention.refund_amount)}.`,
-              undefined,
-              10000,
-            );
+          const credit = retention?.store_credit_amount ?? 0;
+          if (retention && (retention.amount > 0 || credit > 0)) {
+            const parts: string[] = [];
+            if (retention.amount > 0) {
+              parts.push(
+                `Se retuvieron ${this.currencyService.format(retention.amount)} como gastos de reserva (orden ${retention.fee_order_number})`,
+              );
+            }
+            if (credit > 0) {
+              parts.push(`${this.currencyService.format(credit)} quedan como saldo a favor del cliente`);
+            }
+            const refunded = Math.max(0, retention.refund_amount - credit);
+            parts.push(`se devuelven ${this.currencyService.format(refunded)}`);
+            const message = parts.join(', ');
+            this.toastService.success(`${message.charAt(0).toUpperCase()}${message.slice(1)}.`, undefined, 10000);
           }
           for (const warning of result?.warnings ?? []) {
             this.toastService.warning(warning, undefined, 10000);

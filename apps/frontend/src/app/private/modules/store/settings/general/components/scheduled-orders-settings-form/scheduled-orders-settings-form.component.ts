@@ -68,7 +68,17 @@ const DEFAULT_CANCELLATION_POLICY: ScheduledOrderCancellationPolicy = {
   percent: null,
   fixed_amount: null,
   tax_category_id: null,
+  refund_destination: 'original_payment',
+  retain_within_hours: null,
+  show_on_ticket: false,
+  show_online: false,
+  customer_notice: null,
 };
+
+const REFUND_DESTINATION_OPTIONS: SelectorOption[] = [
+  { value: 'original_payment', label: 'Devolver al cliente por el medio con el que pagó' },
+  { value: 'store_credit', label: 'Dejar como saldo a favor del cliente' },
+];
 
 const CANCELLATION_MODE_OPTIONS: SelectorOption[] = [
   { value: 'refund_all', label: 'Devolver todo el anticipo' },
@@ -169,7 +179,12 @@ export class ScheduledOrdersSettingsForm {
     ...(this.settings()?.cancellation_policy ?? {}),
   }));
   readonly cancellationModeOptions = CANCELLATION_MODE_OPTIONS;
+  readonly refundDestinationOptions = REFUND_DESTINATION_OPTIONS;
   readonly retainsAdvance = computed(() => this.cancellationPolicy().mode !== 'refund_all');
+  /** La política cambia algo para el cliente: retiene o deja saldo a favor. */
+  readonly policyActive = computed(
+    () => this.retainsAdvance() || this.cancellationPolicy().refund_destination === 'store_credit',
+  );
 
   private readonly taxOptions = signal<ShippingRateTaxOptions | null>(null);
   readonly taxLoading = signal(false);
@@ -283,6 +298,31 @@ export class ScheduledOrdersSettingsForm {
     }
     const n = Number(raw);
     if (Number.isFinite(n) && n >= 0) this.emitPolicy({ fixed_amount: n });
+  }
+
+  onRefundDestinationChange(raw: unknown): void {
+    if (raw !== 'original_payment' && raw !== 'store_credit') return;
+    this.emitPolicy({ refund_destination: raw });
+  }
+
+  /** Vacío = sin regla de horas (retiene siempre); entero entre 1 y 720. */
+  onRetainWithinHoursChange(raw: unknown): void {
+    const text = String(raw ?? '').trim();
+    if (text === '') {
+      this.emitPolicy({ retain_within_hours: null });
+      return;
+    }
+    const n = Number(text);
+    if (Number.isInteger(n) && n >= 1 && n <= 720) this.emitPolicy({ retain_within_hours: n });
+  }
+
+  onPolicyFlagChange(key: 'show_on_ticket' | 'show_online', value: boolean): void {
+    this.emitPolicy({ [key]: !!value });
+  }
+
+  onCustomerNoticeChange(raw: unknown): void {
+    const text = String(raw ?? '').slice(0, 500);
+    this.emitPolicy({ customer_notice: text.trim() ? text : null });
   }
 
   onCancellationTaxChange(raw: unknown): void {

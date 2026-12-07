@@ -87,6 +87,19 @@ describe('OrderDetailsPageComponent — reusar en cancelación de varios platos'
     });
   });
 
+  it('envía el destino cuando quien tiene permiso lo cambió (saldo a favor)', () => {
+    const { component, cancel } = setup(0);
+    component.openCancelModal();
+    (component.cancelRetention as any).set({
+      applies: true, retention_amount: 0, retention_reason: 'Prefiere saldo', refund_destination: 'store_credit', valid: true,
+    });
+    component.cancelForm.patchValue({ reason: 'Cliente canceló' });
+    component.submitCancellation();
+    expect(cancel).toHaveBeenCalledWith('42', {
+      reason: 'Cliente canceló', retention_amount: 0, retention_reason: 'Prefiere saldo', refund_destination: 'store_credit',
+    });
+  });
+
   it('sin vista previa aplicable no envía retención (el backend devuelve todo)', () => {
     const { component, cancel } = setup(0);
     component.openCancelModal();

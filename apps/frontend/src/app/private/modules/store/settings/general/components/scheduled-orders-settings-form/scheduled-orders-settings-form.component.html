@@ -293,7 +293,8 @@
         <span>Política de cancelación</span>
       </h4>
       <p class="so-hint">
-        Qué parte del anticipo se queda la tienda cuando se cancela un pedido programado.
+        Qué parte del anticipo se queda la tienda cuando se cancela un pedido programado y qué
+        pasa con el resto.
       </p>
 
       <div class="so-grid">
@@ -324,6 +325,26 @@
           />
         }
 
+        <app-selector
+          label="Lo que no se retiene"
+          [options]="refundDestinationOptions"
+          [ngModel]="cancellationPolicy().refund_destination"
+          (ngModelChange)="onRefundDestinationChange($event)"
+        />
+
+        @if (retainsAdvance()) {
+          <app-input
+            label="Retener solo si cancela con menos de (horas)"
+            type="number"
+            [min]="1"
+            [max]="720"
+            placeholder="Siempre"
+            [ngModel]="cancellationPolicy().retain_within_hours"
+            (ngModelChange)="onRetainWithinHoursChange($event)"
+            helperText="Vacío: retiene siempre. Si el cliente no recoge, también se retiene."
+          />
+        }
+
         @if (retainsAdvance()) {
           <app-selector
             label="Impuesto de los gastos de reserva"
@@ -339,6 +360,48 @@
         <p class="so-hint">
           Lo retenido se cobra como "Gastos de reserva" con el impuesto elegido y se factura como cualquier venta.
         </p>
+      }
+      @if (cancellationPolicy().refund_destination === 'store_credit') {
+        <p class="so-hint">
+          El saldo a favor queda en la billetera del cliente y lo puede usar en su próxima compra. Si
+          el pedido no tiene cliente, se devuelve por el medio con el que pagó.
+        </p>
+      }
+
+      @if (policyActive()) {
+        <div class="so-channels" data-testid="cancellation-policy-visibility">
+          <div class="so-channel">
+            <span class="so-channel__label">
+              <app-icon name="printer" [size]="14"></app-icon>
+              Imprimir la política en el ticket del pedido
+            </span>
+            <app-toggle
+              [ngModel]="!!cancellationPolicy().show_on_ticket"
+              (ngModelChange)="onPolicyFlagChange('show_on_ticket', $event)"
+              ariaLabel="Imprimir la política en el ticket del pedido"
+            />
+          </div>
+          <div class="so-channel">
+            <span class="so-channel__label">
+              <app-icon name="globe" [size]="14"></app-icon>
+              Mostrarla en la tienda en línea al programar
+            </span>
+            <app-toggle
+              [ngModel]="!!cancellationPolicy().show_online"
+              (ngModelChange)="onPolicyFlagChange('show_online', $event)"
+              ariaLabel="Mostrar la política en la tienda en línea al programar"
+            />
+          </div>
+        </div>
+
+        @if (cancellationPolicy().show_on_ticket || cancellationPolicy().show_online) {
+          <app-input
+            label="Texto para el cliente (opcional)"
+            placeholder="Vacío: se arma con las reglas de arriba"
+            [ngModel]="cancellationPolicy().customer_notice ?? ''"
+            (ngModelChange)="onCustomerNoticeChange($event)"
+          />
+        }
       }
     </section>
 

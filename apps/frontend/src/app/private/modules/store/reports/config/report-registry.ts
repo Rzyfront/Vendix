@@ -596,6 +596,47 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   },
 
   {
+    // QUI-1015: Gastos de reserva retenidos al cancelar pedidos programados.
+    // Una fila por cancelación con retención (órdenes GR-*), filtrable por
+    // fechas, con export a Excel.
+    id: 'reservation-fees-retained',
+    category: 'sales',
+    title: 'Gastos de reserva retenidos',
+    description: 'Dinero retenido al cancelar pedidos programados con anticipo.',
+    detailedDescription:
+      'Consulta cuánto dinero se retuvo como gastos de reserva al cancelar pedidos programados en el periodo: pedido cancelado, cliente, base, impuesto, total retenido, medio de pago, valor sugerido, si se ajustó, motivo, saldo a favor y valor devuelto.',
+    icon: 'hand-coins',
+    route: '/admin/reports/sales/reservation-fees-retained',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'order_number',
+    columns: [
+      { key: 'created_at', header: 'Fecha', type: 'date' },
+      { key: 'order_number', header: 'Nº Gastos de reserva', type: 'text' },
+      { key: 'source_order_number', header: 'Pedido cancelado', type: 'text' },
+      { key: 'customer_name', header: 'Cliente', type: 'text' },
+      { key: 'subtotal', header: 'Base', type: 'currency', footer: 'sum' },
+      { key: 'tax', header: 'Impuesto', type: 'currency', footer: 'sum' },
+      { key: 'total_retained', header: 'Total retenido', type: 'currency', footer: 'sum' },
+      { key: 'payment_method', header: 'Medio de pago', type: 'text' },
+      { key: 'suggested', header: 'Sugerido', type: 'currency' },
+      { key: 'adjusted', header: 'Ajustado', type: 'text' },
+      { key: 'reason', header: 'Motivo', type: 'text' },
+      { key: 'store_credit', header: 'Saldo a favor', type: 'currency', footer: 'sum' },
+      { key: 'refunded', header: 'Devuelto', type: 'currency', footer: 'sum' },
+    ],
+    exportFilename: 'gastos_de_reserva_retenidos',
+    stats: [
+      { key: 'total_retained', label: 'Total retenido', type: 'currency', icon: 'dollar-sign' },
+      { key: '_count', label: 'Cancelaciones con retención', type: 'number', icon: 'x-circle' },
+      { key: 'tax', label: 'Impuesto', type: 'currency', icon: 'file-text' },
+    ],
+    dataEndpoint: 'store/analytics/sales/reservation-fees',
+    exportEndpoint: 'store/analytics/sales/reservation-fees/export',
+  },
+
+  {
     // QUI-551: Ventas por usuario / vendedor.
     // Muestra ventas desglosadas por vendedor con órdenes, unidades,
     // total vendido, ticket promedio y última venta.
