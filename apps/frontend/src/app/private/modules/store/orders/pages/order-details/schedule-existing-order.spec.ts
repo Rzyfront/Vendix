@@ -16,8 +16,17 @@ describe('QUI-1012 — Programar entrega desde el detalle', () => {
       }
     });
 
-    it('aparece en una venta de contado de mostrador ya finalizada', () => {
-      expect(canScheduleExistingOrder({ state: 'finished', scheduled_fulfillment: null }, ON)).toBeTrue();
+    it('aparece en una venta de contado de mostrador ya finalizada que nunca se entregó', () => {
+      expect(
+        canScheduleExistingOrder({ state: 'finished', scheduled_fulfillment: null, closed_sale_schedulable: true }, ON),
+      ).toBeTrue();
+    });
+
+    it('no aparece en una venta finalizada que ya se entregó (entregada → finalizada, auto-cierre, cocina)', () => {
+      expect(
+        canScheduleExistingOrder({ state: 'finished', scheduled_fulfillment: null, closed_sale_schedulable: false }, ON),
+      ).toBeFalse();
+      expect(canScheduleExistingOrder({ state: 'finished', scheduled_fulfillment: null }, ON)).toBeFalse();
     });
 
     it('no aparece en órdenes entregadas, canceladas, anuladas, despachadas o en borrador', () => {

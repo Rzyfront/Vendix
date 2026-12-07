@@ -67,8 +67,9 @@ const NOTES_MAX = 500;
             >
               <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-primary" />
               <span>
-                La venta ya está cobrada y cerrada: sigue cerrada. Solo se agenda la entrega; el
-                inventario y la contabilidad no cambian.
+                La venta ya está cobrada y cerrada: sigue cerrada y solo se agenda la entrega. Lo
+                ya descontado del inventario queda apartado y no se vuelve a costear; un preparado
+                aún sin descontar se descuenta al iniciar su producción.
               </span>
             </div>
           }
@@ -227,7 +228,10 @@ export class ScheduleExistingOrderModalComponent {
 
   /** Why a slot cannot be picked, in the cashier's words. */
   slotHint(slot: FulfillmentSlot): string {
-    if (slot.available) return `${slot.capacity - slot.taken} cupos`;
+    if (slot.available) {
+      const left = slot.capacity - slot.taken;
+      return left === 1 ? 'Queda 1 cupo' : `Quedan ${left} cupos`;
+    }
     switch (slot.blocked_reason) {
       case 'lead_time':
         return 'Sin anticipación';

@@ -31,7 +31,7 @@ export const ErrorCodes = {
   SCHED_CUSTOMER_REQUIRED: { code: 'SCHED_CUSTOMER_REQUIRED', httpStatus: 400, devMessage: 'El pedido programado necesita un cliente.' },
   SCHED_NOT_FOUND: { code: 'SCHED_NOT_FOUND', httpStatus: 404, devMessage: 'Pedido programado no encontrado.' },
   SCHED_ALREADY_SCHEDULED: { code: 'SCHED_ALREADY_SCHEDULED', httpStatus: 409, devMessage: 'Esta orden ya tiene un agendamiento.' },
-  SCHED_ORDER_NOT_SCHEDULABLE: { code: 'SCHED_ORDER_NOT_SCHEDULABLE', httpStatus: 409, devMessage: 'Esta orden ya no se puede programar: está entregada, finalizada, cancelada o anulada.' },
+  SCHED_ORDER_NOT_SCHEDULABLE: { code: 'SCHED_ORDER_NOT_SCHEDULABLE', httpStatus: 409, devMessage: 'Esta orden ya no se puede programar: está entregada, cancelada o anulada, o es una venta cerrada que ya se entregó.' },
   SCHED_INVALID_TRANSITION: { code: 'SCHED_INVALID_TRANSITION', httpStatus: 409, devMessage: 'Ese cambio de estado no está permitido para el pedido.' },
   SCHED_EXCEPTION_NOT_FOUND: { code: 'SCHED_EXCEPTION_NOT_FOUND', httpStatus: 404, devMessage: 'Excepción de agenda no encontrada.' },
   SCHED_KITCHEN_NOT_ALLOWED: { code: 'SCHED_KITCHEN_NOT_ALLOWED', httpStatus: 409, devMessage: 'Un pedido cancelado, entregado o no recogido no se puede enviar a cocina.' },

@@ -96,6 +96,13 @@ describe('ScheduleExistingOrderModalComponent (QUI-1012)', () => {
     expect(buttons[0].textContent).toContain('Sin cupo');
   });
 
+  it('la franja con cupo dice cuántos quedan, como el selector del POS', () => {
+    const { cmp } = setup();
+    const slot = DAYS[0].slots[1];
+    expect(cmp.slotHint(slot)).toBe('Quedan 2 cupos');
+    expect(cmp.slotHint({ ...slot, taken: 1 })).toBe('Queda 1 cupo');
+  });
+
   it('muestra el tipo de entrega según el método de envío de la orden', () => {
     expect(setup().el.querySelector('[data-testid="schedule-existing-fulfillment-type"]')?.textContent).toContain(
       'Recoge en la tienda',
@@ -113,7 +120,7 @@ describe('ScheduleExistingOrderModalComponent (QUI-1012)', () => {
     const notice = setup({ saleClosed: true }).el.querySelector('[data-testid="schedule-existing-closed-notice"]');
     const text = notice?.textContent?.replace(/\s+/g, ' ') ?? '';
     expect(text).toContain('sigue cerrada');
-    expect(text).toContain('el inventario y la contabilidad no cambian');
+    expect(text).toContain('no se vuelve a costear');
   });
 
   it('platos en la pantalla de cocina: avisa que programar no los retira', () => {

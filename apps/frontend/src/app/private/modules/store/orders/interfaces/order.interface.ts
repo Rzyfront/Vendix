@@ -186,6 +186,8 @@ export interface Order {
    * orden no está programada. Alimenta el aviso «Programado para …».
    */
   scheduled_fulfillment?: OrderScheduledFulfillment | null;
+  /** QUI-1012: a closed (`finished`) counter sale never delivered that can still be scheduled. */
+  closed_sale_schedulable?: boolean;
   /**
    * order-truth-and-invoice-tz plan (Objetivos 3/11/12) — verdad única de
    * botones de orden. `orders.service.ts` `findOne` la arma con

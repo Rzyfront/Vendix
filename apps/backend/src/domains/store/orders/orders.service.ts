@@ -1,7 +1,11 @@
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
 import { suggestProductionDisposition } from '../production/production-disposition.util';
-import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
+import {
+  isUndeliveredTillSale,
+  kitchenPendingItemsWhere,
+  loadClosedSaleTrace,
+} from '../scheduled-orders/scheduled-orders.service';
 import { loadSessionIntakeAnswers } from '../service-sessions/utils/session-intake-answers.util';
 import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { resolveKitchenMode } from '../kitchen-fire/kitchen-mode.util';
@@ -1836,9 +1840,23 @@ export class OrdersService {
       scheduled_end: Date | null;
       fulfillment_type: string | null;
     } | null;
+    state?: string | null;
+    closed_sale_schedulable?: boolean;
   }): Promise<void> {
     const schedule = order.fulfillment_schedule ?? null;
     delete order.fulfillment_schedule;
+    // QUI-1012 (P1): whether a closed sale is a counter sale never delivered,
+    // so «Programar entrega» shows. Only read for an unscheduled `finished`.
+    order.closed_sale_schedulable = false;
+    if (!schedule && order.state === 'finished' && order.store_id) {
+      order.closed_sale_schedulable = isUndeliveredTillSale(
+        await loadClosedSaleTrace(
+          this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
+          order.id,
+          order.store_id,
+        ),
+      );
+    }
     // Aviso "Programado para …" del detalle: la programación es 1:1 por orden
     // (no por línea). Aditivo; la UI formatea la hora en la zona de la tienda.
     order.scheduled_fulfillment = schedule

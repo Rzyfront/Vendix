@@ -2,9 +2,11 @@
  * QUI-1012 — order states that can still be scheduled from the detail. Mirror
  * of the backend `SCHEDULABLE_ORDER_STATES` (scheduled-orders.service.ts): open
  * sales (created, awaiting payment — credit or deposit —, in kitchen /
- * production / delivery, or awaiting delivery) and a closed counter sale paid
- * in cash (`finished`), scheduled as logistics only without reopening it.
- * Drafts, shipped, delivered, cancelled and refunded orders are out.
+ * production / delivery, or awaiting delivery) and a closed sale (`finished`)
+ * only when the backend flags it `closed_sale_schedulable` (a counter sale
+ * closed at the till that never went through delivery), scheduled as logistics
+ * only without reopening it. Drafts, shipped, delivered, cancelled and
+ * refunded orders are out.
  */
 export const SCHEDULABLE_ORDER_STATES: readonly string[] = [
   'created',
@@ -45,10 +47,16 @@ export function hasActiveKitchenItems(
  * (a scheduled one is moved with the existing reschedule).
  */
 export function canScheduleExistingOrder(
-  order: { state?: string | null; scheduled_fulfillment?: unknown } | null | undefined,
+  order:
+    | { state?: string | null; scheduled_fulfillment?: unknown; closed_sale_schedulable?: boolean }
+    | null
+    | undefined,
   ctx: { storeUsesScheduledOrders: boolean; canCreate: boolean },
 ): boolean {
   if (!order || order.scheduled_fulfillment) return false;
+  // A closed sale that was already delivered (delivered → finished, auto-close,
+  // kitchen dishes handed out) is not scheduled again (QUI-1012 P1).
+  if (order.state === 'finished' && order.closed_sale_schedulable !== true) return false;
   return (
     ctx.storeUsesScheduledOrders &&
     ctx.canCreate &&

@@ -622,6 +622,25 @@ describe('ScheduledOrderProductionService.start', () => {
     });
   });
 
+  it('QUI-1012: venta cerrada programada después: lo descontado al cerrar no se vuelve a descontar; un preparado sin descontar se descuenta al iniciar', async () => {
+    // Línea 2: descontada al cerrar la venta (`inventory_committed`). Línea 1:
+    // preparado que el cierre no descontó (pendiente de cocina / sin inventario).
+    const committed = { ...row, id: 2, product_id: 11, inventory_committed: true, order_item_options: [] };
+    const { service, tx, stockLevelManager, eventEmitter } = build([committed, row]);
+    const after = await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+
+    expect(stockLevelManager.updateStock.mock.calls.map(([p]) => p.product_id)).toEqual([501, 502, 700]);
+    expect(tx.order_items.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: [1] }, inventory_consumed_at_fire: false },
+      data: { inventory_consumed_at_fire: true },
+    });
+    (after as () => void)();
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'scheduled_order.produced',
+      expect.objectContaining({ order_id: 40, total_cost: 300 }),
+    );
+  });
+
   it('segundo inicio sobre líneas ya consumidas y sin adiciones no mueve stock', async () => {
     const { service, tx, stockLevelManager } = build([
       { ...row, inventory_consumed_at_fire: true, order_item_options: [] },

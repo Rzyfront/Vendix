@@ -4,8 +4,17 @@ import {
   ScheduledOrdersService,
   deriveFulfillmentDisplayStatus,
   isScheduledAfterClose,
+  isUndeliveredTillSale,
   kitchenPendingItemsWhere,
+  type ClosedSaleTrace,
 } from './scheduled-orders.service';
+
+/** QUI-1012: a counter sale charged and closed at the till, never delivered. */
+const TILL_SALE_TRACE: ClosedSaleTrace = {
+  closings: [{ from_state: 'created', actor_source: 'http' }],
+  delivery_events: 0,
+  delivered_kitchen_items: 0,
+};
 
 /**
  * S28 — `order_items.count` answers only for the exact pending-kitchen filter of
@@ -59,6 +68,8 @@ function makeHarness(
   storeSettings: unknown = settings,
   /** QUI-1012: order the existing-order path reads inside the transaction. */
   orderRow: Record<string, unknown> | null = null,
+  /** QUI-1012: audit trail of a `finished` order (how it was closed). */
+  trace: ClosedSaleTrace = TILL_SALE_TRACE,
 ) {
   const rows: Row[] = [];
   const changes: Array<Record<string, unknown>> = [];
@@ -115,6 +126,11 @@ function makeHarness(
       order_fulfillment_schedules: schedulesDelegate,
       fulfillment_schedule_exceptions: { findMany: jest.fn(async () => []) },
       order_fulfillment_changes: { create: jest.fn(async ({ data }: any) => changes.push(data)) },
+      order_events: {
+        findMany: jest.fn(async () => trace.closings),
+        count: jest.fn(async () => trace.delivery_events),
+      },
+      kitchen_ticket_items: { count: jest.fn(async () => trace.delivered_kitchen_items) },
       orders: {
         update: jest.fn(async () => ({})),
         findFirst: jest.fn(async ({ where }: any) =>
@@ -435,6 +451,23 @@ describe('ScheduledOrdersService', () => {
     });
   });
 
+  describe('isUndeliveredTillSale (QUI-1012)', () => {
+    it('acepta la venta de mostrador cobrada y cerrada en caja que nunca se entregó', () => {
+      expect(isUndeliveredTillSale(TILL_SALE_TRACE)).toBe(true);
+      expect(
+        isUndeliveredTillSale({ ...TILL_SALE_TRACE, closings: [{ from_state: 'pending_payment', actor_source: 'http' }] }),
+      ).toBe(true);
+    });
+
+    it('rechaza la que pasó por entrega, cocina, auto-cierre o no tiene historial', () => {
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, delivery_events: 1 })).toBe(false);
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, delivered_kitchen_items: 1 })).toBe(false);
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, closings: [{ from_state: 'created', actor_source: 'job' }] })).toBe(false);
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, closings: [{ from_state: 'delivered', actor_source: 'http' }] })).toBe(false);
+      expect(isUndeliveredTillSale({ ...TILL_SALE_TRACE, closings: [] })).toBe(false);
+    });
+  });
+
   describe('scheduleExistingOrder (QUI-1012)', () => {
     const OPEN_ORDER = { id: 60, state: 'pending_payment', customer_id: 7, delivery_type: 'direct_delivery' };
 
@@ -476,6 +509,20 @@ describe('ScheduledOrdersService', () => {
         status: 'scheduled',
       });
       expect(rows).toHaveLength(1);
+    });
+
+    it.each<[string, Partial<ClosedSaleTrace>]>([
+      ['entregada y luego cerrada (delivered → finished)', { closings: [{ from_state: 'delivered', actor_source: 'http' }], delivery_events: 2 }],
+      ['cerrada sola por el auto-cierre', { closings: [{ from_state: 'created', actor_source: 'job' }] }],
+      ['mesa consumida y cerrada (processing → finished)', { closings: [{ from_state: 'processing', actor_source: 'http' }] }],
+      ['con platos entregados por cocina', { delivered_kitchen_items: 1 }],
+      ['antigua, sin historial que pruebe que no se entregó', { closings: [] }],
+    ])('venta finalizada %s: SCHED_ORDER_NOT_SCHEDULABLE y no toma cupo', async (_label, patch) => {
+      const { service, rows } = makeHarness(settings, { ...OPEN_ORDER, state: 'finished' }, { ...TILL_SALE_TRACE, ...patch });
+      await expect(service.scheduleExistingOrder(60, SLOT, NOW)).rejects.toMatchObject({
+        errorCode: 'SCHED_ORDER_NOT_SCHEDULABLE',
+      });
+      expect(rows).toHaveLength(0);
     });
 
     it('bloquea la fila de la orden (FOR UPDATE) antes de leer su estado', async () => {

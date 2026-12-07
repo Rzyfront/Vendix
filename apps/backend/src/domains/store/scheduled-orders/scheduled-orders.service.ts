@@ -163,8 +163,9 @@ export function deriveFulfillmentDisplayStatus(
 /**
  * QUI-1012: estados de una orden que aún se puede programar desde el detalle.
  * Abiertas: creada, por pagar (crédito / anticipo), en proceso (cocina,
- * producción, domicilio) o esperando entrega; y finalizada (venta de contado
- * de mostrador ya cobrada), que se programa como logística pura sin reabrirla
+ * producción, domicilio) o esperando entrega; y finalizada solo si es una
+ * venta de mostrador cobrada en caja que nunca se entregó
+ * (`isUndeliveredTillSale`), programada como logística pura sin reabrirla
  * (ver `isScheduledAfterClose`). Fuera: borrador, despachada, entregada,
  * cancelada y reembolsada.
  */
@@ -178,6 +179,68 @@ export const SCHEDULABLE_ORDER_STATES = [
 
 export function isOrderSchedulableState(state: string | null | undefined): boolean {
   return (SCHEDULABLE_ORDER_STATES as readonly string[]).includes(String(state));
+}
+
+/** States whose trace means the goods already left with the customer. */
+const DELIVERY_TRACE_STATES = ['pending_delivery', 'shipped', 'delivered'] as const;
+
+/** States from which a closing means "charged and closed at the till". */
+const TILL_CLOSING_FROM_STATES = ['created', 'pending_payment'];
+
+/** What the order's audit trail says about how a `finished` sale was closed. */
+export interface ClosedSaleTrace {
+  /** The `state_changed → finished` events (from / source). */
+  closings: Array<{ from_state: string | null; actor_source: string | null }>;
+  /** Events that passed through delivery (state or a kitchen dish handed out). */
+  delivery_events: number;
+  /** Kitchen dishes of the order marked delivered (covers rows without events). */
+  delivered_kitchen_items: number;
+}
+
+/**
+ * QUI-1012 (P1) — a `finished` sale can be scheduled only when it is a counter
+ * sale charged and closed at the till (`created`/`pending_payment` →
+ * `finished`, by a person) that never went through delivery: no
+ * `pending_delivery`/`shipped`/`delivered` state, no kitchen dish handed out,
+ * no automatic close (24 h ecommerce / 4 h restaurant). An order without that
+ * trail (older than the audit history) is not schedulable: nothing proves it
+ * was not delivered. Pure: the loader is `loadClosedSaleTrace`.
+ */
+export function isUndeliveredTillSale(trace: ClosedSaleTrace): boolean {
+  if (trace.delivery_events > 0 || trace.delivered_kitchen_items > 0) return false;
+  if (trace.closings.length === 0) return false;
+  return trace.closings.every(
+    (c) => TILL_CLOSING_FROM_STATES.includes(String(c.from_state)) && c.actor_source !== 'job',
+  );
+}
+
+/** Reads the `ClosedSaleTrace` of an order (store-pinned). */
+export async function loadClosedSaleTrace(
+  db: Pick<Prisma.TransactionClient, 'order_events' | 'kitchen_ticket_items'>,
+  order_id: number,
+  store_id: number,
+): Promise<ClosedSaleTrace> {
+  const [closings, delivery_events, delivered_kitchen_items] = await Promise.all([
+    db.order_events.findMany({
+      where: { order_id, store_id, event_type: 'state_changed', to_state: 'finished' },
+      select: { from_state: true, actor_source: true },
+    }),
+    db.order_events.count({
+      where: {
+        order_id,
+        store_id,
+        OR: [
+          { to_state: { in: [...DELIVERY_TRACE_STATES] } },
+          { from_state: { in: [...DELIVERY_TRACE_STATES] } },
+          { event_type: 'item_delivered' },
+        ],
+      },
+    }),
+    db.kitchen_ticket_items.count({
+      where: { status: 'delivered', order_item: { order_id, orders: { store_id } } },
+    }),
+  ]);
+  return { closings, delivery_events, delivered_kitchen_items };
 }
 
 /** Espacio de nombres del advisory lock (primer int4) para el cupo por tienda. */
@@ -486,6 +549,13 @@ export class ScheduledOrdersService {
       });
       if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
       if (!isOrderSchedulableState(order.state)) {
+        throw new VendixHttpException(ErrorCodes.SCHED_ORDER_NOT_SCHEDULABLE);
+      }
+      // A closed sale only when it was a counter sale never delivered (P1).
+      if (
+        order.state === 'finished' &&
+        !isUndeliveredTillSale(await loadClosedSaleTrace(tx, order.id, store_id))
+      ) {
         throw new VendixHttpException(ErrorCodes.SCHED_ORDER_NOT_SCHEDULABLE);
       }
       // Igual que en el POS: a quién se entrega y a quién se recuerda.
