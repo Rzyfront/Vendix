@@ -50,7 +50,9 @@ Reference implementations with zero `try/catch`:
 
 Measured 2026-10-26: **261** `responseService.error` calls across **53** controllers
 still carry the pattern, plus **12** frontend reads of `success === false` compensating
-for it. Repo-wide sweep ticket: **QUI-571**.
+for it. Repo-wide sweep ticket: **QUI-571**. Re-measured 2026-12-06 with
+`git grep -c "return this.responseService.error" -- 'apps/backend/src/**/*.controller.ts'`:
+**184** across **31** controllers (shipping domain swept in QUI-571 phase 1).
 
 **Deliberate exception — do not "fix" it.** `apps/backend/src/domains/auth/auth.controller.ts`
 answers 200 with `statusCode: 401` on failed login, and
