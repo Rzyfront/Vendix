@@ -12,8 +12,10 @@ import { CampaignWizardModalComponent } from './campaign-wizard-modal.component'
 
 const ESTIMATE: CampaignEstimate = {
   segment_id: 4,
+  segment_ids: [4],
   channel: 'email',
   segment_total: 3,
+  segments_overlap: 0,
   recipients: 2,
   excluded_no_consent: 1,
   excluded_no_address: 0,
@@ -25,6 +27,7 @@ const ESTIMATE: CampaignEstimate = {
   max_recipients: 5000,
   exceeds_max_recipients: false,
   template_verified: null,
+  sample: null,
 };
 
 const TEMPLATES = [

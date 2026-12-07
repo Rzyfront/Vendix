@@ -30,6 +30,12 @@ const campaign = (overrides: Partial<CrmCampaignDetail> = {}): CrmCampaignDetail
   created_at: '2026-12-01T09:00:00Z',
   updated_at: '2026-12-01T10:05:00Z',
   segment: { id: 4, name: 'VIP' },
+  is_prepared: false,
+  launched_from_id: null,
+  launched_from: null,
+  segment_ids: [4],
+  segments: [{ id: 4, name: 'VIP' }],
+  launches: [],
   email_template_id: 8,
   email_template_name: 'Bienvenida',
   metrics: {
