@@ -1,7 +1,9 @@
 import {
   BADGE_VARIANT_ACCENT,
+  BADGE_VARIANT_TEXT_COLOR,
   kitchenStatusVariant,
   orderProductionStatusVariant,
+  orderStateColor,
   orderStateVariant,
   productionStatusVariant,
   scheduledStatusAccent,
@@ -101,6 +103,25 @@ describe('status-tone.util (QUI-1014: one color per state)', () => {
     expect(scheduledStatusAccent('in_production')).toBe('var(--color-warning, #f59e0b)');
     for (const accent of Object.values(BADGE_VARIANT_ACCENT)) {
       expect(accent).not.toContain('--color-primary');
+    }
+  });
+
+  it('listado de órdenes: el color de cada estado es el mismo del detalle (P2-3)', () => {
+    // Procesando y Enviada = ámbar, Entregada = azul, Finalizada = verde, como en el detalle.
+    expect(orderStateColor('processing')).toBe('var(--color-warning-700, #b45309)');
+    expect(orderStateColor('shipped')).toBe('var(--color-warning-700, #b45309)');
+    expect(orderStateColor('delivered')).toBe('var(--color-info-700, #1d4ed8)');
+    expect(orderStateColor('finished')).toBe('var(--color-success-700, #15803d)');
+    expect(orderStateColor('cancelled')).toBe('var(--color-error-700, #b91c1c)');
+    expect(orderStateColor('draft')).toBe('var(--color-neutral-600, #475569)');
+    expect(orderStateColor('created')).toBe('var(--color-neutral-600, #475569)');
+    // Fuera de la escala: conservan su ámbar, también el reembolso parcial del listado.
+    expect(orderStateColor('pending_payment')).toBe('var(--color-warning-700, #b45309)');
+    expect(orderStateColor('refunded')).toBe('var(--color-warning-700, #b45309)');
+    expect(orderStateColor('partially_refunded')).toBe('var(--color-warning-700, #b45309)');
+    expect(orderStateColor('estado_nuevo')).toBe('var(--color-neutral-600, #475569)');
+    for (const color of Object.values(BADGE_VARIANT_TEXT_COLOR)) {
+      expect(color).not.toContain('--color-primary');
     }
   });
 });

@@ -137,6 +137,14 @@ type StatusFilter = ScheduledOrderDisplayStatus | 'all';
         margin-right: 4px;
         background: var(--st);
       }
+      /* QUI-1014: «Vencido» shares the gray of the scale with «Programado»;
+         it is told apart by shape (hollow dashed dot, dashed card border and
+         the reschedule icon), not by a new color. */
+      .legend-dot.expired {
+        background: transparent;
+        border: 2px dashed var(--st);
+        box-sizing: border-box;
+      }
       .grid-wrap {
         overflow-x: auto;
         border: 1px solid var(--color-border);
@@ -227,6 +235,16 @@ type StatusFilter = ScheduledOrderDisplayStatus | 'all';
       .card.cancelled {
         text-decoration: line-through;
         opacity: 0.7;
+      }
+      .card.expired {
+        border-left-style: dashed;
+      }
+      .card .sub.expired-tag {
+        display: flex;
+        align-items: center;
+        gap: 0.25rem;
+        color: var(--color-text-primary);
+        font-weight: 600;
       }
       .card .num {
         font-weight: 700;
@@ -350,7 +368,7 @@ type StatusFilter = ScheduledOrderDisplayStatus | 'all';
 
       <div class="legend">
         @for (s of statuses; track s) {
-          <span><span class="legend-dot" [style.--st]="colorOf(s)"></span>{{ labelOf(s) }}</span>
+          <span><span class="legend-dot" [class.expired]="s === 'expired'" [style.--st]="colorOf(s)"></span>{{ labelOf(s) }}</span>
         }
       </div>
 
@@ -412,6 +430,7 @@ type StatusFilter = ScheduledOrderDisplayStatus | 'all';
                         [class.draggable]="canDrag(o)"
                         [class.dragging]="draggingId() === o.id"
                         [class.cancelled]="o.display_status === 'cancelled'"
+                        [class.expired]="o.display_status === 'expired'"
                         [style.--st]="colorOf(o.display_status)"
                         [attr.draggable]="canDrag(o) ? 'true' : null"
                         (dragstart)="onDragStart($event, o)"
@@ -421,7 +440,14 @@ type StatusFilter = ScheduledOrderDisplayStatus | 'all';
                       >
                         <span class="num">{{ o.order.order_number }}</span>
                         <span class="sub">{{ customer(o) }}</span>
-                        <span class="sub">{{ labelOf(o.display_status) }}</span>
+                        @if (o.display_status === 'expired') {
+                          <span class="sub expired-tag">
+                            <app-icon name="calendar-clock" [size]="12"></app-icon>
+                            {{ labelOf(o.display_status) }}
+                          </span>
+                        } @else {
+                          <span class="sub">{{ labelOf(o.display_status) }}</span>
+                        }
                       </div>
                     }
                   </div>
@@ -442,12 +468,22 @@ type StatusFilter = ScheduledOrderDisplayStatus | 'all';
                   class="card"
                   role="button"
                   tabindex="0"
+                  [class.cancelled]="o.display_status === 'cancelled'"
+                  [class.expired]="o.display_status === 'expired'"
                   [style.--st]="colorOf(o.display_status)"
                   (click)="openDetail(o)"
                   (keydown.enter)="openDetail(o)"
                 >
                   <span class="num">{{ o.order.order_number }}</span>
                   <span class="sub">{{ timeOf(o.scheduled_start) }} · {{ customer(o) }}</span>
+                  @if (o.display_status === 'expired') {
+                    <span class="sub expired-tag">
+                      <app-icon name="calendar-clock" [size]="12"></app-icon>
+                      {{ labelOf(o.display_status) }}
+                    </span>
+                  } @else {
+                    <span class="sub">{{ labelOf(o.display_status) }}</span>
+                  }
                 </div>
               }
             </div>

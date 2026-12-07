@@ -45,6 +45,7 @@ import {
   PaymentStatus,
 } from '../../interfaces/order.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { orderStateColor } from '../../../../../../shared/utils/status-tone.util';
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
@@ -599,18 +600,8 @@ export class OrdersListComponent {
         badgeConfig: {
           type: 'custom',
           size: 'sm',
-          colorMap: {
-            draft: '#9ca3af',
-            created: '#6b7280',
-            pending_payment: '#f59e0b',
-            processing: '#3b82f6',
-            shipped: '#06b6d4',
-            delivered: '#10b981',
-            cancelled: '#ef4444',
-            refunded: '#f97316',
-            partially_refunded: '#f97316',
-            finished: '#8b5cf6',
-          },
+          // QUI-1014: same color per state as the order detail.
+          colorFn: (value: string) => orderStateColor(value),
         },
         transform: (value: any) => this.formatStatus(value),
       },
@@ -765,18 +756,8 @@ export class OrdersListComponent {
       badgeConfig: {
         type: 'custom',
         size: 'sm',
-        colorMap: {
-          draft: '#9ca3af',
-          created: '#6b7280',
-          pending_payment: '#f59e0b',
-          processing: '#3b82f6',
-          shipped: '#06b6d4',
-          delivered: '#10b981',
-          cancelled: '#ef4444',
-          refunded: '#f97316',
-          partially_refunded: '#f97316',
-          finished: '#8b5cf6',
-        },
+        // QUI-1014: same color per state as the order detail.
+        colorFn: (value: string) => orderStateColor(value),
       },
       badgeTransform: (value: any) => this.formatStatus(value),
       footerKey: 'net_total',

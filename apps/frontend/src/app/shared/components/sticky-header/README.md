@@ -37,7 +37,7 @@ Cabecera fija para paginas de modulo admin. Muestra titulo, subtitulo, icono, ba
 | badgeText       | string                     | ''          | Texto del badge                                                   |
 | badgeColor      | StickyHeaderBadgeColor     | 'blue'      | Color del badge: 'green' \| 'blue' \| 'yellow' \| 'gray' \| 'red' |
 | badgePulse      | boolean                    | false       | Activa animacion de pulso en el badge                             |
-| badgeVariant    | BadgeVariant \| null       | null        | Opcional: pinta el badge con `app-badge` (tokens del tema, AA, mismo tamanio que las pildoras de la pagina) e ignora `badgeColor` |
+| badgeVariant    | BadgeVariant \| null       | null        | Opcional: pinta el badge con `app-badge` (tokens del tema, AA, mismo tamaño que las píldoras de la página) e ignora `badgeColor` |
 | badgeIcon       | string                     | ''          | Icono opcional dentro de la pildora de `badgeVariant`             |
 | actions         | StickyHeaderActionButton[] | []          | Botones de accion (ver interfaz abajo)                            |
 | tabs            | StickyHeaderTab[]          | []          | Pestañas opcionales para vistas o rutas del modulo                |

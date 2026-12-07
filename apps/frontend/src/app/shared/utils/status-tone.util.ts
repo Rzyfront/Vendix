@@ -77,6 +77,8 @@ const ORDER_STATE_VARIANTS: Record<string, BadgeVariant> = {
   finished: STATUS_TONE_VARIANT.ready,
   cancelled: STATUS_TONE_VARIANT.cancelled,
   refunded: 'warning',
+  // Orders list only (`list_state`): a refund that did not cover the whole order.
+  partially_refunded: 'warning',
 };
 
 function variantOf(
@@ -135,4 +137,26 @@ export const BADGE_VARIANT_ACCENT: Record<BadgeVariant, string> = {
 /** Accent of a scheduled order state (agenda cards and legend). */
 export function scheduledStatusAccent(status: string | null | undefined): string {
   return BADGE_VARIANT_ACCENT[scheduledStatusVariant(status)];
+}
+
+/**
+ * Text color of each variant for the custom badges of the shared table and
+ * item list (`badgeConfig.colorFn`), which paint the color as text over its
+ * own soft tint. The 700 shade of each theme scale flips to a light tone in
+ * dark mode, so the text stays readable on the tint in both themes and never
+ * depends on the store brand color.
+ */
+export const BADGE_VARIANT_TEXT_COLOR: Record<BadgeVariant, string> = {
+  neutral: 'var(--color-neutral-600, #475569)',
+  warning: 'var(--color-warning-700, #b45309)',
+  success: 'var(--color-success-700, #15803d)',
+  info: 'var(--color-info-700, #1d4ed8)',
+  primary: 'var(--color-info-700, #1d4ed8)',
+  error: 'var(--color-error-700, #b91c1c)',
+  service: '#7c3aed',
+};
+
+/** Badge color of an order state in the orders list: the same hue as the order detail. */
+export function orderStateColor(state: string | null | undefined): string {
+  return BADGE_VARIANT_TEXT_COLOR[orderStateVariant(state)];
 }

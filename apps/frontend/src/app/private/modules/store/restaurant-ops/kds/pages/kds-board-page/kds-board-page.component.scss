@@ -180,32 +180,36 @@
 
 /* ── Per-status theming ────────────────────────────────────────────────
    Each column exposes its palette as custom properties consumed by the
-   header bar + body tint. ACTIVE states (prep/ready) get SOLID saturated
-   bars (deep tones that pass WCAG AA against white text); the neutral
-   PENDING bar stays calm; TERMINAL states (delivered/cancelled) recede
-   behind a muted theme bar with only a colored icon to carry the
-   green/red semantic — theme-safe in both light and dark. */
+   header bar + body tint. QUI-1014: every column uses the hue of the shared
+   status scale (`shared/utils/status-tone.util.ts`) — pending = neutral,
+   in preparation = amber (warning), ready = green (success), delivered =
+   blue (info), cancelled = red (error) — so the KDS board, the dish pill and
+   the order detail show the same color for the same state and none depends
+   on the store brand color. The bars carry white text in both themes, so they
+   use the fixed 700 shade of each hue (≥ 5:1 against white) instead of the
+   `--color-*-700` tokens, which flip to light tones in dark mode. */
 [data-column='pending'] {
   --kds-h-bg: #475569;
   --kds-h-fg: #ffffff;
   --kds-tint: rgba(71, 85, 105, 0.05);
 }
+/* En preparación = amber-700 (warning de la escala). */
 [data-column='in_preparation'] {
-  --kds-h-bg: #c2410c;
+  --kds-h-bg: #b45309;
   --kds-h-fg: #ffffff;
-  --kds-tint: rgba(194, 65, 12, 0.05);
+  --kds-tint: rgba(180, 83, 9, 0.05);
 }
-/* Listos = verde primary de Vendix (mismo par marca que el botón "Refrescar"). */
+/* Listos = green-700 (success de la escala), no el color de marca. */
 [data-column='ready'] {
-  --kds-h-bg: var(--color-primary, #2ecc71);
-  --kds-h-fg: var(--color-text-on-primary, #ffffff);
-  --kds-tint: rgba(46, 204, 113, 0.06);
-}
-/* Entregados = azul de los badges (info/primary). */
-[data-column='delivered'] {
-  --kds-h-bg: #2563eb;
+  --kds-h-bg: #15803d;
   --kds-h-fg: #ffffff;
-  --kds-tint: rgba(37, 99, 235, 0.05);
+  --kds-tint: rgba(21, 128, 61, 0.06);
+}
+/* Entregados = blue-700 (info de la escala). */
+[data-column='delivered'] {
+  --kds-h-bg: #1d4ed8;
+  --kds-h-fg: #ffffff;
+  --kds-tint: rgba(29, 78, 216, 0.05);
   /* Still a touch dimmer than the active columns — terminal, but coloured. */
   opacity: 0.9;
 }

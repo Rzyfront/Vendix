@@ -37,6 +37,7 @@ import {
   TimelineVariant,
 } from '../../../../../../../shared/components/timeline/timeline.interfaces';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
+import { kitchenStatusVariant } from '../../../../../../../shared/utils/status-tone.util';
 import {
   Table,
   TableSession,
@@ -997,21 +998,9 @@ export class TableSessionPageComponent implements OnInit {
     return null;
   }
 
+  /** QUI-1014: the shared status scale, same color as KDS and the order detail. */
   kitchenBadgeVariant(status: KitchenTicketItemRefStatus): BadgeVariant {
-    switch (status) {
-      case 'pending':
-        return 'neutral';
-      case 'in_preparation':
-        return 'warning';
-      case 'ready':
-        return 'success';
-      case 'delivered':
-        return 'info';
-      case 'cancelled':
-        return 'error';
-      case 'expired':
-        return 'neutral';
-    }
+    return kitchenStatusVariant(status);
   }
 
   kitchenStatusLabel(status: KitchenTicketItemRefStatus): string {
