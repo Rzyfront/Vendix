@@ -634,6 +634,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.payroll_settlements;
   }
 
+  /** QUI-1126: read-only settlement differences report (enjoyed vacation days). */
+  get payroll_novelties() {
+    return this.baseClient.payroll_novelties;
+  }
+
   get uvt_values() {
     return this.baseClient.uvt_values;
   }
