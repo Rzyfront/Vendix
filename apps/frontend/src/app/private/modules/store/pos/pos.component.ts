@@ -430,6 +430,8 @@ export function resolvePosPaymentCustomerName(
             (bookingsChanged)="onBookingsChanged($event)"
             (openCustomerModal)="onOpenCustomerModal()"
             (clearCustomer)="onClearCustomer()"
+            (editCustomer)="onEditCustomer()"
+            [editCustomerLoading]="editCustomerLoading()"
             [customerTier]="customerTier()"
             (applyCustomerTier)="onApplyCustomerTier()"
           ></app-pos-cart>
@@ -545,6 +547,8 @@ export function resolvePosPaymentCustomerName(
         (charge)="onCharge()"
         (openCustomerModal)="onOpenCustomerModal()"
         (clearCustomer)="onClearCustomer()"
+        (editCustomer)="onEditCustomer()"
+        [editCustomerLoading]="editCustomerLoading()"
         [customerTier]="customerTier()"
         (applyCustomerTier)="onApplyCustomerTier()"
         (quote)="onQuote()"
@@ -945,6 +949,8 @@ export class PosComponent {
 
   showCustomerModal = signal(false);
   editingCustomer = signal<PosCustomer | null>(null);
+  /** QUI-1085 — fresh read of the customer before opening the edit modal. */
+  readonly editCustomerLoading = signal(false);
 
   /**
    * Fase 5·B3: SHELL unificado de checkout (stepper) — único punto de entrada
@@ -1868,6 +1874,39 @@ export class PosComponent {
   onOpenCustomerModal(): void {
     this.editingCustomer.set(null);
     this.showCustomerModal.set(true);
+  }
+
+  /**
+   * QUI-1085 — open the customer modal in edit mode with the record read
+   * fresh from the server (`GET /store/customers/:id`), so the form never
+   * starts from a stale or partial in-memory copy (e.g. without fiscal data).
+   */
+  onEditCustomer(): void {
+    const current = this.cartState()?.customer ?? this.selectedCustomer();
+    if (!current || this.editCustomerLoading()) return;
+    this.editCustomerLoading.set(true);
+    this.customerService
+      .lookupCustomerById(current.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((result) => {
+        this.editCustomerLoading.set(false);
+        if (result.status === 'found') {
+          this.openInQueueMode.set(false);
+          this.editingCustomer.set({
+            ...result.customer,
+            preferred_address_id: current.preferred_address_id,
+            queueEntryId: current.queueEntryId,
+            fromQueue: current.fromQueue,
+          });
+          this.showCustomerModal.set(true);
+        } else if (result.status === 'not_found') {
+          this.toastService.error('Este cliente ya no existe en la tienda.');
+        } else {
+          this.toastService.error(
+            'No se pudo cargar el cliente. Intenta de nuevo.',
+          );
+        }
+      });
   }
 
   onClearCustomer(): void {
