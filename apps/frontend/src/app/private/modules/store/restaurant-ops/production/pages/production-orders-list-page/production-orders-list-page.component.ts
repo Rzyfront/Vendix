@@ -9,8 +9,10 @@ import {
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { firstValueFrom } from 'rxjs';
 
 import {
+  ButtonComponent,
   CardComponent,
   DialogService,
   DropdownAction,
@@ -19,6 +21,7 @@ import {
   FilterValues,
   InputsearchComponent,
   ItemListCardConfig,
+  ModalComponent,
   OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -34,7 +37,12 @@ import {
   ProductionOrderStatus,
   ProductionOrderStats,
 } from '../../interfaces';
-import { ProductionOrdersService, ProductionSseService } from '../../services';
+import {
+  ProductionOrdersService,
+  ProductionSessionService,
+  ProductionSseService,
+} from '../../services';
+import { productionErrorMessage } from '../../utils/production-action-guard.util';
 import { formatYieldQuantity } from '../../services/yield-unit.util';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
@@ -55,6 +63,8 @@ type StatusFilter = 'all' | ProductionOrderStatus;
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ModalComponent,
+    ButtonComponent,
   ],
   templateUrl: './production-orders-list-page.component.html',
   styleUrl: './production-orders-list-page.component.scss',
@@ -67,6 +77,15 @@ export class ProductionOrdersListPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly sse = inject(ProductionSseService);
   private readonly settings = inject(StoreSettingsFacade);
+  /** Production session of the day of the current user (QUI-1098). */
+  private readonly productionSession = inject(ProductionSessionService);
+
+  /** QUI-1098: «Producción activa» is resolving the session (blocks double clicks). */
+  readonly openingActive = signal(false);
+  /** QUI-1098: plant choice before opening the session (store with 2+ plants). */
+  readonly plantPickOpen = signal(false);
+  readonly plantPickId = signal<number | null>(null);
+  readonly plants = this.productionSession.plants;
 
   readonly orders = signal<ProductionOrder[]>([]);
   readonly stats = signal<ProductionOrderStats>({
@@ -393,11 +412,96 @@ export class ProductionOrdersListPageComponent implements OnInit {
       case 'day':
         this.router.navigate(['/admin/restaurant-ops/production/day']);
         break;
+      case 'active':
+        void this.openActiveProduction();
+        break;
       case 'refresh':
         this.loadOrders();
         this.loadStats();
         break;
     }
+  }
+
+  /**
+   * QUI-1098 «Producción activa»: with the session of the day open it goes
+   * straight to the board; without it, it opens the session like «Iniciar
+   * producción del día» (idempotent on the server, an expired one is closed
+   * first) and then enters. With 2+ plants the operator confirms the plant
+   * first (preselected like the session bar), never skipping that choice.
+   */
+  async openActiveProduction(): Promise<void> {
+    if (this.openingActive() || this.plantPickOpen()) return;
+    this.openingActive.set(true);
+    this.productionSession.useSite('kitchen');
+    try {
+      await firstValueFrom(this.productionSession.refresh());
+    } catch (err) {
+      this.openingActive.set(false);
+      this.toastService.error(
+        productionErrorMessage(err, 'No se pudo consultar tu sesión de producción'),
+      );
+      return;
+    }
+    if (this.productionSession.canProduce()) {
+      this.openingActive.set(false);
+      this.goToActiveBoard();
+      return;
+    }
+    if (this.plants().length > 1) {
+      this.plantPickId.set(this.productionSession.startPlantId());
+      this.plantPickOpen.set(true);
+      return;
+    }
+    this.startSessionAndEnter();
+  }
+
+  pickPlant(event: Event): void {
+    const value = Number((event.target as HTMLSelectElement).value);
+    this.plantPickId.set(Number.isFinite(value) && value > 0 ? value : null);
+  }
+
+  confirmPlantPick(): void {
+    const plantId = this.plantPickId();
+    if (plantId == null) {
+      this.toastService.warning('Elige la planta en la que vas a producir');
+      return;
+    }
+    this.productionSession.selectPlant(plantId);
+    this.plantPickOpen.set(false);
+    this.startSessionAndEnter();
+  }
+
+  /** Closing the modal (X / Escape) cancels; a close after confirming is ignored. */
+  onPlantPickOpenChange(open: boolean): void {
+    if (!open && this.plantPickOpen()) this.cancelPlantPick();
+  }
+
+  cancelPlantPick(): void {
+    this.plantPickOpen.set(false);
+    this.openingActive.set(false);
+  }
+
+  private startSessionAndEnter(): void {
+    this.productionSession
+      .start('kitchen')
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.openingActive.set(false);
+          this.toastService.success('Sesión de producción iniciada');
+          this.goToActiveBoard();
+        },
+        error: (err: unknown) => {
+          this.openingActive.set(false);
+          this.toastService.error(
+            productionErrorMessage(err, 'No se pudo iniciar la sesión de producción'),
+          );
+        },
+      });
+  }
+
+  private goToActiveBoard(): void {
+    void this.router.navigate(['/admin/restaurant-ops/production/active']);
   }
 
   onRowClick(order: ProductionOrder): void {
