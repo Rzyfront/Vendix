@@ -110,8 +110,10 @@ export function storeVisibilityWhere(
       // QUI-1142 — la retención tardía es de la compra de UNA tienda (nace del
       // documento soporte, `invoices.store_id` NOT NULL): solo esa tienda la
       // ve y la decide. La organización las ve todas desde su propio endpoint.
-      // Excepción a propósito: el pago al proveedor busca y descuenta las
-      // aplazadas en toda la organización (`applyOnPaymentInTx`).
+      // Excepción a propósito: el pago al proveedor busca las aplazadas del
+      // mismo proveedor fuera de este filtro y las acota según el alcance
+      // fiscal (`applyOnPaymentInTx`: un NIT → toda la organización; NIT por
+      // tienda → solo la tienda que paga).
       return { store_id };
     case 'employee_advances':
       return {

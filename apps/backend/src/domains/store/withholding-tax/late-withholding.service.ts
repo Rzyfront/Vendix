@@ -8,6 +8,7 @@ import { VendixHttpException } from '@common/errors/vendix-http.exception';
 import { ErrorCodes } from '@common/errors/error-codes';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { WithholdingFlowService } from './withholding-flow.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 
 /**
  * R9 · DT-76 — retención tardía en compras. Decisión del dueño (textual):
@@ -98,6 +99,9 @@ export class LateWithholdingService {
     private readonly withholdingFlow: WithholdingFlowService,
     private readonly auditService: AuditService,
     private readonly eventEmitter: EventEmitter2,
+    // Opcional solo para las specs que construyen con `new`: sin lector se
+    // asume ORGANIZATION (comportamiento previo). En la app siempre se inyecta.
+    private readonly fiscalScope?: FiscalScopeService,
   ) {}
 
   /** True cuando el error es «falta la UVT del año». */
@@ -163,11 +167,13 @@ export class LateWithholdingService {
    * Cada una se aplica entera o no se aplica: si el pago no la cubre, o si aún
    * falta la UVT, queda como estaba para el siguiente pago.
    *
-   * QUI-1142: las `deferred` se buscan y se reclaman en TODA la organización,
-   * no solo en la tienda del pago: el pago de la tienda A al proveedor sigue
-   * descontando la aplazada de la tienda B, como antes del aislamiento. Solo
-   * esas dos operaciones salen del filtro de tienda; el cálculo y la escritura
-   * siguen en el contexto del pago.
+   * QUI-1142 (decisión de Rafael: «cada NIT practica sus retenciones»): la
+   * búsqueda y el reclamo salen del filtro de tienda, y de qué tiendas se
+   * toman las `deferred` lo decide el alcance fiscal de la organización:
+   *  - ORGANIZATION (un NIT): de cualquier tienda, como antes del aislamiento.
+   *  - STORE (NIT por tienda): solo las de la tienda que paga.
+   * La `pending` de la compra que se paga es de esa compra y se toma siempre.
+   * El cálculo y la escritura siguen en el contexto del pago.
    */
   async applyOnPaymentInTx(
     tx: Prisma.TransactionClient,
@@ -179,6 +185,10 @@ export class LateWithholdingService {
       payment_amount: number;
     },
   ): Promise<LatePaymentDeduction> {
+    const deferred_store =
+      params.supplier_id != null
+        ? await this.deferredPayingStore(tx, params)
+        : null;
     const candidates: LateRow[] = await LateWithholdingService.organizationWide(
       () =>
         tx.late_withholdings.findMany({
@@ -189,11 +199,14 @@ export class LateWithholdingService {
                 purchase_order_id: params.purchase_order_id,
                 status: 'pending',
               },
-              ...(params.supplier_id != null
+              ...(params.supplier_id != null && deferred_store !== null
                 ? [
                     {
                       supplier_id: params.supplier_id,
                       status: 'deferred' as const,
+                      ...(deferred_store !== 'organization'
+                        ? { store_id: deferred_store }
+                        : {}),
                     },
                   ]
                 : []),
@@ -531,10 +544,15 @@ export class LateWithholdingService {
    * descuento de las aplazadas del mismo proveedor y el «una por compra» de
    * {@link registerPending}. La petición nunca cambia: el contexto se clona
    * (`runIsolated`), y al salir de `fn` todo vuelve a la tienda.
+   *
+   * El `await` va DENTRO del contexto hijo: una consulta de Prisma
+   * (`PrismaPromise`) es perezosa y la extensión de alcance lee el contexto
+   * cuando se ejecuta (`.then`), no cuando se llama. Devolverla sin esperar
+   * la ejecutaría fuera, con el filtro de la tienda (revisión ronda 3, P1-1).
    */
-  private static organizationWide<T>(fn: () => Promise<T>): Promise<T> {
+  private static organizationWide<T>(fn: () => PromiseLike<T>): Promise<T> {
     const ctx = RequestContextService.asyncLocalStorage.getStore();
-    if (ctx?.store_id == null) return fn();
+    if (ctx?.store_id == null) return Promise.resolve(fn());
     return RequestContextService.runIsolated(
       {
         ...ctx,
@@ -542,8 +560,34 @@ export class LateWithholdingService {
         permissions: ctx.permissions ? [...ctx.permissions] : ctx.permissions,
         store_id: undefined,
       },
-      fn,
+      async () => await fn(),
     );
+  }
+
+  /**
+   * QUI-1142 — de qué tiendas puede descontar aplazadas este pago:
+   * `'organization'` con un NIT de organización; con NIT por tienda, el id de
+   * la tienda que paga (la del contexto o, desde la organización, la de la
+   * bodega de la compra). `null` si con NIT por tienda no se sabe qué tienda paga: no se
+   * descuenta ninguna aplazada (la retención sigue «aplazada», no se pierde).
+   */
+  private async deferredPayingStore(
+    tx: Prisma.TransactionClient,
+    params: { organization_id: number; purchase_order_id: number },
+  ): Promise<number | 'organization' | null> {
+    const scope = this.fiscalScope
+      ? await this.fiscalScope.getFiscalScope(params.organization_id)
+      : 'ORGANIZATION';
+    if (scope !== 'STORE') return 'organization';
+    const context_store = RequestContextService.getStoreId();
+    if (context_store != null) return context_store;
+    const purchase = await tx.purchase_orders.findFirst({
+      where: { id: params.purchase_order_id },
+      select: { location: { select: { store_id: true } } },
+    });
+    // La compra no tiene tienda propia: la da su bodega. Una bodega central de
+    // la organización no tiene tienda (`store_id` null) → no se descuenta.
+    return purchase?.location?.store_id ?? null;
   }
 
   private async tryClaim(
