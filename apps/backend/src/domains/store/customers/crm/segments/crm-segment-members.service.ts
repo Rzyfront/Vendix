@@ -14,6 +14,33 @@ export interface CustomerSegmentMembership {
   via: SegmentMembershipVia;
 }
 
+/** Where a manual segment change came from (QUI-1135), shown in the history. */
+export const SEGMENT_CHANGE_SOURCES = ['manual', 'pipeline', 'stage_rule', 'task'] as const;
+export type SegmentChangeSource = (typeof SEGMENT_CHANGE_SOURCES)[number];
+
+/**
+ * Origin of a membership change. `source_label` is a snapshot of what the
+ * person saw (opportunity title, task title, stage name), so the history
+ * reads the same after renames and deletions.
+ */
+export interface SegmentChangeOrigin {
+  source: SegmentChangeSource;
+  source_label?: string | null;
+  opportunity_id?: number | null;
+  task_id?: number | null;
+  stage_id?: number | null;
+}
+
+/** Segment rule of a pipeline stage: on entering, add to / remove from. */
+export interface StageSegmentRule {
+  id: number;
+  name: string;
+  on_enter_add_segment_id: number | null;
+  on_enter_remove_segment_id: number | null;
+}
+
+const MANUAL_ORIGIN: SegmentChangeOrigin = { source: 'manual' };
+
 export interface CustomerTagRef {
   id: number;
   name: string;
@@ -102,35 +129,166 @@ export class CrmSegmentMembersService {
     }));
   }
 
-  /** Adds the customer to the segment by hand; adding twice is a no-op. */
-  async add(customerId: number, segmentId: number) {
-    const viewer = resolveCrmViewer(ErrorCodes.CRM_CUSTOMER_001);
+  /**
+   * Adds the customer to the segment by hand; adding twice is a no-op. Only a
+   * real change is written to the customer history, with its origin.
+   */
+  async add(
+    customerId: number,
+    segmentId: number,
+    origin: SegmentChangeOrigin = MANUAL_ORIGIN,
+  ) {
     await this.assertCustomer(customerId);
     const segment = await this.assertSegment(segmentId);
-    await this.prisma.crm_segment_members.createMany({
-      data: [
-        {
-          store_id: viewer.store_id,
-          segment_id: segmentId,
-          customer_id: customerId,
-          created_by_user_id: viewer.user_id,
-        },
-      ],
-      skipDuplicates: true,
-    });
-    await this.refreshCount(segment);
+    await this.write('added', customerId, segment, origin);
     return this.single(customerId);
   }
 
   /** Removes the manual membership; membership by rule is not touched. */
-  async remove(customerId: number, segmentId: number) {
+  async remove(
+    customerId: number,
+    segmentId: number,
+    origin: SegmentChangeOrigin = MANUAL_ORIGIN,
+  ) {
     await this.assertCustomer(customerId);
     const segment = await this.assertSegment(segmentId);
-    await this.prisma.crm_segment_members.deleteMany({
-      where: { segment_id: segmentId, customer_id: customerId },
+    await this.write('removed', customerId, segment, origin);
+    return this.single(customerId);
+  }
+
+  /**
+   * Turns the origin sent by the client into a trusted one: the opportunity
+   * or task must belong to this customer, and its label is read here, never
+   * taken from the request.
+   */
+  async resolveOrigin(
+    customerId: number,
+    input: {
+      source?: 'manual' | 'pipeline' | 'task';
+      opportunity_id?: number;
+      task_id?: number;
+    },
+  ): Promise<SegmentChangeOrigin> {
+    if (input.source === 'pipeline') {
+      const opportunity = input.opportunity_id
+        ? await this.prisma.crm_opportunities.findFirst({
+            where: { id: input.opportunity_id, customer_id: customerId },
+            select: { id: true, title: true, stage_id: true },
+          })
+        : null;
+      if (!opportunity) throw new VendixHttpException(ErrorCodes.CRM_OPPORTUNITY_001);
+      return {
+        source: 'pipeline',
+        source_label: opportunity.title,
+        opportunity_id: opportunity.id,
+        stage_id: opportunity.stage_id,
+      };
+    }
+    if (input.source === 'task') {
+      const task = input.task_id
+        ? await this.prisma.crm_tasks.findFirst({
+            where: { id: input.task_id, customer_id: customerId },
+            select: { id: true, title: true, opportunity_id: true },
+          })
+        : null;
+      if (!task) throw new VendixHttpException(ErrorCodes.CRM_TASK_001);
+      return {
+        source: 'task',
+        source_label: task.title,
+        task_id: task.id,
+        opportunity_id: task.opportunity_id,
+      };
+    }
+    return MANUAL_ORIGIN;
+  }
+
+  /**
+   * QUI-1135: an opportunity entered `stage`; applies its optional segment
+   * rule (add to one segment, remove from another). Off when both are null.
+   * Best effort: a missing segment or a failure is logged and never undoes
+   * or blocks the stage change. Answers what was applied.
+   */
+  async applyStageRule(
+    customerId: number,
+    stage: StageSegmentRule,
+    opportunityId: number,
+  ): Promise<{ added: number | null; removed: number | null }> {
+    const applied = { added: null as number | null, removed: null as number | null };
+    const steps: Array<['added' | 'removed', number | null]> = [
+      ['removed', stage.on_enter_remove_segment_id],
+      ['added', stage.on_enter_add_segment_id],
+    ];
+    const origin: SegmentChangeOrigin = {
+      source: 'stage_rule',
+      source_label: stage.name,
+      stage_id: stage.id,
+      opportunity_id: opportunityId,
+    };
+    for (const [action, segmentId] of steps) {
+      if (!segmentId) continue;
+      try {
+        const segment = await this.prisma.crm_segments.findFirst({
+          where: { id: segmentId },
+          select: { id: true, name: true, filter: true, is_dynamic: true },
+        });
+        if (!segment) continue;
+        if (await this.write(action, customerId, segment, origin)) {
+          applied[action] = segmentId;
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Stage ${stage.id} segment rule (${action} ${segmentId}) skipped for customer ${customerId}: ${(error as Error).message}`,
+        );
+      }
+    }
+    return applied;
+  }
+
+  /**
+   * Writes the manual membership change and, when it really changed, its
+   * history row. Answers whether something changed.
+   */
+  private async write(
+    action: 'added' | 'removed',
+    customerId: number,
+    segment: SavedSegmentRef & { name: string },
+    origin: SegmentChangeOrigin,
+  ): Promise<boolean> {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_CUSTOMER_001);
+    const changed =
+      action === 'added'
+        ? await this.prisma.crm_segment_members.createMany({
+            data: [
+              {
+                store_id: viewer.store_id,
+                segment_id: segment.id,
+                customer_id: customerId,
+                created_by_user_id: viewer.user_id,
+              },
+            ],
+            skipDuplicates: true,
+          })
+        : await this.prisma.crm_segment_members.deleteMany({
+            where: { segment_id: segment.id, customer_id: customerId },
+          });
+    if (!changed.count) return false;
+    await this.prisma.crm_segment_member_events.create({
+      data: {
+        store_id: viewer.store_id,
+        segment_id: segment.id,
+        segment_name: segment.name,
+        customer_id: customerId,
+        action,
+        source: origin.source,
+        source_label: origin.source_label?.slice(0, 200) ?? null,
+        opportunity_id: origin.opportunity_id ?? null,
+        task_id: origin.task_id ?? null,
+        stage_id: origin.stage_id ?? null,
+        created_by_user_id: viewer.user_id,
+      },
     });
     await this.refreshCount(segment);
-    return this.single(customerId);
+    return true;
   }
 
   /** Segments and tags of one customer of this store. */
@@ -167,10 +325,12 @@ export class CrmSegmentMembersService {
     }
   }
 
-  private async assertSegment(segmentId: number): Promise<SavedSegmentRef> {
+  private async assertSegment(
+    segmentId: number,
+  ): Promise<SavedSegmentRef & { name: string }> {
     const segment = await this.prisma.crm_segments.findFirst({
       where: { id: segmentId },
-      select: { id: true, filter: true, is_dynamic: true },
+      select: { id: true, name: true, filter: true, is_dynamic: true },
     });
     if (!segment) throw new VendixHttpException(ErrorCodes.CRM_SEGMENT_002);
     return segment;

@@ -15,6 +15,8 @@ import { OpportunityDetailModalComponent } from './opportunity-detail-modal.comp
 import { OpportunityFormModalComponent } from './opportunity-form-modal.component';
 import { PipelineComponent } from './pipeline.component';
 import { StageTemplatesModalComponent } from './stage-templates-modal.component';
+import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
+import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
 
 const board = (pipelines = 2): CrmBoard => ({
   pipeline: { id: 1, name: 'Ventas', is_default: true },
@@ -53,6 +55,8 @@ describe('PipelineComponent — header filters and actions', () => {
             OpportunityDetailModalComponent,
             StageTemplatesModalComponent,
             TaskFormModalComponent,
+            CrmCustomerSegmentsComponent,
+            StageSegmentRuleModalComponent,
           ],
         },
         add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
@@ -207,6 +211,8 @@ describe('PipelineComponent — board cards', () => {
             OpportunityDetailModalComponent,
             StageTemplatesModalComponent,
             TaskFormModalComponent,
+            CrmCustomerSegmentsComponent,
+            StageSegmentRuleModalComponent,
           ],
         },
         add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
@@ -329,5 +335,22 @@ describe('PipelineComponent — board cards', () => {
     permissions = ['store:crm_pipeline:manage'];
     await setup();
     expect(host().querySelector('[aria-label="Crear tarea"]')).toBeNull();
+  });
+
+  it('«Agregar a segmento» on a card opens the customer segments of that opportunity (QUI-1135)', async () => {
+    permissions = ['store:crm_pipeline:read', 'store:customers:update'];
+    await setup();
+    const button = host().querySelector<HTMLButtonElement>('[aria-label="Agregar a segmento"]');
+    expect(button).not.toBeNull();
+    button!.click();
+    fixture.detectChanges();
+    expect(component().segmentsCard()?.id).toBe(card().id);
+    expect(component().segmentsOrigin()).toEqual({ source: 'pipeline', opportunity_id: card().id });
+  });
+
+  it('hides «Agregar a segmento» without permission to update customers', async () => {
+    permissions = ['store:crm_pipeline:manage'];
+    await setup();
+    expect(host().querySelector('[aria-label="Agregar a segmento"]')).toBeNull();
   });
 });

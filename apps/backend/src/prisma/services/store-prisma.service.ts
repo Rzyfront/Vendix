@@ -335,6 +335,7 @@ export class StorePrismaService extends BasePrismaService {
     'crm_tags',
     'crm_customer_tags',
     'crm_segment_members',
+    'crm_segment_member_events',
     'crm_segments',
     'crm_pipelines',
     'crm_pipeline_stages',
@@ -2437,6 +2438,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_segment_members() {
     return this.scoped_client.crm_segment_members;
+  }
+
+  get crm_segment_member_events() {
+    return this.scoped_client.crm_segment_member_events;
   }
 
   get crm_segments() {

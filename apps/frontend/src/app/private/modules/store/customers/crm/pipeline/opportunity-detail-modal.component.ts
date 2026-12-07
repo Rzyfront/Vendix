@@ -25,7 +25,13 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
-import { CrmNote, CrmOpportunity, CrmTask, personName } from '../shared/crm.interface';
+import {
+  CrmNote,
+  CrmOpportunity,
+  CrmSegmentOrigin,
+  CrmTask,
+  personName,
+} from '../shared/crm.interface';
 import {
   crmCanSeeAll,
   formatDateOnly,
@@ -33,6 +39,7 @@ import {
   taskCompletedMessage,
 } from '../shared/crm.utils';
 import { TaskCompleteModalComponent } from '../shared/task-complete-modal.component';
+import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
 import { CustomersService } from '../../services/customers.service';
 import { Customer } from '../../models/customer.model';
@@ -69,6 +76,7 @@ const NO_CUSTOMER_PERMISSION = 'No tienes permiso para ver los datos del cliente
     ModalComponent,
     SpinnerComponent,
     CustomerDataSheetComponent,
+    CrmCustomerSegmentsComponent,
     TaskCompleteModalComponent,
     TaskFormModalComponent,
   ],
@@ -186,6 +194,20 @@ const NO_CUSTOMER_PERMISSION = 'No tienes permiso para ver los datos del cliente
               </a>
             }
           </section>
+
+          <!-- Segmentos (QUI-1135) -->
+          @if (customer() && customerId(); as id) {
+            <section aria-labelledby="opp-segments" class="border-t border-[var(--color-border)] pt-4">
+              <h3 id="opp-segments" class="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
+                <app-icon name="users" [size]="16"></app-icon> Segmentos del cliente
+              </h3>
+              <app-crm-customer-segments
+                [customerId]="id"
+                [origin]="segmentOrigin()"
+                [editable]="canUpdateCustomer()"
+              ></app-crm-customer-segments>
+            </section>
+          }
 
           <!-- Tareas -->
           @if (customerId() && canManageTasks()) {
@@ -382,6 +404,11 @@ export class OpportunityDetailModalComponent {
   protected readonly dateOnly = formatDateOnly;
   protected readonly dateTime = formatDateTime;
   protected readonly customerId = computed(() => this.opportunity()?.customer?.id ?? null);
+  /** Segment changes made here are recorded as coming from this opportunity. */
+  protected readonly segmentOrigin = computed<CrmSegmentOrigin | undefined>(() => {
+    const opportunity = this.opportunity();
+    return opportunity ? { source: 'pipeline', opportunity_id: opportunity.id } : undefined;
+  });
   protected readonly canUpdateCustomer = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:customers:update'),
   );

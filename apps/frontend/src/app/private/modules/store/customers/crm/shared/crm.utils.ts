@@ -52,6 +52,7 @@ export const CRM_TIMELINE_META: Record<
   message: { label: 'Mensajes', icon: 'message-circle' },
   task: { label: 'Tareas', icon: 'check-square' },
   note: { label: 'Notas', icon: 'sticky-note' },
+  segment: { label: 'Segmentos', icon: 'users' },
 };
 
 /** `datetime-local` value (browser local time) of an ISO instant. */

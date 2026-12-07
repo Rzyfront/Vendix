@@ -11,6 +11,8 @@ import {
   CrmOpportunity,
   CrmPerson,
   CrmPipeline,
+  CrmSegmentOrigin,
+  CrmStage,
   CrmStageTemplate,
   CrmTag,
   CrmTask,
@@ -111,21 +113,34 @@ export class CrmService {
       .pipe(map((r) => r.data));
   }
 
-  /** Adds the customer to the segment by hand. */
-  addToSegment(customerId: number, segmentId: number): Observable<CustomerCrmMemberships> {
+  /**
+   * Adds the customer to the segment by hand. `origin` (QUI-1135) tells the
+   * customer history it was done from an opportunity or a task.
+   */
+  addToSegment(
+    customerId: number,
+    segmentId: number,
+    origin?: CrmSegmentOrigin,
+  ): Observable<CustomerCrmMemberships> {
     return this.http
       .put<ApiResponse<CustomerCrmMemberships>>(
         `${this.base}/${customerId}/crm/segments/${segmentId}`,
         {},
+        origin ? { params: toParams(origin) } : {},
       )
       .pipe(map((r) => r.data));
   }
 
   /** Removes the manual membership; a match by rules stays. */
-  removeFromSegment(customerId: number, segmentId: number): Observable<CustomerCrmMemberships> {
+  removeFromSegment(
+    customerId: number,
+    segmentId: number,
+    origin?: CrmSegmentOrigin,
+  ): Observable<CustomerCrmMemberships> {
     return this.http
       .delete<ApiResponse<CustomerCrmMemberships>>(
         `${this.base}/${customerId}/crm/segments/${segmentId}`,
+        origin ? { params: toParams(origin) } : {},
       )
       .pipe(map((r) => r.data));
   }
@@ -287,6 +302,16 @@ export class CrmService {
   pipelines(): Observable<CrmPipeline[]> {
     return this.http
       .get<ApiResponse<CrmPipeline[]>>(`${this.base}/crm/pipelines`)
+      .pipe(map((r) => r.data));
+  }
+
+  /** QUI-1135: segment rule of a stage (add to / remove from on entering). */
+  updateStageSegmentRule(
+    stageId: number,
+    body: { on_enter_add_segment_id: number | null; on_enter_remove_segment_id: number | null },
+  ): Observable<CrmStage> {
+    return this.http
+      .patch<ApiResponse<CrmStage>>(`${this.base}/crm/stages/${stageId}`, body)
       .pipe(map((r) => r.data));
   }
 

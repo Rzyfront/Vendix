@@ -51,6 +51,7 @@ import {
   CrmBoardStage,
   CrmOpportunity,
   CrmPerson,
+  CrmSegmentOrigin,
   personName,
 } from '../shared/crm.interface';
 import { crmCanSeeAll, formatDateOnly } from '../shared/crm.utils';
@@ -61,6 +62,8 @@ import {
 import { OpportunityDetailModalComponent } from './opportunity-detail-modal.component';
 import { StageTemplatesModalComponent } from './stage-templates-modal.component';
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
+import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
+import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 
 type PipelineView = 'board' | 'list';
 
@@ -132,6 +135,8 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     OpportunityDetailModalComponent,
     StageTemplatesModalComponent,
     TaskFormModalComponent,
+    CrmCustomerSegmentsComponent,
+    StageSegmentRuleModalComponent,
   ],
   styles: [
     `
@@ -294,6 +299,22 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                       @if (stage.probability !== null) { · {{ stage.probability }} % }
                     </div>
                   </div>
+                  @if (canConfigure()) {
+                    <button
+                      type="button"
+                      class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--color-surface)]"
+                      [style.color]="hasSegmentRule(stage) ? 'var(--color-primary)' : 'var(--color-text-muted)'"
+                      [attr.aria-label]="'Segmentación automática de ' + stage.name"
+                      [title]="hasSegmentRule(stage) ? 'Segmentación automática activa' : 'Segmentación automática'"
+                      (click)="openStageRule(stage)"
+                    >
+                      <app-icon name="users" [size]="14"></app-icon>
+                    </button>
+                  } @else if (hasSegmentRule(stage)) {
+                    <span class="inline-flex shrink-0 text-primary" title="Segmentación automática activa">
+                      <app-icon name="users" [size]="14"></app-icon>
+                    </span>
+                  }
                 </div>
                 <div
                   class="flex max-h-[calc(100dvh-12rem)] min-h-[8rem] flex-1 flex-col gap-2 overflow-y-auto p-2"
@@ -333,7 +354,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                           <app-icon name="briefcase" [size]="14" class="mt-0.5 shrink-0 text-[var(--color-text-muted)]"></app-icon>
                           <span class="min-w-0 break-words">{{ card.title }}</span>
                         </button>
-                        @if (canManage() || canManageTasks()) {
+                        @if (canManage() || canManageTasks() || canSegmentCustomers()) {
                           <div class="flex shrink-0 items-center gap-0.5">
                             @if (canManageTasks()) {
                               <button
@@ -344,6 +365,17 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                                 (click)="openTask(card); $event.stopPropagation()"
                               >
                                 <app-icon name="calendar-plus" [size]="14"></app-icon>
+                              </button>
+                            }
+                            @if (canSegmentCustomers() && card.customer) {
+                              <button
+                                type="button"
+                                class="inline-flex h-7 w-7 items-center justify-center rounded-md text-primary hover:bg-[var(--color-background)]"
+                                aria-label="Agregar a segmento"
+                                title="Agregar a segmento"
+                                (click)="openSegments(card); $event.stopPropagation()"
+                              >
+                                <app-icon name="user-plus" [size]="14"></app-icon>
                               </button>
                             }
                             @if (canManage()) {
@@ -504,6 +536,30 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         }
       </app-card>
 
+      <app-modal
+        [isOpen]="!!segmentsCard()"
+        (isOpenChange)="!$event && segmentsCard.set(null)"
+        title="Agregar a segmento"
+        [subtitle]="segmentsSubtitle()"
+        size="md"
+      >
+        @if (segmentsCard()?.customer; as customer) {
+          <app-crm-customer-segments
+            [customerId]="customer.id"
+            [origin]="segmentsOrigin()"
+          ></app-crm-customer-segments>
+        }
+        <div slot="footer" class="flex justify-end">
+          <app-button variant="outline" size="md" (clicked)="segmentsCard.set(null)">Cerrar</app-button>
+        </div>
+      </app-modal>
+
+      <app-crm-stage-segment-rule-modal
+        [(isOpen)]="stageRuleOpen"
+        [stage]="stageRule()"
+        (saved)="load()"
+      ></app-crm-stage-segment-rule-modal>
+
       <app-crm-opportunity-detail-modal
         [(isOpen)]="detailOpen"
         [opportunity]="detailCard()"
@@ -645,6 +701,22 @@ export class PipelineComponent {
   protected readonly canManageTasks = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_tasks:manage'),
   );
+  /** QUI-1135: «Agregar a segmento» on a card needs to update customers. */
+  protected readonly canSegmentCustomers = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:customers:update'),
+  );
+  /** Card whose customer is being segmented from the board (QUI-1135). */
+  protected readonly segmentsCard = signal<CrmOpportunity | null>(null);
+  protected readonly segmentsOrigin = computed<CrmSegmentOrigin | undefined>(() => {
+    const card = this.segmentsCard();
+    return card ? { source: 'pipeline', opportunity_id: card.id } : undefined;
+  });
+  protected readonly segmentsSubtitle = computed(() => {
+    const card = this.segmentsCard();
+    return card ? `${personName(card.customer)} · ${card.title}` : '';
+  });
+  protected readonly stageRuleOpen = signal(false);
+  protected readonly stageRule = signal<CrmBoardStage | null>(null);
   /** Only owner/admin (see-all) with manage permission configure stage templates. */
   protected readonly canConfigure = computed(() => this.canSeeAll() && this.canManage());
   protected readonly detailCard = computed(
@@ -851,6 +923,20 @@ export class PipelineComponent {
   openEdit(card: CrmOpportunity): void {
     this.editing.set(card);
     this.formOpen.set(true);
+  }
+
+  openSegments(card: CrmOpportunity): void {
+    if (this.dragging) return;
+    this.segmentsCard.set(card);
+  }
+
+  openStageRule(stage: CrmBoardStage): void {
+    this.stageRule.set(stage);
+    this.stageRuleOpen.set(true);
+  }
+
+  protected hasSegmentRule(stage: CrmBoardStage): boolean {
+    return !!(stage.on_enter_add_segment_id || stage.on_enter_remove_segment_id);
   }
 
   openDetail(card: CrmOpportunity): void {

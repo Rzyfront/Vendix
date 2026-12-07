@@ -382,6 +382,10 @@ const REQUIRED_COLUMNS = [
   // CRM PR 10 (migración 20261106100500): toda lectura de crm_campaigns/crm_messages las selecciona.
   'crm_campaigns.template_variables',
   'crm_messages.subject',
+  // QUI-1135 (migración 20270224090000): STAGE_SELECT las nombra en el tablero,
+  // las etapas y el detalle de oportunidad; sin la migración el pipeline da 500.
+  'crm_pipeline_stages.on_enter_add_segment_id',
+  'crm_pipeline_stages.on_enter_remove_segment_id',
   // Proveedores de servicio como usuarios de tienda (migración 20261112090000):
   // crear un proveedor persiste `user_id`.
   'service_providers.user_id',
@@ -442,6 +446,9 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // QUI-1135 (migración 20270224090000): historial de segmentos del cliente;
+  // agregar/quitar de un segmento y la línea de tiempo la usan.
+  'crm_segment_member_events',
   // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
   'late_withholdings',
   'fiscal_scope_audit_log',
