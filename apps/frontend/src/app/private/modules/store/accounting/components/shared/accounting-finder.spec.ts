@@ -1,0 +1,174 @@
+import {
+  buildAccountTree,
+  collectParentIds,
+  filterAccountTree,
+  highlightParts,
+  mappingMatches,
+  mappingProblemLabel,
+  mappingRowState,
+  readSessionFilters,
+  writeSessionFilters,
+} from './accounting-finder';
+import { MAPPING_GROUP_DEFINITIONS, mappingGroupFor } from './mapping-groups';
+
+/**
+ * Buscador y filtros de Contabilidad (PUC y mapeos, tienda y organización):
+ * reglas puras que usan las cuatro pantallas.
+ */
+const PUC = [
+  { id: 1, code: '1', name: 'Activo', parent_id: null, nature: 'debit', is_active: true, accepts_entries: false },
+  { id: 2, code: '11', name: 'Disponible', parent_id: 1, nature: 'debit', is_active: true, accepts_entries: false },
+  { id: 3, code: '1105', name: 'Caja', parent_id: 2, nature: 'debit', is_active: true, accepts_entries: false },
+  { id: 4, code: '110505', name: 'Caja general', parent_id: 3, nature: 'debit', is_active: true, accepts_entries: true, has_movements: true },
+  { id: 5, code: '110510', name: 'Cajas menores', parent_id: 3, nature: 'debit', is_active: false, accepts_entries: true, has_movements: false },
+  { id: 6, code: '4', name: 'Ingresos', parent_id: null, nature: 'credit', is_active: true, accepts_entries: false },
+  { id: 7, code: '4135', name: 'Comercio al por mayor y menor', parent_id: 6, nature: 'credit', is_active: true, accepts_entries: false },
+  { id: 8, code: '413505', name: 'Venta de mercancías', parent_id: 7, nature: 'credit', is_active: true, accepts_entries: true, has_movements: true },
+];
+
+describe('accounting-finder · árbol del PUC', () => {
+  it('arma la jerarquía desde la lista plana, ordenada por código', () => {
+    const tree = buildAccountTree([...PUC].reverse());
+    expect(tree.map((n) => n.code)).toEqual(['1', '4']);
+    expect(tree[0].children[0].children[0].children.map((n) => n.code)).toEqual(['110505', '110510']);
+  });
+
+  it('una cuenta cuyo padre no llegó en la lista queda como raíz', () => {
+    const tree = buildAccountTree([{ id: 9, code: '2408', name: 'IVA', parent_id: 99 }]);
+    expect(tree.map((n) => n.code)).toEqual(['2408']);
+  });
+
+  it('buscar por nombre deja la coincidencia y abre sus ancestros', () => {
+    const result = filterAccountTree(buildAccountTree(PUC), { search: 'caja general' });
+    expect(result.match_count).toBe(1);
+    expect([...result.expand_ids].sort()).toEqual([1, 2, 3]);
+    expect(result.nodes.map((n) => n.code)).toEqual(['1']);
+    expect(result.nodes[0].children[0].children[0].children.map((n) => n.code)).toEqual(['110505']);
+  });
+
+  it('buscar por código y sin tildes («mercancias») también encuentra', () => {
+    expect(filterAccountTree(buildAccountTree(PUC), { search: '4135' }).match_count).toBe(2);
+    expect(filterAccountTree(buildAccountTree(PUC), { search: 'mercancias' }).match_count).toBe(1);
+  });
+
+  it('solo texto: una cuenta que coincide conserva su rama para explorarla', () => {
+    const result = filterAccountTree(buildAccountTree(PUC), { search: 'disponible' });
+    const disponible = result.nodes[0].children[0];
+    expect(disponible.code).toBe('11');
+    expect(disponible.children.map((n) => n.code)).toEqual(['1105']);
+  });
+
+  it('los filtros se combinan: clase 1 + inactivas + aceptan movimientos', () => {
+    const result = filterAccountTree(buildAccountTree(PUC), {
+      class_code: '1',
+      status: 'inactive',
+      accepts_entries: 'yes',
+    });
+    expect(result.match_count).toBe(1);
+    const leaf = result.nodes[0].children[0].children[0].children;
+    expect(leaf.map((n) => n.code)).toEqual(['110510']);
+  });
+
+  const CASES: Array<[Parameters<typeof filterAccountTree>[1], string[]]> = [
+    [{ group_code: '41' }, ['4135', '413505']],
+    [{ nature: 'credit' }, ['4', '4135', '413505']],
+    [{ movements: 'with' }, ['110505', '413505']],
+    [{ movements: 'without', accepts_entries: 'yes' }, ['110510']],
+    [{ accepts_entries: 'no', class_code: '4' }, ['4', '4135']],
+  ];
+  for (const [criteria, expected] of CASES) {
+    it(`filtro ${JSON.stringify(criteria)} → ${expected.join(', ')}`, () => {
+      const result = filterAccountTree(buildAccountTree(PUC), criteria);
+      const matched: string[] = [];
+      const walk = (nodes: Array<{ code: string; children: any[] }>) =>
+        nodes.forEach((n) => {
+          if (expected.includes(n.code)) matched.push(n.code);
+          walk(n.children);
+        });
+      walk(result.nodes);
+      expect(result.match_count).toBe(expected.length);
+      expect(matched.sort()).toEqual([...expected].sort());
+    });
+  }
+
+  it('sin criterios devuelve el árbol completo y no abre nada', () => {
+    const tree = buildAccountTree(PUC);
+    const result = filterAccountTree(tree, {});
+    expect(result.nodes).toBe(tree);
+    expect(result.expand_ids.size).toBe(0);
+    expect(result.match_count).toBe(PUC.length);
+  });
+
+  it('expandir todo abre cada cuenta con hijas', () => {
+    expect([...collectParentIds(buildAccountTree(PUC))].sort()).toEqual([1, 2, 3, 6, 7]);
+  });
+
+  it('resalta la coincidencia sin importar tildes ni mayúsculas', () => {
+    expect(highlightParts('Nómina por pagar', 'nomina')).toEqual([
+      { text: 'Nómina', hit: true },
+      { text: ' por pagar', hit: false },
+    ]);
+    expect(highlightParts('Caja', '')).toEqual([{ text: 'Caja', hit: false }]);
+  });
+});
+
+describe('accounting-finder · mapeos', () => {
+  it('estado de la fila: sin cuenta, inválida o correcta', () => {
+    expect(mappingRowState({ mapping_key: 'k', account_id: null, account_status: 'missing' })).toBe('unassigned');
+    expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'inactive' })).toBe('invalid');
+    expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe('invalid');
+    expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'ok' })).toBe('ok');
+    // A backend without the field never flags a row by mistake.
+    expect(mappingRowState({ mapping_key: 'k', account_id: 3 })).toBe('ok');
+  });
+
+  it('el motivo se explica en palabras, sin identificadores', () => {
+    expect(mappingProblemLabel({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe(
+      'Cuenta de agrupación: no acepta movimientos',
+    );
+    expect(mappingProblemLabel({ mapping_key: 'k', account_id: 3, account_status: 'inactive' })).toBe(
+      'La cuenta está inactiva',
+    );
+    expect(mappingProblemLabel({ mapping_key: 'k', account_id: null })).toBe('Sin cuenta en el plan de cuentas');
+  });
+
+  const row = { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 8, description: 'Venta de mercancías', account_status: 'ok' as const };
+  const texts = { concept: 'Factura validada · Ingresos', group_label: 'Facturación', group_key: 'invoicing' };
+
+  it('busca por concepto, flujo, código o nombre de la cuenta', () => {
+    for (const search of ['factura validada', 'facturacion', '4135', 'mercancias']) {
+      expect(mappingMatches(row, { search }, texts)).withContext(search).toBeTrue();
+    }
+    expect(mappingMatches(row, { search: 'nómina' }, texts)).toBeFalse();
+  });
+
+  it('combina flujo, estado y clase PUC', () => {
+    expect(mappingMatches(row, { group: 'invoicing', state: 'ok', class_code: '4' }, texts)).toBeTrue();
+    expect(mappingMatches(row, { group: 'payroll' }, texts)).toBeFalse();
+    expect(mappingMatches(row, { state: 'invalid' }, texts)).toBeFalse();
+    expect(mappingMatches(row, { class_code: '1' }, texts)).toBeFalse();
+  });
+
+  it('cada concepto real cae en su flujo (también IVA y carga inicial)', () => {
+    expect(mappingGroupFor('vat.declaration.settled.vat_payable')?.label).toBe('Liquidación de IVA');
+    expect(mappingGroupFor('inventory.initial_load.equity')?.key).toBe('inventory');
+    expect(mappingGroupFor('withholding.late_absorbed.expense')?.key).toBe('withholding');
+    expect(mappingGroupFor('order_item.prepared_waste.shrinkage.extra')).toBeNull();
+    expect(new Set(MAPPING_GROUP_DEFINITIONS.map((d) => d.key)).size).toBe(MAPPING_GROUP_DEFINITIONS.length);
+  });
+});
+
+describe('accounting-finder · memoria de la sesión', () => {
+  afterEach(() => sessionStorage.removeItem('vendix:accounting-finder:test'));
+
+  it('guarda y recupera los filtros de la pantalla', () => {
+    writeSessionFilters('test', { search: 'caja', class_code: '1' });
+    expect(readSessionFilters('test', {})).toEqual({ search: 'caja', class_code: '1' });
+  });
+
+  it('sin nada guardado o con basura devuelve el valor por defecto', () => {
+    expect(readSessionFilters('test', { search: '' })).toEqual({ search: '' });
+    sessionStorage.setItem('vendix:accounting-finder:test', '{no-json');
+    expect(readSessionFilters('test', { search: '' })).toEqual({ search: '' });
+  });
+});

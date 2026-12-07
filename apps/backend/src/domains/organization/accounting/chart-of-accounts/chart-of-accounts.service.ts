@@ -9,6 +9,10 @@ import { ChartOfAccountsService as StoreChartOfAccountsService } from '../../../
 import { CreateAccountDto } from '../../../store/accounting/chart-of-accounts/dto/create-account.dto';
 import { UpdateAccountDto } from '../../../store/accounting/chart-of-accounts/dto/update-account.dto';
 import { QueryAccountDto } from '../../../store/accounting/chart-of-accounts/dto/query-account.dto';
+import {
+  EntryLinesDelegate,
+  withMovementFlags,
+} from '../../../store/accounting/chart-of-accounts/movement-flags.util';
 
 import { OrgAccountingScopeService } from '../org-accounting-scope.service';
 
@@ -145,7 +149,12 @@ export class OrgChartOfAccountsService {
     ]);
 
     return {
-      data,
+      data: query.with_movements
+        ? await withMovementFlags(
+            this.orgPrisma.accounting_entry_lines as unknown as EntryLinesDelegate,
+            data,
+          )
+        : data,
       meta: {
         total,
         page,

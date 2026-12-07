@@ -26,6 +26,7 @@ export interface ChartAccountRow {
   nature?: string;
   is_active?: boolean;
   accepts_entries?: boolean;
+  has_movements?: boolean;
   parent_id?: number | null;
   level?: number;
   children?: Array<{ id: number; code: string; name: string }>;
@@ -194,6 +195,12 @@ export interface FiscalPeriodRow {
   _count?: { accounting_entries?: number };
 }
 
+export interface AccountMappingKeyRow {
+  key: string;
+  label: string;
+  description: string;
+}
+
 export interface AccountMappingRow {
   id?: number;
   mapping_key: string;
@@ -202,6 +209,7 @@ export interface AccountMappingRow {
   account_name?: string | null;
   description?: string | null;
   source?: 'store' | 'organization' | 'default';
+  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable';
 }
 
 /**
@@ -272,6 +280,13 @@ export class OrgAccountingService {
     return this.http.get<ApiResponse<FiscalPeriodRow[]>>(
       `${this.apiUrl}/organization/accounting/fiscal-periods`,
       { params: this.toParams(query) },
+    );
+  }
+
+  /** Concept catalog (labels) of the mapping keys, org mirror of the store one. */
+  getAccountMappingKeys(): Observable<ApiResponse<AccountMappingKeyRow[]>> {
+    return this.http.get<ApiResponse<AccountMappingKeyRow[]>>(
+      `${this.apiUrl}/organization/accounting/mappings/keys`,
     );
   }
 
