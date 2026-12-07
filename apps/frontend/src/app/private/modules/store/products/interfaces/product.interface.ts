@@ -139,6 +139,8 @@ export interface Product {
   is_sellable?: boolean;
   is_ingredient?: boolean;
   is_combo?: boolean;
+  /** QUI-432: productos que incluye el combo (detalle del producto). */
+  combo_items?: Array<{ product_id: number; quantity: number; name: string; sku: string | null }>;
   is_batch_produced?: boolean;
   /** Dónde se produce: `kitchen` (Producción) | `plant` (Planta); null = por industria. */
   production_site?: 'kitchen' | 'plant' | null;
@@ -472,6 +474,8 @@ export interface CreateProductDto {
   is_sellable?: boolean;
   is_ingredient?: boolean;
   is_combo?: boolean;
+  /** QUI-432: reemplaza los productos que incluye el combo. */
+  combo_items?: Array<{ product_id: number; quantity: number }>;
   is_batch_produced?: boolean;
   /** Dónde se produce: `kitchen` (Producción) | `plant` (Planta); null = por industria. */
   production_site?: 'kitchen' | 'plant' | null;

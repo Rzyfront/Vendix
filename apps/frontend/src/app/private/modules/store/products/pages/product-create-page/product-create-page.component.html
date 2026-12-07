@@ -1085,6 +1085,33 @@
             </app-setting-toggle>
             </div>
 
+            <!-- QUI-432: Combo en todas las industrias — oculto en insumos
+                 (un insumo no es combo). Al activarlo se eligen los productos
+                 que incluye; al venderlo se descuenta el stock de cada uno. -->
+            @if (!isIngredient()) {
+              <app-setting-toggle
+                formControlName="is_combo"
+                label="Es combo / menú fijo"
+                description="Agrupa varios productos a precio fijo; al venderlo descuenta el stock de cada uno"
+              >
+              </app-setting-toggle>
+
+              @if (productForm.get("is_combo")?.value) {
+                <div id="combo-items-section" class="md:col-span-2 w-full mt-1">
+                  @if (hasVariants) {
+                    <p class="text-xs text-text-secondary">
+                      Este producto tiene variantes: arma los productos incluidos de cada variante desde Recetas.
+                    </p>
+                  } @else {
+                    <app-combo-items-editor
+                      [(items)]="comboItems"
+                      [excludeProductId]="productId ?? null"
+                    />
+                  }
+                </div>
+              }
+            }
+
             <!-- Restaurant Suite toggles (Fase B) — solo industria restaurant -->
             @if (isRestaurant()) {
               <!-- "Vendible" y "Es insumo" los decide la naturaleza de uso.
@@ -1094,16 +1121,6 @@
                   formControlName="is_ingredient"
                   label="También se usa como ingrediente"
                   description="Sigue a la venta y además aparece como componente de recetas"
-                >
-                </app-setting-toggle>
-              }
-
-              <!-- Combo / menú fijo — oculto en insumos (un insumo no es combo) -->
-              @if (!isIngredient()) {
-                <app-setting-toggle
-                  formControlName="is_combo"
-                  label="Es combo / menú fijo"
-                  description="Plato que agrupa varios productos a precio fijo"
                 >
                 </app-setting-toggle>
               }
