@@ -49,6 +49,7 @@ export const STORE_VISIBILITY_ORG_MODELS = [
   'budgets',
   'employee_advances',
   'bank_accounts',
+  'late_withholdings',
 ] as const;
 
 export type StoreVisibilityModel =
@@ -104,6 +105,11 @@ export function storeVisibilityWhere(
     case 'budgets':
       return OWN_OR_ORGANIZATION(store_id);
     case 'accounts_receivable':
+      return { store_id };
+    case 'late_withholdings':
+      // QUI-1142 — la retención tardía es de la compra de UNA tienda (nace del
+      // documento soporte, `invoices.store_id` NOT NULL): solo esa tienda la
+      // ve y la decide. La organización las ve todas desde su propio endpoint.
       return { store_id };
     case 'employee_advances':
       return {

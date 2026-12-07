@@ -54,6 +54,8 @@ const EMPTY_DEDUCTION: LatePaymentDeduction = {
 /** Lo que ve el usuario de una retención tardía (sin ids técnicos en pantalla). */
 export interface LateWithholdingView {
   id: number;
+  /** Tienda de la compra (QUI-1142: la organización las lista por tienda). */
+  store_id: number | null;
   purchase_order_id: number;
   purchase_order_number: string | null;
   supplier_name: string | null;
@@ -287,6 +289,7 @@ export class LateWithholdingService {
       }
       out.push({
         id: row.id,
+        store_id: row.store_id,
         purchase_order_id: row.purchase_order_id,
         purchase_order_number: row.purchase_order?.order_number ?? null,
         supplier_name: row.supplier?.name ?? null,
@@ -329,7 +332,12 @@ export class LateWithholdingService {
       },
     });
     if (!late) {
-      throw new VendixHttpException(ErrorCodes.WHT_LATE_NOT_FOUND);
+      // La consulta con alcance solo trae las de esta tienda (QUI-1142).
+      throw new VendixHttpException(
+        (await this.isFromAnotherStoreOfOrganization(id))
+          ? ErrorCodes.WHT_LATE_OTHER_STORE
+          : ErrorCodes.WHT_LATE_NOT_FOUND,
+      );
     }
     const allowed =
       late.status === 'pending' ||
@@ -435,6 +443,23 @@ export class LateWithholdingService {
       include_resolved: true,
     });
     return row;
+  }
+
+  /**
+   * QUI-1142 — `true` si la retención existe en la organización de la petición
+   * pero la consulta con alcance de tienda no la trajo: es de otra tienda.
+   * Lectura sin alcance acotada a propósito: filtra por la organización del
+   * contexto y solo pide el `id`, así que nunca devuelve datos de la otra
+   * tienda ni revela nada fuera de la organización (ahí sigue el 404).
+   */
+  private async isFromAnotherStoreOfOrganization(id: number): Promise<boolean> {
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!organization_id) return false;
+    const row = await this.prisma.withoutScope().late_withholdings.findFirst({
+      where: { id, organization_id },
+      select: { id: true },
+    });
+    return row != null;
   }
 
   /**

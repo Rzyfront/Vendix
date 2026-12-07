@@ -193,6 +193,7 @@ describe('storeVisibilityWhere: cobertura de lecturas (F1-R7)', () => {
       'payroll_novelties',
       'fixed_assets',
       'budgets',
+      'late_withholdings',
     ]) {
       expect(prisma).toMatch(new RegExp(`\\n\\s+${model}: \\[\\]`));
     }

@@ -5676,6 +5676,13 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'No encontramos esa retención pendiente.',
   },
+  /** QUI-1142 — la retención tardía es de otra tienda de la organización. */
+  WHT_LATE_OTHER_STORE: {
+    code: 'WHT_LATE_OTHER_STORE',
+    httpStatus: 403,
+    devMessage:
+      'Esta retención pendiente es de una compra de otra tienda: solo esa tienda puede resolverla.',
+  },
   WHT_LATE_ALREADY_RESOLVED: {
     code: 'WHT_LATE_ALREADY_RESOLVED',
     httpStatus: 409,

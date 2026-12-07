@@ -1,6 +1,8 @@
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
 import { ErrorCodes } from '@common/errors/error-codes';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import { RequestContextService } from '@common/context/request-context.service';
+import { storeVisibilityWhere } from '@common/helpers/store-visibility.helper';
 import { LateWithholdingService } from './late-withholding.service';
 import { WithholdingFlowService } from './withholding-flow.service';
 
@@ -516,6 +518,149 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
         expect.objectContaining({ action: 'auto_not_applicable', payment_id: 900 }),
         1,
       );
+    });
+  });
+
+  /**
+   * QUI-1142 — «Como encargado de una tienda, quiero ver solo las retenciones
+   * tardías de las compras de mi tienda, para no resolver por error las de
+   * otra tienda.»
+   *
+   * El cliente de cada tienda aplica a `late_withholdings` el mismo filtro que
+   * `StorePrismaService` (`storeVisibilityWhere`). Las compras de ambas tiendas
+   * quedan visibles a propósito: el aislamiento lo da el filtro de la
+   * retención, no el saldo de la compra.
+   */
+  describe('QUI-1142 · aislamiento por tienda', () => {
+    const STORE_A = 10;
+    const STORE_B = 20;
+
+    const scopedTo = (store_id: number) => {
+      const withScope = (where: Record<string, unknown> | undefined) => ({
+        ...(where ?? {}),
+        ...storeVisibilityWhere('late_withholdings', {
+          fiscal_scope: 'STORE',
+          store_id,
+        }),
+      });
+      const late = db.client.late_withholdings;
+      return {
+        ...db.client,
+        late_withholdings: {
+          ...late,
+          findFirst: (args: any) =>
+            late.findFirst({ ...args, where: withScope(args?.where) }),
+          findMany: (args: any) =>
+            late.findMany({ ...args, where: withScope(args?.where) }),
+        },
+        withoutScope: () => db.client,
+      };
+    };
+
+    const serviceFor = (store_id: number) =>
+      new LateWithholdingService(
+        scopedTo(store_id) as any,
+        flow,
+        audit as any,
+        events as any,
+      );
+
+    const seedFor = (store_id: number, purchase_order_id: number) =>
+      service.registerPending({
+        organization_id: ORG,
+        store_id,
+        purchase_order_id,
+        supplier_id: SUPPLIER,
+        invoice_id: purchase_order_id,
+        year: 2027,
+        base_amount: 1_000_000,
+        iva_amount: 190_000,
+      });
+
+    beforeEach(async () => {
+      jest
+        .spyOn(RequestContextService, 'getOrganizationId')
+        .mockReturnValue(ORG);
+      await seedFor(STORE_A, 100); // id 1
+      await seedFor(STORE_B, 200); // id 2
+      db.payments.push({ purchase_order_id: 100, amount: 1_190_000 });
+      db.payments.push({ purchase_order_id: 200, amount: 500_000 });
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('con dos tiendas y una retención tardía en cada una, cada tienda ve solo la suya', async () => {
+      const fromA = await serviceFor(STORE_A).list({});
+      const fromB = await serviceFor(STORE_B).list({});
+
+      expect(fromA).toHaveLength(1);
+      expect(fromA[0]).toMatchObject({
+        id: 1,
+        store_id: STORE_A,
+        purchase_order_number: 'OC-100',
+      });
+      expect(fromB).toHaveLength(1);
+      expect(fromB[0]).toMatchObject({
+        id: 2,
+        store_id: STORE_B,
+        purchase_order_number: 'OC-200',
+      });
+      // Pedirla por la compra de la otra tienda tampoco la trae.
+      expect(
+        await serviceFor(STORE_A).list({ purchase_order_id: 200 }),
+      ).toEqual([]);
+    });
+
+    it.each([
+      ['not_applicable', 'No aplica'],
+      ['absorb', undefined],
+      ['defer', undefined],
+    ] as const)(
+      'resolver la de otra tienda («%s») devuelve error de permiso y no la toca',
+      async (action, note) => {
+        const error = await serviceFor(STORE_A)
+          .resolve(2, action, note)
+          .catch((e) => e);
+
+        expect(error).toBeInstanceOf(VendixHttpException);
+        expect(error).toMatchObject({ errorCode: 'WHT_LATE_OTHER_STORE' });
+        expect(error.getStatus()).toBe(403);
+        expect(db.lates[1]).toMatchObject({
+          status: 'pending',
+          resolution_note: null,
+          resolved_at: null,
+        });
+        expect(db.calculations).toHaveLength(0);
+        expect(audit.logCustom).not.toHaveBeenCalled();
+        expect(events.emit).not.toHaveBeenCalled();
+      },
+    );
+
+    it('la tienda dueña sí resuelve la suya', async () => {
+      const row = await serviceFor(STORE_A).resolve(
+        1,
+        'not_applicable',
+        'Autorretenedor',
+      );
+
+      expect(row).toMatchObject({
+        id: 1,
+        store_id: STORE_A,
+        status: 'not_applicable',
+      });
+      expect(db.lates[1].status).toBe('pending');
+    });
+
+    it('una retención que no existe en la organización sigue siendo «no encontrada»', async () => {
+      await expect(
+        serviceFor(STORE_A).resolve(999, 'not_applicable', 'x'),
+      ).rejects.toMatchObject({ errorCode: 'WHT_LATE_NOT_FOUND' });
+
+      // La de otra organización tampoco se delata como «de otra tienda».
+      jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(2);
+      await expect(
+        serviceFor(STORE_A).resolve(2, 'not_applicable', 'x'),
+      ).rejects.toMatchObject({ errorCode: 'WHT_LATE_NOT_FOUND' });
     });
   });
 });

@@ -23,6 +23,7 @@ import {
   UpdateWithholdingConceptDto,
   CalculateWithholdingDto,
   CalculationsQueryDto,
+  LateWithholdingsQueryDto,
 } from '../../store/withholding-tax/dto';
 import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../common/errors/error-codes';
@@ -52,6 +53,13 @@ function resolveOptionalStoreId(raw?: string): number | undefined {
 
 /** Calculations audit query plus the optional per-store breakdown filter. */
 class OrgCalculationsQueryDto extends CalculationsQueryDto {
+  @IsOptional()
+  @IsString()
+  store_id?: string;
+}
+
+/** QUI-1142 — retenciones tardías de la organización, opcionalmente de una tienda. */
+class OrgLateWithholdingsQueryDto extends LateWithholdingsQueryDto {
   @IsOptional()
   @IsString()
   store_id?: string;
@@ -202,6 +210,25 @@ export class OrgWithholdingTaxController {
     const result = await this.withholdingTax.generateCertificate(
       supplier_id,
       year,
+      store_id,
+    );
+    return this.responseService.success(result);
+  }
+
+  // ===== Retención tardía (QUI-1142) =====
+
+  /**
+   * Todas las retenciones tardías de la organización, cada una con su tienda
+   * (`store_id`, `store_name`). `?store_id=` deja solo las de esa tienda. Solo
+   * lectura: las resuelve la tienda dueña de la compra.
+   */
+  @Get('late')
+  @Permissions('organization:withholding:read')
+  async listLateWithholdings(@Query() query: OrgLateWithholdingsQueryDto) {
+    const { store_id: storeIdRaw, ...filters } = query;
+    const store_id = resolveOptionalStoreId(storeIdRaw);
+    const result = await this.withholdingTax.listLateWithholdings(
+      filters,
       store_id,
     );
     return this.responseService.success(result);
