@@ -235,6 +235,14 @@ describe('ExogenousPreviewService (TF2.3)', () => {
       .getSheetValues()
       .find((r: any) => Array.isArray(r) && r[2] === NIT_B);
     expect(b_line[14] ?? '').toBe('');
+    // Un tercero con cédula (sin DV) deja el DV vacío.
+    expect(b_line[3] ?? '').toBe('');
+    // La línea de nómina no tiene centro de costo.
+    const payroll_line = detail
+      .getSheetValues()
+      .find((r: any) => Array.isArray(r) && r[7] === 'Nómina');
+    expect(payroll_line).toBeDefined();
+    expect(payroll_line[14] ?? '').toBe('');
 
     const validations = wb.worksheets[2];
     expect(validations.getRow(2).values.slice(1, 3)).toEqual([
