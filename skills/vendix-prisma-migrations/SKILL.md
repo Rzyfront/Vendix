@@ -5,9 +5,9 @@ description: >
 license: Apache-2.0
 metadata:
   author: rzyfront
-  version: "2.2"
+  version: "2.3"
   scope: [root]
-  auto_invoke: "Creating migrations, editing migration SQL, deploying migrations to production, recovering from P3009, failed migration recovery, ALTER TYPE ADD VALUE, checksum mismatch, modified migration after apply"
+  auto_invoke: "Creating migrations, editing migration SQL, deploying migrations to production, recovering from P3009, failed migration recovery, ALTER TYPE ADD VALUE, checksum mismatch, modified migration after apply, indexes or foreign keys on large tables, lock-safe migrations"
 ---
 
 ## When to Use
@@ -73,6 +73,7 @@ This recovery is the only allowed exception to "DB changes only via migration". 
 - [ ] No `TRUNCATE ... CASCADE`, `DROP TABLE`, unscoped `DELETE`/`UPDATE` (Rule 7).
 - [ ] Destructive ops only with explicit user approval documented in the PR.
 - [ ] Inbound FKs dropped first and recreated when clearing a table.
+- [ ] Hot/large tables: indexes `CONCURRENTLY` in their own migration, FKs/CHECKs `NOT VALID` + separate `VALIDATE`, no table rewrite (Rule 8).
 - [ ] Tested locally with `prisma migrate deploy` (not only `migrate dev`); enum changes on a fresh DB **and** on one with data; data changes on a representative dataset.
 
 ## Rule 5: Enum Workflow
@@ -108,6 +109,26 @@ Any migration that mutates rows needs: explicit approval, prod snapshot, `-- DAT
 ```
 
 Safe-pattern SQL, banned-pattern table, decision tree and PR template: `references/destructive-ops.md` (read on demand).
+
+## Rule 8: Lock-Safe Migrations on Hot Tables
+
+Migrations run **before** the new slot starts, but the old API keeps serving the POS against the same DB. A statement that takes `ACCESS EXCLUSIVE` / `SHARE` on a hot table makes every insert wait (POS sale → automatic journal entry → `accounting_entry_lines`). Hot tables: anything written on every sale or with many rows — `accounting_entries`, `accounting_entry_lines`, `orders`, `order_items`, `payments`, `stock_levels`, `inventory_transactions`, `audit_logs`, `products`, `withholding_calculations`. When unsure, measure (query in `vendix-ec2-maintenance` → "Migraciones en tablas calientes").
+
+| Need | Blocking form (avoid) | Lock-safe form |
+| --- | --- | --- |
+| Index | `CREATE INDEX ...` (`SHARE`: blocks writes for the whole build) | `CREATE INDEX CONCURRENTLY IF NOT EXISTS ...` alone in its **own** migration file |
+| Foreign key | `ADD CONSTRAINT ... FOREIGN KEY` (scans the whole table while locking both tables) | migration A: `ADD CONSTRAINT ... NOT VALID` (guarded by `pg_constraint`); migration B: `VALIDATE CONSTRAINT` (`SHARE UPDATE EXCLUSIVE`, writes keep flowing) |
+| CHECK | `ADD CONSTRAINT ... CHECK (...)` | same `NOT VALID` + `VALIDATE` split |
+| Column type | `ALTER COLUMN ... TYPE` that rewrites (e.g. changing a `DECIMAL` scale, `INT`→`BIGINT`) | add a new nullable column, backfill in batches, switch reads, drop later (Rule 7). Only typmod widenings that keep the scale (e.g. `VARCHAR(40)`→`VARCHAR(80)`, `DECIMAL(9,4)`→`DECIMAL(12,4)`) skip the rewrite |
+| Column add | `ADD COLUMN ... NOT NULL DEFAULT <volatile>` | nullable or constant default (metadata only) |
+
+`CONCURRENTLY` rules (precedents `20260822180100_purchase_transparency_concurrent_indexes`, `20270126090000_accounting_entries_entity_store_date_index`):
+
+- Prisma sends a migration file as one multi-statement query (implicit transaction), so the `CONCURRENTLY` statement must be the **only** statement in its file. Mixed with any other statement it fails with `cannot run inside a transaction block`.
+- A failed concurrent build leaves an `INVALID` index that `IF NOT EXISTS` then silently skips. Recovery: check `pg_index.indisvalid`, `DROP INDEX CONCURRENTLY IF EXISTS`, rerun (never a blind retry).
+- `migrate dev` may wrap it differently; verify locally with `prisma migrate deploy`.
+
+Already-applied migrations are never rewritten to follow this rule (Rule 6); apply it to new ones.
 
 ## Error Codes
 
