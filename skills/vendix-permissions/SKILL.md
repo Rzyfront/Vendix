@@ -69,6 +69,14 @@ Existing permissions use mixed historical formats:
 
 Prefer `domain:resource:action` or `domain:resource:subresource:action` for new permissions unless updating an existing domain with a local convention.
 
+## System Permissions
+
+`is_system_permission = true` is the barrier that stops an organization role from receiving platform permissions: `organization/roles` rejects assigning or removing them (`ORG_PERM_001`).
+
+- The seed sets it at create time (create-only) for `superadmin:*`, `platform:*`, `system.*`, `security.*`, `rate.limiting.*` and names containing `super_admin`. Note `superadmin:` has no underscore (QUI-771).
+- `createDefaultOrgAdminRole` (onboarding) copies every system permission to the new `ORG_ADMIN` EXCEPT `platform:*` and `superadmin:*`. A new platform-only prefix must be excluded there too.
+- Changing the flag on existing rows needs a data migration; remove the grants from non-platform roles first, because once flagged they can no longer be removed through `organization/roles`.
+
 ## Adding Or Changing A Permission
 
 1. Add or update `@Permissions('permission:name')` on the protected controller/handler.

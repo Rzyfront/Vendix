@@ -36,7 +36,7 @@
 
 ### **System Permission Protection**
 
-- Critical permissions marked as `is_system_permission = true` (super*admin, system.*, security.\_, rate.limiting.\*)
+- Critical permissions marked as `is_system_permission = true` (super*admin, `superadmin:*` since QUI-771, `platform:*`, system.*, security.\_, rate.limiting.\*)
 - These permissions cannot be assigned/removed from roles via organization module
 - System roles (except super_admin) remain assignable despite having no `organization_id`
 
