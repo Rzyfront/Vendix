@@ -1,9 +1,10 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, effect, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ButtonComponent,
   InputComponent,
   SelectorComponent,
+  TemplateAssignmentComponent,
 } from '../../../../../../shared/components/index';
 import {
   WORKFLOW_ACTION_CATALOG,
@@ -19,6 +20,8 @@ import { HttpActionEditorComponent } from './http-action/http-action-editor.comp
 
 const LITERAL = '__literal__';
 const NONE = '__none__';
+
+const WHATSAPP_TEMPLATE_ACTION = 'vendix.whatsapp.send_template';
 
 const TYPE_HINT: Partial<Record<WorkflowActionInputSpec['type'], string>> = {
   id: 'Identificador numérico del registro',
@@ -38,7 +41,7 @@ interface MapKey {
 @Component({
   selector: 'app-action-map-editor',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, InputComponent, SelectorComponent, AssigneeEditorComponent, HttpActionEditorComponent],
+  imports: [FormsModule, ButtonComponent, InputComponent, SelectorComponent, TemplateAssignmentComponent, AssigneeEditorComponent, HttpActionEditorComponent],
   template: `
     <div class="flex flex-col gap-3" data-testid="action-map">
       @if (action() === 'vendix.http.request') {
@@ -50,6 +53,16 @@ interface MapKey {
           (outputMapChange)="outputMapChange.emit($event)"
         />
       } @else {
+      @if (isWhatsappTemplate() && nodeRef(); as ref) {
+        <!-- QUI-1131 adds 'email' with its own action; this one only offers WhatsApp. -->
+        <app-template-assignment
+          scope="workflow_node"
+          [scopeRef]="ref"
+          [channels]="['whatsapp']"
+          label="Plantilla de WhatsApp"
+          description="Elige la plantilla y enciende el envío. Con el interruptor apagado esta acción no envía nada."
+        />
+      }
       @for (key of keys(); track key.name) {
         @if (key.spec.type === 'assignee') {
           <div class="flex flex-col gap-2">
@@ -113,10 +126,33 @@ export class ActionMapEditorComponent {
   /** Keys the user switched to "Texto fijo" but has not typed yet. */
   private readonly pendingLiteral = signal<ReadonlySet<string>>(new Set());
 
+  readonly isWhatsappTemplate = computed(() => this.action() === WHATSAPP_TEMPLATE_ACTION);
+  /** Stable id of this action node (scope_ref of its template assignment). */
+  readonly nodeRef = computed(() => {
+    const value = this.map()['node_ref'];
+    return typeof value === 'string' ? value : '';
+  });
+  private nodeRefRequested = false;
+
+  constructor() {
+    // The editor owns `node_ref`: generated once, never typed by the user.
+    effect(() => {
+      if (!this.isWhatsappTemplate() || this.nodeRef() !== '') {
+        this.nodeRefRequested = false;
+        return;
+      }
+      if (this.nodeRefRequested) return;
+      this.nodeRefRequested = true;
+      this.mapChange.emit({ ...this.map(), node_ref: crypto.randomUUID() });
+    });
+  }
+
   /** Every input of the registry entry: required first, then optional. */
   readonly keys = computed<MapKey[]>(() => {
     const inputs = WORKFLOW_ACTION_CATALOG[this.action()].inputs as Record<string, WorkflowActionInputSpec>;
-    const all = Object.entries(inputs).map(([name, spec]) => ({ name, spec }));
+    const all = Object.entries(inputs)
+      .filter(([name]) => !(this.isWhatsappTemplate() && name === 'node_ref'))
+      .map(([name, spec]) => ({ name, spec }));
     return [...all.filter((k) => k.spec.required === true), ...all.filter((k) => k.spec.required !== true)];
   });
   private readonly tokens = computed(() => actionTokenOptions(this.fields()));

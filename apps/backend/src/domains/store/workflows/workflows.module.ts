@@ -13,6 +13,7 @@ import { ResponseModule } from '@common/responses/response.module';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { DocumentsModule } from '../documents/documents.module';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 import { CustomerCrmModule } from '../customers/crm/customer-crm.module';
 import { PurchaseOrdersModule } from '../orders/purchase-orders/purchase-orders.module';
 import { EncryptionService } from '../../../common/services/encryption.service';
@@ -163,6 +164,7 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     // P1.3: los mismos servicios aplican el efecto de un candado resuelto.
     PurchaseOrdersModule,
     CustomerCrmModule,
+    TemplateFlowsModule,
     ExpensesModule,
     AccountsPayableModule,
     CustomersModule,

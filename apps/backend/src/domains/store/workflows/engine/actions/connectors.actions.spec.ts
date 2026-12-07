@@ -2,6 +2,8 @@
 // class tokens matter here (the handlers receive hand-made doubles).
 jest.mock('../../../../../messaging/messaging.service', () => ({ MessagingService: class {} }));
 jest.mock('../../../../../email/email.service', () => ({ EmailService: class {} }));
+jest.mock('../../../template-flows/template-assignments.service', () => ({ TemplateAssignmentsService: class {} }));
+jest.mock('../../../template-flows/template-dispatch.service', () => ({ TemplateDispatchService: class {} }));
 jest.mock('../../../invoicing/one-shot-emission.service', () => ({ OneShotEmissionService: class {} }));
 
 import { RequestContextService } from '@common/context/request-context.service';
@@ -15,7 +17,7 @@ import { WorkflowInstanceRow } from '../workflow-engine.types';
 const STORE_ID = 5;
 const ORG_ID = 2;
 
-function build(overrides: { channel?: unknown; order?: unknown } = {}) {
+function build(overrides: { channel?: unknown; order?: unknown; assignment?: unknown; dispatch?: unknown } = {}) {
   const prisma = {
     withoutScope: () => ({
       stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda <Uno>' }) },
@@ -45,13 +47,25 @@ function build(overrides: { channel?: unknown; order?: unknown } = {}) {
     }),
   };
   const moduleRef = { get: jest.fn().mockReturnValue(oneShot) };
+  const assignments = {
+    resolve: jest
+      .fn()
+      .mockResolvedValue('assignment' in overrides ? overrides.assignment : { template_id: 7, enabled: true }),
+  };
+  const dispatcher = {
+    dispatch: jest
+      .fn()
+      .mockResolvedValue('dispatch' in overrides ? overrides.dispatch : { sent: true, channel: 'whatsapp' }),
+  };
   const actions = new WorkflowConnectorsActions(
     prisma as never,
     email as never,
     messaging as never,
     moduleRef as never,
+    assignments as never,
+    dispatcher as never,
   );
-  return { actions, prisma, email, messaging, oneShot, moduleRef };
+  return { actions, prisma, email, messaging, oneShot, moduleRef, assignments, dispatcher };
 }
 
 function ctx(map: Record<string, unknown>): WorkflowActionContext {
@@ -120,6 +134,64 @@ describe('WorkflowConnectorsActions', () => {
       const err = await run(k, { to: 'a@b.co,c@d.co', subject: 's', body: 'b' }).catch((e) => e);
       expect(err).toBeInstanceOf(WorkflowActionInputError);
       expect(err.message).toContain('c@d.co');
+    });
+  });
+
+  describe('vendix.whatsapp.send_template', () => {
+    const run = (k: ReturnType<typeof build>, map: Record<string, unknown>) =>
+      k.actions.handlers['vendix.whatsapp.send_template']!(ctx(map));
+
+    it('is a successful no-op when the node has no enabled assignment', async () => {
+      const k = build({ assignment: null });
+      expect(await run(k, { node_ref: 'n1', customer_id: '4' })).toEqual({ record_id: null });
+      expect(k.assignments.resolve).toHaveBeenCalledWith(STORE_ID, 'workflow_node', 'n1', 'whatsapp');
+      expect(k.dispatcher.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('dispatches the assigned template with the store and integer ids', async () => {
+      const k = build();
+      expect(
+        await run(k, { node_ref: 'n1', to: '+57 300 123 4567', customer_id: '4', order_id: '40' }),
+      ).toEqual({ record_id: null });
+      expect(k.dispatcher.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          storeId: STORE_ID,
+          channel: 'whatsapp',
+          templateId: 7,
+          recipient: { customer_id: 4, phone: '+573001234567' },
+          context: { customer_id: 4, order_id: 40, booking_id: null, product_id: null },
+        }),
+      );
+    });
+
+    it('fails the action, retryable, when the send fails for a transient reason', async () => {
+      const k = build({ dispatch: { sent: false, channel: 'whatsapp', reason: 'media_unavailable' } });
+      const err = await run(k, { node_ref: 'n1', customer_id: '4' }).catch((e) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(WorkflowActionInputError);
+      expect(err.message).toContain('media_unavailable');
+    });
+
+    it('fails permanently when retrying cannot help (no phone, template not sendable)', async () => {
+      for (const reason of ['no_address', 'template_not_sendable', 'template_not_found']) {
+        const k = build({ dispatch: { sent: false, channel: 'whatsapp', reason } });
+        const err = await run(k, { node_ref: 'n1', customer_id: '4' }).catch((e) => e);
+        expect(err).toBeInstanceOf(WorkflowActionInputError);
+      }
+    });
+
+    it('goes on without sending when the customer opted out or it was already sent', async () => {
+      for (const reason of ['opted_out', 'no_marketing_consent', 'duplicate']) {
+        const k = build({ dispatch: { sent: false, channel: 'whatsapp', reason } });
+        expect(await run(k, { node_ref: 'n1', customer_id: '4' })).toEqual({ record_id: null });
+      }
+    });
+
+    it('rejects a non numeric id permanently', async () => {
+      const k = build();
+      const err = await run(k, { node_ref: 'n1', order_id: 'abc' }).catch((e) => e);
+      expect(err).toBeInstanceOf(WorkflowActionInputError);
+      expect(k.dispatcher.dispatch).not.toHaveBeenCalled();
     });
   });
 

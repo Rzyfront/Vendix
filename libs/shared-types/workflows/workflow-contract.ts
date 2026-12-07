@@ -1310,6 +1310,25 @@ export const WORKFLOW_ACTION_CATALOG = {
       params: inText("Parámetros (separados por |)"),
     },
   },
+  /**
+   * QUI-1132: WhatsApp with the template chosen in the node (assignment
+   * `workflow_node` + `node_ref`, switch off by default). The editor generates
+   * `node_ref`; the recipient comes from `to` or from the customer.
+   */
+  "vendix.whatsapp.send_template": {
+    label: "Enviar WhatsApp con plantilla",
+    module: "Conectores",
+    permission: "store:crm_campaigns:send",
+    idempotency: "at_most_once",
+    inputs: {
+      node_ref: inText("Identificador del nodo", true),
+      to: inText("Teléfono (con indicativo, opcional)"),
+      customer_id: inId("Cliente", false),
+      order_id: inId("Venta", false),
+      booking_id: inId("Reserva", false),
+      product_id: inId("Producto", false),
+    },
+  },
   /** P3.3: issues the electronic invoice of a sale to the DIAN (Vendix module). */
   "vendix.invoice.emit_order": {
     label: "Emitir factura electrónica DIAN de una venta",
@@ -1498,7 +1517,7 @@ export const WORKFLOW_CONNECTOR_CATALOG = {
     label: "WhatsApp",
     description: "Envía plantillas aprobadas por el canal de WhatsApp conectado de la tienda.",
     connection: "whatsapp_channel",
-    actions: ["vendix.whatsapp.send"],
+    actions: ["vendix.whatsapp.send", "vendix.whatsapp.send_template"],
     triggers: [],
   },
   dian: {

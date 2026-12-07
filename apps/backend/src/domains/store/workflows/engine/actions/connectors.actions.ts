@@ -5,6 +5,8 @@ import { EmailService } from '../../../../../email/email.service';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { OneShotEmissionService } from '../../../invoicing/one-shot-emission.service';
+import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
+import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
 import {
   CONNECTOR_LIMITS,
   ConnectorInputError,
@@ -39,6 +41,17 @@ function permanent<T>(fn: () => T): T {
   }
 }
 
+/** QUI-1132: outcomes of an assigned template that are not a failure of the flow. */
+const TEMPLATE_SKIP_REASONS = new Set(['duplicate', 'opted_out', 'no_marketing_consent']);
+
+/** QUI-1132: outcomes a retry cannot fix (the owner must change the template or the data). */
+const TEMPLATE_PERMANENT_REASONS: Record<string, string> = {
+  template_not_found: 'La plantilla de WhatsApp asignada ya no existe.',
+  template_not_sendable: 'La plantilla de WhatsApp asignada no está aprobada o Vendix no puede llenarla.',
+  no_address: 'El cliente no tiene un teléfono para WhatsApp.',
+  channel_unavailable: 'WhatsApp no está disponible para enviar plantillas.',
+};
+
 /**
  * Vendix actions of the connectors (P3.3): outbound email with the store's
  * layout, WhatsApp template through the store's own channel, and DIAN
@@ -53,11 +66,14 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     // `InvoicingModule` does not export the one-shot service and sits in a
     // module cycle with orders/payments: it is resolved lazily by token.
     private readonly moduleRef: ModuleRef,
+    private readonly templateAssignments: TemplateAssignmentsService,
+    private readonly templateDispatch: TemplateDispatchService,
   ) {}
 
   readonly handlers: WorkflowActionHandlerMap = {
     'vendix.email.send': (ctx) => this.sendEmail(ctx),
     'vendix.whatsapp.send': (ctx) => this.sendWhatsapp(ctx),
+    'vendix.whatsapp.send_template': (ctx) => this.sendWhatsappTemplate(ctx),
     'vendix.invoice.emit_order': (ctx) => this.emitOrder(ctx),
   };
 
@@ -129,6 +145,56 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
       throw new Error(`WhatsApp no pudo enviar el mensaje (${reason}).`);
     }
     return { record_id: null };
+  }
+
+  /**
+   * QUI-1132: WhatsApp with the template assigned to this node. No assignment
+   * or switch off is a successful no-op (today's behaviour); a send that the
+   * dispatcher reports as failed fails the action like `sendWhatsapp` does.
+   */
+  private async sendWhatsappTemplate(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.whatsapp.send_template', ctx.map);
+    const input = permanent(() => ({
+      nodeRef: must(i.text('node_ref', 100), 'node_ref'),
+      to: i.text('to', 40),
+      customerId: i.id('customer_id'),
+      orderId: i.id('order_id'),
+      bookingId: i.id('booking_id'),
+      productId: i.id('product_id'),
+    }));
+    const phone = input.to ? permanent(() => normalizePhone(input.to as string)) : undefined;
+
+    const assignment = await this.templateAssignments.resolve(
+      ctx.instance.store_id,
+      'workflow_node',
+      input.nodeRef,
+      'whatsapp',
+    );
+    if (!assignment || assignment.template_id === null) return { record_id: null };
+
+    const result = await this.templateDispatch.dispatch({
+      storeId: ctx.instance.store_id,
+      channel: 'whatsapp',
+      templateId: assignment.template_id,
+      recipient: { customer_id: input.customerId ?? null, phone: phone ?? null },
+      context: {
+        customer_id: input.customerId ?? null,
+        order_id: input.orderId ?? null,
+        booking_id: input.bookingId ?? null,
+        product_id: input.productId ?? null,
+      },
+      source: `workflow_node:${input.nodeRef}`,
+    });
+    if (result.sent) return { record_id: null };
+    const reason = result.reason ?? 'sin detalle';
+    // Respecting the customer's choice, or a message already sent, is the
+    // expected outcome: the flow goes on.
+    if (TEMPLATE_SKIP_REASONS.has(reason)) return { record_id: null };
+    // Retrying cannot fix these: the owner has to change the template or the data.
+    if (TEMPLATE_PERMANENT_REASONS[reason]) {
+      throw new WorkflowActionInputError(TEMPLATE_PERMANENT_REASONS[reason]);
+    }
+    throw new Error(`WhatsApp no pudo enviar la plantilla (${reason}).`);
   }
 
   private async emitOrder(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
