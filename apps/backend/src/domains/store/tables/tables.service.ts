@@ -1,5 +1,5 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, tables as TableRow } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -8,6 +8,7 @@ import { S3Service } from '@common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
 import {
+  BulkCreateTablesDto,
   CreateTableDto,
   UpdateTableDto,
   TableQueryDto,
@@ -73,6 +74,39 @@ export interface TableQrBrand {
   /** URL FIRMADA y lista para un `<img src>`, nunca la clave cruda de S3. */
   logo_url: string | null;
   store_name: string | null;
+}
+
+/** Respuesta de `POST /store/tables/bulk` (QUI-899). */
+export interface BulkCreateTablesResult {
+  count: number;
+  first_name: string;
+  last_name: string;
+  tables: TableRow[];
+}
+
+/**
+ * Grid used to lay out a bulk batch on the floor map. Mirrors the
+ * auto-placement constants of the admin floor map (table 150×116 px +
+ * 24 px gap, 5 columns) so the batch never stacks.
+ */
+const BULK_GRID_COLS = 5;
+const BULK_GRID_STEP_X = 150 + 24;
+const BULK_GRID_STEP_Y = 116 + 24;
+const BULK_DEFAULT_PREFIX = 'Mesa';
+const TABLE_NAME_MAX_LENGTH = 100;
+
+/** Normalizes the typed base name: trims, collapses spaces, drops a trailing number. */
+function normalizeBulkPrefix(raw: string | undefined): string {
+  const base = (raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\s*\d+$/, '')
+    .trim();
+  return base || BULK_DEFAULT_PREFIX;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** Respuesta de `GET /store/tables/:id/qr`. */
@@ -340,6 +374,119 @@ export class TablesService {
       });
 
       return created;
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new VendixHttpException(ErrorCodes.TABLE_DUP_NAME);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Creates `dto.quantity` tables with the same configuration (QUI-899).
+   *
+   * Names continue from the highest `<prefix> <n>` already in the store
+   * (case-insensitive, any spacing), so the first batch of 4 yields
+   * "Mesa 1".."Mesa 4" and a later batch of 6 yields "Mesa 5".."Mesa 10".
+   * All tables and their waiters are written in ONE transaction: a
+   * concurrent batch that grabbed the same names makes this one fail whole
+   * with TABLE_DUP_NAME instead of leaving a half-created batch.
+   */
+  async bulkCreate(dto: BulkCreateTablesDto): Promise<BulkCreateTablesResult> {
+    const storeId = this.requireStoreId();
+    const quantity = dto.quantity;
+    const waiterUserIds = dto.waiter_user_ids ?? [];
+
+    // Fail fast on bad waiter ids BEFORE any read or write.
+    if (waiterUserIds.length > 0) {
+      await this.assertStaffUserIds(storeId, waiterUserIds);
+    }
+
+    const prefix = normalizeBulkPrefix(dto.name_prefix);
+    const existing = await this.prisma.tables.findMany({
+      where: { name: { startsWith: prefix, mode: 'insensitive' } },
+      select: { name: true },
+    });
+    const numbered = new RegExp(`^${escapeRegExp(prefix)}\\s+(\\d+)$`, 'i');
+    let highest = 0;
+    for (const { name } of existing) {
+      const match = numbered.exec(name.trim());
+      if (match) highest = Math.max(highest, Number(match[1]));
+    }
+
+    const names = Array.from(
+      { length: quantity },
+      (_, i) => `${prefix} ${highest + i + 1}`,
+    );
+    if (names[names.length - 1].length > TABLE_NAME_MAX_LENGTH) {
+      throw new BadRequestException(
+        `Los nombres generados superan ${TABLE_NAME_MAX_LENGTH} caracteres; usa un nombre base más corto`,
+      );
+    }
+
+    const hasOrigin = dto.pos_x != null || dto.pos_y != null;
+    const originX = dto.pos_x ?? 0;
+    const originY = dto.pos_y ?? 0;
+
+    try {
+      const tables = await this.prisma.$transaction(
+        async (tx) => {
+          const created: TableRow[] = [];
+          for (let i = 0; i < names.length; i++) {
+            created.push(
+              await tx.tables.create({
+                data: {
+                  store_id: storeId,
+                  name: names[i],
+                  zone: dto.zone ?? null,
+                  capacity: dto.capacity ?? null,
+                  status: dto.status ?? 'available',
+                  pos_x: hasOrigin
+                    ? originX + (i % BULK_GRID_COLS) * BULK_GRID_STEP_X
+                    : null,
+                  pos_y: hasOrigin
+                    ? originY + Math.floor(i / BULK_GRID_COLS) * BULK_GRID_STEP_Y
+                    : null,
+                  public_token: uuidv4(),
+                  updated_at: new Date(),
+                },
+              }),
+            );
+          }
+
+          if (waiterUserIds.length > 0) {
+            // `table_waiters` is relational-scoped; every table_id comes
+            // from rows just created in this store, inside this transaction.
+            await tx.table_waiters.createMany({
+              data: created.flatMap((table) =>
+                waiterUserIds.map((uid) => ({
+                  table_id: table.id,
+                  user_id: uid,
+                })),
+              ),
+              skipDuplicates: true,
+            });
+          }
+
+          return created;
+        },
+        { timeout: 20_000 },
+      );
+
+      this.emitTableEvent(storeId, 'table_created', {
+        table_ids: tables.map((t) => t.id),
+        count: tables.length,
+      });
+
+      return {
+        count: tables.length,
+        first_name: names[0],
+        last_name: names[names.length - 1],
+        tables,
+      };
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&

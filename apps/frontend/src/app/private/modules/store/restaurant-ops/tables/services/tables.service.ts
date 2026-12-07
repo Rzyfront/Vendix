@@ -13,6 +13,8 @@ import {
 } from '../../../../../../../app/core/utils/error-messages';
 import {
   Table,
+  BulkCreateTablesDto,
+  BulkCreateTablesResult,
   CreateTableDto,
   UpdateTableDto,
   TableQuery,
@@ -153,6 +155,19 @@ export class TablesService {
   create(dto: CreateTableDto): Observable<Table> {
     return this.http
       .post<ApiResponse<Table>>(`${this.apiUrl}/store/tables`, dto)
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-899 — create several tables with the same configuration. */
+  bulkCreate(dto: BulkCreateTablesDto): Observable<BulkCreateTablesResult> {
+    return this.http
+      .post<ApiResponse<BulkCreateTablesResult>>(
+        `${this.apiUrl}/store/tables/bulk`,
+        dto,
+      )
       .pipe(
         map((res) => res.data),
         catchError(this.handleError),

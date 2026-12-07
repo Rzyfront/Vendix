@@ -13,6 +13,7 @@ import {
 import { ResponseService } from '@common/responses/response.service';
 import { TablesService } from './tables.service';
 import {
+  BulkCreateTablesDto,
   CreateTableDto,
   UpdateTableDto,
   TableQueryDto,
@@ -28,6 +29,7 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  * REST seam for the `tables` domain.
  *
  *   POST   /api/store/tables            create a table
+ *   POST   /api/store/tables/bulk       create N tables with the same config (QUI-899)
  *   GET    /api/store/tables            list (paginated, filterable)
  *   GET    /api/store/tables/floor-map  one-shot floor projection
  *   GET    /api/store/tables/:id        detail + active session
@@ -37,7 +39,7 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *
  * Permission policy:
  *   - GET list/detail/floor-map → store:tables:read
- *   - POST create               → store:tables:create
+ *   - POST create / bulk        → store:tables:create
  *   - PATCH update              → store:tables:update
  *   - DELETE                    → store:tables:delete
  *
@@ -69,6 +71,18 @@ export class TablesController {
   async create(@Body() dto: CreateTableDto) {
     const result = await this.tablesService.create(dto);
     return this.responseService.created(result, 'Mesa creada exitosamente');
+  }
+
+  @Post('bulk')
+  @Permissions('store:tables:create')
+  async bulkCreate(@Body() dto: BulkCreateTablesDto) {
+    const result = await this.tablesService.bulkCreate(dto);
+    return this.responseService.created(
+      result,
+      result.count === 1
+        ? `Mesa creada (${result.first_name})`
+        : `${result.count} mesas creadas (${result.first_name} a ${result.last_name})`,
+    );
   }
 
   @Get('floor-map')
