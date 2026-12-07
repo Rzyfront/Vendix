@@ -1,6 +1,7 @@
 import { AIToolRegistry } from '../ai-tool-registry';
 import { TOOL_DISCOVERY_QUERIES_ES } from '../tool-discovery-queries.es';
 import { createCrmCustomerTools } from './crm-customers.tools';
+import { createCrmInsightTools } from './crm-insights.tools';
 import { createCrmPipelineTools } from './crm-pipeline.tools';
 import { createCrmSegmentTools } from './crm-segments.tools';
 import { createCrmTagTools } from './crm-tags.tools';
@@ -51,6 +52,9 @@ const EXPECTED: Record<string, { perms: string[]; write: boolean }> = {
   list_crm_campaigns: { perms: [P.CAMPAIGNS_SEND], write: false },
   create_crm_campaign_draft: { perms: [P.CAMPAIGNS_SEND], write: true },
   send_crm_campaign: { perms: [P.CAMPAIGNS_SEND], write: true },
+  // QUI-1137 · insights (read-only analysis)
+  propose_crm_segments: { perms: [P.CUSTOMERS_READ], write: false },
+  analyze_crm_opportunities: { perms: [P.PIPELINE_READ], write: false },
 };
 
 /** Bulk writes (S8): they take a list of customers and preview each one. */
@@ -68,6 +72,7 @@ function buildCrmTools() {
     ...createCrmSegmentTools(deps),
     ...createCrmPipelineTools(deps),
     ...createCrmTaskCampaignTools(deps),
+    ...createCrmInsightTools(deps),
   ];
 }
 
@@ -153,6 +158,7 @@ describe('crm-tools · contrato de la familia (QUI-1042)', () => {
         'list_crm_segments',
         'list_crm_tags',
         'list_customer_notes',
+        'propose_crm_segments',
       ].sort(),
     );
   });

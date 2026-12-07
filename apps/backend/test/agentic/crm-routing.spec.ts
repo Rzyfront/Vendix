@@ -63,6 +63,12 @@ const CASES: Array<[string, string]> = [
     'create_crm_campaign_draft',
   ],
   ['Envía la campaña de navidad', 'send_crm_campaign'],
+  // QUI-1137 · insights
+  [
+    'Analiza mis clientes y propón 3 segmentos para una promoción',
+    'propose_crm_segments',
+  ],
+  ['Qué oportunidades están estancadas', 'analyze_crm_opportunities'],
 ];
 
 let docs: ReturnType<typeof buildToolManifest>['documents'];
