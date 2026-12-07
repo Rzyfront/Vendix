@@ -121,6 +121,29 @@ describe('aggregateRouteTotals (live route aggregates)', () => {
     expect(totals.total_to_collect).toBe(100.5);
   });
 
+  it('QUI-1127: a delivered_only partial stop adds only its delivered value to total_to_collect', () => {
+    const totals = aggregateRouteTotals([
+      {
+        is_prepaid: false,
+        dispatch_note_grand_total: 200,
+        collected_amount: 150,
+        result: 'partial',
+        partial_collection_mode: 'delivered_only',
+        undelivered_amount: 50,
+      },
+      {
+        is_prepaid: false,
+        dispatch_note_grand_total: 200,
+        collected_amount: 200,
+        result: 'partial',
+        partial_collection_mode: 'full',
+        undelivered_amount: 50,
+      },
+    ]);
+    expect(totals.total_to_collect).toBe(350); // 150 + 200
+    expect(totals.total_collected).toBe(350);
+  });
+
   it('returns zeros for an empty stop list', () => {
     const totals = aggregateRouteTotals([]);
     expect(totals).toEqual({
@@ -239,6 +262,16 @@ describe('deriveStopIsPrepaid after a route collection', () => {
     expect(
       deriveStopIsPrepaid({
         status: 'delivered',
+        collected_amount: 10000,
+        dispatch_note: note,
+      }),
+    ).toBe(false);
+  });
+
+  it('QUI-1127: a partial stop collected on the route is NOT prepaid either', () => {
+    expect(
+      deriveStopIsPrepaid({
+        status: 'partial',
         collected_amount: 10000,
         dispatch_note: note,
       }),

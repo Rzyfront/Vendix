@@ -34,12 +34,16 @@ export async function refreshDispatchRouteTotals(
     where: { route_id },
     select: {
       status: true,
+      result: true,
       is_prepaid: true,
       collected_amount: true,
       anticipo_amount: true,
       change_amount: true,
       withholding_amount: true,
       credit_amount: true,
+      // QUI-1127: a delivered_only partial stop expects less than the note.
+      partial_collection_mode: true,
+      undelivered_amount: true,
       dispatch_note: {
         select: {
           grand_total: true,
@@ -70,6 +74,10 @@ export async function refreshDispatchRouteTotals(
         s.dispatch_note?.grand_total == null
           ? 0
           : Number(s.dispatch_note.grand_total),
+      result: s.result,
+      partial_collection_mode: s.partial_collection_mode,
+      undelivered_amount:
+        s.undelivered_amount == null ? 0 : Number(s.undelivered_amount),
     })),
   );
 

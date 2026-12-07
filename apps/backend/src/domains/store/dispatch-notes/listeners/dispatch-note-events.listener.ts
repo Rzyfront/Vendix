@@ -1110,7 +1110,16 @@ export class DispatchNoteEventsListener {
         }
       } else if (subtype === 'customer_return') {
         // Customer return: restock with movement_type 'return' (positive).
+        // QUI-1127: lines marked `discard` (damaged goods the customer sent
+        // back, written off) stay OUT of stock — they already left with the
+        // original delivery. Only restocked lines add cost to the entry.
         for (const item of dispatch_note.dispatch_note_items) {
+          if (item.return_disposition === 'discard') {
+            this.logger.log(
+              `[received] Dispatch note #${event.dispatch_number}: product ${item.product_id} discarded (${item.disposition_reason ?? 'no reason'}) — not restocked`,
+            );
+            continue;
+          }
           const location_id = resolveLocationId(item);
           if (!location_id) continue;
 
@@ -1519,6 +1528,14 @@ export class DispatchNoteEventsListener {
     let reversedLines = 0;
     let reversedCost = 0;
     for (const item of dispatch_note.dispatch_note_items) {
+      // QUI-1127: a discarded line of a customer return was never restocked
+      // (handleReceived skips it), so voiding the return must not take it out.
+      if (
+        subtype === 'customer_return' &&
+        item.return_disposition === 'discard'
+      ) {
+        continue;
+      }
       const location_id = resolveLoc(item);
       if (!location_id) continue;
       const orderLine = orderLinesByKey.get(

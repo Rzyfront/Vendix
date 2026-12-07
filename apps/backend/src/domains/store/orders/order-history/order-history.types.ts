@@ -14,6 +14,11 @@ export type OrderEventType =
   | 'payment_cancelled'
   | 'refund_created'
   | 'refund_resolved'
+  /** Saldo de la orden reducido sin pago (QUI-1127: entrega parcial en ruta
+   * recaudando solo lo entregado). `amount` = valor descontado. Payload:
+   * `reason`, `from_remaining_balance`, `to_remaining_balance`,
+   * `dispatch_note_id`, `return_dispatch_note_id`, `route_id`, `stop_id`. */
+  | 'balance_adjusted'
   | 'customer_changed'
   | 'item_delivered'
   | 'item_cancelled'

@@ -1311,6 +1311,8 @@ export type OrderEventType =
   | 'payment_cancelled'
   | 'refund_created'
   | 'refund_resolved'
+  // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
+  | 'balance_adjusted'
   | 'customer_changed'
   | 'item_delivered'
   | 'item_cancelled'

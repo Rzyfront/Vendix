@@ -107,6 +107,63 @@ describe('DispatchNotesService — flete (shipping_cost) en la remisión', () =>
     });
   });
 
+  describe('createReturn — data mapping unchanged after the builder extraction (QUI-1127)', () => {
+    it('creates a DRAFT inbound customer_return with totals, restock location and per-line mapping', async () => {
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue({
+        id: 900,
+        dispatch_location_id: 3,
+        dispatch_note_items: [{ location_id: 3 }],
+        customer: { first_name: 'Ana', last_name: 'Pérez', document_number: '123' },
+      });
+      prismaMock.dispatch_notes.create.mockResolvedValue({ id: 1 });
+
+      await service.createReturn({
+        direction: 'inbound',
+        subtype: 'customer_return',
+        reason: 'defective',
+        customer_id: 42,
+        related_dispatch_id: 900,
+        notes: 'n',
+        items: [
+          { product_id: 7, dispatched_quantity: 2, unit_price: 50, discount_amount: 10, tax_amount: 5 },
+        ],
+      } as any);
+
+      const data = prismaMock.dispatch_notes.create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        store_id: STORE_ID,
+        dispatch_number: 'REM-1',
+        status: 'draft',
+        direction: 'inbound',
+        subtype: 'customer_return',
+        reason: 'defective',
+        customer_id: 42,
+        customer_tax_id: '123',
+        related_dispatch_id: 900,
+        to_location_id: 3,
+        dispatch_location_id: 3,
+        subtotal_amount: 100,
+        discount_amount: 10,
+        tax_amount: 5,
+        grand_total: 95,
+        currency: 'COP',
+        notes: 'n',
+        created_by_user_id: USER_ID,
+      });
+      expect(data.dispatch_note_items.create).toEqual([
+        expect.objectContaining({
+          product_id: 7,
+          location_id: 3,
+          dispatched_quantity: 2,
+          unit_price: 50,
+          discount_amount: 10,
+          tax_amount: 5,
+          total_price: 95,
+        }),
+      ]);
+    });
+  });
+
   describe('createFromOrder', () => {
     it('suma el flete de la orden al grand_total y persiste shipping_cost', async () => {
       const SHIPPING = 500;

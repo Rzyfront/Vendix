@@ -52,6 +52,8 @@ interface RouteForPdf {
     change_amount: any;
     withholding_amount: any;
     credit_amount: any;
+    /** QUI-1127: value of the undelivered lines of a `partial` stop. */
+    undelivered_amount?: any;
     payment_method?: string | null;
     settled_at?: Date | null;
     dispatch_note?: {
@@ -844,9 +846,22 @@ export class PdfExportService {
       align: aligns[3],
       ...clip,
     });
-    if (stop.is_prepaid && dn) {
+    // QUI-1127: a partial stop says so under the value, with what came back
+    // (the checkbox alone would read as a complete delivery).
+    const is_partial = stop.result === 'partial' || stop.status === 'partial';
+    const valueNote = [
+      stop.is_prepaid && dn ? 'Pagada' : null,
+      is_partial
+        ? Number(stop.undelivered_amount || 0) > 0
+          ? `Parcial · no entr. ${COP.format(Number(stop.undelivered_amount))}`
+          : 'Parcial'
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    if (valueNote) {
       doc.font('Helvetica').fontSize(this.fz(L, 7)).fillColor('#555');
-      doc.text('Pagada', x, y + this.sz(L, 14), {
+      doc.text(valueNote, x, y + this.sz(L, 14), {
         width: col_widths[3],
         align: aligns[3],
         ...clip,

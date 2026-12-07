@@ -6630,6 +6630,18 @@ enum item_condition_enum {
   damaged
 }
 
+// QUI-1127 — how the amount of a partially delivered stop is collected.
+enum dispatch_route_partial_collection_enum {
+  full
+  delivered_only
+}
+
+// QUI-1127 — destination of a unit returned from a customer return line.
+enum return_item_disposition_enum {
+  restock
+  discard
+}
+
 enum template_config_type_enum {
   domain
   store_settings
@@ -12260,6 +12272,7 @@ model dispatch_notes {
   voided_by_user       users?                 @relation("dispatch_notes_voided_by", fields: [voided_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   return_orders        return_orders[]        @relation("return_orders_related_dispatch")
   dispatch_route_stops dispatch_route_stops[]
+  dispatch_route_stops_as_return dispatch_route_stops[] @relation("dispatch_route_stops_return_note")
   stock_transfers_dispatch stock_transfers[]  @relation("stock_transfers_dispatch_note")
   stock_transfers_receipt  stock_transfers[]  @relation("stock_transfers_receipt_note")
 
@@ -12306,6 +12319,11 @@ model dispatch_note_items {
   // of the same product/variant. Nullable: sales dispatches and pre-existing
   // rows have no PO line, hence onDelete: SetNull (never Cascade).
   purchase_order_item_id Int?
+  // QUI-1127 — customer-return lines: why the unit came back and where it goes.
+  return_reason          String?   @db.VarChar(40)
+  return_reason_note     String?   @db.VarChar(255)
+  return_disposition     return_item_disposition_enum?
+  disposition_reason     String?   @db.VarChar(255)
   created_at             DateTime? @default(now()) @db.Timestamp(6)
 
   dispatch_note       dispatch_notes        @relation(fields: [dispatch_note_id], references: [id], onDelete: Cascade)
@@ -15029,6 +15047,11 @@ model dispatch_route_stops {
   withholding_amount    Decimal                          @default(0) @db.Decimal(14, 2)
   withholding_breakdown Json?
   credit_amount         Decimal                          @default(0) @db.Decimal(14, 2)
+  // QUI-1127 — partial delivery: collection choice, value of the undelivered
+  // lines and the customer-return note generated for them.
+  partial_collection_mode dispatch_route_partial_collection_enum?
+  undelivered_amount    Decimal                          @default(0) @db.Decimal(12, 2)
+  return_dispatch_note_id Int?
   payment_method        String?                          @db.VarChar(40)
   notes                 String?                          @db.Text
   settled_at            DateTime?                        @db.Timestamp(6)
@@ -15039,11 +15062,13 @@ model dispatch_route_stops {
 
   route           dispatch_routes               @relation(fields: [route_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   dispatch_note   dispatch_notes                @relation(fields: [dispatch_note_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  return_dispatch_note dispatch_notes?          @relation("dispatch_route_stops_return_note", fields: [return_dispatch_note_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   settled_by_user users?                        @relation("dispatch_route_stops_settled_by", fields: [settled_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   history         dispatch_route_stop_history[]
 
   @@index([route_id, stop_sequence])
   @@index([status])
+  @@index([return_dispatch_note_id])
 }
 
 model dispatch_route_stop_history {

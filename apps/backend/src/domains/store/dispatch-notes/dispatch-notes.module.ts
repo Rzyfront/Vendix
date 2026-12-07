@@ -81,6 +81,11 @@ import { ReceiptScanReaderService } from './receipt-scan-reader.service';
   ],
   exports: [
     DispatchNotesService,
+    // QUI-1127: the route partial-delivery settle numbers the customer-return
+    // note it creates (tx-aware generator) and receives it post-commit through
+    // the regular flow. DispatchRoutesModule imports this module (acyclic).
+    DispatchNumberGenerator,
+    DispatchNoteFlowService,
     // ADR-15 §4 — se re-exporta el módulo hoja, no el proveedor suelto: quien
     // importe `DispatchNotesModule` sigue viendo `DispatchNotePdfService` sin
     // que exista una segunda declaración del servicio.

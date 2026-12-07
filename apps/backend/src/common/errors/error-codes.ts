@@ -6007,6 +6007,12 @@ export const ErrorCodes = {
     devMessage:
       'Partial deliveries are not enabled on dispatch routes; payment must be total (delivered) or the stop must be rejected/released',
   },
+  DISPATCH_ROUTE_PARTIAL_INVALID: {
+    code: 'DISPATCH_ROUTE_PARTIAL_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'Invalid partial delivery payload (items, quantities, disposition or collection mode)',
+  },
   DISPATCH_ROUTE_STOP_ALREADY_PAID: {
     code: 'DISPATCH_ROUTE_STOP_ALREADY_PAID',
     httpStatus: 400,

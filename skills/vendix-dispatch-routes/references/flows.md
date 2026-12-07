@@ -34,7 +34,7 @@ Remisión suelta (sin parada activa: `dispatch_route_stops.status <> 'released'`
 
 ## Escáner de planillas
 
-Nunca deriva `partial`: hoja entregada con cobro menor al neto → `skipped[]` con `reason: 'short_payment_requires_decision'` (+ `collected_amount`, `net`) y no se liquida.
+Nunca deriva `partial` (el operador lo elige y envía `partial_items` + `partial_collection_mode`; mismo `prepareSettle` que el settle manual): hoja entregada con cobro menor al neto → `skipped[]` con `reason: 'short_payment_requires_decision'` (+ `collected_amount`, `net`) y no se liquida.
 
 ## Permisos `store:dispatch_routes:*`
 

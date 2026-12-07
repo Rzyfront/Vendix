@@ -1,0 +1,707 @@
+import { Prisma } from '@prisma/client';
+import { RouteFlowService } from './route-flow.service';
+import { RequestContextService } from '@common/context/request-context.service';
+
+/**
+ * QUI-1127 — partial delivery on a route stop. Both entry points (manual
+ * `settleStop` and the batch used by the AI sheet confirm,
+ * `settleStopsAtomically`) share prepare/apply/emit, so each rule is asserted
+ * through the public methods.
+ */
+describe('RouteFlowService — partial delivery (QUI-1127)', () => {
+  let service: RouteFlowService;
+  let prismaMock: any;
+  let eventEmitterMock: any;
+  let cashSettlementMock: any;
+  let dispatchNoteFlowMock: any;
+  let numberGeneratorMock: any;
+  let orderFlowMock: any;
+
+  const STORE_ID = 100;
+  const ROUTE_ID = 7;
+  const STOP_ID = 55;
+  const USER_ID = 1;
+  const RETURN_ID = 901;
+
+  const buildRoute = () => ({
+    id: ROUTE_ID,
+    store_id: STORE_ID,
+    status: 'in_transit',
+    route_number: 'PLN2612060001',
+    stops: [],
+  });
+
+  // Note total 200: item 11 = 2 x 50 (100), item 12 = 1 x 100 (100, tax 19).
+  const buildNote = (overrides: any = {}) => ({
+    id: 900,
+    dispatch_number: 'REM-1',
+    grand_total: new Prisma.Decimal(200),
+    customer_id: 42,
+    customer_name: 'Cliente Uno',
+    customer_tax_id: '900123',
+    dispatch_location_id: 3,
+    sales_order_id: 5000,
+    status: 'confirmed',
+    order_id: null,
+    sales_order: { id: 5000, order_number: 'SO-1', status: 'confirmed' },
+    dispatch_note_items: [
+      {
+        id: 11,
+        product_id: 71,
+        product_variant_id: null,
+        location_id: 3,
+        ordered_quantity: 2,
+        dispatched_quantity: 2,
+        unit_price: new Prisma.Decimal(50),
+        discount_amount: new Prisma.Decimal(0),
+        tax_amount: new Prisma.Decimal(0),
+        total_price: new Prisma.Decimal(100),
+      },
+      {
+        id: 12,
+        product_id: 72,
+        product_variant_id: 8,
+        location_id: 3,
+        ordered_quantity: 1,
+        dispatched_quantity: 1,
+        unit_price: new Prisma.Decimal(81),
+        discount_amount: new Prisma.Decimal(0),
+        tax_amount: new Prisma.Decimal(19),
+        total_price: new Prisma.Decimal(100),
+      },
+    ],
+    ...overrides,
+  });
+
+  const buildStop = (overrides: any = {}) => ({
+    id: STOP_ID,
+    route_id: ROUTE_ID,
+    status: 'in_progress',
+    is_prepaid: false,
+    dispatch_note_id: 900,
+    dispatch_note: buildNote(),
+    ...overrides,
+  });
+
+  const partialDto = (overrides: any = {}) => ({
+    result: 'partial',
+    collected_amount: 200,
+    payment_method: 'cash',
+    partial_collection_mode: 'full',
+    partial_items: [
+      {
+        dispatch_note_item_id: 11,
+        undelivered_quantity: 1,
+        reason: 'damaged',
+        disposition: 'discard',
+        disposition_reason: 'Producto roto',
+      },
+    ],
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    prismaMock = {
+      dispatch_routes: {
+        findFirst: jest.fn().mockResolvedValue(buildRoute()),
+        findFirstOrThrow: jest.fn(),
+        update: jest.fn(),
+      },
+      dispatch_route_stops: {
+        findFirst: jest.fn().mockResolvedValue(buildStop()),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      dispatch_route_stop_history: { create: jest.fn().mockResolvedValue({}) },
+      dispatch_notes: {
+        update: jest.fn().mockResolvedValue({}),
+        create: jest
+          .fn()
+          .mockResolvedValue({ id: RETURN_ID, dispatch_number: 'REM2612060002' }),
+      },
+      $transaction: jest.fn(async (cb: any) => cb(prismaMock)),
+    };
+    eventEmitterMock = { emit: jest.fn() };
+    cashSettlementMock = {
+      emitPaymentReceived: jest.fn(),
+      emitRefundCompleted: jest.fn(),
+      emitWithholding: jest.fn(),
+    };
+    dispatchNoteFlowMock = { receive: jest.fn().mockResolvedValue({}) };
+    numberGeneratorMock = {
+      generateNextNumber: jest.fn().mockResolvedValue('REM2612060002'),
+    };
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: STORE_ID,
+      organization_id: 1,
+      user_id: USER_ID,
+      is_super_admin: false,
+    } as any);
+
+    orderFlowMock = {
+      reconcileOrderFromDispatch: jest.fn(),
+      writeOffUndeliveredBalanceInTx: jest.fn().mockResolvedValue(50),
+    };
+    service = new RouteFlowService(
+      prismaMock as any,
+      eventEmitterMock as any,
+      cashSettlementMock as any,
+      {} as any,
+      orderFlowMock as any,
+      dispatchNoteFlowMock as any,
+      numberGeneratorMock as any,
+    );
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  const settle = (dto: any) => service.settleStop(ROUTE_ID, STOP_ID, dto);
+
+  describe('happy path (collection mode full)', () => {
+    it('persists the partial stop, delivers the note and creates the return linked to the stop (received at route close)', async () => {
+      await settle(partialDto());
+
+      // Stop: status/result partial + collection mode + undelivered value + link.
+      expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: STOP_ID, route_id: ROUTE_ID, status: 'in_progress' },
+          data: expect.objectContaining({
+            status: 'partial',
+            result: 'partial',
+            collected_amount: 200,
+            partial_collection_mode: 'full',
+            undelivered_amount: 50,
+            return_dispatch_note_id: RETURN_ID,
+          }),
+        }),
+      );
+
+      // The remisión is delivered (goods were received) and the event fires.
+      const deliveredUpdate = prismaMock.dispatch_notes.update.mock.calls.find(
+        (c: any[]) => c[0]?.data?.status === 'delivered',
+      );
+      expect(deliveredUpdate).toBeDefined();
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        'dispatch_note.delivered',
+        expect.objectContaining({ dispatch_note_id: 900, origin: 'route_settle' }),
+      );
+
+      // Return note: inbound customer_return, confirmed, linked to the original,
+      // ONLY the undelivered line with its reason + disposition.
+      expect(numberGeneratorMock.generateNextNumber).toHaveBeenCalledWith(
+        STORE_ID,
+        prismaMock,
+      );
+      const created = prismaMock.dispatch_notes.create.mock.calls[0][0].data;
+      expect(created).toMatchObject({
+        store_id: STORE_ID,
+        dispatch_number: 'REM2612060002',
+        status: 'confirmed',
+        direction: 'inbound',
+        subtype: 'customer_return',
+        reason: 'defective',
+        customer_id: 42,
+        customer_name: 'Cliente Uno',
+        related_dispatch_id: 900,
+        to_location_id: 3,
+        subtotal_amount: 50,
+        grand_total: 50,
+        created_by_user_id: USER_ID,
+        confirmed_by_user_id: USER_ID,
+      });
+      expect(created.dispatch_note_items.create).toHaveLength(1);
+      expect(created.dispatch_note_items.create[0]).toMatchObject({
+        product_id: 71,
+        location_id: 3,
+        dispatched_quantity: 1,
+        unit_price: 50,
+        total_price: 50,
+        return_reason: 'damaged',
+        return_disposition: 'discard',
+        disposition_reason: 'Producto roto',
+      });
+
+      // The goods are still on the vehicle: the return is NOT received at
+      // settle time (review P2-1), only when the route closes.
+      expect(dispatchNoteFlowMock.receive).not.toHaveBeenCalled();
+      // Payment of the whole order is recorded.
+      expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 200, stop_id: STOP_ID }),
+        { cashMovementHandled: true },
+      );
+    });
+
+    it('prorates discount and tax of a partially undelivered line and picks the header reason', async () => {
+      await settle(
+        partialDto({
+          partial_items: [
+            {
+              dispatch_note_item_id: 12,
+              undelivered_quantity: 1,
+              reason: 'wrong_item',
+              disposition: 'restock',
+            },
+            {
+              dispatch_note_item_id: 11,
+              undelivered_quantity: 1,
+              reason: 'other',
+              reason_note: 'no lo quiso',
+              disposition: 'restock',
+            },
+          ],
+          collected_amount: 200,
+        }),
+      );
+      const created = prismaMock.dispatch_notes.create.mock.calls[0][0].data;
+      expect(created.reason).toBe('wrong_item');
+      const lines = created.dispatch_note_items.create;
+      expect(lines.map((l: any) => l.product_id)).toEqual([72, 71]);
+      // line 12: unit 81 + tax 19 = 100; line 11: 1 of 2 units = 50.
+      expect(lines[0]).toMatchObject({ tax_amount: 19, total_price: 100 });
+      expect(lines[1]).toMatchObject({
+        total_price: 50,
+        return_reason_note: 'no lo quiso',
+        return_disposition: 'restock',
+      });
+      expect(
+        prismaMock.dispatch_route_stops.updateMany.mock.calls[0][0].data
+          .undelivered_amount,
+      ).toBe(150);
+    });
+
+    it('uses reason cancellation when no line is damaged or wrong', async () => {
+      await settle(
+        partialDto({
+          partial_items: [
+            {
+              dispatch_note_item_id: 11,
+              undelivered_quantity: 1,
+              reason: 'rejected_by_customer',
+              disposition: 'restock',
+            },
+          ],
+        }),
+      );
+      expect(prismaMock.dispatch_notes.create.mock.calls[0][0].data.reason).toBe(
+        'cancellation',
+      );
+    });
+
+    it('a failing post-commit payment event does not fail the committed settle', async () => {
+      cashSettlementMock.emitPaymentReceived.mockRejectedValue(new Error('boom'));
+      await expect(settle(partialDto())).resolves.toBeDefined();
+      expect(prismaMock.dispatch_notes.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('collection mode', () => {
+    it("'full' expects the whole pending amount: collecting only the delivered value is a mismatch", async () => {
+      await expect(settle(partialDto({ collected_amount: 150 }))).rejects.toMatchObject(
+        { errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' },
+      );
+      expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+      expect(prismaMock.dispatch_notes.create).not.toHaveBeenCalled();
+    });
+
+    it("'delivered_only' expects pending minus the undelivered value", async () => {
+      await settle(
+        partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 150 }),
+      );
+      expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            partial_collection_mode: 'delivered_only',
+            undelivered_amount: 50,
+            collected_amount: 150,
+          }),
+        }),
+      );
+    });
+
+    describe('order balance of the undelivered value (P1 review)', () => {
+      // A contra entrega order of 200 linked to the remisión, nothing paid yet.
+      const codStop = () =>
+        buildStop({
+          dispatch_note: buildNote({
+            order_id: 3000,
+            sales_order_id: null,
+            sales_order: null,
+            order: {
+              remaining_balance: new Prisma.Decimal(200),
+              payment_form: '1',
+              credit_type: null,
+            },
+          }),
+        });
+
+      it("'delivered_only' removes the undelivered value from the order balance in the settle transaction", async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        await settle(
+          partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 150 }),
+        );
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).toHaveBeenCalledTimes(1);
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).toHaveBeenCalledWith(
+          prismaMock,
+          {
+            orderId: 3000,
+            storeId: STORE_ID,
+            amount: 50,
+            userId: USER_ID,
+            payload: {
+              dispatch_note_id: 900,
+              return_dispatch_note_id: RETURN_ID,
+              return_dispatch_number: 'REM2612060002',
+              route_id: ROUTE_ID,
+              stop_id: STOP_ID,
+            },
+          },
+        );
+        // The collected 150 still reaches the order as a route payment.
+        expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
+          expect.objectContaining({ amount: 150, dispatch_note_id: 900 }),
+          expect.anything(),
+        );
+      });
+
+      it("'full' keeps the order balance untouched (the customer paid everything)", async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        await settle(partialDto());
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+      });
+
+      it('a rejected settle (collection mismatch) adjusts nothing', async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        await expect(
+          settle(
+            partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 200 }),
+          ),
+        ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+      });
+
+      it("'delivered' (complete delivery) never adjusts the balance", async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        await settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' });
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+      });
+
+      // A credit sale already booked receivable + revenue for the whole order.
+      const creditStop = (credit_type: string | null) =>
+        buildStop({
+          dispatch_note: buildNote({
+            order_id: 3000,
+            sales_order_id: null,
+            sales_order: null,
+            order: {
+              remaining_balance: new Prisma.Decimal(200),
+              payment_form: '2',
+              credit_type,
+            },
+          }),
+        });
+
+      it.each([['free'], [null], ['installments']])(
+        "a credit sale (credit_type %s) rejects 'delivered_only' and writes nothing (review round 2, P1-1)",
+        async (creditType) => {
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(creditStop(creditType));
+          await expect(
+            settle(
+              partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 150 }),
+            ),
+          ).rejects.toMatchObject({
+            errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID',
+            message: expect.stringContaining('venta a crédito'),
+          });
+          expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+          expect(prismaMock.dispatch_notes.create).not.toHaveBeenCalled();
+          expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+          expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+        },
+      );
+
+      it("a credit sale with 'full' settles the partial and leaves the receivable whole", async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(creditStop('free'));
+        await settle(partialDto());
+        expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ status: 'partial', partial_collection_mode: 'full' }),
+          }),
+        );
+        expect(prismaMock.dispatch_notes.create).toHaveBeenCalledTimes(1);
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+      });
+
+      it("an advance above the delivered value: 'delivered_only' expects 0 and writes off the undelivered value (capped by the order flow) (review P2-2)", async () => {
+        // Order 200 with 170 already paid: pending 30 < undelivered 50.
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+          buildStop({
+            dispatch_note: buildNote({
+              order_id: 3000,
+              sales_order_id: null,
+              sales_order: null,
+              order: {
+                remaining_balance: new Prisma.Decimal(30),
+                payment_form: '1',
+                credit_type: null,
+              },
+            }),
+          }),
+        );
+        await expect(
+          settle(partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 30 })),
+        ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+        await settle(partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 0 }));
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).toHaveBeenCalledWith(
+          prismaMock,
+          expect.objectContaining({ orderId: 3000, amount: 50 }),
+        );
+        expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+      });
+    });
+
+    it("'delivered_only' rounds per line in integer cents, same formula as the frontend editor", async () => {
+      // 1000.01 x 3/6: integer-cents round(100001 x 3 / 6) = 50001 → 500.01
+      // undelivered, so the delivered value to collect is exactly 500.00.
+      const line = {
+        ...buildNote().dispatch_note_items[0],
+        dispatched_quantity: 6,
+        ordered_quantity: 6,
+        total_price: new Prisma.Decimal('1000.01'),
+      };
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+        buildStop({
+          dispatch_note: buildNote({
+            grand_total: new Prisma.Decimal('1000.01'),
+            dispatch_note_items: [line],
+          }),
+        }),
+      );
+      await settle(
+        partialDto({
+          partial_collection_mode: 'delivered_only',
+          collected_amount: 500,
+          partial_items: [
+            {
+              dispatch_note_item_id: line.id,
+              undelivered_quantity: 3,
+              reason: 'rejected_by_customer',
+              disposition: 'restock',
+            },
+          ],
+        }),
+      );
+      expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            undelivered_amount: 500.01,
+            collected_amount: 500,
+          }),
+        }),
+      );
+    });
+
+    it("'delivered_only' rejects collecting the whole order", async () => {
+      await expect(
+        settle(
+          partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 200 }),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+    });
+
+    it('requires a collection mode when the stop is not prepaid', async () => {
+      await expect(
+        settle(partialDto({ partial_collection_mode: undefined })),
+      ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID' });
+    });
+
+    it('a prepaid stop forces mode full, collects nothing and still creates the return', async () => {
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+        buildStop({
+          dispatch_note: buildNote({ order: { remaining_balance: new Prisma.Decimal(0) } }),
+        }),
+      );
+      await settle(
+        partialDto({ collected_amount: 0, partial_collection_mode: undefined }),
+      );
+      expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'partial',
+            partial_collection_mode: 'full',
+            undelivered_amount: 50,
+          }),
+        }),
+      );
+      expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+      expect(prismaMock.dispatch_notes.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('a prepaid stop with collection > 0 keeps the existing ALREADY_PAID error', async () => {
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+        buildStop({
+          dispatch_note: buildNote({ order: { remaining_balance: new Prisma.Decimal(0) } }),
+        }),
+      );
+      await expect(settle(partialDto({ collected_amount: 50 }))).rejects.toMatchObject({
+        errorCode: 'DISPATCH_ROUTE_STOP_ALREADY_PAID',
+      });
+    });
+  });
+
+  describe('validation (DISPATCH_ROUTE_PARTIAL_INVALID, nothing is written)', () => {
+    const expectInvalid = async (dto: any) => {
+      await expect(settle(dto)).rejects.toMatchObject({
+        errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID',
+      });
+      expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+      expect(prismaMock.dispatch_notes.create).not.toHaveBeenCalled();
+      expect(dispatchNoteFlowMock.receive).not.toHaveBeenCalled();
+    };
+
+    it('needs at least one item', () => expectInvalid(partialDto({ partial_items: [] })));
+
+    it('rejects when every unit of every line is undelivered (that is a rejection)', () =>
+      expectInvalid(
+        partialDto({
+          partial_items: [
+            { dispatch_note_item_id: 11, undelivered_quantity: 2, reason: 'other', disposition: 'restock' },
+            { dispatch_note_item_id: 12, undelivered_quantity: 1, reason: 'other', disposition: 'restock' },
+          ],
+        }),
+      ));
+
+    it('rejects a quantity above the dispatched one', () =>
+      expectInvalid(
+        partialDto({
+          partial_items: [
+            { dispatch_note_item_id: 11, undelivered_quantity: 3, reason: 'other', disposition: 'restock' },
+          ],
+        }),
+      ));
+
+    it('rejects an item of another remisión', () =>
+      expectInvalid(
+        partialDto({
+          partial_items: [
+            { dispatch_note_item_id: 999, undelivered_quantity: 1, reason: 'other', disposition: 'restock' },
+          ],
+        }),
+      ));
+
+    it('rejects a duplicated item', () =>
+      expectInvalid(
+        partialDto({
+          partial_items: [
+            { dispatch_note_item_id: 11, undelivered_quantity: 1, reason: 'other', disposition: 'restock' },
+            { dispatch_note_item_id: 11, undelivered_quantity: 1, reason: 'other', disposition: 'restock' },
+          ],
+        }),
+      ));
+
+    it('requires a reason to discard', () =>
+      expectInvalid(
+        partialDto({
+          partial_items: [
+            { dispatch_note_item_id: 11, undelivered_quantity: 1, reason: 'damaged', disposition: 'discard', disposition_reason: '   ' },
+          ],
+        }),
+      ));
+
+    it("rejects partial_items sent with result 'delivered'", () =>
+      expectInvalid(partialDto({ result: 'delivered' })));
+  });
+
+  describe('state gates', () => {
+    it('a stop already partial cannot be settled again with another result', async () => {
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+        buildStop({ status: 'partial' }),
+      );
+      await expect(
+        settle({ result: 'delivered', collected_amount: 200 }),
+      ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_STOP_ALREADY_SETTLED' });
+    });
+
+    it('re-sending the same partial settle is idempotent (no second return)', async () => {
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+        buildStop({ status: 'partial' }),
+      );
+      await settle(partialDto());
+      expect(prismaMock.dispatch_notes.create).not.toHaveBeenCalled();
+      expect(dispatchNoteFlowMock.receive).not.toHaveBeenCalled();
+    });
+
+    it("'delivered' still delivers without creating any return", async () => {
+      await settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' });
+      expect(prismaMock.dispatch_notes.create).not.toHaveBeenCalled();
+      expect(dispatchNoteFlowMock.receive).not.toHaveBeenCalled();
+      const data = prismaMock.dispatch_route_stops.updateMany.mock.calls[0][0].data;
+      expect(data.status).toBe('delivered');
+      expect(data).not.toHaveProperty('partial_collection_mode');
+      expect(data).not.toHaveProperty('return_dispatch_note_id');
+    });
+  });
+
+  describe('batch path (AI sheet confirm) behaves the same', () => {
+    it('settleStopsAtomically applies the partial exactly like settleStop', async () => {
+      const out = await service.settleStopsAtomically(ROUTE_ID, [
+        { kind: 'settle', stop_id: STOP_ID, dto: partialDto() as any },
+      ]);
+      expect(out).toEqual([{ stop_id: STOP_ID, result: 'partial' }]);
+      expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'partial',
+            undelivered_amount: 50,
+            return_dispatch_note_id: RETURN_ID,
+          }),
+        }),
+      );
+      expect(prismaMock.dispatch_notes.create).toHaveBeenCalledTimes(1);
+      expect(dispatchNoteFlowMock.receive).not.toHaveBeenCalled();
+    });
+
+    it('an invalid partial aborts the whole batch with BATCH_INVALID and writes nothing', async () => {
+      await expect(
+        service.settleStopsAtomically(ROUTE_ID, [
+          {
+            kind: 'settle',
+            stop_id: STOP_ID,
+            dto: partialDto({ partial_items: [] }) as any,
+          },
+        ]),
+      ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_BATCH_INVALID' });
+      expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+      expect(prismaMock.dispatch_notes.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('return received when the route closes (review P2-1)', () => {
+    const receiveAfterClose = (stops: any[]) =>
+      (service as any).receivePartialReturnsAfterClose(stops, ROUTE_ID);
+
+    it('receives the confirmed return of each partial stop, and nothing else', async () => {
+      await receiveAfterClose([
+        { id: 1, result: 'partial', return_dispatch_note: { id: RETURN_ID, status: 'confirmed' } },
+        { id: 2, result: 'delivered', return_dispatch_note: null },
+        { id: 3, result: 'rejected', return_dispatch_note: null },
+        // Already received by hand from Remisiones: skipped.
+        { id: 4, result: 'partial', return_dispatch_note: { id: 902, status: 'received' } },
+      ]);
+      expect(dispatchNoteFlowMock.receive).toHaveBeenCalledTimes(1);
+      expect(dispatchNoteFlowMock.receive).toHaveBeenCalledWith(RETURN_ID);
+    });
+
+    it('a failing receive is isolated: the others are still received and the close does not fail', async () => {
+      dispatchNoteFlowMock.receive
+        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValueOnce({});
+      await expect(
+        receiveAfterClose([
+          { id: 1, result: 'partial', return_dispatch_note: { id: RETURN_ID, status: 'confirmed' } },
+          { id: 2, result: 'partial', return_dispatch_note: { id: 902, status: 'confirmed' } },
+        ]),
+      ).resolves.toBeUndefined();
+      expect(dispatchNoteFlowMock.receive).toHaveBeenNthCalledWith(2, 902);
+    });
+  });
+});

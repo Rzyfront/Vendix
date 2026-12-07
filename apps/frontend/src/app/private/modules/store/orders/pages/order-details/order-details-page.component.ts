@@ -1256,6 +1256,14 @@ export function orderEventLabel(
     if (count === 0) return base;
     return `${base} — ${count} ${count === 1 ? 'plato' : 'platos'}`;
   }
+  if (evt.event_type === 'balance_adjusted') {
+    // QUI-1127: partial route delivery collected only the delivered value.
+    const returnNumber = evt.payload?.['return_dispatch_number'];
+    const base = `Saldo ajustado por entrega parcial: −${formatAmount(evt.amount)}`;
+    return typeof returnNumber === 'string' && returnNumber
+      ? `${base} — devolución ${returnNumber}`
+      : base;
+  }
   const labels: Partial<Record<OrderEventType, string>> = {
     payment_cancelled: 'Pago anulado',
     refund_created: 'Reembolso creado',

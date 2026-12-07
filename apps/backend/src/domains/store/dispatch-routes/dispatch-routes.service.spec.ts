@@ -104,6 +104,8 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
       {} as any,
       {} as any,
       orderFlowServiceMock as any,
+      {} as any,
+      {} as any,
     );
 
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(context);
@@ -344,6 +346,8 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
       // compilar: el mock ya estaba declarado arriba, sólo faltaba pasarlo.
       // La suite entera no corría desde entonces, sin que nadie lo notara.
       orderFlowServiceMock as any,
+      {} as any,
+      {} as any,
     );
 
     service = new DispatchRoutesService(

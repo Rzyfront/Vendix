@@ -422,7 +422,7 @@ export class CashSettlementService {
   // una parada se entrega solo con pago total (o es prepaga), y si el cliente no
   // paga la parada se marca `rejected`. Por eso la liquidación nunca genera
   // `accounts_receivable` ni emite `credit_sale.created`. El gate de negocio
-  // vive en `RouteFlowService.settleStop` (DISPATCH_ROUTE_PARTIAL_DISABLED).
+  // vive en `RouteFlowService.prepareSettle` (DISPATCH_ROUTE_COLLECTION_MISMATCH).
 
   async emitRefundCompleted(input: RefundInput) {
     // Change handed back at the door (`change_amount`) is informative only:

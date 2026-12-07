@@ -57,6 +57,7 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DispatchNumberGenerator } from './utils/dispatch-number-generator';
+import { buildCustomerReturnNoteData } from './utils/customer-return-note.builder';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
@@ -1531,22 +1532,7 @@ export class DispatchNotesService {
     const customer = related.customer;
     const customer_name = customerDisplayName(customer);
 
-    // Calculate totals from items
     const items: any[] = dto.items || [];
-    const subtotal = items.reduce(
-      (sum, item) =>
-        sum + Number(item.unit_price || 0) * item.dispatched_quantity,
-      0,
-    );
-    const total_discount = items.reduce(
-      (sum, item) => sum + Number(item.discount_amount || 0),
-      0,
-    );
-    const total_tax = items.reduce(
-      (sum, item) => sum + Number(item.tax_amount || 0),
-      0,
-    );
-    const grand_total = subtotal - total_discount + total_tax;
 
     // Resolve the restock location: explicit to_location_id, or the original
     // dispatch's dispatch_location_id, or the first item's location.
@@ -1563,47 +1549,24 @@ export class DispatchNotesService {
           await this.dispatchNumberGenerator.generateNextNumber(store_id);
 
         const dispatch_note = await this.prisma.dispatch_notes.create({
-          data: {
+          data: buildCustomerReturnNoteData({
             store_id,
             dispatch_number,
             status: dispatch_note_status_enum.draft,
-            direction: dispatch_note_direction_enum.inbound,
-            subtype: dispatch_note_subtype_enum.customer_return,
             reason: dto.reason as dispatch_note_reason_enum,
             customer_id: dto.customer_id,
             customer_name,
             customer_tax_id: customer?.document_number || null,
             related_dispatch_id: dto.related_dispatch_id,
-            to_location_id: restock_location_id,
-            dispatch_location_id: restock_location_id,
-            emission_date: dto.emission_date ? new Date(dto.emission_date) : new Date(),
-            subtotal_amount: subtotal,
-            discount_amount: total_discount,
-            tax_amount: total_tax,
-            grand_total,
-            currency: 'COP',
+            restock_location_id,
+            emission_date: dto.emission_date
+              ? new Date(dto.emission_date)
+              : new Date(),
             notes: dto.notes,
             internal_notes: dto.internal_notes,
             created_by_user_id: context?.user_id,
-            updated_at: new Date(),
-            dispatch_note_items: {
-              create: items.map((item) => ({
-                product_id: item.product_id,
-                product_variant_id: item.product_variant_id,
-                location_id: item.location_id ?? restock_location_id,
-                ordered_quantity: item.ordered_quantity,
-                dispatched_quantity: item.dispatched_quantity,
-                unit_price: item.unit_price ?? 0,
-                discount_amount: item.discount_amount || 0,
-                tax_amount: item.tax_amount || 0,
-                total_price:
-                  Number(item.unit_price || 0) * item.dispatched_quantity -
-                  Number(item.discount_amount || 0) +
-                  Number(item.tax_amount || 0),
-                lot_serial: item.lot_serial,
-              })),
-            },
-          },
+            lines: items,
+          }),
           include: DISPATCH_NOTE_INCLUDE,
         });
 
