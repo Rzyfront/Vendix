@@ -9732,6 +9732,19 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'La fecha de programación debe ser futura.',
   },
+  // QUI-1133: una campaña prediseñada no se envía ella misma; se lanza.
+  CRM_CAMPAIGN_008: {
+    code: 'CRM_CAMPAIGN_008',
+    httpStatus: 409,
+    devMessage:
+      'Esta campaña está prediseñada: elige los segmentos y lánzala desde «Lanzar campaña».',
+  },
+  // QUI-1133: un envío necesita al menos un segmento.
+  CRM_CAMPAIGN_009: {
+    code: 'CRM_CAMPAIGN_009',
+    httpStatus: 422,
+    devMessage: 'Elige al menos un segmento para la campaña.',
+  },
 
   // CRM Landing (QUI-719): fallo al encolar el job en BullMQ.
   // 500: Redis/caída del queue — la fila queda `failed` con mensaje y el

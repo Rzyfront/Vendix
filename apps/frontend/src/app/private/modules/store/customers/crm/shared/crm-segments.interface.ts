@@ -98,9 +98,14 @@ export interface CampaignTemplateInput {
   variables?: string[];
 }
 
-/** What is sent and to whom; shared by the estimate and the campaign itself. */
+/**
+ * What is sent and to whom; shared by the estimate and the campaign itself.
+ * The audience is `segment_ids` (one or more) or a single `segment_id`; a
+ * prepared campaign has neither.
+ */
 export interface CampaignContentInput {
-  segment_id: number;
+  segment_id?: number;
+  segment_ids?: number[];
   channel: CampaignChannel;
   template?: CampaignTemplateInput;
   body?: string;
@@ -110,12 +115,33 @@ export interface CampaignContentInput {
 export interface CreateCrmCampaign extends CampaignContentInput {
   name: string;
   scheduled_at?: string;
+  /** Saved ready to launch, without segments (QUI-1133). */
+  prepared?: boolean;
+}
+
+/** Launch of a prepared campaign to one or more segments (QUI-1133). */
+export interface LaunchCrmCampaign {
+  segment_ids: number[];
+  scheduled_at?: string;
+  confirm_estimated_cost: number;
+}
+
+/** What the first eligible recipient would receive. */
+export interface CampaignSample {
+  customer_name: string;
+  subject: string | null;
+  body: string | null;
+  template_variables: string[];
 }
 
 export interface CampaignEstimate {
   segment_id: number;
+  segment_ids: number[];
   channel: CampaignChannel;
+  /** Unique customers across the segments. */
   segment_total: number;
+  /** Customers in more than one segment, counted once. */
+  segments_overlap: number;
   recipients: number;
   excluded_no_consent: number;
   excluded_no_address: number;
@@ -128,6 +154,7 @@ export interface CampaignEstimate {
   max_recipients: number;
   exceeds_max_recipients: boolean;
   template_verified: boolean | null;
+  sample: CampaignSample | null;
 }
 
 export interface CrmCampaign {
@@ -148,6 +175,14 @@ export interface CrmCampaign {
   recipients_sent: number;
   recipients_failed: number;
   estimated_cost: string | number | null;
+  /** Prepared campaign: content only, launched to segments later. */
+  is_prepared: boolean;
+  launched_from_id: number | null;
+  launched_from: { id: number; name: string } | null;
+  segment_ids: number[];
+  /** Every segment of the send, in order. */
+  segments: Array<{ id: number; name: string }>;
+  _count?: { launches: number };
   created_at: string;
   updated_at: string;
   segment: { id: number; name: string } | null;
@@ -165,10 +200,13 @@ export interface CampaignMetrics {
 
 export interface CrmCampaignDetail extends CrmCampaign {
   metrics: CampaignMetrics;
+  /** Launches of a prepared campaign, newest first; empty for a send. */
+  launches: CrmCampaign[];
 }
 
 export interface CrmCampaignWithEstimate extends CrmCampaign {
-  estimate: CampaignEstimate;
+  /** `null` for a prepared campaign: it has no audience yet. */
+  estimate: CampaignEstimate | null;
 }
 
 export interface CampaignsPage {
