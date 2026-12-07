@@ -70,7 +70,7 @@ function build(overrides: { channel?: unknown; order?: unknown; assignment?: unk
 
 function ctx(map: Record<string, unknown>): WorkflowActionContext {
   return {
-    instance: { id: 70, store_id: STORE_ID, organization_id: ORG_ID } as WorkflowInstanceRow,
+    instance: { id: 70, definition_id: 31, store_id: STORE_ID, organization_id: ORG_ID } as WorkflowInstanceRow,
     map,
     actingUserId: 9,
     permissions: [],
@@ -143,15 +143,16 @@ describe('WorkflowConnectorsActions', () => {
 
     it('is a successful no-op when the node has no enabled assignment', async () => {
       const k = build({ assignment: null });
-      expect(await run(k, { node_ref: 'n1', customer_id: '4' })).toEqual({ record_id: null });
-      expect(k.assignments.resolve).toHaveBeenCalledWith(STORE_ID, 'workflow_node', 'n1', 'whatsapp');
+      expect(await run(k, { node_key: 'n_ab12', customer_id: '4' })).toEqual({ record_id: null });
+      // Same identity as the QUI-1131 email node: `<definition_id>:<node_key>`.
+      expect(k.assignments.resolve).toHaveBeenCalledWith(STORE_ID, 'workflow_node', '31:n_ab12', 'whatsapp');
       expect(k.dispatcher.dispatch).not.toHaveBeenCalled();
     });
 
     it('dispatches the assigned template with the store and integer ids', async () => {
       const k = build();
       expect(
-        await run(k, { node_ref: 'n1', to: '+57 300 123 4567', customer_id: '4', order_id: '40' }),
+        await run(k, { node_key: 'n_ab12', to: '+57 300 123 4567', customer_id: '4', order_id: '40' }),
       ).toEqual({ record_id: null });
       expect(k.dispatcher.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -160,13 +161,22 @@ describe('WorkflowConnectorsActions', () => {
           templateId: 7,
           recipient: { customer_id: 4, phone: '+573001234567' },
           context: { customer_id: 4, order_id: 40, booking_id: null, product_id: null },
+          source: 'workflow:70:n_ab12',
         }),
       );
     });
 
+    it('fails permanently, without sending, when the node has no node_key', async () => {
+      const k = build();
+      const err = await run(k, { customer_id: '4' }).catch((e) => e);
+      expect(err).toBeInstanceOf(WorkflowActionInputError);
+      expect(k.assignments.resolve).not.toHaveBeenCalled();
+      expect(k.dispatcher.dispatch).not.toHaveBeenCalled();
+    });
+
     it('fails the action, retryable, when the send fails for a transient reason', async () => {
       const k = build({ dispatch: { sent: false, channel: 'whatsapp', reason: 'media_unavailable' } });
-      const err = await run(k, { node_ref: 'n1', customer_id: '4' }).catch((e) => e);
+      const err = await run(k, { node_key: 'n_ab12', customer_id: '4' }).catch((e) => e);
       expect(err).toBeInstanceOf(Error);
       expect(err).not.toBeInstanceOf(WorkflowActionInputError);
       expect(err.message).toContain('media_unavailable');
@@ -175,7 +185,7 @@ describe('WorkflowConnectorsActions', () => {
     it('fails permanently when retrying cannot help (no phone, template not sendable)', async () => {
       for (const reason of ['no_address', 'template_not_sendable', 'template_not_found']) {
         const k = build({ dispatch: { sent: false, channel: 'whatsapp', reason } });
-        const err = await run(k, { node_ref: 'n1', customer_id: '4' }).catch((e) => e);
+        const err = await run(k, { node_key: 'n_ab12', customer_id: '4' }).catch((e) => e);
         expect(err).toBeInstanceOf(WorkflowActionInputError);
       }
     });
@@ -183,13 +193,13 @@ describe('WorkflowConnectorsActions', () => {
     it('goes on without sending when the customer opted out or it was already sent', async () => {
       for (const reason of ['opted_out', 'no_marketing_consent', 'duplicate']) {
         const k = build({ dispatch: { sent: false, channel: 'whatsapp', reason } });
-        expect(await run(k, { node_ref: 'n1', customer_id: '4' })).toEqual({ record_id: null });
+        expect(await run(k, { node_key: 'n_ab12', customer_id: '4' })).toEqual({ record_id: null });
       }
     });
 
     it('rejects a non numeric id permanently', async () => {
       const k = build();
-      const err = await run(k, { node_ref: 'n1', order_id: 'abc' }).catch((e) => e);
+      const err = await run(k, { node_key: 'n_ab12', order_id: 'abc' }).catch((e) => e);
       expect(err).toBeInstanceOf(WorkflowActionInputError);
       expect(k.dispatcher.dispatch).not.toHaveBeenCalled();
     });

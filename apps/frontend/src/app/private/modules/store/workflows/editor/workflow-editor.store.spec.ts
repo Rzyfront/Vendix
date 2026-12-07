@@ -6,11 +6,11 @@ import { WorkflowsApiService } from '../services/workflows-api.service';
 import { WorkflowEditorStore } from './workflow-editor.store';
 import { WHATSAPP_TEMPLATE_ACTION } from './workflow-editor.utils';
 
-/** Every `node_ref` of the WhatsApp template actions of a stage, in order. */
-function nodeRefs(stage: WorkflowStageDef | undefined): string[] {
+/** Every `node_key` of the WhatsApp template actions of a stage, in order. */
+function nodeKeys(stage: WorkflowStageDef | undefined): string[] {
   return [...(stage?.on_enter ?? []), ...(stage?.on_complete ?? [])]
     .filter((a) => a.action === WHATSAPP_TEMPLATE_ACTION)
-    .map((a) => String((a as { map: Record<string, unknown> }).map['node_ref']));
+    .map((a) => String((a as { map: Record<string, unknown> }).map['node_key']));
 }
 
 function definition(stages: WorkflowStageDef[]): WorkflowDefinitionV1 {
@@ -26,7 +26,7 @@ const avisar: WorkflowStageDef = {
   on_enter: [
     {
       action: WHATSAPP_TEMPLATE_ACTION,
-      map: { node_ref: 'ref-original', customer_id: '{{instance.customer_id}}' },
+      map: { node_key: 'n_original', customer_id: '{{instance.customer_id}}' },
     },
     { action: 'vendix.whatsapp.send', map: { to: '+573001234567', template: 'hola', language: 'es' } },
   ],
@@ -55,16 +55,16 @@ describe('QUI-1132 · P2-2 · cada nodo «Enviar WhatsApp con plantilla» tiene 
     store.load(7);
   });
 
-  it('al duplicar una etapa, la copia recibe un node_ref nuevo y la original conserva el suyo', () => {
+  it('al duplicar una etapa, la copia recibe un node_key nuevo y la original conserva el suyo', () => {
     store.duplicateStage('avisar');
 
     const stages = store.draft()!.stages;
     const original = stages.find((s) => s.key === 'avisar');
     const copy = stages.find((s) => s.key !== 'avisar' && s.key !== 'fin');
-    expect(nodeRefs(original)).toEqual(['ref-original']);
-    expect(nodeRefs(copy).length).toBe(1);
-    expect(nodeRefs(copy)[0]).not.toBe('ref-original');
-    expect(nodeRefs(copy)[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(nodeKeys(original)).toEqual(['n_original']);
+    expect(nodeKeys(copy).length).toBe(1);
+    expect(nodeKeys(copy)[0]).not.toBe('n_original');
+    expect(nodeKeys(copy)[0]).toMatch(/^n_[0-9a-f]{16}$/);
     // The rest of the action is copied as it was.
     const copied = copy!.on_enter![0] as { map: Record<string, unknown> };
     expect(copied.map['customer_id']).toBe('{{instance.customer_id}}');
@@ -72,22 +72,22 @@ describe('QUI-1132 · P2-2 · cada nodo «Enviar WhatsApp con plantilla» tiene 
     expect(copy!.on_enter![1]).toEqual(avisar.on_enter![1]);
   });
 
-  it('una definición que repite un node_ref (propuesta de Vex o panel JSON) deja el primero y renueva los demás', () => {
+  it('una definición que repite un node_key (propuesta de Vex o panel JSON) deja el primero y renueva los demás', () => {
     const repeated = { ...avisar, key: 'avisar_2', start: undefined } as WorkflowStageDef;
     store.replaceDraft(definition([avisar, repeated, fin]));
 
     const stages = store.draft()!.stages;
-    expect(nodeRefs(stages[0])).toEqual(['ref-original']);
-    expect(nodeRefs(stages[1]).length).toBe(1);
-    expect(nodeRefs(stages[1])[0]).not.toBe('ref-original');
+    expect(nodeKeys(stages[0])).toEqual(['n_original']);
+    expect(nodeKeys(stages[1]).length).toBe(1);
+    expect(nodeKeys(stages[1])[0]).not.toBe('n_original');
   });
 
-  it('sin refs repetidos, la definición entra tal cual', () => {
+  it('sin node_key repetidos, la definición entra tal cual', () => {
     const other = {
       ...avisar,
       key: 'otra',
       start: undefined,
-      on_enter: [{ action: WHATSAPP_TEMPLATE_ACTION, map: { node_ref: 'ref-otra' } }],
+      on_enter: [{ action: WHATSAPP_TEMPLATE_ACTION, map: { node_key: 'n_otra' } }],
     } as WorkflowStageDef;
     const def = definition([avisar, other, fin]);
     store.replaceDraft(def);

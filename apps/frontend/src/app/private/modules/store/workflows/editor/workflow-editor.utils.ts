@@ -611,19 +611,38 @@ export function withStagePositions(
   });
 }
 
-/** QUI-1132 · Action whose `map.node_ref` keys its WhatsApp template assignment. */
+/** QUI-1132 · Action whose `map.node_key` keys its WhatsApp template assignment. */
 export const WHATSAPP_TEMPLATE_ACTION = 'vendix.whatsapp.send_template';
 
 /**
- * QUI-1132 · Every «Enviar WhatsApp con plantilla» node owns its template and
- * switch through `map.node_ref` (the `workflow_node` scope_ref). Walks `value`
- * (a stage or a whole definition, never mutated) and gives a new ref to every
- * such node whose ref `needsNew` says is taken. Returns a copy.
+ * Template nodes of the shared templates contract (QUI-1131 email, QUI-1132
+ * WhatsApp): each one keys its `template_assignments` row (scope
+ * `workflow_node`, scope_ref `<definition_id>:<node_key>`) by `map.node_key`.
  */
-function renewWhatsappNodeRefs<T>(
+export const TEMPLATE_NODE_ACTIONS: ReadonlySet<string> = new Set([
+  WHATSAPP_TEMPLATE_ACTION,
+  'vendix.email.send_template',
+]);
+
+/** Valid `node_key` (same rule as the backend `<definition_id>:<node_key>`). */
+export const NODE_KEY_PATTERN = /^[A-Za-z0-9_-]{1,60}$/;
+
+/** New stable `node_key` of a template node: `n_` + 16 hex chars (QUI-1131 format). */
+export function newNodeKey(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `n_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * Every template node owns its template and switch through `map.node_key`.
+ * Walks `value` (a stage or a whole definition, never mutated) and gives a
+ * new key to every such node whose key `needsNew` says is taken. Returns a copy.
+ */
+function renewTemplateNodeKeys<T>(
   value: T,
-  needsNew: (ref: string) => boolean,
-  newRef: () => string,
+  needsNew: (key: string) => boolean,
+  newKey: () => string,
 ): T {
   const walk = (node: unknown): unknown => {
     if (Array.isArray(node)) return node.map(walk);
@@ -633,10 +652,16 @@ function renewWhatsappNodeRefs<T>(
     );
     const copy = Object.fromEntries(entries) as Record<string, unknown>;
     const map = copy['map'];
-    if (copy['action'] === WHATSAPP_TEMPLATE_ACTION && map && typeof map === 'object' && !Array.isArray(map)) {
-      const ref = (map as Record<string, unknown>)['node_ref'];
-      if (typeof ref === 'string' && ref && needsNew(ref)) {
-        copy['map'] = { ...(map as Record<string, unknown>), node_ref: newRef() };
+    if (
+      typeof copy['action'] === 'string' &&
+      TEMPLATE_NODE_ACTIONS.has(copy['action']) &&
+      map &&
+      typeof map === 'object' &&
+      !Array.isArray(map)
+    ) {
+      const current = (map as Record<string, unknown>)['node_key'];
+      if (typeof current === 'string' && current && needsNew(current)) {
+        copy['map'] = { ...(map as Record<string, unknown>), node_key: newKey() };
       }
     }
     return copy;
@@ -645,34 +670,28 @@ function renewWhatsappNodeRefs<T>(
 }
 
 /**
- * A duplicated stage is a new node: its WhatsApp template actions get their
- * own ref (no template chosen, switch off) instead of sharing the original's.
+ * A duplicated stage is a new node: its template actions get their own key
+ * (no template chosen, switch off) instead of sharing the original's.
  */
-export function withFreshWhatsappNodeRefs<T>(
-  value: T,
-  newRef: () => string = () => crypto.randomUUID(),
-): T {
-  return renewWhatsappNodeRefs(value, () => true, newRef);
+export function withFreshTemplateNodeKeys<T>(value: T, newKey: () => string = newNodeKey): T {
+  return renewTemplateNodeKeys(value, () => true, newKey);
 }
 
 /**
  * A definition from outside the editor (Vex, the JSON panel) may repeat a
- * ref: the first node keeps it, every repeat gets a new one.
+ * key: the first node keeps it, every repeat gets a new one.
  */
-export function withUniqueWhatsappNodeRefs<T>(
-  value: T,
-  newRef: () => string = () => crypto.randomUUID(),
-): T {
+export function withUniqueTemplateNodeKeys<T>(value: T, newKey: () => string = newNodeKey): T {
   const seen = new Set<string>();
-  return renewWhatsappNodeRefs(
+  return renewTemplateNodeKeys(
     value,
-    (ref) => {
-      if (!seen.has(ref)) {
-        seen.add(ref);
+    (key) => {
+      if (!seen.has(key)) {
+        seen.add(key);
         return false;
       }
       return true;
     },
-    newRef,
+    newKey,
   );
 }

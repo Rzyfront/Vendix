@@ -148,26 +148,34 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
   }
 
   /**
-   * QUI-1132: WhatsApp with the template assigned to this node. No assignment
-   * or switch off is a successful no-op (today's behaviour); a send that the
-   * dispatcher reports as failed fails the action like `sendWhatsapp` does.
+   * QUI-1132: WhatsApp with the template assigned to this node. Same identity
+   * as the QUI-1131 email node: scope `workflow_node`, scope_ref
+   * `<definition_id>:<node_key>`. No assignment or switch off is a successful
+   * no-op (today's behaviour); a send that the dispatcher reports as failed
+   * fails the action like `sendWhatsapp` does.
    */
   private async sendWhatsappTemplate(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const i = actionInputs('vendix.whatsapp.send_template', ctx.map);
     const input = permanent(() => ({
-      nodeRef: must(i.text('node_ref', 100), 'node_ref'),
+      nodeKey: i.text('node_key', 60),
       to: i.text('to', 40),
       customerId: i.id('customer_id'),
       orderId: i.id('order_id'),
       bookingId: i.id('booking_id'),
       productId: i.id('product_id'),
     }));
+    if (!input.nodeKey) {
+      throw new WorkflowActionInputError(
+        'El nodo «Enviar WhatsApp con plantilla» no tiene plantilla configurada: ábrelo en el editor de Flujos y elige la plantilla.',
+      );
+    }
     const phone = input.to ? permanent(() => normalizePhone(input.to as string)) : undefined;
 
+    const scopeRef = `${ctx.instance.definition_id}:${input.nodeKey}`;
     const assignment = await this.templateAssignments.resolve(
       ctx.instance.store_id,
       'workflow_node',
-      input.nodeRef,
+      scopeRef,
       'whatsapp',
     );
     if (!assignment || assignment.template_id === null) return { record_id: null };
@@ -183,7 +191,9 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
         booking_id: input.bookingId ?? null,
         product_id: input.productId ?? null,
       },
-      source: `workflow_node:${input.nodeRef}`,
+      // Per instance: the same node in two runs of the flow sends twice, a
+      // retry of the same run does not.
+      source: `workflow:${ctx.instance.id}:${input.nodeKey}`,
     });
     if (result.sent) return { record_id: null };
     const reason = result.reason ?? 'sin detalle';

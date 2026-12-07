@@ -49,30 +49,41 @@ describe('ActionMapEditorComponent', () => {
     for (const value of enumInput.values ?? []) expect(optionTexts).toContain(value);
   });
 
-  it('generates a node_ref for the WhatsApp template action and shows the assignment', async () => {
+  it('generates a node_key for the WhatsApp template action and shows the assignment with <definition_id>:<node_key>', async () => {
     fixture = TestBed.createComponent(ActionMapEditorComponent);
     const emitted: Record<string, unknown>[] = [];
     fixture.componentInstance.mapChange.subscribe((m) => emitted.push(m));
     fixture.componentRef.setInput('action', 'vendix.whatsapp.send_template');
     fixture.componentRef.setInput('map', {});
+    fixture.componentRef.setInput('definitionId', 31);
     fixture.detectChanges();
     await fixture.whenStable();
     expect(emitted.length).toBe(1);
-    expect(String(emitted[0]['node_ref'])).toMatch(/^[0-9a-f-]{36}$/);
+    const nodeKey = String(emitted[0]['node_key']);
+    expect(nodeKey).toMatch(/^n_[0-9a-f]{16}$/);
+    expect(emitted[0]['node_ref']).toBeUndefined();
 
     fixture.componentRef.setInput('map', emitted[0]);
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('app-template-assignment')).not.toBeNull();
+    expect(fixture.componentInstance.templateScopeRef()).toBe(`31:${nodeKey}`);
     expect(emitted.length).toBe(1);
   });
 
-  it('keeps an existing node_ref untouched', async () => {
+  it('asks to save the flow before choosing the template of an unsaved definition', async () => {
+    const el = render('vendix.whatsapp.send_template', { node_key: 'n_ab12' });
+    await fixture.whenStable();
+    expect(el.querySelector('app-template-assignment')).toBeNull();
+    expect(el.textContent).toContain('Guarda el flujo para elegir la plantilla de este nodo.');
+  });
+
+  it('keeps an existing node_key untouched', async () => {
     fixture = TestBed.createComponent(ActionMapEditorComponent);
     const emitted: unknown[] = [];
     fixture.componentInstance.mapChange.subscribe((m) => emitted.push(m));
     fixture.componentRef.setInput('action', 'vendix.whatsapp.send_template');
-    fixture.componentRef.setInput('map', { node_ref: 'abc' });
+    fixture.componentRef.setInput('map', { node_key: 'n_ab12' });
     fixture.detectChanges();
     await fixture.whenStable();
     expect(emitted.length).toBe(0);

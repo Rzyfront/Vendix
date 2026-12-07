@@ -39,8 +39,8 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
-  // --- Plantillas en flujos y encabezado multimedia (20270225090100 y
-  // 20270225090200, QUI-1131/QUI-1132) ---
+  // --- Plantillas en flujos y encabezado multimedia (20270226090100 y
+  // 20270226090300, QUI-1131/QUI-1132) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // plantillas de WhatsApp y los disparadores de órdenes dan 500.
   'crm_message_templates.header_media',
