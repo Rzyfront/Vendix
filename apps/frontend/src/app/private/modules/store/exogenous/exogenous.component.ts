@@ -102,7 +102,7 @@ import { ExogenousPreviewComponent } from './preview/exogenous-preview.component
           </button>
         </div>
         <p class="mt-3 text-sm text-text-secondary">
-          1005, 1006, 1008 y 1009 están bloqueados: {{ blockedNotice }}
+          Generar 1005, 1006, 1008 y 1009 está bloqueado (los reportes ya generados se pueden descargar): {{ blockedNotice }}
         </p>
       </div>
 
@@ -245,8 +245,8 @@ export class ExogenousComponent {
       icon: 'download',
       variant: 'primary',
       action: (report: ExogenousReport) => this.download(report),
-      show: (report: ExogenousReport) =>
-        this.downloadableStatuses.includes(report.status) && !isExogenousFormatBlocked(report.format_code),
+      // QUI-1139: an existing report always downloads, even for blocked formats.
+      show: (report: ExogenousReport) => this.downloadableStatuses.includes(report.status),
     },
     {
       label: 'Marcar enviado',
@@ -355,6 +355,7 @@ export class ExogenousComponent {
         next: (res: any) => {
           const data: ExogenousDownloadResult | null = res.data || null;
           if (data?.download_url) {
+            if (data.legacy_format_notice) this.draftNotice.set(data.legacy_format_notice);
             window.open(data.download_url, '_blank');
           } else {
             this.toastService.show({ variant: 'error', description: 'No se pudo obtener el enlace de descarga' });
