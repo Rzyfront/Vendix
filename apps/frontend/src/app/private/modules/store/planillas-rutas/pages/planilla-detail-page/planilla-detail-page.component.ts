@@ -908,6 +908,17 @@ export class PlanillaDetailPageComponent {
         this.collectionStateLabel(value as StopCollectionState),
     },
     {
+      key: 'return_dispatch_note.dispatch_number',
+      label: 'Devolución',
+      priority: 3,
+      transform: (_: any, row?: DispatchRouteStop) => {
+        const ret = row?.return_dispatch_note?.dispatch_number;
+        if (!ret) return '—';
+        const undelivered = Number(row?.undelivered_amount || 0);
+        return undelivered > 0 ? `${ret} (${this.formatMoney(undelivered)})` : ret;
+      },
+    },
+    {
       key: 'dispatch_note.grand_total',
       label: 'Total',
       align: 'right',
@@ -1015,6 +1026,20 @@ export class PlanillaDetailPageComponent {
         icon: 'coins',
         transform: (value: any) =>
           Number(value) > 0 ? this.formatMoney(Number(value)) : '—',
+      },
+      {
+        key: 'undelivered_amount',
+        label: 'No entregado',
+        icon: 'rotate-ccw',
+        transform: (value: any) =>
+          Number(value) > 0 ? this.formatMoney(Number(value)) : '—',
+      },
+      {
+        key: 'return_dispatch_note.dispatch_number',
+        label: 'Devolución',
+        icon: 'file-text',
+        transform: (_: any, item?: DispatchRouteStop) =>
+          item?.return_dispatch_note?.dispatch_number || '—',
       },
     ],
   };
@@ -1412,7 +1437,7 @@ export class PlanillaDetailPageComponent {
           const msg: string = e?.error?.message || e?.message || '';
           if (
             e?.errorCode === 'DISPATCH_ROUTE_STOP_ALREADY_SETTLED' ||
-            /ya est[aá] '(delivered|rejected|released)'/.test(msg)
+            /ya est[aá] '(delivered|partial|rejected|released)'/.test(msg)
           ) {
             // Already settled elsewhere / double submit: refresh, not an error.
             this.settleStop.set(null);

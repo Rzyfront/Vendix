@@ -657,6 +657,64 @@ describe('RouteSheetScannerService', () => {
       expect(result.settled).toEqual([{ stop_id: 52, result: 'released' }]);
     });
 
+    it("QUI-1127: result 'partial' is accepted and passes partial_items + partial_collection_mode through to the settle", async () => {
+      prismaMock.dispatch_route_stops.findMany.mockResolvedValue([
+        pendingStop(54, 200),
+      ]);
+      const partial_items = [
+        {
+          dispatch_note_item_id: 11,
+          undelivered_quantity: 1,
+          reason: 'damaged',
+          disposition: 'discard',
+          disposition_reason: 'roto',
+        },
+      ];
+
+      const result = await service.confirmAndSettle(ROUTE_ID, file(), {
+        stops: [
+          {
+            stop_id: 54,
+            result: 'partial',
+            collected_amount: 150,
+            payment_method: 'cash',
+            partial_items,
+            partial_collection_mode: 'delivered_only',
+          },
+        ],
+      } as any);
+
+      const [, items] = routeFlowMock.settleStopsAtomically.mock.calls[0];
+      expect(items).toEqual([
+        expect.objectContaining({
+          kind: 'settle',
+          stop_id: 54,
+          dto: expect.objectContaining({
+            result: 'partial',
+            collected_amount: 150,
+            payment_method: 'cash',
+            partial_items,
+            partial_collection_mode: 'delivered_only',
+          }),
+        }),
+      ]);
+      expect(result.settled).toEqual([{ stop_id: 54, result: 'partial' }]);
+    });
+
+    it('QUI-1127: an already partial stop is reconciled as already_settled (idempotent re-confirm)', async () => {
+      prismaMock.dispatch_route_stops.findMany.mockResolvedValue([
+        { ...pendingStop(54, 200), status: 'partial' },
+      ]);
+      const result = await service.confirmAndSettle(ROUTE_ID, file(), {
+        stops: [{ stop_id: 54, result: 'partial', partial_items: [] }],
+      } as any);
+      expect(result.skipped).toEqual([
+        { stop_id: 54, reason: 'already_settled' },
+      ]);
+      // Nothing to settle: the batch only carries the scan metadata.
+      expect(routeFlowMock.settleStopsAtomically.mock.calls[0][1]).toEqual([]);
+    });
+
     it('a rejected stop cannot carry a collection', async () => {
       prismaMock.dispatch_route_stops.findMany.mockResolvedValue([
         pendingStop(52, 150),

@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
   IsInt,
   IsString,
   IsOptional,
@@ -7,9 +10,63 @@ import {
   IsObject,
   Min,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
-import { dispatch_route_stop_result_enum } from '@prisma/client';
+import { Transform, Type } from 'class-transformer';
+import {
+  dispatch_route_partial_collection_enum,
+  dispatch_route_stop_result_enum,
+} from '@prisma/client';
+
+/** Per-item reason a unit was NOT delivered (QUI-1127). */
+export const PARTIAL_ITEM_REASONS = [
+  'rejected_by_customer',
+  'damaged',
+  'wrong_item',
+  'other',
+] as const;
+export type PartialItemReason = (typeof PARTIAL_ITEM_REASONS)[number];
+
+/** What happens with a returned unit: back to stock or written off. */
+export const PARTIAL_ITEM_DISPOSITIONS = ['restock', 'discard'] as const;
+export type PartialItemDisposition = (typeof PARTIAL_ITEM_DISPOSITIONS)[number];
+
+/**
+ * One undelivered line of a partial delivery. `undelivered_quantity` is the
+ * number of units of that remisión line the customer did NOT receive.
+ * Business rules (ownership, quantity cap, discard reason) are enforced by
+ * `RouteFlowService.prepareSettle` with `DISPATCH_ROUTE_PARTIAL_INVALID`.
+ */
+export class PartialStopItemDto {
+  @IsInt()
+  @Min(1)
+  dispatch_note_item_id: number;
+
+  @IsInt()
+  @Min(1)
+  undelivered_quantity: number;
+
+  @IsIn(PARTIAL_ITEM_REASONS as unknown as string[], {
+    message:
+      'reason debe ser: rejected_by_customer, damaged, wrong_item u other',
+  })
+  reason: PartialItemReason;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  reason_note?: string;
+
+  @IsIn(PARTIAL_ITEM_DISPOSITIONS as unknown as string[], {
+    message: 'disposition debe ser: restock o discard',
+  })
+  disposition: PartialItemDisposition;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  disposition_reason?: string;
+}
 
 /**
  * Payload de liquidación de una parada de ruta DSD.
@@ -27,9 +84,9 @@ import { dispatch_route_stop_result_enum } from '@prisma/client';
  * `dispatch_route_stops.credit_amount` sigue en el schema (siempre 0) porque
  * retirarla exigiría una migración destructiva; no es input ni output del settle.
  *
- * `result` acepta solo `delivered`, `rejected` y `released`. El valor `partial`
- * existe en el enum de Postgres por datos históricos, pero `settleStop` lo
- * rechaza con `DISPATCH_ROUTE_PARTIAL_DISABLED`.
+ * `result` acepta `delivered`, `partial` (QUI-1127), `rejected` y `released`.
+ * `partial` exige `partial_items` (lo NO entregado, por línea) y, si la parada no
+ * está prepagada, `partial_collection_mode`; ver `RouteFlowService.prepareSettle`.
  *
  * Ojo con el nivel: la restricción es por PARADA. Una RUTA sí cierra
  * normalmente con unas paradas entregadas y otras rechazadas o liberadas — no
@@ -37,7 +94,7 @@ import { dispatch_route_stop_result_enum } from '@prisma/client';
  */
 export class SettleStopDto {
   @IsEnum(dispatch_route_stop_result_enum, {
-    message: 'result debe ser: delivered, rejected o released',
+    message: 'result debe ser: delivered, partial, rejected o released',
   })
   result: dispatch_route_stop_result_enum;
 
@@ -107,4 +164,26 @@ export class SettleStopDto {
   @IsString()
   @MaxLength(500)
   reason?: string;
+
+  /**
+   * QUI-1127 — lines NOT delivered (only with `result: 'partial'`). Sending it
+   * with another result is a 400 (`DISPATCH_ROUTE_PARTIAL_INVALID`).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => PartialStopItemDto)
+  partial_items?: PartialStopItemDto[];
+
+  /**
+   * QUI-1127 — what is collected on a partial stop: the whole order amount
+   * (`full`) or only the delivered items (`delivered_only`). Required when the
+   * stop is partial and not prepaid.
+   */
+  @IsOptional()
+  @IsEnum(dispatch_route_partial_collection_enum, {
+    message: 'partial_collection_mode debe ser: full o delivered_only',
+  })
+  partial_collection_mode?: dispatch_route_partial_collection_enum;
 }

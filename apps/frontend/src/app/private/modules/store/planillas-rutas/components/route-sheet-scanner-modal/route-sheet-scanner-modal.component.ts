@@ -38,11 +38,16 @@ import {
 
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AiScanJobError } from '../../../../../../core/utils/ai-job-error';
+import {
+  PartialDeliveryEditorComponent,
+  PartialDeliveryValue,
+} from '../partial-delivery-editor/partial-delivery-editor.component';
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
 import {
   ConfirmRouteSheetDto,
   ConfirmRouteSheetResult,
   ConfirmRouteSheetStopDto,
+  DispatchNoteItemSummary,
   DispatchRoute,
   RouteSheetMatchResult,
   RouteSheetMatchedStop,
@@ -88,6 +93,8 @@ interface EditableStopDecision {
    * sent (the stop stays as it is). Rejecting / releasing needs a `reason`.
    */
   outcome: RouteSheetStopOutcome;
+  /** Latest value of the partial-delivery editor (only for `partial`). */
+  partial: PartialDeliveryValue | null;
   reason: string;
   /** Collected amount: what the AI read (or 0). Never assumed to be the total. */
   collected_amount: number;
@@ -122,6 +129,7 @@ interface EditableStopDecision {
     CurrencyPipe,
     AiReviewAckComponent,
     AiDiscardToggleComponent,
+    PartialDeliveryEditorComponent,
   ],
   template: `
     <app-modal
@@ -432,6 +440,22 @@ interface EditableStopDecision {
                       }
                     </div>
 
+                    @if (stop.outcome === 'partial') {
+                      @if (itemsFor(stop).length > 0) {
+                        <app-partial-delivery-editor
+                          [items]="itemsFor(stop)"
+                          [pendingAmount]="stop.pending_amount"
+                          [isPrepaid]="stop.is_prepaid"
+                          (valueChange)="updatePartial(i, $event)"
+                        ></app-partial-delivery-editor>
+                      } @else {
+                        <p class="text-xs text-red-700">
+                          No se encontraron los ítems de la remisión de esta parada:
+                          liquídala desde el detalle de la planilla.
+                        </p>
+                      }
+                    }
+
                     @if (missingReason(stop)) {
                       <p class="text-xs text-red-700">
                         Indica el motivo para {{ stop.outcome === 'rejected' ? 'rechazar' : 'liberar' }} la parada.
@@ -445,7 +469,7 @@ interface EditableStopDecision {
                     }
                   }
 
-                  @if (stop.stop_id !== null && !stop.already_settled && stop.outcome === 'delivered') {
+                  @if (isCollectable(stop)) {
                     @if (stop.is_prepaid) {
                       <div class="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
                         <strong>Pagada.</strong> Esta orden ya está pagada: no hay nada que
@@ -462,14 +486,14 @@ interface EditableStopDecision {
                         [name]="'collected_' + i"
                       ></app-input>
                       <div class="flex items-end pb-2 text-xs text-text-secondary">
-                        A cobrar: {{ stop.pending_amount | currency }}
+                        A cobrar: {{ owedFor(stop) | currency }}
                       </div>
                     </div>
 
                     @if (isUndercollected(stop)) {
                       <p class="text-xs text-red-700">
-                        Lo cobrado + retención no cubre lo que se debe
-                        ({{ stop.pending_amount | currency }}). No se permiten pagos
+                        Lo cobrado + retención debe ser igual a lo que se debe
+                        ({{ owedFor(stop) | currency }}). No se permiten pagos
                         parciales: confirma el cobro completo o cambia el resultado.
                       </p>
                     }
@@ -741,7 +765,7 @@ export class RouteSheetScannerModalComponent {
   readonly totalNet = computed(() =>
     this.editableStops()
       .filter((s) => this.isCollectable(s))
-      .reduce((sum, s) => sum + (s.pending_amount || 0), 0),
+      .reduce((sum, s) => sum + (this.owedFor(s) || 0), 0),
   );
 
   /** What was collected on the stops confirmed as delivered. */
@@ -756,10 +780,34 @@ export class RouteSheetScannerModalComponent {
     return (
       stop.stop_id !== null &&
       !stop.already_settled &&
-      stop.outcome === 'delivered' &&
+      (stop.outcome === 'delivered' || stop.outcome === 'partial') &&
       !stop.is_prepaid
     );
   }
+
+  /** What the row must collect: the editor's amount for a partial delivery. */
+  owedFor(stop: EditableStopDecision): number {
+    return stop.outcome === 'partial' && stop.partial
+      ? stop.partial.expected_amount
+      : stop.pending_amount;
+  }
+
+  /** Dispatch-note lines of the stop (from the route the modal received). */
+  itemsFor(stop: EditableStopDecision): DispatchNoteItemSummary[] {
+    const found = this.route()?.stops?.find((st) => st.id === stop.stop_id);
+    return found?.dispatch_note?.dispatch_note_items ?? [];
+  }
+
+  /** A kept partial row whose editor is missing or invalid. */
+  readonly hasInvalidPartial = computed(() =>
+    this.keptStops().some(
+      (s) =>
+        s.stop_id !== null &&
+        !s.already_settled &&
+        s.outcome === 'partial' &&
+        !s.partial?.valid,
+    ),
+  );
 
   /** Rejecting or releasing a stop needs a reason (same history as the manual flow). */
   needsReason(stop: EditableStopDecision): boolean {
@@ -790,11 +838,15 @@ export class RouteSheetScannerModalComponent {
 
   /** Per-row helper: a delivered (not prepaid) row whose cash + withholding is below what is owed. */
   isUndercollected(stop: EditableStopDecision): boolean {
-    return (
-      this.isCollectable(stop) &&
-      (stop.pending_amount || 0) > 0 &&
-      (stop.collected_amount || 0) + this.rowWithholding(stop) < (stop.pending_amount || 0)
-    );
+    if (!this.isCollectable(stop)) return false;
+    const owed = this.owedFor(stop) || 0;
+    const paid = (stop.collected_amount || 0) + this.rowWithholding(stop);
+    // A partial delivery must match exactly (like the backend); a full one only
+    // flags the shortfall (the backend rejects an excess).
+    if (stop.outcome === 'partial') {
+      return Math.round(paid * 100) !== Math.round(owed * 100);
+    }
+    return owed > 0 && paid < owed;
   }
 
   /** A kept row marked rejected/released without a reason. */
@@ -837,6 +889,7 @@ export class RouteSheetScannerModalComponent {
   readonly canConfirm = computed(
     () =>
       this.confirmableCount() > 0 &&
+      !this.hasInvalidPartial() &&
       !this.hasUndercollectedDelivery() &&
       !this.hasMissingReason() &&
       this.duplicatedStopIds().size === 0,
@@ -851,6 +904,7 @@ export class RouteSheetScannerModalComponent {
   /** Delivery outcome per stop: the same states as the manual settle / release. */
   readonly outcomeOptions: ReadonlyArray<{ value: RouteSheetStopOutcome; label: string }> = [
     { value: 'delivered', label: 'Entregada' },
+    { value: 'partial', label: 'Entrega parcial' },
     { value: 'rejected', label: 'Rechazada' },
     { value: 'released', label: 'Liberada (reasignar)' },
     { value: 'pending', label: 'Pendiente (no liquidar)' },
@@ -1053,6 +1107,7 @@ export class RouteSheetScannerModalComponent {
       // Delivery suggestion only: what the sheet does not mark as delivered
       // stays pending (rejecting/releasing needs a reason from the operator).
       outcome: s.suggested_outcome ?? (ex.delivered ? 'delivered' : 'pending'),
+      partial: null,
       reason: '',
       // Collection is NOT assumed: what the AI read, or 0. Never collected on
       // a prepaid order.
@@ -1076,7 +1131,7 @@ export class RouteSheetScannerModalComponent {
       case 'released':
         return 'Liberada';
       case 'partial':
-        return 'Liquidada';
+        return 'Entregada parcialmente';
       default:
         return 'Liquidada';
     }
@@ -1093,15 +1148,35 @@ export class RouteSheetScannerModalComponent {
     this.patchStop(
       index,
       outcome === 'delivered'
-        ? { outcome }
-        : {
+        ? { outcome, partial: null }
+        : outcome === 'partial'
+          ? { outcome }
+          : {
             outcome,
+            partial: null,
             collected_amount: 0,
             withholding_enabled: false,
             retefuente: 0,
             reteiva: 0,
             reteica: 0,
           },
+    );
+  }
+
+  /**
+   * Editor value of a partial row. The collection is prefilled with the
+   * expected amount only when that amount changes (units / collection mode),
+   * so editing a note never overwrites what the operator typed.
+   */
+  updatePartial(index: number, value: PartialDeliveryValue): void {
+    const stop = this.editableStops()[index];
+    if (!stop || stop.outcome !== 'partial') return;
+    const amountChanged = stop.partial?.expected_amount !== value.expected_amount;
+    this.patchStop(
+      index,
+      amountChanged && !stop.is_prepaid
+        ? { partial: value, collected_amount: value.expected_amount }
+        : { partial: value },
     );
   }
 
@@ -1201,11 +1276,11 @@ export class RouteSheetScannerModalComponent {
         (s) => s.stop_id !== null && !s.already_settled && s.outcome !== 'pending',
       )
       .map((s) => {
-        const result = s.outcome as 'delivered' | 'rejected' | 'released';
+        const result = s.outcome as 'delivered' | 'partial' | 'rejected' | 'released';
         const collectable = this.isCollectable(s);
         const decision: ConfirmRouteSheetStopDto = {
           stop_id: s.stop_id as number,
-          delivered: result === 'delivered',
+          delivered: result === 'delivered' || result === 'partial',
           result,
           // Only a delivered, not prepaid stop is collected.
           collected_amount: collectable ? s.collected_amount : 0,
@@ -1215,7 +1290,11 @@ export class RouteSheetScannerModalComponent {
               : undefined,
           notes: s.notes || undefined,
         };
-        if (result !== 'delivered') decision.reason = s.reason.trim();
+        if (result === 'rejected' || result === 'released') decision.reason = s.reason.trim();
+        if (result === 'partial' && s.partial) {
+          decision.partial_items = s.partial.partial_items;
+          decision.partial_collection_mode = s.partial.partial_collection_mode;
+        }
         // Withholding-agent stops: carry the captured breakdown so the backend
         // settles the order 100% (cash + withholding certificate, no AR) and
         // does not 400 on its withholding-agent validation. Only non-zero lines.

@@ -7,7 +7,7 @@ description: >
 license: Apache-2.0
 metadata:
   author: rzyfront
-  version: "1.1"
+  version: "1.2"
   scope: [root]
   auto_invoke:
     - "Editing dispatch_routes or dispatch_route_stops schema or service"
@@ -42,14 +42,17 @@ Sin asientos con el gate fiscal inactivo es comportamiento correcto (activación
 ## Estados
 
 - Ruta: `draft → dispatched → in_transit` (auto al iniciar la primera parada) `→ closed`; `voided` desde draft/dispatched/in_transit. No existe `settling`: `close()` solo desde `dispatched` o `in_transit`; `closed` es inmutable.
-- Parada: `pending → in_progress → delivered | rejected`; `released` desde cualquier no terminal (única forma de liberar la remisión). Solo hacia adelante. Cada transición se audita en `dispatch_route_stop_history`.
+- Parada: `pending → in_progress → delivered | partial | rejected`; `released` desde cualquier no terminal (única forma de liberar la remisión). Solo hacia adelante. Cada transición se audita en `dispatch_route_stop_history`.
 
 ## Invariantes
 
-1. **Sin pago parcial por parada.** `delivered` solo con pago total o prepagada (retención permitida); `settleStop` rechaza `result='partial'` (400 `DISPATCH_ROUTE_PARTIAL_DISABLED`) y `delivered` si `collected + anticipo + withholding < grand_total`. Sin cobro completo → `rejected`.
-2. **Ruta parcial sí.** Cerrar con mezcla de `delivered`/`rejected`/`released` es normal; solo bloquea una parada `pending`/`in_progress`.
+1. **Entrega parcial por parada (QUI-1127).** `settleStop` y `settleStopsAtomically` (escáner IA) comparten `prepareSettle`/`applySettleInTx`/`emitSettleSideEffects`: ambos caminos se comportan igual. `result='partial'` exige `partial_items[]` (`dispatch_note_item_id`, `undelivered_quantity` ≤ despachada, `reason`, `disposition` restock|discard, `disposition_reason` obligatorio si discard); no todo sin entregar (eso es `rejected`), al menos una unidad; ítems de la remisión de la parada, sin duplicados; `partial_items` con otro resultado → 400. Todo 400 es `DISPATCH_ROUTE_PARTIAL_INVALID`. `delivered` sigue exigiendo recaudo + anticipo + retención == pendiente (`DISPATCH_ROUTE_COLLECTION_MISMATCH`); `rejected` no cobra. La IA nunca deduce `partial`: lo elige el operador.
+2. **Ruta parcial sí.** Cerrar con mezcla de `delivered`/`partial`/`rejected`/`released` es normal; solo bloquea una parada `pending`/`in_progress`.
 3. **Sin crédito en ruta:** nunca crear `accounts_receivable` ni escribir `credit_amount`/`total_credit` (siempre 0; enviarlo → 400).
-4. **`partial` se conserva en enums y en lectura** (`SETTLED_RESULTS` en `utils/route-stop-calc.ts`, badges, `per_delivery`): quitarlo exige migración destructiva y rompería el cierre de rutas históricas.
+4. **Recaudo en parcial: dos modos** (`partial_collection_mode`, obligatorio si no es prepagada; prepagada → `full` y recaudo 0). `full` espera el pendiente completo; `delivered_only` espera `max(0, pendiente − undelivered_amount)` (`undelivered_amount` = Σ `total_price × no_entregado / despachado`, redondeado a centavos por línea). Mismas reglas de exactitud, excepción de cuotas y guard de agente retenedor que `delivered`. El cuadre (`buildRouteReconciliation`, `aggregateRouteTotals`, vía `deriveExpectedCollection` en `utils/route-stop-calc.ts`) espera `grand_total − undelivered_amount` solo en `partial`+`delivered_only`; paradas `partial` históricas (modo NULL, `undelivered_amount` 0) no cambian. Una parada `partial` cobrada en ruta no se re-deriva como prepagada (`deriveStopIsPrepaid`).
+   - **Devolución automática:** en la MISMA transacción se crea una remisión `customer_return` (inbound, `confirmed`, `related_dispatch_id` = remisión original) solo con las líneas no entregadas (precio/descuento/impuesto prorrateados; motivo de cabecera: `defective` si alguna `damaged`, `wrong_item` si alguna, si no `cancellation`). Reusa `buildCustomerReturnNoteData` (`dispatch-notes/utils/customer-return-note.builder.ts`, el mismo mapeo de `createReturn`) y `DispatchNumberGenerator.generateNextNumber(store, tx)`. Cada línea guarda `return_reason`, `return_reason_note`, `return_disposition`, `disposition_reason`; la parada guarda `return_dispatch_note_id`. La remisión original se marca `delivered` (el stock sale completo).
+   - **Post-commit:** `DispatchNoteFlowService.receive(devolución)` aislado en `runPostCommit`; el listener `dispatch_note.received` repone stock salvo líneas `discard` (ya salieron con la entrega). Si el receive falla, la devolución queda `confirmed` y se recibe desde Remisiones.
+   - Fuera de alcance (fase 2): reusar la devolución para reposición; nota crédito/reembolso del valor no cobrado en `delivered_only`.
 5. **Recaudo sin caja en ruta; se asienta al cerrar** contra la sesión elegida (`recordRouteCloseMovements`, un `sale` por método). No emitir `cash_register.movement` por ese `sale`.
 6. **`cash_variance = declared_cash - cash_collected`**; prepagadas fuera de `total_to_collect` y del cuadre (`is_prepaid` derivado de `dispatch_note.invoice.payment_date`).
 7. **UNIQUE parcial** de `dispatch_note_id` (`WHERE status != 'released'`); un UNIQUE simple bloquea la reasignación.

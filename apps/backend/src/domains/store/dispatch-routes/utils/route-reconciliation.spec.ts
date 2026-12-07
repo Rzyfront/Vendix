@@ -109,4 +109,88 @@ describe('buildRouteReconciliation (pure COD reconciliation summary)', () => {
     expect(r.by_stop.find((s) => s.stop_sequence === 2)!.settled).toBe(true);
     expect(r.by_stop.find((s) => s.stop_sequence === 3)!.settled).toBe(false);
   });
+
+  describe('partial stops (QUI-1127)', () => {
+    it("'full' expects the whole note total (same as delivered)", () => {
+      const r = buildRouteReconciliation(
+        [
+          stop({
+            dispatch_note_grand_total: 200,
+            collected_amount: 200,
+            result: 'partial',
+            partial_collection_mode: 'full',
+            undelivered_amount: 50,
+          }),
+        ],
+        { is_closed: false },
+      );
+      expect(r.by_stop[0].expected).toBe(200);
+      expect(r.total_to_collect).toBe(200);
+      expect(r.variance).toBe(0);
+    });
+
+    it("'delivered_only' expects grand_total minus the undelivered value", () => {
+      const r = buildRouteReconciliation(
+        [
+          stop({
+            dispatch_note_grand_total: 200,
+            collected_amount: 150,
+            result: 'partial',
+            partial_collection_mode: 'delivered_only',
+            undelivered_amount: 50,
+          }),
+        ],
+        { is_closed: false },
+      );
+      expect(r.by_stop[0].expected).toBe(150);
+      expect(r.by_stop[0].settled).toBe(true);
+      expect(r.total_to_collect).toBe(150);
+      expect(r.variance).toBe(0);
+    });
+
+    it("'delivered_only' never expects a negative amount and a prepaid partial expects 0", () => {
+      const over = buildRouteReconciliation(
+        [
+          stop({
+            dispatch_note_grand_total: 40,
+            result: 'partial',
+            partial_collection_mode: 'delivered_only',
+            undelivered_amount: 90,
+          }),
+        ],
+        { is_closed: false },
+      );
+      expect(over.by_stop[0].expected).toBe(0);
+
+      const prepaid = buildRouteReconciliation(
+        [
+          stop({
+            is_prepaid: true,
+            dispatch_note_grand_total: 200,
+            result: 'partial',
+            partial_collection_mode: 'full',
+            undelivered_amount: 50,
+          }),
+        ],
+        { is_closed: false },
+      );
+      expect(prepaid.by_stop[0].expected).toBe(0);
+    });
+
+    it('historical partial stops (mode NULL, undelivered 0) keep their numbers', () => {
+      const r = buildRouteReconciliation(
+        [
+          stop({
+            dispatch_note_grand_total: 150,
+            collected_amount: 100,
+            result: 'partial',
+            partial_collection_mode: null,
+            undelivered_amount: 0,
+          }),
+        ],
+        { is_closed: false },
+      );
+      expect(r.by_stop[0].expected).toBe(150);
+    });
+  });
 });
