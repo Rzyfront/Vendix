@@ -13,11 +13,16 @@
       <app-input
         class="md:col-span-2"
         formControlName="name"
-        label="Nombre"
+        [label]="isBulk() ? 'Nombre base' : 'Nombre'"
         type="text"
-        placeholder="Ej. Mesa 1, Barra 3, VIP A"
-        [required]="true"
+        [placeholder]="isBulk() ? 'Mesa' : 'Ej. Mesa 1, Barra 3, VIP A'"
+        [required]="!isBulk()"
         customWrapperClass="mt-0"
+        [helperText]="
+          isBulk()
+            ? 'Se numeran seguidas desde la última que ya existe (Mesa 5, Mesa 6…). Vacío = Mesa.'
+            : ''
+        "
       />
 
       <app-input
@@ -55,7 +60,11 @@
         placeholder="Columna"
         [required]="false"
         customWrapperClass="mt-0"
-        helperText="Opcional. Se usa al dibujar el plano."
+        [helperText]="
+          isBulk()
+            ? 'Opcional. Esquina de la primera mesa; el resto se ubica en rejilla.'
+            : 'Opcional. Se usa al dibujar el plano.'
+        "
       />
 
       <app-input
@@ -65,7 +74,11 @@
         placeholder="Fila"
         [required]="false"
         customWrapperClass="mt-0"
-        helperText="Opcional. Se usa al dibujar el plano."
+        [helperText]="
+          isBulk()
+            ? 'Opcional. Sin posición, el plano las acomoda sin apilarlas.'
+            : 'Opcional. Se usa al dibujar el plano.'
+        "
       />
 
       <div class="md:col-span-2">
@@ -85,6 +98,24 @@
           Opcional. Solo usuarios staff de la tienda. Vacío = sin meseros asignados.
         </p>
       </div>
+
+      @if (!isEditMode()) {
+        <app-input
+          class="md:col-span-2"
+          formControlName="quantity"
+          label="¿Cuántas mesas quieres crear?"
+          type="number"
+          [min]="1"
+          [max]="bulkMax"
+          [required]="true"
+          customWrapperClass="mt-0"
+          [helperText]="
+            'Se crean con la misma zona, capacidad, estado y meseros. Máximo ' +
+            bulkMax +
+            '.'
+          "
+        />
+      }
     </div>
   </form>
 
@@ -100,7 +131,7 @@
         [name]="isEditMode() ? 'save' : 'plus'"
         [size]="16"
       ></app-icon>
-      {{ isEditMode() ? 'Guardar cambios' : 'Crear mesa' }}
+      {{ submitLabel() }}
     </app-button>
   </div>
 </app-modal>

@@ -321,6 +321,26 @@ export interface CreateTableDto {
 
 export type UpdateTableDto = Partial<CreateTableDto>;
 
+/** Upper bound of tables created in one batch (mirrors backend TABLE_BULK_MAX). */
+export const TABLE_BULK_MAX = 50;
+
+/**
+ * QUI-899 — create N tables with the same configuration. The backend names
+ * them `<name_prefix> <n>` continuing from the highest existing number.
+ */
+export interface BulkCreateTablesDto extends Omit<CreateTableDto, 'name'> {
+  quantity: number;
+  /** Base name ("Mesa" by default); a trailing number is ignored. */
+  name_prefix?: string;
+}
+
+export interface BulkCreateTablesResult {
+  count: number;
+  first_name: string;
+  last_name: string;
+  tables: Table[];
+}
+
 export interface TableQuery {
   page?: number;
   limit?: number;
