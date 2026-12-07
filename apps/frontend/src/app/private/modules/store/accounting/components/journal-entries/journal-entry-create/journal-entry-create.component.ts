@@ -489,5 +489,7 @@ export class JournalEntryCreateComponent {
     }
     this.lines.push(this.createLineGroup());
     this.lines.push(this.createLineGroup());
+    // QUI-1112: without a source document the concept is required again.
+    this.syncConceptValidator();
   }
 }

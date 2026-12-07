@@ -283,7 +283,10 @@ export class AccountingEffects {
           AccountingActions.deleteAccountFailure,
           AccountingActions.createEntryFailure,
         ),
-        tap(({ error }) => this.toast.error(error)),
+        // class-validator errors arrive as an array of messages.
+        tap(({ error }) =>
+          this.toast.error(Array.isArray(error) ? error.join('. ') : error),
+        ),
       ),
     { dispatch: false },
   );
