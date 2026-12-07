@@ -472,6 +472,13 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
       .toBe('2 reservas liberadas al cancelar el pedido');
   });
 
+  it('QUI-1127: orderEventLabel arma balance_adjusted con el monto descontado y la devolución', () => {
+    expect(orderEventLabel(baseEvent({ event_type: 'balance_adjusted', amount: 100000, payload: { return_dispatch_number: 'REM-9' } }), formatAmount))
+      .toBe('Saldo ajustado por entrega parcial: −$100000 — devolución REM-9');
+    expect(orderEventLabel(baseEvent({ event_type: 'balance_adjusted', amount: 100000 }), formatAmount))
+      .toBe('Saldo ajustado por entrega parcial: −$100000');
+  });
+
   it('orderEventLabel arma invoice_issued con el número de factura cuando el payload lo trae', () => {
     expect(orderEventLabel(baseEvent({ event_type: 'invoice_issued', payload: { invoice_number: 'FE-001' } }), formatAmount))
       .toBe('Factura emitida — FE-001');

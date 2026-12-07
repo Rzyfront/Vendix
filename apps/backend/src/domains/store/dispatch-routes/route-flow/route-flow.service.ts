@@ -171,8 +171,6 @@ interface PartialSettlePlan {
 interface AppliedSettle {
   updated_stop: SettleStopRecord;
   deliveredEventPayload: DeliveredNotePayload | null;
-  /** Customer-return note created by a partial delivery (to receive post-commit). */
-  returnNoteId: number | null;
 }
 
 /** A validated settle of ONE stop, ready to be written in a transaction. */
@@ -854,11 +852,7 @@ export class RouteFlowService {
       await assertExpectedDriverInTx(tx, id, store_id, opts);
       return this.applySettleInTx(tx, prepared);
     });
-    await this.emitSettleSideEffects(
-      prepared,
-      applied.deliveredEventPayload,
-      applied.returnNoteId,
-    );
+    await this.emitSettleSideEffects(prepared, applied.deliveredEventPayload);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'stop_updated');
     return applied.updated_stop;
   }
@@ -1320,6 +1314,34 @@ export class RouteFlowService {
       },
     });
     if (guard.count === 0) this.throwStopChanged(plan.stop_id);
+
+    // QUI-1127: «Recaudar solo lo entregado» — the customer does not owe the
+    // undelivered value (it came back on the return), so it leaves the order
+    // balance here, atomically with the stop. The route payment applied
+    // post-commit then settles the rest and the order can reach `finished`.
+    const orderId = (stop.dispatch_note as { order_id?: number | null })
+      .order_id;
+    if (
+      plan.partial?.collection_mode === 'delivered_only' &&
+      returnNote &&
+      !plan.stopIsPrepaid &&
+      orderId != null
+    ) {
+      await this.orderFlowService.writeOffUndeliveredBalanceInTx(tx, {
+        orderId,
+        storeId: plan.store_id,
+        amount: plan.partial.undelivered_amount,
+        userId: plan.user_id,
+        payload: {
+          dispatch_note_id: stop.dispatch_note_id,
+          return_dispatch_note_id: returnNote.id,
+          return_dispatch_number: returnNote.dispatch_number,
+          route_id: plan.route_id,
+          stop_id: plan.stop_id,
+        },
+      });
+    }
+
     const updated_stop = await tx.dispatch_route_stops.findFirst({
       where: { id: plan.stop_id },
     });
@@ -1380,7 +1402,6 @@ export class RouteFlowService {
     return {
       updated_stop,
       deliveredEventPayload,
-      returnNoteId: returnNote?.id ?? null,
     };
   }
 
@@ -1464,7 +1485,6 @@ export class RouteFlowService {
   private async emitSettleSideEffects(
     plan: PreparedStopSettle,
     deliveredEventPayload: DeliveredNotePayload | null,
-    returnNoteId: number | null = null,
   ): Promise<void> {
     const { stop, dto, store_id, user_id } = plan;
     const id = plan.route_id;
@@ -1539,14 +1559,9 @@ export class RouteFlowService {
       });
     }
 
-    // QUI-1127: receive the customer-return remisión of a partial delivery so
-    // the `dispatch_note.received` listener restocks the non-discarded lines.
-    // If it fails the return stays `confirmed` and is received from Remisiones.
-    if (returnNoteId != null) {
-      await this.runPostCommit(plan, 'dispatch_note.received (return)', () =>
-        this.dispatchNoteFlow.receive(returnNoteId),
-      );
-    }
+    // QUI-1127: the customer-return remisión stays `confirmed` (goods still on
+    // the vehicle) and is received when the route closes — see
+    // `receivePartialReturnsAfterClose`.
 
     this.logger.log(
       `Parada #${stopId} liquidada: result=${dto.result} collected=${plan.collected} withholding=${withholding}`,
@@ -1789,7 +1804,6 @@ export class RouteFlowService {
           await this.emitSettleSideEffects(
             plan,
             delivered[i]?.deliveredEventPayload ?? null,
-            delivered[i]?.returnNoteId ?? null,
           );
         } catch (err) {
           this.logger.error(
@@ -2146,10 +2160,47 @@ export class RouteFlowService {
       await this.orderFlowService.reconcileOrderFromDispatch(order_id, store_id);
     }
 
+    await this.receivePartialReturnsAfterClose(updated.stops, id);
+
     this.logger.log(
       `Planilla #${id} cerrada. Recaudado=${total_collected} Variance=${cash_variance}`,
     );
     return this.withDerivedStopPrepaid(updated);
+  }
+
+  /**
+   * QUI-1127 — when the truck comes back (route close), receive the
+   * customer-return remisión of every partial stop so the
+   * `dispatch_note.received` listener restocks the non-discarded lines. Until
+   * then the goods are on the vehicle and must not be sellable.
+   *
+   * Post-commit and isolated per return: a failure leaves that return
+   * `confirmed` (receivable from Remisiones) and never fails the close. A
+   * return already received/voided by hand is skipped.
+   */
+  private async receivePartialReturnsAfterClose(
+    stops: Array<{
+      id: number;
+      result?: string | null;
+      return_dispatch_note?: { id: number; status: string } | null;
+    }>,
+    route_id: number,
+  ): Promise<void> {
+    for (const stop of stops) {
+      const ret = stop.return_dispatch_note;
+      if (stop.result !== 'partial' || !ret || ret.status !== 'confirmed') {
+        continue;
+      }
+      try {
+        await this.dispatchNoteFlow.receive(ret.id);
+      } catch (error) {
+        this.logger.error(
+          `[close] Planilla #${route_id} parada #${stop.id}: no se pudo recibir la devolución #${ret.id} (queda confirmada; recíbela desde Remisiones): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
   }
 
   /** D12: opciones del cierre — ¿caja obligatoria? + sesiones abiertas de quien liquida (B20). */

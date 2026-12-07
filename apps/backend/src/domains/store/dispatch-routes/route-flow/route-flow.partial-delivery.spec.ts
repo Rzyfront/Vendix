@@ -15,6 +15,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
   let cashSettlementMock: any;
   let dispatchNoteFlowMock: any;
   let numberGeneratorMock: any;
+  let orderFlowMock: any;
 
   const STORE_ID = 100;
   const ROUTE_ID = 7;
@@ -137,12 +138,16 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       is_super_admin: false,
     } as any);
 
+    orderFlowMock = {
+      reconcileOrderFromDispatch: jest.fn(),
+      writeOffUndeliveredBalanceInTx: jest.fn().mockResolvedValue(50),
+    };
     service = new RouteFlowService(
       prismaMock as any,
       eventEmitterMock as any,
       cashSettlementMock as any,
       {} as any,
-      { reconcileOrderFromDispatch: jest.fn() } as any,
+      orderFlowMock as any,
       dispatchNoteFlowMock as any,
       numberGeneratorMock as any,
     );
@@ -153,7 +158,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
   const settle = (dto: any) => service.settleStop(ROUTE_ID, STOP_ID, dto);
 
   describe('happy path (collection mode full)', () => {
-    it('persists the partial stop, delivers the note, creates the return linked to the stop and receives it', async () => {
+    it('persists the partial stop, delivers the note and creates the return linked to the stop (received at route close)', async () => {
       await settle(partialDto());
 
       // Stop: status/result partial + collection mode + undelivered value + link.
@@ -216,8 +221,9 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
         disposition_reason: 'Producto roto',
       });
 
-      // Post-commit: the return is received through the regular flow.
-      expect(dispatchNoteFlowMock.receive).toHaveBeenCalledWith(RETURN_ID);
+      // The goods are still on the vehicle: the return is NOT received at
+      // settle time (review P2-1), only when the route closes.
+      expect(dispatchNoteFlowMock.receive).not.toHaveBeenCalled();
       // Payment of the whole order is recorded.
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 200, stop_id: STOP_ID }),
@@ -281,11 +287,10 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       );
     });
 
-    it('a failing post-commit receive does not fail the committed settle (return stays confirmed)', async () => {
-      dispatchNoteFlowMock.receive.mockRejectedValue(new Error('boom'));
+    it('a failing post-commit payment event does not fail the committed settle', async () => {
+      cashSettlementMock.emitPaymentReceived.mockRejectedValue(new Error('boom'));
       await expect(settle(partialDto())).resolves.toBeDefined();
       expect(prismaMock.dispatch_notes.create).toHaveBeenCalledTimes(1);
-      expect(dispatchNoteFlowMock.receive).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -311,6 +316,74 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
           }),
         }),
       );
+    });
+
+    describe('order balance of the undelivered value (P1 review)', () => {
+      // A contra entrega order of 200 linked to the remisión, nothing paid yet.
+      const codStop = () =>
+        buildStop({
+          dispatch_note: buildNote({
+            order_id: 3000,
+            sales_order_id: null,
+            sales_order: null,
+            order: {
+              remaining_balance: new Prisma.Decimal(200),
+              payment_form: '1',
+              credit_type: null,
+            },
+          }),
+        });
+
+      it("'delivered_only' removes the undelivered value from the order balance in the settle transaction", async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        await settle(
+          partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 150 }),
+        );
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).toHaveBeenCalledTimes(1);
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).toHaveBeenCalledWith(
+          prismaMock,
+          {
+            orderId: 3000,
+            storeId: STORE_ID,
+            amount: 50,
+            userId: USER_ID,
+            payload: {
+              dispatch_note_id: 900,
+              return_dispatch_note_id: RETURN_ID,
+              return_dispatch_number: 'REM2612060002',
+              route_id: ROUTE_ID,
+              stop_id: STOP_ID,
+            },
+          },
+        );
+        // The collected 150 still reaches the order as a route payment.
+        expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
+          expect.objectContaining({ amount: 150, dispatch_note_id: 900 }),
+          expect.anything(),
+        );
+      });
+
+      it("'full' keeps the order balance untouched (the customer paid everything)", async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        await settle(partialDto());
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+      });
+
+      it('a rejected settle (collection mismatch) adjusts nothing', async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        await expect(
+          settle(
+            partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 200 }),
+          ),
+        ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+      });
+
+      it("'delivered' (complete delivery) never adjusts the balance", async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        await settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' });
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+      });
     });
 
     it("'delivered_only' rounds per line in integer cents, same formula as the frontend editor", async () => {
@@ -387,7 +460,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
         }),
       );
       expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
-      expect(dispatchNoteFlowMock.receive).toHaveBeenCalledWith(RETURN_ID);
+      expect(prismaMock.dispatch_notes.create).toHaveBeenCalledTimes(1);
     });
 
     it('a prepaid stop with collection > 0 keeps the existing ALREADY_PAID error', async () => {
@@ -511,7 +584,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
         }),
       );
       expect(prismaMock.dispatch_notes.create).toHaveBeenCalledTimes(1);
-      expect(dispatchNoteFlowMock.receive).toHaveBeenCalledWith(RETURN_ID);
+      expect(dispatchNoteFlowMock.receive).not.toHaveBeenCalled();
     });
 
     it('an invalid partial aborts the whole batch with BATCH_INVALID and writes nothing', async () => {
@@ -526,6 +599,36 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_BATCH_INVALID' });
       expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
       expect(prismaMock.dispatch_notes.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('return received when the route closes (review P2-1)', () => {
+    const receiveAfterClose = (stops: any[]) =>
+      (service as any).receivePartialReturnsAfterClose(stops, ROUTE_ID);
+
+    it('receives the confirmed return of each partial stop, and nothing else', async () => {
+      await receiveAfterClose([
+        { id: 1, result: 'partial', return_dispatch_note: { id: RETURN_ID, status: 'confirmed' } },
+        { id: 2, result: 'delivered', return_dispatch_note: null },
+        { id: 3, result: 'rejected', return_dispatch_note: null },
+        // Already received by hand from Remisiones: skipped.
+        { id: 4, result: 'partial', return_dispatch_note: { id: 902, status: 'received' } },
+      ]);
+      expect(dispatchNoteFlowMock.receive).toHaveBeenCalledTimes(1);
+      expect(dispatchNoteFlowMock.receive).toHaveBeenCalledWith(RETURN_ID);
+    });
+
+    it('a failing receive is isolated: the others are still received and the close does not fail', async () => {
+      dispatchNoteFlowMock.receive
+        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValueOnce({});
+      await expect(
+        receiveAfterClose([
+          { id: 1, result: 'partial', return_dispatch_note: { id: RETURN_ID, status: 'confirmed' } },
+          { id: 2, result: 'partial', return_dispatch_note: { id: 902, status: 'confirmed' } },
+        ]),
+      ).resolves.toBeUndefined();
+      expect(dispatchNoteFlowMock.receive).toHaveBeenNthCalledWith(2, 902);
     });
   });
 });

@@ -7887,6 +7887,73 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1127 — partial route delivery collected «solo lo entregado»: the
+   * undelivered value is not owed by the customer (those goods came back on
+   * the customer-return remisión), so it leaves the order's open balance in
+   * the SAME settle transaction, with an auditable `balance_adjusted` event.
+   *
+   * - Only `remaining_balance` drops; `total_paid` is untouched (no money
+   *   moved) and so is `grand_total` (no fiscal document changes: the
+   *   auto-invoice keeps requiring payments ≥ grand_total).
+   * - Capped by the live balance (never negative). Returns the applied amount.
+   * - Credit sales (payment_form '2') are skipped: their debt lives in cartera
+   *   (AR/installments), which this adjustment must not desync.
+   * - `tx` is the unscoped transaction client: every query filters store_id.
+   */
+  async writeOffUndeliveredBalanceInTx(
+    tx: Prisma.TransactionClient,
+    input: {
+      orderId: number;
+      storeId: number;
+      amount: number;
+      userId?: number | null;
+      payload: Prisma.InputJsonObject;
+    },
+  ): Promise<number> {
+    if (!(input.amount > 0)) return 0;
+    const order = await tx.orders.findFirst({
+      where: { id: input.orderId, store_id: input.storeId },
+      select: {
+        id: true,
+        remaining_balance: true,
+        payment_form: true,
+        stores: { select: { organization_id: true } },
+      },
+    });
+    if (!order || order.payment_form === '2') return 0;
+
+    const remainingCents = Math.round(Number(order.remaining_balance ?? 0) * 100);
+    const appliedCents = Math.min(Math.round(input.amount * 100), remainingCents);
+    if (appliedCents <= 0) return 0;
+    const newRemaining = (remainingCents - appliedCents) / 100;
+    const applied = appliedCents / 100;
+
+    await tx.orders.updateMany({
+      where: { id: order.id, store_id: input.storeId },
+      data: { remaining_balance: newRemaining, updated_at: new Date() },
+    });
+    await this.orderHistoryService?.record(tx, {
+      orderId: order.id,
+      storeId: input.storeId,
+      organizationId: order.stores?.organization_id ?? null,
+      type: 'balance_adjusted',
+      amount: applied,
+      source: 'http',
+      actorUserId: input.userId ?? null,
+      payload: {
+        reason: 'partial_delivery_undelivered',
+        from_remaining_balance: remainingCents / 100,
+        to_remaining_balance: newRemaining,
+        ...input.payload,
+      },
+    });
+    this.logger.log(
+      `[writeOffUndeliveredBalanceInTx] order #${order.id}: undelivered ${applied} removed from balance (${remainingCents / 100} → ${newRemaining})`,
+    );
+    return applied;
+  }
+
+  /**
    * A standalone remisión (no route stop) only collects a contra entrega
    * balance. A credit sale (payment_form '2') stays in cartera unless it was
    * a contra entrega invoiced on credit before delivery: its (cancelled)
