@@ -64,6 +64,8 @@ export interface LedgerLine {
   account_code: string;
   account_name: string;
   account_nature: 'debit' | 'credit';
+  /** Centro de costo de la línea («código · nombre»); null si no lo tiene. */
+  cost_center?: string | null;
   debit: number;
   credit: number;
   third_party_tax_id: string | null;
@@ -106,6 +108,8 @@ export interface CellLine {
   entry_number: string | null;
   account_code: string | null;
   account_name: string | null;
+  /** Centro de costo de la línea contable; null en nómina o sin centro. */
+  cost_center: string | null;
   description: string | null;
   third_party_nit: string;
   third_party_name: string;

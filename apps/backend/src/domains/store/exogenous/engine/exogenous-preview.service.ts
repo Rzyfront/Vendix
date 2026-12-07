@@ -75,6 +75,8 @@ export interface PreviewCellLine {
   entry_number: string | null;
   account_code: string | null;
   account_name: string | null;
+  /** Centro de costo de la línea contable («código · nombre»). */
+  cost_center: string | null;
   description: string | null;
   debit: number;
   credit: number;
@@ -194,6 +196,7 @@ export class ExogenousPreviewService {
           detail_rows.push({
             concept_code: row.concept_code,
             nit: row.third_party.nit,
+            dv: row.third_party.dv ?? '',
             name: row.third_party.name,
             column: column_name.get(column_code) ?? column_code,
             line_party: row.third_party.is_generic
@@ -201,10 +204,12 @@ export class ExogenousPreviewService {
               : '',
             origin: line.origin,
             date: line.date,
-            document: [line.document_type, line.document].filter(Boolean).join(' '),
+            document_type: line.document_type ?? '',
+            reference: line.document ?? '',
             entry_number: line.entry_number ?? '',
             account_code: line.account_code ?? '',
             account_name: line.account_name ?? '',
+            cost_center: line.cost_center ?? '',
             description: line.description ?? '',
             debit: line.debit,
             credit: line.credit,
@@ -226,15 +231,18 @@ export class ExogenousPreviewService {
         columns: [
           { key: 'concept_code', header: 'Concepto', type: 'text', width: 10 },
           { key: 'nit', header: 'Número de identificación', type: 'text', width: 18 },
+          { key: 'dv', header: 'DV', type: 'text', width: 5 },
           { key: 'name', header: 'Tercero', type: 'text', width: 32 },
           { key: 'column', header: 'Columna', type: 'text', width: 32 },
           { key: 'line_party', header: 'Tercero de la línea (cuantías menores)', type: 'text', width: 32 },
           { key: 'origin', header: 'Fuente', type: 'text', width: 14 },
           { key: 'date', header: 'Fecha', type: 'text', width: 12 },
-          { key: 'document', header: 'Documento origen', type: 'text', width: 22 },
+          { key: 'document_type', header: 'Documento origen', type: 'text', width: 18 },
+          { key: 'reference', header: 'Referencia', type: 'text', width: 18 },
           { key: 'entry_number', header: 'Comprobante', type: 'text', width: 16 },
           { key: 'account_code', header: 'Cuenta', type: 'text', width: 12 },
           { key: 'account_name', header: 'Nombre de la cuenta', type: 'text', width: 30 },
+          { key: 'cost_center', header: 'Centro de costo', type: 'text', width: 24 },
           { key: 'description', header: 'Descripción', type: 'text', width: 36 },
           { key: 'debit', header: 'Débito', type: 'currency', width: 16 },
           { key: 'credit', header: 'Crédito', type: 'currency', width: 16 },
@@ -344,6 +352,7 @@ export class ExogenousPreviewService {
       entry_number: l.entry_number,
       account_code: l.account_code,
       account_name: l.account_name,
+      cost_center: l.cost_center,
       description: l.description,
       debit: l.debit,
       credit: l.credit,

@@ -124,6 +124,7 @@ describe('ExogenousPreviewService (TF2.3)', () => {
         entry_number: 'CE-0001',
         account_code: '511025',
         account_name: 'Honorarios asesoría jurídica',
+        cost_center: 'ADM · Administrativo',
         description: 'Asiento 1',
         debit: 1_000_000,
         credit: 0,
@@ -187,6 +188,53 @@ describe('ExogenousPreviewService (TF2.3)', () => {
     const detail = wb.worksheets[1];
     // 5 líneas contables (A ×2, B, C, D) + 1 de nómina.
     expect(detail.rowCount).toBe(1 + 6);
+    // QUI-1111: columnas de conciliación (documento origen, tercero, NIT,
+    // cuenta, centro de costo, fechas y referencias).
+    expect(detail.getRow(1).values.slice(1)).toEqual([
+      'Concepto',
+      'Número de identificación',
+      'DV',
+      'Tercero',
+      'Columna',
+      'Tercero de la línea (cuantías menores)',
+      'Fuente',
+      'Fecha',
+      'Documento origen',
+      'Referencia',
+      'Comprobante',
+      'Cuenta',
+      'Nombre de la cuenta',
+      'Centro de costo',
+      'Descripción',
+      'Débito',
+      'Crédito',
+      'Valor tomado',
+    ]);
+    const a_line = detail
+      .getSheetValues()
+      .find((r: any) => Array.isArray(r) && r[2] === NIT_A && r[18] === 1_000_000);
+    expect(a_line.slice(1, 16)).toEqual([
+      '5002',
+      NIT_A,
+      a_row[5],
+      'Asesores Andinos SAS',
+      'Pago o abono en cuenta deducible',
+      '',
+      'Contabilidad',
+      '2026-03-01',
+      'Gasto',
+      'GA-1001',
+      'CE-0001',
+      '511025',
+      'Honorarios asesoría jurídica',
+      'ADM · Administrativo',
+      'Asiento 1',
+    ]);
+    // Una línea sin centro de costo (y la de nómina) deja la celda vacía.
+    const b_line = detail
+      .getSheetValues()
+      .find((r: any) => Array.isArray(r) && r[2] === NIT_B);
+    expect(b_line[14] ?? '').toBe('');
 
     const validations = wb.worksheets[2];
     expect(validations.getRow(2).values.slice(1, 3)).toEqual([
