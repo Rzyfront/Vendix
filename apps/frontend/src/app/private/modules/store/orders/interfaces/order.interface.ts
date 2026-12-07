@@ -616,6 +616,8 @@ export interface OrderItem {
    */
   sale_unit_code_snapshot?: string | null;
   sale_quantity_snapshot?: number | string | null;
+  /** QUI-1096 — unidad del precio al vender ("kg" en "$25.000/kg"). */
+  price_unit_code_snapshot?: string | null;
   item_type?: string;
   created_at: string;
   updated_at: string;

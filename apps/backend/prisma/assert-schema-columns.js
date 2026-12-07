@@ -259,6 +259,8 @@ const REQUIRED_COLUMNS = [
   // --- Incidente 14/08/2026 · el que originó este guard -------------------
   'order_items.sale_unit_code_snapshot',
   'order_items.sale_quantity_snapshot',
+  // QUI-1096 (migración 20261231190000): unidad del precio al vender.
+  'order_items.price_unit_code_snapshot',
   // QUI-1000 (migración 20261124100000): Prisma selecciona la columna en toda
   // lectura de order_items; sin ella cualquier pedido revienta con ColumnNotFound.
   'order_items.addons_consumed_at',

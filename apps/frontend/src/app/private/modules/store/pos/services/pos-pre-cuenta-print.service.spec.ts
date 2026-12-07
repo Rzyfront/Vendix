@@ -72,6 +72,22 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
     expect(qtyCells(html)).toEqual(['2 docena x']);
   });
 
+  it('QUI-1096: producto de balanza antiguo pesado 0,3 kg imprime "0,3 kg x", no "1 x"', () => {
+    const html = service.buildBody(
+      cart([
+        {
+          product: { name: 'Queso' },
+          quantity: 1,
+          is_weight_product: true,
+          weight: 0.3,
+          weight_unit: 'kg',
+          totalPrice: 7500,
+        },
+      ]),
+    );
+    expect(qtyCells(html)).toEqual(['0,3 kg x']);
+  });
+
   it('línea por unidad: "2 x", igual que antes', () => {
     const html = service.buildBody(
       cart([{ product: { name: 'Gaseosa' }, quantity: 2, totalPrice: 6000 }]),

@@ -64,6 +64,12 @@ export interface LineUnitsInput {
   units_per_package?: number | null;
   price_unit_quantity?: number | null;
   sale_unit_code?: string | null;
+  /**
+   * QUI-1096 — unidad en la que está expresado el precio ("kg" aunque la línea
+   * se pese en "g"). Viaja en el snapshot para que la reimpresión diga
+   * "$25.000/kg" igual que el tiquete original.
+   */
+  price_unit_code?: string | null;
   stock_units_per_sale_unit?: number | null;
   /**
    * QUI-1080 ronda 2 — dimensión (`units_of_measure.dimension`) de la unidad
@@ -161,6 +167,14 @@ export function isSaleUnitLine(item: LineUnitsInput): boolean {
     !!item.sale_unit_code &&
     Number(item.stock_units_per_sale_unit ?? 1) > 0
   );
+}
+
+/**
+ * QUI-1096 — línea de balanza legada (`is_weight_product`) con peso: su
+ * cantidad real es `weight` en `weight_unit`, no `quantity` (que vale 1).
+ */
+export function isLegacyWeightLine(item: LineUnitsInput): boolean {
+  return !!item.is_weight_product && (Number(item.weight ?? 0) || 0) > 0;
 }
 
 /** Dimensiones de unidad que se MIDEN (peso, longitud, volumen); `count` no. */
@@ -304,29 +318,46 @@ export function countSaleUnitsToStock(
  * `sale_quantity_snapshot`. Con eso el detalle de la orden y el ticket
  * reimpreso dicen "300 g" en vez de "300".
  *
+ * QUI-1096 — también anota `price_unit_code` (la unidad del PRECIO, "kg") para
+ * que la reimpresión diga "$25.000/kg" igual que el tiquete original. Misma
+ * regla del tiquete: en la balanza legada es `weight_unit` (o "kg"); en las
+ * demás, solo la explícita de la línea, nunca la de venta ("$25.000/g").
+ *
  * Devuelve `{}` cuando la línea no tiene unidad que anotar: el spread en el
  * payload no agrega llaves y las líneas de pieza siguen idénticas.
  */
-export function resolveSaleUnitSnapshot(
-  item: LineUnitsInput,
-): { sale_unit_code?: string; sale_quantity?: number } {
+export function resolveSaleUnitSnapshot(item: LineUnitsInput): {
+  sale_unit_code?: string;
+  sale_quantity?: number;
+  price_unit_code?: string;
+} {
   // Balanza legada: el cobro viaja con `weight` + `weight_unit` (principal);
   // el snapshot solo anota la unidad ELEGIDA para que el tiquete diga
   // "300 g" y no "0,3 kg" (PR #1062 ronda 4, punto 2).
   const weight = Number(item.weight ?? 0) || 0;
   if (item.is_weight_product && weight > 0) {
+    const priceUnit = { price_unit_code: item.weight_unit?.trim() || 'kg' };
     const chosen = item.weighed_as;
     const code = chosen?.code?.trim();
     const amount = Number(chosen?.amount);
-    if (!code || !(amount > 0)) return {};
-    return { sale_unit_code: code, sale_quantity: Number(amount.toFixed(6)) };
+    if (!code || !(amount > 0)) return priceUnit;
+    return {
+      sale_unit_code: code,
+      sale_quantity: Number(amount.toFixed(6)),
+      ...priceUnit,
+    };
   }
   const code = item.sale_unit_code?.trim();
   if (!code) return {};
   // Sin `isSaleUnitLine`: vender en gramos con stock en gramos tiene factor 1
   // y también debe quedar anotado ("300 g"). El DTO admite 6 decimales.
   const saleQuantity = Number(resolveSaleQuantity(item).toFixed(6));
-  return { sale_unit_code: code, sale_quantity: saleQuantity };
+  const priceUnitCode = item.price_unit_code?.trim();
+  return {
+    sale_unit_code: code,
+    sale_quantity: saleQuantity,
+    ...(priceUnitCode ? { price_unit_code: priceUnitCode } : {}),
+  };
 }
 
 /** "300", "2,35": separadores es-CO, hasta 3 decimales, sin ceros de relleno. */
