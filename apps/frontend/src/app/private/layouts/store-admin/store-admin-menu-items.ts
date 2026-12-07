@@ -780,6 +780,14 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         requiredFiscalScope: 'STORE',
       },
       {
+        // QUI-1113: Cartera is its own module; visibility keeps the existing
+        // `cartera_*` panel_ui keys (label map in MenuFilterService).
+        label: 'Cartera',
+        icon: 'wallet',
+        route: '/admin/cartera',
+        requiredFiscalScope: 'STORE',
+      },
+      {
         label: 'Nómina',
         icon: 'banknote',
         route: '/admin/payroll',

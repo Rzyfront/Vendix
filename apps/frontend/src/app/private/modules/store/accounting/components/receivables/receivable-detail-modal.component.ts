@@ -17,11 +17,12 @@ import {
   IconComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { ArCollectionPanelComponent } from '../collection-activities/ar-collection-panel.component';
 
 @Component({
   selector: 'vendix-receivable-detail-modal',
   standalone: true,
-  imports: [CommonModule, ModalComponent, ButtonComponent, IconComponent],
+  imports: [CommonModule, ModalComponent, ButtonComponent, IconComponent, ArCollectionPanelComponent],
   templateUrl: './receivable-detail-modal.component.html',
 })
 export class ReceivableDetailModalComponent {

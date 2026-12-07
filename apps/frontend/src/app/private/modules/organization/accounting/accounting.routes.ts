@@ -17,33 +17,6 @@ const CONFIGURATION_SUB_TABS: AccountingSubTab[] = [
   },
 ];
 
-const CARTERA_SUB_TABS: AccountingSubTab[] = [
-  {
-    id: 'dashboard',
-    label: 'Dashboard',
-    icon: 'layout-dashboard',
-    route: '/admin/accounting/cartera/dashboard',
-  },
-  {
-    id: 'receivables',
-    label: 'CxC',
-    icon: 'arrow-down-circle',
-    route: '/admin/accounting/cartera/receivables',
-  },
-  {
-    id: 'payables',
-    label: 'CxP',
-    icon: 'arrow-up-circle',
-    route: '/admin/accounting/cartera/payables',
-  },
-  {
-    id: 'aging',
-    label: 'Vencimientos',
-    icon: 'clock',
-    route: '/admin/accounting/cartera/aging',
-  },
-];
-
 const TAXES_SUB_TABS: AccountingSubTab[] = [
   {
     id: 'withholding',
@@ -148,53 +121,9 @@ export const orgAccountingRoutes: Routes = [
           },
         ],
       },
-      // Cartera — super-tab grouping dashboard + CxC + CxP + aging.
-      {
-        path: 'cartera',
-        loadComponent: () =>
-          import(
-            '../../store/accounting/components/sub-tabs-shell/sub-tabs-shell.component'
-          ).then((c) => c.AccountingSubTabsShellComponent),
-        data: {
-          subTabs: CARTERA_SUB_TABS,
-          subTabsAriaLabel: 'Gestión de cartera',
-        },
-        children: [
-          {
-            path: '',
-            redirectTo: 'dashboard',
-            pathMatch: 'full',
-          },
-          {
-            path: 'dashboard',
-            loadComponent: () =>
-              import(
-                './pages/cartera-dashboard/cartera-dashboard.component'
-              ).then((c) => c.OrgCarteraDashboardComponent),
-          },
-          {
-            path: 'receivables',
-            loadComponent: () =>
-              import('./pages/receivables/receivables.component').then(
-                (c) => c.OrgReceivablesComponent,
-              ),
-          },
-          {
-            path: 'payables',
-            loadComponent: () =>
-              import('./pages/payables/payables.component').then(
-                (c) => c.OrgPayablesComponent,
-              ),
-          },
-          {
-            path: 'aging',
-            loadComponent: () =>
-              import('./pages/aging/aging.component').then(
-                (c) => c.OrgAgingComponent,
-              ),
-          },
-        ],
-      },
+      // Cartera moved to its own module (QUI-1113): keep old links working.
+      { path: 'cartera', redirectTo: '/admin/cartera', pathMatch: 'full' },
+      { path: 'cartera/:child', redirectTo: '/admin/cartera/:child' },
       // Impuestos — super-tab grouping retenciones / exógena / ICA.
       {
         path: 'taxes',
@@ -246,17 +175,17 @@ export const orgAccountingRoutes: Routes = [
       },
       {
         path: 'receivables',
-        redirectTo: 'cartera/receivables',
+        redirectTo: '/admin/cartera/receivables',
         pathMatch: 'full',
       },
       {
         path: 'payables',
-        redirectTo: 'cartera/payables',
+        redirectTo: '/admin/cartera/payables',
         pathMatch: 'full',
       },
       {
         path: 'aging',
-        redirectTo: 'cartera/aging',
+        redirectTo: '/admin/cartera/aging',
         pathMatch: 'full',
       },
       {

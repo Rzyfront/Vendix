@@ -186,10 +186,10 @@ export const MODULE_ROUTES: Record<string, string> = {
   accounting_fiscal_periods: '/admin/accounting/fiscal-periods',
   accounting_account_mappings: '/admin/accounting/configuration/mappings',
   accounting_flows_dashboard: '/admin/accounting/configuration/flows',
-  cartera_dashboard: '/admin/accounting/cartera/dashboard',
-  cartera_receivables: '/admin/accounting/cartera/receivables',
-  cartera_payables: '/admin/accounting/cartera/payables',
-  cartera_aging: '/admin/accounting/cartera/aging',
+  cartera_dashboard: '/admin/cartera/dashboard',
+  cartera_receivables: '/admin/cartera/receivables',
+  cartera_payables: '/admin/cartera/payables',
+  cartera_aging: '/admin/cartera/aging',
   accounting_withholding_tax: '/admin/accounting/taxes/withholding',
   accounting_exogenous: '/admin/accounting/taxes/exogenous',
   taxes_ica: '/admin/accounting/taxes/ica',
@@ -365,6 +365,9 @@ export const MODULE_GATE_ROUTES: Record<string, string[]> = {
   hospitality_rooms: ['/admin/hospitality/housekeeping'],
   flows: ['/admin/workflows'],
   documents: ['/admin/documents'],
+  // QUI-1113: the Cartera shell (redirects to its dashboard) answers to the
+  // same key as its menu item; each sub-tab keeps its own `cartera_*` key.
+  cartera_dashboard: ['/admin/cartera'],
 };
 
 /**
@@ -384,6 +387,8 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   domains: ['/admin/domains'],
   settings_roles: ['/admin/roles'],
   accounting: ['/admin/accounting'],
+  // QUI-1113: Cartera is its own Fiscal module, gated by its menu key.
+  cartera_dashboard: ['/admin/cartera'],
   inventory: ['/admin/inventory'],
   inventory_stock_levels: ['/admin/inventory/stock-levels'],
   inventory_locations: ['/admin/inventory/locations'],
@@ -408,7 +413,7 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   invoicing_resolutions: ['/admin/invoicing/resolutions'],
   // QUI-680b: accounting configuration is fiscal onboarding, open on every
   // plan (since QUI-1092 no plan blocks any module); longest prefix wins over `accounting`.
-  // Journal entries, cartera, taxes and consolidation stay on `accounting`.
+  // Journal entries, taxes and consolidation stay on `accounting`.
   accounting_chart_of_accounts: ['/admin/accounting/chart-of-accounts'],
   accounting_fiscal_periods: ['/admin/accounting/fiscal-periods'],
   accounting_account_mappings: [

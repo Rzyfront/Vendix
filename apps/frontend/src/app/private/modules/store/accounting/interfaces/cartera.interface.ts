@@ -1,11 +1,80 @@
 // ===== ACCOUNTS RECEIVABLE =====
 
+/** QUI-1113 — datos del deudor para cobrar. */
+export interface ArCustomer {
+  id: number;
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  document_type?: string | null;
+  document_number?: string | null;
+  verification_digit?: string | null;
+  address?: { line: string; city: string; state_province?: string | null } | null;
+}
+
+// ===== GESTIONES DE COBRO (QUI-1113, Ley 2300) =====
+
+export type CollectionChannel = 'phone_call' | 'whatsapp' | 'sms' | 'email' | 'visit' | 'other';
+export type CollectionDirection = 'outbound' | 'inbound';
+export type CollectionResult =
+  | 'contacted'
+  | 'promise_to_pay'
+  | 'no_answer'
+  | 'message_sent'
+  | 'wrong_contact'
+  | 'refused'
+  | 'other';
+export type LegalContactReason =
+  | 'sunday'
+  | 'holiday'
+  | 'before_hours'
+  | 'after_hours'
+  | 'already_contacted_today'
+  | 'other_channel_this_week';
+
+export interface CollectionActivity {
+  id: number;
+  accounts_receivable_id: number;
+  channel: CollectionChannel;
+  direction: CollectionDirection;
+  result: CollectionResult;
+  notes?: string | null;
+  promise_date?: string | null;
+  promise_amount?: number | string | null;
+  contacted_at: string;
+  outside_legal_window: boolean;
+  legal_window_reason?: LegalContactReason | null;
+  created_by?: { id: number; name: string } | null;
+  created_at: string;
+}
+
+export interface CustomerContactPolicy {
+  window: { allowed: boolean; reason: LegalContactReason | null; next_allowed_at: string };
+  contacted_today: boolean;
+  week_channels: CollectionChannel[];
+}
+
+export interface CollectionActivitiesResponse {
+  activities: CollectionActivity[];
+  contact_policy: CustomerContactPolicy;
+}
+
+export interface CreateCollectionActivityDto {
+  channel: CollectionChannel;
+  direction?: CollectionDirection;
+  result: CollectionResult;
+  notes?: string;
+  contacted_at?: string;
+  promise_date?: string;
+  promise_amount?: number;
+}
+
 export interface AccountReceivable {
   id: number;
   store_id: number;
   organization_id: number;
   customer_id: number;
-  customer?: { id: number; name: string; email?: string; phone?: string };
+  customer?: ArCustomer | null;
   source_type: string;
   source_id: number;
   document_number?: string;
@@ -217,4 +286,28 @@ export interface PaginatedResponse<T> {
     limit: number;
     totalPages: number;
   };
+}
+
+// ===== ARCHIVO BANCARIO CxP (QUI-1113) =====
+
+export interface ApBankExportResult {
+  filename: string;
+  content: string;
+  count: number;
+  total_amount: number;
+  batch_reference: string;
+  items: {
+    accounts_payable_id: number;
+    supplier_name: string;
+    document_number: string | null;
+    amount: number;
+    reference: string;
+  }[];
+  skipped: {
+    accounts_payable_id: number;
+    supplier_name: string;
+    document_number: string | null;
+    amount: number;
+    reason: 'missing_bank_account';
+  }[];
 }

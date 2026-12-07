@@ -19,6 +19,7 @@ import { OrgAccountsReceivableService } from './org-accounts-receivable.service'
 import { ArQueryDto } from '../../store/accounts-receivable/dto/ar-query.dto';
 import { RegisterArPaymentDto } from '../../store/accounts-receivable/dto/register-ar-payment.dto';
 import { CreatePaymentAgreementDto } from '../../store/accounts-receivable/dto/create-payment-agreement.dto';
+import { CreateCollectionActivityDto } from '../../store/accounts-receivable/dto/create-collection-activity.dto';
 
 /**
  * Org-native accounts-receivable (cartera CxC) controller. Mirrors
@@ -140,6 +141,36 @@ export class OrgAccountsReceivableController {
       store_id,
     );
     return this.responseService.success(result, 'Pago registrado exitosamente');
+  }
+
+  // ─── COLLECTION ACTIVITIES (QUI-1113) ──────────────────────
+  @Get(':id/collection-activities')
+  @Permissions('organization:accounts_receivable:read')
+  async listCollectionActivities(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const result = await this.ar.listCollectionActivities(id, store_id);
+    return this.responseService.success(result);
+  }
+
+  @Post(':id/collection-activities')
+  @Permissions('organization:accounts_receivable:collection')
+  async createCollectionActivity(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateCollectionActivityDto,
+    @Req() req: any,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const result = await this.ar.createCollectionActivity(
+      id,
+      dto,
+      req.user.id,
+      store_id,
+    );
+    return this.responseService.success(result, 'Gestión de cobro registrada');
   }
 
   // ─── CREATE PAYMENT AGREEMENT ──────────────────────────────

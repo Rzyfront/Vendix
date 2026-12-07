@@ -1123,6 +1123,14 @@ export const storeAdminRoutes: Routes = [
             (m) => m.accountingRoutes,
           ),
       },
+      // Cartera Routes (own Finanzas module; formerly accounting/cartera)
+      {
+        path: 'cartera',
+        loadChildren: () =>
+          import('../../private/modules/store/cartera/cartera.routes').then(
+            (m) => m.carteraRoutes,
+          ),
+      },
       // Payroll Routes
       {
         path: 'payroll',

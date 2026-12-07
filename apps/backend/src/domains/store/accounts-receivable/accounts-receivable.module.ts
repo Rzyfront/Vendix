@@ -4,6 +4,7 @@ import { AccountsReceivableService } from './accounts-receivable.service';
 import { ArAgingService } from './services/ar-aging.service';
 import { ArCollectionService } from './services/ar-collection.service';
 import { PaymentAgreementService } from './services/payment-agreement.service';
+import { ArCollectionActivityService } from './services/ar-collection-activity.service';
 import { ArEventsListener } from './listeners/ar-events.listener';
 import { CreditInstallmentRemindersJob } from './jobs/credit-installment-reminders.job';
 import { CreditInstallmentReminderEmailListener } from './listeners/credit-installment-reminder-email.listener';
@@ -48,11 +49,12 @@ import {
     ArAgingService,
     ArCollectionService,
     PaymentAgreementService,
+    ArCollectionActivityService,
     ArEventsListener,
     CreditInstallmentRemindersJob,
     CreditInstallmentReminderEmailListener,
   ],
-  exports: [AccountsReceivableService],
+  exports: [AccountsReceivableService, ArCollectionActivityService],
 })
 export class AccountsReceivableModule implements OnModuleInit {
   constructor(

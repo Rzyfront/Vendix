@@ -72,6 +72,7 @@
           [filterValues]="filter_values()"
           [actions]="dropdown_actions"
           [isLoading]="is_loading()"
+          (actionClick)="onDropdownAction($event)"
           (filterChange)="onFilterChange($event)"
           (clearAllFilters)="onClearFilters()"
         ></app-options-dropdown>
