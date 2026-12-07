@@ -195,6 +195,76 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       expect(payload.establishment_store_ids).toEqual([12]);
     });
 
+    describe('QUI-1141 · renovación', () => {
+      const exhausted = {
+        ...base,
+        id: 7,
+        prefix: 'FE',
+        current_number: 1000,
+        establishment_store_ids: [11, 12],
+        establishments: [{ store_name: 'Tienda Norte' }, { store_name: 'Tienda Sur' }],
+      };
+
+      it('al crear propone la resolución agotada y sus mismas tiendas; el alta las envía', () => {
+        const { cmp, service } = setup();
+        service.createResolution.and.returnValue(of({ success: true, data: {} } as any));
+        cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
+        cmp.openCreateModal();
+
+        expect(cmp.showRenewalField()).toBeTrue();
+        expect(cmp.replacesControl.value).toBe(7);
+        expect(cmp.establishmentControl.value).toEqual([11, 12]);
+
+        cmp.resolutionForm.patchValue({
+          resolution_number: '18764000009999',
+          prefix: 'FE2',
+          range_from: 1,
+          range_to: 5000,
+          resolution_date: '2026-12-01',
+          valid_from: '2026-12-01',
+          valid_to: '2028-12-01',
+        });
+        cmp.submitResolution();
+        const payload = service.createResolution.calls.mostRecent().args[0] as any;
+        expect(payload.establishment_store_ids).toEqual([11, 12]);
+      });
+
+      it('elegir «Ninguna» deja la resolución nueva sin tiendas', () => {
+        const { cmp } = setup();
+        cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
+        cmp.openCreateModal();
+        cmp.replacesControl.setValue(0);
+        expect(cmp.establishmentControl.value).toEqual([]);
+      });
+
+      it('una resolución vigente no se propone sola', () => {
+        const { cmp } = setup();
+        cmp.rows.set([
+          { ...exhausted, current_number: 10, valid_to: '2099-01-01T00:00:00.000Z' },
+        ] as unknown as OrgResolutionRow[]);
+        cmp.openCreateModal();
+        expect(cmp.showRenewalField()).toBeTrue();
+        expect(cmp.replacesControl.value).toBe(0);
+        expect(cmp.establishmentControl.value).toEqual([]);
+      });
+
+      it('al editar no se ofrece reemplazo ni se tocan las tiendas', () => {
+        const { cmp } = setup();
+        cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
+        cmp.openEditModal({ ...exhausted, id: 8, prefix: 'TB', current_number: 0, establishment_store_ids: [12] } as unknown as OrgResolutionRow);
+        expect(cmp.showRenewalField()).toBeFalse();
+        expect(cmp.establishmentControl.value).toEqual([12]);
+      });
+
+      it('el enlace del bloqueo manda sobre la renovación propuesta', () => {
+        const { cmp } = setup();
+        cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
+        cmp.openCreateFromLink('sales_invoice', '13');
+        expect(cmp.replacesControl.value).toBe(0);
+        expect(cmp.establishmentControl.value).toEqual([13]);
+      });
+    });
+
     it('P1-2 · el enlace del bloqueo abre el alta de una resolución nueva con la tienda marcada', () => {
       const { cmp, service } = setup();
       cmp.openCreateFromLink('sales_invoice', '12');
