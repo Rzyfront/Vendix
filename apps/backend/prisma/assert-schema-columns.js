@@ -46,7 +46,7 @@ const REQUIRED_COLUMNS = [
   'crm_campaigns.is_prepared',
   'crm_campaigns.launched_from_id',
   'crm_campaigns.segment_ids',
-  // --- Biblioteca de plantillas de correo (QUI-1131, 20270225090000 y 20270225090100) ---
+  // --- Biblioteca de plantillas de correo (QUI-1131, 20270226090000 y 20270226090100) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, la
   // pantalla de plantillas de correo da 500.
   'email_templates.kind',
