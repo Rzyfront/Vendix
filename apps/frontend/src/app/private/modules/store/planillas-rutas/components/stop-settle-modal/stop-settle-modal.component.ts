@@ -145,6 +145,7 @@ import {
             [items]="noteItems()"
             [pendingAmount]="pending()"
             [isPrepaid]="isPrepaid()"
+            [isCredit]="isCredit()"
             (valueChange)="partialValue.set($event)"
           ></app-partial-delivery-editor>
         }
@@ -318,6 +319,11 @@ export class StopSettleModalComponent implements OnInit {
    * the balance stays in accounts receivable. Needs `order.payment_form` and
    * `order.credit_type` on the stop's dispatch note.
    */
+  /** Credit sale (payment_form '2'): a partial delivery collects the whole order. */
+  readonly isCredit = computed(
+    () => this.stop()?.dispatch_note?.order?.payment_form === '2',
+  );
+
   readonly isInstallments = computed(() => {
     const order = this.stop()?.dispatch_note?.order;
     return order?.payment_form === '2' && order?.credit_type === 'installments';

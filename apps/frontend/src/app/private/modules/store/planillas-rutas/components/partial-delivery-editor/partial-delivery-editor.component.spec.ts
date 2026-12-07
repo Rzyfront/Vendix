@@ -142,4 +142,36 @@ describe('PartialDeliveryEditorComponent', () => {
     expect(emitted.length).toBeGreaterThan(0);
     expect(emitted[emitted.length - 1].partial_items.length).toBe(1);
   });
+
+  it('venta a crédito: no ofrece «solo lo entregado» y recauda el total (revisión ronda 2, P1-1)', async () => {
+    create();
+    fixture.componentRef.setInput('isCredit', true);
+    component.setLine(1, { qty: 1 });
+    component.mode.set('delivered_only');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('[data-testid="mode_delivered_only"]')).toBeNull();
+    expect(el.querySelector('[data-testid="credit_full_only"]')).not.toBeNull();
+    expect(component.value().partial_collection_mode).toBe('full');
+    expect(component.value().expected_amount).toBe(130000);
+  });
+
+  it('anticipo mayor que lo entregado: avisa el saldo a favor del cliente (P2-2)', async () => {
+    // Pendiente 30000, no entregado 50000 → recaudo 0 y 20000 a favor.
+    create(false, 30000);
+    component.setLine(1, { qty: 1 });
+    component.mode.set('delivered_only');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(component.value().expected_amount).toBe(0);
+    expect(component.customerCredit()).toBe(20000);
+    const warn = fixture.nativeElement.querySelector('[data-testid="customer_credit_warning"]');
+    expect(warn?.textContent).toContain('$20000');
+
+    component.mode.set('full');
+    expect(component.customerCredit()).toBe(0);
+  });
 });

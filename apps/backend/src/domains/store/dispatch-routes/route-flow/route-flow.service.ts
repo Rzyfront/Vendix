@@ -1247,6 +1247,19 @@ export class RouteFlowService {
         'Elige el recaudo de la entrega parcial: total de la orden o solo lo entregado.',
       );
     }
+    // A credit sale (payment_form '2') already booked the receivable and the
+    // revenue for the whole order: 'delivered_only' would lower what is
+    // collected while the cartera keeps charging the undelivered value. Until
+    // the receivable adjustment exists, credit partials collect the full order
+    // (the replacement of phase 2 covers the customer).
+    const isCreditOrder =
+      (stop.dispatch_note?.order as { payment_form?: string | null } | null | undefined)
+        ?.payment_form === '2';
+    if (!stopIsPrepaid && isCreditOrder && collection_mode === 'delivered_only') {
+      throw this.partialInvalid(
+        'En una venta a crédito la entrega parcial recauda el total de la orden: «Recaudar solo lo entregado» no aplica porque la cartera del cliente mantiene la deuda completa.',
+      );
+    }
 
     const reasons = lines.map((l) => l.reason);
     const return_reason: dispatch_note_reason_enum = reasons.includes('damaged')

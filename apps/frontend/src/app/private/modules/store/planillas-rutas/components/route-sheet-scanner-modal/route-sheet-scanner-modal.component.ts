@@ -446,6 +446,7 @@ interface EditableStopDecision {
                           [items]="itemsFor(stop)"
                           [pendingAmount]="stop.pending_amount"
                           [isPrepaid]="stop.is_prepaid"
+                          [isCredit]="isCreditStop(stop)"
                           (valueChange)="updatePartial(i, $event)"
                         ></app-partial-delivery-editor>
                       } @else {
@@ -793,6 +794,12 @@ export class RouteSheetScannerModalComponent {
   }
 
   /** Dispatch-note lines of the stop (from the route the modal received). */
+  /** Credit sale (order payment_form '2'): a partial collects the whole order. */
+  isCreditStop(stop: EditableStopDecision): boolean {
+    const found = this.route()?.stops?.find((st) => st.id === stop.stop_id);
+    return found?.dispatch_note?.order?.payment_form === '2';
+  }
+
   itemsFor(stop: EditableStopDecision): DispatchNoteItemSummary[] {
     const found = this.route()?.stops?.find((st) => st.id === stop.stop_id);
     return found?.dispatch_note?.dispatch_note_items ?? [];

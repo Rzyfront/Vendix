@@ -384,6 +384,79 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
         await settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' });
         expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
       });
+
+      // A credit sale already booked receivable + revenue for the whole order.
+      const creditStop = (credit_type: string | null) =>
+        buildStop({
+          dispatch_note: buildNote({
+            order_id: 3000,
+            sales_order_id: null,
+            sales_order: null,
+            order: {
+              remaining_balance: new Prisma.Decimal(200),
+              payment_form: '2',
+              credit_type,
+            },
+          }),
+        });
+
+      it.each([['free'], [null], ['installments']])(
+        "a credit sale (credit_type %s) rejects 'delivered_only' and writes nothing (review round 2, P1-1)",
+        async (creditType) => {
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(creditStop(creditType));
+          await expect(
+            settle(
+              partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 150 }),
+            ),
+          ).rejects.toMatchObject({
+            errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID',
+            message: expect.stringContaining('venta a crédito'),
+          });
+          expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+          expect(prismaMock.dispatch_notes.create).not.toHaveBeenCalled();
+          expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+          expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+        },
+      );
+
+      it("a credit sale with 'full' settles the partial and leaves the receivable whole", async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(creditStop('free'));
+        await settle(partialDto());
+        expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ status: 'partial', partial_collection_mode: 'full' }),
+          }),
+        );
+        expect(prismaMock.dispatch_notes.create).toHaveBeenCalledTimes(1);
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+      });
+
+      it("an advance above the delivered value: 'delivered_only' expects 0 and writes off the undelivered value (capped by the order flow) (review P2-2)", async () => {
+        // Order 200 with 170 already paid: pending 30 < undelivered 50.
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+          buildStop({
+            dispatch_note: buildNote({
+              order_id: 3000,
+              sales_order_id: null,
+              sales_order: null,
+              order: {
+                remaining_balance: new Prisma.Decimal(30),
+                payment_form: '1',
+                credit_type: null,
+              },
+            }),
+          }),
+        );
+        await expect(
+          settle(partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 30 })),
+        ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+        await settle(partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 0 }));
+        expect(orderFlowMock.writeOffUndeliveredBalanceInTx).toHaveBeenCalledWith(
+          prismaMock,
+          expect.objectContaining({ orderId: 3000, amount: 50 }),
+        );
+        expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+      });
     });
 
     it("'delivered_only' rounds per line in integer cents, same formula as the frontend editor", async () => {

@@ -191,7 +191,7 @@ const fromCents = (c: number): number => c / 100;
               type="radio"
               [name]="radioGroup"
               value="full"
-              [checked]="mode() === 'full'"
+              [checked]="effectiveMode() === 'full'"
               (change)="mode.set('full')"
               data-testid="mode_full"
               class="mt-0.5 h-4 w-4 text-primary-600"
@@ -200,20 +200,34 @@ const fromCents = (c: number): number => c / 100;
               Recaudar total de la orden ({{ pendingNum() | currency }})
             </span>
           </label>
-          <label class="flex items-start gap-2 cursor-pointer select-none">
-            <input
-              type="radio"
-              [name]="radioGroup"
-              value="delivered_only"
-              [checked]="mode() === 'delivered_only'"
-              (change)="mode.set('delivered_only')"
-              data-testid="mode_delivered_only"
-              class="mt-0.5 h-4 w-4 text-primary-600"
-            />
-            <span class="text-sm text-text-primary">
-              Recaudar solo lo entregado ({{ deliveredOnlyAmount() | currency }})
-            </span>
-          </label>
+          @if (isCredit()) {
+            <p class="text-xs text-text-secondary" data-testid="credit_full_only">
+              Venta a crédito: se recauda el total de la orden. «Recaudar solo lo
+              entregado» no aplica porque la cartera del cliente mantiene la deuda completa.
+            </p>
+          } @else {
+            <label class="flex items-start gap-2 cursor-pointer select-none">
+              <input
+                type="radio"
+                [name]="radioGroup"
+                value="delivered_only"
+                [checked]="mode() === 'delivered_only'"
+                (change)="mode.set('delivered_only')"
+                data-testid="mode_delivered_only"
+                class="mt-0.5 h-4 w-4 text-primary-600"
+              />
+              <span class="text-sm text-text-primary">
+                Recaudar solo lo entregado ({{ deliveredOnlyAmount() | currency }})
+              </span>
+            </label>
+          }
+          @if (customerCredit() > 0) {
+            <p class="text-xs text-amber-700" data-testid="customer_credit_warning">
+              El cliente ya pagó más de lo entregado: le quedan
+              {{ customerCredit() | currency }} a favor. Vendix no los registra
+              automáticamente; gestiona la devolución o el saldo a favor aparte.
+            </p>
+          }
         }
       </div>
     </div>
@@ -224,6 +238,12 @@ export class PartialDeliveryEditorComponent {
   /** What is still owed on the stop (backend `pending_amount`). */
   readonly pendingAmount = input<number>(0);
   readonly isPrepaid = input<boolean>(false);
+  /**
+   * Credit sale (order `payment_form` '2'): the receivable already holds the
+   * whole order, so only 'full' is offered (the backend rejects
+   * 'delivered_only' for credit).
+   */
+  readonly isCredit = input<boolean>(false);
 
   readonly valueChange = output<PartialDeliveryValue>();
 
@@ -277,9 +297,25 @@ export class PartialDeliveryEditorComponent {
     fromCents(Math.max(0, toCents(this.pendingNum()) - toCents(this.undeliveredAmount()))),
   );
 
+  /** Collection mode actually applied: 'full' for prepaid and credit stops. */
+  readonly effectiveMode = computed<PartialCollectionMode>(() =>
+    this.isPrepaid() || this.isCredit() ? 'full' : this.mode(),
+  );
+
   readonly expectedAmount = computed(() => {
     if (this.isPrepaid()) return 0;
-    return this.mode() === 'full' ? this.pendingNum() : this.deliveredOnlyAmount();
+    return this.effectiveMode() === 'full' ? this.pendingNum() : this.deliveredOnlyAmount();
+  });
+
+  /**
+   * 'delivered_only' when the advance already exceeds the delivered value:
+   * what the customer paid beyond it (not recorded automatically).
+   */
+  readonly customerCredit = computed(() => {
+    if (this.effectiveMode() !== 'delivered_only') return 0;
+    return fromCents(
+      Math.max(0, toCents(this.undeliveredAmount()) - toCents(this.pendingNum())),
+    );
   });
 
   readonly errors = computed<string[]>(() => {
@@ -323,7 +359,7 @@ export class PartialDeliveryEditorComponent {
     }
     return {
       partial_items,
-      partial_collection_mode: this.isPrepaid() ? 'full' : this.mode(),
+      partial_collection_mode: this.effectiveMode(),
       undelivered_amount: this.undeliveredAmount(),
       expected_amount: this.expectedAmount(),
       valid: this.errors().length === 0,
