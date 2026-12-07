@@ -24,7 +24,7 @@ import { AccessGateService } from '../../../../core/services/access-gate.service
  * Accounting module shell. Owns a persistent sticky-header with 11 single-purpose
  * tabs under one `<router-outlet>`. Grouped functions live in super-tabs with
  * internal sub-navigation (see `AccountingSubTabsShellComponent`):
- * Configuración (mapeos + flujos), Cartera (dashboard + CxC + CxP + vencimientos)
+ * Configuración (mapeos + flujos),
  * and Impuestos (retenciones / exógena / tarifas ICA — lazy sub-modules mounted
  * as children in `accounting.routes.ts`). Navigating between tabs keeps this
  * header mounted; legacy flat routes redirect to the new nested paths.
@@ -195,13 +195,6 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
     shortLabel: 'Config.',
     icon: 'settings',
     route: '/admin/accounting/configuration',
-  },
-  {
-    id: 'cartera',
-    label: 'Cartera',
-    shortLabel: 'Cartera',
-    icon: 'wallet',
-    route: '/admin/accounting/cartera',
   },
   {
     id: 'taxes',

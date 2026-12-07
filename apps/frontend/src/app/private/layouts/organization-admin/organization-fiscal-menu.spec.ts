@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { Route, Router } from '@angular/router';
 import { BehaviorSubject, firstValueFrom, of, take } from 'rxjs';
 
 import { ORG_FISCAL_MENU_CHILDREN } from './organization-admin-layout.component';
@@ -39,6 +39,7 @@ const F6_LABELS = [
   'Facturación',
   'Impuestos',
   'Contabilidad',
+  'Cartera',
   'Nómina',
   'Asistente fiscal',
 ];
@@ -128,6 +129,8 @@ const ORG_FISCAL_PERMISSIONS = [
   'organization:accounting:journal_entries:read',
   'organization:accounting:fiscal_periods:read',
   'organization:accounting:account_mappings:read',
+  'organization:accounts_receivable:read',
+  'organization:accounts_payable:read',
   'organization:payroll:read',
   'organization:payroll:settings:read',
   'organization:payroll:reports:read',
@@ -179,7 +182,7 @@ const FISCAL_SUPERVISOR_KEYS = [
 ];
 
 /** default-panel-ui.service.ts ORG_ADMIN keys relevant to the fiscal group. */
-const OWNER_KEYS = ['dashboard', 'invoicing', 'accounting', 'payroll', 'fiscal_operations', 'taxes', 'settings'];
+const OWNER_KEYS = ['dashboard', 'invoicing', 'accounting', 'cartera_dashboard', 'payroll', 'fiscal_operations', 'taxes', 'settings'];
 
 interface RoleCase {
   name: string;
@@ -375,7 +378,7 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
     return (result.find((item) => item.label === 'Fiscal')?.children ?? []).map((item) => item.label);
   };
 
-  it('F6-R1: ORGANIZATION + áreas INACTIVE → los 6 ítems, sin candados, en este orden', async () => {
+  it('F6-R1: ORGANIZATION + áreas INACTIVE → los 7 ítems, sin candados, en este orden', async () => {
     setOrg('ORGANIZATION', fiscalStatus({}));
     expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).toEqual(F6_LABELS);
   });
@@ -393,12 +396,13 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
       '/admin/invoicing',
       '/admin/taxes',
       '/admin/accounting',
+      '/admin/cartera',
       '/admin/payroll',
       '/admin/fiscal/wizard',
     ]);
   });
 
-  it('F6-R1/F6-R2: el owner ve los 6 en cualquier estado del asistente, en ORGANIZATION y en STORE', async () => {
+  it('F6-R1/F6-R2: el owner ve los 7 en cualquier estado del asistente, en ORGANIZATION y en STORE', async () => {
     for (const scope of ['ORGANIZATION', 'STORE'] as const) {
       for (const state of STATES) {
         setOrg(scope, state.block());
@@ -460,6 +464,26 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
       'Contabilidad',
       'Nómina',
     ]);
+  });
+
+  it('QUI-1113: Cartera es un módulo propio del grupo Fiscal con las claves cartera_* y permisos de CxC/CxP', () => {
+    const cartera = ORG_FISCAL_MENU_CHILDREN.find((item) => item.label === 'Cartera');
+    expect(cartera?.route).toBe('/admin/cartera');
+    expect(cartera?.panelUiKey).toBe('cartera_dashboard');
+    expect(cartera?.permissionAnyOf).toEqual([
+      'organization:accounts_receivable:read',
+      'organization:accounts_payable:read',
+    ]);
+  });
+
+  it('QUI-1113: los enlaces viejos de accounting/cartera redirigen a /admin/cartera', async () => {
+    const adminChildren = orgAdminRoutes.find((route) => route.path === 'admin')?.children ?? [];
+    const accounting = adminChildren.find((route) => route.path === 'accounting');
+    const children = (await accounting?.loadChildren?.()) as Route[];
+    const root = children.find((route) => route.path === '')?.children ?? [];
+    expect(root.find((r) => r.path === 'cartera')?.redirectTo).toBe('/admin/cartera');
+    expect(root.find((r) => r.path === 'cartera/:child')?.redirectTo).toBe('/admin/cartera/:child');
+    expect(root.some((r) => r.path === 'cartera' && r.children)).toBeFalse();
   });
 
   it('F6-R9 (R10 · DT-58): el panel de la organización no ofrece Vex fiscal (ni menú ni ruta)', () => {

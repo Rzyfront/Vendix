@@ -131,6 +131,14 @@ export const orgAdminRoutes: Routes = [
             (m) => m.orgAccountingRoutes,
           ),
       },
+      // Cartera Routes — own Fiscal-group module (formerly accounting/cartera)
+      {
+        path: 'cartera',
+        loadChildren: () =>
+          import('../../private/modules/organization/cartera/cartera.routes').then(
+            (m) => m.orgCarteraRoutes,
+          ),
+      },
       // Inventory Routes — ORG_ADMIN consolidated read-only views
       {
         path: 'inventory',

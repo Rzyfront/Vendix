@@ -121,6 +121,17 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     ],
   },
   {
+    label: 'Cartera',
+    icon: 'wallet',
+    route: '/admin/cartera',
+    panelUiKey: 'cartera_dashboard',
+    accessAuditOnly: true,
+    permissionAnyOf: [
+      'organization:accounts_receivable:read',
+      'organization:accounts_payable:read',
+    ],
+  },
+  {
     label: 'Nómina',
     icon: 'banknote',
     route: '/admin/payroll',
