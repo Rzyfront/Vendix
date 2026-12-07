@@ -70,7 +70,7 @@ export interface StationRules {
 
 /** Keys of the station-type template (S2); every one is optional. */
 export type StationTypeRulesBody = Partial<Omit<StationRules, 'open_end_block_minutes' | 'reservation_fee_tax_category_id' | 'inherits_type_rules'>> &
-  Partial<Pick<StationRentalRules, 'pricing_mode' | 'rental_billing_mode' | 'rental_charge_timing' | 'booking_prepay_mode' | 'booking_prepay_percent' | 'booking_prepay_amount'>>;
+  Partial<Pick<StationRentalRules, 'pricing_mode' | 'rental_billing_mode' | 'rental_charge_timing' | 'rental_at_start_same_account' | 'booking_prepay_mode' | 'booking_prepay_percent' | 'booking_prepay_amount'>>;
 
 export interface StationTypeRules {
   station_type: string;
@@ -128,6 +128,8 @@ export interface StationRentalRules {
   rental_block_unit: RentalBlockUnit;
   rental_billing_mode: RentalBillingMode;
   rental_charge_timing: RentalChargeTiming;
+  /** «Al abrir»: true = the rental goes on the same account; false = its own rental order (stations created before). */
+  rental_at_start_same_account: boolean;
   booking_prepay_mode: BookingPrepayMode;
   /** Partial mode takes exactly one of percent or amount; none/full send both null. */
   booking_prepay_percent: number | null;
@@ -313,6 +315,7 @@ export interface ServiceStation {
   rental_block_unit?: RentalBlockUnit;
   rental_billing_mode?: RentalBillingMode;
   rental_charge_timing?: RentalChargeTiming;
+  rental_at_start_same_account?: boolean;
   booking_prepay_mode?: BookingPrepayMode;
   booking_prepay_percent?: number | string | null;
   booking_prepay_amount?: number | string | null;

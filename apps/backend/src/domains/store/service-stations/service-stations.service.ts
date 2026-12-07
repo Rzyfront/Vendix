@@ -260,6 +260,9 @@ export class ServiceStationsService {
           service_optional: dto.service_optional ?? false,
           provider_optional: dto.provider_optional ?? false,
           inherits_type_rules: dto.inherits_type_rules ?? false,
+          // P2-1: a new station charged «al abrir» bills the rental on the same account; stations
+          // created before keep their separate rental order until the store changes it.
+          rental_at_start_same_account: true,
           ...this.depositRulesData(dto),
           // A new station books free-length by default; an explicit value wins.
           booking_duration_mode: dto.booking_duration_mode ?? 'free',
@@ -359,7 +362,9 @@ export class ServiceStationsService {
   private depositRulesData(dto: Partial<StationDepositRulesDto>) {
     return {
       ...(dto.deposit_policy !== undefined && { deposit_policy: dto.deposit_policy }),
-      ...(dto.deposit_policy === 'none'
+      // P2-3: a percent minimum keeps a floor only when the request sends one, so a stale fixed
+      // amount never becomes a silent floor (API, template copied to its heirs).
+      ...(dto.deposit_policy === 'none' || (dto.deposit_amount_mode === 'percent' && dto.deposit_amount === undefined)
         ? { deposit_amount: null }
         : dto.deposit_amount !== undefined && { deposit_amount: dto.deposit_amount }),
       ...(dto.deposit_amount_mode !== undefined && { deposit_amount_mode: dto.deposit_amount_mode }),
@@ -384,6 +389,7 @@ export class ServiceStationsService {
       ...(dto.rental_block_unit !== undefined && { rental_block_unit: dto.rental_block_unit }),
       ...(dto.rental_billing_mode !== undefined && { rental_billing_mode: dto.rental_billing_mode }),
       ...(dto.rental_charge_timing !== undefined && { rental_charge_timing: dto.rental_charge_timing }),
+      ...(dto.rental_at_start_same_account !== undefined && { rental_at_start_same_account: dto.rental_at_start_same_account }),
       ...this.prepayData(dto),
     };
   }

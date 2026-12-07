@@ -5,6 +5,7 @@ import {
   InputComponent,
   SelectorComponent,
   SelectorOption,
+  ToggleComponent,
 } from '../../../../../../../shared/components';
 import {
   BookingPrepayMode,
@@ -26,6 +27,7 @@ export const DEFAULT_RENTAL_RULES: StationRentalRules = {
   rental_block_unit: 'hour',
   rental_billing_mode: 'elapsed',
   rental_charge_timing: 'at_end',
+  rental_at_start_same_account: true,
   booking_prepay_mode: 'none',
   booking_prepay_percent: null,
   booking_prepay_amount: null,
@@ -55,6 +57,7 @@ export function stationRentalFrom(station: StationRentalSource | null | undefine
     pricing_mode: station?.pricing_mode ?? DEFAULT_RENTAL_RULES.pricing_mode,
     rental_billing_mode: station?.rental_billing_mode ?? DEFAULT_RENTAL_RULES.rental_billing_mode,
     rental_charge_timing: station?.rental_charge_timing ?? DEFAULT_RENTAL_RULES.rental_charge_timing,
+    rental_at_start_same_account: station?.rental_at_start_same_account ?? DEFAULT_RENTAL_RULES.rental_at_start_same_account,
     booking_prepay_mode: station?.booking_prepay_mode ?? DEFAULT_RENTAL_RULES.booking_prepay_mode,
     booking_prepay_percent: toNullableNumber(station?.booking_prepay_percent),
     booking_prepay_amount: toNullableNumber(station?.booking_prepay_amount),
@@ -137,7 +140,7 @@ export function formatBlock(minutes: number, unit: RentalBlockUnit): string {
 @Component({
   selector: 'app-station-rental-form',
   standalone: true,
-  imports: [FormsModule, InputComponent, SelectorComponent, IconComponent],
+  imports: [FormsModule, InputComponent, SelectorComponent, IconComponent, ToggleComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: '../station-form-section.scss',
   template: `
@@ -201,6 +204,24 @@ export function formatBlock(minutes: number, unit: RentalBlockUnit): string {
             (ngModelChange)="patch({ rental_charge_timing: $event })"
           />
         </div>
+
+        @if (value().rental_charge_timing === 'at_start') {
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <span class="text-xs font-bold text-[var(--color-text-primary)]">Alquiler en la misma cuenta</span>
+              <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">
+                Encendido, el alquiler entra en la cuenta de la atención junto con los consumos. Apagado, se cobra en una
+                orden aparte con «Cobrar alquiler», como hasta ahora.
+              </p>
+            </div>
+            <app-toggle
+              [checked]="value().rental_at_start_same_account"
+              [disabled]="locked()"
+              ariaLabel="Cobrar el alquiler en la misma cuenta de la atención"
+              (changed)="patch({ rental_at_start_same_account: $event })"
+            />
+          </div>
+        }
 
         @if (suggestPlanned()) {
           <p

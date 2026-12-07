@@ -423,6 +423,24 @@ describe('ServiceStationsService — reglas de anticipo (S1)', () => {
     expect(data.rental_tax_is_inclusive).toBe(true);
   });
 
+  it('P2-1: una estación nueva cobra «al abrir» en la misma cuenta; la tienda puede pedir la orden aparte', async () => {
+    await run(() => service.create({ name: 'Cava 4', intake_template_id: 5 } as any));
+    expect(prisma.service_stations.create.mock.calls[0][0].data.rental_at_start_same_account).toBe(true);
+    await run(() => service.create({ name: 'Cava 5', intake_template_id: 5, rental_at_start_same_account: false } as any));
+    expect(prisma.service_stations.create.mock.calls[1][0].data.rental_at_start_same_account).toBe(false);
+  });
+
+  it('P2-1: editar otra regla no toca «al abrir en la misma cuenta» de una estación existente', async () => {
+    await run(() => service.update(2, { hold_minutes: 30 } as any));
+    expect(prisma.service_stations.updateMany.mock.calls[0][0].data).not.toHaveProperty('rental_at_start_same_account');
+  });
+
+  it('P2-3: pasar a porcentaje por API sin piso borra el monto fijo anterior', async () => {
+    current = { ...current, deposit_policy: 'required', deposit_amount: 400000, deposit_amount_mode: 'fixed' };
+    await run(() => service.update(2, { deposit_amount_mode: 'percent', deposit_percent: 20 } as any));
+    expect(prisma.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ deposit_amount_mode: 'percent', deposit_percent: 20, deposit_amount: null });
+  });
+
   it('create con anticipo "ninguno" no guarda monto', async () => {
     await run(() => service.create({ name: 'Cava 3', intake_template_id: 5, deposit_policy: 'none', deposit_amount: 1000 } as any));
     expect(prisma.service_stations.create.mock.calls[0][0].data.deposit_amount).toBeNull();
@@ -684,6 +702,21 @@ describe('ServiceStationsService — paquete estaciones: reglas por tipo y campo
       'Indica el tipo de cobro para reservar junto con su porcentaje o monto.',
     );
     expect(tx.service_stations.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('P2-3: una plantilla en porcentaje sin piso deja las herederas sin piso fijo (no queda el monto anterior en silencio)', async () => {
+    await run(() => service.saveTypeRules('cava', { rules: { deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 30 } } as any));
+    expect(tx.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ deposit_amount_mode: 'percent', deposit_percent: 30, deposit_amount: null });
+  });
+
+  it('P2-3: una plantilla en porcentaje con piso explícito lo conserva', async () => {
+    await run(() => service.saveTypeRules('cava', { rules: { deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: 30, deposit_amount: 50000 } } as any));
+    expect(tx.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ deposit_amount_mode: 'percent', deposit_percent: 30, deposit_amount: 50000 });
+  });
+
+  it('P2-1: la plantilla puede llevar «al abrir en la misma cuenta» a sus herederas', async () => {
+    await run(() => service.saveTypeRules('cava', { rules: { rental_charge_timing: 'at_start', rental_at_start_same_account: false } } as any));
+    expect(tx.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ rental_charge_timing: 'at_start', rental_at_start_same_account: false });
   });
 
   it('S2: un tipo que no existe se rechaza', async () => {

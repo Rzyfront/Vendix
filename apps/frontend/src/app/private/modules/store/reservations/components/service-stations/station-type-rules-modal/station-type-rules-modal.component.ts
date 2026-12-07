@@ -55,6 +55,7 @@ export function typeRulesBody(rules: StationRules, rental: StationRentalRules): 
     pricing_mode: t.pricing_mode,
     rental_billing_mode: t.rental_billing_mode,
     rental_charge_timing: t.rental_charge_timing,
+    rental_at_start_same_account: t.rental_at_start_same_account,
     booking_prepay_mode: t.booking_prepay_mode,
     booking_prepay_percent: t.booking_prepay_percent,
     booking_prepay_amount: t.booking_prepay_amount,
@@ -162,7 +163,8 @@ export class StationTypeRulesModalComponent {
     const rules = this.templates().find((t) => t.station_type === type)?.rules ?? {};
     // A saved template only holds some keys: the rest start from the defaults.
     this.rules.set(stationRulesFrom({ ...DEFAULT_STATION_RULES, ...rules }));
-    this.rental.set(stationRentalFrom({ ...DEFAULT_RENTAL_RULES, ...rules }));
+    // P2-1: a template saved before «misma cuenta» existed keeps the separate rental order of its heirs.
+    this.rental.set(stationRentalFrom({ ...DEFAULT_RENTAL_RULES, rental_at_start_same_account: false, ...rules }));
   }
 
   save(): void {

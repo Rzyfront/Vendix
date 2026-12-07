@@ -228,6 +228,14 @@ export class StationDepositRulesDto {
   @IsIn(['at_start', 'at_end'])
   rental_charge_timing?: 'at_start' | 'at_end';
 
+  /**
+   * «Al abrir»: true = the rental goes on the same account as the consumption; false = its own
+   * rental order (previous behavior, kept by stations created before the change).
+   */
+  @IsOptional()
+  @IsBoolean()
+  rental_at_start_same_account?: boolean;
+
   /** Charge to book a rental: none, the full quote or part of it. */
   @IsOptional()
   @IsIn(['none', 'full', 'partial'])
@@ -267,6 +275,7 @@ export const STATION_TYPE_RULE_KEYS = [
   'booking_only',
   'rental_billing_mode',
   'rental_charge_timing',
+  'rental_at_start_same_account',
   'booking_prepay_mode',
   'booking_prepay_percent',
   'booking_prepay_amount',
