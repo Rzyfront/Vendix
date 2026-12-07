@@ -44,12 +44,23 @@ import { WhatsappTemplatesService } from './templates/whatsapp-templates.service
 import { WhatsappTemplatesGraphClient } from './templates/whatsapp-templates-graph.client';
 import { WaTemplateDesignController } from './templates/vex-design/wa-template-design.controller';
 import { WaTemplateDesignService } from './templates/vex-design/wa-template-design.service';
-import { AIChatModule } from '../../ai-chat/ai-chat.module';
+import type { AIChatModule } from '../../ai-chat/ai-chat.module';
 import { TemplateFlowsModule } from '../../template-flows/template-flows.module';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { CrmOpenTrackingController } from './campaigns/crm-open-tracking.controller';
 import { CrmCampaignEmailService } from './campaigns/crm-campaign-email.service';
 import { EmailModule } from '../../../../email/email.module';
+
+// Carga diferida a propósito: un import estático de ai-chat.module abre un ciclo
+// de archivos (ai-chat → vexi → ai-engine → payments → orders → invoicing →
+// accounts-receivable → CustomersModule) que, con el build SWC, lee
+// CustomersModule antes de inicializarse y el backend no arranca.
+type AIChatModuleFile = { AIChatModule: typeof AIChatModule };
+function loadAIChatModule(): typeof AIChatModule {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const file = require('../../ai-chat/ai-chat.module') as AIChatModuleFile;
+  return file.AIChatModule;
+}
 
 /**
  * Customer 360, tags, tasks, sales pipeline, segments and campaigns of the
@@ -67,7 +78,8 @@ import { EmailModule } from '../../../../email/email.module';
     S3Module,
     DataCollectionModule,
     // QUI-1132 (S4): «Diseñar con Vex» reutiliza el SSE de Vex (AIChatService).
-    AIChatModule,
+    // Carga diferida: ver `loadAIChatModule`.
+    forwardRef(loadAIChatModule),
     // QUI-1132: datos de la tienda en las campañas (TemplateTokenResolver).
     TemplateFlowsModule,
     EmailModule,
