@@ -93,6 +93,7 @@ import { ProductImageSourceModalComponent } from '../../components/product-image
 import { ProductImageAiEnhanceModalComponent } from '../../components/product-image-ai-enhance-modal.component';
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
+import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import {
   ProductReservationsComponent,
   resolveReservedIndicator,
@@ -317,7 +318,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
 @Component({
   selector: 'app-product-create-page',
   standalone: true,
-  imports: [ProviderNamePipe, ProductReservationsComponent, ComboItemsEditorComponent,
+  imports: [ProviderNamePipe, ProductReservationsComponent, ComboItemsEditorComponent, TemplateAssignmentComponent,
     RouterModule,
     AlertBannerComponent,
     ReactiveFormsModule,
@@ -1646,6 +1647,9 @@ export class ProductCreatePageComponent {
    * variante es la excepción, no la norma.
    */
   readonly isVariantAccountingOpen = signal(false);
+  /** QUI-1132 — «Mensajes automáticos» section (template assignments). */
+  readonly isAutoMessagesOpen = signal(false);
+  private readonly templateAssignment = viewChild(TemplateAssignmentComponent);
 
   isSubmitting = signal(false);
   /**
@@ -6223,6 +6227,13 @@ export class ProductCreatePageComponent {
 
     request$.subscribe({
       next: (savedProduct: Product) => {
+        // QUI-1132: a new product has no id while the section is edited, so
+        // the pending assignment is saved now. Failure is non-fatal.
+        if (!this.isEditMode() && savedProduct?.id) {
+          void this.templateAssignment()
+            ?.saveFor(savedProduct.id)
+            .catch(() => undefined);
+        }
         // Sync per-product tier overrides only when multi-tier is enabled and
         // the user actually loaded/edited rows. Errors here are non-fatal —
         // we surface them as a toast but the product save itself succeeded.

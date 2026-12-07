@@ -1849,6 +1849,59 @@
           </div>
         </section>
 
+        <!-- ─── QUI-1132: Mensajes automáticos al adquirir (plantillas en flujos) ─── -->
+        <section
+          class="bg-surface rounded-2xl border border-gray-100 shadow-sm"
+        >
+          <button
+            type="button"
+            (click)="isAutoMessagesOpen.set(!isAutoMessagesOpen())"
+            class="w-full flex items-center justify-between gap-2 p-4 md:p-6 text-left"
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              <app-icon
+                name="message-circle"
+                size="18"
+                class="text-primary-600 shrink-0"
+              ></app-icon>
+              <span class="min-w-0">
+                <span class="block text-base font-bold text-gray-900">
+                  Mensajes automáticos
+                  <span class="text-gray-400 font-medium"> (opcional)</span>
+                </span>
+                <span class="block text-xs text-gray-500">
+                  @if (isService) {
+                    Se envían al confirmarse la reserva o comprarse el servicio.
+                  } @else {
+                    Se envían al ser adquirido el producto.
+                  }
+                </span>
+              </span>
+            </span>
+            <app-icon
+              [name]="isAutoMessagesOpen() ? 'chevron-up' : 'chevron-down'"
+              size="16"
+              class="text-gray-400 shrink-0"
+            ></app-icon>
+          </button>
+          @if (isAutoMessagesOpen()) {
+            <div class="px-4 pb-4 md:px-6 md:pb-6 border-t border-gray-100 pt-4">
+              <!-- QUI-1131 (PR #1727) will add 'email' to this list. -->
+              <app-template-assignment
+                scope="product"
+                [scopeRef]="productId"
+                [channels]="['whatsapp']"
+                [label]="
+                  isService
+                    ? 'Mensaje al confirmarse la reserva o comprarse'
+                    : 'Mensaje al ser adquirido'
+                "
+                description="Se envía al cliente con los datos de su compra. Apagado por defecto."
+              ></app-template-assignment>
+            </div>
+          }
+        </section>
+
         <!-- Service-Specific Fields -->
         @if (isService) {
           <section

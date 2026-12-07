@@ -9,6 +9,8 @@ import { TemplateAssignmentsController } from './template-assignments.controller
 import { TemplateDispatchService } from './template-dispatch.service';
 import { TemplateTokenResolver } from './template-token-resolver.service';
 import { WhatsappTemplateSender } from './whatsapp-template.sender';
+import { TemplateFlowTriggersListener } from './triggers/template-flow-triggers.listener';
+import { TemplateFlowBookingListener } from './triggers/template-flow-booking.listener';
 
 /**
  * Templates in business flows (CONTRATO-PLANTILLAS-FLUJOS.md): assignments,
@@ -23,6 +25,8 @@ import { WhatsappTemplateSender } from './whatsapp-template.sender';
     TemplateDispatchService,
     TemplateTokenResolver,
     WhatsappTemplateSender,
+    TemplateFlowTriggersListener,
+    TemplateFlowBookingListener,
     ResponseService,
   ],
   exports: [
