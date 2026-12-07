@@ -4,6 +4,7 @@ import {
   type ProductionSaleCancelledOutcome,
 } from '../../production/production-sale-sync';
 import { assertNotLodgingFolioOrder } from '../shared/lodging-folio-policy';
+import { activeStopWhere } from '../../dispatch-routes/utils/active-stop';
 import {
   assertNoActiveFinancialSplit,
   isFinancialSplitSettled,
@@ -7925,7 +7926,7 @@ export class OrderFlowService {
     });
     if (!note?.order_id) return false;
     const onRoute = await this.prisma.dispatch_route_stops.findFirst({
-      where: { dispatch_note_id: input.dispatchNoteId, status: { not: 'released' } },
+      where: { dispatch_note_id: input.dispatchNoteId, ...activeStopWhere() },
       select: { id: true },
     });
     if (onRoute) return false;

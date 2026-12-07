@@ -25,6 +25,7 @@ import {
 } from './dto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RouteNumberGenerator } from './utils/route-number-generator';
+import { activeStopWhere, isActiveStop } from './utils/active-stop';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   effectiveDriverUserId,
@@ -459,17 +460,18 @@ export class DispatchRoutesService {
     // delivered/received/invoiced/voided note is terminal for the route flow.
     this.assertNotesEligible(existing_notes);
 
-    // Check whether the dispatch_notes are already in an active (non-released) stop.
-    // A stop blocks reuse iff it is not yet 'released'. The previous carve-out
+    // Check whether the dispatch_notes are already in an active stop.
+    // A stop blocks reuse iff it is active (QUI-1130: not `released` nor
+    // `rejected`, see `utils/active-stop.ts`). The previous carve-out
     // that allowed `route.status === 'draft'` violated the partial unique
-    // index `dispatch_route_stops_dispatch_note_id_active_idx` (which uses
-    // `WHERE status <> 'released'`) and produced 500 errors when the wizard
+    // index `dispatch_route_stops_dispatch_note_id_active_idx` (same rule)
+    // and produced 500 errors when the wizard
     // selected a note that was reserved by an unrelated draft route.
     const existing_stops = await this.prisma.dispatch_route_stops.findMany({
       where: { dispatch_note_id: { in: unique_note_ids } },
       include: { route: { select: { status: true } } },
     });
-    const blocking = existing_stops.filter((s) => s.status !== 'released');
+    const blocking = existing_stops.filter(isActiveStop);
     if (blocking.length > 0) {
       throw new BadRequestException(
         `Las remisiones ${blocking.map((s) => s.dispatch_note_id).join(', ')} ya pertenecen a una ruta activa (estado: ${blocking.map((s) => s.route.status).join(', ')})`,
@@ -926,10 +928,10 @@ export class DispatchRoutesService {
     // delivered/received/invoiced/voided note is terminal for the route flow.
     this.assertNotesEligible(new_notes);
 
-    // Assignability: a note already sitting on an active (non-released) stop
-    // of any other route cannot be assigned. Mirrors create()'s rule and the
-    // partial unique index `dispatch_route_stops_dispatch_note_id_active_idx`
-    // (`WHERE status <> 'released'`).
+    // Assignability: a note already sitting on an active stop (QUI-1130: not
+    // `released` nor `rejected`) of any other route cannot be assigned.
+    // Mirrors create()'s rule and the partial unique index
+    // `dispatch_route_stops_dispatch_note_id_active_idx`.
     const other_stops = await this.prisma.dispatch_route_stops.findMany({
       where: {
         dispatch_note_id: { in: unique_new_ids },
@@ -937,7 +939,7 @@ export class DispatchRoutesService {
       },
       include: { route: { select: { status: true } } },
     });
-    const blocking = other_stops.filter((s) => s.status !== 'released');
+    const blocking = other_stops.filter(isActiveStop);
     if (blocking.length > 0) {
       throw new BadRequestException(
         `Las remisiones ${blocking
@@ -1599,12 +1601,11 @@ export class DispatchRoutesService {
     //
     // La exclusión de remisiones bloqueadas va EN LA CONSULTA (antes se hacía
     // en memoria después de un `take: 100`, y si las 100 más recientes estaban
-    // en otras planillas el selector salía vacío). Bloquea cualquier parada no
-    // `released` de CUALQUIER ruta (también `draft`), igual que el índice único
-    // parcial `dispatch_route_stops_dispatch_note_id_active_idx`
-    // (`WHERE status != 'released'`) y los bloqueos de create()/addStops().
-    // Una parada `rejected` sigue ocupando ese índice, así que tratarla como
-    // libre aquí mostraría remisiones que luego fallan al crear la parada.
+    // en otras planillas el selector salía vacío). Bloquea cualquier parada
+    // ACTIVA de CUALQUIER ruta (también `draft`), igual que el índice único
+    // parcial `dispatch_route_stops_dispatch_note_id_active_idx` y los bloqueos
+    // de create()/addStops(). QUI-1130: una parada `released` o `rejected` ya no
+    // aparta la remisión (regla única en `utils/active-stop.ts`).
     // QUI-484 — el filtro relacional cuelga de la propia remisión (ya acotada
     // por `store_id`), así que no lee paradas de otras tiendas.
     const where: Prisma.dispatch_notesWhereInput = {
@@ -1612,7 +1613,7 @@ export class DispatchRoutesService {
       direction: 'outbound',
       subtype: 'customer_delivery',
       status: { in: ['draft', 'confirmed'] },
-      dispatch_route_stops: { none: { status: { not: 'released' } } },
+      dispatch_route_stops: { none: activeStopWhere() },
     };
     if (query.ids?.length) {
       where.id = { in: query.ids };

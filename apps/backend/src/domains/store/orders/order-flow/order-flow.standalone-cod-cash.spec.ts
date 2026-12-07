@@ -103,7 +103,7 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
       expect(sessionsService.assertSessionForSales).not.toHaveBeenCalled();
       expect(prismaMock.dispatch_route_stops.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { dispatch_note_id: NOTE_ID, status: { not: 'released' } },
+          where: { dispatch_note_id: NOTE_ID, status: { notIn: ['released', 'rejected'] } },
         }),
       );
     });

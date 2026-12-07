@@ -48,6 +48,7 @@ import {
   emitCarrierRouteUpdated,
 } from '../utils/carrier-route-guard';
 import { refreshDispatchRouteTotals } from '../utils/release-note-stops';
+import { activeStopWhere, isActiveStop } from '../utils/active-stop';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
 
 /**
@@ -821,6 +822,28 @@ export class RouteFlowService {
         ErrorCodes.DISPATCH_ROUTE_STOP_ALREADY_SETTLED,
         `La parada ya está '${stop.status}'`,
       );
+    }
+
+    // QUI-1130: a rejected stop no longer reserves its remisión, so the note
+    // may already sit on an active stop of another planilla. Re-settling the
+    // rejected stop as delivered would put two active stops on one remisión
+    // (the partial unique index rejects it with a 500) and deliver it twice.
+    if (stop.status === 'rejected' && isActiveStop({ status: dto.result })) {
+      const other_active = await this.prisma.dispatch_route_stops.findFirst({
+        where: {
+          dispatch_note_id: stop.dispatch_note_id,
+          id: { not: stop.id },
+          ...activeStopWhere(),
+        },
+        select: { route: { select: { route_number: true } } },
+      });
+      if (other_active) {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ROUTE_STOP_CONFLICT_001,
+          `La remisión ya está en la planilla ${other_active.route.route_number}. Libérala allí antes de cambiar el resultado de esta parada.`,
+          { stop_id: stop.id, reason: 'note_replanned_after_rejection' },
+        );
+      }
     }
 
     // No hay entregas parciales / crédito en ruta: el pago es TOTAL o no hay

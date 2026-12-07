@@ -219,6 +219,55 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
     expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
   });
 
+  // ── QUI-1130: parada rechazada que ya no aparta la remisión ─────────
+  it('QUI-1130: re-settling a rejected stop as delivered is blocked when the note is on another planilla', async () => {
+    prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+    prismaMock.dispatch_route_stops.findFirst
+      .mockResolvedValueOnce(buildStop({ status: 'rejected' }))
+      .mockResolvedValueOnce({ route: { route_number: 'PLN-77' } });
+
+    await expect(
+      service.settleStop(ROUTE_ID, STOP_ID, {
+        result: 'delivered',
+        collected_amount: 200,
+        payment_method: 'cash',
+      } as any),
+    ).rejects.toMatchObject({ errorCode: 'DSP_ROUTE_STOP_CONFLICT_001' });
+
+    // The other-planilla lookup uses the single active-stop rule.
+    expect(prismaMock.dispatch_route_stops.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          dispatch_note_id: 900,
+          id: { not: STOP_ID },
+          status: { notIn: ['released', 'rejected'] },
+        },
+      }),
+    );
+    expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+    expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1130: re-settling a rejected stop as delivered still works when the note was not planned again', async () => {
+    prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+    prismaMock.dispatch_route_stops.findFirst
+      .mockResolvedValueOnce(buildStop({ status: 'rejected' }))
+      .mockResolvedValueOnce(null);
+
+    await service.settleStop(ROUTE_ID, STOP_ID, {
+      result: 'delivered',
+      collected_amount: 200,
+      payment_method: 'cash',
+    } as any);
+
+    expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: STOP_ID, route_id: ROUTE_ID, status: 'rejected' },
+        data: expect.objectContaining({ status: 'delivered' }),
+      }),
+    );
+  });
+
   // ── c) RETENCIÓN (withholding) ─────────────────────────────────────
   it('c) stop with withholding + breakdown: emits withholding with net_amount and the provided breakdown', async () => {
     prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());

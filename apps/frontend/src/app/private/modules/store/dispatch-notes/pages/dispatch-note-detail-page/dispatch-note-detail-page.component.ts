@@ -33,6 +33,7 @@ import {
   DispatchNote,
   ConfirmDispatchNoteItemSerialsDto,
 } from '../../interfaces/dispatch-note.interface';
+import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
 @Component({
   selector: 'app-dispatch-note-detail-page',
@@ -157,7 +158,7 @@ export class DispatchNoteDetailPageComponent {
   /** Con ruta, el tiquete (#1572) y los reportes (ADR-01) muestran al conductor de la ruta. */
   readonly courierHint = computed<string>(() => {
     const stops = this.dispatch_note()?.dispatch_route_stops ?? [];
-    return stops.some((s) => s.status !== 'released' && !!s.route)
+    return stops.some((s) => isActiveRouteStop(s) && !!s.route)
       ? ROUTE_DRIVER_PREVAILS_HINT
       : 'Déjalo vacío para borrar el nombre.';
   });

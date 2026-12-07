@@ -68,6 +68,7 @@ import {
   COLLECT_AND_CLOSE_LABEL,
   COLLECT_AND_CLOSE_SUCCESS,
 } from '../../utils/dispatch-collection.util';
+import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
 @Component({
   selector: 'app-dispatch-note-list',
@@ -795,9 +796,7 @@ export class DispatchNoteListComponent {
     if (!dn.dispatch_route_stops || dn.dispatch_route_stops.length === 0) {
       return null;
     }
-    const active = dn.dispatch_route_stops.find(
-      (s) => s.status !== 'released',
-    );
+    const active = dn.dispatch_route_stops.find(isActiveRouteStop);
     if (!active || !active.route) return null;
     return {
       stop_id: active.id,

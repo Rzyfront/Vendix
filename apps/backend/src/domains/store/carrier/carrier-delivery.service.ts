@@ -863,8 +863,8 @@ export class CarrierDeliveryService {
       throw err;
     }
 
-    // STEP 5 — Resolver la parada creada (partial unique WHERE status !=
-    // 'released' garantiza una única parada activa por remisión).
+    // STEP 5 — Resolver la parada creada (el índice único parcial de paradas
+    // activas garantiza una única parada activa por remisión).
     const stop = await this.prisma.dispatch_route_stops.findFirst({
       where: { dispatch_note_id: dispatchNoteId, route_id },
       orderBy: { id: 'desc' },

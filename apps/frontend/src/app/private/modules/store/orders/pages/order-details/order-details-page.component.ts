@@ -209,6 +209,7 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
+import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
 export function pendingKitchenLabelsFromError(error: unknown): string[] {
@@ -5898,7 +5899,7 @@ export class OrderDetailsPageComponent {
    */
   activeRoute(note: DispatchNote): { id: number; route_number: string } | null {
     const stop = (note.dispatch_route_stops ?? []).find(
-      (s) => s.status !== 'released' && !!s.route,
+      (s) => isActiveRouteStop(s) && !!s.route,
     );
     return stop?.route
       ? { id: stop.route.id, route_number: stop.route.route_number }
