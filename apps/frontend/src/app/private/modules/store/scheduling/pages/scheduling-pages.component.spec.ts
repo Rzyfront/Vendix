@@ -277,6 +277,38 @@ describe('Agenda unificada F1 — Agenda', () => {
     expect(query.from).toBe('2026-11-23');
   });
 
+  it('QUI-1101: chips por tipo, todos visibles por defecto; desmarcar oculta el tipo y marcar lo devuelve', () => {
+    const api = setup();
+    const fixture = TestBed.createComponent(SchedulingAgendaPageComponent);
+    const page = fixture.componentInstance;
+    page.isMobile.set(false);
+    fixture.detectChanges();
+    const chips = () =>
+      Array.from(fixture.nativeElement.querySelectorAll('[data-testid="type-chips"] button')) as HTMLButtonElement[];
+    expect(chips().map((b) => b.textContent?.trim())).toEqual(['Reserva de servicio', 'Pedido programado']);
+    expect(chips().every((b) => b.getAttribute('aria-pressed') === 'true')).toBeTrue();
+    expect(api.getCalendar.calls.mostRecent().args[0].types).toBeUndefined();
+
+    chips()[1].click();
+    fixture.detectChanges();
+    expect(api.getCalendar.calls.mostRecent().args[0].types).toEqual(['booking']);
+    expect(chips()[1].getAttribute('aria-pressed')).toBe('false');
+    // El último tipo visible no se puede apagar.
+    expect(chips()[0].disabled).toBeTrue();
+
+    chips()[1].click();
+    fixture.detectChanges();
+    expect(api.getCalendar.calls.mostRecent().args[0].types).toBeUndefined();
+    expect(page.filterValues()['types']).toBeUndefined();
+  });
+
+  it('QUI-1101: con un solo tipo disponible no hay chips', () => {
+    setup({ ...SOURCES, types: [{ value: 'booking', label: 'Reserva de servicio' }] });
+    const fixture = TestBed.createComponent(SchedulingAgendaPageComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-testid="type-chips"]')).toBeNull();
+  });
+
   it('ofrece la configuración de prestadores también desde la Agenda', () => {
     setup();
     const page = TestBed.createComponent(SchedulingAgendaPageComponent).componentInstance;
