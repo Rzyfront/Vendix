@@ -1240,6 +1240,12 @@ export class BreadcrumbService {
       parent: 'Marketing',
       icon: 'image',
     },
+    {
+      path: '/admin/marketing/email-templates',
+      title: 'Plantillas de correo',
+      parent: 'Marketing',
+      icon: 'mail',
+    },
 
     // Integraciones
     {

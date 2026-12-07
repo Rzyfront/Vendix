@@ -118,6 +118,8 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
   'documents_expiring',
   'documents_retention',
   'documents_templates',
+  // QUI-1131: Marketing → Plantillas de correo, visible unless a map says false.
+  'marketing_email_templates',
 ];
 
 /**
@@ -152,6 +154,8 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/documents/retention': ['store:workflows:design'],
   '/admin/documents/templates': ['store:documents:read'],
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
+  // QUI-1131: Marketing → Plantillas de correo; its API needs this permission.
+  '/admin/marketing/email-templates': ['store:email_templates:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */
@@ -375,6 +379,7 @@ export class MenuFilterService {
     Promociones: 'marketing_promotions',
     Cupones: 'marketing_coupons',
     Anuncios: 'marketing_anuncios',
+    'Plantillas de correo': 'marketing_email_templates',
 
     // STORE_ADMIN - Analíticas (padre + submódulos)
     // Solo mapear los que NO conflictuan con otros módulos

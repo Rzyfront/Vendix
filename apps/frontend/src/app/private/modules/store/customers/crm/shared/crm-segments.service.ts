@@ -4,6 +4,9 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
   CampaignContentInput,
+  CampaignCoupon,
+  CampaignEmailTemplate,
+  CampaignTestEmailResult,
   CampaignEstimate,
   CampaignRecipientStatus,
   CampaignRecipientsPage,
@@ -157,6 +160,38 @@ export class CrmSegmentsService {
   estimateCampaign(body: CampaignContentInput): Observable<CampaignEstimate> {
     return this.http
       .post<ApiResponse<CampaignEstimate>>(`${this.campaignsUrl}/estimate`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** Active library templates an email campaign can send. */
+  emailTemplates(): Observable<CampaignEmailTemplate[]> {
+    return this.http
+      .get<ApiResponse<CampaignEmailTemplate[]>>(`${environment.apiUrl}/store/email-template-library`)
+      .pipe(map((r) => (r.data ?? []).filter((template) => template.is_active)));
+  }
+
+  /** Active coupons of the store, for the `{{promotion.*}}` tokens (QUI-1131). */
+  activeCoupons(): Observable<CampaignCoupon[]> {
+    return this.http
+      .get<ApiResponse<Array<{ id: number; code: string; name: string; is_active: boolean }>>>(
+        `${environment.apiUrl}/store/coupons`,
+        { params: { is_active: 'true', limit: '100', sort_by: 'created_at', sort_order: 'desc' } },
+      )
+      .pipe(
+        map((r) =>
+          (r.data ?? [])
+            .filter((coupon) => coupon.is_active)
+            .map(({ id, code, name }) => ({ id, code, name })),
+        ),
+      );
+  }
+
+  /** Sends the template, with sample data, to the current user. */
+  sendCampaignTestEmail(emailTemplateId: number): Observable<CampaignTestEmailResult> {
+    return this.http
+      .post<ApiResponse<CampaignTestEmailResult>>(`${this.campaignsUrl}/test-email`, {
+        email_template_id: emailTemplateId,
+      })
       .pipe(map((r) => r.data));
   }
 

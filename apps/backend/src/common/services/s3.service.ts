@@ -105,6 +105,11 @@ export class S3Service {
     this.s3Client = new S3Client(s3Config);
   }
 
+  /** Bucket the keys of this service belong to. */
+  getBucketName(): string {
+    return this.bucketName;
+  }
+
   /**
    * Optimizes and uploads an image to S3. Optionally generates a thumbnail.
    */
@@ -166,6 +171,32 @@ export class S3Service {
       this.logger.error(`Error processing/uploading image: ${error.message}`);
       throw error;
     }
+  }
+
+  /**
+   * QUI-1131 · Email images must stay in a format every mail client shows
+   * (Outlook for Windows does not render WebP). GIF is kept as is (animated
+   * banners), PNG stays PNG, transparent images become PNG and the rest JPEG.
+   * Wide images are reduced to 1200 px (twice the 600 px email width).
+   */
+  async uploadEmailImage(file: Buffer, key: string): Promise<{ key: string }> {
+    const metadata = await sharp(file).metadata();
+    const target = emailImageTarget(metadata.format, !!metadata.hasAlpha);
+    const finalKey = `${key.replace(/\.[a-z0-9]+$/i, '')}.${target.ext}`;
+    if (target.ext === 'gif') {
+      await this.uploadToS3(file, finalKey, target.contentType);
+      return { key: finalKey };
+    }
+    const pipeline = sharp(file).rotate().resize(1200, 4000, {
+      fit: 'inside',
+      withoutEnlargement: true,
+    });
+    const buffer =
+      target.ext === 'png'
+        ? await pipeline.png({ compressionLevel: 9 }).toBuffer()
+        : await pipeline.jpeg({ quality: 85, mozjpeg: true }).toBuffer();
+    await this.uploadToS3(buffer, finalKey, target.contentType);
+    return { key: finalKey };
   }
 
   /**
@@ -1102,4 +1133,14 @@ export class S3Service {
       throw new BadRequestException('Invalid S3 key: path traversal detected');
     }
   }
+}
+
+/** QUI-1131 · Email-safe output format of an uploaded image. */
+export function emailImageTarget(
+  format: string | undefined,
+  hasAlpha: boolean,
+): { ext: 'gif' | 'png' | 'jpg'; contentType: string } {
+  if (format === 'gif') return { ext: 'gif', contentType: 'image/gif' };
+  if (format === 'png' || hasAlpha) return { ext: 'png', contentType: 'image/png' };
+  return { ext: 'jpg', contentType: 'image/jpeg' };
 }

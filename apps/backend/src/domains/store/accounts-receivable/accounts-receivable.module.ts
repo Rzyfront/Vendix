@@ -31,10 +31,13 @@ import {
   DEFAULT_STORE_TIMEZONE,
   resolveStoreTimezone,
 } from '../../../common/utils/store-timezone.util';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 
 @Module({
   // EmailModule: recordatorio de cuota al cliente por correo.
   imports: [
+    // QUI-1131: existing automatic emails can send a store template instead.
+    TemplateFlowsModule,
     PrismaModule,
     ResponseModule,
     AccountsPayableModule,

@@ -89,6 +89,32 @@ export class CrmCampaignContentDto {
   @IsString()
   @MaxLength(200)
   subject?: string;
+
+  /**
+   * Email only (QUI-1131): library template to send. The subject defaults to
+   * the template's and `body` becomes optional.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  email_template_id?: number;
+
+  /**
+   * QUI-1131 · «Enviar este correo» switch of the campaign template (shared
+   * `<app-template-assignment>`). Off by default: with it off the campaign
+   * sends its plain-text message, as before.
+   */
+  @IsOptional()
+  @IsBoolean()
+  email_template_enabled?: boolean;
+
+  /** QUI-1131 · Store coupon that fills the `{{promotion.*}}` tokens. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  coupon_id?: number;
 }
 
 export class CreateCrmCampaignDto extends CrmCampaignContentDto {
@@ -190,4 +216,12 @@ export class CrmCampaignsQueryDto {
   @Min(1)
   @Max(100)
   limit?: number;
+}
+
+/** Test email of a library template to the current user (QUI-1131). */
+export class CrmCampaignTestEmailDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  email_template_id!: number;
 }

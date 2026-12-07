@@ -224,6 +224,36 @@ export class CrmCampaignDispatcher {
         return 0;
       }
     }
+    // QUI-1131: an email campaign with an active library template is rendered
+    // per recipient by the outbound worker (HTML footer + open pixel); a
+    // template that is gone fails the campaign instead of sending its name.
+    if (channel === 'email') {
+      const assignment = await this.prisma.template_assignments.findFirst({
+        where: {
+          store_id: campaign.store_id,
+          scope: 'campaign',
+          scope_ref: String(campaign.id),
+          channel: 'email',
+          enabled: true,
+        },
+        select: { template_id: true },
+      });
+      if (assignment) {
+        const usable = await this.prisma.email_templates.findFirst({
+          where: {
+            id: assignment.template_id,
+            store_id: campaign.store_id,
+            kind: 'library',
+            is_active: true,
+          },
+          select: { id: true },
+        });
+        if (!usable) {
+          await this.fail(campaign, 'crm_campaign_template_unavailable');
+          return 0;
+        }
+      }
+    }
     for (const recipient of audience.eligible) {
       await this.messageFor(campaign, content, channel, recipient, store_name, now);
     }
@@ -349,6 +379,10 @@ export class CrmCampaignDispatcher {
 
     const render = (text: string | null) =>
       text === null ? null : renderPlaceholders(text, recipient, storeName);
+    // Every email carries the plain-text unsubscribe footer, templated ones
+    // too: the worker replaces body and HTML when it renders the template,
+    // and if the template can no longer be rendered as such the plain message
+    // still never leaves without its unsubscribe link.
     const body =
       channel === 'email'
         ? this.unsubscribe.appendFooter(render(content.body) ?? '', {

@@ -38,6 +38,10 @@ import { CrmCampaignsService } from './campaigns/crm-campaigns.service';
 import { CrmCampaignDispatcher } from './campaigns/crm-campaign.dispatcher';
 import { CrmUnsubscribeController } from './campaigns/crm-unsubscribe.controller';
 import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
+import { CrmOpenTrackingController } from './campaigns/crm-open-tracking.controller';
+import { CrmCampaignEmailService } from './campaigns/crm-campaign-email.service';
+import { EmailModule } from '../../../../email/email.module';
+import { TemplateFlowsModule } from '../../template-flows/template-flows.module';
 
 /**
  * Customer 360, tags, tasks, sales pipeline, segments and campaigns of the
@@ -54,6 +58,8 @@ import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
     NotificationsModule,
     S3Module,
     DataCollectionModule,
+    TemplateFlowsModule,
+    EmailModule,
   ],
   controllers: [
     CustomerCrmController,
@@ -65,6 +71,7 @@ import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
     CrmMembershipsController,
     CrmCampaignsController,
     CrmUnsubscribeController,
+    CrmOpenTrackingController,
   ],
   providers: [
     CustomerCrmService,
@@ -83,6 +90,7 @@ import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
     CrmCampaignsService,
     CrmCampaignDispatcher,
     CrmUnsubscribeService,
+    CrmCampaignEmailService,
     StoreBootstrapHelper,
   ],
   // Flujos (bloque 13): la acción `vendix.crm_task.create` crea tareas por aquí.

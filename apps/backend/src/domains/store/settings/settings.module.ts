@@ -10,6 +10,9 @@ import { SettingsService } from './settings.service';
 import { SettingsController } from './settings.controller';
 import { FiscalStatusController } from './fiscal-status.controller';
 import { EmailTemplatesController } from './email-templates.controller';
+import { EmailTemplateLibraryController } from './email-template-library/email-template-library.controller';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
+import { EmailTemplateLibraryService } from './email-template-library/email-template-library.service';
 import { RutScannerController } from './rut-scanner.controller';
 import { ScheduleValidationService } from './schedule-validation.service';
 import { SettingsMigratorService } from './migrations/settings-migrator.service';
@@ -33,6 +36,7 @@ import { CashRegistersModule } from '../cash-registers/cash-registers.module';
     PrismaModule,
     AuditModule,
     EmailModule,
+    TemplateFlowsModule,
     StoreRolesModule,
     forwardRef(() => CashRegistersModule),
   ],
@@ -40,6 +44,7 @@ import { CashRegistersModule } from '../cash-registers/cash-registers.module';
     SettingsController,
     FiscalStatusController,
     EmailTemplatesController,
+    EmailTemplateLibraryController,
     RutScannerController,
   ],
   providers: [
@@ -51,6 +56,7 @@ import { CashRegistersModule } from '../cash-registers/cash-registers.module';
     RutScannerService,
     RutScanHandlerRegistrar,
     ResponseService,
+    EmailTemplateLibraryService,
   ],
   exports: [
     SettingsService,

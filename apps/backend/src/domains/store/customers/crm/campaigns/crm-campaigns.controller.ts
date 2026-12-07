@@ -12,11 +12,13 @@ import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { CrmCampaignsService } from './crm-campaigns.service';
+import { CrmCampaignEmailService } from './crm-campaign-email.service';
 import {
   CreateCrmCampaignDto,
   CrmCampaignContentDto,
   CrmCampaignLaunchAudienceDto,
   CrmCampaignRecipientsQueryDto,
+  CrmCampaignTestEmailDto,
   CrmCampaignsQueryDto,
   LaunchCrmCampaignDto,
   SendCrmCampaignDto,
@@ -32,12 +34,22 @@ import {
 export class CrmCampaignsController {
   constructor(
     private readonly service: CrmCampaignsService,
+    private readonly emailService: CrmCampaignEmailService,
     private readonly response: ResponseService,
   ) {}
 
   @Post('estimate')
   async estimate(@Body() dto: CrmCampaignContentDto) {
     return this.response.success(await this.service.estimate(dto));
+  }
+
+  /** Test email of a library template to the current user (QUI-1131). */
+  @Post('test-email')
+  async testEmail(@Body() dto: CrmCampaignTestEmailDto) {
+    return this.response.success(
+      await this.emailService.sendTest(dto.email_template_id),
+      'Correo de prueba enviado',
+    );
   }
 
   @Get()

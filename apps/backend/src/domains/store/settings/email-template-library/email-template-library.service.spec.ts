@@ -1,0 +1,381 @@
+// The real EmailService loads the SES/SMTP providers (nodemailer); the spec
+// only needs the injection token.
+jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
+
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  EmailTemplateLibraryService,
+  imageSourcesToKeys,
+  ownKeyPattern,
+  sanitizeEmailHtml,
+} from './email-template-library.service';
+
+const KEY = 'organizations/demo-1/stores/tienda-2/marketing/email-templates/1-banner.png';
+const SIGNED = `https://vendix-bucket.s3.us-east-1.amazonaws.com/${KEY}?X-Amz-Signature=abc&amp;X-Amz-Expires=86400`;
+
+function makeRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 7,
+    store_id: 2,
+    kind: 'library',
+    event_type: 'library_abc',
+    name: 'Navidad',
+    subject: 'Hola {{customer.first_name}}',
+    body_html: `<img src="${KEY}"><p>{{promotion.code}}</p>`,
+    body_text: null,
+    variables: ['customer.first_name', 'promotion.code'],
+    is_active: true,
+    created_at: new Date('2026-12-01T00:00:00Z'),
+    updated_at: new Date('2026-12-02T00:00:00Z'),
+    ...overrides,
+  };
+}
+
+describe('EmailTemplateLibraryService (QUI-1131)', () => {
+  let prisma: {
+    email_templates: Record<string, jest.Mock>;
+  };
+  let s3: { signUrl: jest.Mock; getBucketName: jest.Mock };
+  let service: EmailTemplateLibraryService;
+  let tokens: { resolve: jest.Mock };
+  let assets: { publishImageKeys: jest.Mock };
+  let email: { sendEmail: jest.Mock };
+  let globalPrisma: { users: { findFirst: jest.Mock } };
+
+  beforeEach(() => {
+    prisma = {
+      email_templates: {
+        findMany: jest.fn().mockResolvedValue([makeRow()]),
+        findFirst: jest.fn().mockResolvedValue(makeRow()),
+        create: jest.fn(async ({ data }) => makeRow({ ...data, id: 8 })),
+        update: jest.fn(async ({ data }) => makeRow(data)),
+        delete: jest.fn().mockResolvedValue(makeRow()),
+      },
+    };
+    s3 = {
+      signUrl: jest.fn(async (key: string) => `https://signed/${key}`),
+      getBucketName: jest.fn().mockReturnValue('vendix-bucket'),
+    };
+    tokens = { resolve: jest.fn().mockResolvedValue({}) };
+    assets = { publishImageKeys: jest.fn((html: string) => html) };
+    email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
+    globalPrisma = {
+      users: { findFirst: jest.fn().mockResolvedValue({ email: 'yo@tienda.co' }) },
+    };
+    service = new EmailTemplateLibraryService(
+      prisma as never,
+      s3 as never,
+      tokens as never,
+      assets as never,
+      email as never,
+      globalPrisma as never,
+    );
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 2, organization_id: 1, user_id: 5 } as never);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('creates a library template with its own key, the variables it uses and stable image keys', async () => {
+    const result = await service.create({
+      name: ' Promo ',
+      subject: 'Hola {{customer.first_name}}',
+      body_html: `<img src="${SIGNED}"><a href="#" onclick="x()">{{order.total}}</a><script>alert(1)</script>`,
+    });
+
+    const data = prisma.email_templates.create.mock.calls[0][0].data;
+    expect(data.store_id).toBe(2);
+    expect(data.kind).toBe('library');
+    expect(data.event_type).toMatch(/^library_[0-9a-f]{16}$/);
+    expect(data.name).toBe('Promo');
+    expect(data.body_html).toBe(`<img src="${KEY}"><a href="#">{{order.total}}</a>`);
+    expect(data.variables).toEqual(['customer.first_name', 'order.total']);
+    // The editor receives a fresh signed URL, never the bare key.
+    expect(result.body_html).toContain(`src="https://signed/${KEY}"`);
+  });
+
+  it('lists only library templates, filtered by name or subject', async () => {
+    await service.findAll({ search: 'navi' });
+    const where = prisma.email_templates.findMany.mock.calls[0][0].where;
+    expect(where.kind).toBe('library');
+    expect(where.OR).toEqual([
+      { name: { contains: 'navi', mode: 'insensitive' } },
+      { subject: { contains: 'navi', mode: 'insensitive' } },
+    ]);
+  });
+
+  it('answers not found for an event override or another store template', async () => {
+    prisma.email_templates.findFirst.mockResolvedValue(null);
+    await expect(service.findOne(99)).rejects.toMatchObject({
+      errorCode: 'EMAIL_TEMPLATE_NOT_FOUND',
+    });
+    expect(prisma.email_templates.findFirst).toHaveBeenCalledWith({
+      where: { id: 99, kind: 'library' },
+    });
+  });
+
+  it('duplicates a template as a new library row named "(copia)"', async () => {
+    await service.duplicate(7);
+    const data = prisma.email_templates.create.mock.calls[0][0].data;
+    expect(data.name).toBe('Navidad (copia)');
+    expect(data.event_type).not.toBe('library_abc');
+    expect(data.body_html).toBe(makeRow().body_html);
+  });
+
+  it('recomputes the variables when the body changes', async () => {
+    await service.update(7, { body_html: '<p>{{store.name}}</p>' });
+    const data = prisma.email_templates.update.mock.calls[0][0].data;
+    expect(data.variables).toEqual(['customer.first_name', 'store.name']);
+  });
+
+  it('previews the draft with sample data and signed images', async () => {
+    const result = await service.preview({
+      subject: 'Hola {{customer.first_name}}',
+      body_html: `<img src="${KEY}"><p>{{promotion.code}} {{unknown.var}}</p>`,
+    });
+    expect(result.subject).toBe('Hola María');
+    expect(result.body_html).toBe(
+      `<img src="https://signed/${KEY}"><p>NAVIDAD20 </p>`,
+    );
+  });
+
+  describe('visual design (design_json)', () => {
+    const MJML_SIGNED = `<mjml><mj-body><mj-section><mj-column><mj-image src="${SIGNED}" /></mj-column></mj-section></mj-body></mjml>`;
+    const MJML_KEY = MJML_SIGNED.replace(SIGNED, KEY);
+
+    it('saves the MJML with image keys and returns it signed', async () => {
+      const result = await service.create({
+        name: 'D',
+        subject: 's',
+        body_html: '<p>x</p>',
+        design_json: { mjml: MJML_SIGNED, project: { pages: [] } },
+      });
+      const data = prisma.email_templates.create.mock.calls[0][0].data;
+      expect(data.design_json).toEqual({ mjml: MJML_KEY });
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({ design_json: { mjml: MJML_KEY } }),
+      );
+      const detail = await service.findOne(7);
+      expect(detail.design_json?.mjml).toContain(`src="https://signed/${KEY}"`);
+      expect(detail.has_design).toBe(true);
+      expect(result.design_json).toEqual({ mjml: expect.any(String) });
+    });
+
+    it('updates the design and rejects invalid ones', async () => {
+      await service.update(7, { design_json: { mjml: MJML_SIGNED } });
+      expect(prisma.email_templates.update.mock.calls[0][0].data.design_json).toEqual({
+        mjml: MJML_KEY,
+      });
+      for (const bad of [
+        { mjml: 3 },
+        {},
+        { mjml: 'x'.repeat(500_001) },
+        [] as never,
+      ]) {
+        await expect(
+          service.update(7, { design_json: bad as never }),
+        ).rejects.toMatchObject({ errorCode: 'EMAIL_TEMPLATE_DESIGN_INVALID' });
+      }
+    });
+
+    it('returns no design for templates created with HTML', async () => {
+      const detail = await service.findOne(7);
+      expect(detail.design_json).toBeNull();
+      expect(detail.has_design).toBe(false);
+    });
+
+    it('copies the design when duplicating', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({ design_json: { mjml: MJML_KEY } }),
+      );
+      await service.duplicate(7);
+      expect(prisma.email_templates.create.mock.calls[0][0].data.design_json).toEqual({
+        mjml: MJML_KEY,
+      });
+    });
+  });
+
+  describe('preview with a real customer', () => {
+    it('merges the real values over the sample ones', async () => {
+      tokens.resolve.mockResolvedValue({
+        customer: { first_name: 'Laura', email: '' },
+      });
+      const result = await service.preview({
+        subject: 'Hola {{customer.first_name}}',
+        body_html: '<p>{{promotion.code}} {{customer.email}}</p>',
+        customer_id: 31,
+      });
+      expect(tokens.resolve).toHaveBeenCalledWith(2, { customer_id: 31 });
+      expect(result.subject).toBe('Hola Laura');
+      expect(result.body_html).toContain('NAVIDAD20');
+      expect(result.body_html).not.toContain('{{');
+      expect(result.customer_found).toBe(true);
+    });
+
+    it('falls back to sample data when the customer is not of the store', async () => {
+      tokens.resolve.mockResolvedValue({ store: { name: 'Mi tienda' } });
+      const result = await service.preview({
+        subject: 'Hola {{customer.first_name}}',
+        body_html: '<p>x</p>',
+        customer_id: 999,
+      });
+      expect(result.subject).toBe('Hola María');
+      expect(result.customer_found).toBe(false);
+    });
+  });
+
+  describe('test send', () => {
+    it('sends the saved template to the current user with the [Prueba] prefix', async () => {
+      tokens.resolve.mockResolvedValue({ customer: { first_name: 'Laura' } });
+      const result = await service.testSend(7, 31);
+      expect(globalPrisma.users.findFirst).toHaveBeenCalledWith({
+        where: { id: 5 },
+        select: { email: true },
+      });
+      const [to, subject, html] = email.sendEmail.mock.calls[0];
+      expect(to).toBe('yo@tienda.co');
+      expect(subject).toBe('[Prueba] Hola Laura');
+      expect(html).toContain('NAVIDAD20');
+      expect(result).toEqual({ sent_to: 'yo@tienda.co' });
+    });
+
+    it('uses sample data when no customer is chosen', async () => {
+      await service.testSend(7);
+      expect(tokens.resolve).not.toHaveBeenCalled();
+      expect(email.sendEmail.mock.calls[0][1]).toBe('[Prueba] Hola María');
+    });
+
+    it('fails when the user has no e-mail', async () => {
+      globalPrisma.users.findFirst.mockResolvedValue({ email: null });
+      await expect(service.testSend(7)).rejects.toMatchObject({
+        errorCode: 'EMAIL_TEMPLATE_NO_TEST_RECIPIENT',
+      });
+      expect(email.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('fails when the template is inactive', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({ is_active: false }),
+      );
+      await expect(service.testSend(7)).rejects.toMatchObject({
+        errorCode: 'EMAIL_TEMPLATE_INACTIVE',
+      });
+    });
+
+    it('reports a provider failure', async () => {
+      email.sendEmail.mockResolvedValue({ success: false, error: 'boom' });
+      await expect(service.testSend(7)).rejects.toMatchObject({
+        errorCode: 'EMAIL_TEMPLATE_TEST_SEND_FAILED',
+      });
+    });
+
+    it('allows 10 test emails per user per hour', async () => {
+      for (let i = 0; i < 10; i++) await service.testSend(7);
+      await expect(service.testSend(7)).rejects.toMatchObject({
+        errorCode: 'EMAIL_TEMPLATE_TEST_RATE_LIMITED',
+      });
+      expect(email.sendEmail).toHaveBeenCalledTimes(10);
+    });
+  });
+});
+
+describe('email HTML normalization (QUI-1131)', () => {
+  it('strips scripts, inline handlers and javascript: links', () => {
+    expect(
+      sanitizeEmailHtml(
+        '<a href="javascript:alert(1)" onmouseover=\'x()\'>A</a><script src="x.js"></script>',
+      ),
+    ).toBe('<a href="#">A</a>');
+  });
+
+  it('strips embedded frames, objects, base and meta refresh', () => {
+    expect(
+      sanitizeEmailHtml(
+        '<p>a</p><iframe src="https://x"></iframe><object data="x"></object><embed src="x"><base href="https://evil"><meta http-equiv="refresh" content="0;url=x"><img srcdoc="x" src="y">',
+      ),
+    ).toBe('<p>a</p><img src="y">');
+  });
+
+  it('keeps foreign image URLs and variables untouched', () => {
+    const html =
+      '<img src="https://cdn.example.com/a.png"><img src="{{product.image_url}}">';
+    expect(imageSourcesToKeys(html, ownKeyPattern(1, 2), 'vendix-bucket')).toBe(html);
+  });
+
+  it('only turns into keys the images of its own organization and bucket', () => {
+    const own = ownKeyPattern(1, 2);
+    expect(imageSourcesToKeys(`<img src="${SIGNED}">`, own, 'vendix-bucket')).toBe(
+      `<img src="${KEY}">`,
+    );
+    // Another organization (org 11 is not org 1) or another bucket.
+    const otherOrg = SIGNED.replace('demo-1', 'otra-11');
+    expect(imageSourcesToKeys(`<img src="${otherOrg}">`, own, 'vendix-bucket')).toBe(
+      `<img src="${otherOrg}">`,
+    );
+    expect(imageSourcesToKeys(`<img src="${SIGNED}">`, own, 'otro-bucket')).toBe(
+      `<img src="${SIGNED}">`,
+    );
+  });
+});
+
+describe('EmailTemplateLibraryService · image signing scope (QUI-1131)', () => {
+  it('only signs images of its own store, never other stores or documents of the organization', async () => {
+    const s3 = {
+      signUrl: jest.fn(async (key: string) => `https://signed/${key}`),
+      getBucketName: jest.fn().mockReturnValue('vendix-bucket'),
+    };
+    const service = new EmailTemplateLibraryService(
+      {} as never,
+      s3 as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 2, organization_id: 1 } as never);
+    const otherStore = 'organizations/demo-1/stores/otra-3/marketing/a.png';
+    const orgDocument = 'organizations/demo-1/payroll/nomina.png';
+    const storePdf = 'organizations/demo-1/stores/tienda-2/documents/rut.pdf';
+
+    await service.preview({
+      subject: 's',
+      body_html: `<img src="${otherStore}"><img src="${orgDocument}"><img src="${storePdf}"><img src="${KEY}">`,
+    });
+
+    expect(s3.signUrl.mock.calls.map(([key]) => key)).toEqual([KEY]);
+    jest.restoreAllMocks();
+  });
+
+  it('never signs a key of another organization', async () => {
+    const s3 = {
+      signUrl: jest.fn(async (key: string) => `https://signed/${key}`),
+      getBucketName: jest.fn().mockReturnValue('vendix-bucket'),
+    };
+    const service = new EmailTemplateLibraryService(
+      {} as never,
+      s3 as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 2, organization_id: 1 } as never);
+    const foreign = 'organizations/otra-11/stores/x-5/marketing/a.png';
+    const legacyOwn = 'organizations/1/stores/2/marketing/b.png';
+
+    const result = await service.preview({
+      subject: 's',
+      body_html: `<img src="${foreign}"><img src="${KEY}"><img src="${legacyOwn}">`,
+    });
+
+    expect(s3.signUrl.mock.calls.map(([key]) => key)).toEqual([KEY, legacyOwn]);
+    expect(result.body_html).toContain(`src="${foreign}"`);
+    expect(result.body_html).toContain(`src="https://signed/${KEY}"`);
+    jest.restoreAllMocks();
+  });
+});

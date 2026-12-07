@@ -40,7 +40,10 @@ function job(attemptsMade = 0, attempts = 5): Job<CrmOutboundJob> {
   } as unknown as Job<CrmOutboundJob>;
 }
 
-function setup(message: ReturnType<typeof row> | null = row()) {
+function setup(
+  message: ReturnType<typeof row> | null = row(),
+  renderer?: { render: jest.Mock },
+) {
   const prisma = {
     crm_messages: {
       findUnique: jest.fn().mockResolvedValue(message),
@@ -60,6 +63,7 @@ function setup(message: ReturnType<typeof row> | null = row()) {
     prisma as never,
     messaging,
     events as never,
+    { get: () => renderer ?? null } as never,
   );
   return { processor, prisma, messaging, events };
 }
@@ -440,6 +444,88 @@ describe('CrmOutboundProcessor', () => {
 
       expect(messaging.send).toHaveBeenCalledTimes(2);
       expect(state).toMatchObject({ status: 'sent', provider_message_id: 'wamid.2' });
+    });
+  });
+  describe('campaign email with a library template (QUI-1131)', () => {
+    const campaignEmail = (overrides: Record<string, unknown> = {}) =>
+      row({
+        channel: 'email',
+        provider: 'ses_email',
+        campaign_id: 5,
+        subject: 'Hola',
+        body: 'Plantilla Octubre',
+        conversation: {
+          id: 3,
+          contact_address: 'ana@shop.co',
+          last_inbound_at: null,
+          assigned_user_id: null,
+          customer_id: 42,
+        },
+        campaign: { status: 'sending' },
+        ...overrides,
+      });
+
+    it('sends the HTML rendered for the recipient and keeps the text alternative', async () => {
+      const renderer = {
+        render: jest.fn().mockResolvedValue({
+          ok: true,
+          subject: 'Hola Ana',
+          html: '<p>Hola Ana</p>',
+          text: 'Hola Ana',
+        }),
+      };
+      const { processor, messaging } = setup(campaignEmail() as never, renderer);
+
+      await processor.process(job());
+
+      expect(renderer.render).toHaveBeenCalledWith({
+        message_id: 77,
+        campaign_id: 5,
+        store_id: 10,
+        customer_id: 42,
+        to: 'ana@shop.co',
+        subject: 'Hola',
+      });
+      expect(messaging.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          html: '<p>Hola Ana</p>',
+          body: 'Hola Ana',
+          subject: 'Hola Ana',
+          marketing: true,
+        }),
+      );
+    });
+
+    it('fails the message as template_unavailable without sending when it cannot render', async () => {
+      const renderer = {
+        render: jest.fn().mockResolvedValue({ ok: false, reason: 'template_inactive' }),
+      };
+      const { processor, messaging, prisma } = setup(campaignEmail() as never, renderer);
+
+      await processor.process(job());
+
+      expect(messaging.send).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 77, status: 'queued' },
+          data: expect.objectContaining({
+            status: 'failed',
+            error_code: 'template_unavailable',
+          }),
+        }),
+      );
+    });
+
+    it('keeps the plain-text path when the campaign has no template', async () => {
+      const renderer = { render: jest.fn().mockResolvedValue(null) };
+      const { processor, messaging } = setup(campaignEmail() as never, renderer);
+
+      await processor.process(job());
+
+      const sent = (messaging.send as jest.Mock).mock.calls[0][0];
+      expect(sent.html).toBeUndefined();
+      expect(sent.body).toBe('Plantilla Octubre');
+      expect(sent.subject).toBe('Hola');
     });
   });
 });

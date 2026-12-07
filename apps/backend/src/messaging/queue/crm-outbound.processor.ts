@@ -1,5 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../common/context/request-context.service';
@@ -12,6 +12,7 @@ import {
 } from '../interfaces/messaging.interface';
 import { CRM_OUTBOUND_QUEUE, CrmOutboundJob } from './crm-outbound.constants';
 import { CrmInboxEventsService } from '../events/crm-inbox-events.service';
+import { CampaignEmailRendererRegistry } from './campaign-email-renderer.registry';
 
 const SENDABLE_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
 
@@ -43,6 +44,8 @@ export class CrmOutboundProcessor extends WorkerHost {
     private readonly prisma: GlobalPrismaService,
     private readonly messaging: MessagingService,
     private readonly events: CrmInboxEventsService,
+    @Optional()
+    private readonly emailRenderers?: CampaignEmailRendererRegistry,
   ) {
     super();
   }
@@ -99,6 +102,25 @@ export class CrmOutboundProcessor extends WorkerHost {
       return;
     }
 
+    // QUI-1131: a campaign email with a library template is rendered with
+    // THIS recipient's data right before sending. Done before the claim, so a
+    // transient error just retries the job; a template that is gone fails the
+    // message (never an empty email).
+    const rendered = await this.renderCampaignEmail(message);
+    if (rendered && !rendered.ok) {
+      const unavailable = await this.prisma.crm_messages.updateMany({
+        where: { id: messageId, status: 'queued' },
+        data: {
+          status: 'failed',
+          error_code: 'template_unavailable',
+          error_message: `La plantilla de correo de la campaña no está disponible (${rendered.reason})`,
+          failed_at: new Date(),
+        },
+      });
+      if (unavailable.count > 0) await this.notify(message, 'failed');
+      return;
+    }
+
     const claimed = await this.prisma.crm_messages.updateMany({
       where: { id: messageId, status: 'queued' },
       data: { status: 'sending' },
@@ -111,6 +133,11 @@ export class CrmOutboundProcessor extends WorkerHost {
     }
 
     const outbound = this.toOutbound(message);
+    if (rendered?.ok) {
+      outbound.html = rendered.html;
+      outbound.body = rendered.text;
+      outbound.subject = rendered.subject;
+    }
     const result = await RequestContextService.runIsolated(
       { store_id: message.store_id, is_super_admin: false, is_owner: false },
       () => this.messaging.send(outbound),
@@ -163,6 +190,28 @@ export class CrmOutboundProcessor extends WorkerHost {
       },
     });
     if (failed.count > 0) await this.notify(message, 'failed');
+  }
+
+  private async renderCampaignEmail(message: {
+    id: number;
+    store_id: number;
+    channel: string;
+    subject?: string | null;
+    campaign_id?: number | null;
+    conversation: { contact_address: string; customer_id: number | null };
+  }) {
+    const renderer = this.emailRenderers?.get();
+    if (!renderer || message.channel !== 'email' || !message.campaign_id) {
+      return null;
+    }
+    return renderer.render({
+      message_id: message.id,
+      campaign_id: message.campaign_id,
+      store_id: message.store_id,
+      customer_id: message.conversation.customer_id,
+      to: message.conversation.contact_address,
+      subject: message.subject ?? null,
+    });
   }
 
   private notify(

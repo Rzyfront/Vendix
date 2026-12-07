@@ -54,6 +54,10 @@ export const TURN_BOUND_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([
   'vex_flow_read',
   'vex_flow_apply',
   'vex_flow_discard',
+  // QUI-1131: el borrador de «Diseñar con Vex» del diseñador de correos, igual.
+  'vex_email_read',
+  'vex_email_apply',
+  'vex_email_discard',
 ]);
 
 /**

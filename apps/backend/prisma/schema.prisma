@@ -1275,6 +1275,7 @@ model stores {
   /// in the service layer).
   booking_reschedule_requests booking_reschedule_requests[]
   email_templates             email_templates[]
+  template_assignments        template_assignments[]
   messaging_channels          messaging_channels[]
   social_channels             social_channels[]
   social_webhook_events       social_webhook_events[]
@@ -6258,6 +6259,41 @@ model membership_plans {
   @@index([store_id, kind])
 }
 
+enum template_assignment_scope_enum {
+  product
+  order_event
+  campaign
+  workflow_node
+  automatic_email
+}
+
+enum template_channel_enum {
+  email
+  whatsapp
+}
+
+/// QUI-1131 · Which template a business flow sends, per channel. One row per
+/// (store, scope, scope_ref, channel); `enabled = false` (the default) sends
+/// nothing, exactly as before. `scope_ref` is the product id, the order event
+/// key, the campaign id or the workflow node id. `template_id` points at the
+/// channel's own template table (`email_templates` for email).
+model template_assignments {
+  id          Int                            @id @default(autoincrement())
+  store_id    Int
+  scope       template_assignment_scope_enum
+  scope_ref   String                         @db.VarChar(100)
+  channel     template_channel_enum
+  template_id Int
+  enabled     Boolean                        @default(false)
+  created_at  DateTime                       @default(now()) @db.Timestamp(6)
+  updated_at  DateTime                       @default(now()) @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([store_id, scope, scope_ref, channel])
+  @@index([store_id, channel, template_id])
+}
+
 model memberships {
   id                 Int                    @id @default(autoincrement())
   store_id           Int
@@ -10549,6 +10585,7 @@ model coupons {
   coupon_categories coupon_categories[]
   coupon_uses       coupon_uses[]
   orders            orders[]
+  crm_campaigns     crm_campaigns[]
 
   @@unique([store_id, code])
   @@index([store_id, is_active])
@@ -13189,7 +13226,18 @@ enum booking_reschedule_request_status_enum {
 model email_templates {
   id         Int      @id @default(autoincrement())
   store_id   Int?
+  /// Automatic emails: the event key (`booking_confirmed`…). Library
+  /// templates (QUI-1131) carry a generated `library_<hex>` key so the
+  /// (store_id, event_type) uniqueness keeps holding.
   event_type String   @db.VarChar(50)
+  /// QUI-1131: `event` = automatic email override; `library` = reusable
+  /// template designed in Marketing → Plantillas de correo.
+  kind       String   @default("event") @db.VarChar(20)
+  /// QUI-1131: display name of a library template.
+  name       String?  @db.VarChar(150)
+  /// QUI-1131: visual designer source (GrapesJS project with the MJML tree).
+  /// The email always sends `body_html`; this only reopens the designer.
+  design_json Json?
   subject    String   @db.VarChar(255)
   body_html  String   @db.Text
   body_text  String?  @db.Text
@@ -13202,6 +13250,7 @@ model email_templates {
 
   @@unique([store_id, event_type])
   @@index([event_type, is_active])
+  @@index([store_id, kind])
 }
 
 // ============================================
@@ -17218,6 +17267,9 @@ model crm_campaigns {
   /// Segments of the send (QUI-1133). Empty on rows created before it: their
   /// only segment is `segment_id`. `segment_id` keeps the first one.
   segment_ids        Int[]                    @default([])
+  /// QUI-1131: coupon whose data fills the `{{promotion.*}}` tokens of an
+  /// email template campaign.
+  coupon_id          Int?
   created_by_user_id Int?
   created_at         DateTime                 @default(now()) @db.Timestamp(6)
   updated_at         DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
@@ -17227,10 +17279,12 @@ model crm_campaigns {
   created_by     users?          @relation("crm_campaigns_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   launched_from  crm_campaigns?  @relation("crm_campaign_launches", fields: [launched_from_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   launches       crm_campaigns[] @relation("crm_campaign_launches")
+  coupon         coupons?        @relation(fields: [coupon_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages       crm_messages[]
 
   @@index([store_id, status])
   @@index([launched_from_id])
+  @@index([coupon_id])
 }
 
 /// Caché local de plantillas aprobadas en Meta.

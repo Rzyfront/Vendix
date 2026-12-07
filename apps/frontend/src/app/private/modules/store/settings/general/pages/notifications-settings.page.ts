@@ -4,6 +4,7 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { NotificationsSettingsForm } from '../components/notifications-settings-form/notifications-settings-form.component';
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
 import { GeneralSettingsStore } from '../services/general-settings.store';
+import { AutomaticEmailTemplatesSettingsComponent } from '../components/automatic-email-templates-settings/automatic-email-templates-settings.component';
 
 /**
  * Pestaña «Notificaciones»: qué avisa la tienda y por dónde.
@@ -11,7 +12,12 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
 @Component({
   selector: 'app-notifications-settings-page',
   standalone: true,
-  imports: [IconComponent, SettingsSectionComponent, NotificationsSettingsForm],
+  imports: [
+    IconComponent,
+    SettingsSectionComponent,
+    NotificationsSettingsForm,
+    AutomaticEmailTemplatesSettingsComponent,
+  ],
   template: `
     <div class="settings-page">
       <div class="page-intro">
@@ -34,6 +40,15 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
         <app-notifications-settings-form
           [settings]="store.settings().notifications"
           (settingsChange)="store.onSectionChange('notifications', $event)" />
+      </app-settings-section>
+
+      <!-- QUI-1131: correos automáticos existentes con plantilla (asignaciones, no store_settings) -->
+      <app-settings-section
+        anchorId="correos-automaticos"
+        icon="mail"
+        title="Correos automáticos al cliente"
+        hint="Elige una plantilla y enciende «Enviar este correo» para reemplazar el correo de siempre.">
+        <app-automatic-email-templates-settings />
       </app-settings-section>
     </div>
   `,

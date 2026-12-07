@@ -1,0 +1,124 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { of, throwError } from 'rxjs';
+import { TemplateAssignmentComponent } from './template-assignment.component';
+import {
+  TemplateAssignmentService,
+  TemplateChannelSource,
+} from './template-assignment.service';
+import { ToastService } from '../toast/toast.service';
+
+describe('TemplateAssignmentComponent (QUI-1131)', () => {
+  let fixture: ComponentFixture<TemplateAssignmentComponent>;
+  let component: TemplateAssignmentComponent;
+  let service: jasmine.SpyObj<TemplateAssignmentService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  const emailSource: TemplateChannelSource = {
+    toggleLabel: 'Enviar este correo',
+    selectorLabel: 'Plantilla de correo',
+    manageRoute: '/admin/marketing/email-templates',
+    list: () => of([
+      { id: 9, name: 'Gracias por tu compra' },
+      { id: 10, name: 'Promo' },
+    ]),
+  };
+
+  async function setup(scopeRef: string | number | null, assignments: unknown[] = []) {
+    service = jasmine.createSpyObj<TemplateAssignmentService>('TemplateAssignmentService', [
+      'source',
+      'list',
+      'upsert',
+    ]);
+    service.source.and.callFake((channel) => (channel === 'email' ? emailSource : undefined));
+    service.list.and.returnValue(of(assignments) as never);
+    service.upsert.and.returnValue(of(null) as never);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['error', 'success']);
+
+    await TestBed.configureTestingModule({
+      imports: [TemplateAssignmentComponent],
+      providers: [
+        provideRouter([]),
+        { provide: TemplateAssignmentService, useValue: service },
+        { provide: ToastService, useValue: toast },
+      ],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(TemplateAssignmentComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('scope', 'product');
+    fixture.componentRef.setInput('scopeRef', scopeRef);
+    fixture.componentRef.setInput('channels', ['email', 'whatsapp']);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  it('shows the switch «Enviar este correo» OFF by default and skips channels without source', async () => {
+    await setup(15);
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Enviar este correo');
+    expect(text).toContain('Apagado: no se envía nada.');
+    expect(component.value()).toEqual([{ channel: 'email', template_id: null, enabled: false }]);
+  });
+
+  it('loads the saved assignment of the record', async () => {
+    await setup(15, [
+      { id: 1, scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true },
+    ]);
+    expect(service.list).toHaveBeenCalledWith('product', '15');
+    expect(component.value()).toEqual([{ channel: 'email', template_id: 9, enabled: true }]);
+    expect(fixture.nativeElement.textContent).toContain(
+      'Se enviará con los datos reales del destinatario.',
+    );
+  });
+
+  it('saves at once when the record exists', async () => {
+    await setup(15);
+    component.onTemplate('email', 9);
+    component.onToggle('email', true);
+    expect(service.upsert).toHaveBeenCalledWith('product', '15', {
+      channel: 'email',
+      template_id: 9,
+      enabled: false,
+    });
+    expect(service.upsert).toHaveBeenCalledWith('product', '15', {
+      channel: 'email',
+      template_id: 9,
+      enabled: true,
+    });
+  });
+
+  it('turns the switch off when the template is cleared', async () => {
+    await setup(15, [
+      { id: 1, scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true },
+    ]);
+    component.onTemplate('email', null);
+    expect(component.value()).toEqual([{ channel: 'email', template_id: null, enabled: false }]);
+  });
+
+  it('keeps the choice local without a record and saves it with saveFor', async () => {
+    await setup(null);
+    expect(service.list).not.toHaveBeenCalled();
+    const emitted: unknown[] = [];
+    component.valueChange.subscribe((value) => emitted.push(value));
+    component.onTemplate('email', 10);
+    component.onToggle('email', true);
+    expect(service.upsert).not.toHaveBeenCalled();
+    expect(emitted.length).toBe(2);
+
+    await component.saveFor(42);
+    expect(service.upsert).toHaveBeenCalledOnceWith('product', '42', {
+      channel: 'email',
+      template_id: 10,
+      enabled: true,
+    });
+  });
+
+  it('rolls back and warns when saving fails', async () => {
+    await setup(15);
+    service.upsert.and.returnValue(throwError(() => new Error('500')) as never);
+    component.onTemplate('email', 9);
+    expect(component.value()).toEqual([{ channel: 'email', template_id: null, enabled: false }]);
+    expect(toast.error).toHaveBeenCalled();
+  });
+});

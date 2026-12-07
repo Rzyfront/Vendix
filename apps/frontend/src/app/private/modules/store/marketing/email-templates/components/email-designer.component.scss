@@ -1,0 +1,4 @@
+/* GrapesJS editor UI. Resolved as a package (hoisted to the root node_modules
+   in the npm workspace), inlined by the build. ViewEncapsulation.None keeps it
+   scoped to the designer markup it targets (`.gjs-*`). */
+@import 'grapesjs/dist/css/grapes.min';

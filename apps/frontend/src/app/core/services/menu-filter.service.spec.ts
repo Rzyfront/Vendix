@@ -1537,6 +1537,18 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
     });
   }
 
+  it('QUI-1131: «Plantillas de correo» exige store:email_templates:read', () => {
+    owner = false;
+    permissions = [];
+    const route = '/admin/marketing/email-templates';
+    expect(service.administrationPermissionBlockForUrl(route)?.blockedBy).toBe('permission');
+    permissions = ['store:email_templates:read'];
+    expect(service.administrationPermissionBlockForUrl(route)).toBeNull();
+    owner = true;
+    permissions = [];
+    expect(service.administrationPermissionBlockForUrl(route)).toBeNull();
+  });
+
   it('un rol con solo tareas ve «Mis tareas» y «Ayuda» (P7.7) y abre por URL la solicitud de una tarea', async () => {
     owner = false;
     permissions = ['store:workflows:task'];

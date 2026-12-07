@@ -48,6 +48,7 @@ export class UploadController {
     receipts: ImageContext.RECEIPT,
     bank_account_logos: ImageContext.LOGO,
     lodging: ImageContext.PRODUCT,
+    email_templates: ImageContext.MARKETING_AD,
   };
 
   constructor(
@@ -192,6 +193,13 @@ export class UploadController {
         path = this.s3PathHelper.buildLodgingPath(org, store);
         break;
       }
+      case UploadEntityType.EMAIL_TEMPLATES: {
+        if (!storeId)
+          throw new VendixHttpException(ErrorCodes.UPLOAD_STORE_CONTEXT_001);
+        const store = await this.resolveStore(storeId, org.id, isExplicitStore);
+        path = this.s3PathHelper.buildEmailTemplatesPath(org, store);
+        break;
+      }
       case UploadEntityType.BRANDS:
       case UploadEntityType.LOGOS:
         path = this.s3PathHelper.buildOrgEntityPath(org, entityType);
@@ -222,6 +230,19 @@ export class UploadController {
       ].includes(entityType);
 
     try {
+      // QUI-1131: email images keep a format Outlook shows (never WebP).
+      if (
+        file.mimetype.startsWith('image/') &&
+        entityType === UploadEntityType.EMAIL_TEMPLATES
+      ) {
+        const { key: uploadedKey } = await this.s3Service.uploadEmailImage(
+          file.buffer,
+          key,
+        );
+        const url = await this.s3Service.signUrl(uploadedKey);
+        return { key: uploadedKey, thumbKey: undefined, url, thumbUrl: url };
+      }
+
       if (file.mimetype.startsWith('image/')) {
         const context =
           this.ENTITY_TO_CONTEXT[entityType] ?? ImageContext.DEFAULT;

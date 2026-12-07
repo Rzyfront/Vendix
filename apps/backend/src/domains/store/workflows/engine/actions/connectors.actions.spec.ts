@@ -2,6 +2,7 @@
 // class tokens matter here (the handlers receive hand-made doubles).
 jest.mock('../../../../../messaging/messaging.service', () => ({ MessagingService: class {} }));
 jest.mock('../../../../../email/email.service', () => ({ EmailService: class {} }));
+jest.mock('../../../template-flows/template-dispatch.service', () => ({ TemplateDispatchService: class {} }));
 jest.mock('../../../invoicing/one-shot-emission.service', () => ({ OneShotEmissionService: class {} }));
 
 import { RequestContextService } from '@common/context/request-context.service';
@@ -45,18 +46,23 @@ function build(overrides: { channel?: unknown; order?: unknown } = {}) {
     }),
   };
   const moduleRef = { get: jest.fn().mockReturnValue(oneShot) };
+  const templates = {
+    resolve: jest.fn().mockResolvedValue({ template_id: 12, enabled: true }),
+    dispatch: jest.fn().mockResolvedValue({ sent: true, channel: 'email' }),
+  };
   const actions = new WorkflowConnectorsActions(
     prisma as never,
     email as never,
     messaging as never,
     moduleRef as never,
+    templates as never,
   );
-  return { actions, prisma, email, messaging, oneShot, moduleRef };
+  return { actions, prisma, email, messaging, oneShot, moduleRef, templates };
 }
 
 function ctx(map: Record<string, unknown>): WorkflowActionContext {
   return {
-    instance: { id: 70, store_id: STORE_ID, organization_id: ORG_ID } as WorkflowInstanceRow,
+    instance: { id: 70, store_id: STORE_ID, organization_id: ORG_ID, definition_id: 31 } as WorkflowInstanceRow,
     map,
     actingUserId: 9,
     permissions: [],
@@ -69,6 +75,70 @@ function ctx(map: Record<string, unknown>): WorkflowActionContext {
 }
 
 describe('WorkflowConnectorsActions', () => {
+  describe('vendix.email.send_template', () => {
+    const run = (k: ReturnType<typeof build>, map: Record<string, unknown>) =>
+      k.actions.handlers['vendix.email.send_template']!(ctx(map));
+
+    it('resolves the workflow_node assignment of the node and dispatches its template', async () => {
+      const k = build();
+      const res = await run(k, { node_key: 'n_ab12', to: 'a@b.co', customer_id: '4' });
+      expect(res).toEqual({ record_id: null });
+      expect(k.templates.resolve).toHaveBeenCalledWith(STORE_ID, 'workflow_node', '31:n_ab12', 'email');
+      expect(k.templates.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          storeId: STORE_ID,
+          channel: 'email',
+          templateId: 12,
+          recipient: { email: 'a@b.co', customer_id: 4 },
+        }),
+      );
+      expect(k.email.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('passes the booking and the order of the trigger so booking.* and order.* get real data', async () => {
+      const k = build();
+      await run(k, { node_key: 'n_ab12', to: 'a@b.co', customer_id: '4', order_id: '40', booking_id: '77' });
+      expect(k.templates.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          storeId: STORE_ID,
+          context: { customer_id: 4, order_id: 40, booking_id: 77 },
+        }),
+      );
+    });
+
+    it('switch off (no active assignment) sends nothing and succeeds', async () => {
+      const k = build();
+      k.templates.resolve.mockResolvedValue(null);
+      await expect(run(k, { node_key: 'n_ab12', to: 'a@b.co' })).resolves.toEqual({ record_id: null });
+      expect(k.templates.dispatch).not.toHaveBeenCalled();
+      expect(k.email.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('a node without node_key is a permanent input error', async () => {
+      const k = build();
+      await expect(run(k, { to: 'a@b.co' })).rejects.toBeInstanceOf(WorkflowActionInputError);
+      expect(k.templates.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('a missing or inactive template is a permanent input error', async () => {
+      for (const reason of ['template_not_found', 'template_inactive']) {
+        const k = build();
+        k.templates.dispatch.mockResolvedValue({ sent: false, channel: 'email', reason });
+        await expect(run(k, { node_key: 'n_ab12', to: 'a@b.co' })).rejects.toBeInstanceOf(
+          WorkflowActionInputError,
+        );
+      }
+    });
+
+    it('a provider failure is a plain error so the engine retries', async () => {
+      const k = build();
+      k.templates.dispatch.mockResolvedValue({ sent: false, channel: 'email', reason: 'SES down' });
+      const err = await run(k, { node_key: 'n_ab12', to: 'a@b.co' }).catch((e) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(WorkflowActionInputError);
+    });
+  });
+
   describe('vendix.email.send', () => {
     const run = (k: ReturnType<typeof build>, map: Record<string, unknown>) =>
       k.actions.handlers['vendix.email.send']!(ctx(map));
