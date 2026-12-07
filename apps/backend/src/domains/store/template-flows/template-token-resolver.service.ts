@@ -1,0 +1,261 @@
+import { Injectable } from '@nestjs/common';
+import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { EmailBrandingService } from '../../../email/services/email-branding.service';
+import { TemplateContextRefs, TemplateTokenData } from './template-flows.types';
+
+const ORDER_STATE_LABELS: Record<string, string> = {
+  draft: 'Borrador',
+  created: 'Creada',
+  pending_payment: 'Pendiente de pago',
+  processing: 'En proceso',
+  shipped: 'Enviada',
+  delivered: 'Entregada',
+  cancelled: 'Cancelada',
+  refunded: 'Reembolsada',
+  finished: 'Finalizada',
+  pending_delivery: 'Pendiente de entrega',
+};
+
+type Group = Record<string, string>;
+
+/**
+ * Builds the token data (`customer.first_name`, `order.total`…) of ONE
+ * recipient from real records. Shared by every channel (contract
+ * CONTRATO-PLANTILLAS-FLUJOS; same class, signature and data shape as the
+ * email side of QUI-1131).
+ *
+ * Every lookup is filtered by `store_id`: a customer, order, booking or
+ * product of another store never fills a token. Missing records leave their
+ * group empty and each channel falls back to readable defaults.
+ */
+@Injectable()
+export class TemplateTokenResolver {
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly branding: EmailBrandingService,
+  ) {}
+
+  async resolve(storeId: number, refs: TemplateContextRefs = {}): Promise<TemplateTokenData> {
+    const store = await this.storeGroup(storeId);
+    const currency = store.__currency || 'COP';
+    delete store.__currency;
+
+    const order = refs.order_id ? await this.orderGroup(storeId, refs.order_id, currency, store.url) : null;
+    const customerId = refs.customer_id ?? order?.__customer_id ?? null;
+    const customer = customerId ? await this.customerGroup(storeId, Number(customerId)) : {};
+    if (order) delete order.__customer_id;
+    if (order && !customer.email && order.__contact_email) customer.email = order.__contact_email;
+    if (order && !customer.phone && order.__contact_phone) customer.phone = order.__contact_phone;
+    if (order && !customer.first_name && order.__contact_name) {
+      customer.full_name = order.__contact_name;
+      customer.first_name = order.__contact_name.split(/\s+/)[0];
+    }
+    if (order) {
+      delete order.__contact_email;
+      delete order.__contact_name;
+      delete order.__contact_phone;
+    }
+
+    const booking = refs.booking_id ? await this.bookingGroup(storeId, refs.booking_id) : {};
+    const product = refs.product_id
+      ? await this.productGroup(storeId, refs.product_id, currency, store.url)
+      : {};
+
+    const now = new Date();
+    const data: TemplateTokenData = {
+      customer,
+      store,
+      order: order ?? {},
+      booking,
+      product,
+      promotion: {},
+      extra: {
+        current_date: formatDate(now),
+        current_year: String(now.getFullYear()),
+      },
+    };
+    return mergeData(data, refs.extra ?? {});
+  }
+
+  private async storeGroup(storeId: number): Promise<Group> {
+    const store = await this.prisma.stores.findFirst({
+      where: { id: storeId },
+      select: {
+        name: true,
+        organizations: { select: { email: true, phone: true, website: true } },
+        addresses: {
+          where: { is_primary: true },
+          select: { address_line1: true, city: true },
+          take: 1,
+        },
+        store_settings: { select: { settings: true } },
+      },
+    });
+    if (!store) return {};
+    const settings = (store.store_settings?.settings ?? {}) as Record<string, any>;
+    const address = store.addresses?.[0];
+    const url = (await this.branding.getStoreEcommerceUrl(storeId).catch(() => null)) ?? '';
+    return {
+      name: store.name,
+      address: address ? [address.address_line1, address.city].filter(Boolean).join(', ') : '',
+      phone: store.organizations?.phone ?? '',
+      email: store.organizations?.email ?? '',
+      url,
+      website: store.organizations?.website ?? url,
+      __currency: settings.general?.currency ?? 'COP',
+    };
+  }
+
+  private async customerGroup(storeId: number, customerId: number): Promise<Group> {
+    const link = await this.prisma.store_users.findFirst({
+      where: { store_id: storeId, user_id: customerId },
+      select: {
+        user: {
+          select: {
+            first_name: true,
+            last_name: true,
+            email: true,
+            phone: true,
+            document_number: true,
+          },
+        },
+      },
+    });
+    const user = link?.user;
+    if (!user) return {};
+    const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
+    return {
+      first_name: user.first_name ?? '',
+      last_name: user.last_name ?? '',
+      full_name: fullName,
+      email: user.email ?? '',
+      phone: user.phone ?? '',
+      document_number: user.document_number ?? '',
+    };
+  }
+
+  private async orderGroup(
+    storeId: number,
+    orderId: number,
+    currency: string,
+    storeUrl: string,
+  ): Promise<Group | null> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: {
+        order_number: true,
+        grand_total: true,
+        currency: true,
+        state: true,
+        created_at: true,
+        customer_id: true,
+        contact_name: true,
+        contact_email: true,
+        contact_phone: true,
+        order_items: { select: { product_name: true, quantity: true } },
+      },
+    });
+    if (!order) return null;
+    const items = order.order_items ?? [];
+    const count = items.reduce((sum, item) => sum + (item.quantity ?? 0), 0);
+    return {
+      number: order.order_number,
+      total: formatMoney(Number(order.grand_total), order.currency || currency),
+      status: ORDER_STATE_LABELS[order.state] ?? '',
+      date: order.created_at ? formatDate(order.created_at) : '',
+      items_count: String(count),
+      items_summary: items.map((item) => `${item.quantity} × ${item.product_name}`).join(', '),
+      url: storeUrl ? `${storeUrl}/account/orders` : '',
+      __customer_id: order.customer_id ? String(order.customer_id) : '',
+      __contact_name: order.contact_name ?? '',
+      __contact_email: order.contact_email ?? '',
+      __contact_phone: order.contact_phone ?? '',
+    };
+  }
+
+  private async bookingGroup(storeId: number, bookingId: number): Promise<Group> {
+    const booking = await this.prisma.bookings.findFirst({
+      where: { id: bookingId, store_id: storeId },
+      select: {
+        booking_number: true,
+        date: true,
+        start_time: true,
+        product: { select: { name: true } },
+        provider: { select: { display_name: true } },
+      },
+    });
+    if (!booking) return {};
+    return {
+      number: booking.booking_number,
+      service: booking.product?.name ?? '',
+      date: booking.date ? formatDate(booking.date, true) : '',
+      time: booking.start_time ?? '',
+      provider: booking.provider?.display_name ?? '',
+    };
+  }
+
+  private async productGroup(
+    storeId: number,
+    productId: number,
+    currency: string,
+    storeUrl: string,
+  ): Promise<Group> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId, store_id: storeId },
+      select: { name: true, slug: true, base_price: true },
+    });
+    if (!product) return {};
+    return {
+      name: product.name,
+      price: formatMoney(Number(product.base_price), currency),
+      url: storeUrl && product.slug ? `${storeUrl}/products/${product.slug}` : '',
+    };
+  }
+}
+
+function formatMoney(amount: number, currency: string): string {
+  if (!Number.isFinite(amount)) return '';
+  try {
+    return new Intl.NumberFormat('es-CO', {
+      style: 'currency',
+      currency: currency || 'COP',
+      maximumFractionDigits: currency === 'COP' ? 0 : 2,
+    }).format(amount);
+  } catch {
+    return amount.toFixed(2);
+  }
+}
+
+/** `dateOnly` values are stored at UTC midnight: format them in UTC. */
+function formatDate(value: Date, dateOnly = false): string {
+  return new Intl.DateTimeFormat('es-CO', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: dateOnly ? 'UTC' : 'America/Bogota',
+  }).format(value);
+}
+
+function mergeData(base: TemplateTokenData, extra: TemplateTokenData): TemplateTokenData {
+  const out: TemplateTokenData = { ...base };
+  for (const [key, value] of Object.entries(extra)) {
+    const current = out[key];
+    out[key] =
+      value && typeof value === 'object' && current && typeof current === 'object'
+        ? { ...(current as object), ...(value as object) }
+        : value;
+  }
+  return out;
+}
+
+/** Reads `customer.first_name` from the grouped data (`''` when absent). */
+export function readTemplateToken(data: TemplateTokenData, token: string): string {
+  let current: unknown = data;
+  for (const segment of String(token ?? '').split('.')) {
+    if (current === null || typeof current !== 'object') return '';
+    current = (current as Record<string, unknown>)[segment];
+  }
+  if (typeof current === 'string') return current;
+  if (typeof current === 'number' || typeof current === 'boolean') return String(current);
+  return '';
+}

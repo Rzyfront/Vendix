@@ -1236,6 +1236,7 @@ model stores {
   /// in the service layer).
   booking_reschedule_requests booking_reschedule_requests[]
   email_templates             email_templates[]
+  template_assignments        template_assignments[]
   messaging_channels          messaging_channels[]
   social_channels             social_channels[]
   social_webhook_events       social_webhook_events[]
@@ -1336,7 +1337,6 @@ model stores {
   user_reminders        user_reminders[]
   crm_campaigns         crm_campaigns[]
   crm_message_templates crm_message_templates[]
-  template_assignments  template_assignments[]
 
   @@unique([organization_id, slug])
   @@index([onboarding])
@@ -6218,6 +6218,40 @@ model membership_plans {
   @@index([store_id])
   @@index([store_id, is_active])
   @@index([store_id, kind])
+}
+
+enum template_assignment_scope_enum {
+  product
+  order_event
+  campaign
+  workflow_node
+}
+
+enum template_channel_enum {
+  email
+  whatsapp
+}
+
+/// QUI-1131 · Which template a business flow sends, per channel. One row per
+/// (store, scope, scope_ref, channel); `enabled = false` (the default) sends
+/// nothing, exactly as before. `scope_ref` is the product id, the order event
+/// key, the campaign id or the workflow node id. `template_id` points at the
+/// channel's own template table (`email_templates` for email).
+model template_assignments {
+  id          Int                            @id @default(autoincrement())
+  store_id    Int
+  scope       template_assignment_scope_enum
+  scope_ref   String                         @db.VarChar(100)
+  channel     template_channel_enum
+  template_id Int
+  enabled     Boolean                        @default(false)
+  created_at  DateTime                       @default(now()) @db.Timestamp(6)
+  updated_at  DateTime                       @default(now()) @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([store_id, scope, scope_ref, channel])
+  @@index([store_id, channel, template_id])
 }
 
 model memberships {
@@ -17195,40 +17229,6 @@ model crm_message_templates {
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
-}
-
-enum template_assignment_scope_enum {
-  product
-  order_event
-  campaign
-  workflow_node
-}
-
-enum template_assignment_channel_enum {
-  email
-  whatsapp
-}
-
-/// Plantilla de un canal asignada a un lugar que envía mensajes (contrato
-/// compartido QUI-1131/QUI-1132): producto adquirido, evento de orden de
-/// venta, campaña o nodo de flujo. Sin `enabled` no se envía nada.
-model template_assignments {
-  id          Int                              @id @default(autoincrement())
-  store_id    Int
-  scope       template_assignment_scope_enum
-  /// product_id, nombre del evento de orden, campaign_id o id del nodo.
-  scope_ref   String                           @db.VarChar(120)
-  channel     template_assignment_channel_enum
-  /// Id en la tabla de plantillas del canal (email_templates / crm_message_templates).
-  template_id Int
-  enabled     Boolean                          @default(false)
-  created_at  DateTime                         @default(now()) @db.Timestamp(6)
-  updated_at  DateTime                         @default(now()) @updatedAt @db.Timestamp(6)
-
-  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-
-  @@unique([store_id, scope, scope_ref, channel])
-  @@index([store_id, channel, template_id])
 }
 
 

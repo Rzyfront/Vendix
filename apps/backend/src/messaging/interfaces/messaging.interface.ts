@@ -28,7 +28,11 @@ export interface OutboundTemplate {
   language: string;
   /** Positional body variables (`{{1}}`, `{{2}}`…), in order. */
   variables: string[];
-  header_media?: { type: 'image' | 'document' | 'video'; url: string };
+  header_media?: { type: 'image' | 'document' | 'video'; url: string; filename?: string };
+  /** Value of the header text `{{1}}`, when the template has one. */
+  header_text?: string;
+  /** Dynamic part of a button: URL suffix or coupon code, by button index. */
+  buttons?: { index: number; sub_type: 'url' | 'copy_code'; value: string }[];
 }
 
 export interface OutboundMessage {

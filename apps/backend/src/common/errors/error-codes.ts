@@ -9850,6 +9850,8 @@ export const ErrorCodes = {
     httpStatus: 502,
     devMessage: 'No se pudo comunicar con Meta. Intenta de nuevo.',
   },
+  // QUI-1131 · Asignación de plantillas a flujos (producto, orden, campaña, workflow).
+  TEMPLATE_ASSIGNMENT_INVALID: { code: 'TEMPLATE_ASSIGNMENT_INVALID', httpStatus: 400, devMessage: 'La asignación de plantilla no es válida.' },
 
   // CRM Landing (QUI-719): fallo al encolar el job en BullMQ.
   // 500: Redis/caída del queue — la fila queda `failed` con mensaje y el

@@ -241,7 +241,10 @@ export class CrmOutboundProcessor extends WorkerHost {
     return outbound;
   }
 
-  /** `template_variables` is either `string[]` or `{ variables, header_media }`. */
+  /**
+   * `template_variables` is either `string[]` or
+   * `{ variables, header_media, header_text, buttons }`.
+   */
   private toTemplate(
     name: string,
     language: string | null,
@@ -258,10 +261,26 @@ export class CrmOutboundProcessor extends WorkerHost {
       const value = stored as {
         variables?: unknown;
         header_media?: OutboundTemplate['header_media'];
+        header_text?: unknown;
+        buttons?: unknown;
       };
       if (Array.isArray(value.variables))
         template.variables = value.variables.map(String);
       if (value.header_media?.url) template.header_media = value.header_media;
+      if (typeof value.header_text === 'string' && value.header_text) {
+        template.header_text = value.header_text;
+      }
+      if (Array.isArray(value.buttons)) {
+        template.buttons = value.buttons
+          .filter(
+            (b): b is { index: number; sub_type: 'url' | 'copy_code'; value: string } =>
+              !!b &&
+              Number.isInteger((b as { index?: unknown }).index) &&
+              ['url', 'copy_code'].includes(String((b as { sub_type?: unknown }).sub_type)) &&
+              typeof (b as { value?: unknown }).value === 'string',
+          )
+          .map((b) => ({ index: b.index, sub_type: b.sub_type, value: b.value }));
+      }
     }
     return template;
   }

@@ -175,6 +175,7 @@ export class StorePrismaService extends BasePrismaService {
     'booking_confirmation_tokens',
     'store_business_hours',
     'email_templates',
+    'template_assignments',
     'messaging_channels',
     'social_channels',
     'social_webhook_events',
@@ -347,7 +348,6 @@ export class StorePrismaService extends BasePrismaService {
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',
-    'template_assignments',
     // ===== Pedidos programados + adiciones =====
     // Todas llevan `store_id` propio NOT NULL → scoping directo por tienda.
     'fulfillment_schedule_exceptions',
@@ -2226,6 +2226,11 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.email_templates;
   }
 
+  // QUI-1131 · Template assignments to business flows (per channel)
+  get template_assignments() {
+    return this.scoped_client.template_assignments;
+  }
+
   // Messaging Channels
   get messaging_channels() {
     return this.scoped_client.messaging_channels;
@@ -2488,10 +2493,6 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_message_templates() {
     return this.scoped_client.crm_message_templates;
-  }
-
-  get template_assignments() {
-    return this.scoped_client.template_assignments;
   }
 
   // Subscription models

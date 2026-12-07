@@ -67,6 +67,7 @@ export { TaxSelectorComponent } from './tax-selector';
 export type { TaxOption, TaxSelection } from './tax-selector';
 export { TaxInclusiveChipComponent } from './tax-inclusive-chip/tax-inclusive-chip.component';
 export { ToggleComponent } from './toggle/toggle.component';
+export { TemplateAssignmentComponent } from './template-assignment/template-assignment.component';
 export { SettingToggleComponent } from './setting-toggle/setting-toggle.component';
 export { PanelUiModulesEditorComponent } from './panel-ui-modules-editor/panel-ui-modules-editor.component';
 export { DropdownComponent } from './dropdown/dropdown.component';
