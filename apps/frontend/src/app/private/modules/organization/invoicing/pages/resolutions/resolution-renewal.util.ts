@@ -77,19 +77,36 @@ export function renewalCandidates(
 
 /**
  * The resolution the new one most likely replaces: the first candidate that
- * needs renewal (expired, used up, inactive or about to). A current one is
- * never proposed on its own: the new resolution may be for another store, and
- * assigning a second numbering to a store that invoices fine is a fiscal
- * mistake. `null` = the user picks it, if any.
+ * needs renewal (expired, used up, inactive or about to) and still leaves at
+ * least one of its stores without another healthy resolution of the same
+ * type. A current one without a renewal signal is never proposed on its own:
+ * the new resolution may be for another store, and assigning a second
+ * numbering to a store that invoices fine is a fiscal mistake. For the same
+ * reason an old one already renewed (all its stores covered by a newer,
+ * healthy one) is not proposed either. `null` = the user picks it, if any.
  */
 export function suggestedPredecessor(
   rows: readonly OrgResolutionRow[],
   documentType: string,
   now: Date,
 ): OrgResolutionRow | null {
-  const candidates = renewalCandidates(rows, documentType, now);
-  if (candidates.length === 0) return null;
-  return needsRenewal(candidates[0], now) ? candidates[0] : null;
+  const coveredStores = new Set<number>();
+  for (const row of rows) {
+    if (
+      !row.archived_at &&
+      (row.document_type ?? 'sales_invoice') === documentType &&
+      renewalState(row, now) === 'current'
+    ) {
+      for (const storeId of row.establishment_store_ids ?? []) coveredStores.add(storeId);
+    }
+  }
+  return (
+    renewalCandidates(rows, documentType, now).find(
+      (row) =>
+        needsRenewal(row, now) &&
+        (row.establishment_store_ids ?? []).some((storeId) => !coveredStores.has(storeId)),
+    ) ?? null
+  );
 }
 
 /** Option label: prefix, number, stores and state, never ids. */

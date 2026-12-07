@@ -85,6 +85,21 @@ describe('resolution-renewal.util (QUI-1141)', () => {
     expect(proposed?.establishment_store_ids).toEqual([3, 4]);
   });
 
+  it('no propone una vencida cuyas tiendas ya renovó otra vigente (alta para otra tienda)', () => {
+    const oldA = row({ id: 1, valid_to: '2026-06-30', establishment_store_ids: [3, 4] });
+    const renewedB = row({ id: 2, valid_to: '2028-06-30', establishment_store_ids: [3, 4] });
+    expect(suggestedPredecessor([oldA, renewedB], 'sales_invoice', NOW)).toBeNull();
+  });
+
+  it('propone la vencida si alguna de sus tiendas sigue sin resolución vigente', () => {
+    const oldA = row({ id: 1, valid_to: '2026-06-30', establishment_store_ids: [3, 4] });
+    const partialB = row({ id: 2, valid_to: '2028-06-30', establishment_store_ids: [3] });
+    const otherType = row({ id: 3, document_type: 'pos', establishment_store_ids: [4] });
+    expect(
+      suggestedPredecessor([oldA, partialB, otherType], 'sales_invoice', NOW)?.id,
+    ).toBe(1);
+  });
+
   it('nunca propone una resolución archivada', () => {
     const archived = row({ id: 1, is_active: false, archived_at: '2026-10-01' });
     expect(suggestedPredecessor([archived], 'sales_invoice', NOW)).toBeNull();
