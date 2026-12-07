@@ -2263,12 +2263,28 @@ export class PosCartModalComponent {
     return resolveSaleQuantity(item);
   }
 
-  /** Tope del stepper en unidades de venta: el de piezas dividido por el factor. */
+  /**
+   * Tope del stepper en unidades de venta: el de piezas dividido por el factor.
+   * QUI-1148 — nunca por debajo del mínimo (1): con 8 piezas y venta por
+   * docena daba 0, y al salir del campo la línea se recortaba a 0 y se borraba.
+   */
   getSaleUnitMax(item: CartItem): number | null {
     const max = this.getQuantityMax(item);
     return max == null
       ? null
-      : Math.floor(max / resolveCountSaleUnitFactor(item));
+      : Math.max(1, Math.floor(max / resolveCountSaleUnitFactor(item)));
+  }
+
+  /**
+   * QUI-1148 — piezas disponibles para el modal de reedición: deshabilita la
+   * caja/docena que no alcanza completa. `null` = sin tope.
+   */
+  private getSaleUnitStockCap(item: CartItem): number | null {
+    if (this.cartService.allowNegativeStock()) return null;
+    if (item.itemType === 'custom' || item.product.track_inventory === false) {
+      return null;
+    }
+    return this.getAvailableStockForItem(item);
   }
 
   /** +/- o digitado en docenas → piezas, que es lo que guarda `quantity`. */
@@ -2697,6 +2713,7 @@ export class PosCartModalComponent {
         initialAmount: String(current),
         initialUnitCode: unit,
         confirmText: 'Actualizar',
+        availableStock: this.getSaleUnitStockCap(item),
         // Tope de 999 solo en masa (PR #1062 ronda 6, R1).
         maxAmount: weighMaxFor(
           this.saleUnitService.configFor(item.product)?.stockUnit?.dimension,

@@ -2905,6 +2905,7 @@ export class PosProductSelectionComponent {
       confirmText: 'Agregar',
       allowScale: useScale,
       knownWeightKg,
+      availableStock: this.saleUnitStockCap(product),
     });
     if (!captured) return null;
 
@@ -3140,6 +3141,11 @@ export class PosProductSelectionComponent {
      * báscula y modal y devuelve la captura equivalente.
      */
     knownWeightKg?: number;
+    /**
+     * QUI-1148 — unidades de stock disponibles: la caja/docena que no alcanza
+     * completa sale deshabilitada en el modal. Omitido/null = sin tope.
+     */
+    availableStock?: number | null;
   }): Promise<ManualWeighResult | undefined> {
     const perCapture =
       opts.saleUnit && opts.saleUnit.unitsPerCapture > 1
@@ -3218,6 +3224,7 @@ export class PosProductSelectionComponent {
           : (opts.saleUnit?.stockUnit?.code ?? ''),
         confirmText: opts.confirmText,
         enforceStockQuantity: !opts.weighOnly,
+        availableStock: opts.weighOnly ? null : (opts.availableStock ?? null),
         // El peso legado siempre es masa; el resto, según su unidad de stock.
         maxAmount: opts.weighOnly
           ? MAX_WEIGH_AMOUNT
@@ -3373,6 +3380,22 @@ export class PosProductSelectionComponent {
       return Number(promo.promotional_price);
     }
     return Number(product?.final_price ?? 0);
+  }
+
+  /**
+   * QUI-1148 — piezas disponibles para el selector de unidad del alta; `null`
+   * con sobreventa permitida o producto sin inventario (sin tope).
+   */
+  private saleUnitStockCap(product: any): number | null {
+    if (this.allowNegativeStock()) return null;
+    if (
+      product?.effective_track_inventory === false ||
+      product?.track_inventory === false
+    ) {
+      return null;
+    }
+    const stock = Number(product?.stock ?? product?.stock_quantity);
+    return Number.isFinite(stock) ? stock : null;
   }
 
   isProductLowStock(product: any): boolean {

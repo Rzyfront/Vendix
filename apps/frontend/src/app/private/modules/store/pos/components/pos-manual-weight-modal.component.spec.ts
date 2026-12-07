@@ -150,3 +150,74 @@ describe('PosManualWeightModalComponent — medida que no es masa', () => {
     expect(document.body.textContent).not.toContain('Escribe un peso');
   });
 });
+
+/**
+ * QUI-1148 — con menos piezas que una docena, la opción docena sale
+ * deshabilitada con un aviso corto; con suficientes, se puede elegir.
+ */
+describe('PosManualWeightModalComponent — caja/docena sin stock completo', () => {
+  const render = async (availableStock: number | null, initialUnitCode = '') => {
+    TestBed.configureTestingModule({
+      imports: [PosManualWeightModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => String(v) } },
+      ],
+    });
+    const fixture = TestBed.createComponent(PosManualWeightModalComponent);
+    fixture.componentRef.setInput('units', [
+      { code: 'und', name: 'Unidad', factorToBase: 1, isPrincipal: true },
+      { code: 'docena', name: 'Docena', factorToBase: 12, isPrincipal: false },
+    ]);
+    fixture.componentRef.setInput('stockUnitCode', 'und');
+    fixture.componentRef.setInput('maxAmount', null);
+    fixture.componentRef.setInput('availableStock', availableStock);
+    if (initialUnitCode) {
+      fixture.componentRef.setInput('initialUnitCode', initialUnitCode);
+    }
+    await fixture.whenStable();
+    const chip = (code: string) =>
+      document.body.querySelector(
+        `[data-testid="manual-weigh-unit-${code}"]`,
+      ) as HTMLButtonElement;
+    return { fixture, chip };
+  };
+
+  afterEach(() => {
+    document.body
+      .querySelectorAll('#manual-weigh-amount')
+      .forEach((el) => el.closest('app-pos-manual-weight-modal')?.remove());
+  });
+
+  it('con 8 und la docena está deshabilitada con tooltip y la und sigue habilitada', async () => {
+    const { chip } = await render(8);
+    expect(chip('docena').disabled).toBeTrue();
+    expect(chip('docena').getAttribute('title')).toBe(
+      'No alcanza para 1 docena (hay 8 und)',
+    );
+    expect(chip('und').disabled).toBeFalse();
+    expect(chip('und').getAttribute('title')).toBeNull();
+  });
+
+  it('reeditar una línea en docena con 8 und abre en und y no deja confirmar en docena', async () => {
+    const { fixture } = await render(8, 'docena');
+    const cmp = fixture.componentInstance;
+    expect(cmp.unitCode()).toBe('und');
+    cmp.unitCode.set('docena');
+    cmp.amountText.set('1');
+    expect(cmp.canConfirm()).toBeFalse();
+  });
+
+  it('con 24 und la docena se puede elegir', async () => {
+    const { fixture, chip } = await render(24, 'docena');
+    expect(chip('docena').disabled).toBeFalse();
+    expect(fixture.componentInstance.unitCode()).toBe('docena');
+    fixture.componentInstance.amountText.set('2');
+    expect(fixture.componentInstance.canConfirm()).toBeTrue();
+  });
+
+  it('sin tope de stock (null) nada se deshabilita', async () => {
+    const { chip } = await render(null);
+    expect(chip('docena').disabled).toBeFalse();
+  });
+});
