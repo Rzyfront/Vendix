@@ -704,4 +704,88 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       expect(dispatchNoteFlowMock.receive).toHaveBeenNthCalledWith(2, 902);
     });
   });
+  // QUI-1127 fase 2 — the $0 replacement remisión (no order, no invoice,
+  // grand_total 0) of a withholding-agent customer must settle on the route.
+  describe('reposición a $0 (fase 2) con cliente agente retenedor', () => {
+    const zeroLine = (id: number, qty: number) => ({
+      id,
+      product_id: 70 + id,
+      product_variant_id: null,
+      location_id: 3,
+      ordered_quantity: qty,
+      dispatched_quantity: qty,
+      unit_price: new Prisma.Decimal(0),
+      discount_amount: new Prisma.Decimal(0),
+      tax_amount: new Prisma.Decimal(0),
+      total_price: new Prisma.Decimal(0),
+    });
+    const replacementStop = () =>
+      buildStop({
+        dispatch_note: buildNote({
+          grand_total: new Prisma.Decimal(0),
+          sales_order_id: null,
+          sales_order: null,
+          order_id: null,
+          order: null,
+          invoice: null,
+          needs_collection: false,
+          reason: 'replacement_shipment',
+          customer: { is_withholding_agent: true },
+          dispatch_note_items: [zeroLine(11, 2), zeroLine(12, 1)],
+        }),
+      });
+
+    it('se liquida como entregada sin recaudo ni desglose de retención', async () => {
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(replacementStop());
+
+      await settle({ result: 'delivered', collected_amount: 0, payment_method: 'cash' });
+
+      expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'delivered',
+            collected_amount: 0,
+            withholding_amount: 0,
+          }),
+        }),
+      );
+      expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+    });
+
+    it('una parcial de la reposición guarda recaudo «full» aunque elijan «solo lo entregado»', async () => {
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(replacementStop());
+
+      await settle(
+        partialDto({
+          collected_amount: 0,
+          partial_collection_mode: 'delivered_only',
+        }),
+      );
+
+      expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'partial',
+            collected_amount: 0,
+            partial_collection_mode: 'full',
+            undelivered_amount: 0,
+          }),
+        }),
+      );
+      expect(orderFlowMock.writeOffUndeliveredBalanceInTx).not.toHaveBeenCalled();
+    });
+
+    it('una parada con saldo de un cliente retenedor sigue exigiendo el desglose', async () => {
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+        buildStop({
+          dispatch_note: buildNote({ customer: { is_withholding_agent: true } }),
+        }),
+      );
+
+      await expect(
+        settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' }),
+      ).rejects.toThrow(/agente retenedor/);
+      expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+    });
+  });
 });

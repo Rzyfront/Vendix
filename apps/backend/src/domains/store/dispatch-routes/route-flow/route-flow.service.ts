@@ -940,6 +940,12 @@ export class RouteFlowService {
     // DERIVED prepaid for this stop from the live note/order payment state.
     // Never trust the persisted (frozen) stop.is_prepaid for the COD logic.
     const stopIsPrepaid = deriveStopIsPrepaid(stop);
+    // QUI-1127 fase 2 — a stop that owes nothing (a $0 replacement remisión:
+    // no order, no invoice, grand_total 0) is treated like a prepaid one for
+    // the withholding guard and the partial collection choice: there is no
+    // payment to withhold from nor a value to split. Only a $0 note reaches
+    // here as non-prepaid with nothing pending.
+    const stopOwesNothing = stopIsPrepaid || derivePendingAmount(stop) <= 0;
 
     // Withholding-agent guard: if the customer is a retenedor, the operator
     // must register the breakdown (retefuente / reteiva / reteica) and the
@@ -966,7 +972,7 @@ export class RouteFlowService {
     if (
       isWithholdingAgent &&
       (dto.result === 'delivered' || dto.result === 'partial') &&
-      !stopIsPrepaid
+      !stopOwesNothing
     ) {
       if (withholdingAmount <= 0 || !breakdown || breakdownSum <= 0) {
         throw new BadRequestException(
@@ -999,7 +1005,7 @@ export class RouteFlowService {
     // QUI-1127: validate the undelivered lines and value the return.
     const partial =
       dto.result === 'partial'
-        ? this.preparePartial(dto, stop, stopIsPrepaid)
+        ? this.preparePartial(dto, stop, stopOwesNothing)
         : null;
 
     // Ya pagada: no se cobra NADA sobre ella, sea cual sea el resultado
