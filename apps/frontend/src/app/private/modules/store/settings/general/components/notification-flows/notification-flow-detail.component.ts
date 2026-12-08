@@ -233,6 +233,10 @@ export class NotificationFlowDetailComponent {
 
   readonly recipientsText = computed(() => {
     const flow = this.flow();
+    if (!flow.channels.in_app && !flow.channels.email) {
+      // Vendix mails the organization itself (r4 H3).
+      return 'Vendix lo envía al correo de la cuenta de la organización.';
+    }
     if (flow.delivery === 'broadcast' && flow.lock) {
       // r3 H1: a locked notice keeps reaching everyone.
       return 'Lo recibe todo el personal de la tienda. Es un aviso con candado: no se puede limitar a algunos roles o personas.';
@@ -243,7 +247,8 @@ export class NotificationFlowDetailComponent {
     if (flow.default_recipients === 'store_admins') {
       return 'Les llega a los dueños y administradores de la tienda. No se cambia aquí.';
     }
-    return 'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). No se cambia aquí.';
+    // r4 H5 (D87): a targeted notice belongs to one person; choosing others would send them someone else's task.
+    return 'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). No se cambia aquí porque el aviso es de esa persona.';
   });
 
   // ── Params ──
