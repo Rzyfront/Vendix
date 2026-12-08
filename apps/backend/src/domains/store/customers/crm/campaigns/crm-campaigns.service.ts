@@ -507,7 +507,9 @@ export class CrmCampaignsService {
    * Delivery funnel of the campaign. `read` implies delivered and sent, so
    * each figure counts the messages that reached at least that state.
    * `opted_out` counts recipients who unsubscribed from the channel after
-   * the campaign started.
+   * the campaign started. `bounced` (delivery events, QUI-1198) left the
+   * provider but was rejected by the recipient server: it counts as failed
+   * and is also reported on its own.
    */
   async metrics(campaign: {
     id: number;
@@ -527,7 +529,7 @@ export class CrmCampaignsService {
 
     const failures = await this.prisma.crm_messages.groupBy({
       by: ['error_code'],
-      where: { campaign_id: campaign.id, status: 'failed' },
+      where: { campaign_id: campaign.id, status: { in: ['failed', 'bounced'] } },
       _count: { _all: true },
     });
 
@@ -566,7 +568,8 @@ export class CrmCampaignsService {
       sent,
       delivered,
       read,
-      failed: by('failed'),
+      failed: by('failed') + by('bounced'),
+      bounced: by('bounced'),
       opted_out: optedOut,
       failed_by_reason: Object.fromEntries(
         failures.map((row) => [row.error_code ?? 'UNKNOWN', row._count._all]),

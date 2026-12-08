@@ -184,7 +184,9 @@ export class CrmCampaignDispatcher {
         .reduce((sum, row) => sum + row._count._all, 0);
     const queued = count(['queued']);
     const sent = count(['sent', 'delivered', 'read']);
-    const failed = count(['failed']);
+    // A bounce (QUI-1198 delivery events) left the provider but never reached
+    // the recipient: it counts as failed, never silently drops off both totals.
+    const failed = count(['failed', 'bounced']);
 
     const data: Prisma.crm_campaignsUpdateManyMutationInput = {
       recipients_sent: sent,

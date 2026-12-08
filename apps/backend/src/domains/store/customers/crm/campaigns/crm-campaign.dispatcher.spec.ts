@@ -655,4 +655,30 @@ describe('CrmCampaignDispatcher', () => {
       data: { recipients_sent: 2, recipients_failed: 1, status: 'sent', finished_at: NOW },
     });
   });
+
+  it('QUI-1198 r5 H1 · counts bounced messages as failed: a fully bounced campaign closes as failed, never as sent with 0 and 0', async () => {
+    const { dispatcher, prisma } = setup({ row: null });
+    prisma.crm_campaigns.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 33 }, { id: 34 }]);
+    prisma.crm_messages.groupBy
+      .mockResolvedValueOnce([{ status: 'bounced', _count: { _all: 3 } }])
+      .mockResolvedValueOnce([
+        { status: 'delivered', _count: { _all: 2 } },
+        { status: 'bounced', _count: { _all: 1 } },
+        { status: 'failed', _count: { _all: 1 } },
+      ]);
+
+    await dispatcher.run(NOW);
+
+    expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+      where: { id: 33, status: 'sending' },
+      data: { recipients_sent: 0, recipients_failed: 3, status: 'failed', finished_at: NOW },
+    });
+    expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+      where: { id: 34, status: 'sending' },
+      data: { recipients_sent: 2, recipients_failed: 2, status: 'sent', finished_at: NOW },
+    });
+  });
 });
