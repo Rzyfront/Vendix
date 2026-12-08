@@ -141,8 +141,8 @@ export class CustomerFlowSenderService {
     };
     if (effective.email_enabled || request.manual) {
       result.email = binding ? await this.sendEmailTemplate(templated, binding) : null;
-      // A product message only exists as the templates of the product: no default email.
-      result.send_default_email = flow.template_source === 'flow' && !result.email?.sent;
+      // Product and order messages only exist as templates: no default email.
+      result.send_default_email = flow.template_source === 'flow' && flow.default_email && !result.email?.sent;
     }
     const whatsapp = !effective.enabled
       ? this.manualWhatsappAllowed(flow, effective)

@@ -401,7 +401,8 @@ describe('CustomerFlowSenderService', () => {
         const result = await send(sender, 'order_shipped');
         expect(result.whatsapp).toEqual({ sent: false, channel: 'whatsapp', reason: 'template_variables_unassigned' });
         expect(dispatch.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ channel: 'whatsapp' }));
-        expect(result.send_default_email).toBe(true);
+        // Order messages have no default email (D137): only the WhatsApp is held back.
+        expect(result.send_default_email).toBe(false);
         expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
           store_id: STORE,
           reason: 'template_variables_unassigned',
@@ -531,7 +532,8 @@ describe('CustomerFlowSenderService', () => {
       });
       const result = await send(sender, 'order_created');
       expect(result.whatsapp).toBeNull();
-      expect(result.send_default_email).toBe(true);
+      // Order messages have no default email (D137): nothing else changes.
+      expect(result.send_default_email).toBe(false);
       expect(prisma.template_assignments.findFirst).not.toHaveBeenCalled();
       expect(dispatch.dispatch).not.toHaveBeenCalled();
     });

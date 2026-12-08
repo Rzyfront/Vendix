@@ -206,6 +206,12 @@ export interface NotificationFlowDefinition {
    */
   email_note: string | null;
   /**
+   * The emitter has a default email when the store assigned no template.
+   * False for the order messages, which only go out with a template, as
+   * before the flows: the screen does not offer a default that does not exist.
+   */
+  default_email: boolean;
+  /**
    * Values only the emitter knows (an access link, the PQR response) that it
    * passes in `context.extra` and every template of the flow must use: a
    * template without them is never sent and the default email goes out

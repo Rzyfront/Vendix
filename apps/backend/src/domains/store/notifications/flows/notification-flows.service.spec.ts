@@ -33,6 +33,10 @@ const MANDATORY_CUSTOMER = flow(
 const WA_FLOW = flow(
   (f) => f.audience === 'customer' && f.channels.whatsapp && f.template_binding?.scope === 'order_event',
 );
+/** Customer flow with a default email when the store assigned no template. */
+const DEFAULT_EMAIL_FLOW = flow(
+  (f) => f.audience === 'customer' && f.channels.email && f.default_email && f.templates && f.lock === null,
+);
 const AP_PARAM_FLOW = flow((f) => f.params.some((p) => p.binding === 'notifications.ap_due_soon_days'));
 const STAFF_EMITTER_EMAIL = flow((f) => f.audience === 'admin' && f.email_sender === 'emitter');
 
@@ -1269,6 +1273,17 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       });
     });
 
+    it('an order message without template has no default email to test', async () => {
+      const order = flow((f) => f.key === 'order_created');
+      const result = await service.test(order.key, { channel: 'email' }, 1_000);
+      expect(result).toEqual({ channel: 'email', status: 'failed', to: null, reason: 'no_default_email' });
+      expect(email.send).not.toHaveBeenCalled();
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+      const view = await service.list('customer');
+      expect(view.flows.find((f) => f.key === 'order_created')?.default_email).toBe(false);
+      expect(view.flows.find((f) => f.key === WA_FLOW.key)?.default_email).toBe(WA_FLOW.default_email);
+    });
+
     it('tests an unsaved template choice of a staff flow', async () => {
       await service.test(NEW_ORDER.key, { channel: 'email', template_id: 12 }, 1_000);
       expect(email.send).toHaveBeenCalledWith(expect.objectContaining({ template_id: 12 }));
@@ -1288,15 +1303,15 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
     });
 
     it('sends the default email sample of a customer flow without a store template', async () => {
-      const result = await service.test(WA_FLOW.key, { channel: 'email' }, 1_000);
+      const result = await service.test(DEFAULT_EMAIL_FLOW.key, { channel: 'email' }, 1_000);
       expect(dispatch.dispatch).not.toHaveBeenCalled();
       expect(email.send).toHaveBeenCalledWith(
         expect.objectContaining({
           store_id: STORE,
           to: 'ana@tienda.com',
           first_name: 'Ana',
-          title: `Prueba: ${WA_FLOW.name}`,
-          body: expect.stringContaining(WA_FLOW.description),
+          title: `Prueba: ${DEFAULT_EMAIL_FLOW.name}`,
+          body: expect.stringContaining(DEFAULT_EMAIL_FLOW.description),
           url: null,
           flow_key: null,
           template_id: null,
@@ -1309,7 +1324,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
 
     it('the customer default sample does not depend on the staff email master', async () => {
       email.isStoreEmailEnabled.mockResolvedValue(false);
-      const result = await service.test(WA_FLOW.key, { channel: 'email', template_id: null }, 1_000);
+      const result = await service.test(DEFAULT_EMAIL_FLOW.key, { channel: 'email', template_id: null }, 1_000);
       expect(email.send).toHaveBeenCalledWith(expect.objectContaining({ template_id: null, flow_key: null }));
       expect(result.status).toBe('sent');
     });

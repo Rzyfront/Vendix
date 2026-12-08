@@ -733,6 +733,22 @@ describe('notification flow catalog', () => {
     });
   });
 
+  // The screen never offers a default email that the emitter does not have.
+  describe('default email of customer messages', () => {
+    it('order messages and product messages only go out with a template', () => {
+      expect(customerFlows.filter((f) => !f.default_email).map((f) => f.key).sort()).toEqual([
+        'order_cancelled',
+        'order_created',
+        'order_delivered',
+        'order_paid',
+        'order_refunded',
+        'order_shipped',
+        'product_acquired',
+      ]);
+      expect(adminFlows.every((f) => f.default_email)).toBe(true);
+    });
+  });
+
   describe('S1.13: padlocks', () => {
     it('only the critical Vendix account notices sent today are locked', () => {
       expect(adminFlows.filter((f) => f.lock).map((f) => [f.key, f.lock!.kind])).toEqual([

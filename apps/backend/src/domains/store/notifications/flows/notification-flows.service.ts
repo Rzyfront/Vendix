@@ -120,6 +120,8 @@ export interface NotificationFlowView {
   template_source: 'flow' | 'product';
   /** Why its email is not configurable here (Vendix mails the organization, mandatory content). */
   email_note: string | null;
+  /** Without a store template a default email goes out (false: nothing goes out). */
+  default_email: boolean;
   /** Variables its templates may use, with preview samples. */
   variables: NotificationFlowVariable[];
   /** Variables every template of the flow must use (access link, PQR response). */
@@ -214,6 +216,7 @@ export const NOTIFICATION_FLOW_TEST_REASONS = [
   'duplicate',
   'media_unavailable',
   'channel_unavailable',
+  'no_default_email',
   'provider_error',
 ] as const;
 
@@ -245,7 +248,8 @@ type TestPlan =
   | { kind: 'customer_email'; template_id: number }
   | { kind: 'staff_email'; template_id: number | null | undefined }
   /** Default email of the flow, rendered as a sample with the data of its variables. */
-  | { kind: 'default_sample'; behind_store_master: boolean };
+  | { kind: 'default_sample'; behind_store_master: boolean }
+  | { kind: 'no_default_email' };
 type AssignmentRow = { scope: string; scope_ref: string; channel: string; template_id: number; enabled: boolean };
 type FlowsState = {
   overrides: Map<string, FlowOverrideRow>;
@@ -875,6 +879,10 @@ export class NotificationFlowsService {
     const { store_id, user_id } = this.context();
     const flow = this.flowOrFail(flow_key);
     const plan = await this.testPlan(store_id, flow, dto);
+    // Nothing would go out (no template, no default email): no slot is spent.
+    if (plan.kind === 'no_default_email') {
+      return { channel: 'email', status: 'failed', to: null, reason: 'no_default_email' };
+    }
 
     const user = await this.global_prisma.users.findUnique({
       where: { id: user_id },
@@ -1081,7 +1089,11 @@ export class NotificationFlowsService {
       const saved = await this.currentAssignment(binding, 'email');
       template_id = saved?.enabled ? saved.template_id : null;
     }
-    if (!template_id) return { kind: 'default_sample', behind_store_master: false };
+    if (!template_id) {
+      // Without a template this message does not go out: there is nothing to try.
+      if (!flow.default_email) return { kind: 'no_default_email' };
+      return { kind: 'default_sample', behind_store_master: false };
+    }
     await this.assertEmailTemplate(flow, template_id);
     return { kind: 'customer_email', template_id };
   }
@@ -1351,6 +1363,7 @@ export class NotificationFlowsService {
       templates: binding !== null,
       template_source: flow.template_source,
       email_note: flow.email_note,
+      default_email: flow.default_email,
       variables: getNotificationFlowVariables(flow),
       required_tokens: flow.required_variables.map((v) => v.token),
       params: flow.params.map((param) => {

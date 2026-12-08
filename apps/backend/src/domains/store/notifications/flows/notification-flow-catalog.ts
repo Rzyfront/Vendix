@@ -175,6 +175,7 @@ function admin(
       : live
         ? LIVE_NOTICE_EMAIL_NOTE
         : (options.email_note ?? null),
+    default_email: true,
     required_variables: [],
     module_keys: options.module_keys,
     variable_groups: ['notification', 'store'],
@@ -214,6 +215,8 @@ interface CustomerFlowOptions {
   template_source?: 'product';
   /** See `AdminFlowOptions.new_notice`: a customer message Vendix never sent starts off (§7.2). */
   new_notice?: boolean;
+  /** See `NotificationFlowDefinition.default_email`. Default: true (false for product messages). */
+  default_email?: boolean;
 }
 
 function customer(
@@ -254,6 +257,7 @@ function customer(
             (options.required_variables?.length ?? 0) > 0)),
     template_source: options.template_source ?? 'flow',
     email_note: options.email_note ?? null,
+    default_email: options.template_source === 'product' ? false : (options.default_email ?? true),
     required_variables: options.required_variables ?? [],
     module_keys: options.module_keys,
     variable_groups: options.variable_groups,
@@ -1178,12 +1182,14 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     channels: { email: true, whatsapp: true },
     template_binding: orderEvent('created'),
     variable_groups: ORDER_VARS,
+    default_email: false,
   }),
   customer('order_paid', 'customer_orders', 'Pago del pedido recibido', 'Cuando se registra el pago del pedido. Hoy solo sale si el flujo tiene una plantilla asignada.', {
     keywords: ['pago', 'pedido', 'orden', 'cobro'],
     channels: { email: true, whatsapp: true },
     template_binding: orderEvent('paid'),
     variable_groups: ORDER_VARS,
+    default_email: false,
   }),
   customer(
     'product_acquired',
@@ -1204,24 +1210,28 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     channels: { email: true, whatsapp: true },
     template_binding: orderEvent('shipped'),
     variable_groups: ORDER_VARS,
+    default_email: false,
   }),
   customer('order_delivered', 'customer_orders', 'Pedido entregado', 'Cuando el pedido se marca como entregado. Hoy solo sale si el flujo tiene una plantilla asignada.', {
     keywords: ['entrega', 'pedido', 'recibido'],
     channels: { email: true, whatsapp: true },
     template_binding: orderEvent('delivered'),
     variable_groups: ORDER_VARS,
+    default_email: false,
   }),
   customer('order_cancelled', 'customer_orders', 'Pedido cancelado', 'Cuando se cancela el pedido. Hoy solo sale si el flujo tiene una plantilla asignada.', {
     keywords: ['cancelación', 'pedido', 'anulado'],
     channels: { email: true, whatsapp: true },
     template_binding: orderEvent('cancelled'),
     variable_groups: ORDER_VARS,
+    default_email: false,
   }),
   customer('order_refunded', 'customer_orders', 'Pedido reembolsado', 'Cuando se reembolsa el pedido. Hoy solo sale si el flujo tiene una plantilla asignada.', {
     keywords: ['reembolso', 'devolución', 'pedido'],
     channels: { email: true, whatsapp: true },
     template_binding: orderEvent('refunded'),
     variable_groups: ORDER_VARS,
+    default_email: false,
   }),
   customer('customer_payment_failed', 'customer_orders', 'Pago rechazado', 'Cuando la pasarela rechaza el pago en línea del pedido, para que el cliente lo intente de nuevo.', {
     keywords: ['pago', 'rechazado', 'fallido', 'tarjeta', 'reintentar'],
