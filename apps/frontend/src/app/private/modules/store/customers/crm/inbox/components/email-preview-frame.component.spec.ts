@@ -59,7 +59,8 @@ describe('EmailPreviewFrameComponent', () => {
   it('blocks remote images by default with a CSP that only allows its own inline images (r2 H11)', async () => {
     const { host } = await setup(of(preview()));
     const srcdoc = frame(host).srcdoc;
-    expect(srcdoc).toContain('<head><meta http-equiv="Content-Security-Policy"');
+    // At the very start of the document since r4 H6 (the parser moves it into <head>).
+    expect(srcdoc.startsWith('<meta http-equiv="Content-Security-Policy"')).toBeTrue();
     expect(srcdoc).toContain("default-src 'none'; img-src data: https://s3.test;");
     expect(host.textContent).toContain('Las imágenes externas están ocultas');
   });
@@ -73,10 +74,25 @@ describe('EmailPreviewFrameComponent', () => {
     expect(host.querySelector('[data-testid="show-remote-images"]')).toBeNull();
   });
 
-  it('without remote images there is no notice and no policy', async () => {
+  it('r5 H2: without detected remote images there is no notice, but the policy still applies', async () => {
     const { host } = await setup(of(preview({ remote_images: false })));
-    expect(frame(host).srcdoc).not.toContain('Content-Security-Policy');
+    expect(frame(host).srcdoc).toContain("default-src 'none'");
     expect(host.querySelector('[data-testid="show-remote-images"]')).toBeNull();
+  });
+
+  it('r5 H2: a remote <link> stylesheet or an @import the server missed stays blocked', async () => {
+    const html =
+      '<html><head><link rel="stylesheet" href="https://fonts.example/css">' +
+      '<style>@import "https://tracker.example/a.css";</style></head><body>hola</body></html>';
+    const { host } = await setup(of(preview({ html, remote_images: false })));
+    const doc = new DOMParser().parseFromString(frame(host).srcdoc, 'text/html');
+    const meta = doc.head.firstElementChild as HTMLMetaElement;
+    expect(meta.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+    // style-src only allows inline styles: no remote sheet, no remote @import.
+    expect(meta.content).toContain("default-src 'none'");
+    expect(meta.content).toContain("style-src 'unsafe-inline'");
+    expect(meta.content).not.toContain('https://fonts.example');
+    expect(meta.content).not.toContain('https://tracker.example');
   });
 
   it('shows the error state with a retry when the preview cannot be read', async () => {

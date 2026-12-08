@@ -26,7 +26,10 @@ import { withBlockedRemoteImages } from '../crm-inbox.utils';
  * Remote images (and CSS or fonts) are blocked by a Content-Security-Policy
  * until the advisor presses «Mostrar imágenes» (r2 H11): opening the email
  * never tells an outside sender nor leaks the advisor's IP. Its own inline
- * images (signed URLs) always load.
+ * images (signed URLs) always load. The policy is always applied (r5 H2):
+ * `remote_images` is a server-side guess (it can miss a `<link>` stylesheet,
+ * an `@import` or an SVG `<image>`), so it only decides whether the notice
+ * with «Mostrar imágenes» is offered, never whether the email is protected.
  */
 @Component({
   selector: 'app-crm-email-preview-frame',
@@ -96,6 +99,7 @@ export class EmailPreviewFrameComponent {
   private readonly preview = signal<CrmEmailPreview | null>(null);
   /** The advisor chose to load the remote images of this email. */
   protected readonly showRemoteImages = signal(false);
+  /** Offer «Mostrar imágenes» only when the email is known to load remote content. */
   protected readonly remoteBlocked = computed(
     () => !!this.preview()?.remote_images && !this.showRemoteImages(),
   );
@@ -103,9 +107,9 @@ export class EmailPreviewFrameComponent {
   protected readonly html = computed<SafeHtml | null>(() => {
     const preview = this.preview();
     if (!preview) return null;
-    const source = this.remoteBlocked()
-      ? withBlockedRemoteImages(preview.html, preview.inline_image_origins)
-      : preview.html;
+    const source = this.showRemoteImages()
+      ? preview.html
+      : withBlockedRemoteImages(preview.html, preview.inline_image_origins);
     return this.sanitizer.bypassSecurityTrustHtml(source);
   });
   protected readonly loading = signal(false);
