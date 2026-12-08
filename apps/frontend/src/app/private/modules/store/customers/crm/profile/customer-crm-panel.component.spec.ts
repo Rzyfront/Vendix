@@ -353,10 +353,22 @@ describe('CustomerCrmPanelComponent', () => {
     });
 
     it('shows the empty state without a «Ver todos» link when the customer has no emails', async () => {
+      canManage = true;
       await render();
 
       expect(section()!.textContent).toContain('Aún no le has enviado correos.');
       expect(links().some((link) => link.textContent?.includes('Ver todos'))).toBeFalse();
+    });
+
+    it('r9 H8: an advisor without «assign» is told they only see emails of conversations assigned to them', async () => {
+      await render();
+
+      expect(crm.customerEmails).toHaveBeenCalled();
+      expect(section()!.textContent).toContain('Solo ves los correos de conversaciones asignadas a ti.');
+      expect(section()!.querySelector('[data-testid="customer-emails-empty"]')?.textContent).toContain(
+        'No hay correos en conversaciones asignadas a ti.',
+      );
+      expect(section()!.textContent).not.toContain('Aún no le has enviado correos.');
     });
 
     it('shows the error with a retry that loads the emails again', async () => {

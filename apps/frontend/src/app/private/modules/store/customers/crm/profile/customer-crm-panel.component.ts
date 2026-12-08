@@ -382,7 +382,7 @@ const EMAIL_STATUS_CHIP =
             <app-customer-section
               title="Correos recibidos"
               icon="mail"
-              hint="Lo último que la tienda le envió por correo."
+              [hint]="emailsHint()"
             >
               @if (emailsLoading() && !emails().length) {
                 <div class="flex justify-center py-4" role="status" aria-label="Cargando correos">
@@ -402,7 +402,8 @@ const EMAIL_STATUS_CHIP =
               } @else if (!emails().length) {
                 <app-customer-section-empty
                   icon="mail"
-                  text="Aún no le has enviado correos."
+                  [text]="emailsEmptyText()"
+                  data-testid="customer-emails-empty"
                 ></app-customer-section-empty>
               } @else {
                 <ul class="flex flex-col gap-2" role="list">
@@ -903,6 +904,21 @@ export class CustomerCrmPanelComponent {
     () => this.auth.isOwner() || this.auth.hasPermission('store:customers:update'),
   );
   protected readonly canAssign = computed(() => crmCanSeeAll(this.auth));
+  /**
+   * r9 H8: without `store:crm_inbox:assign` the profile keeps the inbox rule
+   * (D77): only emails of conversations assigned to the viewer. The section
+   * says so, instead of an empty history that reads as «nothing was sent».
+   */
+  protected readonly emailsHint = computed(() =>
+    this.canAssign()
+      ? 'Lo último que la tienda le envió por correo.'
+      : 'Solo ves los correos de conversaciones asignadas a ti.',
+  );
+  protected readonly emailsEmptyText = computed(() =>
+    this.canAssign()
+      ? 'Aún no le has enviado correos.'
+      : 'No hay correos en conversaciones asignadas a ti. Quien administra la Bandeja ve el historial completo.',
+  );
   protected readonly canManageSegments = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_segments:manage'),
   );
