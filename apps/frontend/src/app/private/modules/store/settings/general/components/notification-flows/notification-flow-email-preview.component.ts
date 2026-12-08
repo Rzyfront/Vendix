@@ -1,4 +1,4 @@
-import { Component, DestroyRef, OnInit, computed, inject, input, model, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, input, model, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DomSanitizer } from '@angular/platform-browser';
 import { Observable, map, switchMap } from 'rxjs';
@@ -21,6 +21,7 @@ import { withFlowSamples } from './notification-flow-state';
  */
 @Component({
   selector: 'app-notification-flow-email-preview',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   standalone: true,
   imports: [IconComponent, ModalComponent],
   template: `

@@ -1,4 +1,4 @@
-import { Component, computed, input, model, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, model, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import {
@@ -25,6 +25,7 @@ import { NotificationFlowAudience, NotificationFlowModule } from './notification
  */
 @Component({
   selector: 'app-notification-flow-finder-bar',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   standalone: true,
   imports: [
     FormsModule,

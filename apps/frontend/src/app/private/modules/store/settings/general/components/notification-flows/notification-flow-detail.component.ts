@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, model, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, model, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
@@ -78,6 +78,7 @@ const ATTENTION_TEXT: Record<string, string> = {
  */
 @Component({
   selector: 'app-notification-flow-detail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   standalone: true,
   imports: [
     FormsModule,
@@ -224,7 +225,10 @@ export class NotificationFlowDetailComponent {
     const saved = this.emailTemplateValue();
     const listed = this.emailTemplates().find((t) => t.id === saved);
     return [
-      { value: DEFAULT_EMAIL, label: 'Notificación por defecto de Vendix' },
+      {
+        value: DEFAULT_EMAIL,
+        label: this.flow().default_email ? 'Notificación por defecto de Vendix' : 'Sin plantilla: no se envía correo',
+      },
       ...this.emailTemplates()
         .filter((t) => t.active !== false)
         .map((t) => ({ value: t.id, label: t.name })),
@@ -372,7 +376,7 @@ export class NotificationFlowDetailComponent {
     });
   });
 
-  /** «Guardar variables» waits while WhatsApp is on and a variable has no data. */
+  /** «Guardar variables» waits while a variable has no data of the notice. */
   readonly variablesSaveBlocker = computed(() =>
     whatsappVariablesSaveBlocker(this.flow(), this.whatsappVariables()),
   );
