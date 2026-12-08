@@ -62,11 +62,16 @@ export class CrmEmailsFilterDto {
   customer_id?: number;
 }
 
+/** Deepest page of the email lists (100 per page at most). */
+export const MAX_EMAIL_PAGE = 1000;
+
 export class CrmEmailsQueryDto extends CrmEmailsFilterDto {
   @IsOptional()
   @Transform(toInt)
   @IsInt()
   @Min(1)
+  // r5 H16: no OFFSET deeper than 100 000 rows; narrow with filters instead.
+  @Max(MAX_EMAIL_PAGE)
   page?: number;
 
   @IsOptional()
@@ -83,6 +88,8 @@ export class CustomerCrmEmailsQueryDto {
   @Transform(toInt)
   @IsInt()
   @Min(1)
+  // r5 H16: no OFFSET deeper than 100 000 rows; narrow with filters instead.
+  @Max(MAX_EMAIL_PAGE)
   page?: number;
 
   @IsOptional()

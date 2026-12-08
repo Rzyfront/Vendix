@@ -4,6 +4,7 @@ import {
   CrmEmailsFilterDto,
   CrmEmailsQueryDto,
   CustomerCrmEmailsQueryDto,
+  MAX_EMAIL_PAGE,
 } from './crm-emails.dto';
 import { CrmConversationsQueryDto } from './crm-conversations.dto';
 
@@ -79,6 +80,12 @@ describe('CrmEmailsQueryDto (QUI-1198 P7)', () => {
     ]) {
       expect((await check(CrmEmailsQueryDto, { status })).invalid).toEqual([]);
     }
+  });
+
+  it('r5 H16 · la página tiene tope: nada de OFFSET de millones de filas', async () => {
+    expect((await check(CrmEmailsQueryDto, { page: String(MAX_EMAIL_PAGE) })).invalid).toEqual([]);
+    expect((await check(CrmEmailsQueryDto, { page: String(MAX_EMAIL_PAGE + 1) })).invalid).toEqual(['page']);
+    expect((await check(CustomerCrmEmailsQueryDto, { page: '999999' })).invalid).toEqual(['page']);
   });
 
   it('conteos y exportación no aceptan paginación', async () => {
