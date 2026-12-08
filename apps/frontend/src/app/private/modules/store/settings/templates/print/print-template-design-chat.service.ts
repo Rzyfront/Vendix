@@ -2,7 +2,13 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
-import { VexDesignChatHttpTransport } from '../../../apps/services/vex-design-chat.service';
+import { map, type Observable } from 'rxjs';
+import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
+import {
+  VexDesignChatHttpTransport,
+  type VexDesignDocument,
+  type VexDesignStreamIntentResponse,
+} from '../../../apps/services/vex-design-chat.service';
 import type { VexDesignChatCopy } from '../../../apps/page-builder/vex-design-chat-panel.component';
 
 /**
@@ -13,12 +19,41 @@ import type { VexDesignChatCopy } from '../../../apps/page-builder/vex-design-ch
  */
 @Injectable({ providedIn: 'root' })
 export class PrintTemplateDesignChatService extends VexDesignChatHttpTransport {
+  private readonly facade = inject(PrintFormatsFacade);
+
   constructor() {
     super(
       inject(HttpClient),
       inject(StreamTicketService),
       `${environment.apiUrl}/store/templates/print/design-chat`,
     );
+  }
+
+  /**
+   * QUI-1199 (r2 H1, D101): with a library template open (`print/library/:id`)
+   * the intent carries its `template_id`, so the backend treats the draft as
+   * that template and not as overrides of the store format. A format of the
+   * store sends no `template_id`.
+   */
+  override createStreamIntent(
+    kind: string,
+    payload: {
+      content: string;
+      draft: VexDesignDocument;
+      conversationId?: number | null;
+      mediaIds?: number[];
+    },
+  ): Observable<VexDesignStreamIntentResponse> {
+    const templateId = this.facade.editingTemplate()?.id;
+    return this.http
+      .post<{ data: VexDesignStreamIntentResponse }>(`${this.baseUrl}/${kind}/stream-intent`, {
+        content: payload.content,
+        draft: payload.draft,
+        ...(payload.conversationId ? { conversation_id: payload.conversationId } : {}),
+        ...(payload.mediaIds?.length ? { media_ids: payload.mediaIds } : {}),
+        ...(templateId && templateId >= 1 ? { template_id: templateId } : {}),
+      })
+      .pipe(map((res) => res.data));
   }
 }
 
