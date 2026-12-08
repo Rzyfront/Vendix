@@ -1,5 +1,6 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
 import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance } from './utils/deposit-advance-guard.util';
+import { ORDER_ITEM_CANCELLED_EVENT, OrderItemCancelledEvent } from './order-item-cancelled.event';
 import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
@@ -456,6 +457,23 @@ const UNLINKED_SALE_NOTES_PREFIX = 'Desvinculado del pago #';
 @Injectable()
 export class OrderFlowService {
   private readonly logger = new Logger(OrderFlowService.name);
+
+  /**
+   * D9 (QUI-1192): post-commit signal that a line of this order was cancelled,
+   * so the screens showing the account (station attention) follow it live.
+   * Never fails the already-committed cancellation.
+   */
+  private announceItemCancelled(event: OrderItemCancelledEvent): void {
+    try {
+      this.eventEmitter?.emit?.(ORDER_ITEM_CANCELLED_EVENT, event);
+    } catch (error) {
+      this.logger.warn(
+        `order.item_cancelled notice failed for order #${event.order_id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -6397,6 +6415,8 @@ export class OrderFlowService {
     //     dejar entregados todos los ítems activos → la orden pasa a
     //     `delivered` (solo desde `processing`, nunca a domicilio).
     await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+    // D9 (QUI-1192): post-commit signal for the screens that show this account (station attention).
+    this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
@@ -7277,6 +7297,8 @@ export class OrderFlowService {
     this.logger.log(
       `Order item delivery reversed: order=${orderId} item=${orderItemId} destination=${destination}`,
     );
+    // D9 (QUI-1192): post-commit signal for the screens that show this account (station attention).
+    this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
 
     return this.getOrder(orderId);
   }

@@ -69,7 +69,7 @@ import { stationTypeLabel } from '../station-type-labels';
 import { AddItemsModalComponent } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
 import type { AddItemsProductFilter } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
 import type { TableSessionAddItem } from '../../../../restaurant-ops/tables/interfaces';
-import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines, stationServedBlockMessage } from './session-summary.util';
+import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines } from './session-summary.util';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
 import { serviceSessionProgress$ } from '../service-session-progress.util';
@@ -98,6 +98,8 @@ interface SessionOrder {
 type SessionDetail = ServiceSessionRow & {
   /** `GET /service-sessions/:id` returns the subjects as a list; the overview row carries `subject`. */
   subjects?: ServiceSessionRow['subject'][] | null;
+  /** D9: why the station cannot cancel / mark no-show (something served), from the rule the API applies; null when it can. */
+  void_blocked_reason?: string | null;
   next_reservation?: NextReservation | null;
   station_type?: string | null;
   /** Consumable deposit of the session; null when the station has none. */
@@ -167,8 +169,6 @@ const CANCEL_SESSION_ACTION: StickyHeaderActionButton = {
   icon: 'x-circle',
 };
 const CLOSED_STATUSES = ['closed', 'cancelled', 'no_show'];
-/** D9: how often an open attention re-reads its account while visible (order-side changes have no own event). */
-const LIVE_REFRESH_MS = 20_000;
 const DEFAULT_WHATSAPP_COUNTRY_PREFIX = '57';
 
 function toCents(value: number | string | null | undefined): number {
@@ -593,9 +593,8 @@ export class ServiceSessionPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.now.set(Date.now()));
 
-    // D9: lines or the whole account can be cancelled from Órdenes (another device or tab). The attention follows:
-    // its live event (whole account), a short refresh while it is open and visible (a line cancelled there has no
-    // event of its own), and a reload when the tab comes back.
+    // D9: lines or the whole account can be cancelled from Órdenes (another device or tab). The attention follows
+    // its live event (account cancelled, line cancelled) and reloads when the tab comes back.
     serviceSessionProgress$(this.actions)
       .pipe(
         filter((event) => event.session_id === this.sessionId()),
@@ -606,12 +605,6 @@ export class ServiceSessionPageComponent {
       fromEvent(document, 'visibilitychange')
         .pipe(
           filter(() => document.visibilityState === 'visible'),
-          takeUntilDestroyed(this.destroyRef),
-        )
-        .subscribe(() => this.refreshSession());
-      interval(LIVE_REFRESH_MS)
-        .pipe(
-          filter(() => document.visibilityState === 'visible' && !!this.session() && !this.isClosed()),
           takeUntilDestroyed(this.destroyRef),
         )
         .subscribe(() => this.refreshSession());
@@ -755,8 +748,8 @@ export class ServiceSessionPageComponent {
         this.printPreCuenta();
         break;
       case 'cancel-session': {
-        // D9: what was served is cancelled from the order; the station says so instead of opening the dialog.
-        const served = this.order()?.state === 'cancelled' ? null : stationServedBlockMessage(this.order()?.order_items);
+        // D9: what was served is cancelled from the order; the station shows the API's reason instead of the dialog.
+        const served = this.session()?.void_blocked_reason ?? null;
         if (served) {
           this.toast.warning(served);
           break;

@@ -253,6 +253,13 @@
                                 </div>
                               </div>
 
+                              @if (session.order?.state === 'cancelled') {
+                                <!-- D9: account cancelled from Órdenes with a deposit whose owner is unknown -->
+                                <app-badge variant="error" size="xs" data-testid="board-account-cancelled">
+                                  <span class="inline-flex items-center gap-1"><app-icon name="alert-triangle" [size]="12" /> Cuenta cancelada: decide el anticipo</span>
+                                </app-badge>
+                              }
+
                               <!-- Live clock: counts up without a planned end, down with a future end, "+" once past it -->
                               @if (stationClock(station, session); as clock) {
                                 <div class="px-3 py-2 rounded-xl bg-background border border-border space-y-1.5">

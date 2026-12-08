@@ -1465,6 +1465,9 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
       // QUI-1192: findOne reads the store industries (kitchen flow gate).
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
+      // D9: findOne reads why the station cannot void the account (`void_blocked_reason`); nothing served here.
+      order_items: { findFirst: jest.fn().mockResolvedValue(null) },
+      production_orders: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(),
     };
     service = new ServiceSessionsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
@@ -1668,7 +1671,15 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     shippingTax = { taxRowsForCategory: jest.fn().mockResolvedValue([]) };
     cashGate = { assertSessionForSales: jest.fn().mockResolvedValue(undefined) };
     moduleRef = { get: jest.fn((token: unknown) => { if (token === SessionsService) return cashGate; throw new Error('not found'); }) };
-    prisma = { $transaction: jest.fn(), service_sessions: { findFirst: jest.fn() }, orders: { findFirst: jest.fn() }, stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) } };
+    prisma = {
+      $transaction: jest.fn(),
+      service_sessions: { findFirst: jest.fn() },
+      orders: { findFirst: jest.fn() },
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
+      // D9: findOne reads `void_blocked_reason`; nothing served in these accounts.
+      order_items: { findFirst: jest.fn().mockResolvedValue(null) },
+      production_orders: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
     service = new ServiceSessionsService(
       prisma, { push: jest.fn() } as any, { getStoreCurrency: jest.fn().mockResolvedValue('COP') } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       {} as any, {} as any, {} as any, shippingTax as any, deposits as any, orderFlow as any, events as any, moduleRef as any,
@@ -3909,7 +3920,8 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
     // QUI-1192 r1: the cancel/no-show «already served» guard has its own tests (service-sessions.delivery.spec.ts).
     jest.spyOn(ServiceSessionsService.prototype as any, 'assertNothingServedBeforeVoid').mockResolvedValue(undefined);
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 9 } as any);
-    tx = { service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
+    // D9: the money move re-checks «nothing served» under the order lock (the check itself is spied above).
+    tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: 88, state: 'draft' }]), service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
     deposits = {
       balanceOf: jest.fn().mockResolvedValue({ balance: 300000 }),
       refundInTx: jest.fn().mockResolvedValue({ event: { id: 1 } }),
@@ -3952,7 +3964,7 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
   it('retain factura lo retenido como «Gastos de reserva» y luego cancela', async () => {
     const retain = jest.spyOn(service, 'retainDepositOnCancel').mockResolvedValue(undefined);
     await service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain', retain_amount: 100000 });
-    expect(retain).toHaveBeenCalledWith(1, 77, expect.objectContaining({ customer_id: 5 }), 30_000_000, expect.objectContaining({ retain_amount: 100000 }));
+    expect(retain).toHaveBeenCalledWith(1, 77, expect.objectContaining({ customer_id: 5 }), 30_000_000, expect.objectContaining({ retain_amount: 100000 }), 88);
     expect(retain.mock.invocationCallOrder[0]).toBeLessThan(service.runTransition.mock.invocationCallOrder[0]);
   });
 

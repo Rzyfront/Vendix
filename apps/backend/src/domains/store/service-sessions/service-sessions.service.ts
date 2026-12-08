@@ -1362,6 +1362,26 @@ export class ServiceSessionsService {
   }
 
   /**
+   * D9: a line of the attention's account cancelled from the ORDER (before or after delivery, table rules) is the
+   * same row the attention shows («Cancelado · No se cobra»); this leaves it on the timeline and tells the open
+   * screens (attention page, board) live. Called after the order commit (`order.item_cancelled`).
+   */
+  async announceItemCancelledFromOrder(orderId: number, orderItemId: number): Promise<number | null> {
+    const { storeId, userId } = this.requireContext();
+    const session = await this.prisma.service_sessions.findFirst({
+      where: { store_id: storeId, order_id: orderId, status: { in: ACTIVE_SESSION_STATUSES } },
+      select: { id: true },
+    });
+    if (!session) return null;
+    const item = await this.prisma.order_items.findFirst({ where: { id: orderItemId, order_id: orderId }, select: { product_name: true } });
+    await this.prisma.$transaction((tx) =>
+      this.writeProgress(tx, storeId, session.id, 'item_cancelled', userId ?? null, `Se canceló ${item?.product_name ?? 'un ítem'} desde la orden`),
+    );
+    this.emit(storeId, session.id, 'item_cancelled', { order_id: orderId, item_id: orderItemId });
+    return session.id;
+  }
+
+  /**
    * Admin close that leaves the account receivable: same close as `transition`
    * (rental line, allocations released, booking completed) but a pending balance
    * does not block it. The order is neither finished nor cancelled.
@@ -1392,9 +1412,35 @@ export class ServiceSessionsService {
    * follows it (`voidForCancelledOrder`). Checked before any deposit move and again under the order lock.
    */
   private async assertNothingServedBeforeVoid(client: Prisma.TransactionClient | StorePrismaService, orderId: number | null | undefined) {
+    const reason = await this.servedVoidBlockReason(client, orderId);
+    if (reason) throw new VendixHttpException(ErrorCodes.STATION_006, reason);
+  }
+
+  /**
+   * Review r6: the deposit of «Cancelar atención» moves in its own transaction before the void; re-check under the
+   * order lock there, so a dish fired or delivered between the first check and the money move keeps the deposit.
+   */
+  private async lockAndAssertNothingServed(tx: Prisma.TransactionClient, storeId: number, orderId: number | null | undefined) {
     if (!orderId) return;
-    const account = await client.orders.findFirst({ where: { id: orderId }, select: { state: true } });
-    if (account?.state === 'cancelled') return;
+    await lockOrderLifecycle(tx, orderId, storeId);
+    await this.assertNothingServedBeforeVoid(tx, orderId);
+  }
+
+  /**
+   * Why the station cannot cancel / mark no-show this account (the rule of `assertNothingServedBeforeVoid`), or
+   * null. `findOne` returns it as `void_blocked_reason` so the attention page shows the backend's own reason
+   * instead of re-implementing the rule. `knownState` skips re-reading the account when the caller already has it.
+   */
+  private async servedVoidBlockReason(
+    client: Prisma.TransactionClient | StorePrismaService,
+    orderId: number | null | undefined,
+    knownState?: string | null,
+  ): Promise<string | null> {
+    if (!orderId) return null;
+    const state = knownState !== undefined
+      ? knownState
+      : (await client.orders.findFirst({ where: { id: orderId }, select: { state: true } }))?.state;
+    if (state === 'cancelled') return null;
     const served = await client.order_items.findFirst({
       where: {
         order_id: orderId,
@@ -1409,10 +1455,7 @@ export class ServiceSessionsService {
       select: { product_name: true, delivered_at: true },
     });
     if (served) {
-      throw new VendixHttpException(
-        ErrorCodes.STATION_006,
-        `${served.product_name} ya se ${served.delivered_at ? 'entregó al cliente' : 'envió a cocina'}: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.`,
-      );
+      return `${served.product_name} ya se ${served.delivered_at ? 'entregó al cliente' : 'envió a cocina'}: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.`;
     }
     // A production order that already produced for this account holds finished goods for it (same as served).
     // Orders not started yet are cancelled with the account (PRODUCTION_SALE_CANCELLED after the transition).
@@ -1421,11 +1464,9 @@ export class ServiceSessionsService {
       select: { id: true },
     });
     if (produced) {
-      throw new VendixHttpException(
-        ErrorCodes.STATION_006,
-        'Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
-      );
+      return 'Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.';
     }
+    return null;
   }
 
   private async runTransition(id: number, dto: ServiceSessionTransitionDto, allowPendingBalance: boolean) {
@@ -2411,6 +2452,10 @@ export class ServiceSessionsService {
       next_reservation: toNextReservation(nextRow),
       // QUI-1192: the kitchen flow (fire → KDS → ready) only exists where the table has it.
       kitchen_enabled: storeIsRestaurant(store?.industries),
+      // D9: why «Cancelar atención» / no-show is refused (something served), from the same rule the API applies.
+      void_blocked_reason: ACTIVE_SESSION_STATUSES.includes(session.status)
+        ? await this.servedVoidBlockReason(this.prisma, session.order_id, order ? order.state : undefined)
+        : null,
     };
   }
 
@@ -2574,7 +2619,7 @@ export class ServiceSessionsService {
       this.prisma.service_allocations.findMany({ where: { store_id: storeId, session_id: { in: ids }, state: { in: ACTIVE_ALLOCATIONS } }, orderBy: { created_at: 'desc' } }),
       this.prisma.orders.findMany({
         where: { store_id: storeId, service_session_id: { in: ids } },
-        select: { id: true, service_session_id: true, order_number: true, grand_total: true, subtotal_amount: true, remaining_balance: true },
+        select: { id: true, service_session_id: true, order_number: true, state: true, grand_total: true, subtotal_amount: true, remaining_balance: true },
       }),
     ]);
     const stationById = new Map(stations.map((row) => [row.id, row.name]));
@@ -2592,6 +2637,8 @@ export class ServiceSessionsService {
           ? {
               id: ord.id,
               order_number: ord.order_number,
+              // D9: an open attention over a cancelled account waits for the deposit decision (board badge).
+              state: ord.state,
               grand_total: Number(ord.grand_total),
               subtotal_amount: Number(ord.subtotal_amount),
               remaining_balance: Number(ord.remaining_balance),
@@ -2934,7 +2981,9 @@ export class ServiceSessionsService {
       }
       const tracked = item.products?.product_type === 'physical'
         && (item.product_variants?.track_inventory_override ?? item.products?.track_inventory);
-      if (item.product_id && tracked) {
+      // Review r6: a production line reserved nothing (made to order, like the table): releasing here would free a
+      // sibling stock line's reservation of the same product.
+      if (item.product_id && tracked && item.fulfillment_destination !== 'production') {
         // Solo las unidades de ESTA línea: una línea hermana del mismo producto conserva su reserva.
         await this.stockLevelManager.releaseReservationQuantity(
           'order', session.order_id!, item.product_id, item.product_variant_id, Number(item.quantity), 'cancelled', tx, { newestFirst: true },
@@ -3432,11 +3481,12 @@ export class ServiceSessionsService {
       if (!customerId) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002, 'Identifica al cliente para mover el anticipo.');
       const move = { store_id: storeId, customer_id: customerId, booking_id: session.booking_id ?? null, session_id: sessionId, user_id: userId ?? null };
       if (dto.deposit_action === 'retain') {
-        await this.retainDepositOnCancel(storeId, sessionId, move, heldCents, dto);
+        await this.retainDepositOnCancel(storeId, sessionId, move, heldCents, dto, session.order_id ?? null);
       } else {
         if (dto.deposit_action === 'refund') await this.assertCashGate(userId);
         let refundEvent: ServiceDepositRefundedEvent | null = null;
         await this.prisma.$transaction(async (tx) => {
+          await this.lockAndAssertNothingServed(tx, storeId, session.order_id);
           if (dto.deposit_action === 'refund') {
             const refunded = await this.deposits.refundInTx(tx, {
               ...move,
@@ -3479,11 +3529,13 @@ export class ServiceSessionsService {
     move: { store_id: number; customer_id: number; booking_id: number | null; session_id: number; user_id: number | null },
     heldCents: number,
     dto: CancelServiceSessionDto,
+    orderId: number | null,
   ) {
     const retainCents = Math.min(heldCents, dto.retain_amount != null ? toCents(dto.retain_amount) : heldCents);
     if (retainCents <= 0) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_004);
     const currency = await this.settings.getStoreCurrency();
     const outcome = await this.prisma.$transaction(async (tx) => {
+      await this.lockAndAssertNothingServed(tx, storeId, orderId);
       const now = new Date();
       const orderNumber = `SVC-${sessionId}-G`;
       const existing = await tx.orders.findFirst({ where: { store_id: storeId, order_number: orderNumber }, select: { id: true } });

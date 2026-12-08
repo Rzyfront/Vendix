@@ -137,6 +137,8 @@ export interface ServiceSessionRow {
   order?: {
     id: number;
     order_number: string;
+    /** D9: `cancelled` when the account was cancelled from Órdenes and the deposit is still to decide. */
+    state?: string;
     grand_total: number;
     subtotal_amount: number;
     tax_amount?: number;

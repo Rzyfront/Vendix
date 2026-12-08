@@ -342,7 +342,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_RESERVATION_LOCKED_001:
     'Esta orden pertenece a una reserva de hotel. Gestiónala desde la reserva en Hotelería; no se reactiva desde Órdenes.',
   ORD_CANCEL_STOCK_COMMITTED_001:
-    'Esta orden tiene ítems entregados o inventario consumido. Si la cuenta sigue abierta (mesa o estación), cancela primero cada ítem entregado con «Reversar entrega» (devolver al inventario o merma) y luego la orden; si ya se cobró, tramita una devolución. Un caso anterior sin entrega requiere conciliación de inventario.',
+    'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
     'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda; anular la orden no devuelve el dinero de la pasarela.',
   ORD_CANCEL_OPEN_TABLE_001:

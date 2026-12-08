@@ -55,4 +55,37 @@ describe('ServiceSessionOrderCancelledListener (D9: cancelar desde la orden se r
     const { listener } = build(async () => { throw new Error('anticipo sin decidir'); });
     await expect(listener.handle({ store_id: 7, order_id: 200, new_state: 'cancelled' })).resolves.toBeUndefined();
   });
+
+  describe('ítem cancelado desde la orden', () => {
+    const buildItem = (impl: () => Promise<number | null>) => {
+      const stores: Array<number | undefined> = [];
+      const sessions = { announceItemCancelledFromOrder: jest.fn(async () => {
+        stores.push(RequestContextService.getContext()?.store_id);
+        return impl();
+      }) };
+      return { listener: new ServiceSessionOrderCancelledListener(sessions as any), sessions, stores };
+    };
+
+    it('lo anuncia en la atención de esa orden, en la tienda del evento', async () => {
+      const { listener, sessions, stores } = buildItem(async () => 30);
+      await listener.handleItem({ store_id: 7, order_id: 200, order_item_id: 501 });
+      expect(sessions.announceItemCancelledFromOrder).toHaveBeenCalledWith(200, 501);
+      expect(stores).toEqual([7]);
+    });
+
+    it.each([
+      [{ store_id: 7, order_id: 200 }],
+      [{ store_id: 7, order_item_id: 501 }],
+      [{ order_id: 200, order_item_id: 501 }],
+    ])('ignora eventos incompletos: %o', async (event) => {
+      const { listener, sessions } = buildItem(async () => null);
+      await listener.handleItem(event);
+      expect(sessions.announceItemCancelledFromOrder).not.toHaveBeenCalled();
+    });
+
+    it('un fallo no rompe la cancelación del ítem', async () => {
+      const { listener } = buildItem(async () => { throw new Error('boom'); });
+      await expect(listener.handleItem({ store_id: 7, order_id: 200, order_item_id: 501 })).resolves.toBeUndefined();
+    });
+  });
 });
