@@ -648,6 +648,45 @@ function findBrokenPartialIndexes(rows, required = REQUIRED_PARTIAL_INDEXES) {
   });
 }
 
+/**
+ * Índices creados con `CREATE INDEX CONCURRENTLY IF NOT EXISTS` (QUI-1198,
+ * 20270304090110-090160 y 090310). Si su construcción se interrumpe, Postgres
+ * deja el índice INVALID; el reintento con `IF NOT EXISTS` lo salta y la
+ * migración queda aplicada con un índice que el planificador nunca usa. El
+ * deploy falla para que el operador lo reconstruya:
+ *   DROP INDEX CONCURRENTLY "<nombre>"; y volver a correr su CREATE.
+ * Otros índices INVALID del esquema solo se avisan (no son de este cambio).
+ */
+const REQUIRED_VALID_INDEXES = [
+  'crm_messages_store_id_channel_direction_created_at_idx',
+  'crm_messages_store_id_status_created_at_idx',
+  'crm_messages_store_id_origin_created_at_idx',
+  'crm_messages_provider_message_id_alt_idx',
+  'crm_messages_resent_from_message_id_idx',
+  'crm_messages_store_id_business_ref_type_business_ref_id_idx',
+  'users_email_idx',
+];
+
+/**
+ * Separa los índices INVALID en `failing` (de REQUIRED_VALID_INDEXES) y
+ * `warnings` (el resto). `rows` son filas `{ indexname, indisvalid }`.
+ */
+function findInvalidIndexes(rows, required = REQUIRED_VALID_INDEXES) {
+  const invalid = rows
+    .filter((r) => r.indisvalid === false)
+    .map((r) => r.indexname);
+  const requiredSet = new Set(required);
+  return {
+    failing: invalid
+      .filter((name) => requiredSet.has(name))
+      .map(
+        (name) =>
+          `índice ${name} INVALID (construcción CONCURRENTLY interrumpida): DROP INDEX CONCURRENTLY "${name}" y volver a crearlo`,
+      ),
+    warnings: invalid.filter((name) => !requiredSet.has(name)),
+  };
+}
+
 async function main() {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
@@ -681,6 +720,19 @@ async function main() {
       );
     const indexes = await client.query(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema()`);
     const foreignKeys = await client.query(`SELECT conname FROM pg_constraint WHERE contype = 'f' AND connamespace = current_schema()::regnamespace`);
+    const indexValidity = await client.query(
+        `SELECT c.relname AS indexname, i.indisvalid
+           FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = current_schema()`,
+      );
+    const invalidIndexes = findInvalidIndexes(indexValidity.rows);
+    if (invalidIndexes.warnings.length > 0) {
+      console.warn(
+        `Aviso: índices INVALID fuera de la lista requerida: ${invalidIndexes.warnings.join(', ')}`,
+      );
+    }
 
     const haveColumns = new Set(
       columns.rows.map((r) => `${r.table_name}.${r.column_name}`),
@@ -718,6 +770,7 @@ async function main() {
         (f) => `clave foránea ${f}`,
       ),
       ...findBrokenPartialIndexes(indexes.rows),
+      ...invalidIndexes.failing,
     ];
 
     if (missing.length > 0) {
@@ -760,6 +813,8 @@ if (require.main === module) {
 
 module.exports = {
   findBrokenPartialIndexes,
+  findInvalidIndexes,
+  REQUIRED_VALID_INDEXES,
   REQUIRED_PARTIAL_INDEXES,
   REQUIRED_COLUMNS,
   REQUIRED_ENUM_TYPES,
