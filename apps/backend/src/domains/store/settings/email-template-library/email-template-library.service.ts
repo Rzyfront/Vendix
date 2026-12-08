@@ -235,6 +235,8 @@ export class EmailTemplateLibraryService {
       channel: 'email',
       ref: String(row.id),
       after: emailTemplateSnapshot(row),
+      // The starting content is the version «Restaurar de fábrica» goes back to.
+      source: 'original',
       label: 'Creada',
     });
     return this.toDetail(row);
@@ -279,8 +281,11 @@ export class EmailTemplateLibraryService {
     const design =
       dto.design_json !== undefined || preheaderChanged
         ? composeDesign(
+            // `null` drops the visual design (a restored version without MJML).
             dto.design_json !== undefined
-              ? this.normalizeDesign(dto.design_json)
+              ? dto.design_json === null
+                ? null
+                : this.normalizeDesign(dto.design_json)
               : storedMjml(current.design_json),
             preheader,
           )
@@ -338,6 +343,7 @@ export class EmailTemplateLibraryService {
       channel: 'email',
       ref: String(row.id),
       after: emailTemplateSnapshot(row),
+      source: 'original',
       label: 'Duplicada',
     });
     return this.toDetail(row);
@@ -377,6 +383,20 @@ export class EmailTemplateLibraryService {
       customer_found: found,
       order_found: orderFound,
     };
+  }
+
+  /**
+   * H16 · The SAVED template rendered with sample data, in one call (list
+   * thumbnails and the quick preview of a card): the same render as `preview`
+   * over what is stored, so the client does not read the detail first.
+   */
+  async previewSaved(id: number) {
+    const row = await this.getOwned(id);
+    return this.preview({
+      subject: row.subject,
+      body_html: stripEmailPreheader(row.body_html),
+      preheader: storedEmailPreheader(row.design_json) ?? undefined,
+    });
   }
 
   /**
@@ -575,18 +595,18 @@ export class EmailTemplateLibraryService {
   }
 
   /**
-   * QUI-1199 · E-C2 · Switched-on uses (`template_assignments`, every scope)
-   * of each template: an inactive template stops resolving and those flows go
-   * back to their fixed email, so the editor warns before deactivating.
+   * QUI-1199 · E-C2 · Live uses of each template: the same source as the
+   * list `in_use` and the delete guard (`TemplatesUsageService`), so a campaign
+   * that already finished never counts. An inactive template stops resolving
+   * and those flows go back to their fixed email, so the editor warns before
+   * deactivating.
    */
   private async activeUses(ids: number[]): Promise<Map<number, number>> {
     if (!ids.length) return new Map();
-    const rows = await this.prisma.template_assignments.groupBy({
-      by: ['template_id'],
-      where: { channel: 'email', enabled: true, template_id: { in: ids } },
-      _count: { _all: true },
-    });
-    return new Map(rows.map((row) => [row.template_id, row._count._all]));
+    const uses = await this.usage.emailUses(ids);
+    return new Map(
+      ids.map((id) => [id, (uses.get(id) ?? []).filter((use) => use.active).length]),
+    );
   }
 
   private toSummary(row: EmailTemplateRow, activeUses: number) {

@@ -80,10 +80,13 @@ export class UpdateEmailTemplateDto {
   @IsBoolean()
   is_active?: boolean;
 
-  /** Visual design `{ mjml, project? }`; validated by the service. */
+  /**
+   * Visual design `{ mjml, project? }`; validated by the service. `null`
+   * removes it (restoring a version that never had one); absent keeps it.
+   */
   @IsOptional()
   @IsObject()
-  design_json?: { mjml: string; project?: Record<string, unknown> };
+  design_json?: { mjml: string; project?: Record<string, unknown> } | null;
 
   /** QUI-1199 (S6) · Preheader; `''` or `null` removes it, absent keeps it. */
   @IsOptional()

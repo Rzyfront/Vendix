@@ -118,9 +118,10 @@ export class TemplatesService {
   }
 
   /**
-   * D10 · Print format: the Vendix system template (same as the old
-   * `DELETE store/print-formats/:formatType`). Other templates: their first
-   * version, the content they had before the first edit or when created.
+   * D10 / D106 · Print format: the Vendix system template (same as the old
+   * `DELETE store/print-formats/:formatType`). Email (library), WhatsApp and
+   * print library templates have no Vendix starting point: their first version
+   * (the content they had when created or before the first edit).
    */
   async restoreFactory(channel: string, ref: string) {
     const target = this.target(channel, ref, 'manage');
@@ -129,12 +130,15 @@ export class TemplatesService {
       await this.print.resetStoreFormatToDefault(storeId, target.formatType);
       return this.print.getStoreFormatDetail(storeId, target.formatType);
     }
+    // D106: no Vendix design to go back to, so it is the first version (the
+    // starting point saved on creation, or the `original` captured before the
+    // first edit). The history names it for what it is.
     await this.assertExists(target);
     const first = await this.versions.first(target.channel, templateTargetRef(target));
     if (!first) throw new VendixHttpException(ErrorCodes.TEMPLATE_FACTORY_UNAVAILABLE_001);
     return this.apply(target, first.snapshot, {
       source: 'factory',
-      label: 'Restaurada de fábrica',
+      label: 'Vuelta a la primera versión',
       skipVariableValidation: true,
     });
   }
@@ -353,7 +357,9 @@ export class TemplatesService {
             subject: content.subject,
             body_html: content.body_html,
             body_text: content.body_text,
-            ...(typeof design?.mjml === 'string' && { design_json: { mjml: design.mjml } }),
+            // A version without MJML clears the visual design, so the editor
+            // preview and the stored HTML never disagree.
+            design_json: typeof design?.mjml === 'string' ? { mjml: design.mjml } : null,
             // The version's preheader comes back too (none = removed).
             preheader: typeof design?.preheader === 'string' ? design.preheader : null,
           },

@@ -36,7 +36,6 @@ function makeRow(overrides: Record<string, unknown> = {}) {
 describe('EmailTemplateLibraryService (QUI-1131)', () => {
   let prisma: {
     email_templates: Record<string, jest.Mock>;
-    template_assignments: { groupBy: jest.Mock };
   };
   let s3: { signUrl: jest.Mock; getBucketName: jest.Mock };
   let service: EmailTemplateLibraryService;
@@ -56,7 +55,6 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
         update: jest.fn(async ({ data }) => makeRow(data)),
         delete: jest.fn().mockResolvedValue(makeRow()),
       },
-      template_assignments: { groupBy: jest.fn().mockResolvedValue([]) },
     };
     s3 = {
       signUrl: jest.fn(async (key: string) => `https://signed/${key}`),
@@ -191,23 +189,33 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
   });
 
   describe('QUI-1199 · E-C2 · activar/desactivar con aviso de usos', () => {
-    it('el listado dice en cuántos usos encendidos está cada plantilla', async () => {
+    it('el listado cuenta solo usos vivos: una campaña ya enviada no cuenta (H15)', async () => {
       prisma.email_templates.findMany.mockResolvedValue([makeRow({ id: 7 }), makeRow({ id: 8 })]);
-      prisma.template_assignments.groupBy.mockResolvedValue([{ template_id: 7, _count: { _all: 2 } }]);
+      usage.emailUses.mockResolvedValue(
+        new Map([
+          [
+            7,
+            [
+              { kind: 'workflow_node', ref: '1:a', label: 'a', active: true },
+              { kind: 'order_event', ref: 'paid', label: 'b', active: true },
+              { kind: 'campaign', ref: '3', label: 'c', active: false },
+            ],
+          ],
+          [8, [{ kind: 'campaign', ref: '4', label: 'd', active: false }]],
+        ]),
+      );
       const rows = await service.findAll({});
-      expect(prisma.template_assignments.groupBy).toHaveBeenCalledWith({
-        by: ['template_id'],
-        where: { channel: 'email', enabled: true, template_id: { in: [7, 8] } },
-        _count: { _all: true },
-      });
+      expect(usage.emailUses).toHaveBeenCalledWith([7, 8]);
       expect(rows.map((row) => [row.id, row.active_uses])).toEqual([
         [7, 2],
         [8, 0],
       ]);
     });
 
-    it('desactivar guarda is_active y responde con los usos que dejarán de enviar la plantilla', async () => {
-      prisma.template_assignments.groupBy.mockResolvedValue([{ template_id: 7, _count: { _all: 1 } }]);
+    it('desactivar guarda is_active y responde con los usos vivos que dejarán de enviar la plantilla', async () => {
+      usage.emailUses.mockResolvedValue(
+        new Map([[7, [{ kind: 'order_event', ref: 'paid', label: 'b', active: true }]]]),
+      );
       const result = await service.update(7, { is_active: false });
       expect(prisma.email_templates.update.mock.calls[0][0].data.is_active).toBe(false);
       expect(result).toMatchObject({ is_active: false, active_uses: 1 });
@@ -216,7 +224,7 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
     it('sin plantillas no consulta asignaciones', async () => {
       prisma.email_templates.findMany.mockResolvedValue([]);
       await expect(service.findAll({})).resolves.toEqual([]);
-      expect(prisma.template_assignments.groupBy).not.toHaveBeenCalled();
+      expect(usage.emailUses).not.toHaveBeenCalled();
     });
   });
 
@@ -292,6 +300,18 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
           service.update(7, { design_json: bad as never }),
         ).rejects.toMatchObject({ errorCode: 'EMAIL_TEMPLATE_DESIGN_INVALID' });
       }
+    });
+
+    it('design_json null quita el diseño visual guardado (restaurar una versión sin MJML) y conserva la prevista', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({ design_json: { mjml: MJML_KEY, preheader: 'Solo hoy' } }),
+      );
+      await service.update(7, { design_json: null, body_html: '<p>x</p>' }, { skipVariableValidation: true });
+      expect(prisma.email_templates.update.mock.calls[0][0].data.design_json).toEqual({ preheader: 'Solo hoy' });
+
+      prisma.email_templates.findFirst.mockResolvedValue(makeRow({ design_json: { mjml: MJML_KEY } }));
+      await service.update(7, { design_json: null, body_html: '<p>x</p>' });
+      expect(prisma.email_templates.update.mock.calls[1][0].data.design_json).toBe(Prisma.JsonNull);
     });
 
     it('returns no design for templates created with HTML', async () => {
@@ -589,13 +609,40 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       });
     });
 
-    it('crear y duplicar dejan su primera versión', async () => {
+    it('crear y duplicar dejan su primera versión como «original» con el contenido de partida', async () => {
       await service.create({ name: 'Nueva', subject: 'Hola', body_html: '<p>Hola</p>' });
       await service.duplicate(7);
-      expect(versions.record.mock.calls.map(([input]) => [input.ref, input.label, input.before])).toEqual([
-        ['8', 'Creada', undefined],
-        ['8', 'Duplicada', undefined],
+      expect(
+        versions.record.mock.calls.map(([input]) => [input.ref, input.source, input.label, input.before]),
+      ).toEqual([
+        ['8', 'original', 'Creada', undefined],
+        ['8', 'original', 'Duplicada', undefined],
       ]);
+      expect(versions.record.mock.calls[0][0].after).toMatchObject({ subject: 'Hola', body_html: '<p>Hola</p>' });
+    });
+  });
+
+  describe('QUI-1199 · H16 · vista previa de lo guardado en una sola llamada', () => {
+    it('renderiza lo guardado con datos de ejemplo, sin el bloque de prevista en el HTML de entrada', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({
+          subject: 'Hola {{customer.first_name|amigo}}',
+          body_html: withEmailPreheader('<p>Cuerpo</p>', 'Solo hoy'),
+          design_json: { preheader: 'Solo hoy' },
+        }),
+      );
+      const result = await service.previewSaved(7);
+      expect(prisma.email_templates.findFirst).toHaveBeenCalledTimes(1);
+      expect(result.body_html).toContain('<p>Cuerpo</p>');
+      expect(result.subject).toContain('Hola');
+      expect(result.preheader).toBe('Solo hoy');
+      // The block is written once, never stacked on the stored one.
+      expect(result.body_html.match(/<!--vendix-preheader-->/g)).toHaveLength(1);
+    });
+
+    it('una plantilla que no es de la tienda responde 404', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(null);
+      await expect(service.previewSaved(99)).rejects.toMatchObject({ errorCode: 'EMAIL_TEMPLATE_NOT_FOUND' });
     });
   });
 

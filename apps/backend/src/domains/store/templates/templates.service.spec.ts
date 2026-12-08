@@ -369,7 +369,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       await service.restoreVersion('email', '5', 32);
       expect(email.update).toHaveBeenLastCalledWith(
         5,
-        { name: 'Bienvenida', subject: 'Hola', body_html: '<p>y</p>', body_text: null, preheader: 'Solo hoy' },
+        { name: 'Bienvenida', subject: 'Hola', body_html: '<p>y</p>', body_text: null, design_json: null, preheader: 'Solo hoy' },
         { source: 'restore', label: 'Restaurada la versión 3', skipVariableValidation: true },
       );
 
@@ -406,9 +406,19 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       await service.restoreFactory('email', '5');
       expect(email.update).toHaveBeenCalledWith(
         5,
-        { subject: 'Original', body_html: '<p>o</p>', body_text: 'o', preheader: null },
-        { source: 'factory', label: 'Restaurada de fábrica', skipVariableValidation: true },
+        { subject: 'Original', body_html: '<p>o</p>', body_text: 'o', design_json: null, preheader: null },
+        { source: 'factory', label: 'Vuelta a la primera versión', skipVariableValidation: true },
       );
+    });
+
+    it('restaurar un correo sin diseño visual quita el diseño que la plantilla tenía (H9)', async () => {
+      const { service, versions, email } = build();
+      versions.get.mockResolvedValueOnce({
+        version: 2,
+        snapshot: { name: 'Bienvenida', subject: 'Hola', body_html: '<p>y</p>', body_text: null, design_json: null },
+      });
+      await service.restoreVersion('email', '5', 12);
+      expect(email.update.mock.calls[0][1]).toMatchObject({ design_json: null });
     });
 
     it('fábrica de una plantilla de biblioteca = su primera versión', async () => {
@@ -423,7 +433,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
         ORG,
         4,
         { name: 'Cotización tienda', description: '', definition: { paper: {} } },
-        { source: 'factory', label: 'Restaurada de fábrica', skipVariableValidation: true },
+        { source: 'factory', label: 'Vuelta a la primera versión', skipVariableValidation: true },
       );
     });
   });

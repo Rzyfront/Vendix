@@ -49,6 +49,13 @@ export class EmailTemplateLibraryController {
     return this.responseService.success(await this.library.preview(dto));
   }
 
+  /** The saved template rendered with sample data (card thumbnail and quick preview). */
+  @Post(':id/preview')
+  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
+  async previewSaved(@Param('id', ParseIntPipe) id: number) {
+    return this.responseService.success(await this.library.previewSaved(id));
+  }
+
   @Get()
   @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
   async findAll(@Query() query: QueryEmailTemplatesDto) {

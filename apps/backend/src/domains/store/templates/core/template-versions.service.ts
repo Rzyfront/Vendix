@@ -39,7 +39,7 @@ const AUTHOR_SELECT = { select: { id: true, first_name: true, last_name: true } 
 
 const MAX_INSERT_ATTEMPTS = 3;
 
-/** Versions kept per template besides its first one (D97). */
+/** Versions kept per template besides its first one (D110). */
 export const TEMPLATE_VERSIONS_KEPT = 50;
 
 /** Page size of `list`: the whole retained history fits in one page. */
@@ -73,16 +73,21 @@ export function sameTemplateSnapshot(a: unknown, b: unknown): boolean {
 
 /**
  * QUI-1199 (D9) · Version history of the templates of the store, one table
- * for the three channels. The channel services call `record` after every
- * save; the facade reads, restores and goes back to the factory version.
+ * for the three channels. The channel services call `record` right after
+ * every save; the facade reads, restores and goes back to the factory version.
  *
  * The `original` is captured BEFORE the first update of a template
  * (`captureOriginal`, H18): if it cannot be stored the save does not happen,
  * so the content that was there is never lost. The version of the new content
- * (`record`) is written after the save and never makes it fail: the save
- * already happened and the store must keep printing and sending as always
- * (regla de oro); a failure is logged and the next save writes the next
- * number. Only the last 50 versions and the first one are kept (D97).
+ * (`record`) is written right after the save, outside its transaction, and
+ * never makes it fail: the save already happened and the store must keep
+ * printing and sending as always (regla de oro). A failure is logged and the
+ * save is kept; the next save writes the next number. After each insert it
+ * prunes: the last 50 versions plus the first one (the `original`) stay (D110).
+ *
+ * Rows are scoped to the store of the request (`store_id`): the history of a
+ * template shared by several stores (an organization print template, `lib:<id>`)
+ * is kept separately by each store that saves it.
  */
 @Injectable()
 export class TemplateVersionsService {
@@ -123,6 +128,11 @@ export class TemplateVersionsService {
     }
   }
 
+  /**
+   * Writes the version of a save that already happened. Never throws: a
+   * database failure is logged and swallowed so it cannot undo the save.
+   * Identical content to `before` is not a new version.
+   */
   async record(input: RecordTemplateVersionInput): Promise<void> {
     if (input.before !== undefined && sameTemplateSnapshot(input.before, input.after)) {
       return;
@@ -202,9 +212,10 @@ export class TemplateVersionsService {
   }
 
   /**
-   * D97: keep the last `TEMPLATE_VERSIONS_KEPT` versions and the first one
-   * (the `original`, or the creation when it never had one: it is what
-   * «Restaurar de fábrica» goes back to). A failure only leaves old rows.
+   * D110: delete the versions beyond the last `TEMPLATE_VERSIONS_KEPT`, never
+   * the first one (the `original`, or the creation when it never had one: it
+   * is what «Volver a la primera versión» goes back to). Runs after every
+   * insert; a failure is logged and only leaves old rows.
    */
   private async prune(channel: TemplateChannelKey, ref: string): Promise<void> {
     try {
