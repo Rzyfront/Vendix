@@ -44,6 +44,7 @@ Historia: Como dueño de una tienda (o de una organización) en el panel web, qu
 | T5 | S3 | inline | hecho (RED → GREEN) | 8784729a2 |
 | T6 | S6 | inline | hecho | 73c00d092 |
 | T7 | verificación final | inline | hecho | (este commit) |
+| T8 | revisión r1 (H1-H10) | inline | hecho (RED → GREEN en H1, H2, H3, H4, H7) | 7ea6a555d … 281f66a2d |
 
 Ruta inline: cambios pequeños y dependientes en los mismos archivos; ningún trigger de delegación (sopus cargado, sin workers).
 
@@ -57,3 +58,5 @@ Ruta inline: cambios pequeños y dependientes en los mismos archivos; ningún tr
 - L6 (T7, verificación): specs con heavy-lock y tsconfig acotado (stubs de `grapesjs`, ajeno y sin instalar en el node_modules compartido): legal-data-form 26/26, fiscal-identity-panel 13/13, fiscal-dashboard 10/10, fiscal-setup-banner 9/9. `ngc` acotado sobre los 4 componentes + servicio: 0 errores (único aviso NG8011 en `fiscal-module-notice`, ajeno y previo). Sin líneas en blanco dobles ni espacios finales en los archivos de #1792; un solo `viewChild`; sin `title` en las responsabilidades; iconos todos registrados, cero emojis. Playwright MCP no disponible en la sesión (no conecta: falta `npx` en su PATH): sin verificación visual contra el vhost.
 
 Risk: none de los ítems 1-5 (solo UI; el guardado de CIIU envía el mismo valor en `ciiu` y `ciiu_code`, campos que el endpoint ya acepta). Área fiscal: marcar para la revisión del gate.
+
+- L7 (2026-12-08, revisión ciega r1, 83/100): corregidos H1-H10. H1: «Próximas obligaciones» envuelve en vez de truncar (truncate en tabla de layout automático ensanchaba la columna: 826 px en 360 px → cabe); test mide el desborde en Chrome. H2: si `ciiu` y `ciiu_code` guardados difieren, aviso de una línea junto al campo y la barra marca «Tienes cambios sin guardar» hasta guardar. H3: «Quitar» 28 × 28 px. H4: «Ubicación DIAN» de una columna en modo por secciones. H5-H10: indentación, comentario, etiqueta «Código CIIU» y ejemplo «Ej: 4711», specs sin `as never` y sin `legalValid.set(true)`, saltos de línea finales. `maxlength` del CIIU se queda en 10 (igual al `@MaxLength(10)` del DTO). Specs con heavy-lock sobre copia en /tmp (stubs de grapesjs, import scss quitado solo en la copia): fiscal-dashboard 11/11, legal-data-form 30/30, fiscal-identity-panel 14/14.
