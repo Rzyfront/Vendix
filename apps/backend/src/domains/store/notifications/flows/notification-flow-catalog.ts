@@ -1651,6 +1651,17 @@ export const NOTIFICATION_FLOWS: readonly NotificationFlowDefinition[] = [
 ];
 
 /**
+ * Staff notices added by QUI-1196 (`new_notice`): off for the stores that
+ * existed before the deploy, so they keep receiving the same notices (§7.1,
+ * D111), and on for a store created afterwards, in the bell with the default
+ * sound and the email off (§7.2, D125). The store bootstrap writes an
+ * `enabled: true` row for each of them; customer notices stay off (§7.2).
+ */
+export const NEW_STORE_ENABLED_FLOW_KEYS: readonly string[] = ADMIN_FLOWS.filter(
+  (flow) => !flow.defaults.enabled && flow.lock === null && !flow.enabled_binding,
+).map((flow) => flow.key);
+
+/**
  * Enum values with no emitter today (§S3.2, D2): not shown, no emitter is
  * invented. `notification-flow-catalog.spec.ts` fails as soon as one of them
  * gets an emitter, so it moves to a visible flow.

@@ -33,6 +33,7 @@ import {
 import { SettingsService } from '../settings/settings.service';
 import { SubscriptionTrialService } from '../subscriptions/services/subscription-trial.service';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
+import { newStoreNotificationFlowRows } from '@common/helpers/store-bootstrap.helper';
 
 @Injectable()
 export class StoresService {
@@ -130,6 +131,13 @@ export class StoresService {
 
     // Create default location automatically
     await this.createDefaultLocationForStore(refetched, organization_id);
+
+    // Staff notices added by QUI-1196 start on for a new store (§7.2). The
+    // new store is not the one in context: written without the store scope.
+    await this.prisma.withoutScope().store_notification_flows.createMany({
+      data: newStoreNotificationFlowRows(store.id),
+      skipDuplicates: true,
+    });
 
     // Create trial subscription for the store (no-op if org already consumed
     // its one-shot trial or no default plan is configured).

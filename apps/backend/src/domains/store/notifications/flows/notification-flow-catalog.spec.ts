@@ -11,6 +11,7 @@ import { DINER_TABLE_ECHO_TYPES } from '../notification-bell-stream.filter';
 import {
   NOTIFICATION_FLOWS,
   NOTIFICATION_FLOW_MODULES,
+  NEW_STORE_ENABLED_FLOW_KEYS,
   VENDIX_ACCOUNT_EMAIL_NOTE,
   LIVE_NOTICE_EMAIL_NOTE,
   NO_EMITTER_NOTIFICATION_TYPES,
@@ -591,6 +592,11 @@ describe('notification flow catalog', () => {
       'cash_session_discrepancy', 'payroll_pending', 'subscription_renewal_upcoming',
       'subscription_promo_applied', 'ai_balance_low',
     ];
+
+    // §7.2: a store created after the deploy gets them on (D125).
+    it('a new store turns on exactly the new staff notices, and no customer notice', () => {
+      expect([...NEW_STORE_ENABLED_FLOW_KEYS].sort()).toEqual([...STAFF_NEW_NOTICES].sort());
+    });
 
     it('every staff flow of today is on, in the bell (unless email only) and without WhatsApp; the new ones start off', () => {
       for (const flow of adminFlows) {

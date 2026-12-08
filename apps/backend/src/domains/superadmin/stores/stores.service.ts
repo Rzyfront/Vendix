@@ -126,6 +126,11 @@ export class StoresService {
       store_id: store.id,
     });
 
+    // Staff notices added by QUI-1196 start on for a new store (§7.2).
+    await this.storeBootstrapHelper.ensureNewStoreNotificationFlows({
+      store_id: store.id,
+    });
+
     // Create store settings if provided
     if (settings && Object.keys(settings).length > 0) {
       await this.prisma.store_settings.create({
