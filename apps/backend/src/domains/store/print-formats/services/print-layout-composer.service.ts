@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import {
   PrintFormatDefinition,
   PrintCompanyField,
+  PrintSectionDefinition,
 } from '../interfaces/print-format.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
@@ -221,7 +222,7 @@ export class PrintLayoutComposerService {
    * byte-identica a la de siempre); con el, envuelve el bloque en un `div`
    * cuyo estilo se hereda hacia todo su contenido (ver `sectionStyleCss`).
    */
-  private applySectionStyle(section: any, html: string): string {
+  private applySectionStyle(section: Pick<PrintSectionDefinition, 'style'>, html: string): string {
     const style = this.resolveSectionStyle(section);
     if (!style) return html;
     const classes = [
@@ -241,7 +242,7 @@ export class PrintLayoutComposerService {
 
   /** Only a finite size in range and a known weight count; anything else is ignored. */
   private resolveSectionStyle(
-    section: any,
+    section: Pick<PrintSectionDefinition, 'style'>,
   ): { fontSize?: number; fontWeight?: 'normal' | 'bold' } | null {
     const raw = section?.style;
     if (!raw || typeof raw !== 'object') return null;
