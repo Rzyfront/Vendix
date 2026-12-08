@@ -73,10 +73,10 @@ export class NotificationsService {
    *
    * `options.dedupe_key`: stable key of a notice that must not repeat (a job
    * that dedupes by the bell row). With the bell off there is no row, so the
-   * key keeps the e-mail to one per person across runs (QUI-1196 r1 H2).
+   * key keeps the e-mail to one per person across runs (QUI-1196).
    *
    * `options.flow`: the flow the caller already resolved for this emission
-   * (a job that checks it first), so it is not read again (r6 H10).
+   * (a job that checks it first), so it is not read again.
    */
   async createAndBroadcast(
     store_id: number,
@@ -89,7 +89,7 @@ export class NotificationsService {
     try {
       const flow = options.flow ?? (await this.flow_policy.resolveEmission(store_id, String(type), data));
       // The tables floor plan reads these from the store stream: they are
-      // operational state, so they reach it whatever the flow says (r2 H5).
+      // operational state, so they reach it whatever the flow says.
       if (FLOOR_PLAN_SIGNAL_TYPES.has(String(type)) && !(flow.in_app && !flow.recipients)) {
         this.pushFloorSignal(store_id, String(type), title, body, data);
       }
@@ -113,26 +113,29 @@ export class NotificationsService {
         if (chosen.delivered) return chosen.notification;
         // Nobody holds the chosen roles any more (or the people left the
         // store): the notice goes to the whole store instead of being lost
-        // (QUI-1196 r3 H1).
+        // (QUI-1196).
         this.logger.warn(
           `[${String(type)}] store ${store_id}: the chosen recipients resolve to nobody; sent to the whole store.`,
         );
       }
 
+      const email = { store_id, type, title, body, data, flow_key: flow.flow_key };
+      // A job with a stable key finds its notice by the bell row on the next
+      // run: the e-mail is queued first, so if it cannot be queued nothing is
+      // written and the next run tries both again; the key keeps it to one
+      // e-mail per person (S8.7).
+      if (broadcast_email && options.dedupe_key) {
+        await this.dispatcher.queueBroadcastEmail({
+          ...email,
+          notification: null,
+          dedupe_key: options.dedupe_key,
+        });
+      }
       const notification = flow.in_app
         ? await this.broadcastToBell(store_id, type, title, body, data, flow.sound_id)
         : null;
-      if (broadcast_email) {
-        await this.dispatcher.queueBroadcastEmail({
-          store_id,
-          type,
-          title,
-          body,
-          data,
-          flow_key: flow.flow_key,
-          notification,
-          ...(options.dedupe_key ? { dedupe_key: options.dedupe_key } : {}),
-        });
+      if (broadcast_email && !options.dedupe_key) {
+        await this.dispatcher.queueBroadcastEmail({ ...email, notification });
       }
       return notification;
     } catch (error) {
@@ -248,7 +251,7 @@ export class NotificationsService {
   }
 
   /**
-   * A notice only an administrator can act on (QUI-1196 r3 H7): to the
+   * A notice only an administrator can act on (QUI-1196): to the
    * active owners and administrators of the store, through the dispatcher
    * (so the flow switches and personal preferences apply). A store without
    * any administrator gets it as a store-wide notice, never lost.

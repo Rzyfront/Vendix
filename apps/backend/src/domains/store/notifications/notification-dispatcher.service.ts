@@ -14,9 +14,10 @@ import { getNotificationCatalogEntry } from './notification-catalog';
 import {
   EffectiveNotificationFlow,
   NotificationFlowPolicyService,
+  NotificationFlowRecipientsOverride,
 } from './flows/notification-flow-policy.service';
 
-/** How long the whole-staff list of a broadcast e-mail is reused (r6 H11). */
+/** How long the whole-staff list of a broadcast e-mail is reused. */
 export const BROADCAST_TARGETS_TTL_MS = 10_000;
 
 export interface NotifyInput {
@@ -40,7 +41,7 @@ export interface NotifyInput {
   allow_store_customers?: boolean;
   /**
    * Internal: the flow the caller already resolved for this same emission,
-   * so it is not read twice (QUI-1196 r6 H10). Omitted, it is resolved here.
+   * so it is not read twice (QUI-1196). Omitted, it is resolved here.
    */
   flow?: EffectiveNotificationFlow;
 }
@@ -82,7 +83,7 @@ export interface NotificationDeliveryPayload {
   /**
    * Datos del aviso, solo en filas sin campana (flujo con la campana apagada y
    * el correo encendido): sin fila en `notifications`, los jobs que no repiten
-   * un aviso miran aquí qué ya salió (QUI-1196 r1 H2).
+   * un aviso miran aquí qué ya salió (QUI-1196).
    */
   data?: Record<string, unknown> | null;
 }
@@ -136,11 +137,12 @@ export interface QueueBroadcastEmailInput {
 @Injectable()
 export class NotificationDispatcher {
   private readonly logger = new Logger(NotificationDispatcher.name);
-  /** Whole-staff broadcast targets per store, for a short burst (r6 H11). */
+  /** Whole-staff broadcast targets per store, for a short burst. */
   private readonly broadcastTargets = new Map<
     number,
     { at: number; targets: NotificationRecipient[] }
   >();
+  private readonly emailMasters = new Map<number, { at: number; enabled: boolean }>();
 
   constructor(
     private readonly global_prisma: GlobalPrismaService,
@@ -154,7 +156,7 @@ export class NotificationDispatcher {
 
   async notify(input: NotifyInput): Promise<NotifyRecipientResult[]> {
     const type = String(input.type);
-    const user_ids = [...new Set(input.user_ids)];
+    let user_ids = [...new Set(input.user_ids)];
     try {
       const flow =
         input.flow ?? (await this.flow_policy.resolveEmission(input.store_id, type, input.data));
@@ -168,6 +170,8 @@ export class NotificationDispatcher {
           email: null,
         }));
       }
+
+      if (flow.copies) user_ids = await this.withCopies(input.store_id, user_ids, flow.copies, type);
 
       const eligible = await this.recipients.classify(input.store_id, user_ids, {
         allow_store_customers: input.allow_store_customers,
@@ -244,20 +248,54 @@ export class NotificationDispatcher {
   }
 
   /**
+   * Roles y personas que la tienda eligió para recibir también una copia de
+   * este aviso dirigido (QUI-1196, S8.4). Pasan por la misma clasificación que
+   * la persona del aviso: quien ya no es del personal queda fuera. Si los roles
+   * no se pueden leer, el aviso sale igual a su persona y a las personas
+   * elegidas.
+   */
+  private async withCopies(
+    store_id: number,
+    user_ids: number[],
+    copies: NotificationFlowRecipientsOverride,
+    type: string,
+  ): Promise<number[]> {
+    let by_role: number[] = [];
+    if (copies.role_ids.length > 0) {
+      try {
+        by_role = await this.recipients.userIdsByRoles(store_id, copies.role_ids);
+      } catch (error) {
+        this.logger.warn(
+          `[${type}] store ${store_id}: copy roles unresolved, the notice goes to its own people: ${(error as Error)?.message}`,
+        );
+      }
+    }
+    return [...new Set([...user_ids, ...by_role, ...copies.user_ids])];
+  }
+
+  /**
    * Correo de un aviso difundido cuyo flujo tiene el correo encendido y sin
    * destinatarios elegidos (QUI-1196, S6.2): una fila en
    * `notification_deliveries` por cada persona del personal activo de la
    * tienda con correo (o de las que el emisor ya eligió, `user_ids`), si el
    * maestro de tienda no lo apagó. Los difundidos no
    * tienen interruptor de Correo por persona: decide la tienda. Devuelve
-   * cuántas filas nuevas se encolaron. Nunca lanza.
+   * cuántas filas nuevas se encolaron.
+   *
+   * Sin `dedupe_key` nunca lanza. Con `dedupe_key` el emisor es un job que
+   * vuelve a intentarlo en su siguiente corrida: si el correo no se pudo
+   * encolar (ni leer el maestro), lanza para que no lo dé por enviado; la
+   * clave impide que el reintento lo duplique (S8.7).
    */
   async queueBroadcastEmail(input: QueueBroadcastEmailInput): Promise<number> {
     const type = String(input.type);
     try {
       const targets = await this.broadcastEmailTargets(input.store_id, input.user_ids);
       if (targets.length === 0) return 0;
-      if (!(await this.storeEmailEnabled(input.store_id, true))) return 0;
+      const master = input.dedupe_key
+        ? await this.emailMaster(input.store_id)
+        : await this.storeEmailEnabled(input.store_id, true);
+      if (!master) return 0;
 
       const dedupe_key = (
         input.dedupe_key ||
@@ -284,6 +322,7 @@ export class NotificationDispatcher {
       this.logger.error(
         `[${type}] broadcast e-mail not queued for store ${input.store_id}: ${(error as Error)?.message}`,
       );
+      if (input.dedupe_key) throw error;
       return 0;
     }
   }
@@ -293,7 +332,7 @@ export class NotificationDispatcher {
    * Active staff with e-mail a broadcast mails. The whole-staff list is kept
    * per store for {@link BROADCAST_TARGETS_TTL_MS}, so an emitter that loops
    * (low stock per product) reads it once per burst, not once per notice
-   * (r6 H11). People named by the emitter are always classified again.
+   *. People named by the emitter are always classified again.
    */
   private async broadcastEmailTargets(
     store_id: number,
@@ -318,13 +357,32 @@ export class NotificationDispatcher {
     return targets;
   }
 
+  /**
+   * Store e-mail master, kept per store for {@link BROADCAST_TARGETS_TTL_MS}
+   * like the staff list: an emitter that loops (low stock per product) reads
+   * it once per burst (S8.7). The e-mail job reads it again before sending,
+   * so a master switched off meanwhile still stops the e-mail. A failed read
+   * is not kept and throws.
+   */
+  private async emailMaster(store_id: number): Promise<boolean> {
+    const now = Date.now();
+    const kept = this.emailMasters.get(store_id);
+    if (kept && now - kept.at < BROADCAST_TARGETS_TTL_MS) return kept.enabled;
+    const enabled = await this.email_service.isStoreEmailEnabled(store_id);
+    for (const [id, old] of this.emailMasters) {
+      if (now - old.at >= BROADCAST_TARGETS_TTL_MS) this.emailMasters.delete(id);
+    }
+    this.emailMasters.set(store_id, { at: now, enabled });
+    return enabled;
+  }
+
   private async storeEmailEnabled(
     store_id: number,
     needed: boolean,
   ): Promise<boolean | null> {
     if (!needed) return null;
     try {
-      return await this.email_service.isStoreEmailEnabled(store_id);
+      return await this.emailMaster(store_id);
     } catch (error) {
       // Sin poder leer el maestro no se encola: mejor un correo menos que uno
       // que el dueño apagó.

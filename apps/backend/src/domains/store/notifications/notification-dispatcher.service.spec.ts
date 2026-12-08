@@ -20,6 +20,7 @@ function build(opts: {
   createManyCount?: number;
   createNotification?: jest.Mock;
   flow?: Partial<EffectiveNotificationFlow>;
+  roleUsers?: number[] | Error;
 } = {}) {
   let nextId = 100;
   const notificationsCreate =
@@ -42,6 +43,11 @@ function build(opts: {
     .fn()
     .mockResolvedValue(new Map(recipientList.map((r) => [r.user_id, r])));
   const staffUserIds = jest.fn().mockResolvedValue(recipientList.map((r) => r.user_id));
+  const userIdsByRoles = jest
+    .fn()
+    .mockImplementation(() =>
+      opts.roleUsers instanceof Error ? Promise.reject(opts.roleUsers) : Promise.resolve(opts.roleUsers ?? []),
+    );
   const resolveForUsers = jest.fn().mockImplementation((_s, ids: number[]) =>
     Promise.resolve(
       new Map(
@@ -66,6 +72,7 @@ function build(opts: {
     hub_email: true,
     sound_id: null,
     recipients: null,
+    copies: null,
     ...opts.flow,
   });
 
@@ -74,7 +81,7 @@ function build(opts: {
     sse,
     push,
     { resolveForUsers } as any,
-    { classify, staffUserIds } as any,
+    { classify, staffUserIds, userIdsByRoles } as any,
     { isStoreEmailEnabled } as any,
     { resolveEmission } as any,
   );
@@ -86,6 +93,7 @@ function build(opts: {
     push,
     classify,
     staffUserIds,
+    userIdsByRoles,
     resolveForUsers,
     isStoreEmailEnabled,
     resolveEmission,
@@ -317,6 +325,42 @@ describe('NotificationDispatcher.notify', () => {
       expect(notificationsCreate.mock.calls[0][0].data.data).not.toHaveProperty('sound');
     });
 
+    it('copias de un aviso dirigido: además de su persona, los roles y personas elegidos (S8.4)', async () => {
+      const { dispatcher, classify, userIdsByRoles, sse } = build({
+        recipients: [staff(1), staff(5), staff(8)],
+        roleUsers: [5, 1],
+        flow: { copies: { role_ids: [3], user_ids: [8] } },
+      });
+      const results = await dispatcher.notify(input());
+      expect(userIdsByRoles).toHaveBeenCalledWith(STORE_ID, [3]);
+      expect(classify).toHaveBeenCalledWith(STORE_ID, [1, 5, 8], expect.anything());
+      expect(results.map((r) => [r.user_id, r.status])).toEqual([
+        [1, 'delivered'],
+        [5, 'delivered'],
+        [8, 'delivered'],
+      ]);
+      expect(sse.pushToUser).toHaveBeenCalledTimes(3);
+    });
+
+    it('sin copias guardadas no busca roles; si fallan, la persona del aviso lo recibe igual (S8.4)', async () => {
+      const plain = build();
+      await plain.dispatcher.notify(input());
+      expect(plain.userIdsByRoles).not.toHaveBeenCalled();
+
+      const failing = build({ roleUsers: new Error('db down'), flow: { copies: { role_ids: [3], user_ids: [] } } });
+      const results = await failing.dispatcher.notify(input());
+      expect(results.map((r) => [r.user_id, r.status])).toEqual([[1, 'delivered']]);
+    });
+
+    it('flujo apagado: ni la persona ni las copias (S8.4)', async () => {
+      const { dispatcher, userIdsByRoles } = build({
+        flow: { enabled: false, copies: { role_ids: [3], user_ids: [8] } },
+      });
+      const results = await dispatcher.notify(input());
+      expect(results.map((r) => r.status)).toEqual(['skipped']);
+      expect(userIdsByRoles).not.toHaveBeenCalled();
+    });
+
     it('consulta el flujo con la tienda, el tipo y los datos del aviso', async () => {
       const { dispatcher, resolveEmission } = build();
       await dispatcher.notify(input());
@@ -326,7 +370,7 @@ describe('NotificationDispatcher.notify', () => {
       });
     });
 
-    it('con el flujo ya resuelto por quien llama no lo vuelve a leer (r6 H10)', async () => {
+    it('con el flujo ya resuelto por quien llama no lo vuelve a leer', async () => {
       const { dispatcher, resolveEmission, sse } = build();
       const flow = {
         flow_key: 'crm_task_assigned',
@@ -449,7 +493,7 @@ describe('NotificationDispatcher.queueBroadcastEmail', () => {
     expect(count).toBe(1);
   });
 
-  // r6 H11: an emitter that loops reads the staff once per burst.
+  // An emitter that loops reads the staff once per burst.
   it('una ráfaga de avisos lee el personal una vez; pasado el plazo lo vuelve a leer', async () => {
     const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
     const { dispatcher, classify, staffUserIds, isStoreEmailEnabled, deliveriesCreateMany } = build({
@@ -459,13 +503,33 @@ describe('NotificationDispatcher.queueBroadcastEmail', () => {
     await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null });
     expect(staffUserIds).toHaveBeenCalledTimes(1);
     expect(classify).toHaveBeenCalledTimes(1);
-    expect(isStoreEmailEnabled).toHaveBeenCalledTimes(2);
+    // The store e-mail master too (S8.7).
+    expect(isStoreEmailEnabled).toHaveBeenCalledTimes(1);
     expect(deliveriesCreateMany).toHaveBeenCalledTimes(2);
 
     now.mockReturnValue(1_000_000 + BROADCAST_TARGETS_TTL_MS);
     await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null });
     expect(staffUserIds).toHaveBeenCalledTimes(2);
+    expect(isStoreEmailEnabled).toHaveBeenCalledTimes(2);
     now.mockRestore();
+  });
+
+  it('sin clave estable nunca lanza; con clave estable lanza si no pudo encolar, para que el job reintente (S8.7)', async () => {
+    const { dispatcher, deliveriesCreateMany, isStoreEmailEnabled } = build({ recipients: [staff(1)] });
+    deliveriesCreateMany.mockRejectedValue(new Error('db down'));
+    expect(await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null })).toBe(0);
+    await expect(
+      dispatcher.queueBroadcastEmail({ ...broadcast, notification: null, dedupe_key: 'k:1' }),
+    ).rejects.toThrow('db down');
+
+    const unreadable = build({ recipients: [staff(1)] });
+    unreadable.isStoreEmailEnabled.mockRejectedValue(new Error('settings down'));
+    expect(await unreadable.dispatcher.queueBroadcastEmail({ ...broadcast, notification: null })).toBe(0);
+    await expect(
+      unreadable.dispatcher.queueBroadcastEmail({ ...broadcast, notification: null, dedupe_key: 'k:1' }),
+    ).rejects.toThrow('settings down');
+    expect(unreadable.deliveriesCreateMany).not.toHaveBeenCalled();
+    expect(isStoreEmailEnabled).toHaveBeenCalledTimes(1);
   });
 
   it('con personas elegidas por el emisor: solo ellas, y solo si son personal activo', async () => {
@@ -488,7 +552,7 @@ describe('NotificationDispatcher.queueBroadcastEmail', () => {
     expect(rows[1].dedupe_key).toBe(rows[0].dedupe_key);
   });
 
-  // QUI-1196 r1 H2: con la campana apagada no queda fila que el job pueda
+  // QUI-1196: con la campana apagada no queda fila que el job pueda
   // buscar; la clave estable del emisor y la unicidad de la cola hacen que la
   // segunda corrida no mande otro correo.
   it('campana apagada con clave estable: dos corridas seguidas, un solo correo por persona', async () => {

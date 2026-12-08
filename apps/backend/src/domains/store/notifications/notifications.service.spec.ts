@@ -403,8 +403,10 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
         const { service, create, queueBroadcastEmail } = buildService();
         const data = match.variant ? { flow_variant: match.variant } : { url: '/admin' };
         await service.createAndBroadcast(STORE_ID, match.type, 'T', 'B', data);
+        // A notice added by QUI-1196 starts off: nothing until the store turns it on (D111).
+        const bell = flow.defaults.enabled ? 1 : 0;
         expect([flow.key, match.type, create.mock.calls.length, queueBroadcastEmail.mock.calls.length])
-          .toEqual([flow.key, match.type, 1, 0]);
+          .toEqual([flow.key, match.type, bell, 0]);
       }
     }
   });
@@ -566,7 +568,7 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
       title: 'T',
       body: 'B',
       data,
-      // The flow already resolved travels along: read once per notice (r6 H10).
+      // The flow already resolved travels along: read once per notice.
       flow: expect.objectContaining({ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [9, 11] } }),
     });
     expect(create).not.toHaveBeenCalled();
@@ -575,7 +577,7 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     expect(result).toBe(bell);
   });
 
-  it('un flujo ya resuelto por quien llama no se vuelve a leer (r6 H10)', async () => {
+  it('un flujo ya resuelto por quien llama no se vuelve a leer', async () => {
     const { service, notify } = buildService();
     const flow = {
       flow_key: 'new_order',
@@ -597,7 +599,7 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [9], flow }));
   });
 
-  // QUI-1196 r1 H2: sin fila de campana, la clave estable del emisor es lo que
+  // QUI-1196: sin fila de campana, la clave estable del emisor es lo que
   // impide que un job vuelva a mandar el mismo correo en cada corrida.
   it('campana apagada y clave estable del emisor: el correo se encola con esa clave', async () => {
     const { service, create, queueBroadcastEmail } = buildService({
@@ -629,7 +631,25 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [9], dedupe_key: 'k:1' }));
   });
 
-  // r3 H1: a role left without people must not swallow the notice.
+  it('clave estable con campana y correo: si el correo no se encola no escribe la campana, para que el job lo reintente (S8.7)', async () => {
+    const { service, create, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'membership_expiring', email_enabled: true }],
+    });
+    const options = { dedupe_key: 'membership_expiring:5:2026-12-10T00:00:00.000Z' };
+    queueBroadcastEmail.mockRejectedValueOnce(new Error('db down'));
+    expect(await service.createAndBroadcast(STORE_ID, 'membership_expiring', 'T', 'B', {}, options)).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+
+    // Next run: the e-mail (same key) first, then the bell row.
+    const result = await service.createAndBroadcast(STORE_ID, 'membership_expiring', 'T', 'B', {}, options);
+    expect(result).toMatchObject({ id: 501 });
+    expect(queueBroadcastEmail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ notification: null, dedupe_key: options.dedupe_key }),
+    );
+    expect(queueBroadcastEmail.mock.invocationCallOrder[1]).toBeLessThan(create.mock.invocationCallOrder[0]);
+  });
+
+  // A role left without people must not swallow the notice.
   it('destinatarios elegidos sin nadie activo: el aviso va a toda la tienda', async () => {
     const { service, create, sse, notify, userIdsByRoles } = buildService({
       rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [9] } }],
@@ -656,7 +676,7 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     expect(create).toHaveBeenCalledTimes(1);
   });
 
-  // r3 H7: «Requiere atención» goes to the administrators.
+  // «Requiere atención» goes to the administrators.
   describe('createForStoreAdmins', () => {
     it('va a los administradores activos por el despachador', async () => {
       const { service, create, notify, adminUserIds } = buildService();
@@ -689,7 +709,7 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     await expect(service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {})).resolves.toBeNull();
   });
 
-  // r2 H5: the tables floor plan reads the waiter call and the table payment
+  // The tables floor plan reads the waiter call and the table payment
   // state from the store stream, whatever the notice flow says.
   describe('señal del plano de mesas', () => {
     const CALL = { table_id: 8, table_name: 'M8' };
