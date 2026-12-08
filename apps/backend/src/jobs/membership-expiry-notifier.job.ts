@@ -10,6 +10,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Most memberships one run notifies, as before QUI-1196. */
 const EXPIRING_BATCH_SIZE = 500;
+/**
+ * Pages read per run (r5 H7): with windows up to 30 days a batch of 500 could
+ * hold the same memberships every run and never reach the rest.
+ */
+const EXPIRING_MAX_PAGES = 40;
 
 /**
  * Daily cron (06:00 UTC) that closes the membership retention loop with two
@@ -99,25 +104,45 @@ export class MembershipExpiryNotifierJob {
     if (stores.length === 0) return 0;
 
     const windows = await this.storeWindows(stores.map((s) => s.store_id));
-    const candidates = await client.memberships.findMany({
-      where: {
-        status: membership_status_enum.active,
-        OR: [...windows].map(([days, store_ids]) => ({
-          store_id: { in: store_ids },
-          period_end: { gte: now, lte: this.windowEnd(now, days) },
-        })),
-      },
-      select: {
-        id: true,
-        store_id: true,
-        customer_id: true,
-        plan_id: true,
-        period_end: true,
-      },
-      orderBy: { period_end: 'asc' },
-      take: EXPIRING_BATCH_SIZE,
-    });
+    let notified = 0;
+    let after: number | undefined;
+    for (let page = 0; page < EXPIRING_MAX_PAGES; page++) {
+      const candidates = await client.memberships.findMany({
+        where: {
+          status: membership_status_enum.active,
+          OR: [...windows].map(([days, store_ids]) => ({
+            store_id: { in: store_ids },
+            period_end: { gte: now, lte: this.windowEnd(now, days) },
+          })),
+        },
+        select: {
+          id: true,
+          store_id: true,
+          customer_id: true,
+          plan_id: true,
+          period_end: true,
+        },
+        orderBy: [{ period_end: 'asc' }, { id: 'asc' }],
+        take: EXPIRING_BATCH_SIZE,
+        ...(after !== undefined && { cursor: { id: after }, skip: 1 }),
+      });
+      notified += await this.notifyExpiring(candidates);
+      if (candidates.length < EXPIRING_BATCH_SIZE) break;
+      after = candidates[candidates.length - 1].id;
+    }
+    return notified;
+  }
 
+  /** One `membership_expiring` per membership and period, at most. */
+  private async notifyExpiring(
+    candidates: Array<{
+      id: number;
+      store_id: number;
+      customer_id: number;
+      plan_id: number;
+      period_end: Date | null;
+    }>,
+  ): Promise<number> {
     let notified = 0;
     for (const m of candidates) {
       try {

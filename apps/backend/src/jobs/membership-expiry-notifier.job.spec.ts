@@ -31,8 +31,10 @@ interface FindManyArgs {
     OR?: { store_id: { in: number[] }; period_end: Window }[];
   };
   distinct?: string[];
-  orderBy?: { period_end: 'asc' | 'desc' };
+  orderBy?: { period_end: 'asc' | 'desc' } | Array<Record<string, 'asc' | 'desc'>>;
   take?: number;
+  cursor?: { id: number };
+  skip?: number;
 }
 
 const inWindow = (date: Date, window: Window) => date >= window.gte && date <= window.lte;
@@ -52,7 +54,10 @@ function membershipsTable(rows: MembershipRow[]) {
     if (args.distinct) {
       result = result.filter((m, i) => result.findIndex((o) => o.store_id === m.store_id) === i);
     }
-    if (args.orderBy) result = [...result].sort((a, b) => a.period_end.getTime() - b.period_end.getTime());
+    if (args.orderBy) {
+      result = [...result].sort((a, b) => a.period_end.getTime() - b.period_end.getTime() || a.id - b.id);
+    }
+    if (args.cursor) result = result.slice(result.findIndex((m) => m.id === args.cursor!.id) + (args.skip ?? 0));
     if (args.take !== undefined) result = result.slice(0, args.take);
     return result.map((m) => ({ ...m, customer_id: 3, plan_id: 4 }));
   });
@@ -182,7 +187,18 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
     expect(notifiedIds(createAndBroadcast)).toEqual([1]);
     const batch = membershipsFindMany.mock.calls[1][0];
     expect(batch.take).toBe(500);
-    expect(batch.orderBy).toEqual({ period_end: 'asc' });
+    expect(batch.orderBy).toEqual([{ period_end: 'asc' }, { id: 'asc' }]);
+  });
+
+  it('más de 500 membresías en ventana: lee las páginas siguientes en la misma corrida (r5 H7)', async () => {
+    const many = Array.from({ length: 501 }, (_, i) => ({ id: i + 1, store_id: 7, period_end: inDays(2) }));
+    const { job, createAndBroadcast, membershipsFindMany } = build({
+      memberships: [...many, { id: 9000, store_id: 8, period_end: inDays(2) }],
+    });
+
+    expect(await job.runExpiringPass()).toBe(502);
+    expect(notifiedIds(createAndBroadcast)).toContain(9000);
+    expect(membershipsFindMany.mock.calls[2][0]).toMatchObject({ cursor: { id: 500 }, skip: 1 });
   });
 
   it('lee los ajustes una sola vez por corrida y solo de las tiendas con candidatas', async () => {
