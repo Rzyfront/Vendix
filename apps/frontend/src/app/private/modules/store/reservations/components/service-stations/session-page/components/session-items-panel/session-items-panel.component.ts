@@ -53,6 +53,8 @@ export interface StationServiceLine {
   id: number;
   /** Production line whose production order already produced. */
   produced?: boolean;
+  /** The service the attention was opened with: it ends with «Cerrar», it is not an item to hand over. */
+  is_main_service?: boolean;
   /** Why the API refuses to remove this line (same function `removeItem` throws), or null. */
   remove_blocked_reason?: string | null;
   product_id: number | null;
@@ -155,9 +157,9 @@ export class SessionItemsPanelComponent {
   readonly isFiring = signal(false);
   private readonly pendingFireIds = signal<number[]>([]);
 
-  /** Lines with a service state: rental / extension time is not delivered. */
+  /** Lines with a service state: rental / extension time and the attention's own service are not delivered. */
   readonly serviceLines = computed(() =>
-    this.items().filter((item) => !item.service_line_kind),
+    this.items().filter((item) => this.hasServiceState(item)),
   );
 
   readonly hasKitchenLines = computed(
@@ -309,7 +311,11 @@ export class SessionItemsPanelComponent {
     return deliverHintFor(this.kitchenStatus(item));
   }
 
-  /** Why the trash button is disabled (D2), or null when the line can be removed. */
+  /** Rental / extension time and the attention's own service carry no delivery state. */
+  hasServiceState(item: StationServiceLine): boolean {
+    return !item.service_line_kind && !item.is_main_service;
+  }
+
   /** The API's own reason (`findOne` computes it with the rule `removeItem` applies); no client copy of the rule. */
   removeBlockedReason(item: StationServiceLine): string | null {
     return item.remove_blocked_reason ?? null;

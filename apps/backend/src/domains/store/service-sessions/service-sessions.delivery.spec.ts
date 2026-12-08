@@ -551,7 +551,9 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
         request_id: 'order-cancelled-200',
         deposit_action: 'credit',
         public_text: 'La cuenta se canceló desde la orden; el anticipo quedó como saldo a favor del cliente.',
-      });
+      }, expect.objectContaining({ id: 30 }));
+      // The attention read once here is handed over, not read again (review r11).
+      expect(service.findOne).toHaveBeenCalledTimes(1);
     });
 
     it('con un anticipo sin cliente identificado la atención queda abierta y su línea de tiempo y el tablero lo avisan', async () => {

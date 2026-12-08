@@ -1357,7 +1357,7 @@ export class ServiceSessionsService {
           deposit_action: 'credit',
           public_text: ORDER_CANCELLED_DEPOSIT_CREDIT_TEXT,
         };
-        await this.cancelSession(session.id, cancel);
+        await this.cancelSession(session.id, cancel, detail);
         return session.id;
       }
       await this.prisma.$transaction((tx) =>
@@ -2396,13 +2396,19 @@ export class ServiceSessionsService {
     const producedKeys = order?.order_items.some((line) => line.fulfillment_destination === 'production')
       ? await this.producedProductionKeys(this.prisma, order.id)
       : new Set<string>();
+    // Review r11: the service the attention was opened with IS the attention (it ends with «Cerrar»), not an item
+    // to hand over: the first live service line of that product, without a rental/extension kind.
+    const mainServiceLineId =
+      order?.order_items.find(
+        (line) => line.item_type === 'service' && !line.service_line_kind && !line.cancelled_at && session.product_id != null && line.product_id === session.product_id,
+      )?.id ?? null;
     const normalizedOrder = order
       ? (({ users, payments, ...orderData }) => ({
           ...orderData,
           order_items: orderData.order_items.map((line) => {
             const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
             // The trash shows the API's own reason (same function `removeItem` throws).
-            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced) };
+            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced), is_main_service: line.id === mainServiceLineId };
           }),
           payments: payments?.map((payment) => ({
             id: payment.id,
@@ -3495,9 +3501,10 @@ export class ServiceSessionsService {
    * order (same flow as a retained booking deposit) and the rest stays as credit. The money moves first and the
    * session is cancelled after: a retry finds nothing held and only cancels.
    */
-  async cancelSession(sessionId: number, dto: CancelServiceSessionDto) {
+  /** `loaded`: the attention the caller just read (`voidForCancelledOrder`), so it is not read twice. */
+  async cancelSession(sessionId: number, dto: CancelServiceSessionDto, loaded?: Awaited<ReturnType<ServiceSessionsService['findOne']>>) {
     const { storeId, userId } = this.requireContext();
-    const session = await this.findOne(sessionId);
+    const session = loaded ?? (await this.findOne(sessionId));
     if (!ACTIVE_SESSION_STATUSES.includes(session.status)) throw new VendixHttpException(ErrorCodes.STATION_006);
     await this.assertNothingServedBeforeVoid(this.prisma, session.order_id);
     const held = await this.deposits.balanceOf({ sessionId, bookingId: session.booking_id ?? null });

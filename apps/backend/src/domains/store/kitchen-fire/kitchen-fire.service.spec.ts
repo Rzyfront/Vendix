@@ -1634,6 +1634,39 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     },
   );
 
+  it('QUI-1192: la cuenta de una atención de estación (borrador, mostrador, sin mesa) se envía a cocina como la de una mesa', async () => {
+    setupFireableContext([makeVariantOrderItem(10, 50)]);
+    // The station account: an open draft at the counter, linked to its attention, no table.
+    prismaMock.orders.findFirst.mockResolvedValue({
+      id: 100,
+      store_id: 1,
+      order_number: 'SVC-30',
+      state: 'draft',
+      channel: 'pos',
+      delivery_type: 'direct_delivery',
+      service_session_id: 30,
+      table_session_id: null,
+      order_items: [makeVariantOrderItem(10, 50)],
+    });
+    const claim = jest.fn().mockResolvedValue({ count: 1 });
+    const ticketCreate = jest.fn().mockResolvedValue(makeTxTicket(555, 10, 50));
+    prismaMock.$transaction.mockImplementation(async (cb: any) =>
+      cb({
+        ...buildFireTxMock({ orderItemId: 10 }),
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 100, state: 'draft' }]),
+        orders: { findFirst: jest.fn().mockResolvedValue({ id: 100, state: 'draft' }) },
+        order_items: { ...buildFireTxMock({ orderItemId: 10 }).order_items, updateMany: claim },
+        kitchen_tickets: { create: ticketCreate, count: jest.fn().mockResolvedValue(0) },
+      }),
+    );
+
+    await service.fireOrderItems({ order_id: 100, order_item_ids: [10] });
+
+    expect(claim).toHaveBeenCalled();
+    expect(ticketCreate).toHaveBeenCalledTimes(1);
+    expect(ticketCreate.mock.calls[0][0].data).toEqual(expect.objectContaining({ order_id: 100 }));
+  });
+
   it('revalidates manual-fire order state in the transaction before claiming items', async () => {
     setupFireableContext([makeVariantOrderItem(10, 50)]);
     const claim = jest.fn().mockResolvedValue({ count: 1 });

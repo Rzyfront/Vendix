@@ -1545,6 +1545,22 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       expect(prisma.production_orders.findMany).not.toHaveBeenCalled();
     });
 
+    it('revisión r11: marca el servicio con el que se abrió la atención (no se entrega); otro servicio agregado sí sigue el flujo', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: 200, booking_id: null, product_id: 5, status: 'open', opened_at: start });
+      const base = { cancelled_at: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [], fulfillment_destination: null };
+      const lines = [
+        { ...base, id: 1, product_name: 'Alquiler', product_id: 9, item_type: 'service', service_line_kind: 'rental' },
+        { ...base, id: 2, product_name: 'Lavado', product_id: 5, item_type: 'service', service_line_kind: null },
+        { ...base, id: 3, product_name: 'Lavado', product_id: 5, item_type: 'service', service_line_kind: null },
+        { ...base, id: 4, product_name: 'Gaseosa', product_id: 7, item_type: 'physical', service_line_kind: null },
+      ];
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: lines, payments: [] });
+      jest.spyOn(service as any, 'buildDepositSummary').mockResolvedValue(null);
+      jest.spyOn(service as any, 'buildChargeSummary').mockResolvedValue(null);
+      const result: any = await service.findOne(21);
+      expect(result.order.order_items.map((line: any) => line.is_main_service)).toEqual([false, true, false, false]);
+    });
+
     it('expone opened_at, planned_end_at y la próxima reserva de la misma estación (sin la propia)', async () => {
       prisma.service_allocations.findFirst.mockResolvedValue({
         id: 6,

@@ -69,7 +69,7 @@
                 </app-tooltip>
               }
             </div>
-            @if (!item.service_line_kind) {
+            @if (hasServiceState(item)) {
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-secondary" data-testid="item-service-state">
                 <app-badge [variant]="phaseVariant(item)" size="xs" [attr.data-phase]="phase(item)">{{ phaseLabel(item) }}</app-badge>
                 @if (isCancelled(item)) {
@@ -96,7 +96,7 @@
         </div>
         <!-- Mobile: its own right-aligned row. Desktop: its children join the line (display: contents). -->
         <div class="flex items-center justify-end gap-2 pl-9 sm:contents">
-          @if (!item.service_line_kind) {
+          @if (hasServiceState(item)) {
             @if (canFire(item)) {
               <app-button
                 class="shrink-0 [&_button]:min-h-10 sm:[&_button]:min-h-0"

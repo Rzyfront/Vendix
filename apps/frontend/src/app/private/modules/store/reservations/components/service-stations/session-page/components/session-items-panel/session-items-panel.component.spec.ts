@@ -195,6 +195,14 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(removed).toEqual([]);
   });
 
+  it('revisión r11: el servicio con el que se abrió la atención no aparece «Por entregar» ni cuenta en el resumen', () => {
+    const el = render([line({ id: 3, product_name: 'Lavado', item_type: 'service', is_main_service: true }), line({ id: 9 })]);
+    expect(q(el, 'deliver-3')).toBeNull();
+    expect((q(el, 'session-item-3') as HTMLElement).querySelector('[data-phase]')).toBeNull();
+    expect(q(el, 'deliver-9')).not.toBeNull();
+    expect(q(el, 'summary-to-deliver')?.textContent).toContain('Por entregar 1');
+  });
+
   it('S1.5: el resumen separa sin enviar, en cocina, por entregar y entregados; el tiempo de estación no cuenta', () => {
     const el = render([
       line({ id: 1 }),
