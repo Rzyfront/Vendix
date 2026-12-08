@@ -204,8 +204,7 @@ describe('SentEmailsComponent', () => {
     };
     const auto = cell(automatic);
     const badge = auto.querySelector('[data-testid="sent-email-automatic"]') as HTMLElement;
-    expect(badge.textContent?.trim()).toBe('Automático');
-    expect(badge.querySelector('app-icon')?.getAttribute('name')).toBe('bot');
+    expect(badge.tagName.toLowerCase()).toBe('app-crm-automatic-badge');
     expect(auto.querySelector('[data-testid="sent-email-template"]')?.textContent?.trim()).toBe(
       'Aviso: Factura electrónica',
     );

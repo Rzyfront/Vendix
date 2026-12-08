@@ -21,6 +21,7 @@ import {
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { CrmAutomaticBadgeComponent } from '../../shared/crm-automatic-badge.component';
 import { CrmEmailsService } from '../crm-emails.service';
 import {
   CrmEmailDetail,
@@ -35,10 +36,10 @@ import {
   emailOriginLabel,
   emailStatusMeta,
   emailTemplateLabel,
-  followDownloadUrl,
   formatBytes,
   isFailedEmail,
   personName,
+  emailSubjectLabel,
 } from '../crm-inbox.utils';
 import { EmailPreviewFrameComponent } from './email-preview-frame.component';
 
@@ -58,19 +59,20 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
     IconComponent,
     ModalComponent,
     EmailPreviewFrameComponent,
+    CrmAutomaticBadgeComponent,
   ],
   template: `
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
-      [title]="detail()?.subject || 'Correo enviado'"
+      [title]="title()"
       [subtitle]="detail() ? 'Así lo recibió tu cliente.' : ''"
       size="xl"
       [fullScreenOnMobile]="true"
     >
       @if (error()) {
         <app-empty-state
-          icon="triangle-alert"
+          icon="alert-triangle"
           iconColor="error"
           title="No pudimos abrir el correo"
           [description]="error() ?? ''"
@@ -114,12 +116,7 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
               <dt class="text-xs font-semibold text-text-secondary">Origen</dt>
               <dd class="flex flex-wrap items-center gap-1.5 text-text-primary">
                 @if (d.is_automatic) {
-                  <span
-                    class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs font-semibold text-text-secondary"
-                  >
-                    <app-icon name="bot" [size]="12"></app-icon>
-                    Automático
-                  </span>
+                  <app-crm-automatic-badge></app-crm-automatic-badge>
                 }
                 <span class="inline-flex min-w-0 items-center gap-1">
                   <app-icon [name]="originIcon()" [size]="14" class="shrink-0"></app-icon>
@@ -341,6 +338,11 @@ export class EmailDetailModalComponent {
   protected readonly resending = signal(false);
   protected readonly confirmOpen = signal(false);
   protected readonly skeletonRows = [1, 2, 3];
+  /** «Sin asunto» like the card and the list; a neutral title while it loads. */
+  protected readonly title = computed(() => {
+    const d = this.detail();
+    return d ? emailSubjectLabel(d.subject) : 'Correo enviado';
+  });
   private seq = 0;
 
   protected readonly status = computed(() =>
@@ -450,8 +452,7 @@ export class EmailDetailModalComponent {
     if (!d || this.downloading() !== null) return;
     this.downloading.set(file.id);
     try {
-      const signed = await firstValueFrom(this.emails.attachmentUrl(d.id, file.id));
-      followDownloadUrl(signed.url);
+      await this.emails.downloadAttachment(d.id, file.id);
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     } finally {

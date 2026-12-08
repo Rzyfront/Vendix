@@ -88,6 +88,8 @@ export interface CrmEmailAttachment {
   size_bytes: number | null;
   /** Inline image of the HTML (`cid:`), shown inside the preview. */
   inline: boolean;
+  /** True only when the file is stored and the content is not protected. */
+  available: boolean;
 }
 
 export interface CrmMessage {

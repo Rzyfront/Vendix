@@ -62,7 +62,7 @@ describe('EmailDetailModalComponent', () => {
   interface Api {
     detail: jasmine.Spy<(id: number) => Observable<CrmEmailDetail>>;
     resend: jasmine.Spy<(id: number) => Observable<CrmEmailResendResult>>;
-    attachmentUrl: jasmine.Spy;
+    downloadAttachment: jasmine.Spy;
   }
 
   let fixture: ComponentFixture<EmailDetailModalComponent>;
@@ -84,7 +84,7 @@ describe('EmailDetailModalComponent', () => {
     api = {
       detail: jasmine.createSpy('detail').and.returnValue(response),
       resend: jasmine.createSpy('resend'),
-      attachmentUrl: jasmine.createSpy('attachmentUrl'),
+      downloadAttachment: jasmine.createSpy('downloadAttachment'),
     };
     toast = { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') };
     TestBed.configureTestingModule({
@@ -109,7 +109,8 @@ describe('EmailDetailModalComponent', () => {
     await settle();
   }
 
-  const modal = () => host.querySelector('app-modal') as HTMLElement & { subtitle: string };
+  const modal = () =>
+    host.querySelector('app-modal') as HTMLElement & { subtitle: string; title: string };
   const confirmation = () =>
     host.querySelector('app-confirmation-modal') as HTMLElement & { isOpen: boolean; message: string };
   const buttonWith = (text: string) =>
@@ -124,9 +125,17 @@ describe('EmailDetailModalComponent', () => {
     expect(text).toContain('Ana Ruiz <ana@correo.co>');
     expect(text).toContain('08/12/2026 10:00');
     expect(text).toContain('Aviso: Factura electrónica');
-    expect(text).toContain('Automático');
+    expect(host.querySelector('app-crm-automatic-badge')).not.toBeNull();
     expect(modal().subtitle).toBe('Así lo recibió tu cliente.');
     expect(host.querySelector('app-crm-email-preview-frame')).not.toBeNull();
+  });
+
+  it('N3: the title is the subject, or «Sin asunto» when it has none', async () => {
+    await setup(of(detail()));
+    expect(modal().title).toBe('Tu factura');
+    TestBed.resetTestingModule();
+    await setup(of(detail({ subject: '  ' })));
+    expect(modal().title).toBe('Sin asunto');
   });
 
   it('shows a loading skeleton while the detail is on its way', async () => {
@@ -238,10 +247,10 @@ describe('EmailDetailModalComponent', () => {
 
   it('«Descargar» asks for a signed link of that attachment; a failure says so', async () => {
     await setup(of(detail()));
-    api.attachmentUrl.and.returnValue(throwError(() => new Error('expired')));
+    api.downloadAttachment.and.rejectWith(new Error('expired'));
     buttonWith('Descargar')!.dispatchEvent(new CustomEvent('clicked'));
     await settle();
-    expect(api.attachmentUrl).toHaveBeenCalledOnceWith(7, 11);
+    expect(api.downloadAttachment).toHaveBeenCalledOnceWith(7, 11);
     expect(toast.error).toHaveBeenCalled();
     // The button is usable again after the failure.
     expect((buttonWith('Descargar') as HTMLElement & { loading: boolean }).loading).toBeFalse();

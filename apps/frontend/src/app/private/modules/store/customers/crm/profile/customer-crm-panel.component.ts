@@ -61,6 +61,7 @@ import {
   taskCompletedMessage,
   taskMoveLine,
 } from '../shared/crm.utils';
+import { CrmAutomaticBadgeComponent } from '../shared/crm-automatic-badge.component';
 import { CrmTagsManagerModalComponent } from '../shared/crm-tags-manager-modal.component';
 import { compareCrmTags } from '../shared/crm-tags.constants';
 import { TaskCompleteModalComponent } from '../shared/task-complete-modal.component';
@@ -123,6 +124,7 @@ const EMAIL_STATUS_CHIP =
     SpinnerComponent,
     StoreUserSelectComponent,
     TextareaComponent,
+    CrmAutomaticBadgeComponent,
     CrmTagsManagerModalComponent,
     TaskCompleteModalComponent,
     TaskFormModalComponent,
@@ -426,10 +428,7 @@ const EMAIL_STATUS_CHIP =
                             {{ status(email).label }}
                           </span>
                           @if (email.is_automatic) {
-                            <span class="inline-flex items-center gap-1">
-                              <app-icon name="bot" [size]="12"></app-icon>
-                              Automático
-                            </span>
+                            <app-crm-automatic-badge></app-crm-automatic-badge>
                           }
                           @if (origin(email); as label) {
                             <span>{{ label }}</span>

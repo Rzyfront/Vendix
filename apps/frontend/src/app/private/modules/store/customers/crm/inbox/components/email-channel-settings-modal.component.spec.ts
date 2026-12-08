@@ -70,6 +70,16 @@ describe('EmailChannelSettingsModalComponent', () => {
     expect(saveButton(host).disabled).toBeTrue();
   });
 
+  it('r7 H1 N5: tells the advisor when the change applies and that team copies keep the store reply address', async () => {
+    const { fixture, host } = setup(() =>
+      of({ data: { crm: { email_replies_to_inbox: false } } } as Response) as never,
+    );
+    await open(fixture);
+    const scope = host.querySelector('[data-testid="email-replies-scope"]')?.textContent ?? '';
+    expect(scope).toContain('a partir del próximo minuto');
+    expect(scope).toContain('las copias a tu equipo siguen respondiéndose a tu correo');
+  });
+
   it('saves the new value, tells the advisor and closes', async () => {
     const { fixture, settings, toast, host } = setup(() => of({ data: {} } as Response) as never);
     await open(fixture);

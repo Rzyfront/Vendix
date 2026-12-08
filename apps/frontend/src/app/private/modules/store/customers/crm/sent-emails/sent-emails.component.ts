@@ -32,7 +32,6 @@ import type {
   TableColumn,
 } from '../../../../../../shared/components';
 import type {
-  FilterConfig,
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -51,9 +50,7 @@ import {
   SentEmailsFilters,
 } from '../inbox/crm-inbox.interface';
 import {
-  EMAIL_ORIGIN_OPTIONS,
   EMAIL_STATUS_BADGE_COLOR,
-  EMAIL_STATUS_FILTER_OPTIONS,
   INBOX_ROUTE,
   INBOX_TABS,
   countSentEmailFilters,
@@ -68,35 +65,21 @@ import {
   toSentEmailFilters,
 } from '../inbox/crm-inbox.utils';
 import { EmailDetailModalComponent } from '../inbox/components/email-detail-modal.component';
+import { CrmAutomaticBadgeComponent } from '../shared/crm-automatic-badge.component';
 import { CrmInboxFiltersState } from '../inbox/crm-inbox-filters.state';
+import {
+  SENT_EMAILS_EXPORT_MAX,
+  SENT_EMAILS_FILTERS,
+  SENT_EMAILS_PAGE_SIZE,
+  SENT_EMAILS_STATS_ERROR_TEXT,
+  buildSentEmailsCardConfig,
+  sentEmailsEmptyDescription,
+  sentEmailsEmptyTitle,
+  sentEmailsExportTitle,
+  sentEmailsOpenedHint,
+} from './sent-emails.config';
 
-const PAGE_SIZE = 25;
-/** Rows one export may hold (`MAX_EXPORT_ROWS` of the API, r6 H13). */
-export const SENT_EMAILS_EXPORT_MAX = 10_000;
-
-const FILTERS: FilterConfig[] = [
-  {
-    key: 'origin',
-    label: 'Origen',
-    type: 'select',
-    placeholder: 'Todos',
-    options: EMAIL_ORIGIN_OPTIONS,
-  },
-  {
-    key: 'status',
-    label: 'Estado de entrega',
-    type: 'select',
-    placeholder: 'Todos',
-    options: EMAIL_STATUS_FILTER_OPTIONS,
-  },
-  {
-    key: 'date',
-    label: 'Fecha de envío',
-    type: 'date-range',
-    startKey: 'date_from',
-    endKey: 'date_to',
-  },
-];
+export { SENT_EMAILS_EXPORT_MAX };
 
 /**
  * Clientes → Bandeja → «Correos enviados» (QUI-1198, plan S11): every email
@@ -119,6 +102,7 @@ const FILTERS: FilterConfig[] = [
     StatsComponent,
     StickyHeaderComponent,
     EmailDetailModalComponent,
+    CrmAutomaticBadgeComponent,
   ],
   styles: [
     `
@@ -286,7 +270,7 @@ const FILTERS: FilterConfig[] = [
         @if (error(); as message) {
           <div class="mx-auto max-w-md py-6">
             <app-empty-state
-              icon="triangle-alert"
+              icon="alert-triangle"
               iconColor="error"
               title="No pudimos cargar los correos"
               [description]="message"
@@ -336,13 +320,9 @@ const FILTERS: FilterConfig[] = [
       <div class="flex min-w-0 flex-col gap-0.5" data-testid="sent-email-origin">
         <div class="flex flex-wrap items-center gap-1">
           @if (item.is_automatic) {
-            <span
-              class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-text-secondary"
+            <app-crm-automatic-badge
               data-testid="sent-email-automatic"
-            >
-              <app-icon name="bot" [size]="12"></app-icon>
-              Automático
-            </span>
+            ></app-crm-automatic-badge>
           }
           <span class="truncate">{{ originText(item) }}</span>
         </div>
@@ -368,9 +348,9 @@ export class SentEmailsComponent {
   private readonly customers = inject(CustomersService);
 
   protected readonly tabs = INBOX_TABS;
-  protected readonly filterConfigs = FILTERS;
+  protected readonly filterConfigs = SENT_EMAILS_FILTERS;
   protected readonly toFilters = toSentEmailFilters;
-  protected readonly pageSize = PAGE_SIZE;
+  protected readonly pageSize = SENT_EMAILS_PAGE_SIZE;
 
   private readonly filtersState = inject(CrmInboxFiltersState);
   /** Kept across the Bandeja tabs, per store and user (r5 H20, r6 H8, H13). */
@@ -394,7 +374,7 @@ export class SentEmailsComponent {
   protected readonly statsLoading = signal(false);
   /** The counters failed: the cards show «—», never a 0 that reads as «none» (r4 H7). */
   protected readonly statsError = signal(false);
-  protected readonly statsErrorText = 'No se pudo cargar';
+  protected readonly statsErrorText = SENT_EMAILS_STATS_ERROR_TEXT;
   /** Name of the `?customer=` filter when the list has no row to read it from (r4 H9). */
   private readonly customerName = signal('');
   protected readonly exporting = signal(false);
@@ -410,16 +390,7 @@ export class SentEmailsComponent {
     () =>
       this.auth.hasPermission('store:crm_inbox:manage') || this.auth.isOwner(),
   );
-  /**
-   * r6 H1: «Abierto» is only measured for campaigns (their pixel); SES open
-   * tracking stays off because it would rewrite the HTML the customer gets
-   * (plan D7, D113). With another origin selected the card says so.
-   */
-  protected readonly openedHint = computed(() => {
-    const origin = this.filters().origin;
-    if (origin && origin !== 'campaign') return 'No se mide en este origen';
-    return 'Solo campañas · toca para verlos';
-  });
+  protected readonly openedHint = computed(() => sentEmailsOpenedHint(this.filters().origin));
   protected readonly activeFilters = computed(() =>
     countSentEmailFilters(this.filters()),
   );
@@ -447,13 +418,9 @@ export class SentEmailsComponent {
     const name = (customer ? personName(customer) : '') || this.customerName();
     return name ? `Cliente: ${name}` : 'Un cliente';
   });
-  protected readonly emptyTitle = computed(() =>
-    this.hasFilters() ? 'Sin resultados' : 'Aún no hay correos enviados',
-  );
+  protected readonly emptyTitle = computed(() => sentEmailsEmptyTitle(this.hasFilters()));
   protected readonly emptyDescription = computed(() =>
-    this.hasFilters()
-      ? 'Ningún correo coincide con los filtros o la búsqueda.'
-      : 'Cuando tu tienda envíe un correo a un cliente (confirmaciones, facturas, campañas o mensajes), aparecerá aquí.',
+    sentEmailsEmptyDescription(this.hasFilters()),
   );
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -464,12 +431,7 @@ export class SentEmailsComponent {
       icon: 'file-spreadsheet',
       loading: this.exporting(),
       disabled: this.total() === 0 || this.total() > SENT_EMAILS_EXPORT_MAX || this.loading(),
-      title:
-        this.total() === 0
-          ? 'No hay correos para exportar'
-          : this.total() > SENT_EMAILS_EXPORT_MAX
-            ? 'Hay más de 10.000 correos: acota las fechas o los filtros para exportar'
-            : undefined,
+      title: sentEmailsExportTitle(this.total()),
     },
     {
       id: 'refresh',
@@ -519,41 +481,11 @@ export class SentEmailsComponent {
     },
   ]);
 
-  protected readonly cardConfig: ItemListCardConfig = {
-    titleKey: 'subject',
-    titleTransform: (item: CrmEmailListItem) => emailSubjectLabel(item.subject),
-    subtitleKey: 'to_address',
-    subtitleTransform: (item: CrmEmailListItem) => emailRecipientLabel(item),
-    noteTransform: (item: CrmEmailListItem) => item.status_reason,
-    avatarFallbackIcon: 'mail',
-    badgeKey: 'status',
-    badgeConfig: { type: 'custom', size: 'sm', colorMap: EMAIL_STATUS_BADGE_COLOR },
-    badgeTransform: (value: CrmEmailListItem['status']) => emailStatusMeta(value).label,
-    detailKeys: [
-      {
-        key: 'origin',
-        label: 'Origen',
-        transform: (_value: string | null, item?: CrmEmailListItem) =>
-          item
-            ? item.is_automatic
-              ? `Automático · ${this.originText(item)}`
-              : this.originText(item)
-            : '',
-        infoIconTransform: (_value: string | null, item?: CrmEmailListItem) =>
-          item?.is_automatic ? 'bot' : undefined,
-      },
-      {
-        key: 'template_key',
-        label: 'Plantilla',
-        transform: (_value: string | null, item?: CrmEmailListItem) =>
-          (item && this.templateText(item)) || 'Sin plantilla',
-      },
-    ],
-    footerKey: 'created_at',
-    footerLabel: 'Fecha',
-    footerTransform: (_value: string, item?: CrmEmailListItem) =>
-      item ? this.dateTime(item) : '',
-  };
+  protected readonly cardConfig: ItemListCardConfig = buildSentEmailsCardConfig({
+    originText: (item) => this.originText(item),
+    templateText: (item) => this.templateText(item),
+    dateTime: (item) => this.dateTime(item),
+  });
 
   protected readonly actions: TableAction[] = [
     {
@@ -666,7 +598,7 @@ export class SentEmailsComponent {
     this.error.set(null);
     try {
       const result = await firstValueFrom(
-        this.emailsApi.list({ ...this.query(), page: this.page(), limit: PAGE_SIZE }),
+        this.emailsApi.list({ ...this.query(), page: this.page(), limit: SENT_EMAILS_PAGE_SIZE }),
       );
       if (seq !== this.listSeq) return;
       this.emails.set(result.data);

@@ -46,7 +46,7 @@ import { StoreSettingsService } from '../../../../settings/general/services/stor
       @if (error()) {
         <app-empty-state
           size="sm"
-          icon="triangle-alert"
+          icon="alert-triangle"
           iconColor="error"
           title="No pudimos cargar el ajuste"
           [description]="error() ?? ''"
@@ -71,9 +71,10 @@ import { StoreSettingsService } from '../../../../settings/general/services/stor
         ></app-setting-toggle>
         <p class="mt-3 flex items-start gap-1 text-xs text-text-secondary">
           <app-icon name="circle-alert" [size]="12" class="mt-0.5 shrink-0"></app-icon>
-          <span>
-            Aplica a los correos que la tienda envíe desde ahora. Mientras esté apagado, las
-            respuestas siguen llegando a tu correo como hasta hoy.
+          <span data-testid="email-replies-scope">
+            Aplica a los correos que la tienda envíe a sus clientes a partir del próximo
+            minuto; las copias a tu equipo siguen respondiéndose a tu correo. Mientras esté
+            apagado, las respuestas siguen llegando a tu correo como hasta hoy.
           </span>
         </p>
       }

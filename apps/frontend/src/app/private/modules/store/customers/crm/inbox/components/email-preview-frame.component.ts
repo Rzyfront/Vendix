@@ -44,7 +44,7 @@ import { withBlockedRemoteImages, withLinksInNewTab } from '../crm-inbox.utils';
     @if (error()) {
       <app-empty-state
         size="sm"
-        icon="triangle-alert"
+        icon="alert-triangle"
         iconColor="error"
         title="No pudimos cargar la vista previa"
         [description]="error() ?? ''"

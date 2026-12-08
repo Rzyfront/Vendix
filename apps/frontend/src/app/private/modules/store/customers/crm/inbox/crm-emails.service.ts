@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, firstValueFrom, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
   CrmEmailAttachmentUrl,
@@ -12,7 +12,7 @@ import {
   CrmEmailsPage,
   CrmEmailsQuery,
 } from './crm-inbox.interface';
-import { filenameFromDisposition } from './crm-inbox.utils';
+import { filenameFromDisposition, followDownloadUrl } from './crm-inbox.utils';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -107,6 +107,15 @@ export class CrmEmailsService {
           remote_images: response.data.remote_images ?? false,
         })),
       );
+  }
+
+  /**
+   * Fetches the signed URL of one attachment and starts the download. Errors
+   * propagate so each caller shows its own toast.
+   */
+  async downloadAttachment(messageId: number, attachmentId: number): Promise<void> {
+    const signed = await firstValueFrom(this.attachmentUrl(messageId, attachmentId));
+    followDownloadUrl(signed.url);
   }
 
   /** Temporary signed URL (a few minutes) of one attachment. */

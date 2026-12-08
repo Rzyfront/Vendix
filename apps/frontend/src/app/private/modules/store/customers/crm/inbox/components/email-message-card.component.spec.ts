@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { ToastService } from '../../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmEmailsService } from '../crm-emails.service';
-import { CrmMessage } from '../crm-inbox.interface';
+import { CrmEmailAttachment, CrmMessage } from '../crm-inbox.interface';
 import { EmailMessageCardComponent } from './email-message-card.component';
 
 /** QUI-1198 r2 H7: «Automático» badge and the unverified-sender warning (r2 H1). */
@@ -31,12 +31,25 @@ describe('EmailMessageCardComponent', () => {
     is_automatic: false,
   };
 
+  const attachment = (extra: Partial<CrmEmailAttachment> = {}): CrmEmailAttachment => ({
+    id: 11,
+    filename: 'factura.pdf',
+    content_type: 'application/pdf',
+    size_bytes: 2048,
+    inline: false,
+    available: true,
+    ...extra,
+  });
+
+  let emails: { downloadAttachment: jasmine.Spy };
+
   function render(message: Partial<CrmMessage>): HTMLElement {
+    emails = { downloadAttachment: jasmine.createSpy('downloadAttachment').and.resolveTo() };
     TestBed.configureTestingModule({
       imports: [EmailMessageCardComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: CrmEmailsService, useValue: {} },
+        { provide: CrmEmailsService, useValue: emails },
         { provide: ToastService, useValue: { error: () => undefined } },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
       ],
@@ -50,11 +63,9 @@ describe('EmailMessageCardComponent', () => {
     return fixture.nativeElement as HTMLElement;
   }
 
-  it('an automatic email carries the «Automático» badge with the bot icon', () => {
+  it('an automatic email carries the shared «Automático» badge', () => {
     const host = render({ is_automatic: true });
-    const badge = host.querySelector('app-icon[name="bot"]')?.parentElement as HTMLElement;
-    expect(badge).not.toBeNull();
-    expect(badge.textContent?.trim()).toBe('Automático');
+    expect(host.querySelector('app-crm-automatic-badge')).not.toBeNull();
   });
 
   it('r5 H11: the time is when it left, in the store timezone, like the detail', () => {
@@ -73,8 +84,7 @@ describe('EmailMessageCardComponent', () => {
 
   it('an email an advisor sent has no «Automático» badge', () => {
     const host = render({ is_automatic: false });
-    expect(host.querySelector('app-icon[name="bot"]')).toBeNull();
-    expect(host.textContent).not.toContain('Automático');
+    expect(host.querySelector('app-crm-automatic-badge')).toBeNull();
   });
 
   it('a reply whose sender could not be verified says so (r2 H1)', () => {
@@ -89,5 +99,23 @@ describe('EmailMessageCardComponent', () => {
       const host = render({ direction: 'inbound', status: 'received', sender_verified });
       expect(host.textContent).not.toContain('Remitente no verificado');
     }
+  });
+
+  it('H15: an available attachment downloads through the service', () => {
+    const host = render({ attachments: [attachment()] });
+    const button = host.querySelector('ul[aria-label="Adjuntos"] button') as HTMLButtonElement;
+    expect(button.disabled).toBeFalse();
+    button.click();
+    expect(emails.downloadAttachment).toHaveBeenCalledOnceWith(1, 11);
+  });
+
+  it('H15: an unavailable attachment is disabled, says so and never asks for a link', () => {
+    const host = render({ attachments: [attachment({ available: false })] });
+    const button = host.querySelector('ul[aria-label="Adjuntos"] button') as HTMLButtonElement;
+    expect(button.disabled).toBeTrue();
+    expect(button.textContent).toContain('No disponible');
+    expect(button.textContent).not.toContain('2');
+    button.click();
+    expect(emails.downloadAttachment).not.toHaveBeenCalled();
   });
 });

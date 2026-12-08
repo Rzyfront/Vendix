@@ -192,7 +192,7 @@ const REFRESH_DEBOUNCE_MS = 400;
           } @else if (selectedId() !== null && detailError()) {
             <div class="m-auto max-w-md p-6">
               <app-empty-state
-                icon="triangle-alert"
+                icon="alert-triangle"
                 iconColor="error"
                 title="No pudimos abrir la conversación"
                 [description]="detailError() ?? ''"

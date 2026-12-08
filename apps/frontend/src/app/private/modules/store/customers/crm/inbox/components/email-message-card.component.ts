@@ -1,9 +1,9 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
 import { IconComponent, ToastService } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { CrmAutomaticBadgeComponent } from '../../shared/crm-automatic-badge.component';
 import { CrmEmailsService } from '../crm-emails.service';
 import { CrmEmailAttachment, CrmMessage } from '../crm-inbox.interface';
 import {
@@ -12,7 +12,6 @@ import {
   emailOriginLabel,
   emailTemplateLabel,
   emailStatusMeta,
-  followDownloadUrl,
   formatBytes,
   isFailedEmail,
   personName,
@@ -27,7 +26,7 @@ import {
 @Component({
   selector: 'app-crm-email-message-card',
   standalone: true,
-  imports: [IconComponent],
+  imports: [IconComponent, CrmAutomaticBadgeComponent],
   template: `
     @let m = message();
     <article
@@ -37,12 +36,7 @@ import {
     >
       <div class="flex flex-wrap items-center gap-1.5">
         @if (m.is_automatic) {
-          <span
-            class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-text-secondary"
-          >
-            <app-icon name="bot" [size]="12"></app-icon>
-            Automático
-          </span>
+          <app-crm-automatic-badge></app-crm-automatic-badge>
         }
         @if (originLabel()) {
           <span
@@ -119,7 +113,7 @@ import {
               <button
                 type="button"
                 class="inline-flex min-h-8 max-w-full items-center gap-1 rounded-xl border border-border bg-surface px-2 py-1 text-left text-xs font-semibold text-primary hover:bg-primary/5 disabled:opacity-60"
-                [disabled]="m.content_protected || downloading() === file.id"
+                [disabled]="m.content_protected || !file.available || downloading() === file.id"
                 [attr.aria-label]="'Descargar ' + file.filename"
                 (click)="download(file)"
               >
@@ -130,7 +124,11 @@ import {
                   class="shrink-0"
                 ></app-icon>
                 <span class="truncate">{{ file.filename }}</span>
-                @if (size(file)) {
+                @if (!file.available) {
+                  <span class="shrink-0 font-normal text-text-secondary">
+                    No disponible
+                  </span>
+                } @else if (size(file)) {
                   <span class="shrink-0 font-normal text-text-secondary">
                     {{ size(file) }}
                   </span>
@@ -242,13 +240,10 @@ export class EmailMessageCardComponent {
   }
 
   protected async download(file: CrmEmailAttachment): Promise<void> {
-    if (this.downloading() !== null) return;
+    if (this.downloading() !== null || !file.available) return;
     this.downloading.set(file.id);
     try {
-      const signed = await firstValueFrom(
-        this.emails.attachmentUrl(this.message().id, file.id),
-      );
-      followDownloadUrl(signed.url);
+      await this.emails.downloadAttachment(this.message().id, file.id);
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     } finally {
