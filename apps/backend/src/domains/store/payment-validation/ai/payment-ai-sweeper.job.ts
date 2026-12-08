@@ -108,16 +108,31 @@ export class PaymentAiSweeperJob {
         select: { kind: true, source_type: true, source_id: true, notice_id: true, status: true, manual: true, created_at: true, updated_at: true },
         orderBy: { id: 'asc' },
       })) as Array<{ kind: string; source_type: string; source_id: number; notice_id: number | null; status: string; manual: boolean; created_at: Date; updated_at: Date }>;
-      const best = await this.matching.summarize(withReceipt);
+      // Solo cuenta lo hecho para el comprobante actual (desde su subida).
+      const rowsOf = (payment: (typeof withReceipt)[number]) => {
+        const uploaded = receipts.get(payment.ref)?.uploaded_at?.getTime() ?? 0;
+        return rows.filter(
+          (r) => r.source_type === payment.source_type && r.source_id === payment.source_id && r.created_at.getTime() >= uploaded,
+        );
+      };
+      // H8 r2: el aviso candidato solo importa para volver a analizar una lectura
+      // hecha con tope disponible. Puntuar todos los pendientes cada 2 min no sirve.
+      const toScore = withReceipt.filter((p) => {
+        const mine = rowsOf(p);
+        return (
+          mine.some((r) => r.kind === 'receipt_read' && r.status === 'done') &&
+          mine.filter((r) => r.kind === 'classification' && !r.manual).length < PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt
+        );
+      });
+      const best: Awaited<ReturnType<PaymentMatchingService['summarize']>> = toScore.length
+        ? await this.matching.summarize(toScore)
+        : new Map();
 
       for (const payment of withReceipt) {
         if (queued >= budget) break;
         const info = receipts.get(payment.ref)!;
         const uploaded = info.uploaded_at?.getTime() ?? 0;
-        // Solo cuenta lo hecho para el comprobante actual (desde su subida).
-        const mine = rows.filter(
-          (r) => r.source_type === payment.source_type && r.source_id === payment.source_id && r.created_at.getTime() >= uploaded,
-        );
+        const mine = rowsOf(payment);
         // Verificación independiente (B2): una fila `pending`/`running` que
         // nadie tocó en `stale_claim_ms` quedó cortada (reinicio del worker). Se
         // re-encola: el orquestador la retoma con la MISMA llave de cobro, así

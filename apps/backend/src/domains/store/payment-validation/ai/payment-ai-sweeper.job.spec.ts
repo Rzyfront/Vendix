@@ -114,6 +114,30 @@ describe('PaymentAiSweeperJob (H7)', () => {
     expect(t.queue.enqueue.mock.calls[0][1]).toBe(`100|pay|order_payment|10|${UPLOADED.getTime()}|77`);
   });
 
+  it('H8 r2: solo puntúa los pagos con lectura hecha y tope disponible', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    withReceipts(t, [payment(10), payment(11), payment(12)]);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      row('receipt_read', 10), row('classification', 10),
+      row('receipt_read', 12, { status: 'failed' }),
+    ]);
+    await t.job.sweep();
+    expect(t.matching.summarize).toHaveBeenCalledTimes(1);
+    expect(t.matching.summarize.mock.calls[0][0].map((p: any) => p.ref)).toEqual(['order_payment:10']);
+    // El 11 (sin lectura) se encola igual, sin puntuarlo.
+    expect(t.queue.enqueue.mock.calls.map((c: any[]) => c[0].ref)).toEqual(['order_payment:11']);
+  });
+
+  it('H8 r2: sin lecturas hechas no puntúa nada', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    withReceipts(t, [payment(10)]);
+    await t.job.sweep();
+    expect(t.matching.summarize).not.toHaveBeenCalled();
+    expect(t.queue.enqueue).toHaveBeenCalledTimes(1);
+  });
+
   it('respeta el tope de análisis automáticos por comprobante', async () => {
     const t = build();
     t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
