@@ -296,6 +296,9 @@ export class WhatsappTemplatesService {
       channel: 'whatsapp',
       ref: String(row.id),
       after: this.snapshotOf(row),
+      // r5 NIT · like the e-mail duplicate: the copy's first version is its
+      // `original`, the one «Volver a la primera versión» goes back to.
+      source: 'original',
       label: 'Duplicada',
     });
     return this.present(row);

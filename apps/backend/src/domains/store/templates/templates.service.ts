@@ -245,8 +245,8 @@ export class TemplatesService {
   }
 
   private async listEmail(search?: string) {
-    const rows = await this.email.findAll({ search });
-    const uses = await this.usage.emailUses(rows.map((row) => row.id));
+    // One read of the uses: the library listing already has them (r5 NIT).
+    const { rows, uses } = await this.email.findAllWithUses({ search });
     return rows.map((row) => ({
       ...row,
       ref: String(row.id),

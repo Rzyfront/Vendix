@@ -560,6 +560,14 @@ describe('WhatsappTemplatesService', () => {
       );
     });
 
+    it('r5 NIT · la primera versión de la copia es su «original», como en correo', async () => {
+      const { service, versions } = setup();
+      await asStore(() => service.duplicate(1));
+      expect(versions.record).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'whatsapp', source: 'original', label: 'Duplicada' }),
+      );
+    });
+
     it('uses _copia when free', async () => {
       const { service, templates } = setup();
       await asStore(() => service.duplicate(1));

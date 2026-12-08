@@ -288,7 +288,7 @@ describe('TemplateVersionsService (QUI-1199 D9)', () => {
       prisma.template_versions.create.mockRejectedValue(new Error('db down'));
       const service = new TemplateVersionsService(prisma as never);
 
-      await expect(service.captureOriginal('email', '5', { subject: 'antes' })).rejects.toThrow('db down');
+      await expect(service.captureOriginal('email', '5', { subject: 'antes' })).rejects.toMatchObject({ errorCode: 'TEMPLATE_VERSION_CAPTURE_001' });
     });
 
     it('una captura simultánea (P2002) no es un error', async () => {

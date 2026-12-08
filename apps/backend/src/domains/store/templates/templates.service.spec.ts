@@ -75,7 +75,10 @@ function build() {
     deleteLibraryTemplate: jest.fn().mockResolvedValue({ id: 4 }),
   };
   const email = {
-    findAll: jest.fn().mockResolvedValue([{ id: 5, name: 'Bienvenida', active_uses: 1 }]),
+    findAllWithUses: jest.fn().mockImplementation(async () => ({
+      rows: [{ id: 5, name: 'Bienvenida', active_uses: 1 }],
+      uses: await usage.emailUses([5]),
+    })),
     snapshot: jest.fn().mockResolvedValue({ subject: 'Hola' }),
     update: jest.fn().mockResolvedValue({ id: 5 }),
     duplicate: jest.fn().mockResolvedValue({ id: 6 }),
@@ -138,10 +141,12 @@ describe('TemplatesService (QUI-1199 P5)', () => {
   describe('listado agregado', () => {
     it('con el permiso del módulo lista los tres canales con su estado de uso', async () => {
       context(['store:templates:read']);
-      const { service, print } = build();
+      const { service, print, usage } = build();
 
       const result = await service.list({});
 
+      // r5 NIT · the uses of the e-mail templates are read once, not again after the listing.
+      expect(usage.emailUses).toHaveBeenCalledTimes(1);
       expect(result.channels).toEqual(['print', 'email', 'whatsapp']);
       expect(print.listLibraryTemplates).toHaveBeenCalledWith(ORG, undefined, STORE);
       expect(result.print?.formats.map((f) => f.ref)).toEqual(['pos_sale_ticket', 'quotation']);
@@ -192,7 +197,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
 
       expect(result.print?.formats.map((f) => f.ref)).toEqual(['quotation']);
       expect(result.print?.templates.map((t) => t.ref)).toEqual(['lib:4']);
-      expect(email.findAll).not.toHaveBeenCalled();
+      expect(email.findAllWithUses).not.toHaveBeenCalled();
     });
   });
 

@@ -104,12 +104,12 @@ export class TemplateVersionsService {
     if (before === undefined || before === null) return;
     const storeId = RequestContextService.getContext()?.store_id;
     if (!storeId) return;
-    const exists = await this.prisma.template_versions.findFirst({
-      where: { channel, template_ref: ref },
-      select: { id: true },
-    });
-    if (exists) return;
     try {
+      const exists = await this.prisma.template_versions.findFirst({
+        where: { channel, template_ref: ref },
+        select: { id: true },
+      });
+      if (exists) return;
       await this.prisma.template_versions.create({
         data: {
           store_id: storeId,
@@ -124,7 +124,13 @@ export class TemplateVersionsService {
       });
     } catch (error) {
       // A save at the same time captured it first: it is there, which is all we need.
-      if ((error as { code?: string })?.code !== 'P2002') throw error;
+      if ((error as { code?: string })?.code === 'P2002') return;
+      // r5 NIT · the edit stops on purpose, with a registered code instead of a
+      // generic 500 so the editor can say why nothing was applied.
+      this.logger.error(
+        `No se pudo guardar la versión original de ${channel}:${ref}: ${(error as Error)?.message ?? error}`,
+      );
+      throw new VendixHttpException(ErrorCodes.TEMPLATE_VERSION_CAPTURE_001);
     }
   }
 

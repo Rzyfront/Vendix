@@ -32,7 +32,8 @@ export const ErrorCodes = {
   TEMPLATE_NOT_FOUND_001: { code: 'TEMPLATE_NOT_FOUND_001', httpStatus: 404, devMessage: 'No se encontró la plantilla.' },
   TEMPLATE_IN_USE_001: { code: 'TEMPLATE_IN_USE_001', httpStatus: 409, devMessage: 'La plantilla está en uso y no se puede eliminar. Revisa details.uses.' },
   TEMPLATE_VERSION_NOT_FOUND_001: { code: 'TEMPLATE_VERSION_NOT_FOUND_001', httpStatus: 404, devMessage: 'No se encontró esa versión de la plantilla.' },
-  TEMPLATE_FACTORY_UNAVAILABLE_001: { code: 'TEMPLATE_FACTORY_UNAVAILABLE_001', httpStatus: 409, devMessage: 'Esta plantilla todavía no tiene una versión original para restaurar.' },
+  TEMPLATE_FACTORY_UNAVAILABLE_001: { code: 'TEMPLATE_FACTORY_UNAVAILABLE_001', httpStatus: 409, devMessage: 'Esta plantilla todavía no se ha editado: lo que ves ya es su versión original, no hay otra a la que volver.' },
+  TEMPLATE_VERSION_CAPTURE_001: { code: 'TEMPLATE_VERSION_CAPTURE_001', httpStatus: 503, devMessage: 'No se pudo guardar el historial de la plantilla; el cambio no se aplicó para no perder lo que había. Intenta de nuevo.' },
   TEMPLATE_ACTION_UNSUPPORTED_001: { code: 'TEMPLATE_ACTION_UNSUPPORTED_001', httpStatus: 400, devMessage: 'Esta acción no aplica a este tipo de plantilla.' },
   // QUI-1199 P12 · «Diseñar con Vex» del editor de plantillas de impresión.
   TEMPLATE_DESIGN_INVALID_001: { code: 'TEMPLATE_DESIGN_INVALID_001', httpStatus: 400, devMessage: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.' },

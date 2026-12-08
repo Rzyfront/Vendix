@@ -15,7 +15,7 @@ import { sanitizeEmailHtml } from '../../../../email/services/email-html-sanitiz
 import { TemplateVersionsService } from '../../templates/core/template-versions.service';
 import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
 import { assertRealSampleDataAccess } from '../../templates/variables/template-sample-data.service';
-import type { TemplateSaveOptions } from '../../templates/core/templates.types';
+import type { TemplateSaveOptions, TemplateUse } from '../../templates/core/templates.types';
 import {
   EMAIL_TEMPLATE_VARIABLE_GROUPS,
   buildSampleEmailTemplateData,
@@ -186,8 +186,16 @@ export class EmailTemplateLibraryService {
   }
 
   async findAll(query: QueryEmailTemplatesDto) {
+    return (await this.findAllWithUses(query)).rows;
+  }
+
+  /**
+   * The listing plus the full uses it already read to count the active ones,
+   * so the unified list (Configuración → Plantillas) does not read them twice.
+   */
+  async findAllWithUses(query: QueryEmailTemplatesDto) {
     const search = query.search?.trim();
-    const rows = await this.prisma.email_templates.findMany({
+    const found = await this.prisma.email_templates.findMany({
       where: {
         kind: EMAIL_TEMPLATE_LIBRARY_KIND,
         ...(search
@@ -201,8 +209,12 @@ export class EmailTemplateLibraryService {
       },
       orderBy: { updated_at: 'desc' },
     });
-    const uses = await this.activeUses(rows.map((row) => row.id));
-    return rows.map((row) => this.toSummary(row, uses.get(row.id) ?? 0));
+    const ids = found.map((row) => row.id);
+    const uses = ids.length ? await this.usage.emailUses(ids) : new Map<number, TemplateUse[]>();
+    const rows = found.map((row) =>
+      this.toSummary(row, (uses.get(row.id) ?? []).filter((use) => use.active).length),
+    );
+    return { rows, uses };
   }
 
   async findOne(id: number) {
