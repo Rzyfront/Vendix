@@ -843,6 +843,16 @@ export class ServiceSessionPageComponent {
     return code === ServiceSessionPageComponent.DEPOSIT_EXHAUSTED_CODE;
   }
 
+  /** `details.shortfall_amount` of SERVICE_DEPOSIT_007 (number or decimal string); null when absent or invalid. */
+  private reportedShortfall(error: unknown): number | null {
+    const wrapped = error as { cause?: unknown } | null;
+    const details = parseApiError(wrapped?.cause ?? error).details as { shortfall_amount?: unknown } | null;
+    const raw = details?.shortfall_amount;
+    if (raw == null || (typeof raw === 'string' && !raw.trim())) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : null;
+  }
+
   /**
    * SERVICE_DEPOSIT_007: instead of a bare toast, explains why and opens the recharge modal
    * with the shortfall; `retry` runs once after the recharge is saved. Returns false when the
@@ -852,7 +862,10 @@ export class ServiceSessionPageComponent {
     const panel = this.depositPanel();
     if (!panel) return false;
     const available = Math.max(0, Number(this.session()?.deposit?.remaining_for_consumption) || 0);
-    const shortfall = itemTotal != null ? Math.round((itemTotal - available) * 100) / 100 : 0;
+    const computed = itemTotal != null ? Math.round((itemTotal - available) * 100) / 100 : 0;
+    // The backend knows the exact shortfall (it also covers what is already consumed): prefer it.
+    const reported = this.reportedShortfall(error);
+    const shortfall = reported ?? computed;
     this.retryAfterRecharge = retry;
     this.toast.warning(
       `${this.errorText(error, 'El consumo supera el anticipo recibido.')} Recarga el anticipo y el ítem se agregará de nuevo.`,

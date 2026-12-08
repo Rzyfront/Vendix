@@ -65,6 +65,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
       toastService,
       currencyFormat: { format: (n: number) => `$${n}` },
       stationDeposits: new Map(),
+      stationDepositSignatures: new Map(),
       pendingDepositSubmit: null,
       depositJustConfirmed: false,
       depositModalOpen: signal(false),
@@ -160,5 +161,41 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     step.onCollectorSubmit(cash);
     expect(step.depositModalOpen()).toBeFalse();
     expect(charge).toHaveBeenCalledTimes(1);
+  });
+
+  describe('stale deposits (P3-4)', () => {
+    it('drops the deposit when its line leaves the cart', () => {
+      const { step, charge } = makeStep([freeLine]);
+      charge.and.returnValue(throwError(() => new Error('boom')));
+      step.onCollectorSubmit(cash);
+      step.onStationDepositConfirmed(deposit);
+      step.cartState = () => ({ items: [], customer: { id: 9 }, summary: { total: 0 }, linkedOrderId: null });
+      step.pruneStationDeposits(step.cartState());
+      expect(step.stationDeposits.size).toBe(0);
+      expect(step.stationDepositSignatures.size).toBe(0);
+    });
+
+    it('drops the deposit when the booking or the minimum of the line changes, asking again', () => {
+      const { step, charge } = makeStep([freeLine]);
+      charge.and.returnValue(throwError(() => new Error('boom')));
+      step.onCollectorSubmit(cash);
+      step.onStationDepositConfirmed(deposit);
+      expect(step.stationDeposits.has('free-1')).toBeTrue();
+      const moved = { ...freeLine, booking: { ...freeLine.booking, start_time: '10:00' } };
+      step.cartState = () => ({ items: [moved], customer: { id: 9 }, summary: { total: 100 }, linkedOrderId: null });
+      step.depositModalOpen.set(false);
+      step.onCollectorSubmit(cash);
+      expect(step.stationDeposits.has('free-1')).toBeFalse();
+      expect(step.depositModalOpen()).toBeTrue();
+    });
+
+    it('keeps the deposit of an unchanged line', () => {
+      const { step, charge } = makeStep([freeLine]);
+      charge.and.returnValue(throwError(() => new Error('boom')));
+      step.onCollectorSubmit(cash);
+      step.onStationDepositConfirmed(deposit);
+      step.pruneStationDeposits(step.cartState());
+      expect(step.stationDeposits.get('free-1')).toEqual(deposit);
+    });
   });
 });

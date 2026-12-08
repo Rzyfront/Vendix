@@ -1,4 +1,5 @@
 import { OrderFlowService } from './order-flow.service';
+import { assertNoLiveDepositAdvance } from './utils/deposit-advance-guard.util';
 
 /**
  * Paquete estaciones (P2-1): an order that still carries the consumable deposit of a booking or an attention
@@ -34,5 +35,24 @@ describe('OrderFlowService — assertNoLiveDepositAdvance', () => {
     const { service, prisma } = build([{ id: 40, transaction_id: 'POS-ABC-ADVANCE-X' }]);
     await expect(service.assertNoLiveDepositAdvance(900)).resolves.toBeUndefined();
     expect(prisma.service_deposits.findMany).not.toHaveBeenCalled();
+  });
+
+  describe('with the payments the caller already read (cancel-payment, refunds)', () => {
+    const prisma: any = { payments: { findMany: jest.fn() }, service_deposits: { findMany: jest.fn(async () => []) } };
+
+    it('a live advance among the known payments blocks without reading the payments again', async () => {
+      await expect(assertNoLiveDepositAdvance(prisma, 900, undefined, [
+        { id: 1, state: 'succeeded', transaction_id: 'PAY-1' },
+        { id: 2, state: 'succeeded', transaction_id: 'SVC-12-ADVANCE-1' },
+      ])).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001', details: { payment_ids: [2] } }) });
+      expect(prisma.payments.findMany).not.toHaveBeenCalled();
+    });
+
+    it('a cancelled advance or ordinary payments never block', async () => {
+      await expect(assertNoLiveDepositAdvance(prisma, 900, undefined, [
+        { id: 1, state: 'succeeded', transaction_id: 'PAY-1' },
+        { id: 2, state: 'cancelled', transaction_id: 'RSV-7-ADVANCE-1' },
+      ])).resolves.toBeUndefined();
+    });
   });
 });

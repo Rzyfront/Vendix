@@ -1,4 +1,5 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
+import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf } from './utils/deposit-advance-guard.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
@@ -4434,6 +4435,13 @@ export class OrderFlowService {
       );
     }
     await this.assertNoIssuedSalesInvoiceForPaymentCancel(orderId);
+    // QUI-1194: a live deposit advance is released from its booking or attention, never voided as a payment.
+    await assertNoLiveDepositAdvanceOf(
+      this.prisma,
+      orderId,
+      undefined,
+      (order.payments ?? []) as Array<{ id: number; state?: string | null; transaction_id?: string | null }>,
+    );
 
     // QUI-893 — gate único de caja ANTES de la tx: anular un pago que dejó su
     // `sale` en caja escribe el contra-movimiento en la sesión de quien anula.
@@ -8138,32 +8146,13 @@ export class OrderFlowService {
    */
   /**
    * Paquete estaciones (P2-1): the consumable deposit of a booking or an attention is a payment of its order
-   * (`RSV-<id>-ADVANCE-n` / `SVC-<id>-ADVANCE-n`, no payment method). While it is not recognized it still
-   * belongs to the deposit ledger: cancelling the order from Órdenes would turn it into an "unknown method"
-   * refund and the deposit could be returned twice. Those orders are cancelled from the booking or the
+   * (`RSV-<id>-ADVANCE-n` / `SVC-<id>-ADVANCE-n`; QUI-1194: they carry the deposit's payment method and bank
+   * account). While it is not recognized it still belongs to the deposit ledger: cancelling or refunding the
+   * order from Órdenes would return that money through the method of the payment and again from the deposit. Those orders are cancelled from the booking or the
    * attention, where the deposit decision is taken. Only the Órdenes endpoint calls this guard.
    */
   async assertNoLiveDepositAdvance(orderId: number): Promise<void> {
-    const advances = await this.prisma.payments.findMany({
-      where: { order_id: orderId, state: 'succeeded', transaction_id: { contains: '-ADVANCE-' } },
-      select: { id: true, transaction_id: true },
-    });
-    const ids = advances
-      .filter((payment) => /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(payment.transaction_id ?? ''))
-      .map((payment) => payment.id);
-    if (ids.length === 0) return;
-    const recognized = await this.prisma.service_deposits.findMany({
-      where: { payment_id: { in: ids }, kind: 'applied' },
-      select: { payment_id: true },
-    });
-    const done = new Set(recognized.map((row) => row.payment_id));
-    const live = ids.filter((id) => !done.has(id));
-    if (live.length === 0) return;
-    throw new VendixHttpException(
-      ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
-      'La orden tiene el anticipo de una reserva o de una atención: cancélala desde la reserva (Agenda) o desde la atención (Estaciones) para decidir qué pasa con el anticipo.',
-      { payment_ids: live },
-    );
+    await assertNoLiveDepositAdvanceOf(this.prisma, orderId);
   }
 
   async cancelOrder(

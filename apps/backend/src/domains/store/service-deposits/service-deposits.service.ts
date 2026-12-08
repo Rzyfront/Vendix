@@ -34,6 +34,8 @@ export function isDepositAdvancePayment(transaction_id: string | null | undefine
   return !!transaction_id && /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(transaction_id);
 }
 
+/** `orderLineCartItemId` of order-line-bookings (cannot be imported here: import cycle). */
+const ORDER_LINE_BOOKING_ANCHOR = /^cart-\d+$/;
 /** Orders that can still hold the deposit as a payment of the account (open, not billed nor cancelled). */
 const ACCOUNT_ORDER_STATES: string[] = ['draft', 'created', 'pending_payment', 'processing'];
 
@@ -251,6 +253,7 @@ export class ServiceDepositsService {
     this.assertTarget(input);
     const cents = this.assertAmount(input.amount);
     const amount = centsToAmount(cents);
+    await this.assertStorePaymentMethodInTx(tx, input);
     const bank_account_id = await this.resolveBankAccountInTx(tx, input);
     // Paquete estaciones (cierre): a new deposit is a payment of the account from the moment it is received.
     if (await this.onOrderModeOf(tx, input.store_id, input)) {
@@ -854,12 +857,36 @@ export class ServiceDepositsService {
       const session = await tx.service_sessions.findFirst({ where: { id: target.session_id, store_id }, select: { order_id: true } });
       order_id = session?.order_id ?? null;
     } else if (target.booking_id != null) {
-      const booking = await tx.bookings.findFirst({ where: { id: target.booking_id, store_id }, select: { order_id: true } });
-      order_id = booking?.order_id ?? null;
+      const booking = await tx.bookings.findFirst({ where: { id: target.booking_id, store_id }, select: { order_id: true, cart_item_id: true } });
+      // A booking scheduled on a sale line (POS / order editor: `cart-<line>`) hangs from the SALE order, which is
+      // never the account of its deposit: that deposit stays in the ledger until a station attention takes it.
+      order_id = booking && !ORDER_LINE_BOOKING_ANCHOR.test(booking.cart_item_id ?? '') ? booking.order_id ?? null : null;
     }
     if (order_id == null) return null;
     const order = await tx.orders.findFirst({ where: { id: order_id, store_id }, select: { state: true } });
     return order && ACCOUNT_ORDER_STATES.includes(order.state) ? order_id : null;
+  }
+
+  /**
+   * The payment method chosen for a deposit must be one of the store and be of the same kind as `method` (it is
+   * copied onto the order payment). Internal replays of money already received (`skip_bank_account_check`) keep
+   * the method their original payment carried.
+   */
+  private async assertStorePaymentMethodInTx(
+    tx: Tx,
+    input: { store_id: number; method: string; store_payment_method_id?: number | null; skip_bank_account_check?: boolean },
+  ): Promise<void> {
+    if (input.store_payment_method_id == null || input.skip_bank_account_check) return;
+    const found = await tx.store_payment_methods.findFirst({
+      where: { id: input.store_payment_method_id, store_id: input.store_id },
+      select: { system_payment_method: { select: { type: true } } },
+    });
+    if (!found || found.system_payment_method?.type !== input.method) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_DEPOSIT_014,
+        'El método de pago elegido no corresponde a esta tienda o al tipo de pago del anticipo. Vuelve a elegirlo.',
+      );
+    }
   }
 
   /**
@@ -919,6 +946,7 @@ export class ServiceDepositsService {
   /**
    * QUI-1194: how the money about to be paid on the order came in. The newest received deposits are the free
    * ones, so each chunk takes the method and bank account of its deposit (order, pre-bill and reports show them).
+   * Returned oldest first (the order of the payments to create).
    */
   private async advanceTendersInTx(
     tx: Tx,
@@ -944,7 +972,9 @@ export class ServiceDepositsService {
       left -= take;
     }
     if (left > 0) chunks.push({ cents: left, store_payment_method_id: null, bank_account_id: null });
-    return chunks;
+    // Payments are created oldest deposit first, so `detachInTx` (newest payment first) takes the newest deposit
+    // off the order first and what stays carries the method of the deposits still held.
+    return chunks.reverse();
   }
 
   /**

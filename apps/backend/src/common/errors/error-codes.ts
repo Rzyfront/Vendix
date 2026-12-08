@@ -8103,6 +8103,11 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'La cuenta bancaria elegida no está disponible para esta tienda',
   },
+  SERVICE_DEPOSIT_014: {
+    code: 'SERVICE_DEPOSIT_014',
+    httpStatus: 400,
+    devMessage: 'El método de pago elegido no es válido para esta tienda o no corresponde al medio del anticipo',
+  },
   LODGING_RESTRICTION_STAY_001: {
     code: 'LODGING_RESTRICTION_STAY_001',
     httpStatus: 409,

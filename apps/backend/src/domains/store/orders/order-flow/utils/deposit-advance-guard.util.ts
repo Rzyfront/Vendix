@@ -1,0 +1,35 @@
+import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import type { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+
+/**
+ * Paquete estaciones (QUI-1194): the deposit of a booking or an attention is a payment of its order
+ * (`RSV-<id>-ADVANCE-n` / `SVC-<id>-ADVANCE-n`) that carries a real payment method. While it is not recognized
+ * (no `applied` row) the deposit ledger still holds the money, so cancelling that payment or refunding the order
+ * from Órdenes would return it through the method of the payment AND again from the deposit.
+ */
+export async function assertNoLiveDepositAdvance(
+  prisma: Pick<StorePrismaService, 'payments' | 'service_deposits'>,
+  orderId: number,
+  message = 'La orden tiene el anticipo de una reserva o de una atención: cancélala desde la reserva (Agenda) o desde la atención (Estaciones) para decidir qué pasa con el anticipo.',
+  /** Payments the caller already read (`id`, `state`, `transaction_id`): saves the query. */
+  knownPayments?: ReadonlyArray<{ id: number; state?: string | null; transaction_id?: string | null }>,
+): Promise<void> {
+  const advances = knownPayments
+    ? knownPayments.filter((payment) => payment.state === 'succeeded')
+    : await prisma.payments.findMany({
+        where: { order_id: orderId, state: 'succeeded', transaction_id: { contains: '-ADVANCE-' } },
+        select: { id: true, transaction_id: true },
+      });
+  const ids = advances
+    .filter((payment) => /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(payment.transaction_id ?? ''))
+    .map((payment) => payment.id);
+  if (ids.length === 0) return;
+  const recognized = await prisma.service_deposits.findMany({
+    where: { payment_id: { in: ids }, kind: 'applied' },
+    select: { payment_id: true },
+  });
+  const done = new Set(recognized.map((row) => row.payment_id));
+  const live = ids.filter((id) => !done.has(id));
+  if (live.length === 0) return;
+  throw new VendixHttpException(ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001, message, { payment_ids: live });
+}

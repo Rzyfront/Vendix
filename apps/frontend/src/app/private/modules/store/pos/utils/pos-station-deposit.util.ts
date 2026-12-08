@@ -115,3 +115,18 @@ export function withStationDeposits(
     }),
   };
 }
+
+/** Identity of what a collected deposit was for: the station booking and its quoted minimum. */
+export function stationDepositSignature(item: CartItem | null | undefined): string {
+  const booking = item?.booking;
+  const charge = stationChargeOf(item);
+  return JSON.stringify([
+    item?.product?.id ?? null,
+    booking?.station_id ?? null,
+    booking?.date ?? null,
+    booking?.start_time ?? null,
+    booking?.end_time ?? null,
+    charge?.mode ?? null,
+    charge ? Number(charge.min_amount) : null,
+  ]);
+}

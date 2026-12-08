@@ -68,6 +68,7 @@ import {
   rentalMinimumBlocker,
   rentalMinimumTotal,
   salePaidNow,
+  stationDepositSignature,
   stationDepositSkippedMessage,
   withStationDeposits,
 } from '../../../utils/pos-station-deposit.util';
@@ -326,6 +327,8 @@ export class PosPaymentStepComponent implements OnInit {
   private readonly currencyFormat = inject(CurrencyFormatService);
   /** Deposits already collected per cart line; kept (with their request_id) until the sale succeeds. */
   private readonly stationDeposits = new Map<string, DepositPaymentInput>();
+  /** What each stored deposit was collected for, so a changed or removed line drops it. */
+  private readonly stationDepositSignatures = new Map<string, string>();
   private pendingDepositSubmit: PaymentSubmit | null = null;
   private depositJustConfirmed = false;
   readonly depositModalOpen = signal(false);
@@ -358,6 +361,7 @@ export class PosPaymentStepComponent implements OnInit {
         return true;
       }
     }
+    this.pruneStationDeposits(cart);
     const pending = consumableDepositLines(cart).filter(({ item }) => !this.stationDeposits.has(item.id));
     if (pending.length === 0) return false;
     if (!cart.customer?.id) {
@@ -381,10 +385,27 @@ export class PosPaymentStepComponent implements OnInit {
     return true;
   }
 
+  /**
+   * Drops the stored deposit of every line that left the cart or whose station booking / minimum
+   * changed, so an abandoned or edited cart never reuses a stale deposit (and its request_id).
+   */
+  private pruneStationDeposits(cart: CartState | null | undefined): void {
+    if (this.stationDeposits.size === 0) return;
+    const lines = new Map((cart?.items ?? []).map((item) => [item.id, item] as const));
+    for (const lineId of [...this.stationDeposits.keys()]) {
+      const item = lines.get(lineId);
+      if (!item || stationDepositSignature(item) !== this.stationDepositSignatures.get(lineId)) {
+        this.stationDeposits.delete(lineId);
+        this.stationDepositSignatures.delete(lineId);
+      }
+    }
+  }
+
   /** The sale went through: the deposits it carried are registered with the reservation. */
   private announceStationDeposits(): void {
     if (this.stationDeposits.size === 0) return;
     this.stationDeposits.clear();
+    this.stationDepositSignatures.clear();
     this.toastService.success('Anticipo registrado');
   }
 
@@ -393,6 +414,10 @@ export class PosPaymentStepComponent implements OnInit {
     const submit = this.pendingDepositSubmit;
     if (lineId == null || !submit) return;
     this.stationDeposits.set(lineId, deposit);
+    this.stationDepositSignatures.set(
+      lineId,
+      stationDepositSignature(this.cartState()?.items.find((item) => item.id === lineId)),
+    );
     this.depositJustConfirmed = true;
     this.pendingDepositSubmit = null;
     this.depositModalLineId = null;
@@ -852,6 +877,12 @@ export class PosPaymentStepComponent implements OnInit {
     });
     // Credit sales cannot be anonymous — that flag is owned by the shell; the
     // step only reads `isAnonymous` as an input, so no local effect is needed.
+
+    // A stored station deposit belongs to its cart line: drop it when the line goes away or changes.
+    effect(() => {
+      const cart = this.cartState();
+      untracked(() => this.pruneStationDeposits(cart));
+    });
 
     // POS default: preselect Efectivo when available, else Transferencia, else
     // nothing — so a cashier can complete a default sale with Enter only. Runs

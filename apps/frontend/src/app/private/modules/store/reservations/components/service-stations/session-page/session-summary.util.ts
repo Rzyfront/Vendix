@@ -49,7 +49,10 @@ export interface SessionPaymentLine {
 
 function bankAccountLabel(account: SessionOrderPayment['bank_account']): string | null {
   if (!account) return null;
-  const parts = [account.bank_name, account.account_number, account.name]
+  const number = typeof account.account_number === 'string' ? account.account_number.trim() : '';
+  // Only the last 4 digits travel to the screen: the full number is not shown on a receipt-like summary.
+  const masked = number ? `****${number.slice(-4)}` : '';
+  const parts = [account.bank_name, masked, account.name]
     .map((part) => (typeof part === 'string' ? part.trim() : ''))
     .filter(Boolean);
   return parts.length ? parts.join(' · ') : null;

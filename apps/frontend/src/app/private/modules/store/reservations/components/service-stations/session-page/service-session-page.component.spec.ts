@@ -110,6 +110,17 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
       expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('Recarga el anticipo'));
     });
 
+    it('prefers the shortfall reported by the backend (decimal string) over the local estimate', () => {
+      api.addItem.and.returnValue(
+        throwError(() => ({
+          error: { error_code: 'SERVICE_DEPOSIT_007', message: 'x', details: { shortfall_amount: '35000.50', received_amount: '10000' } },
+        })),
+      );
+      const c = withDepositPanel();
+      c.addItem();
+      expect(openRecharge).toHaveBeenCalledOnceWith(35000.5);
+    });
+
     it('after the recharge is saved, adds the same item once more', () => {
       api.addItem.and.returnValues(exhausted(), of({}));
       const c = withDepositPanel();
