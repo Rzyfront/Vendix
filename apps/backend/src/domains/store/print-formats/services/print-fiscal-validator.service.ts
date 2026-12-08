@@ -26,6 +26,25 @@ export const FISCAL_FORMATS: ReadonlySet<string> = new Set([
   'pos_electronic_invoice',
 ]);
 
+/**
+ * QUI-1199 (S9) — the rules `assertSaveCompliance` enforces for a format, in
+ * words, for «Diseñar con Vex». Kept next to the checks so both change together.
+ */
+export function describeSaveComplianceRules(formatType: string): string[] {
+  if (FISCAL_FORMATS.has(formatType)) {
+    return [
+      'Formato fiscal DIAN. Con secciones, deben estar habilitadas: cabecera del emisor (fiscal_header o header), bloque de CUFE/CUDE (fiscal_cufe_box o document_info), QR de validación (fiscal_qr_section), tabla de ítems (items_table) y resumen de totales e impuestos (totals_summary).',
+      'Con plantilla personalizada (custom_template) debe incluir {{fiscal.cufe}} o {{fiscal.cude}}, {{fiscal.qr_code_png_base64}} o {{fiscal.qr_code_content}}, y {{store.tax_id}}.',
+    ];
+  }
+  if (formatType === 'pos_sale_ticket') {
+    return [
+      'El ticket de venta POS debe declarar que no es factura electrónica: con secciones, la sección footer habilitada con el campo { id: "f_disclaimer", enabled: true }; con plantilla personalizada, la variable {{document.non_fiscal_disclaimer}}.',
+    ];
+  }
+  return [];
+}
+
 @Injectable()
 export class PrintFiscalValidatorService {
   private readonly logger = new Logger(PrintFiscalValidatorService.name);

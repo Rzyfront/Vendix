@@ -13,7 +13,7 @@ import { DocumentDataProviderRegistry } from '../providers/document-data-provide
 // `availableRegions` allowlist. Keeps AJV (structural) and the adapter
 // (per-format capability) as separate concerns.
 import { FormatAdapterRegistryService } from './format-adapter-registry.service';
-import { sectionTypeToRegionKind } from '../lib/format-adapter';
+import { regionKindToSectionType, sectionTypeToRegionKind } from '../lib/format-adapter';
 import {
   UpdatePrintFormatConfigDto,
 } from '../dto/print-format-config.dto';
@@ -49,6 +49,54 @@ import {
 } from '../../templates/core/templates.types';
 import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
 import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
+
+/** One problem of a print definition, with where it is. */
+export interface PrintDefinitionIssue {
+  field: string;
+  message: string;
+}
+
+/** Verdict of `reviewTemplateDefinition`: the normalized definition or why not. */
+export type PrintDefinitionReview =
+  | { ok: true; definition: Record<string, any> }
+  | { ok: false; error_code: string; message: string; issues: PrintDefinitionIssue[] };
+
+const MAX_REVIEW_ISSUES = 25;
+
+/**
+ * Issues of a rejected definition: each AJV error with its path, each invalid
+ * variable or each section outside the adapter's regions; otherwise the
+ * message itself (fiscal and disclaimer rules).
+ */
+function definitionReviewIssues(
+  message: string,
+  details: { errors?: unknown; issues?: unknown; offending?: unknown } | undefined,
+): PrintDefinitionIssue[] {
+  const list = (value: unknown): Record<string, unknown>[] =>
+    Array.isArray(value)
+      ? value.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+      : [];
+  const text = (value: unknown, fallback: string): string =>
+    typeof value === 'string' && value.trim() ? value : fallback;
+
+  const issues: PrintDefinitionIssue[] = [
+    ...list(details?.errors).map((err) => ({
+      field: text(err.instancePath, '/'),
+      message: [text(err.message, 'valor no válido'), err.params ? JSON.stringify(err.params) : '']
+        .filter(Boolean)
+        .join(' '),
+    })),
+    ...list(details?.issues).map((item) => ({
+      field: text(item.field, ''),
+      message: text(item.message, message),
+    })),
+    ...list(details?.offending).map((item) => ({
+      field: `sections[id=${text(item.sectionId, '?')}]`,
+      message: `El formato no admite la sección «${text(item.type, '?')}».`,
+    })),
+  ];
+  return (issues.length ? issues : [{ field: '', message }]).slice(0, MAX_REVIEW_ISSUES);
+}
 
 /** What a store format prints: the template it points at plus its overrides. */
 export interface PrintFormatSnapshot {
@@ -146,7 +194,6 @@ function assertSectionsWithinAdapterRegions(
   formatType: print_format_type_enum,
   payload: Record<string, any> | null | undefined,
   adapters: FormatAdapterRegistryService,
-  context: 'store override' | 'library template',
 ): void {
   if (!payload || !Array.isArray(payload.sections)) return;
   const allowed = new Set(adapters.availableRegions(formatType as string));
@@ -169,7 +216,13 @@ function assertSectionsWithinAdapterRegions(
   if (offending.length > 0) {
     throw new VendixHttpException(
       ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-      `v2 ${context} for "${formatType as string}" references sections outside the adapter's availableRegions`,
+      // QUI-1199 (S9): en español y con los tipos admitidos, porque llega a la
+      // persona (422) y a Vex, que corrige su propuesta con este texto.
+      `Este formato no admite ${offending.length === 1 ? 'la sección' : 'las secciones'} ${offending
+        .map((item) => `«${item.type}» (${item.sectionId})`)
+        .join(', ')}. Tipos de sección con región propia que admite: ${[...allowed]
+        .map(regionKindToSectionType)
+        .join(', ')}.`,
       { offending, allowedRegions: [...allowed] },
     );
   }
@@ -384,7 +437,6 @@ export class PrintFormatsService {
         formatType,
         normalizedOverrides,
         this.adapterRegistry,
-        'store override',
       );
 
       this.assertDefinitionVariables(formatType, normalizedOverrides);
@@ -668,7 +720,6 @@ export class PrintFormatsService {
       formatType,
       normalizedDefinition,
       this.adapterRegistry,
-      'library template',
     );
 
     this.assertDefinitionVariables(formatType, normalizedDefinition);
@@ -679,6 +730,34 @@ export class PrintFormatsService {
     );
 
     return normalizedDefinition;
+  }
+
+  /**
+   * QUI-1199 (S9) — the same save gate as `validateTemplateDefinition` (AJV,
+   * adapter regions, variable catalog, fiscal rules), reported instead of
+   * thrown. «Diseñar con Vex» runs every proposal through it, so Vex can only
+   * hand the editor a definition that saving would accept.
+   */
+  reviewTemplateDefinition(
+    formatType: print_format_type_enum,
+    definition: Record<string, any>,
+  ): PrintDefinitionReview {
+    try {
+      return { ok: true, definition: this.validateTemplateDefinition(formatType, definition) };
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      const body = error.getResponse() as {
+        message?: string;
+        details?: { errors?: unknown; issues?: unknown; offending?: unknown };
+      };
+      const message = typeof body.message === 'string' ? body.message : 'La definición no es válida.';
+      return {
+        ok: false,
+        error_code: error.errorCode,
+        message,
+        issues: definitionReviewIssues(message, body.details),
+      };
+    }
   }
 
   // ============================================

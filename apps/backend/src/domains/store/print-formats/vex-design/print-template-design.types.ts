@@ -1,0 +1,71 @@
+import type { print_format_type_enum } from '@prisma/client';
+import { VEX_DESIGN_CONVERSATION_SURFACE } from '../../apps/vex-design/vex-design.types';
+import type { PrintDefinitionIssue } from '../services/print-formats.service';
+
+/**
+ * QUI-1199 (S9) — «Diseñar con Vex» en el editor de plantillas de impresión.
+ *
+ * Mismo patrón que WhatsApp (QUI-1132): Vex edita un borrador efímero (Redis)
+ * ligado a la conversación y la persona decide si lo aplica. Cada propuesta
+ * pasa por la misma compuerta del guardado (`reviewTemplateDefinition`):
+ * esquema, regiones del formato, catálogo de variables y reglas fiscales.
+ * Nada se guarda desde aquí; «Aplicar» en el editor es guardar (versión `vex`).
+ */
+
+/** Misma superficie de diseño de los demás editores (fuera de `/admin/vex`). */
+export const PRINT_TEMPLATE_DESIGN_CONVERSATION_SURFACE = VEX_DESIGN_CONVERSATION_SURFACE;
+
+/** Herramientas de Vex permitidas solo dentro del chat del editor de impresión. */
+export const PRINT_TEMPLATE_DESIGN_TOOL_NAMES = [
+  'vex_print_template_read',
+  'vex_print_template_apply',
+  'vex_print_template_discard',
+] as const;
+
+/** Máximo de cambios que se pueden deshacer en una conversación. */
+export const PRINT_TEMPLATE_DESIGN_MAX_HISTORY = 20;
+
+/**
+ * `app_kind` del contexto de diseño: liga el hilo y cada stream al formato
+ * abierto (`print_template:pos_sale_ticket`). Una plantilla de biblioteca usa
+ * el formato al que pertenece.
+ */
+export function printTemplateDesignKind(formatType: string): string {
+  return `print_template:${formatType}`;
+}
+
+/** Documento que Vex propone y que el editor aplica. */
+export interface PrintTemplateDraftDocument {
+  definition: Record<string, unknown>;
+}
+
+export interface PrintTemplateDesignChange {
+  summary: string;
+  /** Documento previo al cambio (para deshacer). */
+  previous: PrintTemplateDraftDocument;
+  at: string;
+}
+
+export interface PrintTemplateDesignSession {
+  store_id: number;
+  user_id: number;
+  conversation_id: number;
+  format_type: print_format_type_enum;
+  initial_document: PrintTemplateDraftDocument;
+  current_document: PrintTemplateDraftDocument;
+  history: PrintTemplateDesignChange[];
+  last_summary: string | null;
+  updated_at: string;
+}
+
+export interface PrintTemplateDesignState {
+  format_type: print_format_type_enum;
+  document: PrintTemplateDraftDocument;
+  summary: string | null;
+  history_depth: number;
+  can_discard: boolean;
+}
+
+export type PrintTemplateDesignResult =
+  | ({ ok: true } & PrintTemplateDesignState)
+  | { ok: false; error: string; issues?: PrintDefinitionIssue[] };

@@ -62,6 +62,10 @@ export const TURN_BOUND_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([
   'vex_wa_template_read',
   'vex_wa_template_apply',
   'vex_wa_template_discard',
+  // QUI-1199: el borrador de «Diseñar con Vex» del editor de plantillas de impresión, igual.
+  'vex_print_template_read',
+  'vex_print_template_apply',
+  'vex_print_template_discard',
 ]);
 
 /**

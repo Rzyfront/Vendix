@@ -1558,6 +1558,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   TEMPLATE_FACTORY_UNAVAILABLE_001:
     'Esta plantilla todavía no tiene una versión original para restaurar.',
   TEMPLATE_ACTION_UNSUPPORTED_001: 'Esta acción no aplica a este tipo de plantilla.',
+  TEMPLATE_DESIGN_INVALID_001: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.',
   PRINT_TEMPLATE_NOT_EDITABLE_001:
     'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.',
 

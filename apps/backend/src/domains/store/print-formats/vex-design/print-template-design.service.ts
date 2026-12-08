@@ -1,0 +1,356 @@
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type Redis from 'ioredis';
+import type { print_format_type_enum } from '@prisma/client';
+import { REDIS_CLIENT } from '@common/redis/redis.module';
+import {
+  FORMAT_TYPE_METADATA,
+  PrintFormatsService,
+  type PrintDefinitionIssue,
+} from '../services/print-formats.service';
+import { FormatAdapterRegistryService } from '../services/format-adapter-registry.service';
+import { describeSaveComplianceRules } from '../services/print-fiscal-validator.service';
+import { regionKindToSectionType } from '../lib/format-adapter';
+import { catalogFieldsForSectionType } from '../lib/section-field-catalog';
+import {
+  PRINT_TEMPLATE_DESIGN_MAX_HISTORY,
+  PrintTemplateDesignResult,
+  PrintTemplateDesignSession,
+  PrintTemplateDesignState,
+  PrintTemplateDraftDocument,
+} from './print-template-design.types';
+
+/** TTL de la sesión de borrador en Redis (2 horas), igual que los demás editores. */
+const SESSION_TTL_SECONDS = 7200;
+/** Tope del respaldo en memoria (solo se usa cuando Redis falla). */
+const MAX_MEMORY_SESSIONS = 200;
+
+const NO_SESSION = 'No hay un borrador abierto para esta conversación.';
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+/** El documento del editor: `{ definition }` con la definición completa. */
+export function coercePrintTemplateDocument(raw: unknown): PrintTemplateDraftDocument | null {
+  const definition = isObj(raw) ? raw.definition : undefined;
+  return isObj(definition) ? { definition: clone(definition) } : null;
+}
+
+/**
+ * Vex no sube archivos ni elige imágenes externas: el logo de la propuesta es
+ * siempre el que la persona ya tiene (posición, tamaño y opacidad sí cambian).
+ */
+function keepStoreLogo(
+  next: Record<string, unknown>,
+  current: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!isObj(next.logo)) return next;
+  const currentUrl = isObj(current.logo) ? current.logo.url : undefined;
+  const { url: _ignored, ...logo } = next.logo;
+  return {
+    ...next,
+    logo: typeof currentUrl === 'string' && currentUrl ? { ...logo, url: currentUrl } : logo,
+  };
+}
+
+/**
+ * QUI-1199 (S9) — borrador efímero de «Diseñar con Vex» en el editor de
+ * plantillas de impresión.
+ *
+ * Fuente de verdad mientras Vex trabaja: Redis (respaldo en memoria si Redis
+ * falla), por tienda + conversación. Toda definición que Vex aplica pasa por
+ * `PrintFormatsService.reviewTemplateDefinition`, la misma compuerta del
+ * guardado; si no la pasa NO se aplica y Vex recibe los problemas para
+ * corregir. Este servicio nunca escribe `print_templates` ni la configuración
+ * del formato: el editor recibe la propuesta y la persona decide.
+ */
+@Injectable()
+export class PrintTemplateDesignService {
+  private readonly logger = new Logger(PrintTemplateDesignService.name);
+  private readonly memorySessions = new Map<string, PrintTemplateDesignSession>();
+
+  constructor(
+    private readonly printFormats: PrintFormatsService,
+    private readonly adapters: FormatAdapterRegistryService,
+    @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
+  ) {}
+
+  /**
+   * Crea o sincroniza la sesión con la definición que el editor tiene en
+   * pantalla. El borrador del editor manda: si la persona editó a mano entre
+   * turnos, Vex parte de lo que ella ve y la pila de deshacer se vacía.
+   */
+  async initOrSyncSession(params: {
+    storeId: number;
+    userId: number;
+    conversationId: number;
+    formatType: print_format_type_enum;
+    draft?: unknown;
+  }): Promise<PrintTemplateDesignSession> {
+    const incoming = coercePrintTemplateDocument(params.draft);
+    if (!incoming) {
+      throw new Error('Falta la definición de la plantilla que tienes en el editor.');
+    }
+    const existing = await this.loadSession(params.storeId, params.conversationId);
+    if (existing) {
+      if (existing.format_type !== params.formatType) {
+        throw new Error('Esta conversación pertenece a otro formato de impresión.');
+      }
+      if (existing.user_id !== params.userId) {
+        throw new Error('Esta conversación pertenece a otro usuario de la tienda.');
+      }
+      const unchanged =
+        JSON.stringify(existing.current_document) === JSON.stringify(incoming);
+      const next: PrintTemplateDesignSession = {
+        ...existing,
+        current_document: incoming,
+        history: unchanged ? existing.history : [],
+        updated_at: new Date().toISOString(),
+      };
+      await this.saveSession(next);
+      return next;
+    }
+    const created: PrintTemplateDesignSession = {
+      store_id: params.storeId,
+      user_id: params.userId,
+      conversation_id: params.conversationId,
+      format_type: params.formatType,
+      initial_document: clone(incoming),
+      current_document: incoming,
+      history: [],
+      last_summary: null,
+      updated_at: new Date().toISOString(),
+    };
+    await this.saveSession(created);
+    return created;
+  }
+
+  /** Borrador actual + veredicto de la compuerta del guardado. */
+  async read(
+    storeId: number,
+    conversationId: number,
+  ): Promise<
+    | {
+        ok: true;
+        format_type: print_format_type_enum;
+        document: PrintTemplateDraftDocument;
+        valid: boolean;
+        issues: PrintDefinitionIssue[];
+      }
+    | { ok: false; error: string }
+  > {
+    const session = await this.loadSession(storeId, conversationId);
+    if (!session) return { ok: false, error: NO_SESSION };
+    const review = this.printFormats.reviewTemplateDefinition(
+      session.format_type,
+      clone(session.current_document.definition),
+    );
+    return {
+      ok: true,
+      format_type: session.format_type,
+      document: session.current_document,
+      valid: review.ok,
+      issues: review.ok ? [] : review.issues,
+    };
+  }
+
+  /**
+   * Reemplaza el borrador por la definición COMPLETA solo si pasa la misma
+   * compuerta del guardado. Lo que queda es lo normalizado (lo que se
+   * guardaría), con el logo que la tienda ya tiene.
+   */
+  async apply(
+    storeId: number,
+    conversationId: number,
+    definition: unknown,
+    summary: string,
+  ): Promise<PrintTemplateDesignResult> {
+    const session = await this.loadSession(storeId, conversationId);
+    if (!session) return { ok: false, error: NO_SESSION };
+    if (!isObj(definition)) {
+      return {
+        ok: false,
+        error:
+          'Envía la definición completa en «definition» (v, paper, logo, company_block, sections, columns, styles o custom_template), partiendo de la que leíste.',
+      };
+    }
+
+    const candidate = keepStoreLogo(clone(definition), session.current_document.definition);
+    const review = this.printFormats.reviewTemplateDefinition(session.format_type, candidate);
+    if (!review.ok) {
+      return {
+        ok: false,
+        error: `La validación del guardado rechazó la propuesta; no se aplicó ningún cambio. ${review.message} Corrige los problemas y vuelve a enviar la definición completa.`,
+        issues: review.issues,
+      };
+    }
+
+    const text = summary.trim().slice(0, 200) || 'Plantilla actualizada';
+    const saved: PrintTemplateDesignSession = {
+      ...session,
+      current_document: { definition: review.definition },
+      history: [
+        ...session.history,
+        { summary: text, previous: session.current_document, at: new Date().toISOString() },
+      ].slice(-PRINT_TEMPLATE_DESIGN_MAX_HISTORY),
+      last_summary: text,
+      updated_at: new Date().toISOString(),
+    };
+    await this.saveSession(saved);
+    return { ok: true, ...this.state(saved) };
+  }
+
+  /** Deshace el último cambio que aplicó Vex en esta conversación. */
+  async discardLast(storeId: number, conversationId: number): Promise<PrintTemplateDesignResult> {
+    const session = await this.loadSession(storeId, conversationId);
+    if (!session) return { ok: false, error: NO_SESSION };
+    const last = session.history[session.history.length - 1];
+    if (!last) return { ok: false, error: 'No hay cambios de Vex para deshacer.' };
+    const saved: PrintTemplateDesignSession = {
+      ...session,
+      current_document: last.previous,
+      history: session.history.slice(0, -1),
+      last_summary: `Deshecho: ${last.summary}`,
+      updated_at: new Date().toISOString(),
+    };
+    await this.saveSession(saved);
+    return { ok: true, ...this.state(saved) };
+  }
+
+  /** Vuelve a la definición previa al inicio de la conversación. */
+  async resetToInitial(storeId: number, conversationId: number): Promise<PrintTemplateDesignResult> {
+    const session = await this.loadSession(storeId, conversationId);
+    if (!session) return { ok: false, error: NO_SESSION };
+    const saved: PrintTemplateDesignSession = {
+      ...session,
+      current_document: clone(session.initial_document),
+      history: [],
+      last_summary: 'Borrador restaurado al estado previo a la conversación',
+      updated_at: new Date().toISOString(),
+    };
+    await this.saveSession(saved);
+    return { ok: true, ...this.state(saved) };
+  }
+
+  async getState(storeId: number, conversationId: number): Promise<PrintTemplateDesignState | null> {
+    const session = await this.loadSession(storeId, conversationId);
+    return session ? this.state(session) : null;
+  }
+
+  /**
+   * Contexto del turno, acotado al formato abierto: papel, secciones que su
+   * adapter admite con sus campos, catálogo de variables del formato y reglas
+   * fiscales. Todo sale de las mismas fuentes que valida el guardado.
+   */
+  async buildPromptContext(storeId: number, conversationId: number): Promise<string | null> {
+    const session = await this.loadSession(storeId, conversationId);
+    if (!session) return null;
+    const formatType = session.format_type;
+    const meta = FORMAT_TYPE_METADATA[formatType];
+    const adapter = this.adapters.get(formatType);
+    const definition = session.current_document.definition;
+
+    const regionTypes = this.adapters
+      .availableRegions(formatType)
+      .map(regionKindToSectionType)
+      .filter((type) => type !== 'logo');
+    const draftTypes = (Array.isArray(definition.sections) ? definition.sections : [])
+      .map((section) => (isObj(section) && typeof section.type === 'string' ? section.type : ''))
+      .filter(Boolean);
+    const sectionTypes = [...new Set([...draftTypes, ...regionTypes])];
+    const sectionLines = sectionTypes.map((type) => {
+      const fields = catalogFieldsForSectionType(type).map((f) => `${f.id} = ${f.key} («${f.label}»)`);
+      return `- ${type}: ${fields.length ? fields.join('; ') : 'bloque completo (se enciende o apaga entero, sin fields)'}`;
+    });
+
+    const variableLines = this.printFormats.getVariableCatalog(formatType).groups.map((group) => {
+      const items = group.variables.map((v) => {
+        const how = v.kind === 'list' ? ` (lista: {{#each ${v.key}}}…{{/each}})` : v.collection ? ` (campo de cada fila de ${v.collection})` : '';
+        return `${v.key} («${v.label}»${how})`;
+      });
+      return `- ${group.label}: ${items.join('; ')}`;
+    });
+    const fiscalRules = describeSaveComplianceRules(formatType);
+
+    return [
+      `Estás en el chat «Diseñar con Vex» del editor de plantillas de impresión de la tienda. Formato abierto: ${meta?.name ?? formatType} (${formatType})${adapter ? `, papel por defecto ${adapter.defaultPaper}` : ''}.`,
+      'Solo puedes leer y cambiar ESTE borrador con vex_print_template_read, vex_print_template_apply y vex_print_template_discard. Lee siempre con vex_print_template_read antes de cambiar.',
+      'vex_print_template_apply recibe la definición COMPLETA. Pasa por la misma validación que el botón Guardar (esquema, secciones del formato, variables y reglas fiscales): si la rechaza no se aplica nada y recibes los problemas para corregir y reenviar. Solo una definición válida llega a la persona como propuesta; ella decide aplicarla. Tú nunca guardas ni imprimes.',
+      '',
+      'FORMA DE LA DEFINICIÓN (v2)',
+      '{ v: 2, paper, logo?, company_block?, sections: [], columns?: [], styles?, custom_template? }',
+      '- paper: { format: thermal_80 | thermal_58 | a4 | letter | half_letter | custom, margin_mm?, margin_top_mm?, margin_right_mm?, margin_bottom_mm?, margin_left_mm?, copies?, orientation? (solo hojas), printable_width_mm? (solo rollos) }. custom exige width_mm (58-600) y height_mm (50-2000). Conserva el papel salvo que la persona pida cambiarlo.',
+      '- logo: { position: left | center | right | full, size_mm (5-100), opacity (0-1) }. No cambies ni inventes la url: se conserva la imagen que la tienda ya tiene.',
+      '- company_block: { fields: [ { key: NIT | DV | regimen | address | phone | email | website, enabled } ] }.',
+      '- sections: [ { id (único, kebab-case), type, title, enabled, order (entero), fields?: [ { id, key, label?, enabled } ], custom_content? } ]. El orden visual sale de order (ascendente). Una sección sin fields imprime todos sus campos.',
+      '- columns (tabla de ítems): [ { id, key, label, width_percent (5-100), align: left | center | right, enabled } ]; los anchos de las columnas habilitadas deben sumar 100.',
+      '- styles: { font_family, font_size_base_pt, primary_color (#rrggbb), header_alignment: left | center | right, show_borders, compact_mode }.',
+      '- custom_template: HTML completo con variables; si existe reemplaza a las secciones. Prefiere secciones salvo que la persona pida un diseño libre.',
+      '',
+      'SECCIONES DE ESTE FORMATO Y SUS CAMPOS (id = variable)',
+      ...sectionLines,
+      '',
+      'VARIABLES DE ESTE FORMATO (catálogo cerrado: otra variable se rechaza). Se escriben {{clave}} en custom_template o custom_content; también {{money clave}} y {{date clave}}.',
+      ...variableLines,
+      ...(fiscalRules.length ? ['', 'REGLAS OBLIGATORIAS DEL FORMATO', ...fiscalRules.map((rule) => `- ${rule}`)] : []),
+      '',
+      'En un rollo térmico piensa en una columna estrecha: textos cortos, alineación centrada en la cabecera y pocas columnas en la tabla.',
+      'Responde en español, breve y sin emojis, y cuenta qué cambiaste y por qué.',
+    ].join('\n');
+  }
+
+  private state(session: PrintTemplateDesignSession): PrintTemplateDesignState {
+    return {
+      format_type: session.format_type,
+      document: session.current_document,
+      summary: session.last_summary,
+      history_depth: session.history.length,
+      can_discard: session.history.length > 0,
+    };
+  }
+
+  private sessionKey(storeId: number, conversationId: number): string {
+    return `vex:print-template-design-session:${storeId}:${conversationId}`;
+  }
+
+  private async loadSession(
+    storeId: number,
+    conversationId: number,
+  ): Promise<PrintTemplateDesignSession | null> {
+    const key = this.sessionKey(storeId, conversationId);
+    if (this.redis) {
+      try {
+        const raw = await this.redis.get(key);
+        if (!raw) {
+          this.memorySessions.delete(key);
+          return null;
+        }
+        const parsed = JSON.parse(raw) as PrintTemplateDesignSession;
+        if (parsed.store_id !== storeId) return null;
+        this.memorySessions.set(key, parsed);
+        return parsed;
+      } catch (err) {
+        this.logger.warn(`Redis read fallback for ${key}: ${(err as Error).message}`);
+      }
+    }
+    const cached = this.memorySessions.get(key) ?? null;
+    return cached && cached.store_id === storeId ? cached : null;
+  }
+
+  private async saveSession(session: PrintTemplateDesignSession): Promise<void> {
+    const key = this.sessionKey(session.store_id, session.conversation_id);
+    this.memorySessions.set(key, session);
+    if (this.memorySessions.size > MAX_MEMORY_SESSIONS) {
+      const oldest = this.memorySessions.keys().next().value;
+      if (oldest !== undefined) this.memorySessions.delete(oldest);
+    }
+    if (this.redis) {
+      try {
+        await this.redis.set(key, JSON.stringify(session), 'EX', SESSION_TTL_SECONDS);
+      } catch (err) {
+        this.logger.warn(`Redis write fallback for ${key}: ${(err as Error).message}`);
+      }
+    }
+  }
+}

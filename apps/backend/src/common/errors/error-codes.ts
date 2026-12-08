@@ -34,6 +34,8 @@ export const ErrorCodes = {
   TEMPLATE_VERSION_NOT_FOUND_001: { code: 'TEMPLATE_VERSION_NOT_FOUND_001', httpStatus: 404, devMessage: 'No se encontró esa versión de la plantilla.' },
   TEMPLATE_FACTORY_UNAVAILABLE_001: { code: 'TEMPLATE_FACTORY_UNAVAILABLE_001', httpStatus: 409, devMessage: 'Esta plantilla todavía no tiene una versión original para restaurar.' },
   TEMPLATE_ACTION_UNSUPPORTED_001: { code: 'TEMPLATE_ACTION_UNSUPPORTED_001', httpStatus: 400, devMessage: 'Esta acción no aplica a este tipo de plantilla.' },
+  // QUI-1199 P12 · «Diseñar con Vex» del editor de plantillas de impresión.
+  TEMPLATE_DESIGN_INVALID_001: { code: 'TEMPLATE_DESIGN_INVALID_001', httpStatus: 400, devMessage: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.' },
   PRINT_TEMPLATE_NOT_EDITABLE_001: { code: 'PRINT_TEMPLATE_NOT_EDITABLE_001', httpStatus: 403, devMessage: 'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.' },
   CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID: { code: 'CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID', httpStatus: 400, devMessage: 'La plantilla de correo elegida no existe o está inactiva.' },
 

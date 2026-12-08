@@ -197,6 +197,8 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
   exports: [
     PrintGatewayService,
     PrintFormatsService,
+    // QUI-1199 (S9): «Diseñar con Vex» describe las secciones de cada formato.
+    FormatAdapterRegistryService,
     FiscalInvoicePdfRenderService,
   ],
 })
