@@ -507,6 +507,17 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(t.classifier.classify).toHaveBeenCalledTimes(1);
   });
 
+  it('H6 r2: un aviso de plantilla sin asignar llega como confiable', async () => {
+    const t = build();
+    t.matching.candidatesForPayment.mockResolvedValue({ assistant_enabled: true, candidates: [{ notice_id: 78 }] });
+    t.prisma.bank_payment_notices.findFirst.mockResolvedValue({
+      id: 78, status: 'unassigned', parse_status: 'template', bank: 'bancolombia', amount: '100000',
+      occurred_at: new Date('2026-12-01T10:03:00Z'), payer_name: 'JUAN PEREZ', reference: null, destination_account_last4: '1234',
+    });
+    await t.service.analyzePayment('order_payment:10');
+    expect(t.classifier.classify.mock.calls[0][0].data.notice).toMatchObject({ trusted: true, ai_read: false });
+  });
+
   it('usa el mejor aviso candidato en la llave y en la entrada del modelo', async () => {
     const t = build();
     t.matching.candidatesForPayment.mockResolvedValue({ assistant_enabled: true, candidates: [{ notice_id: 77 }] });
@@ -518,7 +529,8 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(t.prisma.bank_payment_notices.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77, store_id: STORE } }));
     const call = t.classifier.classify.mock.calls[0][0];
     expect(call.dedup_id).toBe(`payval:${STORE}:cls:order_payment:10:${SHA}:77`);
-    expect(call.data.notice).toMatchObject({ amount: 100000, trusted: true, ai_read: true });
+    // H6 r2: leído con IA → no confiable, sin señales contradictorias para el modelo.
+    expect(call.data.notice).toMatchObject({ amount: 100000, trusted: false, ai_read: true });
     expect(call.data.rule_comparison).toHaveLength(6);
     expect(call.data.payment).toMatchObject({ amount: 100000, destination_account_last4: '1234' });
   });

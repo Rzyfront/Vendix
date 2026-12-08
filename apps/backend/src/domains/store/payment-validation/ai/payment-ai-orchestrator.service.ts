@@ -405,7 +405,8 @@ export class PaymentAiOrchestratorService {
             payer_name: notice.payer_name ?? null,
             reference: notice.reference ?? null,
             destination_account_last4: notice.destination_account_last4 ?? null,
-            trusted: notice.status === 'unassigned',
+            // H6 r2: un aviso leído con IA no es confiable aunque esté sin asignar.
+            trusted: notice.status === 'unassigned' && notice.parse_status === 'template',
             ai_read: notice.parse_status === 'ai',
           }
         : null,
