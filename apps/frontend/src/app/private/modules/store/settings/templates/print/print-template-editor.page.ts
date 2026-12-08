@@ -849,11 +849,16 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     if (this.printBlockedReason()) return;
     const html = this.facade.printableHtml();
     if (!html) return;
-    // `detectDialog: false`: a print from the editor says nothing about how this
-    // device prints, so it must not feed the dialog reading the POS decides with (r3 H1).
-    await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1, {
-      detectDialog: false,
-    });
+    try {
+      // `detectDialog: false`: a print from the editor says nothing about how this
+      // device prints, so it must not feed the dialog reading the POS decides with (r3 H1).
+      await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1, {
+        detectDialog: false,
+      });
+    } catch (error) {
+      // The print frame could not be prepared: say so instead of doing nothing (r6 H4).
+      this.toast.error(parseApiError(error).userMessage);
+    }
   }
 
   /**

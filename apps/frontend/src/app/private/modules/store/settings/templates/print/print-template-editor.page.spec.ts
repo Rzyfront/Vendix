@@ -432,6 +432,22 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     });
   });
 
+  it('r6 H4 · si el documento de impresión no se puede preparar, «Prueba de impresión» y «Guardar como PDF» lo dicen', async () => {
+    await setup({ formatType: 'quotation' });
+    printer.printGatewayHtml.and.rejectWith(new Error('No se pudo preparar el documento de impresión.'));
+    await changeFontSize();
+    await afterDebounce();
+
+    button('Prueba de impresión').click();
+    await settle();
+    expect(toast.error).toHaveBeenCalledOnceWith('No se pudo preparar el documento de impresión.');
+
+    toast.error.calls.reset();
+    button('Guardar como PDF').click();
+    await settle();
+    expect(toast.error).toHaveBeenCalledOnceWith('No se pudo preparar el documento de impresión.');
+  });
+
   it('«Guardar como PDF» manda al mismo diálogo el mismo HTML y papel que la prueba de impresión, y avisa del destino (r2 H2)', async () => {
     await setup({ formatType: 'quotation' });
     await changeFontSize();
