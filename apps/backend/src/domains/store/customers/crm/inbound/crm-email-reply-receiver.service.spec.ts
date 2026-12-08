@@ -228,6 +228,19 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
     expect(h2.messages.at(-1)!.subject).toHaveLength(998);
   });
 
+  it('r9 H14 · a reply still lands after the store turns the setting off: replies to emails already sent are never lost (D131)', async () => {
+    const h = setup();
+    const settings = { findFirst: jest.fn().mockResolvedValue({ settings: { crm: { email_replies_to_inbox: false } } }) };
+    (h.prisma as Row).store_settings = settings;
+    await expect(h.service.receive(delivery())).resolves.toEqual({
+      status: 'accepted',
+      message_id: expect.any(Number),
+      conversation_id: 100,
+    });
+    // The setting only decides the Reply-To of new emails; the mailbox keeps receiving.
+    expect(settings.findFirst).not.toHaveBeenCalled();
+  });
+
   it('without a thread match: the conversation of the sender address', async () => {
     const h = setup({ thread_message_ids: [] });
     await expect(h.service.receive(delivery())).resolves.toMatchObject({ conversation_id: 100 });

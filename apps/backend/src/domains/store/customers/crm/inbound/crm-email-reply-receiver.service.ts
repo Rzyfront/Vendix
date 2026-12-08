@@ -109,6 +109,13 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
 
+  /**
+   * r9 H14 (plan D131): `crm.email_replies_to_inbox` only decides the
+   * Reply-To of the emails sent from now on. It is not read here on purpose:
+   * a customer answering an email sent while it was on still writes to the
+   * store's mailbox, and dropping that reply would lose it (nobody else
+   * receives it).
+   */
   async receive(delivery: CrmEmailReplyDelivery): Promise<CrmEmailReplyOutcome> {
     const alias = CRM_REPLY_MAILBOX_ADDRESS.exec(delivery.recipient);
     if (!alias) return { status: 'ignored' };
