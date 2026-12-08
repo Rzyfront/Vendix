@@ -686,12 +686,18 @@ function hasStoredBody(row: {
   return row.storage_status === 'stored' && !!row.html_s3_key;
 }
 
-/** Campaigns are marketing; a resend of a campaign keeps its origin key. */
+/**
+ * May be marketing, so a customer who opted out never gets it again: campaigns
+ * and flow emails (r3 H12: the store writes a flow's content, it can be a
+ * promotion). A resend keeps the origin key of the first email.
+ */
 function isMarketing(row: EmailRow): boolean {
   return (
     row.origin === 'campaign' ||
+    row.origin === 'flow' ||
     row.campaign_id !== null ||
-    row.origin_key === 'crm_campaign'
+    row.origin_key === 'crm_campaign' ||
+    row.origin_key === 'workflow_email'
   );
 }
 

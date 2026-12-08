@@ -278,7 +278,7 @@ function setup() {
     emailService as never,
     limiter as never,
   );
-  return { service, prisma, s3, emailService, limiter, html, htmlWithoutPixel };
+  return { service, prisma, s3, emailService, limiter, html, htmlWithoutPixel, messages };
 }
 
 async function readSheet(buffer: Buffer): Promise<unknown[][]> {
@@ -778,6 +778,18 @@ describe('CrmEmailsService', () => {
       as('ownerA');
       await expect(service.resend(8)).rejects.toEqual(error('CRM_EMAIL_RESEND_OPTED_OUT'));
       expect(emailService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['un correo de flujo', { origin: 'flow', origin_key: 'workflow_email', origin_name: 'Promo de cumpleaños' }],
+      ['el reenvío de un correo de flujo', { origin: 'resend', origin_key: 'workflow_email', resent_from_message_id: 1 }],
+    ])('r3 H12: %s a un cliente que se dio de baja: rechazo (un flujo puede ser de marketing)', async (_label, extra) => {
+      const { service, emailService, messages } = setup();
+      messages.push(email(44, 100, STORE_A, extra));
+      as('ownerA');
+      await expect(service.resend(44)).rejects.toEqual(error('CRM_EMAIL_RESEND_OPTED_OUT'));
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+      expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
     });
 
     it('transaccional al mismo cliente dado de baja de marketing: se reenvía', async () => {
