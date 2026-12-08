@@ -91,6 +91,24 @@ describe('WhatsappTemplateEditorModalComponent', () => {
     });
   });
 
+  it('QUI-1199 · E-W4 · tope de 10 variables: no inserta la 11, avisa y no guarda un borrador que lo supera', async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => `dato {{${i + 1}}}`).join(', ');
+    const cmp = setup(row());
+    cmp['setBodyText'](`Hola ${ten} fin.`);
+    lastFixture.detectChanges();
+    expect(cmp['variableRows']().length).toBe(10);
+    cmp['insertVariable']();
+    expect(cmp['bodyText']()).not.toContain('{{11}}');
+    expect(lastFixture.nativeElement.textContent).toContain('Máximo 10 variables en el cuerpo');
+
+    cmp['setBodyText'](`Hola ${ten}, y {{11}} fin.`);
+    await cmp['saveDraft']();
+    expect(api.update).not.toHaveBeenCalled();
+    lastFixture.detectChanges();
+    expect(lastFixture.nativeElement.textContent).toContain('El cuerpo admite hasta 10 variables; tiene 11.');
+    expect(cmp['variableRows']().length).toBe(10);
+  });
+
   it('accepts the old string[] shape', () => {
     const cmp = setup(row({ variable_bindings: ['{first_name}'] as any }));
     expect(cmp['bindingAt'](0)).toBe('customer.first_name');

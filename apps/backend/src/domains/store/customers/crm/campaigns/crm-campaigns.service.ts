@@ -15,8 +15,9 @@ import { resolveCrmViewer } from '../shared/crm-access';
 import { CrmSegmentQueryService } from '../segments/crm-segment-query.service';
 import {
   waTemplateBodyVariableCount,
-  waTemplateCampaignBlocker,
+  waTemplateSendBlocker,
 } from '../templates/whatsapp-templates';
+import { waTemplateStoredFiles } from '../../../template-flows/carousel-media';
 import {
   CampaignAudience,
   CampaignChannel,
@@ -983,10 +984,12 @@ export class CrmCampaignsService {
     if (!usable) {
       throw invalid('La plantilla debe estar aprobada en Meta y ser de categoría MARKETING.');
     }
-    const media = (usable.header_media ?? null) as { s3_key?: string } | null;
-    const blocker = waTemplateCampaignBlocker(usable.components, {
-      hasMediaFile: !!media?.s3_key,
-    });
+    // Same reading of the stored files as the dispatcher, so a carousel the
+    // dispatcher would send is not refused here (QUI-1199 · E-W1).
+    const blocker = waTemplateSendBlocker(
+      usable.components,
+      waTemplateStoredFiles(usable.header_media),
+    );
     if (blocker) throw invalid(`Esta plantilla no se puede usar en campañas. ${blocker}`);
     const expected = countTemplateVariables(usable.components);
     if (expected !== null && expected !== content.template_variables.length) {

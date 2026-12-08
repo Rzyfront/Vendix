@@ -246,6 +246,28 @@ describe('WhatsappTemplatesService', () => {
     });
   });
 
+  describe('QUI-1199 · E-W4 · tope de variables del cuerpo', () => {
+    const body = (n: number) =>
+      `Hola ${Array.from({ length: n }, (_, i) => `dato {{${i + 1}}}`).join(', ')} fin.`;
+    const save = (n: number) => ({
+      design: design({ body: { text: body(n), examples: Array.from({ length: n }, () => 'x') } }),
+      variable_bindings: { body: Array.from({ length: n }, () => '') },
+    });
+
+    it('guarda un borrador con 10 variables', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(null); // no name clash
+      await expect(asStore(() => service.create(save(10) as never))).resolves.toBeDefined();
+    });
+
+    it('rechaza un borrador con 11 variables con un mensaje claro', async () => {
+      const { service, templates } = setup();
+      const error = await failure(asStore(() => service.create(save(11) as never)));
+      expect(error.message).toBe('El cuerpo admite hasta 10 variables; tiene 11.');
+      expect(templates.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('update', () => {
     it('refuses to edit an APPROVED template', async () => {
       const { service, templates } = setup();
@@ -610,6 +632,71 @@ describe('WhatsappTemplatesService', () => {
         variable_bindings: [],
         social_channel_id: 5,
       });
+    });
+  });
+
+  describe('QUI-1199 · E-W3 · sync no pisa una edición local sin reenviar', () => {
+    const remote = (status: string) => ({
+      id: 'm1',
+      name: 'promo_verano',
+      language: 'es',
+      category: 'MARKETING',
+      status,
+      rejected_reason: 'INVALID_FORMAT',
+      components: [{ type: 'BODY', text: 'Texto que Meta rechazó' }],
+    });
+    const local = (updatedAt: string, syncedAt: string | null) => ({
+      id: 1,
+      name: 'promo_verano',
+      language: 'es',
+      status: 'REJECTED',
+      meta_template_id: 'm1',
+      updated_at: new Date(updatedAt),
+      synced_at: syncedAt ? new Date(syncedAt) : null,
+      submitted_at: new Date('2026-12-08T08:00:00Z'),
+    });
+
+    it('una rechazada editada después del último sync conserva sus componentes y categoría; el estado sí se actualiza', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([local('2026-12-08T10:00:00Z', '2026-12-08T09:00:00Z')]);
+      graph.list.mockResolvedValue([remote('PAUSED')]);
+      const result = await asStore(() => service.sync());
+      expect(result.updated).toBe(1);
+      const data = templates.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ status: 'PAUSED', meta_template_id: 'm1' });
+      expect(data).not.toHaveProperty('components');
+      expect(data).not.toHaveProperty('category');
+      // The edit stays newer than the sync, so the next sync keeps it too.
+      expect(data).not.toHaveProperty('synced_at');
+    });
+
+    it('sin edición local posterior, Meta manda como antes y la marca de edición se reinicia', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([local('2026-12-08T09:00:00Z', '2026-12-08T09:00:00Z')]);
+      graph.list.mockResolvedValue([remote('REJECTED')]);
+      await asStore(() => service.sync());
+      const data = templates.update.mock.calls[0][0].data;
+      expect(data.components).toEqual([{ type: 'BODY', text: 'Texto que Meta rechazó' }]);
+      expect(data.synced_at).toBeInstanceOf(Date);
+      expect(data.updated_at).toBe(data.synced_at);
+    });
+
+    it('una enviada desde Vendix y nunca sincronizada usa la fecha de envío como referencia', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([local('2026-12-08T10:00:00Z', null)]);
+      graph.list.mockResolvedValue([remote('REJECTED')]);
+      await asStore(() => service.sync());
+      expect(templates.update.mock.calls[0][0].data).not.toHaveProperty('components');
+    });
+
+    it('si Meta ya la aprobó (reenviada desde otro lado), Meta manda aunque haya edición local', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([local('2026-12-08T10:00:00Z', '2026-12-08T09:00:00Z')]);
+      graph.list.mockResolvedValue([remote('APPROVED')]);
+      await asStore(() => service.sync());
+      const data = templates.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ status: 'APPROVED' });
+      expect(data.components).toEqual([{ type: 'BODY', text: 'Texto que Meta rechazó' }]);
     });
   });
 

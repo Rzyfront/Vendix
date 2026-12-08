@@ -67,8 +67,7 @@ type TemplateRecord = Prisma.crm_message_templatesGetPayload<{
 }>;
 
 /** Fields a draft save must get right; the rest is checked on submit. */
-const DRAFT_FIELDS = ['name', 'language', 'category', 'format'];
-const MAX_BINDINGS = 10;
+const DRAFT_FIELDS = ['name', 'language', 'category', 'format', 'body.variables'];
 const STORED_CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'];
 /** Preview link of a media header (the sender signs its own, longer one). */
 const MEDIA_PREVIEW_TTL_SECONDS = 60 * 60;
@@ -345,6 +344,9 @@ export class WhatsappTemplatesService {
         language: true,
         status: true,
         meta_template_id: true,
+        updated_at: true,
+        synced_at: true,
+        submitted_at: true,
       },
     });
     // Typed on purpose: inferring the Map from `existing.map` gives `{}` values.
@@ -369,12 +371,28 @@ export class WhatsappTemplatesService {
         rejection_reason:
           status === 'REJECTED' && reason && reason !== 'NONE' ? reason : null,
         synced_at: now,
+        // Same instant as `synced_at`: a later local edit is what makes
+        // `updated_at` newer (see `hasUnsentEdit`).
+        updated_at: now,
       };
       const local = byKey.get(`${item.name}|${item.language}`);
       if (local && local.status === 'DRAFT' && local.meta_template_id === null) {
         // A local draft that was never sent shares its name with a template
         // made in Meta: keep the draft (its content would be lost), report it.
         conflicts++;
+      } else if (local && hasUnsentEdit(local, status)) {
+        // QUI-1199 · E-W3: a rejected/paused template edited here and not
+        // resubmitted keeps its content; only Meta's status moves. Without
+        // `synced_at` the edit stays newer, so the next sync keeps it too.
+        await this.prisma.crm_message_templates.update({
+          where: { id: local.id },
+          data: {
+            meta_template_id: data.meta_template_id,
+            status: data.status,
+            rejection_reason: data.rejection_reason,
+          },
+        });
+        updated++;
       } else if (local) {
         await this.prisma.crm_message_templates.update({
           where: { id: local.id },
@@ -626,10 +644,10 @@ export class WhatsappTemplatesService {
     ];
     if (
       !shapeOk ||
-      bindings.body.length > MAX_BINDINGS ||
+      bindings.body.length > WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX ||
       bindings.buttons.length > WA_TEMPLATE_LIMITS.BUTTONS_MAX ||
       cards.length > S.CAROUSEL_CARDS_MAX ||
-      cards.some((card) => card.body.length > MAX_BINDINGS || card.buttons.length > S.CARD_BUTTONS_MAX) ||
+      cards.some((card) => card.body.length > WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX || card.buttons.length > S.CARD_BUTTONS_MAX) ||
       all.some((token) => token !== '' && !waTemplateToken(token))
     ) {
       issues.push({
@@ -936,4 +954,30 @@ function storedMedia(raw: unknown): StoredHeaderMedia | null {
   const format = str(value?.format).toUpperCase() as MediaFormat;
   if (!key || !MEDIA_FORMATS.includes(format)) return null;
   return { format, s3_key: key, filename: str(value?.filename) || null };
+}
+
+/**
+ * QUI-1199 · E-W3 · The local row holds an edit Meta has not received: it was
+ * sent before, both sides still allow editing (Meta did not approve another
+ * version meanwhile) and it changed after the last sync (or, never synced,
+ * after it was submitted from Vendix).
+ */
+function hasUnsentEdit(
+  local: {
+    status: string;
+    meta_template_id: string | null;
+    updated_at: Date;
+    synced_at: Date | null;
+    submitted_at: Date | null;
+  },
+  remoteStatus: WaTemplateStatus,
+): boolean {
+  const reference = local.synced_at ?? local.submitted_at;
+  return (
+    local.meta_template_id !== null &&
+    WA_TEMPLATE_EDITABLE_STATUSES.includes(local.status as WaTemplateStatus) &&
+    WA_TEMPLATE_EDITABLE_STATUSES.includes(remoteStatus) &&
+    !!reference &&
+    local.updated_at.getTime() > reference.getTime()
+  );
 }

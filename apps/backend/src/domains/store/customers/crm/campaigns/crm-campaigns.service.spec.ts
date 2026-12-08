@@ -317,6 +317,39 @@ describe('CrmCampaignsService', () => {
       expect(ok.template_verified).toBe(true);
     });
 
+    it('QUI-1199 · E-W1 · acepta un carrusel con el archivo de cada tarjeta y rechaza el que tiene una sin archivo', async () => {
+      const card = (n: number) => ({
+        components: [
+          { type: 'HEADER', format: 'IMAGE', example: { header_handle: [`h${n}`] } },
+          { type: 'BODY', text: `Tarjeta ${n}` },
+          { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Lo quiero' }] },
+        ],
+      });
+      const components = [
+        { type: 'BODY', text: 'Hola {{1}}, mira esto' },
+        { type: 'CAROUSEL', cards: [card(1), card(2)] },
+      ];
+      const carousel = (keys: string[]) =>
+        setup({
+          templates: [
+            {
+              status: 'APPROVED',
+              category: 'MARKETING',
+              components,
+              header_media: { format: 'IMAGE', cards: keys.map((s3_key) => ({ s3_key, filename: null })) },
+            },
+          ],
+        });
+      const estimate = (service: ReturnType<typeof setup>['service']) =>
+        service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'catalogo', language: 'es', variables: ['{first_name}'] } });
+
+      const complete = carousel(['c1.jpg', 'c2.jpg']);
+      await expect(asStore(() => estimate(complete.service))).resolves.toMatchObject({ template_verified: true });
+
+      const missing = carousel(['c1.jpg', '']);
+      await expect(errorCode(asStore(() => estimate(missing.service)))).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
     it('accepts catalog tokens of the customer and the store, not data a campaign lacks', async () => {
       const components = [{ type: 'BODY', text: 'Hola {{ 1 }}, te escribe {{2}}' }];
       const { service } = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components }] });

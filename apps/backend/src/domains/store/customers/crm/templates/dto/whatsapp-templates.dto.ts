@@ -6,13 +6,15 @@ import {
   IsString,
   MaxLength,
   Validate,
+  ValidationArguments,
   ValidatorConstraint,
   ValidatorConstraintInterface,
 } from 'class-validator';
-import { WaTemplateBindings, WaTemplateDesign } from '../whatsapp-templates';
+import { WA_TEMPLATE_LIMITS, WaTemplateBindings, WaTemplateDesign } from '../whatsapp-templates';
 
 const MAX_TOKEN_LENGTH = 60;
-const MAX_LIST = 10;
+/** Body variables, buttons and cards: none of Meta's lists exceeds it. */
+const MAX_LIST = WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX;
 
 const isTokenList = (value: unknown): boolean =>
   Array.isArray(value) &&
@@ -56,7 +58,12 @@ class BindingsShape implements ValidatorConstraintInterface {
     );
   }
 
-  defaultMessage(): string {
+  defaultMessage(args?: ValidationArguments): string {
+    const value = args?.value as Record<string, unknown> | unknown[] | null | undefined;
+    const body = Array.isArray(value) ? value : (value as Record<string, unknown> | null)?.body;
+    if (Array.isArray(body) && body.length > MAX_LIST) {
+      return `El cuerpo admite hasta ${MAX_LIST} variables; tiene ${body.length}.`;
+    }
     return 'Una variable solo puede ser un dato del negocio o texto fijo.';
   }
 }

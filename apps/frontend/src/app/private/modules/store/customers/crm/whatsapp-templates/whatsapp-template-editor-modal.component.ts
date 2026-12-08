@@ -383,7 +383,7 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                 label="Cuerpo del mensaje"
                 [rows]="6"
                 [readonly]="readOnly()"
-                [error]="fieldError('body.text')"
+                [error]="fieldError('body.text') ?? fieldError('body.variables')"
                 [placeholder]="bodyPlaceholder"
                 [ngModel]="bodyText()"
                 (ngModelChange)="setBodyText($event)"
@@ -393,10 +393,18 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
                   {{ bodyText().length }} / {{ bodyMax() }} caracteres
                 </span>
                 @if (!readOnly()) {
-                  <app-button variant="outline" size="sm" (clicked)="insertVariable()">
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [disabled]="bodyVariablesFull()"
+                    (clicked)="insertVariable()"
+                  >
                     <app-icon name="plus" [size]="14" slot="icon"></app-icon>
                     Insertar variable {{ nextVariableLabel() }}
                   </app-button>
+                  @if (bodyVariablesFull()) {
+                    <span class="w-full text-right">Máximo {{ bodyVariablesMax }} variables en el cuerpo (límite de Meta).</span>
+                  }
                 }
               </div>
             </div>
@@ -795,8 +803,16 @@ export class WhatsappTemplateEditorModalComponent {
   }));
 
   protected readonly headerHasVariable = computed(() => waTemplateVariables(this.headerText()).length > 0);
+  /** Meta's body variable limit, the same one the API enforces (QUI-1199 · E-W4). */
+  protected readonly bodyVariablesMax = WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX;
+  protected readonly bodyVariablesFull = computed(
+    () => waTemplateBodyVariableCount(this.bodyText()) >= this.bodyVariablesMax,
+  );
   protected readonly variableRows = computed(() =>
-    Array.from({ length: Math.min(waTemplateBodyVariableCount(this.bodyText()), 50) }, (_, i) => i),
+    Array.from(
+      { length: Math.min(waTemplateBodyVariableCount(this.bodyText()), this.bodyVariablesMax) },
+      (_, i) => i,
+    ),
   );
   protected readonly nextVariableLabel = computed(
     () => `{{${waTemplateBodyVariableCount(this.bodyText()) + 1}}}`,
@@ -1020,6 +1036,7 @@ export class WhatsappTemplateEditorModalComponent {
 
   /** Appends the next `{{n}}` to the body (the caret position is not tracked). */
   protected insertVariable(): void {
+    if (this.bodyVariablesFull()) return;
     const next = waTemplateBodyVariableCount(this.bodyText()) + 1;
     this.bodyText.update((text) => `${text}${text && !/\s$/.test(text) ? ' ' : ''}{{${next}}}`);
     this.touch('body.text');
@@ -1090,6 +1107,8 @@ export class WhatsappTemplateEditorModalComponent {
   protected async saveDraft(): Promise<void> {
     if (this.busy() || !this.name().trim()) return;
     this.attempted.set(true);
+    // Same rule the API applies to a draft: more variables than Meta admits.
+    if (this.issues().some((issue) => issue.field === 'body.variables')) return;
     this.busy.set('save');
     this.error.set(null);
     this.serverIssues.set([]);
