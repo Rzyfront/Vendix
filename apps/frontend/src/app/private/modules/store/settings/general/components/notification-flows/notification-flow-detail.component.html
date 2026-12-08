@@ -124,6 +124,7 @@
             <app-button
               variant="outline"
               size="sm"
+              [disabled]="emailTemplateValue() === 0 && !f.default_email"
               [title]="emailTemplateValue() === 0 ? 'Ver el correo por defecto con datos de ejemplo' : 'Ver la plantilla con datos de ejemplo'"
               (clicked)="previewOpen.set(true)"
             >

@@ -81,6 +81,8 @@ export interface NotificationFlow {
   template_source: 'flow' | 'product';
   /** Why its email is not configurable here (Vendix mails the organization, mandatory content). */
   email_note: string | null;
+  /** Without a store template a default email goes out (false: the order messages send nothing). */
+  default_email: boolean;
   variables: NotificationFlowVariable[];
   /** Variables every template of the flow must use. */
   required_tokens: string[];

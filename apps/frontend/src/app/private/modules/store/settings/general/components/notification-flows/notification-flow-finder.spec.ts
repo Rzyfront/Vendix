@@ -25,6 +25,7 @@ function flow(overrides: Partial<NotificationFlow>): NotificationFlow {
     templates: true,
     template_source: 'flow',
     email_note: null,
+    default_email: true,
     variables: [],
     required_tokens: [],
     params: [],
