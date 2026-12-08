@@ -27,6 +27,7 @@ import {
   type TemplateChannelKey,
   type TemplateSaveOptions,
   type TemplateUse,
+  type TemplateUseKind,
 } from './core/templates.types';
 import { canAccessTemplatesChannel } from './templates-permissions.constant';
 import type { CreateStoreTemplateDto, QueryTemplatesDto } from './templates.dto';
@@ -35,6 +36,11 @@ const matches = (search: string | undefined, ...values: Array<string | null | un
   !search || values.some((value) => value?.toLowerCase().includes(search.toLowerCase()));
 
 const isLive = (uses: TemplateUse[] | undefined) => (uses ?? []).some((use) => use.active);
+
+/** Kinds of the live uses, once each: the list filters by them (P7). */
+const liveKinds = (uses: TemplateUse[] | undefined): TemplateUseKind[] => [
+  ...new Set((uses ?? []).filter((use) => use.active).map((use) => use.kind)),
+];
 
 /**
  * QUI-1199 (D2) · Configuración → Plantillas. One API over the three existing
@@ -218,6 +224,7 @@ export class TemplatesService {
         is_shared: template.is_shared,
         editable: this.print.canEditLibraryTemplate(template, storeId),
         in_use: isLive(uses.get(template.id)),
+        use_kinds: liveKinds(uses.get(template.id)),
         author: template.author
           ? [template.author.first_name, template.author.last_name].filter(Boolean).join(' ')
           : null,
@@ -234,6 +241,7 @@ export class TemplatesService {
       ...row,
       ref: String(row.id),
       in_use: isLive(uses.get(row.id)),
+      use_kinds: liveKinds(uses.get(row.id)),
     }));
   }
 
@@ -244,6 +252,7 @@ export class TemplatesService {
       ...row,
       ref: String(row.id),
       in_use: isLive(uses.get(row.id)),
+      use_kinds: liveKinds(uses.get(row.id)),
     }));
   }
 

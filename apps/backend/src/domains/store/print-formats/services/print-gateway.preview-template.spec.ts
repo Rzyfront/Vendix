@@ -1,0 +1,109 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { PrintGatewayService } from './print-gateway.service';
+import { FiscalInvoicePdfRenderService } from './fiscal-invoice-pdf-render.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
+import { PrintLayoutComposerService } from './print-layout-composer.service';
+import { PrintFiscalValidatorService } from './print-fiscal-validator.service';
+import { PrintFormatDefinition } from '../interfaces/print-format.interface';
+
+/**
+ * QUI-1199 (P7) · Vista previa de una plantilla de la biblioteca en el listado
+ * de Plantillas. Debe pintarse con el MISMO motor (`compose`) y la misma base
+ * que el render usaría si la plantilla se asignara al formato, y nunca abrir
+ * una plantilla de otra organización o de otra tienda.
+ */
+describe('PrintGatewayService.preview — plantilla de la biblioteca', () => {
+  const definition = (id: string): PrintFormatDefinition => ({
+    paper: { format: '80mm', width_mm: 80, is_roll: true, margin_mm: 2, copies: 1 },
+    sections: [{ id, type: 'custom', order: 1, visible: true } as never],
+  });
+
+  const library = [
+    { id: 21, organization_id: 7, store_id: null, is_system: false, format_type: 'pos_sale_ticket' },
+    { id: 22, organization_id: 7, store_id: 10, is_system: false, format_type: 'pos_sale_ticket' },
+    { id: 23, organization_id: 7, store_id: 99, is_system: false, format_type: 'pos_sale_ticket' },
+    { id: 24, organization_id: 8, store_id: null, is_system: false, format_type: 'pos_sale_ticket' },
+    { id: 25, organization_id: 7, store_id: null, is_system: false, format_type: 'quotation' },
+  ];
+
+  type Owner = { is_system?: boolean; organization_id?: number; OR?: { store_id: number | null }[] };
+
+  function findTemplate({ where }: { where: Record<string, unknown> }) {
+    const owners = (where.OR ?? []) as Owner[];
+    const found = library.find(
+      (t) =>
+        t.id === where.id &&
+        t.format_type === where.format_type &&
+        owners.some(
+          (o) =>
+            (o.is_system === true && t.is_system) ||
+            (o.organization_id === t.organization_id &&
+              (o.OR ?? []).some((s) => s.store_id === t.store_id)),
+        ),
+    );
+    return Promise.resolve(found ? { definition: definition(`lib-${found.id}`) } : null);
+  }
+
+  async function build() {
+    const compose = jest.fn().mockReturnValue('<html>ticket</html>');
+    const prisma = {
+      stores: { findFirst: jest.fn().mockResolvedValue({ organization_id: 7 }) },
+      store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
+      print_templates: { findFirst: jest.fn().mockImplementation(findTemplate) },
+    };
+    const provider = { getSampleData: jest.fn().mockResolvedValue({ document: {} }) };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        PrintGatewayService,
+        { provide: StorePrismaService, useValue: prisma },
+        { provide: DocumentDataProviderRegistry, useValue: { getProvider: () => provider } },
+        { provide: PrintLayoutComposerService, useValue: { compose } },
+        { provide: PrintFiscalValidatorService, useValue: { assertFiscalCompliance: jest.fn() } },
+        { provide: FiscalInvoicePdfRenderService, useValue: { renderBuffer: jest.fn() } },
+      ],
+    }).compile();
+    const service = module.get(PrintGatewayService);
+    const effective = jest
+      .spyOn(service, 'resolveEffectiveConfig')
+      .mockResolvedValue({ definition: definition('de-la-tienda') } as never);
+    return { service, compose, effective };
+  }
+
+  it('sin plantilla sigue previsualizando lo que imprime la tienda', async () => {
+    const { service, compose, effective } = await build();
+
+    const result = await service.preview(10, 'pos_sale_ticket');
+
+    expect(effective).toHaveBeenCalledWith(10, 'pos_sale_ticket');
+    expect(compose.mock.calls[0][0].sections[0].id).toBe('de-la-tienda');
+    expect(result.html).toBe('<html>ticket</html>');
+  });
+
+  it.each([
+    [21, 'de la organización'],
+    [22, 'de la propia tienda'],
+  ])('pinta la plantilla %s (%s) con el mismo compositor', async (templateId) => {
+    const { service, compose, effective } = await build();
+
+    const result = await service.preview(10, 'pos_sale_ticket', undefined, undefined, undefined, templateId);
+
+    expect(effective).not.toHaveBeenCalled();
+    expect(compose).toHaveBeenCalledTimes(1);
+    expect(result.definition.sections[0].id).toBe(`lib-${templateId}`);
+    expect(result.width_mm).toBe(80);
+  });
+
+  it.each([
+    [23, 'de otra tienda'],
+    [24, 'de otra organización'],
+    [25, 'de otro formato'],
+  ])('responde 404 con la plantilla %s (%s) y no pinta nada', async (templateId) => {
+    const { service, compose } = await build();
+
+    await expect(
+      service.preview(10, 'pos_sale_ticket', undefined, undefined, undefined, templateId),
+    ).rejects.toMatchObject({ errorCode: 'PRINT_TEMPLATE_NOT_FOUND_001' });
+    expect(compose).not.toHaveBeenCalled();
+  });
+});

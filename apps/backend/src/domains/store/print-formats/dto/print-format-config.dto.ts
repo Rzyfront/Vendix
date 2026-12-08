@@ -1,4 +1,4 @@
-import { IsBoolean, IsEnum, IsOptional, IsObject, ValidateNested, IsNumber } from 'class-validator';
+import { IsBoolean, IsEnum, IsInt, IsOptional, IsObject, ValidateNested, IsNumber, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { print_format_type_enum } from '@prisma/client';
 
@@ -32,4 +32,13 @@ export class PrintPreviewRequestDto {
   @IsOptional()
   @IsEnum(['dummy', 'tokenized', 'real'])
   render_mode?: 'dummy' | 'tokenized' | 'real';
+
+  /**
+   * QUI-1199 (P7): previews a library or store template as the format would
+   * print it once assigned (same base as the render, `resolveBaseDefinition`).
+   */
+  @IsOptional()
+  @IsInt({ message: 'La plantilla a previsualizar debe ser un número entero.' })
+  @Min(1, { message: 'La plantilla a previsualizar debe ser un número entero.' })
+  template_id?: number;
 }

@@ -318,8 +318,8 @@ export class PrintGatewayService {
     // El riel que este endpoint reemplaza (`DispatchNotePdfService.generatePdf`
     // llamado directo desde el controller) NUNCA consultó este flag; en
     // cambio, `is_active` SÍ es un toggle real y alcanzable por el comerciante
-    // hoy (`print-formats-hub.component.ts` — "Activar todos / Desactivar
-    // todos" opera sobre el mismo campo). Una tienda que hubiera desactivado
+    // hoy (Configuración → Plantillas, `print-templates-list.page.ts` —
+    // «Activar / Desactivar» opera sobre el mismo campo). Una tienda que hubiera desactivado
     // "Remisión" en el Hub (por la razón que fuera: nunca usó el render HTML
     // de ese formato, o lo apagó en un "Desactivar todos" masivo) descargaba
     // su PDF de remisión sin problema hasta hoy porque ese riel nunca miraba
@@ -500,6 +500,16 @@ export class PrintGatewayService {
       );
     }
     return systemTemplate.definition as unknown as PrintFormatDefinition;
+  }
+
+  private async assignableTemplateDefinition(
+    storeId: number,
+    formatType: print_format_type_enum,
+    templateId: number,
+  ): Promise<PrintFormatDefinition> {
+    const definition = await this.resolveOwnedTemplate(storeId, formatType, templateId);
+    if (!definition) throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
+    return definition as PrintFormatDefinition;
   }
 
   /**
@@ -687,9 +697,15 @@ export class PrintGatewayService {
     overrides?: Record<string, any>,
     sampleDocId?: number,
     renderMode?: 'dummy' | 'tokenized' | 'real',
+    templateId?: number,
   ): Promise<PreviewResult> {
-    const effective = await this.resolveEffectiveConfig(storeId, formatType);
-    const previewDef = overrides ? this.mergeDefinition(effective.definition, overrides) : effective.definition;
+    // QUI-1199 (P7): with `templateId` the base is that template, exactly what
+    // the format would print once it is assigned; it must be assignable by
+    // this store (system, its organization or its own) and of this format.
+    const base = templateId
+      ? await this.assignableTemplateDefinition(storeId, formatType, templateId)
+      : (await this.resolveEffectiveConfig(storeId, formatType)).definition;
+    const previewDef = overrides ? this.mergeDefinition(base, overrides) : base;
 
     // El borrador fusionado pasa por el mismo normalize + AJV que el guardado,
     // pero sólo bloquea errores del papel (geometría): un borrador a medio

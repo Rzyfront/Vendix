@@ -99,7 +99,17 @@ function build() {
       new Map([[3, [{ kind: 'print_format', ref: '11:pos_sale_ticket', label: 'x', active: true }]]]),
     ),
     emailUses: jest.fn().mockResolvedValue(
-      new Map([[5, [{ kind: 'automatic_email', ref: 'service_reminder', label: 'y', active: true }]]]),
+      new Map([
+        [
+          5,
+          [
+            { kind: 'automatic_email', ref: 'service_reminder', label: 'y', active: true },
+            { kind: 'automatic_email', ref: 'customer_updated', label: 'z', active: true },
+            // A campaign already sent does not make it «in use» nor counts as a use kind.
+            { kind: 'campaign', ref: '3', label: 'w', active: false },
+          ],
+        ],
+      ]),
     ),
     whatsappUses: jest.fn().mockResolvedValue(new Map()),
   };
@@ -140,10 +150,19 @@ describe('TemplatesService (QUI-1199 P5)', () => {
         ['lib:3', 'organization', false, true, 'Ticket de Venta POS'],
         ['lib:4', 'store', true, false, 'Cotización Comercial'],
       ]);
+      expect(result.print?.templates.map((t) => t.use_kinds)).toEqual([['print_format'], []]);
       expect(result.email).toEqual([
-        expect.objectContaining({ id: 5, ref: '5', in_use: true, active_uses: 1 }),
+        expect.objectContaining({
+          id: 5,
+          ref: '5',
+          in_use: true,
+          active_uses: 1,
+          use_kinds: ['automatic_email'],
+        }),
       ]);
-      expect(result.whatsapp).toEqual([expect.objectContaining({ id: 9, ref: '9', in_use: false })]);
+      expect(result.whatsapp).toEqual([
+        expect.objectContaining({ id: 9, ref: '9', in_use: false, use_kinds: [] }),
+      ]);
     });
 
     it('un permiso viejo abre solo su canal (nadie ve más que antes)', async () => {

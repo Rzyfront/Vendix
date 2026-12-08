@@ -160,6 +160,7 @@ export class PrintFormatsController {
       dto.overrides,
       dto.sample_document_id,
       dto.render_mode,
+      dto.template_id,
     );
     return this.responseService.success(preview);
   }
