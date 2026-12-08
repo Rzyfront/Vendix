@@ -26,6 +26,17 @@ import type {
 const TAG = /\{\{(\{?)([^{}]*)\}?\}\}/g;
 const PATH = /^[@a-zA-Z0-9_.]+$/;
 const HELPER = /^(money|date|upper|lower|raw)\s+(\S+)$/;
+/**
+ * Paths that hold HTML-safe content by design (the system builds it: it is not
+ * typed by a customer), the only ones `{{{path}}}` and `{{raw path}}` accept
+ * (r1 H14, D96). Any other path would print unescaped data.
+ */
+export const SAFE_HTML_PRINT_PATHS: ReadonlySet<string> = new Set(['fiscal.qr_code_png_base64']);
+
+export function unescapedVariableMessage(key: string): string {
+  return `La variable «${key}» no se puede imprimir sin escapar: escríbela como {{${key}}}.`;
+}
+
 const ROW_SELF = new Set(['this', 'item', '@index', '@number']);
 
 const CHANNEL_NOUN: Record<TemplateVariableChannel, string> = {
@@ -54,6 +65,8 @@ interface PrintScope {
 }
 
 interface PrintIndex {
+  /** Roots of `custom_variables.<root>` the format's provider fills. */
+  customRoots: Set<string>;
   values: Set<string>;
   lists: Set<string>;
   rows: Map<string, Set<string>>;
@@ -63,7 +76,11 @@ function indexPrintCatalog(catalog: TemplateVariableCatalog): PrintIndex {
   const values = new Set<string>();
   const lists = new Set<string>();
   const rows = new Map<string, Set<string>>();
+  const customRoots = new Set<string>();
   for (const variable of catalog.groups.flatMap((group) => group.variables)) {
+    if (variable.key.startsWith(PRINT_FORMAT_DATA_PREFIX)) {
+      customRoots.add(customRootOf(variable.key));
+    }
     if (variable.collection) {
       const fields = rows.get(variable.collection) ?? new Set<string>();
       fields.add(variable.key);
@@ -74,16 +91,24 @@ function indexPrintCatalog(catalog: TemplateVariableCatalog): PrintIndex {
       values.add(variable.key);
     }
   }
-  return { values, lists, rows };
+  return { customRoots, values, lists, rows };
+}
+
+/** `custom_variables.stops[0].x` and `custom_variables.stops.length` -> `stops`. */
+function customRootOf(path: string): string {
+  return path.slice(PRINT_FORMAT_DATA_PREFIX.length).split(/[.[]/)[0];
 }
 
 /**
- * `custom_variables.*` is the free bag of each provider (D33): its paths are
- * accepted even when the catalog does not list them, as the renderer does.
+ * `custom_variables.*` is the free bag of each provider, but a root the
+ * provider never fills prints empty (r1 H13, D96): only the roots the format's
+ * catalog lists are accepted (everything below a known root is the provider's).
  */
 function isGlobalPrintPath(index: PrintIndex, path: string): boolean {
   if (index.values.has(path) || index.lists.has(path)) return true;
-  if (path.startsWith(PRINT_FORMAT_DATA_PREFIX) && path.length > PRINT_FORMAT_DATA_PREFIX.length) return true;
+  if (path.startsWith(PRINT_FORMAT_DATA_PREFIX) && path.length > PRINT_FORMAT_DATA_PREFIX.length) {
+    return index.customRoots.has(customRootOf(path));
+  }
   const lengthOf = /^(.+)\.length$/.exec(path);
   return Boolean(lengthOf && index.lists.has(lengthOf[1]));
 }
@@ -118,10 +143,10 @@ export function findInvalidPrintVariables(
   const index = indexPrintCatalog(catalog);
   const issues: TemplateVariableIssue[] = [];
   const scopes: PrintScope[] = [];
-  const check = (path: string, at: number) => {
-    if (!PATH.test(path) || !isPrintPathInScope(index, scopes, path)) {
-      issues.push(issue(field, text, at, path, unknownVariableMessage('print', path)));
-    }
+  const check = (path: string, at: number): boolean => {
+    if (PATH.test(path) && isPrintPathInScope(index, scopes, path)) return true;
+    issues.push(issue(field, text, at, path, unknownVariableMessage('print', path)));
+    return false;
   };
 
   for (const match of text.matchAll(TAG)) {
@@ -129,7 +154,7 @@ export function findInvalidPrintVariables(
     const triple = match[1] === '{';
     const body = match[2].trim();
     if (triple) {
-      check(body, at);
+      if (check(body, at) && !SAFE_HTML_PRINT_PATHS.has(body)) issues.push(issue(field, text, at, body, unescapedVariableMessage(body)));
       continue;
     }
     if (body === 'else' || body === '/if') continue;
@@ -152,7 +177,9 @@ export function findInvalidPrintVariables(
     }
     const helper = HELPER.exec(body);
     if (helper) {
-      check(helper[2], at);
+      if (check(helper[2], at) && helper[1] === 'raw' && !SAFE_HTML_PRINT_PATHS.has(helper[2])) {
+        issues.push(issue(field, text, at, helper[2], unescapedVariableMessage(helper[2])));
+      }
       continue;
     }
     if (PATH.test(body)) {

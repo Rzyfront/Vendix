@@ -135,6 +135,17 @@ describe('PrintTemplateCompilerService', () => {
       expect(service.compile(tpl, data).compiled).toBe('[Item A][Item B]');
     });
 
+    it('D95 (r1 H11): cambio visible intencional — {{ ruta }} con espacios imprime el dato, ya no el texto literal', () => {
+      // Before QUI-1199 these tags were left in the output as written. Templates
+      // that carry them now print the value / pick the branch; declared in the PR.
+      const out = service.compile('{{ document.number }}|{{#if document.number }}SI{{/if}}|{{ upper store.name }}', {
+        document: { number: 'POS-1' },
+        store: { name: 'tienda' },
+      });
+      expect(out.compiled).toBe('POS-1|SI|TIENDA');
+      expect(out.compiled).not.toContain('{{');
+    });
+
     it('la forma compacta sigue produciendo exactamente lo mismo', () => {
       const compact = service.compile('{{store.name}}-{{money totals.grand_total}}', data);
       const spaced = service.compile('{{ store.name }}-{{ money totals.grand_total }}', data);

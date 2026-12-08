@@ -116,15 +116,6 @@ const MODEL_ENTRIES: Entry[] = [
     address: 'Calle 10 # 5-20',
     city: 'Bogotá D.C.',
   }, true),
-  ...party('store', 'organization', 'de la organización', {
-    name: 'Grupo Demo',
-    legal_name: 'Grupo Demo S.A.S.',
-    tax_id: '900.000.111-2',
-    phone: '601 555 1111',
-    email: 'contacto@grupodemo.com',
-    address: 'Carrera 7 # 71-21',
-    city: 'Bogotá D.C.',
-  }, true),
   ...party('customer', 'customer', 'del cliente', {
     name: 'María García',
     legal_name: 'María García',
@@ -264,6 +255,114 @@ const FORMAT_LISTS: Record<string, Entry[]> = {
   ],
 };
 
+/**
+ * QUI-1199 (r1 H13, D96) · Blocks of the data model that only some providers
+ * fill. A variable of a block a format's provider never fills would print
+ * empty, so the catalog of that format does not offer it (and the save rejects
+ * it). `organization.*` is not filled by any provider (only the preview's
+ * made-up sample was enriched with it), so it is not offered at all.
+ */
+type DataBlock = 'customer' | 'supplier' | 'fiscal';
+
+const FORMAT_DATA_BLOCKS: Record<string, readonly DataBlock[]> = {
+  pos_sale_ticket: ['customer'],
+  pos_electronic_invoice: ['customer', 'fiscal'],
+  sales_order_invoice: ['customer'],
+  dispatch_note: ['customer'],
+  quotation: ['customer'],
+  credit_note: ['customer', 'fiscal'],
+  purchase_order: ['supplier'],
+  transfer_note: [],
+  fiscal_electronic_invoice: ['customer', 'fiscal'],
+  fiscal_credit_note: ['customer', 'fiscal'],
+  kitchen_ticket: [],
+  dispatch_ticket: ['customer'],
+  dispatch_route: [],
+  withholding_practiced: ['customer'],
+  withholding_suffered: ['customer'],
+  withholding_employee_certificate: ['customer'],
+  cash_session_close: [],
+};
+
+/** A format that is not in the table keeps every block (never narrows what it does not know). */
+const ALL_BLOCKS: readonly DataBlock[] = ['customer', 'supplier', 'fiscal'];
+
+function blockOf(key: string): DataBlock | null {
+  if (key.startsWith('customer.')) return 'customer';
+  if (key.startsWith('supplier.')) return 'supplier';
+  if (key.startsWith('fiscal.')) return 'fiscal';
+  return null;
+}
+
+const cv = (key: string, label: string, sample: string, description?: string): Entry =>
+  entry('format', `${PRINT_FORMAT_DATA_PREFIX}${key}`, label, sample, description);
+
+const WITHHOLDING_COMMON: Entry[] = [
+  cv('role', 'Papel de la retención', 'practiced'),
+  cv('concept_name', 'Concepto de la retención', 'Retención en la fuente'),
+  cv('withholding_type', 'Tipo de retención', 'retefuente'),
+  cv('uvt_value_used', 'Valor de la UVT usado', '47065'),
+  cv('year', 'Año gravable', '2026'),
+];
+
+/**
+ * `custom_variables.*` is the free bag each provider fills with its own data;
+ * the catalog of a format lists the roots its provider really sets (the ones
+ * its `getAvailableTokens` does not already declare). The validator accepts a
+ * `custom_variables.<root>…` path only when its root is in the catalog.
+ */
+const FORMAT_CUSTOM_VARIABLES: Record<string, Entry[]> = {
+  pos_sale_ticket: [
+    cv('refunds.totals.refunded_amount_formatted', 'Total devuelto', '$20.000'),
+    cv('credit.total_formatted', 'Total de la venta a crédito', '$87.500'),
+  ],
+  sales_order_invoice: [cv('refunds.totals.refunded_amount_formatted', 'Total devuelto', '$20.000')],
+  quotation: [cv('contract_presentation.grand_total_formatted', 'Total pactado en el contrato', '$87.500')],
+  kitchen_ticket: [
+    cv('kds_name', 'Pantalla de cocina', 'Cocina caliente'),
+    cv('kds_station_type', 'Código de la estación', 'hot'),
+    cv('daily_number', 'Turno del día', '27'),
+    cv('business_date', 'Fecha de negocio', '2026-12-08'),
+    cv('ready_at', 'Hora en que quedó listo', '2026-12-08T14:40:00.000Z'),
+    cv('table_zone', 'Zona de la mesa', 'Terraza'),
+    cv('order_number', 'Número de la orden', 'ORD-1002'),
+    cv('guests_count', 'Comensales', '4'),
+  ],
+  transfer_note: [
+    cv('origin_location_code', 'Código de la bodega de origen', 'BOD-01'),
+    cv('destination_location_code', 'Código de la bodega de destino', 'BOD-02'),
+    cv('completed_date', 'Fecha en que se completó', '2026-12-08T14:40:00.000Z'),
+    cv('approval_status', 'Estado de aprobación', 'Aprobado'),
+  ],
+  dispatch_route: [
+    cv('vehicle_description', 'Vehículo', 'Camión Furgón'),
+    cv('origin_location', 'Bodega de origen', 'Bodega Central'),
+    cv('planned_date', 'Fecha planeada (técnica)', '2026-12-08T08:00:00.000Z'),
+    cv('total_collected', 'Total recaudado', '0'),
+    cv('total_prepaid', 'Total prepagado', '0'),
+    cv('total_changes', 'Total de cambios', '0'),
+    cv('total_withholdings', 'Total de retenciones', '0'),
+    cv('total_credit', 'Total a crédito', '0'),
+  ],
+  withholding_practiced: [
+    ...WITHHOLDING_COMMON,
+    cv('related_invoice_number', 'Factura relacionada', 'FV-1002'),
+    cv('related_invoice_date', 'Fecha de la factura relacionada (técnica)', '2026-12-01T00:00:00.000Z'),
+    cv('counterparty_tax_id', 'NIT del tercero', '900.555.444-1'),
+  ],
+  withholding_suffered: [
+    ...WITHHOLDING_COMMON.map((e) => ({ ...e, sample: e.key.endsWith('.role') ? 'suffered' : e.sample })),
+    cv('related_invoice_number', 'Factura relacionada', 'FV-1002'),
+    cv('related_invoice_date', 'Fecha de la factura relacionada (técnica)', '2026-12-01T00:00:00.000Z'),
+    cv('counterparty_tax_id', 'NIT del tercero', '900.555.444-1'),
+  ],
+  withholding_employee_certificate: [
+    ...WITHHOLDING_COMMON,
+    cv('concept_code', 'Código del concepto', 'RETEFTE-LAB'),
+    cv('counterparty', 'Tipo de tercero', 'employee'),
+  ],
+};
+
 const ARRAY_PATH = /^(.+?)\[\]\.(.+)$/;
 
 /** Converts a provider token into a catalog entry (D12: the key is its real path). */
@@ -291,10 +390,15 @@ export function buildPrintVariableCatalog(
   providerTokens: readonly PrintTokenDefinition[] = [],
 ): TemplateVariableCatalog {
   const byId = new Map<string, Entry>();
+  const blocks = FORMAT_DATA_BLOCKS[formatType] ?? ALL_BLOCKS;
   const base = [
-    ...MODEL_ENTRIES,
-    ...(formatType === 'purchase_order' ? SUPPLIER_ENTRIES : []),
+    ...MODEL_ENTRIES.filter((item) => {
+      const block = blockOf(item.key);
+      return item.collection || !block || blocks.includes(block);
+    }),
+    ...(blocks.includes('supplier') ? SUPPLIER_ENTRIES : []),
     ...(FORMAT_LISTS[formatType] ?? []),
+    ...(FORMAT_CUSTOM_VARIABLES[formatType] ?? []),
   ];
   for (const item of base) byId.set(identity(item), { ...item });
   for (const token of providerTokens) {

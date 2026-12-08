@@ -103,7 +103,7 @@ describe('Validación de variables de impresión', () => {
   it('acepta variables simples, con espacios, triples, ayudantes y condiciones', () => {
     expect(
       invalid(
-        '{{store.name}} {{ customer.name }} {{{fiscal.qr_code_png_base64}}} {{money totals.grand_total}} ' +
+        '{{store.name}} {{ customer.name }} {{money totals.grand_total}} ' +
           '{{#if document.table_number}}Mesa {{document.table_number}}{{else}}Sin mesa{{/if}} {{#if !customer.email}}-{{/if}}',
       ),
     ).toEqual([]);
@@ -134,12 +134,76 @@ describe('Validación de variables de impresión', () => {
 
   it('las listas anidadas de una fila y las listas propias del formato aceptan sus campos', () => {
     expect(invalid('{{#each items}}{{#each modifiers}}{{this}}{{/each}}{{/each}}')).toEqual([]);
-    expect(invalid('{{#each custom_variables.stops}}{{order_number}}{{/each}}')).toEqual([]);
+    const route = buildPrintVariableCatalog('dispatch_route');
+    expect(
+      findInvalidPrintVariables(route, 'custom_template', '{{#each custom_variables.stops}}{{order_number}}{{/each}}'),
+    ).toEqual([]);
   });
 
-  it('D33: acepta los datos libres del provider (custom_variables.*) y el largo de una lista', () => {
-    expect(invalid('{{custom_variables.cash_report.cash.expected}} {{items.length}}')).toEqual([]);
+  it('D33 + r1 H13: acepta los datos libres que SU provider llena (custom_variables.*) y rechaza el resto', () => {
+    const cash = buildPrintVariableCatalog('cash_session_close', [
+      { token: '{{custom_variables.cash_report.cash.expected}}', path: 'custom_variables.cash_report.cash.expected', description: 'Efectivo esperado', example: '900.000' },
+    ]);
+    expect(
+      findInvalidPrintVariables(cash, 'custom_template', '{{custom_variables.cash_report.cash.expected}} {{items.length}}'),
+    ).toEqual([]);
     expect(invalid('{{custom_variables}}').map((issue) => issue.key)).toEqual(['custom_variables']);
+    // A typo or a root another format fills prints empty: it is rejected on save.
+    expect(invalid('{{custom_variables.courer_name}}').map((issue) => issue.key)).toEqual(['custom_variables.courer_name']);
+    expect(invalid('{{custom_variables.cash_report.cash.expected}}').map((issue) => issue.key)).toEqual([
+      'custom_variables.cash_report.cash.expected',
+    ]);
+    expect(invalid('{{custom_variables.courier_name}} {{custom_variables.refunds.totals.refunded_amount_formatted}}')).toEqual([]);
+  });
+
+  it('r1 H13 (D96): cada formato ofrece solo los bloques que su provider llena', () => {
+    const keys = (formatType: string) =>
+      buildPrintVariableCatalog(formatType)
+        .groups.flatMap((group) => group.variables)
+        .map((variable) => variable.key);
+    const has = (formatType: string, prefix: string) => keys(formatType).some((key) => key.startsWith(prefix));
+
+    expect(has('cash_session_close', 'customer.')).toBe(false);
+    expect(has('kitchen_ticket', 'customer.')).toBe(false);
+    expect(has('pos_sale_ticket', 'customer.')).toBe(true);
+    expect(has('pos_sale_ticket', 'fiscal.')).toBe(false);
+    expect(has('fiscal_electronic_invoice', 'fiscal.')).toBe(true);
+    expect(has('purchase_order', 'supplier.')).toBe(true);
+    expect(has('quotation', 'supplier.')).toBe(false);
+    for (const formatType of Object.keys({ pos_sale_ticket: 1, fiscal_electronic_invoice: 1, cash_session_close: 1 })) {
+      expect(has(formatType, 'organization.')).toBe(false);
+    }
+    expect(findInvalidPrintVariables(buildPrintVariableCatalog('cash_session_close'), 'custom_template', '{{customer.name}}')).toEqual([
+      expect.objectContaining({ key: 'customer.name' }),
+    ]);
+  });
+
+  it('r1 H14 (D96): {{{ }}} y {{raw }} solo con rutas de HTML seguro; el resto es TEMPLATE_VARIABLE_INVALID_001', () => {
+    const fiscal = buildPrintVariableCatalog('fiscal_electronic_invoice');
+    const check = (text: string) => findInvalidPrintVariables(fiscal, 'custom_template', text);
+
+    expect(check('{{{fiscal.qr_code_png_base64}}} {{raw fiscal.qr_code_png_base64}}')).toEqual([]);
+
+    const triple = check('{{{customer.name}}}');
+    expect(triple).toEqual([
+      expect.objectContaining({
+        key: 'customer.name',
+        message: 'La variable «customer.name» no se puede imprimir sin escapar: escríbela como {{customer.name}}.',
+      }),
+    ]);
+    expect(check('{{raw customer.name}}').map((issue) => issue.key)).toEqual(['customer.name']);
+    // An unknown path is reported once, as unknown.
+    expect(check('{{{orden.mala}}}').map((issue) => issue.message)).toEqual([
+      'La variable «orden.mala» no existe para este formato.',
+    ]);
+
+    let error: any;
+    try {
+      assertTemplateVariablesValid(triple);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error?.errorCode).toBe('TEMPLATE_VARIABLE_INVALID_001');
   });
 
   it('una lista inexistente o una etiqueta mal formada también se marcan', () => {
