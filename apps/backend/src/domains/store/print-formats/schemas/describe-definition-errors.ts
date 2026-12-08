@@ -28,6 +28,12 @@ function describeOne(raw: unknown): string {
       return `el ancho imprimible debe estar entre ${Number(params.min)} y ${Number(params.max)} mm para un rollo de ${Number(params.width)} mm`;
   }
 
+  if (err.keyword === 'pattern' && /\/id$/.test(path)) {
+    return 'el identificador de una sección o columna solo admite letras, números, «_» y «-»';
+  }
+  if (err.keyword === 'pattern' && /\/font_family$/.test(path)) {
+    return 'la fuente solo admite nombres de fuentes separados por comas';
+  }
   if (/^\/sections\/\d+\/order$/.test(path)) {
     return 'el orden de las secciones debe ser un número entero';
   }

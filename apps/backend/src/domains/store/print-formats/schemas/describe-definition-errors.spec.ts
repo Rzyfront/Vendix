@@ -24,6 +24,29 @@ describe('describeDefinitionErrors', () => {
     );
   });
 
+  it('r4 H14: un id de sección con HTML o una fuente con CSS se rechazan con su motivo', () => {
+    const sectionId = validatePrintFormatDefinition({
+      v: 2,
+      paper,
+      sections: [{ id: 'a"><img src=x>', type: 'custom_text', title: 'X', enabled: true, order: 1 }],
+    });
+    expect(describeDefinitionErrors(sectionId.errors)).toBe(
+      'No se puede guardar el formato: el identificador de una sección o columna solo admite letras, números, «_» y «-».',
+    );
+    const font = validatePrintFormatDefinition({ v: 2, paper, styles: { font_family: 'Arial;}</style><b>' } });
+    expect(describeDefinitionErrors(font.errors)).toBe(
+      'No se puede guardar el formato: la fuente solo admite nombres de fuentes separados por comas.',
+    );
+    expect(
+      validatePrintFormatDefinition({
+        v: 2,
+        paper,
+        styles: { font_family: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" },
+        sections: [{ id: 'sec_new_1733', type: 'custom_text', title: 'X', enabled: true, order: 1 }],
+      }).valid,
+    ).toBe(true);
+  });
+
   it('E-P6: columnas que no suman 100 %', () => {
     const { errors } = validatePrintFormatDefinition({
       v: 2,

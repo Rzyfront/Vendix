@@ -102,6 +102,20 @@ interface ComposerCreditSection {
   pending_installments: ComposerCreditPending[];
 }
 
+/**
+ * Characters a CSS font stack needs (`-apple-system, 'Segoe UI', Roboto,
+ * sans-serif`). `styles.font_family` goes inside the document `<style>`, so
+ * anything else (`;`, `{`, `<`) would let a definition write its own CSS or
+ * close the tag (QUI-1199 r4 H14): such a value falls back to the default.
+ * Same pattern as `definition-v2.schema.json`.
+ */
+export const FONT_FAMILY_PATTERN = /^[A-Za-z0-9 ,'"._-]*$/;
+
+export function safeFontFamily(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  return FONT_FAMILY_PATTERN.test(value) ? value : null;
+}
+
 @Injectable()
 export class PrintLayoutComposerService {
   constructor(private readonly compiler: PrintTemplateCompilerService) {}
@@ -285,7 +299,7 @@ export class PrintLayoutComposerService {
     tz?: string,
   ): string {
     if (section.custom_content) {
-      return `<div class="print-section section-${section.type}" data-section-id="${section.id || section.type}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
+      return `<div class="print-section section-${section.type}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
     }
 
     switch (section.type) {
@@ -628,7 +642,7 @@ export class PrintLayoutComposerService {
 
     if (isRoll) {
       return `
-        <div class="print-section section-header" data-section-id="${section.id || 'sec_header'}">
+        <div class="print-section section-header" data-section-id="${this.compiler.escapeHtml(section.id || 'sec_header')}">
           ${logo}
           ${name}
           ${legalName}
@@ -649,7 +663,7 @@ export class PrintLayoutComposerService {
     }
 
     return `
-      <div class="print-section section-header fiscal-header-container" data-section-id="${section.id || 'sec_header'}">
+      <div class="print-section section-header fiscal-header-container" data-section-id="${this.compiler.escapeHtml(section.id || 'sec_header')}">
         <div class="fiscal-header-emitter">
           ${logo}
           ${name}
@@ -970,7 +984,7 @@ export class PrintLayoutComposerService {
     const theadThs = columns
       .map(
         (col) =>
-          `<th data-column-id="${col.id}" data-element-id="col_${col.id}" style="width: ${col.width_percent}%; text-align: ${col.align}; cursor: pointer;">${this.compiler.escapeHtml(col.label)}</th>`,
+          `<th data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="width: ${col.width_percent}%; text-align: ${col.align}; cursor: pointer;">${this.compiler.escapeHtml(col.label)}</th>`,
       )
       .join('');
 
@@ -1009,7 +1023,7 @@ export class PrintLayoutComposerService {
             default:
               tokenPill = `<span class="vendix-token-pill" data-token="item.${col.key}">&#123;&#123; item.${col.key} &#125;&#125;</span>`;
           }
-          return `<td data-column-id="${col.id}" data-element-id="col_${col.id}" style="text-align: ${col.align};">${tokenPill}</td>`;
+          return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${tokenPill}</td>`;
         })
         .join('');
       tbodyRows = `<tr>${tds}</tr>`;
@@ -1064,7 +1078,7 @@ export class PrintLayoutComposerService {
                       sublines += `<br><small class="item-sub item-tax">${this.resolveTaxCode(item.tax_type)}: ${item.tax_rate}%</small>`;
                     }
                     val = `${this.compiler.escapeHtml(item.product_name)}${sublines}`;
-                    return `<td data-column-id="${col.id}" data-element-id="col_${col.id}" style="text-align: ${col.align};">${val}</td>`;
+                    return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${val}</td>`;
                   }
                   case 'variant_sku':
                     val = item.variant_sku || '';
@@ -1090,7 +1104,7 @@ export class PrintLayoutComposerService {
                     // celda vacía (`|| ''` lo borraba y parecía "dato faltante").
                     val = (item as any)[col.key] ?? '';
                 }
-                return `<td data-column-id="${col.id}" data-element-id="col_${col.id}" style="text-align: ${col.align};">${this.compiler.escapeHtml(val)}</td>`;
+                return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${this.compiler.escapeHtml(val)}</td>`;
               })
               .join('');
 
@@ -2171,17 +2185,17 @@ export class PrintLayoutComposerService {
 
     const rows = [
       tableNumber || mode === 'tokenized'
-        ? `<div class="field-row" data-element-id="f_table" data-section-id="${section.id || section.type}" data-token="document.table_number"><span class="field-label">Mesa:</span> <span class="field-val">${tableVal}</span></div>`
+        ? `<div class="field-row" data-element-id="f_table" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}" data-token="document.table_number"><span class="field-label">Mesa:</span> <span class="field-val">${tableVal}</span></div>`
         : '',
       waiterName || mode === 'tokenized'
-        ? `<div class="field-row" data-element-id="f_waiter" data-section-id="${section.id || section.type}" data-token="document.waiter_name"><span class="field-label">Mesero:</span> <span class="field-val">${waiterVal}</span></div>`
+        ? `<div class="field-row" data-element-id="f_waiter" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}" data-token="document.waiter_name"><span class="field-label">Mesero:</span> <span class="field-val">${waiterVal}</span></div>`
         : '',
     ]
       .filter((s) => s.length > 0)
       .join('');
 
     if (rows.length === 0) return '';
-    return `<div class="print-section section-table-info" data-section-id="${section.id || section.type}">${rows}</div>`;
+    return `<div class="print-section section-table-info" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${rows}</div>`;
   }
 
   /**
@@ -2189,7 +2203,7 @@ export class PrintLayoutComposerService {
    * cliente y mesero. Solo pinta las líneas con valor.
    */
   private renderKitchenTableInfo(section: any, doc: any): string {
-    const sid = section.id || section.type;
+    const sid = this.compiler.escapeHtml(section.id || section.type);
     const line = (id: string, label: string, val: unknown): string => {
       const text = val === undefined || val === null ? '' : String(val).trim();
       if (!text || text === '0') return '';
@@ -2279,7 +2293,7 @@ export class PrintLayoutComposerService {
     // segundo bloque, y usarla como encabezado dejaba el título repetido dos
     // veces y rotulaba la nota del cliente como si fuera la letra pequeña.
     // Cada bloque lleva su propia etiqueta, que es lo que el lector necesita.
-    return `<div class="print-section section-notes" data-section-id="${section.id || section.type}">${blocks.join('')}</div>`;
+    return `<div class="print-section section-notes" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${blocks.join('')}</div>`;
   }
 
   /**
@@ -2323,7 +2337,7 @@ export class PrintLayoutComposerService {
     }
 
     if (rows.length === 0) return '';
-    return `<div class="print-section section-validity" data-section-id="${section.id || section.type}">${rows.join('')}</div>`;
+    return `<div class="print-section section-validity" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${rows.join('')}</div>`;
   }
 
   private renderGenericFieldsSection(section: any, data: StandardPrintDataModel, mode: 'dummy' | 'tokenized' = 'dummy'): string {
@@ -2341,7 +2355,7 @@ export class PrintLayoutComposerService {
       })
       .join('');
 
-    return `<div class="print-section section-generic" data-section-id="${section.id || section.type}">${fieldsHtml}</div>`;
+    return `<div class="print-section section-generic" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${fieldsHtml}</div>`;
   }
 
   /**
@@ -2416,7 +2430,7 @@ export class PrintLayoutComposerService {
     // mismo fallback de siempre.
     const font = isRoll
       ? 'Arial, Helvetica, sans-serif'
-      : (styles.font_family || "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif");
+      : (safeFontFamily(styles.font_family) || "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif");
     const fontSize = styles.font_size_base_pt || (isRoll ? 9 : 10);
 
     // Geometría única (kernel puro): márgenes efectivos, @page size y ancho de

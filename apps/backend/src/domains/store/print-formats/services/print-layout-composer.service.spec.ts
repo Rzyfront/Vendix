@@ -1,4 +1,5 @@
-import { PrintLayoutComposerService } from './print-layout-composer.service';
+import { PrintLayoutComposerService, safeFontFamily } from './print-layout-composer.service';
+import { PrintTemplateCompilerService } from './print-template-compiler.service';
 
 /**
  * C.3 + C.4 — regla anti-huérfana (§5.3) y etiquetas desde la definición.
@@ -562,5 +563,36 @@ describe('PrintLayoutComposerService — style por bloque y margenes asimetricos
     expect(html).toContain('@media screen { .print-container { margin: 0 0 0 20mm; } }');
     expect(html).toContain('margin: 12mm 8mm 12mm 20mm;');
     expect(html).toContain('margin: 0 auto;');
+  });
+});
+
+describe('PrintLayoutComposerService — valores de la definición escapados (QUI-1199 r4 H14)', () => {
+  const compiler = new PrintTemplateCompilerService();
+  const service = new PrintLayoutComposerService(compiler);
+  const data: any = { store: {}, document: {}, totals: {}, items: [] };
+
+  it('el id de una sección sale escapado en el atributo y una fuente con CSS cae al valor por defecto', () => {
+    const html = service.compose(
+      {
+        v: 2,
+        paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12 },
+        styles: { font_family: 'Arial;}</style><b>x' },
+        sections: [
+          { id: 'a"><i>', type: 'custom_text', title: 'X', enabled: true, order: 1, custom_content: '<p>Hola</p>' },
+        ],
+        columns: [],
+      } as any,
+      data,
+      'dummy',
+    );
+    expect(html).toContain('data-section-id="a&quot;&gt;&lt;i&gt;"');
+    expect(html).not.toContain('</style><b>');
+    expect(html).toContain("-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif");
+  });
+
+  it('safeFontFamily acepta pilas CSS reales y rechaza lo demás', () => {
+    expect(safeFontFamily("'Courier New', Courier, monospace")).toBe("'Courier New', Courier, monospace");
+    expect(safeFontFamily('Arial; color: red')).toBeNull();
+    expect(safeFontFamily('')).toBeNull();
   });
 });
