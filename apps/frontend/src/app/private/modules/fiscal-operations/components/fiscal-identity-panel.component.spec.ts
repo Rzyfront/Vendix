@@ -4,7 +4,7 @@ import { By } from '@angular/platform-browser';
 import { ActivatedRoute } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { FiscalIdentityPanelComponent } from './fiscal-identity-panel.component';
 import {
@@ -255,5 +255,227 @@ describe('FiscalIdentityPanelComponent — periodicidad de IVA y calendario', ()
 
     expect(previewSpy).not.toHaveBeenCalled();
     expect(patchSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * fiscal-ux-panel S5/S6 — lo guardado se ve al abrir, guardar → recargar se
+ * ve igual, y los estados vacío / error / descartar.
+ */
+describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
+  const SAVED = {
+    nit: '900123459',
+    nit_dv: computeNitDv('900123459') ?? '',
+    nit_type: 'NIT',
+    legal_name: 'Comercio de prueba S.A.S.',
+    person_type: 'JURIDICA',
+    tax_regime: 'COMUN',
+    fiscal_address: 'Calle 1 # 2-3',
+    country: 'CO',
+    department: 'Bogotá D.C.',
+    city: 'Bogotá',
+    municipality_code: '11001',
+    tax_responsibilities: ['O-48', 'O-14', 'R-99-PN'],
+    vat_periodicity: 'bimonthly',
+  };
+
+  let getSpy: jasmine.Spy;
+  let patchSpy: jasmine.Spy;
+
+  function configure(scope: 'store' | 'organization', getImpl: () => unknown) {
+    getSpy = jasmine.createSpy('get').and.callFake(getImpl);
+    patchSpy = jasmine.createSpy('patch').and.returnValue(of({ fiscal_data: {} }));
+    TestBed.configureTestingModule({
+      imports: [FiscalIdentityPanelComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: ActivatedRoute,
+          useValue: { pathFromRoot: [{ snapshot: { data: { fiscalApiScope: scope } } }] },
+        },
+        {
+          provide: FiscalOperationsService,
+          useValue: {
+            getResponsibilitiesCatalog: () =>
+              of({ success: true, data: { version: 1, responsibilities: [] } }),
+            getFiscalDataSettings: getSpy,
+            getFiscalCalendarChangePreview: () => of({ data: null }),
+            patchFiscalDataSettings: patchSpy,
+          },
+        },
+        { provide: RutScannerService, useValue: { scanRut: () => of({ status: 'unsupported' }) } },
+        {
+          provide: FiscalOperationsHeaderActionsService,
+          useValue: { register: () => undefined, unregister: () => undefined },
+        },
+        {
+          provide: ToastService,
+          useValue: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') },
+        },
+        {
+          provide: CountryService,
+          useValue: {
+            getCountries: () => [{ code: 'CO', name: 'Colombia' }],
+            getDepartments: () => Promise.resolve([{ id: 1, name: 'Bogotá D.C.' }]),
+            getCitiesByDepartment: () => Promise.resolve([{ id: 1, name: 'Bogotá' }]),
+          },
+        },
+        {
+          provide: TenantFacade,
+          useValue: { tenant: () => null, tenant$: { subscribe: () => ({ closed: true }) } },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: () => '$',
+            currencyFormatStyle: () => 'comma_dot',
+            currencyDecimals: () => 0,
+            loadCurrency: () => undefined,
+            format: (v: number) => `$${v}`,
+          },
+        },
+      ],
+    });
+  }
+
+  async function mount() {
+    const fixture = TestBed.createComponent(FiscalIdentityPanelComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const formDebug = fixture.debugElement.query(By.directive(LegalDataFormComponent));
+    const form = formDebug?.componentInstance as LegalDataFormComponent | undefined;
+    return { fixture, panel: fixture.componentInstance, el, form };
+  }
+
+  const chipCodes = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll('[data-testid="secondary-responsibility-chip"]')).map(
+      (c) => c.getAttribute('data-code'),
+    );
+
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('al abrir muestra lo guardado: resumen, secciones, responsabilidades marcadas y «Otras» como chips', async () => {
+    configure('store', () => of({ success: true, data: { fiscal_data: SAVED } }));
+    const { el, form } = await mount();
+
+    expect(el.querySelector('[data-testid="fiscal-identity-name"]')!.textContent!.trim()).toBe(
+      'Comercio de prueba S.A.S.',
+    );
+    expect(el.querySelector('[data-testid="fiscal-identity-doc"]')!.textContent!.trim()).toBe(
+      `NIT 900123459-${SAVED.nit_dv}`,
+    );
+    const summary = el.querySelector('[data-testid="fiscal-identity-summary"]')!.textContent!;
+    expect(summary).toContain('Persona jurídica');
+    expect(summary).toContain('3 responsabilidades');
+    for (const id of [
+      'legal-section-identification',
+      'legal-section-activity',
+      'legal-section-location',
+      'legal-section-responsibilities',
+      'legal-section-withholding',
+    ]) {
+      expect(el.querySelector(`[data-testid="${id}"]`)).withContext(id).not.toBeNull();
+    }
+    expect(form!.isResponsibilityChecked('O-48')).toBe(true);
+    expect(chipCodes(el)).toEqual(['O-14', 'R-99-PN']);
+    expect(el.querySelector('[data-testid="responsibilities-count"]')!.textContent!.trim()).toBe(
+      '3 marcadas',
+    );
+    expect(el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent).toContain(
+      'Todo está guardado',
+    );
+  });
+
+  it('guardar → se vuelve a leer del servidor y la pantalla muestra lo guardado', async () => {
+    let stored: Record<string, unknown> = { ...SAVED };
+    configure('store', () => of({ success: true, data: { fiscal_data: { ...stored } } }));
+    patchSpy.and.callFake((_scope: string, body: Record<string, unknown>) => {
+      stored = { ...stored, ...body };
+      return of({ success: true, data: { fiscal_data: stored } });
+    });
+    const { fixture, panel, el, form } = await mount();
+    form!.form.controls.city.setValue('Bogotá');
+    form!.onSecondarySelect('O-42');
+    fixture.detectChanges();
+    expect(panel.dirty()).toBe(true);
+    expect(el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent).toContain(
+      'Tienes cambios sin guardar',
+    );
+
+    panel.legalValid.set(true);
+    panel.save();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect((patchSpy.calls.mostRecent().args[1] as { tax_responsibilities: string[] }).tax_responsibilities).toEqual(
+      ['O-48', 'O-14', 'R-99-PN', 'O-42'],
+    );
+    // Initial load + re-read after saving.
+    expect(getSpy).toHaveBeenCalledTimes(2);
+    expect(chipCodes(el)).toEqual(['O-14', 'R-99-PN', 'O-42']);
+    expect(panel.dirty()).toBe(false);
+  });
+
+  it('«Descartar» vuelve a lo guardado, incluido lo escrito después de abrir', async () => {
+    configure('store', () => of({ success: true, data: { fiscal_data: SAVED } }));
+    const { fixture, panel, el, form } = await mount();
+    form!.form.controls.legal_name.setValue('Otro nombre');
+    form!.form.controls.ciiu.setValue('9999');
+    fixture.detectChanges();
+    expect(panel.dirty()).toBe(true);
+
+    panel.discard();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(form!.getValue().legal_name).toBe(SAVED.legal_name);
+    expect(form!.getValue().ciiu).toBe('');
+    expect(chipCodes(el)).toEqual(['O-14', 'R-99-PN']);
+    expect(panel.dirty()).toBe(false);
+  });
+
+  it('sin identidad guardada muestra el estado vacío con «Escanear RUT»', async () => {
+    configure('store', () => of({ success: true, data: { fiscal_data: null } }));
+    const { el } = await mount();
+    expect(el.querySelector('[data-testid="fiscal-identity-empty"]')).not.toBeNull();
+    expect(el.textContent).toContain('Escanear RUT');
+    expect(el.textContent).not.toContain('Re-escanear RUT');
+  });
+
+  it('si la carga falla muestra el error con «Reintentar» y reintenta', async () => {
+    let fail = true;
+    configure('store', () =>
+      fail
+        ? throwError(() => ({ status: 500, error: { message: 'Servidor caído' } }))
+        : of({ success: true, data: { fiscal_data: SAVED } }),
+    );
+    const { fixture, panel, el } = await mount();
+    expect(el.querySelector('[data-testid="fiscal-identity-error"]')).not.toBeNull();
+
+    fail = false;
+    panel.load();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="fiscal-identity-error"]')).toBeNull();
+    expect(el.querySelector('[data-testid="fiscal-identity-name"]')!.textContent!.trim()).toBe(
+      SAVED.legal_name,
+    );
+  });
+
+  it('en modo fiscal organizacional lee y muestra lo guardado (respuesta plana)', async () => {
+    configure('organization', () => of({ fiscal_data: SAVED }));
+    const { el } = await mount();
+    expect(getSpy).toHaveBeenCalledWith('organization');
+    expect(chipCodes(el)).toEqual(['O-14', 'R-99-PN']);
+    expect(el.querySelector('[data-testid="fiscal-identity-name"]')!.textContent!.trim()).toBe(
+      SAVED.legal_name,
+    );
   });
 });

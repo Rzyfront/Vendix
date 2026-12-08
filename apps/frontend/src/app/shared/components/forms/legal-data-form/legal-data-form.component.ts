@@ -191,6 +191,17 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
   'four_monthly',
 ];
 
+/** Normalizes and de-duplicates saved responsibility codes, keeping order. */
+function normalizeResponsibilityList(codes: readonly string[]): string[] {
+  return Array.from(
+    new Set(
+      codes
+        .map((c) => normalizeFiscalResponsibilityCode(c))
+        .filter((c) => !!c),
+    ),
+  );
+}
+
 @Component({
   selector: 'app-legal-data-form',
   standalone: true,
@@ -206,6 +217,17 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
   ],
   template: `
     <form [formGroup]="form" class="space-y-4">
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-identification" data-testid="legal-section-identification">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="fingerprint" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Datos de identificación</h3>
+            <p class="text-xs text-text-secondary">Tal como aparecen en tu RUT: nombre, documento, tipo de persona y régimen.</p>
+          </div>
+        </div>
+      }
       <!--
         Razón social FIRST: it is the primary legal-identity field and heads
         the form. (annotation A3 — input de razón social como primer input)
@@ -280,13 +302,27 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
         full RUT list below — help text spells the difference out so the two
         controls no longer read as duplicates. (annotations A5/A6)
       -->
-      <app-selector
-        label="Responsabilidad principal del emisor (DIAN)"
-        formControlName="tax_scheme"
-        [options]="taxSchemeOptions"
-        placeholder="Seleccione la principal"
-        helpText="Código TaxLevelCode que viaja en TUS facturas como emisor. Debe ser una de las responsabilidades marcadas más abajo."
-      ></app-selector>
+      @if (!sectioned()) {
+        <app-selector
+          label="Responsabilidad principal del emisor (DIAN)"
+          formControlName="tax_scheme"
+          [options]="taxSchemeOptions"
+          placeholder="Seleccione la principal"
+          helpText="Código TaxLevelCode que viaja en TUS facturas como emisor. Debe ser una de las responsabilidades marcadas más abajo."
+        ></app-selector>
+      }
+
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-activity" data-testid="legal-section-activity">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="briefcase" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Actividad económica</h3>
+            <p class="text-xs text-text-secondary">Código CIIU de tu actividad principal (casilla 46 del RUT).</p>
+          </div>
+        </div>
+      }
 
       <app-input
         label="Código CIIU (Actividad económica)"
@@ -294,6 +330,18 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
         placeholder="Ej: 4711"
         helperText="Clasificación Industrial Internacional Uniforme"
       ></app-input>
+
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-location" data-testid="legal-section-location">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="map-pin" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Ubicación fiscal</h3>
+            <p class="text-xs text-text-secondary">Dirección y municipio registrados ante la DIAN.</p>
+          </div>
+        </div>
+      }
 
       <app-input
         label="Dirección fiscal"
@@ -377,7 +425,7 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
                 placeholder="Ej: 11001 (Bogotá)"
                 [maxlength]="10"
                 [required]="requireMunicipalityCode()"
-                helperText="Divipola 5 dígitos. Se persiste en store.municipality_code."
+                helperText="Código Divipola de 5 dígitos de tu municipio (ej. 11001 Bogotá)."
               ></app-input>
             </div>
             <div>
@@ -386,7 +434,7 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
                 formControlName="ciiu_code"
                 placeholder="Ej: 4711 (Comercio al por menor)"
                 [maxlength]="10"
-                helperText="4 dígitos. Se persiste en store.ciiu_code (cascada store→org)."
+                helperText="4 dígitos; con él se calcula la tarifa de ICA."
               ></app-input>
             </div>
           </div>
@@ -441,12 +489,38 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
         selector de periodicidad de IVA debajo del toggle.
       -->
       @if (showResponsibilities()) {
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-responsibilities" data-testid="legal-section-responsibilities">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="list-checks" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Responsabilidades y tributos</h3>
+            <p class="text-xs text-text-secondary">Casilla 53 del RUT: lo que declaras y cómo facturas.</p>
+          </div>
+        </div>
+      }
         <fieldset
           class="space-y-3 rounded-lg border border-border p-3 md:p-4"
         >
           <legend class="text-sm font-medium text-text-primary px-1">
             Responsabilidades tributarias (RUT)
+            <span
+              class="ml-1 rounded-full bg-[var(--color-primary-light)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-primary)]"
+              data-testid="responsibilities-count"
+            >
+              {{ checkedCount() }} {{ checkedCount() === 1 ? 'marcada' : 'marcadas' }}
+            </span>
           </legend>
+          @if (sectioned()) {
+            <app-selector
+              label="Responsabilidad principal del emisor (DIAN)"
+              formControlName="tax_scheme"
+              [options]="taxSchemeOptions"
+              placeholder="Seleccione la principal"
+              helpText="Es la que viaja en tus facturas electrónicas; debe estar marcada abajo."
+            ></app-selector>
+          }
           <p class="text-xs text-text-secondary -mt-1">
             Marca todas las responsabilidades registradas en tu RUT. La
             principal (la de arriba) debe estar entre las marcadas.
@@ -569,6 +643,9 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
               <div class="flex flex-wrap gap-2 pt-1">
                 @for (code of selectedSecondaryCodes(); track code) {
                   <span
+                    data-testid="secondary-responsibility-chip"
+                    [attr.data-code]="code"
+                    [attr.title]="getResponsibilityDescription(code) || null"
                     class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--color-surface-secondary)] border border-border text-xs text-text-primary"
                   >
                     <span class="font-semibold text-[var(--color-primary)]">{{ code }}</span>
@@ -596,6 +673,17 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
         régimen de autorretenedor. Son excluyentes solo a nivel conceptual —
         el panel "Identidad" los renderiza sin bloqueo, igual que acá.
       -->
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-withholding" data-testid="legal-section-withholding">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="hand-coins" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Retenciones</h3>
+            <p class="text-xs text-text-secondary">Si practicas retención en la fuente o eres autorretenedor.</p>
+          </div>
+        </div>
+      }
       <fieldset class="space-y-3 rounded-lg border border-border p-3 md:p-4">
         <legend class="text-sm font-medium text-text-primary px-1">
           Retención en la fuente
@@ -711,6 +799,13 @@ export class LegalDataFormComponent implements OnInit {
    * tarjeta ICA; el wizard lo deja activo por defecto.
    */
   readonly showLocationHelpers = input<boolean>(true);
+  /**
+   * Renders titled sections (identification, activity, location,
+   * responsibilities, withholding) and moves the principal responsibility
+   * into the responsibilities section. Used by Identidad fiscal; the
+   * activation wizards keep the compact layout.
+   */
+  readonly sectioned = input<boolean>(false);
 
   /**
    * Hace que `municipality_code` sea obligatorio (aparece como `required` en
@@ -1043,15 +1138,27 @@ export class LegalDataFormComponent implements OnInit {
   );
 
   /**
-   * Mirror signal del array de responsabilidades marcadas. Lo necesitamos
-   * porque `form.controls.tax_responsibilities.value` NO es un signal — leer
-   * su valor dentro de un `effect()` no registra dependencia, así que el
-   * effect no re-corre cuando el usuario togglea O-48 off. Con este signal,
-   * cualquier `setValue` dispara `valueChanges` y el effect se re-ejecuta.
+   * Mirror signal of the checked responsibilities (the control value is not a
+   * signal). Root cause of «las responsabilidades no cargan al abrir»: this
+   * used to be `toSignal(valueChanges)`, but the prefill patches the form with
+   * `emitEvent: false`, so the mirror stayed `[]` after loading a saved
+   * identity — «Otras responsabilidades» showed no chips and the search still
+   * offered the saved codes until the user touched another toggle. Now every
+   * write updates it: `valueChanges` for user edits and `syncResponsibilities`
+   * after each silent write (prefill, regime sync).
    */
-  private readonly taxResponsibilitiesValue = toSignal(
-    this.form.controls.tax_responsibilities.valueChanges,
-    { initialValue: this.form.controls.tax_responsibilities.value },
+  private readonly taxResponsibilitiesValue = signal<string[]>([
+    ...this.form.controls.tax_responsibilities.value,
+  ]);
+
+  /** Normalized set of checked codes («13» and «O-13» are the same box). */
+  private readonly checkedResponsibilities = computed(
+    () =>
+      new Set(
+        this.taxResponsibilitiesValue().map(
+          (c) => normalizeFiscalResponsibilityCode(c) || c,
+        ),
+      ),
   );
 
   /** The stored periodicity was the legacy «mensual», no longer valid. */
@@ -1064,13 +1171,22 @@ export class LegalDataFormComponent implements OnInit {
     // Prefill from initial value: patch silently, then sync the derived
     // signals (DV visibility, country branch) and load the Colombia catalog
     // so the pre-existing department/city resolve to selectable options.
+    this.form.controls.tax_responsibilities.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.syncResponsibilities());
+
     effect(() => {
       const v = this.initialValue();
       if (!v) return;
+      // Saved codes may come in legacy shapes («13», «o-5», «R-99-PJ»): show
+      // them on the same toggle/chip the catalog uses.
+      const responsibilities = v.tax_responsibilities
+        ? normalizeResponsibilityList(v.tax_responsibilities)
+        : undefined;
       let patchedRegime: TaxRegime = v.tax_regime ?? 'COMUN';
       if (
-        v.tax_responsibilities?.includes(VAT_NOT_RESPONSIBLE_CODE) &&
-        !v.tax_responsibilities?.includes(VAT_RESPONSIBLE_CODE)
+        responsibilities?.includes(VAT_NOT_RESPONSIBLE_CODE) &&
+        !responsibilities?.includes(VAT_RESPONSIBLE_CODE)
       ) {
         patchedRegime = 'SIMPLIFICADO';
       }
@@ -1081,11 +1197,15 @@ export class LegalDataFormComponent implements OnInit {
       this.form.patchValue(
         {
           ...v,
+          ...(responsibilities ? { tax_responsibilities: responsibilities } : {}),
           tax_regime: patchedRegime,
           vat_periodicity: this.normalizeVatPeriodicity(v.vat_periodicity),
         },
         { emitEvent: false },
       );
+      // The patch is silent: refresh the mirror so the checked toggles, the
+      // «Otras responsabilidades» chips and the search options match it.
+      this.syncResponsibilities();
 
       const type = this.form.controls.nit_type.value;
       this.selectedNitType.set(type);
@@ -1183,6 +1303,7 @@ export class LegalDataFormComponent implements OnInit {
             this.form.controls.tax_responsibilities.setValue(next, {
               emitEvent: false,
             });
+            this.syncResponsibilities();
           } else if (
             regime === 'COMUN' &&
             !currentResp.includes(VAT_RESPONSIBLE_CODE)
@@ -1194,6 +1315,7 @@ export class LegalDataFormComponent implements OnInit {
             this.form.controls.tax_responsibilities.setValue(next, {
               emitEvent: false,
             });
+            this.syncResponsibilities();
           }
         }
 
@@ -1243,10 +1365,16 @@ export class LegalDataFormComponent implements OnInit {
 
   isResponsibilityChecked(code: string): boolean {
     const normalized = normalizeFiscalResponsibilityCode(code) || code;
-    const current = this.form.controls.tax_responsibilities.value.map(
-      (c) => normalizeFiscalResponsibilityCode(c) || c,
-    );
-    return current.includes(normalized);
+    return this.checkedResponsibilities().has(normalized);
+  }
+
+  /** How many responsibilities are checked (legend badge). */
+  readonly checkedCount = computed(() => this.checkedResponsibilities().size);
+
+  private syncResponsibilities(): void {
+    this.taxResponsibilitiesValue.set([
+      ...(this.form.controls.tax_responsibilities.value ?? []),
+    ]);
   }
 
   onResponsibilityToggle(code: string, enabled: boolean): void {
@@ -1284,8 +1412,20 @@ export class LegalDataFormComponent implements OnInit {
     const entry = this.responsibilityEntries().find(
       (e) => e.code === normalized || e.code === code,
     );
-    if (entry?.label) return entry.label;
-    return getFiscalResponsibilityLabel(normalized);
+    const label = entry?.label || getFiscalResponsibilityLabel(normalized);
+    // The fallback list labels some codes as «CODE - text»; the chip already
+    // shows the code, so drop the repeated prefix.
+    const prefix = `${normalized} - `;
+    return label.startsWith(prefix) ? label.slice(prefix.length) : label;
+  }
+
+  /** Catalog description of a code (chip tooltip), empty when unknown. */
+  getResponsibilityDescription(code: string): string {
+    const normalized = normalizeFiscalResponsibilityCode(code) || code;
+    return (
+      this.responsibilityEntries().find((e) => e.code === normalized)
+        ?.description ?? ''
+    );
   }
 
   onSecondarySelect(code: string | number | null): void {
