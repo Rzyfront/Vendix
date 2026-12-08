@@ -8,7 +8,10 @@ import { EmailService } from '../../../../email/email.service';
 import {
   EmailAttachment,
   EmailSendOptions,
+  OutboundEmailLogContext,
 } from '../../../../email/interfaces/email.interface';
+import { staffRecipientExcluder } from '../../../../email/outbound-log/outbound-email-staff';
+import { normalizeEmail } from '../../../../common/utils/email.util';
 import {
   generateInvoiceEmailHtml,
   generateInvoiceEmailText,
@@ -193,12 +196,22 @@ export class InvoiceDeliveryService {
    * `options.sent_by_staff`: only the «Enviar factura» endpoint sets it. The
    * automatic delivery after issuing (listener, flows, API) may run inside
    * the request of whoever issued the invoice, so the user in context alone
-   * does not make it a manual send (QUI-1198 «Automático» badge).
+   * does not make it a manual send (QUI-1198 «Automático» badge). A manual
+   * send is a direct message of the advisor (r3 H8), like a quotation.
+   *
+   * `options.outbound_origin`: origin of a caller that is not the invoice
+   * module itself (a flow node passes its «Flujo» origin and name, r3 H2).
    */
   async deliver(
     invoice_id: number,
     dto: DeliverInvoiceDto,
-    options: { sent_by_staff?: boolean } = {},
+    options: {
+      sent_by_staff?: boolean;
+      outbound_origin?: Pick<
+        OutboundEmailLogContext,
+        'origin' | 'origin_name' | 'resolve_origin_name'
+      >;
+    } = {},
   ) {
     // 1. Lectura alcanzada por tienda — IDOR-safe por construcción.
     //
@@ -224,7 +237,7 @@ export class InvoiceDeliveryService {
       where: { id: invoice_id },
       include: {
         customer: {
-          select: { id: true, first_name: true, last_name: true },
+          select: { id: true, first_name: true, last_name: true, email: true },
         },
         organization: {
           select: {
@@ -648,14 +661,28 @@ export class InvoiceDeliveryService {
     const created_by_user = options.sent_by_staff
       ? RequestContextService.getUserId()
       : undefined;
+    // r3 H1: the invoice's customer owns the copy only when it goes to one of
+    // the customer's own addresses (the account's or the one on the invoice).
+    // A copy to an accountant or a relative is resolved by its address
+    // (`customer_id: null`); one to the store's team is never recorded.
+    const customer_email = invoice.customer?.email;
+    const owns_recipient =
+      invoice.customer_id != null &&
+      [customer_email, invoice.customer_email].some(
+        (address) => !!address && normalizeEmail(address) === normalizeEmail(recipient),
+      );
     const outbound_log_options: EmailSendOptions = {
       outbound_log: {
         store_id: invoice.store_id,
-        origin: 'notification',
+        origin: options.sent_by_staff ? 'direct' : 'notification',
         origin_key: 'invoice_delivery',
         business_ref: { type: 'invoice', id: invoice.id },
-        ...(invoice.customer_id ? { customer_id: invoice.customer_id } : {}),
+        customer_id: owns_recipient ? invoice.customer_id : null,
         ...(created_by_user ? { sent_by_user_id: created_by_user } : {}),
+        exclude_recipient: staffRecipientExcluder(this.prisma.withoutScope(), {
+          organization_id: invoice.organization_id,
+        }),
+        ...options.outbound_origin,
       },
     };
     const result =
