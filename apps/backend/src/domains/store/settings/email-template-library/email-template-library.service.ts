@@ -14,6 +14,7 @@ import { EmailAssetUrlService } from '../../template-flows/email-asset-url.servi
 import { sanitizeEmailHtml } from '../../../../email/services/email-html-sanitizer';
 import { TemplateVersionsService } from '../../templates/core/template-versions.service';
 import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
+import { assertRealSampleDataAccess } from '../../templates/variables/template-sample-data.service';
 import type { TemplateSaveOptions } from '../../templates/core/templates.types';
 import {
   EMAIL_TEMPLATE_VARIABLE_GROUPS,
@@ -387,6 +388,7 @@ export class EmailTemplateLibraryService {
    * preheader rendered like the subject for the inbox line of the editor.
    */
   async preview(dto: PreviewEmailTemplateDto) {
+    assertRealSampleDataAccess({ customer_id: dto.customer_id, order_id: dto.order_id });
     const preheader = normalizeEmailPreheader(dto.preheader);
     const html = await this.signImageKeys(
       withEmailPreheader(this.normalizeHtml(dto.body_html), preheader),
@@ -424,6 +426,7 @@ export class EmailTemplateLibraryService {
     if (!row.is_active) {
       throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_INACTIVE);
     }
+    assertRealSampleDataAccess({ customer_id: customerId, order_id: orderId });
     // 404 before the hourly quota is spent.
     if (orderId) await this.tokens.assertOrderOfStore(this.storeId(), orderId);
     const context = RequestContextService.getContext();

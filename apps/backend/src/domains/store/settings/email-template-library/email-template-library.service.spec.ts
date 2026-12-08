@@ -90,7 +90,12 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
     );
     jest
       .spyOn(RequestContextService, 'getContext')
-      .mockReturnValue({ store_id: 2, organization_id: 1, user_id: 5 } as never);
+      .mockReturnValue({
+        store_id: 2,
+        organization_id: 1,
+        user_id: 5,
+        permissions: ['store:customers:read', 'store:orders:read'],
+      } as never);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -529,6 +534,47 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       });
       expect(result.subject).toBe('Hola María');
       expect(result.customer_found).toBe(false);
+    });
+  });
+
+  describe('r5 H2 · datos reales solo con el permiso de esos datos', () => {
+    const withPermissions = (permissions: string[]) =>
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        store_id: 2,
+        organization_id: 1,
+        user_id: 5,
+        permissions,
+      } as never);
+
+    it('vista previa con una orden real sin store:orders:read responde AUTH_PERM_001 y no lee nada', async () => {
+      withPermissions(['store:templates:read']);
+      await expect(
+        service.preview({ subject: 's', body_html: '<p>x</p>', order_id: 77 }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      expect(tokens.assertOrderOfStore).not.toHaveBeenCalled();
+      expect(tokens.resolve).not.toHaveBeenCalled();
+    });
+
+    it('vista previa con un cliente real sin store:customers:read responde AUTH_PERM_001 y no lee nada', async () => {
+      withPermissions(['store:templates:read', 'store:orders:read']);
+      await expect(
+        service.preview({ subject: 's', body_html: '<p>x</p>', customer_id: 31 }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      expect(tokens.resolve).not.toHaveBeenCalled();
+    });
+
+    it('la prueba de envío con orden o cliente reales sin permiso responde AUTH_PERM_001 sin enviar ni gastar cupo', async () => {
+      withPermissions(['store:templates:read']);
+      await expect(service.testSend(7, undefined, 77)).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      await expect(service.testSend(7, 31)).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      expect(tokens.assertOrderOfStore).not.toHaveBeenCalled();
+      expect(tokens.resolve).not.toHaveBeenCalled();
+      expect(email.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('con datos de ejemplo no pide permisos de órdenes ni clientes', async () => {
+      withPermissions(['store:templates:read']);
+      await expect(service.preview({ subject: 's', body_html: '<p>x</p>' })).resolves.toBeDefined();
     });
   });
 

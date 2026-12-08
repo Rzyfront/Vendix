@@ -19,6 +19,29 @@ export const SAMPLE_CUSTOMER_PERMISSION = 'store:customers:read';
 /** Permission to preview with a real order (the one of the orders list). */
 export const SAMPLE_ORDER_PERMISSION = 'store:orders:read';
 
+/**
+ * r4 H5 / r5 H2 · real data of a customer or an order is read with the
+ * permission of that data, not only with the templates one: holding a template
+ * permission must not open every customer's contact data by id. Throws
+ * `AUTH_PERM_001` before anything is read. Shared by the message sample, the
+ * e-mail preview and the e-mail test send.
+ */
+export function assertRealSampleDataAccess(ids: { customer_id?: number | null; order_id?: number | null }): void {
+  if (!ids.customer_id && !ids.order_id) return;
+  const context = RequestContextService.getContext();
+  const granted = new Set(context?.permissions ?? []);
+  const requires = (permission: string, what: string) => {
+    if (!context?.is_super_admin && !granted.has(permission)) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        `Para ver la vista previa con ${what} reales necesitas el permiso de ver ${what}.`,
+      );
+    }
+  };
+  if (ids.customer_id) requires(SAMPLE_CUSTOMER_PERMISSION, 'clientes');
+  if (ids.order_id) requires(SAMPLE_ORDER_PERMISSION, 'órdenes');
+}
+
 @Injectable()
 export class TemplateSampleDataService {
   constructor(private readonly tokens: TemplateTokenResolver) {}
@@ -32,20 +55,7 @@ export class TemplateSampleDataService {
     const storeId = context?.store_id;
     if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
 
-    // r4 H5 · real data of a customer or an order is read with the permission
-    // of that data, not only with the templates one: holding a template
-    // permission must not open every customer's contact data by id.
-    const granted = new Set(context?.permissions ?? []);
-    const requires = (permission: string, what: string) => {
-      if (!context?.is_super_admin && !granted.has(permission)) {
-        throw new VendixHttpException(
-          ErrorCodes.AUTH_PERM_001,
-          `Para ver la vista previa con ${what} reales necesitas el permiso de ver ${what}.`,
-        );
-      }
-    };
-    if (dto.customer_id) requires(SAMPLE_CUSTOMER_PERMISSION, 'clientes');
-    if (dto.order_id) requires(SAMPLE_ORDER_PERMISSION, 'órdenes');
+    assertRealSampleDataAccess(dto);
 
     const real: Record<string, unknown> = {};
     if (dto.customer_id || dto.order_id) {
