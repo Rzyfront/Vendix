@@ -2934,7 +2934,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
 
       expect(err).toMatchObject({ errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY' });
       expect(prismaMock.service_sessions.findFirst).toHaveBeenCalledWith({
-        where: { order_id: 100, status: { in: ['open', 'in_progress', 'paused'] } },
+        where: { order_id: 100, status: { in: ['open', 'paused'] } },
         select: { id: true },
       });
       expect(prismaMock.kitchen_tickets.update).not.toHaveBeenCalled();

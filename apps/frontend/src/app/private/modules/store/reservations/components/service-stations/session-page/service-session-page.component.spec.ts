@@ -2,7 +2,10 @@ import { HttpClient } from '@angular/common/http';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { EMPTY, of, Subject, throwError } from 'rxjs';
+import { Action } from '@ngrx/store';
+import { Actions } from '@ngrx/effects';
+import { receivedNotification } from '../../../../../../../core/store/notifications/notifications.actions';
 import { DialogService, ToastService } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -18,8 +21,10 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
   let fixture: ComponentFixture<ServiceSessionPageComponent>;
   let api: jasmine.SpyObj<Pick<ServiceStationsService, 'addItemsBulk' | 'addItem'>>;
   let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'warning'>>;
+  let actions$: Subject<Action>;
 
   beforeEach(async () => {
+    actions$ = new Subject<Action>();
     api = jasmine.createSpyObj('ServiceStationsService', ['addItemsBulk', 'addItem']);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
     await TestBed.configureTestingModule({
@@ -38,6 +43,7 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+        { provide: Actions, useValue: new Actions(actions$) },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v) } },
       ],
     })
@@ -223,6 +229,18 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
       expect(c.showCancelModal()).toBeTrue();
     });
 
+    it('el evento en vivo de ESTA atención (p. ej. cancelada desde la orden) la recarga; el de otra no', () => {
+      const c = fixture.componentInstance;
+      c.sessionId.set(30);
+      const refresh = spyOn(c, 'refreshSession');
+      const progress = (session_id: number) =>
+        actions$.next(receivedNotification({ notification: { id: 1, type: 'service_session.progress', title: '', body: '', data: { session_id, event_type: 'cancelled' }, is_read: false, created_at: '' } as never }));
+      progress(31);
+      expect(refresh).not.toHaveBeenCalled();
+      progress(30);
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
     it('sin nada servido (o con lo servido ya cancelado desde la orden) abre el diálogo', () => {
       const c = withAccount('draft', [
         { id: 1, product_name: 'Gaseosa' },
@@ -255,6 +273,7 @@ describe('ServiceSessionPageComponent — QUI-1170 layout (real template)', () =
         { provide: AuthFacade, useValue: { userRoles: signal([]), userPermissions: signal([]) } },
         // QUI-1192: the items panel reads the kitchen mode (physical / virtual) from the store settings.
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), settings: signal(null) } },
+        { provide: Actions, useValue: new Actions(EMPTY) },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v), loadCurrency: () => Promise.resolve() } },
       ],
     })
@@ -324,6 +343,7 @@ describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticip
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), tipPolicy: signal({ manualEnabled: false, suggested: null }) } },
+        { provide: Actions, useValue: new Actions(EMPTY) },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v) } },
       ],
     })

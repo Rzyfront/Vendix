@@ -72,6 +72,8 @@ import type { TableSessionAddItem } from '../../../../restaurant-ops/tables/inte
 import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines, stationServedBlockMessage } from './session-summary.util';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
+import { serviceSessionProgress$ } from '../service-session-progress.util';
+import { Actions } from '@ngrx/effects';
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
@@ -165,6 +167,8 @@ const CANCEL_SESSION_ACTION: StickyHeaderActionButton = {
   icon: 'x-circle',
 };
 const CLOSED_STATUSES = ['closed', 'cancelled', 'no_show'];
+/** D9: how often an open attention re-reads its account while visible (order-side changes have no own event). */
+const LIVE_REFRESH_MS = 20_000;
 const DEFAULT_WHATSAPP_COUNTRY_PREFIX = '57';
 
 function toCents(value: number | string | null | undefined): number {
@@ -209,6 +213,7 @@ export class ServiceSessionPageComponent {
   private readonly router = inject(Router);
   private readonly http = inject(HttpClient);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly actions = inject(Actions);
   private readonly api = inject(ServiceStationsService);
   private readonly ordersApi = inject(StoreOrdersService);
   private readonly paymentMethodsApi = inject(PaymentMethodsService);
@@ -588,11 +593,25 @@ export class ServiceSessionPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.now.set(Date.now()));
 
-    // D9: lines or the whole account can be cancelled from Órdenes (another tab); coming back reloads the attention.
+    // D9: lines or the whole account can be cancelled from Órdenes (another device or tab). The attention follows:
+    // its live event (whole account), a short refresh while it is open and visible (a line cancelled there has no
+    // event of its own), and a reload when the tab comes back.
+    serviceSessionProgress$(this.actions)
+      .pipe(
+        filter((event) => event.session_id === this.sessionId()),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => this.refreshSession());
     if (typeof document !== 'undefined') {
       fromEvent(document, 'visibilitychange')
         .pipe(
           filter(() => document.visibilityState === 'visible'),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe(() => this.refreshSession());
+      interval(LIVE_REFRESH_MS)
+        .pipe(
+          filter(() => document.visibilityState === 'visible' && !!this.session() && !this.isClosed()),
           takeUntilDestroyed(this.destroyRef),
         )
         .subscribe(() => this.refreshSession());

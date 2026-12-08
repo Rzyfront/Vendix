@@ -20,6 +20,27 @@ describe('ServiceSessionOrderCancelledListener (D9: cancelar desde la orden se r
     expect(seen).toEqual([7]);
   });
 
+  it('sin contexto de petición (un job cancela la orden) corre con la tienda del evento y sin usuario', async () => {
+    const contexts: unknown[] = [];
+    const sessions = { voidForCancelledOrder: jest.fn(async () => { contexts.push(RequestContextService.getContext()); return 30; }) };
+    const listener = new ServiceSessionOrderCancelledListener(sessions as any);
+    // No request around the event: the listener reads no context (first call), then its own isolated one.
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValueOnce(undefined);
+    await listener.handle({ store_id: 7, order_id: 200, new_state: 'cancelled' });
+    jest.restoreAllMocks();
+    expect(contexts).toEqual([{ is_super_admin: false, is_owner: false, store_id: 7 }]);
+  });
+
+  it('con contexto de petición conserva el usuario y fija la tienda del evento', async () => {
+    const contexts: any[] = [];
+    const sessions = { voidForCancelledOrder: jest.fn(async () => { contexts.push(RequestContextService.getContext()); return 30; }) };
+    const listener = new ServiceSessionOrderCancelledListener(sessions as any);
+    await RequestContextService.runIsolated({ user_id: 9, store_id: 7, organization_id: 3, is_super_admin: false, is_owner: false }, () =>
+      listener.handle({ store_id: 7, order_id: 200, new_state: 'cancelled' }),
+    );
+    expect(contexts[0]).toMatchObject({ user_id: 9, organization_id: 3, store_id: 7 });
+  });
+
   it.each([
     [{ store_id: 7, order_id: 200, new_state: 'processing' }],
     [{ store_id: 7, new_state: 'cancelled' }],

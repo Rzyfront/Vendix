@@ -40,6 +40,7 @@ import {
 } from './kitchen-table-note.util';
 import { stripTicketItemBookingMarkers } from './kitchen-ticket-item-notes.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
+import { ACTIVE_SERVICE_SESSION_STATUSES } from '../service-sessions/utils/session-status.util';
 import {
   ConsumptionLine,
   addonServedInYieldUnit,
@@ -4104,7 +4105,7 @@ export class KitchenFireService {
       : await this.prisma.service_sessions.findFirst({
           where: {
             order_id: ticket.order_id,
-            status: { in: ['open', 'in_progress', 'paused'] },
+            status: { in: ACTIVE_SERVICE_SESSION_STATUSES },
           },
           select: { id: true },
         });

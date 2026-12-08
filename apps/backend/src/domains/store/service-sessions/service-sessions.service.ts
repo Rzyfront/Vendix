@@ -68,6 +68,7 @@ import { TemplatesService } from '../data-collection/templates.service';
 import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-collection/utils/entity-resolver.util';
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
@@ -77,9 +78,11 @@ import { SellableStockAllocator } from '../inventory/shared/services/sellable-st
 import { ALLOCATION_OF_OCCUPYING_BOOKING, BOOKING_ORDER_NOT_CANCELLED } from '../reservations/booking-occupancy.util';
 
 const ACTIVE_ALLOCATIONS = ACTIVE_ALLOCATION_STATES;
-const ACTIVE_SESSION_STATUSES = ['open', 'paused'];
-/** D9: the order was cancelled from Órdenes but the attention still holds a deposit the station must decide. */
-export const ORDER_CANCELLED_DEPOSIT_PENDING_TEXT = 'La cuenta se canceló desde la orden; falta decidir el anticipo con «Cancelar atención».';
+const ACTIVE_SESSION_STATUSES = ACTIVE_SERVICE_SESSION_STATUSES;
+/** D9: progress texts of an attention whose account was cancelled from Órdenes. */
+export const ORDER_CANCELLED_TEXT = 'La cuenta se canceló desde la orden.';
+export const ORDER_CANCELLED_DEPOSIT_CREDIT_TEXT = 'La cuenta se canceló desde la orden; el anticipo quedó como saldo a favor del cliente.';
+export const ORDER_CANCELLED_DEPOSIT_PENDING_TEXT = 'La cuenta se canceló desde la orden; identifica al cliente y decide el anticipo con «Cancelar atención».';
 /** Rental-order states that can still be cancelled with the session (nothing shipped, nothing finished). */
 const OPEN_RENTAL_ORDER_STATES = ['draft', 'created', 'pending_payment'] as const;
 /**
@@ -144,7 +147,7 @@ const CHARGE_PAYMENT_SELECT = {
   // QUI-1195: a transfer (deposit or payment) shows the account it went to.
   bank_account: { select: { name: true, bank_name: true, account_number: true } },
 } satisfies Prisma.paymentsSelect;
-const ITEM_SESSION_STATUSES = ['open', 'in_progress', 'paused'];
+const ITEM_SESSION_STATUSES = ACTIVE_SERVICE_SESSION_STATUSES;
 /**
  * QUI-1192: what a station line needs to show its service state, same shape as the table
  * session read (`table-sessions.service.ts` findOne): who delivered it and its KDS rows, most
@@ -1323,9 +1326,11 @@ export class ServiceSessionsService {
    * attention: the attention is cancelled and the station released, even when something was served (the order
    * already decided its inventory with the table rules; `assertNothingServedBeforeVoid` lets a cancelled account
    * through). Same transition as «Cancelar» (allocations, tokens, booking, rental order, progress, live event).
-   * An attention holding an undecided deposit stays open: the station decides the money with «Cancelar atención»;
-   * its timeline and the live board say so. Called after the order commit (`order.status_changed`); returns the
-   * attention id it cancelled, if any.
+   * A deposit still held (one that is not a payment of the order: those block the order cancel) is left as the
+   * customer's credit, the reversible option of «Cancelar atención» that neither refunds nor retains money
+   * (decision taken, review r5). Without an identified customer the money cannot move: the attention stays open,
+   * its timeline and page say so and the station decides it. Called after the order commit
+   * (`order.status_changed`); returns the attention id it cancelled, if any.
    */
   async voidForCancelledOrder(orderId: number): Promise<number | null> {
     const { storeId, userId } = this.requireContext();
@@ -1338,13 +1343,21 @@ export class ServiceSessionsService {
     if (account?.state !== 'cancelled') return null;
     const detail = await this.findOne(session.id);
     if (detail.deposit && !detail.deposit.settled_at && toCents(detail.deposit.balance) > 0) {
+      if (await this.depositCustomerOf(storeId, session.id, orderId)) {
+        await this.cancelSession(session.id, {
+          request_id: `order-cancelled-${orderId}`,
+          deposit_action: 'credit',
+          public_text: ORDER_CANCELLED_DEPOSIT_CREDIT_TEXT,
+        } as CancelServiceSessionDto);
+        return session.id;
+      }
       await this.prisma.$transaction((tx) =>
         this.writeProgress(tx, storeId, session.id, 'order_cancelled', userId ?? null, ORDER_CANCELLED_DEPOSIT_PENDING_TEXT),
       );
       this.emit(storeId, session.id, 'order_cancelled', { order_id: orderId, deposit_pending: true });
       return null;
     }
-    await this.runTransition(session.id, { action: 'cancel', public_text: 'La cuenta se canceló desde la orden.' } as ServiceSessionTransitionDto, false);
+    await this.runTransition(session.id, { action: 'cancel', public_text: ORDER_CANCELLED_TEXT } as ServiceSessionTransitionDto, false);
     return session.id;
   }
 

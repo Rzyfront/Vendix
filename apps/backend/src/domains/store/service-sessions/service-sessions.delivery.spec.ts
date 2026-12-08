@@ -109,7 +109,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
   });
 
   describe('deliverItem — botón «Entregar» (S1.2)', () => {
-    const activeSession = { id: 30, status: 'in_progress', order_id: 200 };
+    const activeSession = { id: 30, status: 'paused', order_id: 200 };
     const line = { id: 7, product_name: 'Gaseosa', quantity: 2, service_line_kind: null, cancelled_at: null, delivered_at: null };
 
     it('delega en el seam compartido de entrega, deja registro y devuelve la atención', async () => {
@@ -469,15 +469,42 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it('con un anticipo sin decidir la atención queda abierta y su línea de tiempo y el tablero lo avisan', async () => {
+    it('con un anticipo y cliente identificado: cancela la atención dejando el anticipo como saldo a favor', async () => {
+      cancelledFromOrder();
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: { settled_at: null, balance: 50000 }, booking_id: null });
+      jest.spyOn(service as any, 'depositCustomerOf').mockResolvedValue(77);
+      const cancel = jest.spyOn(service, 'cancelSession').mockResolvedValue({ id: 30, status: 'cancelled' } as any);
+      await expect(service.voidForCancelledOrder(200)).resolves.toBe(30);
+      expect(cancel).toHaveBeenCalledWith(30, {
+        request_id: 'order-cancelled-200',
+        deposit_action: 'credit',
+        public_text: 'La cuenta se canceló desde la orden; el anticipo quedó como saldo a favor del cliente.',
+      });
+    });
+
+    it('con un anticipo sin cliente identificado la atención queda abierta y su línea de tiempo y el tablero lo avisan', async () => {
       const { tx } = cancelledFromOrder();
       (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: { settled_at: null, balance: 50000 }, booking_id: null });
+      jest.spyOn(service as any, 'depositCustomerOf').mockResolvedValue(null);
+      const cancel = jest.spyOn(service, 'cancelSession');
       await expect(service.voidForCancelledOrder(200)).resolves.toBeNull();
+      expect(cancel).not.toHaveBeenCalled();
       expect(tx.service_sessions.updateMany).not.toHaveBeenCalled();
       expect((service as any).writeProgress).toHaveBeenCalledWith(
-        tx, 1, 30, 'order_cancelled', 9, 'La cuenta se canceló desde la orden; falta decidir el anticipo con «Cancelar atención».',
+        tx, 1, 30, 'order_cancelled', 9, 'La cuenta se canceló desde la orden; identifica al cliente y decide el anticipo con «Cancelar atención».',
       );
       expect((service as any).emit).toHaveBeenCalledWith(1, 30, 'order_cancelled', { order_id: 200, deposit_pending: true });
+    });
+
+    it('«Cancelar atención» (saldo a favor) sobre una cuenta ya cancelada desde la orden no la frena lo servido', async () => {
+      prisma.orders.findFirst.mockResolvedValue({ state: 'cancelled' });
+      prisma.order_items.findFirst.mockResolvedValue({ product_name: 'Gaseosa', delivered_at: new Date() });
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: null, booking_id: null });
+      (service as any).deposits = { balanceOf: jest.fn().mockResolvedValue({ balance: 0 }) };
+      const transition = jest.spyOn(service as any, 'runTransition').mockResolvedValue({ updated: { id: 30, status: 'cancelled' } });
+      await expect(service.cancelSession(30, { request_id: 'r1' } as any)).resolves.toEqual({ id: 30, status: 'cancelled' });
+      expect(transition).toHaveBeenCalled();
+      expect(prisma.order_items.findFirst).not.toHaveBeenCalled();
     });
   });
 });

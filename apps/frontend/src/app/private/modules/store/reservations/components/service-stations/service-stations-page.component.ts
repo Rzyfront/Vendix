@@ -5,6 +5,7 @@ import { Component, computed, DestroyRef, inject, OnInit, signal } from '@angula
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
+import { Actions } from '@ngrx/effects';
 import { debounceTime, distinctUntilChanged, firstValueFrom, interval, Subject } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import {
@@ -48,6 +49,7 @@ import {
   StationType,
 } from './service-stations.service';
 import { SessionIntakeFormComponent } from './session-intake-form/session-intake-form.component';
+import { serviceSessionProgress$ } from './service-session-progress.util';
 import {
   buildIntakeEntries,
   flattenIntakeSections,
@@ -506,6 +508,7 @@ export class ServiceStationsPageComponent implements OnInit {
   readonly checkinIntakeLoading = signal(false);
   readonly checkinIntakeValues = signal<Record<number, unknown>>({});
   private readonly destroyRef = inject(DestroyRef);
+  private readonly actions = inject(Actions);
 
   /** Prellenado del alta de cliente con lo ya digitado en el check-in. */
   readonly checkinCustomerInitialValues = computed(() => {
@@ -928,6 +931,10 @@ export class ServiceStationsPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadData();
+    // D9: an attention cancelled from Órdenes (or changed elsewhere) frees or updates its card live.
+    serviceSessionProgress$(this.actions)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.loadActiveSessions());
     this.initCheckinProductSearch();
     interval(1000)
       .pipe(takeUntilDestroyed(this.destroyRef))
