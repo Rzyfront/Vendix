@@ -265,8 +265,9 @@ const ENUM_KEYS: Record<string, ReadonlySet<string>> = {
   cost_measurement: new Set(['reported', 'estimated', 'unknown']),
   context_budget_source: new Set(['configured', 'fallback']),
   estimation_method: new Set(['conservative_estimate']),
-  // Vex tie-breaker classifier (`VexClassifierService`): question, verdict
-  // and degradation reason only, never the classified text.
+  // Typed-choice classifier (`ClassifierClientService`, used by
+  // `VexClassifierService`): question, verdict and degradation reason only,
+  // never the classified text.
   classifier_question: new Set(['confirmation', 'write_promise', 'missing_tool']),
   classifier_verdict: new Set([
     'accept',
@@ -292,10 +293,12 @@ const ENUM_KEYS: Record<string, ReadonlySet<string>> = {
     'timeout',
     'network_error',
     'http_error',
+    'invalid_request',
     'invalid_response',
     'refusal',
     'low_confidence',
     'empty_input',
+    'host_not_allowed',
   ]),
   // Pre-turn guardrail (`AgentGuardrailService`): enums only, never text.
   guardrail_agent: new Set(['vex', 'vexi']),
