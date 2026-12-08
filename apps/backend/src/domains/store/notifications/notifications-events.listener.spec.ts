@@ -1039,3 +1039,38 @@ describe('NotificationsEventsListener — correos a clientes con su flujo (QUI-1
     expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
   });
 });
+
+// QUI-1196 (S8.4): the copies the store chose for the flow get one notice per
+// order, not one per carrier.
+describe('NotificationsEventsListener.handleOrderAwaitingCarrier', () => {
+  it('avisa a todos los repartidores en una sola llamada', async () => {
+    const notificationsService = {
+      sendToUsers: jest.fn().mockResolvedValue([]),
+      createAndBroadcast: jest.fn().mockResolvedValue({}),
+    } as any;
+    const globalPrisma = {
+      store_users: { findMany: jest.fn().mockResolvedValue([{ user_id: 11 }, { user_id: 12 }]) },
+      orders: { findUnique: jest.fn().mockResolvedValue({ order_number: 'ORD-7' }) },
+    } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      globalPrisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      { deliver: jest.fn() } as any,
+    );
+    await listener.handleOrderAwaitingCarrier({ order_id: 7, store_id: 1 });
+    expect(notificationsService.sendToUsers).toHaveBeenCalledTimes(1);
+    expect(notificationsService.sendToUsers).toHaveBeenCalledWith(
+      1,
+      [11, 12],
+      'order_awaiting_carrier',
+      'Pedido disponible para reparto',
+      'El pedido #ORD-7 está disponible para tomar',
+      expect.objectContaining({ order_id: 7 }),
+    );
+    expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+  });
+});

@@ -342,6 +342,17 @@ describe('NotificationDispatcher.notify', () => {
       expect(sse.pushToUser).toHaveBeenCalledTimes(3);
     });
 
+    it('un aviso a dos personas con una copia: la copia lo recibe una sola vez (S8.4)', async () => {
+      const { dispatcher, classify, sse } = build({
+        recipients: [staff(1), staff(2), staff(8)],
+        flow: { copies: { role_ids: [], user_ids: [8] } },
+      });
+      const results = await dispatcher.notify(input({ user_ids: [1, 2] }));
+      expect(classify).toHaveBeenCalledWith(STORE_ID, [1, 2, 8], expect.anything());
+      expect(results.filter((r) => r.user_id === 8)).toHaveLength(1);
+      expect(sse.pushToUser.mock.calls.filter((c) => c[1] === 8)).toHaveLength(1);
+    });
+
     it('sin copias guardadas no busca roles; si fallan, la persona del aviso lo recibe igual (S8.4)', async () => {
       const plain = build();
       await plain.dispatcher.notify(input());

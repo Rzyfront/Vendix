@@ -321,6 +321,33 @@ export class NotificationsService {
   }
 
   /**
+   * One notice addressed to several people (the carriers of a store, the
+   * waiters of a table, the people of a workflow step). A single dispatcher
+   * call, so the copies the store chose for the flow get it once per notice
+   * and not once per addressee (S8.4). Same rules as `sendToUser` for each
+   * person. Never throws.
+   */
+  async sendToUsers(
+    store_id: number,
+    user_ids: number[],
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data?: any,
+  ): Promise<NotifyRecipientResult[]> {
+    if (user_ids.length === 0) return [];
+    return this.dispatcher.notify({
+      store_id,
+      user_ids,
+      type,
+      title,
+      body,
+      data,
+      allow_store_customers: true,
+    });
+  }
+
+  /**
    * Same as `sendToUser`, but answers the dispatcher outcome so a caller can
    * tell a recipient that was discarded (`skipped`: no longer active staff or
    * customer of the store, nothing to retry) from a failed send (`failed`).

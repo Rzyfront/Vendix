@@ -403,16 +403,15 @@ export class NotificationsEventsListener {
     };
 
     if (carrierUserIds.length > 0) {
-      for (const user_id of carrierUserIds) {
-        await this.notifications_service.sendToUser(
-          event.store_id,
-          user_id,
-          'order_awaiting_carrier',
-          title,
-          body,
-          data,
-        );
-      }
+      // One notice for every carrier: the flow copies get it once (S8.4).
+      await this.notifications_service.sendToUsers(
+        event.store_id,
+        carrierUserIds,
+        'order_awaiting_carrier',
+        title,
+        body,
+        data,
+      );
     } else {
       // Sin carriers → broadcast de tienda (mejor sobre-notificar la campana).
       await this.notifications_service.createAndBroadcast(
