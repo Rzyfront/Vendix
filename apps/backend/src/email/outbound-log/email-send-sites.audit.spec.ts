@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'fs';
 import { join, relative, sep } from 'path';
+import type { OutboundEmailOrigin } from '../interfaces/email.interface';
 
 /**
  * QUI-1198 (S3, S4.3): audit of every email send of the backend. Each call to
@@ -54,44 +55,58 @@ interface RegisteredSite extends Site {
   calls: number;
   /** Member of the same file that builds the inbox context for the call. */
   contextIn?: string;
+  /**
+   * r6 H6: every origin the site can record, exactly: the quoted origins of
+   * its member plus those of `originIn` (helpers that build the context; a
+   * function or member, in the same file unless `file` is given). An origin
+   * `direct` must come with `sent_by_user_id` (or a CRM row id).
+   */
+  origins: OutboundEmailOrigin[];
+  originIn?: Array<{ file?: string; member: string }>;
 }
 interface ExcludedSite extends Site {
+  /**
+   * Exact number of sends, also for `member: '*'` (a whole file): one more
+   * send in that file fails «exact number of sends» until it is classified.
+   */
   calls: number;
   reason: string;
 }
 
 const REGISTERED_SEND_SITES: RegisteredSite[] = [
-  { file: 'domains/store/invoicing/delivery/invoice-delivery.service.ts', member: 'deliver', calls: 2 },
-  { file: 'domains/store/quotations/quotations.service.ts', member: 'sendQuotationEmail', calls: 1 },
-  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleSubmissionCreated', calls: 1 },
-  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleApproved', calls: 1 },
-  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleRejected', calls: 1 },
-  { file: 'domains/store/customers/customer-email.listener.ts', member: 'handleCustomerUpdated', calls: 1 },
-  { file: 'domains/store/template-flows/email-template.sender.ts', member: 'send', calls: 1 },
-  { file: 'domains/store/customers/crm/conversations/crm-emails.service.ts', member: 'resend', calls: 2 },
-  { file: 'domains/store/accounts-receivable/listeners/credit-installment-reminder-email.listener.ts', member: 'handle', calls: 1 },
-  { file: 'domains/store/scheduled-orders/listeners/reminder-email.listener.ts', member: 'handle', calls: 1 },
-  { file: 'domains/store/service-reminders/service-reminders.service.ts', member: 'deliverEmail', calls: 1 },
-  { file: 'domains/store/service-sessions/service-sessions.service.ts', member: 'sendAccessEmailAttempt', calls: 1 },
-  { file: 'domains/store/hospitality/reservations/guest-messages/guest-messages.job.ts', member: 'send', calls: 1 },
-  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendReceiptRejected', calls: 1 },
-  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendConfirmation', calls: 1 },
-  { file: 'domains/store/membership-access/membership-access.service.ts', member: 'sendCredentialEmail', calls: 3 },
-  { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: 'sendLink', calls: 1 },
-  { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: 'sendOtp', calls: 1 },
-  { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'sendEmail', calls: 1 },
-  { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendEmail', calls: 1 },
-  { file: 'messaging/providers/ses-email.provider.ts', member: 'send', calls: 1 },
-  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequester', calls: 1 },
-  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterResponse', calls: 1 },
-  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterStatusUpdate', calls: 1 },
-  { file: 'domains/auth/auth.service.ts', member: 'registerCustomer', calls: 1 },
+  { file: 'domains/store/invoicing/delivery/invoice-delivery.service.ts', member: 'deliver', calls: 2 , origins: ['direct', 'notification'] },
+  { file: 'domains/store/quotations/quotations.service.ts', member: 'sendQuotationEmail', calls: 1 , origins: ['direct'] },
+  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleSubmissionCreated', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleApproved', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleRejected', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/customers/customer-email.listener.ts', member: 'handleCustomerUpdated', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/template-flows/email-template.sender.ts', member: 'send', calls: 1 , origins: ['notification'], originIn: [{ member: 'buildTemplateOutboundLog' }] },
+  { file: 'domains/store/customers/crm/conversations/crm-emails.service.ts', member: 'resend', calls: 2 , origins: ['resend'], originIn: [{ member: 'resendLog' }] },
+  { file: 'domains/store/accounts-receivable/listeners/credit-installment-reminder-email.listener.ts', member: 'handle', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/scheduled-orders/listeners/reminder-email.listener.ts', member: 'handle', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/service-reminders/service-reminders.service.ts', member: 'deliverEmail', calls: 1 , origins: ['direct'] },
+  { file: 'domains/store/service-sessions/service-sessions.service.ts', member: 'sendAccessEmailAttempt', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/hospitality/reservations/guest-messages/guest-messages.job.ts', member: 'send', calls: 1 , origins: ['direct', 'notification'] },
+  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendReceiptRejected', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendConfirmation', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/membership-access/membership-access.service.ts', member: 'sendCredentialEmail', calls: 3 , origins: ['direct', 'notification'] },
+  { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: 'sendLink', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: 'sendOtp', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'sendEmail', calls: 1 , origins: ['direct', 'flow'] },
+  { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendEmail', calls: 1 , origins: ['flow'], originIn: [{ file: 'domains/store/workflows/engine/actions/flow-outbound-log.ts', member: 'flowOutboundLog' }] },
+  { file: 'messaging/providers/ses-email.provider.ts', member: 'send', calls: 1 , origins: ['campaign', 'direct'], originIn: [{ member: 'outboundLog' }] },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequester', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterResponse', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterStatusUpdate', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
+  { file: 'domains/auth/auth.service.ts', member: 'registerCustomer', calls: 1 , origins: ['notification'] },
   // Shared by staff (excluded) and customers: only `forgotPasswordCustomer` passes the context.
   {
     file: 'domains/auth/auth.service.ts',
     member: 'deliverPasswordResetEmail',
     calls: 1,
     contextIn: 'forgotPasswordCustomer',
+    origins: ['notification'],
+    originIn: [{ member: 'forgotPasswordCustomer' }],
   },
 ];
 
@@ -314,8 +329,30 @@ function memberSource(file: string, member: string): string {
     return decl?.[1] === member;
   });
   if (start < 0) return '';
-  const end = lines.findIndex((line, i) => i > start && /^ {2}\}/.test(line));
+  // The closing brace alone on its line: `  }): Promise<X> {` closes a
+  // destructured parameter type, not the member.
+  const end = lines.findIndex((line, i) => i > start && /^ {2}\}\s*$/.test(line));
   return lines.slice(start, end < 0 ? undefined : end + 1).join('\n');
+}
+
+/** Source of a class member or of a top-level function of the file. */
+function codeOf(file: string, name: string): string {
+  const member = memberSource(file, name);
+  if (member) return member;
+  const lines = readFileSync(join(SRC, file), 'utf8').split('\n');
+  const start = lines.findIndex((line) => line.match(FUNCTION_DECL)?.[1] === name);
+  if (start < 0) return '';
+  const end = lines.findIndex((line, i) => i > start && /^\}/.test(line));
+  return lines.slice(start, end < 0 ? undefined : end + 1).join('\n');
+}
+
+/** Quoted values of every `origin:` property of the code (not `origin_key`, `outbound_origin`). */
+function originLiterals(code: string): string[] {
+  const found = new Set<string>();
+  for (const match of withoutComments(code).matchAll(/(?<![\w$.])origin\s*:\s*([^,\n}]+)/g)) {
+    for (const literal of match[1].matchAll(/'([a-z_]+)'/g)) found.add(literal[1]);
+  }
+  return [...found].sort();
 }
 
 /** Calls of a `TemplateDispatchService` field (`this.<field>?.dispatch…(`). */
@@ -402,6 +439,41 @@ describe('Email send sites audit (QUI-1198)', () => {
         .map((call) => `${call.file}:${call.line} (${call.member})`);
     });
     expect(missing).toEqual([]);
+  });
+
+  it('r6 H6: each customer send records exactly its expected origins, and a direct one names the advisor', () => {
+    const wrong = REGISTERED_SEND_SITES.flatMap((site) => {
+      const code = [
+        ...calls.filter((call) => same(call, site)).map((call) => call.text),
+        codeOf(site.file, site.member),
+        ...(site.originIn ?? []).map((helper) => codeOf(helper.file ?? site.file, helper.member)),
+      ].join('\n');
+      const found = originLiterals(code);
+      const expected = [...site.origins].sort();
+      const problems: string[] = [];
+      if (found.join() !== expected.join()) {
+        problems.push(`${site.file} ${site.member}: origins ${JSON.stringify(found)}, expected ${JSON.stringify(expected)}`);
+      }
+      // A CRM message (`crm_message_id`) already stores its author on the row.
+      if (expected.includes('direct') && !/sent_by_user_id|crm_message_id/.test(withoutComments(code))) {
+        problems.push(`${site.file} ${site.member}: direct without sent_by_user_id`);
+      }
+      return problems;
+    });
+    expect(wrong).toEqual([]);
+  });
+
+  it('r6 H6: the origin scanner reads ternaries and ignores origin_key, outbound_origin and comments', () => {
+    expect(originLiterals("{ origin: manual ? 'direct' : 'notification', origin_key: 'x' }")).toEqual(['direct', 'notification']);
+    expect(originLiterals("{ outbound_origin: { origin: 'flow' } }")).toEqual(['flow']);
+    expect(originLiterals("{ outbound_origin: opts, origin_key: 'invoice' } // origin: 'campaign'")).toEqual([]);
+  });
+
+  it('r6 H6: a decision of an advisor (reschedule approved or rejected) is not «Automático»', () => {
+    for (const member of ['handleBookingRescheduleApproved', 'handleBookingRescheduleRejected']) {
+      const call = calls.find((c) => c.file === 'domains/store/notifications/notifications-events.listener.ts' && c.member === member);
+      expect(call?.text).toMatch(/sent_by_user_id:\s*event\.decided_by_user_id/);
+    }
   });
 
   it('internal, Vendix and diagnostic sends never carry the inbox context', () => {
