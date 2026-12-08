@@ -490,6 +490,21 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       expect(component.getValue().ciiu_code).toBe('4711');
     });
 
+    it('«Ubicación DIAN» usa una sola columna con su único campo; el asistente conserva las dos', () => {
+      const grid = () =>
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="dian-location-grid"]',
+        )!;
+      fixture.detectChanges();
+      expect(grid().classList).toContain('md:grid-cols-2');
+      expect(grid().querySelectorAll('app-input').length).toBe(2);
+
+      fixture.componentRef.setInput('sectioned', true);
+      fixture.detectChanges();
+      expect(grid().classList).not.toContain('md:grid-cols-2');
+      expect(grid().querySelectorAll('app-input').length).toBe(1);
+    });
+
     it('el asistente (modo compacto) conserva sus dos campos', () => {
       fixture.detectChanges();
       expect(ciiuInputs().length).toBe(2);

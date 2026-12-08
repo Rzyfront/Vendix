@@ -445,7 +445,12 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
             }
           </p>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <!-- Sectioned mode has a single field here: one column, no empty half. -->
+          <div
+            class="grid grid-cols-1 gap-4"
+            [class.md:grid-cols-2]="!sectioned()"
+            data-testid="dian-location-grid"
+          >
             <div>
               <app-input
                 label="Código DANE del municipio"
