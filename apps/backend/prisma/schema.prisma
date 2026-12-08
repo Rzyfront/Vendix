@@ -16854,8 +16854,9 @@ enum crm_message_status_enum {
   failed
   received
   /// QUI-1198: el proveedor aceptó el correo pero el servidor del destinatario
-  /// lo rechazó (rebote permanente o queja). Distinto de `failed`, que es un
-  /// rechazo antes de que el proveedor lo aceptara.
+  /// lo rebotó (permanente o temporal; un rebote permanente reemplaza a uno
+  /// temporal). Una queja solo añade un evento y no cambia el estado. Distinto
+  /// de `failed`, que es un rechazo antes de que el proveedor lo aceptara.
   bounced
 }
 

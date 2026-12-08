@@ -26,7 +26,8 @@ const OUTBOUND_EMAIL_PROVIDERS = ['ses_email', 'resend_email', 'sendgrid_email',
 export const REPLY_BODY_MAX_LENGTH = 20_000;
 /** Same total as the outbound log: above it only the attachment metadata is kept. */
 export const REPLY_ATTACHMENTS_MAX_BYTES = 10 * 1024 * 1024;
-const SUBJECT_MAX_LENGTH = 200;
+/** RFC 5322 line limit, the size of `crm_messages.subject` (r5 H19). */
+const SUBJECT_MAX_LENGTH = 998;
 const FROM_ADDRESS_MAX_LENGTH = 254;
 
 type ConversationRow = {

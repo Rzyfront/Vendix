@@ -200,6 +200,16 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
     expect(h.messages.at(-1)).toMatchObject({ conversation_id: 100, from_address: 'ana.trabajo@empresa.co', sender_verified: false });
   });
 
+  it('r5 H19 · keeps a long subject whole up to the column size (998), not 200', async () => {
+    const long = `Re: ${'pedido '.repeat(100)}`.trim();
+    const h = setup({ subject: long });
+    await h.service.receive(delivery());
+    expect(h.messages.at(-1)!.subject).toBe(long);
+    const h2 = setup({ subject: 'x'.repeat(1200) });
+    await h2.service.receive(delivery());
+    expect(h2.messages.at(-1)!.subject).toHaveLength(998);
+  });
+
   it('without a thread match: the conversation of the sender address', async () => {
     const h = setup({ thread_message_ids: [] });
     await expect(h.service.receive(delivery())).resolves.toMatchObject({ conversation_id: 100 });
