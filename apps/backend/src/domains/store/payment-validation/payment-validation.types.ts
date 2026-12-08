@@ -356,4 +356,6 @@ export const PAYMENT_AI_LIMITS = Object.freeze({
   max_receipt_pages: 2,
   /** Una fila `pending`/`running` sin tocar por este tiempo quedó cortada y se retoma. */
   stale_claim_ms: 10 * 60_000,
+  /** El barrido automático no lee comprobantes más viejos que esto (H6 r3). */
+  auto_receipt_max_age_days: 7,
 });

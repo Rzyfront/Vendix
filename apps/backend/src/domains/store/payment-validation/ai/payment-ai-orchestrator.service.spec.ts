@@ -147,6 +147,7 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
       channel: 'ecommerce', customer_name: 'Juan Pérez', bank_account_id: 5, receipt_reference: null, order_id: 910,
     }),
     candidatesForPayment: jest.fn().mockResolvedValue({ assistant_enabled: true, candidates: [] }),
+    isPendingValidation: jest.fn().mockResolvedValue(true),
   };
   const receipts: any = {
     load: jest.fn().mockResolvedValue({
@@ -415,6 +416,55 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(t.classifier.classify).not.toHaveBeenCalled();
     expect(t.analyses.rows[0]).toMatchObject({ kind: 'receipt_read', status: 'no_balance' });
     expect(t.ledgerRows).toHaveLength(0);
+  });
+
+  describe('H1 r3: «sin saldo» no es terminal', () => {
+    it('lectura sin saldo; vuelve el saldo: la misma fila se lee, cobra una vez y no gasta intentos', async () => {
+      const t = build();
+      t.pool.check.mockResolvedValue({ allowed: false });
+      expect((await t.service.analyzePayment('order_payment:10')).status).toBe('no_balance');
+      t.pool.check.mockResolvedValue({ allowed: true });
+      const out = await t.service.analyzePayment('order_payment:10');
+      expect(out).toEqual({ status: 'done', classification: 'done', retryable: false });
+      const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toMatchObject({ status: 'done', attempts: 1, dedup_key: `read:order_payment:10:${SHA}`, error_code: null });
+      expect(t.vision.read).toHaveBeenCalledTimes(1);
+      expect(t.ledgerRows.filter((r) => r.kind === 'receipt_read')).toHaveLength(1);
+      // Otra pasada ya no vuelve a leer ni cobrar.
+      await t.service.analyzePayment('order_payment:10');
+      expect(t.vision.read).toHaveBeenCalledTimes(1);
+      expect(t.ledgerRows).toHaveLength(2);
+    });
+
+    it('análisis sin saldo; vuelve el saldo: la misma fila se analiza una sola vez', async () => {
+      const t = build();
+      t.pool.check.mockResolvedValueOnce({ allowed: true }).mockResolvedValueOnce({ allowed: false });
+      expect(await t.service.analyzePayment('order_payment:10')).toEqual({ status: 'done', classification: 'no_balance', retryable: false });
+      t.pool.check.mockResolvedValue({ allowed: true });
+      expect(await t.service.analyzePayment('order_payment:10')).toEqual({ status: 'done', classification: 'done', retryable: false });
+      const cls = t.analyses.rows.filter((r) => r.kind === 'classification');
+      expect(cls).toHaveLength(1);
+      expect(cls[0]).toMatchObject({ status: 'done', attempts: 1 });
+      expect(t.vision.read).toHaveBeenCalledTimes(1);
+      expect(t.classifier.classify).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('H7 r3: un trabajo automático de un pago que ya no está por validar no lee ni cobra', async () => {
+    const t = build();
+    t.matching.isPendingValidation.mockResolvedValue(false);
+    expect(await t.service.analyzePayment('order_payment:10')).toEqual({ status: 'skipped', classification: null, retryable: false });
+    expect(t.s3.hashObject).not.toHaveBeenCalled();
+    expect(t.vision.read).not.toHaveBeenCalled();
+    expect(t.analyses.create).not.toHaveBeenCalled();
+  });
+
+  it('H8 r3: un análisis respondido sin tokens igual cuenta en el consumo (0 tokens)', async () => {
+    const t = build();
+    t.classifier.classify.mockResolvedValue({ ...clsOk(), calls: [trace({ app_key: 'payment_validation_classifier', tokens: 0 })] });
+    await t.service.analyzePayment('order_payment:10');
+    expect(t.ledgerRows).toContainEqual(expect.objectContaining({ kind: 'analysis', tokens: 0, dedup_id: `cls:order_payment:10:${SHA}:none` }));
   });
 
   it('el adaptador responde no_balance en carrera: queda no_balance sin cobro', async () => {

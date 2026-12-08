@@ -7,6 +7,7 @@ import { PaymentMatchingService } from '../services/payment-matching.service';
 import { jobIdFor } from './payment-ai-signals';
 import { PaymentAiQueueService } from './payment-ai-queue.service';
 import { PaymentReceiptSourceService } from './payment-receipt-source.service';
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 
 /** Páginas de avisos por barrido: acota la consulta aunque haya muchos ya tratados (H6 r1). */
 const NOTICE_SWEEP_MAX_PAGES = 20;
@@ -22,7 +23,9 @@ interface StoreScope {
  *  (a) pagos por validar con comprobante sin lectura para ese comprobante;
  *  (b) un análisis nuevo cuando aparece un aviso candidato distinto al último
  *      analizado (tope de análisis automáticos por comprobante);
- *  (c) avisos `unrecognized` sin extracción mientras exista el original.
+ *  (c) avisos `unrecognized` sin extracción mientras exista el original;
+ *  (d) lo que quedó «sin saldo», cuando la tienda vuelve a tener saldo (H1 r3).
+ * Solo comprobantes de los últimos `auto_receipt_max_age_days` días (H6 r3).
  *
  * El `@Cron` solo corre donde corren los demás (la API desmonta los cron en
  * `main.ts`; ver `VENDIX_PROCESS_ROLE`). Registrar, validar y rechazar pagos no
@@ -39,7 +42,24 @@ export class PaymentAiSweeperJob {
     private readonly matching: PaymentMatchingService,
     private readonly receipts: PaymentReceiptSourceService,
     private readonly queue: PaymentAiQueueService,
+    private readonly pool: AiPoolService,
   ) {}
+
+  /**
+   * H1 r3: una lectura, análisis o extracción `no_balance` se re-encola solo si
+   * la tienda volvió a tener saldo. Una consulta al pool por tienda y barrido,
+   * y solo si hay algo sin saldo que reintentar.
+   */
+  private async poolAllows(storeId: number, memo: { allowed?: boolean }): Promise<boolean> {
+    if (memo.allowed === undefined) {
+      try {
+        memo.allowed = (await this.pool.check(storeId)).allowed;
+      } catch {
+        memo.allowed = false;
+      }
+    }
+    return memo.allowed;
+  }
 
   @Cron('*/2 * * * *')
   async handle(): Promise<void> {
@@ -91,10 +111,19 @@ export class PaymentAiSweeperJob {
     const settings = await this.matching.getSettings();
     if (!settings.enabled || !settings.ai_enabled) return 0;
     let queued = 0;
+    const poolMemo: { allowed?: boolean } = {};
 
     const pending = await this.matching.loadPendingPayments();
     const receipts = await this.receipts.loadMany(pending.map((p) => ({ source_type: p.source_type, source_id: p.source_id })));
-    const withReceipt = pending.filter((p) => receipts.get(p.ref)?.key);
+    // H6 r3: el barrido automático solo lee comprobantes recientes. Encender la IA
+    // no gasta el saldo en pendientes viejos; esos se analizan a mano.
+    const oldestAllowed = Date.now() - PAYMENT_AI_LIMITS.auto_receipt_max_age_days * 24 * 3600_000;
+    const withReceipt = pending.filter((p) => {
+      const info = receipts.get(p.ref);
+      if (!info?.key) return false;
+      const at = (info.uploaded_at ?? p.registered_at).getTime();
+      return at >= oldestAllowed;
+    });
 
     if (withReceipt.length) {
       const rows = (await this.prisma.payment_ai_analyses.findMany({
@@ -150,11 +179,23 @@ export class PaymentAiSweeperJob {
           readDone &&
           autoClassified < PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt &&
           (classified.length === 0 || (target != null && !classified.some((r) => r.notice_id === target)));
-        if (hasRead && !needsClassification && !stale.length) continue;
+        // H1 r3: la última lectura automática, o el último análisis automático de
+        // la lectura hecha, quedó sin saldo. Se reintenta cuando vuelve el saldo.
+        const lastAutoRead = [...mine].reverse().find((r) => r.kind === 'receipt_read' && !r.manual);
+        const lastAutoCls = [...classified].reverse().find((r) => !r.manual);
+        const noBalance = [lastAutoRead, readDone ? lastAutoCls : undefined].filter(
+          (r): r is (typeof mine)[number] => r?.status === 'no_balance',
+        );
+        const retryNoBalance = noBalance.length > 0 && (await this.poolAllows(scope.store_id, poolMemo));
+        if (hasRead && !needsClassification && !stale.length && !retryNoBalance) continue;
         const staleMark = stale.length
           ? `:stale:${Math.max(...stale.map((r) => new Date(r.updated_at).getTime()))}`
           : '';
-        const key = `pay:${payment.source_type}:${payment.source_id}:${uploaded}:${target ?? 'none'}${staleMark}`;
+        // El jobId cambia con cada intento sin saldo: no choca con el retenido por BullMQ.
+        const balanceMark = retryNoBalance
+          ? `:nb:${Math.max(...noBalance.map((r) => new Date(r.updated_at).getTime()))}`
+          : '';
+        const key = `pay:${payment.source_type}:${payment.source_id}:${uploaded}:${target ?? 'none'}${staleMark}${balanceMark}`;
         await this.queue.enqueue(
           { kind: 'payment', store_id: scope.store_id, organization_id: scope.organization_id, ref: payment.ref },
           jobIdFor(scope.store_id, key),
@@ -163,7 +204,7 @@ export class PaymentAiSweeperJob {
       }
     }
 
-    if (queued < budget) queued += await this.sweepNotices(scope, budget - queued);
+    if (queued < budget) queued += await this.sweepNotices(scope, budget - queued, poolMemo);
     return queued;
   }
 
@@ -172,14 +213,15 @@ export class PaymentAiSweeperJob {
    * Pagina por id (H6 r1): los que ya se trataron y siguen `unrecognized`
    * (no era transferencia, sin saldo, fallo agotado) no tapan a los nuevos.
    */
-  private async sweepNotices(scope: StoreScope, room: number): Promise<number> {
+  private async sweepNotices(scope: StoreScope, room: number, poolMemo: { allowed?: boolean } = {}): Promise<number> {
     let queued = 0;
     let afterId = 0;
     for (let page = 0; page < NOTICE_SWEEP_MAX_PAGES && queued < room; page += 1) {
       const candidates = (await this.prisma.bank_payment_notices.findMany({
         where: {
           parse_status: 'unrecognized',
-          status: { not: 'discarded' },
+          // H7 r3: un aviso ya asignado no es candidato de nadie: leerlo no sirve.
+          status: { in: ['unassigned', 'untrusted'] },
           raw_expires_at: { gt: new Date() },
           id: { gt: afterId },
         },
@@ -191,15 +233,19 @@ export class PaymentAiSweeperJob {
       afterId = candidates[candidates.length - 1].id;
       const done = (await this.prisma.payment_ai_analyses.findMany({
         where: { kind: 'notice_parse', notice_id: { in: candidates.map((c) => c.id) } },
-        select: { notice_id: true },
-      })) as Array<{ notice_id: number | null }>;
-      const handled = new Set(done.map((d) => d.notice_id));
+        select: { notice_id: true, status: true, updated_at: true },
+      })) as Array<{ notice_id: number | null; status: string; updated_at: Date }>;
+      const byNotice = new Map(done.map((d) => [d.notice_id, d]));
       for (const notice of candidates) {
         if (queued >= room) break;
-        if (handled.has(notice.id)) continue;
+        const prior = byNotice.get(notice.id);
+        // H1 r3: una extracción sin saldo se reintenta cuando vuelve el saldo.
+        const retryNoBalance = prior?.status === 'no_balance' && (await this.poolAllows(scope.store_id, poolMemo));
+        if (prior && !retryNoBalance) continue;
+        const balanceMark = retryNoBalance ? `:nb:${new Date(prior!.updated_at).getTime()}` : '';
         await this.queue.enqueue(
           { kind: 'notice', store_id: scope.store_id, organization_id: scope.organization_id, notice_id: notice.id },
-          jobIdFor(scope.store_id, `notice:${notice.id}`),
+          jobIdFor(scope.store_id, `notice:${notice.id}${balanceMark}`),
         );
         queued += 1;
       }

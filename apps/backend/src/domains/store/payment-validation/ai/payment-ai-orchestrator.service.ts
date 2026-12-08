@@ -140,9 +140,10 @@ function summarizeCalls(calls: AiCallTrace[]) {
  * (`enabled && ai_enabled` falso) NO hace nada: ni escrituras ni llamadas.
  *
  * Idempotencia (H5): cada paso reclama su fila en `payment_ai_analyses`
- * (`store_id + dedup_key` única) ANTES de llamar a la IA. Una fila `done`,
- * `no_balance` o `skipped` no se vuelve a ejecutar; una `failed` solo mientras
- * le queden intentos. La llave de cobro al ai-pool es estable, así que ni un
+ * (`store_id + dedup_key` única) ANTES de llamar a la IA. Una fila `done` o
+ * `skipped` no se vuelve a ejecutar; una `failed` solo mientras le queden
+ * intentos; una `no_balance` cuando vuelve el saldo (H1 r3). La llave de
+ * cobro al ai-pool es estable, así que ni un
  * reintento ni una llamada de reparación cobran dos veces.
  *
  * Nunca registra el contenido del comprobante ni del aviso: solo ids y llaves.
@@ -185,6 +186,11 @@ export class PaymentAiOrchestratorService {
     }
     const storeId = this.storeId();
     const parsed = parseValidatableRef(ref);
+    // H7 r3: un trabajo automático (o su reintento) de un pago que ya se validó,
+    // rechazó o cobró entre el barrido y el trabajo no lee ni cobra nada.
+    if (!opts.manual && !(await this.matching.isPendingValidation(ref))) {
+      return { status: 'skipped', classification: null, retryable: false };
+    }
     const receipt = await this.receipts.load(parsed);
     if (!receipt.key) return { status: 'no_receipt', classification: null, retryable: false };
 
@@ -289,7 +295,7 @@ export class PaymentAiOrchestratorService {
         ...trace,
       });
     }
-    await this.ledger(ctx.storeId, 'receipt_read', key, trace.tokens, ctx.parsed);
+    await this.ledger(ctx.storeId, 'receipt_read', key, trace.tokens, ctx.parsed, outcome.calls.some((c) => c.ok));
     await this.propagateReuse(ctx, reuse);
     await this.auditStep(ctx.storeId, row, ctx.opts);
 
@@ -483,7 +489,7 @@ export class PaymentAiOrchestratorService {
         ...trace,
       });
     }
-    await this.ledger(ctx.storeId, 'classification', key, trace.tokens, ctx.parsed);
+    await this.ledger(ctx.storeId, 'classification', key, trace.tokens, ctx.parsed, outcome.calls.some((c) => c.ok));
     await this.auditStep(ctx.storeId, row, ctx.opts);
 
     if (outcome.ok && row.verdict === 'FRAUD_SUSPECTED') {
@@ -611,7 +617,7 @@ export class PaymentAiOrchestratorService {
         ...trace,
       });
     }
-    await this.ledger(storeId, 'notice_parse', key, trace.tokens, null);
+    await this.ledger(storeId, 'notice_parse', key, trace.tokens, null, outcome.calls.some((c) => c.ok));
     await this.auditStep(storeId, row, opts);
     return this.noticeState(row);
   }
@@ -635,8 +641,9 @@ export class PaymentAiOrchestratorService {
 
   /**
    * Reclama la fila del paso (H5). Inserta o lee: solo quien la crea (o la
-   * retoma por reintento / abandono) llama a la IA; una `done`, `no_balance` o
-   * `skipped` nunca se vuelve a ejecutar.
+   * retoma por reintento, abandono o saldo recuperado) llama a la IA; una
+   * `done` o `skipped` nunca se vuelve a ejecutar. Una `no_balance` se retoma
+   * (H1 r3): el barrido solo la re-encola cuando la tienda vuelve a tener saldo.
    */
   private async claim(storeId: number, input: ClaimInput): Promise<{ row: AnalysisRow; mine: boolean }> {
     try {
@@ -669,6 +676,11 @@ export class PaymentAiOrchestratorService {
     if (existing.status === 'pending' && existing.attempts === 0) {
       // «Volver a analizar» deja la fila pedida al instante (H1 r2): la toma el trabajo.
       retake = { id: existing.id, status: 'pending', attempts: 0 };
+    } else if (existing.status === 'no_balance') {
+      // H1 r3: «sin saldo» no es terminal. Las ventanas del ai-pool se renuevan
+      // solas; el trabajo que llega con saldo la retoma con la MISMA llave de
+      // cobro. Sin sumar intento: sin saldo no hubo llamada ni cobro.
+      retake = { id: existing.id, status: 'no_balance' };
     } else if (existing.status === 'failed' && existing.attempts < PAYMENT_AI_LIMITS.job_attempts) {
       retake = { id: existing.id, status: 'failed', attempts: { lt: PAYMENT_AI_LIMITS.job_attempts } };
     } else if ((existing.status === 'pending' || existing.status === 'running') && existing.updated_at < staleBefore) {
@@ -681,7 +693,7 @@ export class PaymentAiOrchestratorService {
       where: { ...retake, store_id: storeId },
       data: {
         status: 'running',
-        attempts: { increment: 1 },
+        ...(existing.status === 'no_balance' ? {} : { attempts: { increment: 1 } }),
         error_code: null,
         ...(input.receipt_sha256 ? { receipt_sha256: input.receipt_sha256 } : {}),
       },
@@ -708,14 +720,17 @@ export class PaymentAiOrchestratorService {
     key: string,
     tokens: number,
     source: { source_type: PaymentSourceType; source_id: number } | null,
+    answered = false,
   ): Promise<void> {
-    if (!(tokens > 0)) return;
+    // H8 r3: un paso que la IA respondió cuenta en el consumo aunque el
+    // proveedor no reporte tokens (decisions sin `usage`): fila con 0 tokens.
+    if (!answered && !(tokens > 0)) return;
     try {
       await this.prisma.payment_assistant_ai_usage.create({
         data: {
           store_id: storeId,
           kind: kind === 'classification' ? 'analysis' : kind,
-          tokens: Math.floor(tokens),
+          tokens: tokens > 0 ? Math.floor(tokens) : 0,
           dedup_id: ledgerDedupId(key),
           source_type: source?.source_type ?? null,
           source_id: source?.source_id ?? null,
