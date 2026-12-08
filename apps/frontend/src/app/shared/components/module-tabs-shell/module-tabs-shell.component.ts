@@ -53,6 +53,8 @@ export interface ModuleFiscalNotice {
  *   with `permission` only shows for the owner or a role holding it (S8.3);
  *   pair it with `moduleTabPermissionGuard` on the same route for the URL.
  * - `moduleBackRoute?: string` — back button target (default '/admin/fiscal').
+ * - `moduleShowBack?: boolean` — `false` hides the back button, for a module
+ *   reached from the sidebar with no parent page to go back to (default true).
  * - `moduleFiscalNotice?: ModuleFiscalNotice` — plan notice and setup band
  *   under the header (F4); none when absent.
  */
@@ -67,7 +69,7 @@ export interface ModuleFiscalNotice {
         [subtitle]="subtitle()"
         [icon]="icon()"
         variant="glass"
-        [showBackButton]="true"
+        [showBackButton]="showBack()"
         [backRoute]="backRoute()"
         [tabs]="tabs()"
         [activeTab]="activeTabId()"
@@ -140,6 +142,9 @@ export class ModuleTabsShellComponent {
   );
   readonly icon = computed<string>(
     () => (this.data()?.['moduleIcon'] as string) ?? 'box',
+  );
+  readonly showBack = computed<boolean>(
+    () => this.data()?.['moduleShowBack'] !== false,
   );
   readonly backRoute = computed<string>(
     () => (this.data()?.['moduleBackRoute'] as string) ?? '/admin/fiscal',

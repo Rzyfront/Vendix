@@ -64,12 +64,12 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       ]);
     });
 
-    it('el shell vuelve a Configuración, cierra por URL las pestañas y abre impresión por defecto', () => {
+    it('el shell no tiene flecha atrás, cierra por URL las pestañas y abre impresión por defecto', () => {
       expect(shell.data).toEqual(
         jasmine.objectContaining({
           moduleTitle: 'Plantillas',
           moduleIcon: 'file-text',
-          moduleBackRoute: '/admin/settings',
+          moduleShowBack: false,
           moduleTabs: TEMPLATES_TABS,
         }),
       );
@@ -271,12 +271,12 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       return fixture.componentInstance;
     }
 
-    it('pinta «Plantillas» con las tres pestañas en orden y vuelve a Configuración', () => {
+    it('pinta «Plantillas» con las tres pestañas en orden y sin flecha atrás hacia otra página', () => {
       owner = true;
       const shell = render();
       expect(shell.title()).toBe('Plantillas');
       expect(shell.icon()).toBe('file-text');
-      expect(shell.backRoute()).toBe('/admin/settings');
+      expect(shell.showBack()).toBeFalse();
       expect(shell.tabs().map((tab) => tab.label)).toEqual(['Formatos de impresión', 'Correo', 'WhatsApp']);
     });
 

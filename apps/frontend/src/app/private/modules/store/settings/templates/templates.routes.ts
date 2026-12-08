@@ -107,7 +107,7 @@ export const TEMPLATES_ROUTES: Routes = [
     data: {
       moduleTitle: 'Plantillas',
       moduleIcon: 'file-text',
-      moduleBackRoute: '/admin/settings',
+      moduleShowBack: false,
       moduleTabs: TEMPLATES_TABS,
     },
     children: [
