@@ -23,6 +23,7 @@ import { PlanPaywallService } from '../../../../../../core/services/plan-paywall
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
+import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawer.component';
 import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.component';
 import { TemplateVariableTargetRegistry } from '../shared/template-variable-target';
 import { TemplateVariablesService } from '../shared/template-variables.service';
@@ -54,22 +55,26 @@ class FakeDesignerComponent {
   static last: FakeDesignerComponent | null = null;
   readonly mjml = input('');
   readonly readOnly = input(false);
+  readonly brandColor = input<string | null>(null);
+  readonly focused = output<void>();
   readonly changed = output<EmailDesignerChange>();
   readonly compiled = output<EmailDesignerChange>();
   readonly inserted: string[] = [];
   readonly loaded: string[] = [];
+  readonly loadedOptions: Array<{ keepHistory?: boolean } | undefined> = [];
 
   constructor() {
     FakeDesignerComponent.last = this;
     afterNextRender(() =>
-      this.compiled.emit({ mjml: this.mjml(), html: '<html><body>compilado</body></html>', projectData: {} }),
+      this.compiled.emit({ mjml: this.mjml(), html: '<html><body>compilado</body></html>' }),
     );
   }
   insertText(token: string): void {
     this.inserted.push(token);
   }
-  setMjml(mjml: string): void {
+  setMjml(mjml: string, options?: { keepHistory?: boolean }): void {
     this.loaded.push(mjml);
+    this.loadedOptions.push(options);
   }
   refresh(): void {}
 }
@@ -386,7 +391,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
 
   it('guarda el diseño, el HTML y la prevista', async () => {
     await setup();
-    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>nuevo</p>', projectData: {} });
+    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>nuevo</p>' });
     page().onPreheader('  Solo hasta el domingo ');
     await afterDebounce();
     await page().save();
@@ -598,7 +603,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     permissions = ['store:templates:read'];
     await setup();
     expect(FakeDesignerComponent.last?.readOnly()).toBeTrue();
-    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>x</p>', projectData: {} });
+    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>x</p>' });
     page().onName('Otro');
     page().onSubject('Otro');
     page().onPreheader('Otro');
@@ -612,7 +617,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   it('H5: con permiso el diseñador se puede editar', async () => {
     await setup();
     expect(FakeDesignerComponent.last?.readOnly()).toBeFalse();
-    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>x</p>', projectData: {} });
+    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>x</p>' });
     expect(page().hasUnsavedChanges()).toBeTrue();
   });
 
@@ -716,10 +721,88 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(registry.insert({ text: '{{customer.first_name}}', caret: 23 })).toBeTrue();
     expect(page().subject()).toBe('Hola{{customer.first_name}}');
 
+    // r5 H6 · el lienzo es un iframe: el diseñador avisa el foco con su output, no un clic en el contenedor.
     byTestId('email-editor-designer')!.dispatchEvent(new Event('pointerdown'));
     expect(registry.insert({ text: '{{store.name}}', caret: 14 })).toBeTrue();
+    expect(FakeDesignerComponent.last?.inserted).toEqual([]);
+    expect(page().subject()).toBe('Hola{{customer.first_name}}{{store.name}}');
+
+    FakeDesignerComponent.last!.focused.emit();
+    expect(registry.insert({ text: '{{store.name}}', caret: 14 })).toBeTrue();
     expect(FakeDesignerComponent.last?.inserted).toEqual(['{{store.name}}']);
-    expect(page().subject()).toBe('Hola{{customer.first_name}}');
+    expect(page().subject()).toBe('Hola{{customer.first_name}}{{store.name}}');
+  });
+
+  describe('r5 H1 · restaurar una versión', () => {
+    const restoredDetail = () => detail({ design_json: { mjml: '<mjml>restaurado</mjml>' }, subject: 'Restaurado' });
+    const drawer = () =>
+      fixture.debugElement.query(By.directive(TemplateHistoryDrawerComponent)).componentInstance as TemplateHistoryDrawerComponent;
+
+    it('el lienzo recibe el MJML restaurado, sin desmontar el diseñador ni mostrar la carga', async () => {
+      await setup();
+      const designer = FakeDesignerComponent.last!;
+      service.get.and.returnValue(of(restoredDetail()));
+      drawer().restored.emit({ kind: 'version', version: 2 });
+      expect(page().loading()).toBeFalse();
+      await settle();
+      expect(FakeDesignerComponent.last).toBe(designer);
+      expect(designer.loaded).toEqual(['<mjml>restaurado</mjml>']);
+      expect(page().subject()).toBe('Restaurado');
+      expect(page().dirty()).toBeFalse();
+      expect(byTestId('email-editor-designer')).not.toBeNull();
+    });
+
+    it('«Volver a la primera versión» también pone ese diseño en el lienzo', async () => {
+      await setup();
+      service.get.and.returnValue(of(restoredDetail()));
+      drawer().restored.emit({ kind: 'factory' });
+      await settle();
+      expect(FakeDesignerComponent.last?.loaded).toEqual(['<mjml>restaurado</mjml>']);
+    });
+
+    it('si recargar falla, avisa y deja el editor como estaba', async () => {
+      await setup();
+      service.get.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+      drawer().restored.emit({ kind: 'version', version: 2 });
+      await settle();
+      expect(toast.error).toHaveBeenCalled();
+      expect(page().error()).toBeNull();
+      expect(byTestId('email-editor-designer')).not.toBeNull();
+    });
+  });
+
+  describe('r5 H15 · diseñador en celular', () => {
+    it('hay un aviso bajo lg que remite a asunto, prevista, Diseñar con Vex y Vista previa', async () => {
+      await setup();
+      const notice = byTestId('email-designer-touch-notice')!;
+      expect(notice.classList).toContain('lg:hidden');
+      expect(notice.textContent).toContain('con el dedo');
+      expect(notice.textContent).toContain('asunto y la prevista');
+      expect(notice.textContent).toContain('Diseñar con Vex');
+      expect(notice.textContent).toContain('Vista previa');
+    });
+
+    it('sin Vex en la tienda no lo menciona, y sin permiso o en Código HTML no aparece', async () => {
+      vexEnabled = false;
+      await setup();
+      expect(byTestId('email-designer-touch-notice')!.textContent).not.toContain('Diseñar con Vex');
+      page().setEditView('code');
+      await settle();
+      expect(byTestId('email-designer-touch-notice')).toBeNull();
+    });
+
+    it('sin permiso de escritura no se ofrece', async () => {
+      permissions = ['store:templates:read'];
+      await setup();
+      expect(byTestId('email-designer-touch-notice')).toBeNull();
+    });
+  });
+
+  it('r5 H18 · el diseñador recibe el color de marca de la tienda', async () => {
+    branding = { primary_color: '#0044aa' };
+    await setup();
+    const designer = fixture.debugElement.query(By.directive(FakeDesignerComponent)).componentInstance as FakeDesignerComponent;
+    expect(designer.brandColor()).toBe('#0044aa');
   });
 
   describe('Diseñar con Vex (QUI-1199 P13)', () => {
@@ -766,6 +849,37 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       expect(page().dirty()).toBeFalse();
       expect(byTestId('template-vex-proposal-bar')).toBeNull();
       expect(service.update).not.toHaveBeenCalled();
+    });
+
+    it('r5 H31 · proponer y descartar no borran el historial de deshacer de lo editado a mano', async () => {
+      await setup();
+      page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      page().onVexPreview(null);
+      await settle();
+      expect(FakeDesignerComponent.last?.loadedOptions).toEqual([{ keepHistory: true }, { keepHistory: true }]);
+      page().onVexDiscard({ document: { subject: 'Hola', mjml: '<mjml>previo</mjml>' }, touchedBlockId: null });
+      expect(FakeDesignerComponent.last?.loadedOptions.at(-1)).toEqual({ keepHistory: true });
+    });
+
+    it('r5 H9 · el nombre o la prevista cambiados mientras se ve la propuesta siguen «Sin guardar» al descartarla', async () => {
+      await setup();
+      page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      await settle();
+      page().onPreheader('Otra prevista');
+      page().onVexPreview(null);
+      await settle();
+      expect(page().preheader()).toBe('Otra prevista');
+      expect(page().dirty()).toBeTrue();
+    });
+
+    it('r5 H9 · sin cambios durante la propuesta, descartarla deja la plantilla limpia', async () => {
+      await setup();
+      page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      page().onSubject('Asunto tocado');
+      page().onVexPreview(null);
+      await settle();
+      expect(page().subject()).toBe('Hola');
+      expect(page().dirty()).toBeFalse();
     });
 
     it('r4 H2 · con la propuesta en pantalla Guardar y la prueba esperan a Aplicar o Descartar', async () => {

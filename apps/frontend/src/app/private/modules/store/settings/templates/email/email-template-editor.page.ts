@@ -268,24 +268,43 @@ const BACK_ROUTE = templatesUrl('email');
             [active]="editView()"
             (selected)="setEditView($event)"
           >
+            @if (hasDesign() && canEdit() && editView() === 'design') {
+              <!-- r5 H15 · GrapesJS drags with the mouse: with a finger these are the ways to edit. -->
+              <p
+                class="flex items-start gap-2 border-b border-border bg-surface-secondary px-3 py-2 text-xs text-text-primary lg:hidden"
+                role="note"
+                data-testid="email-designer-touch-notice"
+              >
+                <app-icon name="info" [size]="14" class="mt-px shrink-0 text-text-secondary" />
+                <span>
+                  En el celular no se pueden arrastrar bloques con el dedo. Cambia el asunto y la prevista aquí,
+                  @if (canUseVex()) {
+                    pídele los cambios a «Diseñar con Vex»,
+                  }
+                  revisa el resultado en «Vista previa» y, para mover bloques, abre esta plantilla en un computador.
+                </span>
+              </p>
+            }
             @if (hasDesign()) {
               <!-- Stays mounted on the Código HTML tab, so GrapesJS keeps its state. -->
               <div
                 class="h-[70vh] min-h-[480px] w-full"
                 [class.hidden]="editView() !== 'design'"
                 data-testid="email-editor-designer"
-                (pointerdown)="targetDesigner()"
               >
                 <app-email-designer
                   [mjml]="initialMjml()"
+                  [brandColor]="brandColor()"
                   [readOnly]="!canEdit()"
                   (changed)="onDesignChanged($event)"
                   (compiled)="onDesignCompiled($event)"
+                  (focused)="targetDesigner()"
                 />
               </div>
             }
             @if (editView() === 'code') {
               <textarea
+                #codeArea
                 appTemplateVariableTarget
                 class="h-[60vh] min-h-[420px] w-full resize-none bg-surface p-3 font-mono text-xs leading-5 text-text-primary outline-none"
                 spellcheck="false"
@@ -293,7 +312,7 @@ const BACK_ROUTE = templatesUrl('email');
                 data-testid="email-editor-code"
                 [readOnly]="hasDesign() || !canManage()"
                 [value]="html()"
-                (input)="onCode($any($event.target).value)"
+                (input)="onCode(codeArea.value)"
               ></textarea>
               @if (hasDesign()) {
                 <p class="border-t border-border px-3 py-2 text-xs text-text-secondary">
@@ -370,7 +389,7 @@ const BACK_ROUTE = templatesUrl('email');
         [templateName]="title()"
         [canManage]="canManage()"
         [dirty]="dirty()"
-        (restored)="load()"
+        (restored)="reloadRestored()"
       />
     }
   `,
@@ -409,6 +428,11 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       fontFamily: (branding?.['font_primary'] ?? branding?.['fonts']?.primary) as string | undefined,
     });
   });
+
+  /** Primary color of the store: the gallery bases and the designer blocks take it. */
+  private readonly brandColor = computed(
+    () => (this.settingsFacade.branding()?.['primary_color'] as string | undefined) ?? null,
+  );
 
   protected readonly templateId = signal<number | null>(null);
   protected readonly name = signal('');
@@ -647,10 +671,22 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     return this.dirty();
   }
 
-  async load(): Promise<void> {
+  /**
+   * After «Restaurar» in Historial (also «Volver a la primera versión»): reads the template again
+   * WITHOUT the loading frame, which would take the designer out of the DOM, and puts the
+   * restored MJML in the canvas (r5 H1).
+   */
+  protected reloadRestored(): Promise<void> {
+    return this.load({ silent: true });
+  }
+
+  async load(options: { silent?: boolean } = {}): Promise<void> {
+    const silent = !!options.silent;
     const id = this.routeId === null ? null : Number(this.routeId);
-    this.loading.set(true);
-    this.error.set(null);
+    if (!silent) {
+      this.loading.set(true);
+      this.error.set(null);
+    }
     if (id === null) {
       this.vexKind.set(emailTemplateDesignKind(null));
       this.savedTexts.set(null);
@@ -683,13 +719,16 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.hasDesign.set(!!mjml);
       this.mjml.set(mjml ?? '');
       this.initialMjml.set(mjml ?? '');
-      this.editView.set(mjml ? 'design' : 'code');
+      // A designer that is already open takes the restored design itself; it is not recreated.
+      if (silent && mjml && this.hasDesign()) this.designer()?.setMjml(mjml);
+      this.editView.set(mjml ? (silent ? this.editView() : 'design') : 'code');
       this.galleryOpen.set(false);
       this.dirty.set(false);
     } catch (error) {
-      this.error.set(parseApiError(error).userMessage);
+      if (silent) this.toast.error(parseApiError(error).userMessage);
+      else this.error.set(parseApiError(error).userMessage);
     } finally {
-      this.loading.set(false);
+      if (!silent) this.loading.set(false);
     }
   }
 
@@ -702,7 +741,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected onName(value: string): void {
     if (!this.canEdit()) return;
     this.name.set(value);
-    this.markDirty();
+    this.markDirty(true);
   }
 
   protected onSubject(value: string): void {
@@ -714,7 +753,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected onPreheader(value: string): void {
     if (!this.canEdit()) return;
     this.preheader.set(value);
-    this.markDirty();
+    this.markDirty(true);
   }
 
   /** Only editable for templates created with HTML. */
@@ -808,7 +847,8 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
 
   /** The designer compiles what Vex sends (`compiled`), so the preview and the save use it. */
   private loadVexDocument(document: EmailTemplateDraftDocument, reason: TemplateVexLoadReason): void {
-    this.designer()?.setMjml(document.mjml);
+    // Ctrl+Z keeps reaching what was edited by hand before the proposal (r5 H31).
+    this.designer()?.setMjml(document.mjml, { keepHistory: true });
     this.subject.set(document.subject);
     this.edits++;
     this.dirty.set(reason === 'restore' ? this.dirtyBeforeVex : true);
@@ -837,9 +877,16 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     if (request) void this.loadPreview(request);
   }
 
-  private markDirty(): void {
+  /**
+   * `survivesVexDiscard`: the name and the preheader stay as they are when a
+   * proposal is discarded (the document of the proposal does not carry them),
+   * so an edit made while it is on screen must still read «Sin guardar» after
+   * «Descartar» (r5 H9). The subject and the design do go back with it.
+   */
+  private markDirty(survivesVexDiscard = false): void {
     this.edits++;
     this.dirty.set(true);
+    if (survivesVexDiscard && this.vex.previewing()) this.dirtyBeforeVex = true;
   }
 
   async save(options: TemplateSaveRequestOptions = {}): Promise<boolean> {

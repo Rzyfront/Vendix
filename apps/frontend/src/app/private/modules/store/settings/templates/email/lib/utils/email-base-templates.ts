@@ -52,13 +52,13 @@ function channels(hex: string): [number, number, number] {
 }
 
 /** Mixes `hex` with white: `amount` 0 = the color, 1 = white. */
-function tint(hex: string, amount: number): string {
+export function tint(hex: string, amount: number): string {
   const mixed = channels(hex).map((c) => Math.round(c + (255 - c) * amount));
   return `#${mixed.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** Text color that reads on `hex` (WCAG relative luminance). */
-function readableOn(hex: string): string {
+export function readableOn(hex: string): string {
   const [r, g, b] = channels(hex).map((c) => {
     const v = c / 255;
     return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;

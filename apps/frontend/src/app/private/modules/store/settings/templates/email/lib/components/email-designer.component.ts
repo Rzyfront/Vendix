@@ -5,6 +5,7 @@ import {
   ElementRef,
   ViewEncapsulation,
   afterNextRender,
+  effect,
   inject,
   input,
   output,
@@ -17,23 +18,16 @@ import { extractApiErrorMessage } from '../../../../../../../../core/utils/api-e
 import { ImageUploadService } from '../../../../../../../../shared/services/image-upload.service';
 import { ToastService } from '../../../../../../../../shared/components';
 import { ICON_REGISTRY } from '../../../../../../../../shared/components/icon/icons.registry';
+import { IMAGE_PLACEHOLDER, buildDesignerBlocks } from '../utils/email-designer-blocks';
 
 export interface EmailDesignerChange {
   mjml: string;
   html: string;
-  projectData: object;
 }
 
 type DesignerDevice = 'desktop' | 'mobile';
 
 const CHANGE_DEBOUNCE_MS = 400;
-
-/** Neutral placeholder for new images (replaced on double click). */
-const IMAGE_PLACEHOLDER =
-  'data:image/svg+xml;utf8,' +
-  encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="552" height="240"><rect width="552" height="240" fill="#e5e7eb"/><text x="276" y="125" font-family="Arial" font-size="16" fill="#6b7280" text-anchor="middle">Doble clic para elegir una imagen</text></svg>',
-  );
 
 /** Lucide icon of the registry as an inline SVG (GrapesJS renders plain HTML). */
 function iconSvg(name: string): string {
@@ -52,112 +46,6 @@ function iconSvg(name: string): string {
   return `<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 }
 
-const COLUMN_TEXT = (text: string) =>
-  `<mj-text font-size="15px" line-height="24px" color="#333333">${text}</mj-text>`;
-
-interface DesignerBlock {
-  id: string;
-  label: string;
-  icon: string;
-  category: string;
-  content: string;
-}
-
-/** Palette of the designer: MJML components, labelled in Spanish. */
-const BLOCKS: readonly DesignerBlock[] = [
-  {
-    id: 'vx-section',
-    label: 'Sección',
-    icon: 'layout-template',
-    category: 'Estructura',
-    content:
-      '<mj-section background-color="#ffffff" padding="16px 24px"><mj-column></mj-column></mj-section>',
-  },
-  {
-    id: 'vx-1-column',
-    label: '1 columna',
-    icon: 'square',
-    category: 'Estructura',
-    content: `<mj-section background-color="#ffffff" padding="16px 24px"><mj-column>${COLUMN_TEXT('Escribe aquí tu texto.')}</mj-column></mj-section>`,
-  },
-  {
-    id: 'vx-2-columns',
-    label: '2 columnas',
-    icon: 'columns-2',
-    category: 'Estructura',
-    content: `<mj-section background-color="#ffffff" padding="16px 24px"><mj-column>${COLUMN_TEXT('Columna 1')}</mj-column><mj-column>${COLUMN_TEXT('Columna 2')}</mj-column></mj-section>`,
-  },
-  {
-    id: 'vx-3-columns',
-    label: '3 columnas',
-    icon: 'columns',
-    category: 'Estructura',
-    content: `<mj-section background-color="#ffffff" padding="16px 24px"><mj-column>${COLUMN_TEXT('Columna 1')}</mj-column><mj-column>${COLUMN_TEXT('Columna 2')}</mj-column><mj-column>${COLUMN_TEXT('Columna 3')}</mj-column></mj-section>`,
-  },
-  {
-    id: 'vx-text',
-    label: 'Texto',
-    icon: 'type',
-    category: 'Contenido',
-    content:
-      '<mj-text font-size="15px" line-height="24px" color="#333333">Escribe aquí tu mensaje, {{customer.first_name|amigo}}.</mj-text>',
-  },
-  {
-    id: 'vx-image',
-    label: 'Imagen',
-    icon: 'image',
-    category: 'Contenido',
-    content: `<mj-image src="${IMAGE_PLACEHOLDER}" alt="Imagen" padding="8px 24px"></mj-image>`,
-  },
-  {
-    id: 'vx-button',
-    label: 'Botón',
-    icon: 'mouse-pointer-click',
-    category: 'Contenido',
-    content:
-      '<mj-button href="{{store.url}}" background-color="#1e8e4e" color="#ffffff" border-radius="6px" font-size="15px" font-weight="bold">Ver más</mj-button>',
-  },
-  {
-    id: 'vx-divider',
-    label: 'Divisor',
-    icon: 'minus',
-    category: 'Contenido',
-    content:
-      '<mj-divider border-width="1px" border-color="#e5e7eb" padding="8px 24px"></mj-divider>',
-  },
-  {
-    id: 'vx-spacer',
-    label: 'Espaciador',
-    icon: 'move-vertical',
-    category: 'Contenido',
-    content: '<mj-spacer height="24px"></mj-spacer>',
-  },
-  {
-    id: 'vx-social',
-    label: 'Redes sociales',
-    icon: 'share-2',
-    category: 'Contenido',
-    content:
-      '<mj-social font-size="13px" icon-size="28px" mode="horizontal" padding="8px 24px"><mj-social-element name="facebook" href="{{store.facebook}}"></mj-social-element><mj-social-element name="instagram" href="{{store.instagram}}"></mj-social-element></mj-social>',
-  },
-  {
-    id: 'vx-header',
-    label: 'Encabezado con logo',
-    icon: 'panel-top',
-    category: 'Negocio',
-    content:
-      '<mj-section background-color="#ffffff" padding="24px 24px 8px"><mj-column><mj-image src="{{store.logo_url}}" alt="{{store.name}}" width="160px" align="center" padding="0"></mj-image></mj-column></mj-section>',
-  },
-  {
-    id: 'vx-footer',
-    label: 'Pie con datos del negocio',
-    icon: 'panel-bottom',
-    category: 'Negocio',
-    content:
-      '<mj-section background-color="#f4f4f5" padding="24px"><mj-column><mj-text align="center" font-size="12px" line-height="20px" color="#6b7280"><strong>{{store.name}}</strong><br>{{store.address}}<br>{{store.phone}} · {{store.email}}<br><a href="{{store.url}}" style="color:#6b7280;">{{store.url}}</a></mj-text></mj-column></mj-section>',
-  },
-];
-
 const EMPTY_MJML =
   '<mjml><mj-body background-color="#f4f4f5" width="600px"></mj-body></mjml>';
 
@@ -171,7 +59,7 @@ const MJML_I18N_ES = {
         redo: 'Rehacer',
         desktop: 'Escritorio',
         tablet: 'Tableta',
-        mobile: 'Móvil',
+        mobile: 'Celular',
         import: 'Importar MJML',
       },
       import: { title: 'Importar MJML', button: 'Importar', label: 'Etiqueta' },
@@ -266,6 +154,7 @@ const PANELS = [
           class="rounded-lg px-3 py-1 text-xs"
           [class.bg-primary]="device() === 'desktop'"
           [class.text-white]="device() === 'desktop'"
+          [attr.aria-pressed]="device() === 'desktop'"
           (click)="setDevice('desktop')"
         >
           Escritorio
@@ -275,9 +164,10 @@ const PANELS = [
           class="rounded-lg px-3 py-1 text-xs"
           [class.bg-primary]="device() === 'mobile'"
           [class.text-white]="device() === 'mobile'"
+          [attr.aria-pressed]="device() === 'mobile'"
           (click)="setDevice('mobile')"
         >
-          Móvil (375 px)
+          Celular (375 px)
         </button>
         @if (!ready()) {
           <span class="ml-2 text-xs text-text-secondary">Cargando el diseñador...</span>
@@ -304,8 +194,8 @@ export class EmailDesignerComponent {
 
   /** Initial MJML source (a full `<mjml>` document). */
   readonly mjml = input<string>('');
-  /** Optional GrapesJS project JSON; the MJML is the source of truth. */
-  readonly projectData = input<object | null>(null);
+  /** Primary color of the store: the blocks of the palette take it (r5 H18). */
+  readonly brandColor = input<string | null>(null);
   /** No edits: nothing can be dragged or typed and `changed` never fires (no permission, or a template that is not editable). */
   readonly readOnly = input<boolean>(false);
 
@@ -313,6 +203,8 @@ export class EmailDesignerComponent {
   readonly changed = output<EmailDesignerChange>();
   /** Emitted when MJML is loaded by code (initial load, `setMjml`). */
   readonly compiled = output<EmailDesignerChange>();
+  /** The cursor is in the canvas (a component was selected or text is being edited): the variables panel inserts here (r5 H6). */
+  readonly focused = output<void>();
 
   protected readonly device = signal<DesignerDevice>('desktop');
   protected readonly ready = signal(false);
@@ -326,6 +218,11 @@ export class EmailDesignerComponent {
 
   constructor() {
     afterNextRender(() => void this.init());
+    // The palette follows the store's color when the settings arrive after the designer started.
+    effect(() => {
+      this.brandColor();
+      if (this.editor) this.registerBlocks();
+    });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
       if (this.timer) clearTimeout(this.timer);
@@ -359,15 +256,25 @@ export class EmailDesignerComponent {
     this.schedule();
   }
 
-  /** Loads a full MJML document, replacing the design. */
-  setMjml(mjml: string): void {
+  /**
+   * Loads a full MJML document, replacing the design. The undo history starts
+   * over (the document is a new one) unless `keepHistory` is set: a Vex
+   * proposal and its discard are steps of the same design, so Ctrl+Z still
+   * reaches what was edited by hand (r5 H31).
+   */
+  setMjml(mjml: string, options: { keepHistory?: boolean } = {}): void {
     const editor = this.editor;
     if (!editor) {
       this.pendingMjml = mjml;
       return;
     }
+    // An edit still waiting its debounce belongs to the design being replaced.
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     editor.setComponents(mjml || EMPTY_MJML);
-    editor.UndoManager.clear();
+    if (!options.keepHistory) editor.UndoManager.clear();
     this.lastMjml = this.getMjml();
     this.compiled.emit(this.snapshot());
   }
@@ -408,7 +315,7 @@ export class EmailDesignerComponent {
       deviceManager: {
         devices: [
           { id: 'desktop', name: 'Escritorio', width: '' },
-          { id: 'mobile', name: 'Móvil', width: '375px', widthMedia: '480px' },
+          { id: 'mobile', name: 'Celular', width: '375px', widthMedia: '480px' },
         ],
       },
       assetManager: {
@@ -427,7 +334,29 @@ export class EmailDesignerComponent {
     this.editor = editor;
     this.pendingMjml = null;
 
-    for (const block of BLOCKS) {
+    this.registerBlocks();
+
+    // r5 H6 · the canvas is an iframe: its events do not reach the page, so the designer reports the focus.
+    const focused = () => this.focused.emit();
+    editor.on('component:selected', focused);
+    editor.on('rte:enable', focused);
+
+    editor.on('update', () => this.schedule());
+    editor.on('load', () => {
+      editor.Canvas.getDocument()?.addEventListener('focusin', focused);
+      editor.setDevice(this.device());
+      this.lastMjml = this.getMjml();
+      this.ready.set(true);
+      this.compiled.emit(this.snapshot());
+    });
+  }
+
+  /** (Re)adds the palette with the store's color. */
+  private registerBlocks(): void {
+    const editor = this.editor;
+    if (!editor) return;
+    for (const block of buildDesignerBlocks(this.brandColor())) {
+      if (editor.Blocks.get(block.id)) editor.Blocks.remove(block.id);
       editor.Blocks.add(block.id, {
         label: block.label,
         category: block.category,
@@ -436,14 +365,6 @@ export class EmailDesignerComponent {
         select: true,
       });
     }
-
-    editor.on('update', () => this.schedule());
-    editor.on('load', () => {
-      editor.setDevice(this.device());
-      this.lastMjml = this.getMjml();
-      this.ready.set(true);
-      this.compiled.emit(this.snapshot());
-    });
   }
 
   private schedule(): void {
@@ -470,7 +391,7 @@ export class EmailDesignerComponent {
     } catch {
       html = '';
     }
-    return { mjml, html, projectData: editor?.getProjectData() ?? {} };
+    return { mjml, html };
   }
 
   /** Uploads through the Vendix endpoint; the backend turns the URL into an S3 key on save. */
