@@ -1,9 +1,12 @@
+import { Location } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -13,7 +16,6 @@ import { firstValueFrom } from 'rxjs';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
-import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { SelectorComponent } from '../../../../../../shared/components/selector/selector.component';
@@ -21,15 +23,12 @@ import type {
   StickyHeaderActionButton,
   StickyHeaderBadgeColor,
 } from '../../../../../../shared/components/sticky-header/sticky-header.component';
-import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 import {
   WA_TEMPLATE_CATEGORY_LABEL,
   WA_TEMPLATE_EDITABLE_CATEGORIES,
   WA_TEMPLATE_EDITABLE_STATUSES,
-  WA_TEMPLATE_FORMAT_LABEL,
-  WA_TEMPLATE_HEADER_FORMAT_LABEL,
   WA_TEMPLATE_LANGUAGES,
   WA_TEMPLATE_LIMITS,
   WA_TEMPLATE_MEDIA_RULES,
@@ -60,6 +59,27 @@ import {
   type VexDesignDiscardEvent,
   type VexDesignPreviewEvent,
 } from '../../../apps/page-builder/vex-design-chat-panel.component';
+import { WhatsappEditorAuthSectionComponent } from './whatsapp-editor-auth-section.component';
+import { WhatsappEditorBodySectionComponent } from './whatsapp-editor-body-section.component';
+import { WhatsappEditorButtonsSectionComponent } from './whatsapp-editor-buttons-section.component';
+import { WhatsappEditorFooterSectionComponent } from './whatsapp-editor-footer-section.component';
+import { WhatsappEditorHeaderSectionComponent } from './whatsapp-editor-header-section.component';
+import { WhatsappEditorOfferSectionComponent } from './whatsapp-editor-offer-section.component';
+import {
+  BUTTON_TYPE_MAX,
+  BUTTON_TYPE_OPTIONS,
+  DEFAULT_AUTH_BUTTON,
+  FORMAT_OPTIONS,
+  HEADER_KIND_OPTIONS,
+  OFFER_HEADER_KINDS,
+  bindingFieldLabel,
+  savedWaDesign,
+  spaceBefore,
+  waTemplateBindingFields,
+  type HeaderKind,
+  type MediaFormat,
+  type VariableField,
+} from './whatsapp-editor.model';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession } from '../shared/template-vex-session';
 import type { WaTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
@@ -77,7 +97,6 @@ import {
   ButtonType,
   CarouselCardDraft,
   MediaDraft,
-  WA_BINDING_OPTIONS,
   emptyButton,
   emptyCard,
   fromWaButton,
@@ -97,50 +116,23 @@ import {
   type TemplateEditorStatus,
 } from '../shared/template-editor-layout.component';
 import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawer.component';
+import {
+  DEMO_SAMPLE_DATA,
+  TemplateSampleDataPickerComponent,
+  sampleCustomerId,
+  sampleOrderId,
+  type TemplateSampleData,
+} from '../shared/template-sample-data-picker.component';
 import { insertIntoTextField } from '../shared/template-variable-target';
 import { injectTemplateVariableValidation } from '../shared/template-variable-validation';
 import type { TemplateVariableSelection } from '../shared/template-variables.model';
 import { TemplateVariablesPanelComponent } from '../shared/template-variables-panel.component';
+import { TemplateVariablesService } from '../shared/template-variables.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import { injectCanManageTemplates } from '../shared/templates-ui';
 import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
 
 type Busy = 'save' | 'submit' | null;
-type MediaFormat = Exclude<WaTemplateHeaderFormat, 'TEXT'>;
-type HeaderKind = 'NONE' | WaTemplateHeaderFormat;
-/** Text fields a variable of the panel can go into. */
-type VariableField = 'body' | 'header';
-
-const HEADER_KIND_OPTIONS: { value: HeaderKind; label: string }[] = [
-  { value: 'NONE', label: 'Ninguno' },
-  { value: 'TEXT', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.TEXT },
-  { value: 'IMAGE', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.IMAGE },
-  { value: 'VIDEO', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.VIDEO },
-  { value: 'DOCUMENT', label: WA_TEMPLATE_HEADER_FORMAT_LABEL.DOCUMENT },
-];
-
-/** A limited-time offer only admits an image or a video as header. */
-const OFFER_HEADER_KINDS: HeaderKind[] = ['NONE', 'IMAGE', 'VIDEO'];
-
-const FORMAT_OPTIONS: { value: WaTemplateFormat; label: string }[] = (
-  ['STANDARD', 'CAROUSEL', 'LIMITED_TIME_OFFER'] as const
-).map((value) => ({ value, label: WA_TEMPLATE_FORMAT_LABEL[value] }));
-
-const DEFAULT_AUTH_BUTTON = 'Copiar código';
-
-const BUTTON_TYPE_OPTIONS: { value: ButtonType; label: string }[] = [
-  { value: 'QUICK_REPLY', label: 'Respuesta rápida' },
-  { value: 'URL', label: 'Enlace' },
-  { value: 'PHONE_NUMBER', label: 'Llamar' },
-  { value: 'COPY_CODE', label: 'Copiar código' },
-];
-
-/** Meta limits per button type: how many of each may exist. */
-const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
-  URL: WA_TEMPLATE_LIMITS.URL_BUTTONS_MAX,
-  PHONE_NUMBER: WA_TEMPLATE_LIMITS.PHONE_BUTTONS_MAX,
-  COPY_CODE: WA_TEMPLATE_LIMITS.COPY_CODE_BUTTONS_MAX,
-};
 
 /** Header badge per Meta review state. */
 export const WA_EDITOR_STATUS_COLOR: Readonly<Record<WaTemplateStatus, StickyHeaderBadgeColor>> = {
@@ -155,42 +147,10 @@ export const WA_EDITOR_STATUS_COLOR: Readonly<Record<WaTemplateStatus, StickyHea
 /** Fixed notice of the editor (S6): Meta must approve before anything is sent. */
 export const WA_ONLY_APPROVED_NOTICE = 'Solo las aprobadas se pueden usar en envíos.';
 
+export { waTemplateBindingFields } from './whatsapp-editor.model';
+
 const BACK_ROUTE = templatesUrl('whatsapp');
 const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language.code, language.label]));
-
-/**
- * Business data bound to each Meta parameter, with the field names the API
- * answers in its 422 (`variable_bindings.body.0`…), so the live check and the
- * save point to the same selector.
- */
-export function waTemplateBindingFields(bindings: WaTemplateBindings): { field: string; token: string }[] {
-  return [
-    { field: 'variable_bindings.header', token: bindings.header },
-    ...bindings.body.map((token, i) => ({ field: `variable_bindings.body.${i}`, token })),
-    ...bindings.buttons.map((token, i) => ({ field: `variable_bindings.buttons.${i}`, token })),
-    ...(bindings.cards ?? []).flatMap((card, c) => [
-      ...card.body.map((token, i) => ({ field: `variable_bindings.cards.${c}.body.${i}`, token })),
-      ...card.buttons.map((token, i) => ({ field: `variable_bindings.cards.${c}.buttons.${i}`, token })),
-    ]),
-  ].filter(({ token }) => token !== '');
-}
-
-/** A space between an inserted `{{n}}` and the word that follows it (not before punctuation). */
-function spaceBefore(after: string): string {
-  return after && !/^[\s.,;:!?)]/.test(after) ? ' ' : '';
-}
-
-/** Spanish name of each binding field, for the list of invalid variables of the panel. */
-function bindingFieldLabel(field: string): string {
-  const parts = field.replace('variable_bindings.', '').split('.');
-  const n = (value: string) => Number(value) + 1;
-  if (parts[0] === 'header') return 'Dato de la variable del encabezado';
-  if (parts[0] === 'body') return `Dato de {{${n(parts[1])}}} del cuerpo`;
-  if (parts[0] === 'buttons') return `Dato del botón ${n(parts[1])}`;
-  if (parts[0] === 'cards' && parts[2] === 'body') return `Tarjeta ${n(parts[1])} · dato de {{${n(parts[3])}}}`;
-  if (parts[0] === 'cards') return `Tarjeta ${n(parts[1])} · dato del botón ${n(parts[3])}`;
-  return field;
-}
 
 /**
  * QUI-1199 (S6, P11) · WhatsApp editor of Configuración → Plantillas
@@ -211,16 +171,21 @@ function bindingFieldLabel(field: string): string {
   standalone: true,
   imports: [
     FormsModule,
-    ButtonComponent,
     IconComponent,
     InputComponent,
     SelectorComponent,
-    TextareaComponent,
     TemplateEditorLayoutComponent,
     TemplateHistoryDrawerComponent,
+    TemplateSampleDataPickerComponent,
     TemplateVariablesPanelComponent,
     TemplateVexProposalBarComponent,
     VexDesignChatPanelComponent,
+    WhatsappEditorAuthSectionComponent,
+    WhatsappEditorBodySectionComponent,
+    WhatsappEditorButtonsSectionComponent,
+    WhatsappEditorFooterSectionComponent,
+    WhatsappEditorHeaderSectionComponent,
+    WhatsappEditorOfferSectionComponent,
     WhatsappTemplateCarouselEditorComponent,
     WhatsappTemplatePreviewComponent,
   ],
@@ -244,6 +209,8 @@ function bindingFieldLabel(field: string): string {
       [sidePanel]="sidePanel()"
       (sidePanelChange)="onSidePanel($event)"
       [keepSideMounted]="vex.mounted()"
+      [variableIssues]="validation.issues()"
+      [vexProposalPending]="!!vex.proposal()"
       [(mobileView)]="mobileView"
       (save)="saveDraft()"
       (actionClicked)="onAction($event)"
@@ -327,40 +294,13 @@ function bindingFieldLabel(field: string): string {
         </div>
 
         @if (isAuth()) {
-          <div class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-3 md:p-4" data-testid="wa-auth-section">
-            <p class="text-sm font-medium text-text-primary">Código de verificación</p>
-            <p class="text-xs text-text-secondary">
-              Meta fija el mensaje de autenticación: el código llega en el cuerpo y el cliente lo copia con un botón.
-            </p>
-            <label class="flex items-center gap-2 text-sm text-text-primary">
-              <input
-                type="checkbox"
-                class="h-4 w-4 accent-[var(--color-primary)]"
-                data-testid="wa-auth-security"
-                [disabled]="readOnly()"
-                [ngModel]="authSecurity()"
-                (ngModelChange)="authSecurity.set(!!$event)"
-              />
-              Recomendación de seguridad
-            </label>
-            <app-input
-              label="Vence en (minutos)"
-              type="number"
-              placeholder="Opcional, de 1 a 90"
-              [disabled]="readOnly()"
-              [error]="fieldError('authentication.code_expiration_minutes')"
-              [ngModel]="authExpiry()"
-              (ngModelChange)="authExpiry.set($event === null || $event === undefined ? '' : String($event))"
-            ></app-input>
-            <app-input
-              label="Texto del botón"
-              [maxlength]="limits.BUTTON_TEXT_MAX"
-              [disabled]="readOnly()"
-              [error]="fieldError('authentication.button_text')"
-              [ngModel]="authButton()"
-              (ngModelChange)="authButton.set($event ?? '')"
-            ></app-input>
-          </div>
+          <app-wa-auth-section
+            [readOnly]="readOnly()"
+            [errorOf]="errorOf"
+            [(security)]="authSecurity"
+            [(expiry)]="authExpiry"
+            [(buttonText)]="authButton"
+          />
         } @else {
           @if (category() === 'MARKETING') {
             <app-selector
@@ -375,229 +315,63 @@ function bindingFieldLabel(field: string): string {
             ></app-selector>
           }
           @if (isOffer()) {
-            <div class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-3 md:p-4" data-testid="wa-offer-section">
-              <p class="text-sm font-medium text-text-primary">Oferta por tiempo limitado</p>
-              <p class="text-xs text-text-secondary">
-                El cliente ve el título de la oferta y, si la activas, una cuenta regresiva hasta que vence. Lleva un
-                botón de copiar código (primero) y un botón de enlace.
-              </p>
-              <app-input
-                label="Título de la oferta"
-                placeholder="Ej.: Solo por hoy"
-                [maxlength]="special.OFFER_TEXT_MAX"
-                [disabled]="readOnly()"
-                [error]="fieldError('limited_time_offer.text')"
-                [helperText]="offerText().length + ' / ' + special.OFFER_TEXT_MAX + ' caracteres. Sin variables.'"
-                [ngModel]="offerText()"
-                (ngModelChange)="setOfferText($event)"
-              ></app-input>
-              <label class="flex items-center gap-2 text-sm text-text-primary">
-                <input
-                  type="checkbox"
-                  class="h-4 w-4 accent-[var(--color-primary)]"
-                  data-testid="wa-offer-expires"
-                  [disabled]="readOnly()"
-                  [ngModel]="offerExpires()"
-                  (ngModelChange)="setOfferExpires(!!$event)"
-                />
-                Mostrar cuenta regresiva
-              </label>
-              @if (offerExpires()) {
-                <app-input
-                  label="La oferta vence (horas después de cada envío)"
-                  type="number"
-                  data-testid="wa-offer-hours"
-                  [disabled]="readOnly()"
-                  [error]="fieldError('variable_bindings.offer_expiration_hours')"
-                  [helperText]="'De ' + special.OFFER_HOURS_MIN + ' a ' + special.OFFER_HOURS_MAX + ' horas (30 días). Cada cliente ve su propia cuenta regresiva.'"
-                  [ngModel]="offerHours()"
-                  (ngModelChange)="setOfferHours($event)"
-                ></app-input>
-              }
-            </div>
+            <app-wa-offer-section
+              [readOnly]="readOnly()"
+              [errorOf]="errorOf"
+              [text]="offerText()"
+              [expires]="offerExpires()"
+              [hours]="offerHours()"
+              (textChange)="setOfferText($event)"
+              (expiresChange)="setOfferExpires($event)"
+              (hoursChange)="setOfferHours($event)"
+            />
           }
           @if (!isCarousel()) {
-            <div class="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-3 md:p-4">
-              <app-selector
-                label="Encabezado (opcional)"
-                [options]="headerKindOptions()"
-                [value]="headerKind()"
-                [disabled]="readOnly()"
-                (valueChange)="setHeaderKind($event)"
-              ></app-selector>
-              @if (headerKind() === 'TEXT') {
-                <div
-                  data-testid="wa-header-field"
-                  (focusin)="rememberCaret('header', $event)"
-                  (click)="rememberCaret('header', $event)"
-                  (keyup)="rememberCaret('header', $event)"
-                >
-                  <app-input
-                    label="Encabezado"
-                    placeholder="Ej.: Oferta para ti"
-                    [maxlength]="limits.HEADER_TEXT_MAX"
-                    [disabled]="readOnly()"
-                    [error]="fieldError('header.text')"
-                    [helperText]="headerText().length + ' / ' + limits.HEADER_TEXT_MAX + ' caracteres. Admite una variable (' + variableOne + ').'"
-                    [ngModel]="headerText()"
-                    (ngModelChange)="setHeaderText($event)"
-                  ></app-input>
-                </div>
-                @if (headerHasVariable()) {
-                  <div class="grid items-start gap-3 sm:grid-cols-2">
-                    <app-input
-                      label="Ejemplo de la variable del encabezado"
-                      placeholder="Ej.: Laura"
-                      [disabled]="readOnly()"
-                      [error]="fieldError('header.example')"
-                      [ngModel]="headerExample()"
-                      (ngModelChange)="setHeaderExample($event)"
-                    ></app-input>
-                    <app-selector
-                      [label]="'Dato de ' + variableOne + ' del encabezado'"
-                      [options]="bindingOptions"
-                      [value]="bindings().header"
-                      [disabled]="readOnly()"
-                      [errorText]="fieldError('variable_bindings.header') ?? ''"
-                      (valueChange)="setHeaderBinding(String($event ?? ''))"
-                    ></app-selector>
-                  </div>
-                }
-              }
-              @if (mediaFormat(); as format) {
-                <div class="flex flex-col gap-2" data-testid="wa-media-section">
-                  <p class="text-xs text-text-secondary">
-                    Formato admitido: {{ mediaHint() }}. Este archivo es el ejemplo que Meta revisa y el mismo que se envía con cada mensaje.
-                  </p>
-                  @if (media(); as file) {
-                    <div class="flex items-center gap-2 rounded-xl bg-surface-secondary p-2 text-sm">
-                      <app-icon [name]="mediaIcon()" [size]="16" class="shrink-0" />
-                      <span class="min-w-0 flex-1 truncate">{{ file.filename }}</span>
-                    </div>
-                  }
-                  @if (!readOnly()) {
-                    <label
-                      class="inline-flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-border px-3 py-2 text-sm font-medium focus-within:ring-2 focus-within:ring-primary/40"
-                    >
-                      <app-icon [name]="uploading() ? 'loader-2' : 'upload'" [size]="14" [spin]="uploading()" />
-                      {{ uploading() ? 'Subiendo…' : media() ? 'Reemplazar archivo' : 'Subir archivo' }}
-                      <input
-                        type="file"
-                        class="sr-only"
-                        data-testid="wa-media-input"
-                        [accept]="mediaAccept()"
-                        [disabled]="uploading()"
-                        (change)="onMediaPicked($event)"
-                      />
-                    </label>
-                  }
-                  @if (mediaError(); as problem) {
-                    <p class="text-sm text-error" role="alert">{{ problem }}</p>
-                  } @else if (fieldError('header.media'); as problem) {
-                    <p class="text-sm text-error" role="alert">{{ problem }}</p>
-                  }
-                </div>
-              }
-              @if (fieldError('header'); as problem) {
-                <p class="text-sm text-error" role="alert">{{ problem }}</p>
-              }
-            </div>
+            <app-wa-header-section
+              [readOnly]="readOnly()"
+              [errorOf]="errorOf"
+              [kindOptions]="headerKindOptions()"
+              [kind]="headerKind()"
+              [text]="headerText()"
+              [example]="headerExample()"
+              [binding]="bindings().header"
+              [media]="media()"
+              [uploading]="uploading()"
+              [mediaError]="mediaError()"
+              (kindChange)="setHeaderKind($event)"
+              (textChange)="setHeaderText($event)"
+              (exampleChange)="setHeaderExample($event)"
+              (bindingChange)="setHeaderBinding($event)"
+              (mediaPicked)="onMediaPicked($event)"
+              (caret)="rememberCaret('header', $event)"
+            />
           }
 
-          <div
-            class="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-3 md:p-4"
-            data-testid="wa-body-field"
-            (focusin)="rememberCaret('body', $event)"
-            (click)="rememberCaret('body', $event)"
-            (keyup)="rememberCaret('body', $event)"
-          >
-            <app-textarea
-              label="Cuerpo del mensaje"
-              [rows]="6"
-              [readonly]="readOnly()"
-              [error]="fieldError('body.text') ?? fieldError('body.variables')"
-              [placeholder]="bodyPlaceholder"
-              [ngModel]="bodyText()"
-              (ngModelChange)="setBodyText($event)"
-            ></app-textarea>
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary">
-              <span [class.text-error]="bodyText().length > bodyMax()" data-testid="wa-body-count">
-                {{ bodyText().length }} / {{ bodyMax() }} caracteres · {{ bodyVariableCount() }} / {{ bodyVariablesMax }} variables
-              </span>
-              @if (!readOnly()) {
-                <app-button
-                  variant="outline"
-                  size="sm"
-                  data-testid="wa-insert-variable"
-                  [disabled]="bodyVariablesFull()"
-                  (clicked)="insertVariable()"
-                >
-                  <app-icon name="plus" [size]="14" slot="icon" />
-                  Insertar variable {{ nextVariableLabel() }}
-                </app-button>
-              }
-            </div>
-            @if (!readOnly() && bodyVariablesFull()) {
-              <p class="text-xs text-text-secondary" data-testid="wa-variables-full">
-                Máximo {{ bodyVariablesMax }} variables en el cuerpo (límite de Meta).
-              </p>
-            }
-          </div>
-
-          @if (variableRows().length) {
-            <div class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-3 md:p-4" data-testid="wa-variable-rows">
-              <p class="text-sm font-medium text-text-primary">Variables del cuerpo</p>
-              <p class="text-xs text-text-secondary">
-                Meta pide un ejemplo por variable. Elige qué dato real recibirá cada cliente, o deja texto fijo.
-              </p>
-              @for (row of variableRows(); track row) {
-                <div class="grid items-start gap-3 sm:grid-cols-2">
-                  <app-input
-                    [label]="'Ejemplo de {{' + (row + 1) + '}}'"
-                    placeholder="Ej.: Laura"
-                    [disabled]="readOnly()"
-                    [error]="fieldError('body.examples.' + row)"
-                    [ngModel]="exampleAt(row)"
-                    (ngModelChange)="setExample(row, $event)"
-                  ></app-input>
-                  <app-selector
-                    [label]="'Dato de {{' + (row + 1) + '}}'"
-                    [options]="bindingOptions"
-                    [value]="bindingAt(row)"
-                    [disabled]="readOnly()"
-                    [errorText]="fieldError('variable_bindings.body.' + row) ?? ''"
-                    (valueChange)="setBinding(row, String($event ?? ''))"
-                  ></app-selector>
-                </div>
-              }
-            </div>
-          }
+          <app-wa-body-section
+            [readOnly]="readOnly()"
+            [errorOf]="errorOf"
+            [text]="bodyText()"
+            [maxLength]="bodyMax()"
+            [variableCount]="bodyVariableCount()"
+            [rows]="variableRows()"
+            [full]="bodyVariablesFull()"
+            [examples]="bodyExamples()"
+            [bindings]="bindings().body"
+            (textChange)="setBodyText($event)"
+            (exampleChange)="setExample($event.index, $event.value)"
+            (bindingChange)="setBinding($event.index, $event.value)"
+            (insertVariable)="insertVariable()"
+            (caret)="rememberCaret('body', $event)"
+          />
 
           @if (format() === 'STANDARD') {
-            <div class="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-3 md:p-4">
-              <label class="flex items-center gap-2 text-sm font-medium text-text-primary">
-                <input
-                  type="checkbox"
-                  class="h-4 w-4 accent-[var(--color-primary)]"
-                  [disabled]="readOnly()"
-                  [ngModel]="hasFooter()"
-                  (ngModelChange)="hasFooter.set(!!$event)"
-                />
-                Pie de mensaje (opcional)
-              </label>
-              @if (hasFooter()) {
-                <app-input
-                  label="Pie"
-                  placeholder="Ej.: Responde STOP para dejar de recibir mensajes"
-                  [maxlength]="limits.FOOTER_MAX"
-                  [disabled]="readOnly()"
-                  [error]="fieldError('footer.text')"
-                  [helperText]="footerText().length + ' / ' + limits.FOOTER_MAX + ' caracteres. No admite variables.'"
-                  [ngModel]="footerText()"
-                  (ngModelChange)="setFooterText($event)"
-                ></app-input>
-              }
-            </div>
+            <app-wa-footer-section
+              [readOnly]="readOnly()"
+              [errorOf]="errorOf"
+              [(enabled)]="hasFooter"
+              [text]="footerText()"
+              (textChange)="setFooterText($event)"
+            />
           }
 
           @if (isCarousel()) {
@@ -609,124 +383,18 @@ function bindingFieldLabel(field: string): string {
               (touched)="touch($event)"
             />
           } @else {
-            <div class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-3 md:p-4">
-              <div class="flex items-center justify-between gap-2">
-                <p class="text-sm font-medium text-text-primary">
-                  Botones ({{ buttons().length }} / {{ limits.BUTTONS_MAX }})
-                </p>
-                @if (!readOnly()) {
-                  <app-button
-                    variant="outline"
-                    size="sm"
-                    [disabled]="buttons().length >= limits.BUTTONS_MAX"
-                    (clicked)="addButton()"
-                  >
-                    <app-icon name="plus" [size]="14" slot="icon" />
-                    Agregar botón
-                  </app-button>
-                }
-              </div>
-              @if (fieldError('buttons'); as groupError) {
-                <p class="text-sm text-error" role="alert">{{ groupError }}</p>
-              }
-              @if (!buttons().length) {
-                <p class="text-xs text-text-secondary">Sin botones. Puedes agregar hasta {{ limits.BUTTONS_MAX }}.</p>
-              }
-              @for (button of buttons(); track $index; let i = $index) {
-                <div class="flex flex-col gap-2 rounded-xl border border-border p-3">
-                  <div class="flex items-end gap-2">
-                    <div class="flex-1">
-                      <app-selector
-                        label="Tipo de botón"
-                        [options]="buttonTypeOptions()"
-                        [value]="button.type"
-                        [disabled]="readOnly()"
-                        (valueChange)="setButtonType(i, $event)"
-                      ></app-selector>
-                    </div>
-                    @if (!readOnly()) {
-                      <app-button
-                        variant="ghost"
-                        size="sm"
-                        [ariaLabel]="'Quitar botón ' + (i + 1)"
-                        (clicked)="removeButton(i)"
-                      >
-                        <app-icon slot="icon" name="x" [size]="16" />
-                      </app-button>
-                    }
-                  </div>
-                  @if (button.type !== 'COPY_CODE') {
-                    <app-input
-                      label="Texto del botón"
-                      [maxlength]="limits.BUTTON_TEXT_MAX"
-                      [disabled]="readOnly()"
-                      [error]="fieldError('buttons.' + i + '.text')"
-                      [ngModel]="button.text"
-                      (ngModelChange)="patchButton(i, 'text', $event)"
-                    ></app-input>
-                  }
-                  @if (button.type === 'URL') {
-                    <app-input
-                      label="Enlace"
-                      placeholder="https://mitienda.com/oferta"
-                      [disabled]="readOnly()"
-                      [error]="fieldError('buttons.' + i + '.url')"
-                      [helperText]="urlHelper"
-                      [ngModel]="button.url"
-                      (ngModelChange)="patchButton(i, 'url', $event)"
-                    ></app-input>
-                    @if (urlHasVariable(button.url)) {
-                      <app-input
-                        label="Enlace de ejemplo"
-                        placeholder="https://mitienda.com/oferta/verano"
-                        [disabled]="readOnly()"
-                        [error]="fieldError('buttons.' + i + '.example')"
-                        [ngModel]="button.example"
-                        (ngModelChange)="patchButton(i, 'example', $event)"
-                      ></app-input>
-                      <app-selector
-                        [label]="'Dato de ' + variableOne + ' del enlace'"
-                        [options]="bindingOptions"
-                        [value]="buttonBindingAt(i)"
-                        [disabled]="readOnly()"
-                        [errorText]="fieldError('variable_bindings.buttons.' + i) ?? ''"
-                        (valueChange)="setButtonBinding(i, String($event ?? ''))"
-                      ></app-selector>
-                    }
-                  }
-                  @if (button.type === 'PHONE_NUMBER') {
-                    <app-input
-                      label="Teléfono"
-                      placeholder="+573001234567"
-                      [maxlength]="limits.PHONE_MAX"
-                      [disabled]="readOnly()"
-                      [error]="fieldError('buttons.' + i + '.phone_number')"
-                      [ngModel]="button.phone_number"
-                      (ngModelChange)="patchButton(i, 'phone_number', $event)"
-                    ></app-input>
-                  }
-                  @if (button.type === 'COPY_CODE') {
-                    <app-input
-                      label="Código de ejemplo"
-                      placeholder="PROMO2026"
-                      [maxlength]="limits.COPY_CODE_MAX"
-                      [disabled]="readOnly()"
-                      [error]="fieldError('buttons.' + i + '.example')"
-                      [ngModel]="button.example"
-                      (ngModelChange)="patchButton(i, 'example', $event)"
-                    ></app-input>
-                    <app-selector
-                      label="Dato del código"
-                      [options]="bindingOptions"
-                      [value]="buttonBindingAt(i)"
-                      [disabled]="readOnly()"
-                      [errorText]="fieldError('variable_bindings.buttons.' + i) ?? ''"
-                      (valueChange)="setButtonBinding(i, String($event ?? ''))"
-                    ></app-selector>
-                  }
-                </div>
-              }
-            </div>
+            <app-wa-buttons-section
+              [readOnly]="readOnly()"
+              [errorOf]="errorOf"
+              [buttons]="buttons()"
+              [typeOptions]="buttonTypeOptions()"
+              [bindings]="bindings().buttons"
+              (add)="addButton()"
+              (remove)="removeButton($event)"
+              (typeChange)="setButtonType($event.index, $event.value)"
+              (patch)="patchButton($event.index, $event.key, $event.value)"
+              (bindingChange)="setButtonBinding($event.index, $event.value)"
+            />
           }
         }
 
@@ -765,10 +433,26 @@ function bindingFieldLabel(field: string): string {
           <span>{{ onlyApprovedNotice }} Meta revisa cada plantilla antes de que Vendix la envíe.</span>
         </p>
         <div class="rounded-2xl border border-border bg-surface-secondary p-3">
-          <app-wa-template-preview [design]="design()" [bindings]="bindingsPayload()" />
+          <app-wa-template-preview [design]="previewData().design" [bindings]="previewData().bindings" />
         </div>
+        <app-template-sample-data-picker channel="whatsapp" [(value)]="sample" />
+        @if (sampleLoading()) {
+          <p class="flex items-center gap-2 text-xs text-text-secondary" role="status" data-testid="wa-sample-loading">
+            <app-icon name="loader-2" [size]="14" [spin]="true" />
+            Cargando los datos reales…
+          </p>
+        } @else if (sampleError(); as problem) {
+          <p class="flex items-start gap-2 text-xs text-warning" role="alert" data-testid="wa-sample-error">
+            <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0" />
+            <span>{{ problem }}</span>
+          </p>
+        }
         <p class="text-xs text-text-secondary">
-          Las variables se muestran con tus ejemplos. Cada cliente recibe sus propios datos.
+          {{
+            sampleValues()
+              ? 'Las variables se muestran con los datos reales elegidos y, donde no hay dato, con tus ejemplos.'
+              : 'Las variables se muestran con tus ejemplos. Cada cliente recibe sus propios datos.'
+          }}
         </p>
       </div>
 
@@ -825,6 +509,8 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   private readonly toast = inject(ToastService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly paywall = inject(PlanPaywallService);
+  private readonly location = inject(Location);
+  private readonly variablesApi = inject(TemplateVariablesService);
   private readonly history = viewChild(TemplateHistoryDrawerComponent);
 
   protected readonly vexChat = inject(WhatsappTemplateDesignChatService);
@@ -832,19 +518,13 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
 
   protected readonly backRoute = BACK_ROUTE;
   protected readonly onlyApprovedNotice = WA_ONLY_APPROVED_NOTICE;
-  protected readonly String = String;
-  protected readonly variableOne = '{{1}}';
-  protected readonly bodyPlaceholder = 'Hola {{1}}, en {{2}} tenemos una oferta para ti.';
-  protected readonly urlHelper = 'Opcional: una variable {{1}} al final del enlace.';
   protected readonly limits = WA_TEMPLATE_LIMITS;
-  protected readonly special = WA_TEMPLATE_SPECIAL_LIMITS;
   protected readonly formatOptions = FORMAT_OPTIONS;
   protected readonly categoryOptions = WA_TEMPLATE_EDITABLE_CATEGORIES.map((c) => ({
     value: c,
     label: WA_TEMPLATE_CATEGORY_LABEL[c],
   }));
   protected readonly languageOptions = WA_TEMPLATE_LANGUAGES.map((l) => ({ value: l.code, label: l.label }));
-  protected readonly bindingOptions = WA_BINDING_OPTIONS;
   /** Meta's body variable limit, the same one the API enforces (QUI-1199 · E-W4). */
   protected readonly bodyVariablesMax = WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX;
   /** Bound once so the carousel editor reads errors through the same rules. */
@@ -891,6 +571,14 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   protected readonly serverIssues = signal<WaTemplateIssue[]>([]);
   protected readonly touched = signal<ReadonlySet<string>>(new Set());
   protected readonly attempted = signal(false);
+  /** Data the chat preview renders with: the catalog examples or a real customer and/or order (D93). */
+  protected readonly sample = signal<TemplateSampleData>(DEMO_SAMPLE_DATA);
+  /** Text of each variable key for the chosen real data; null while the examples are shown. */
+  protected readonly sampleValues = signal<Record<string, string> | null>(null);
+  protected readonly sampleLoading = signal(false);
+  protected readonly sampleError = signal<string | null>(null);
+  /** Latest request wins: an older answer never replaces a newer choice. */
+  private sampleRequest = 0;
   /** What was last loaded or saved, to tell unsaved changes apart. */
   private readonly savedSnapshot = signal('');
 
@@ -966,18 +654,6 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     const kind = this.headerKind();
     return kind === 'IMAGE' || kind === 'VIDEO' || kind === 'DOCUMENT' ? kind : null;
   });
-  protected readonly mediaHint = computed(() => {
-    const format = this.mediaFormat();
-    return format ? WA_TEMPLATE_MEDIA_RULES[format].hint : '';
-  });
-  protected readonly mediaAccept = computed(() => {
-    const format = this.mediaFormat();
-    return format ? WA_TEMPLATE_MEDIA_RULES[format].mimes.join(',') : '';
-  });
-  protected readonly mediaIcon = computed(() => {
-    const format = this.mediaFormat();
-    return format === 'VIDEO' ? 'video' : format === 'DOCUMENT' ? 'file-text' : 'image';
-  });
 
   protected readonly headerHasVariable = computed(() => waTemplateVariables(this.headerText()).length > 0);
   protected readonly bodyVariableCount = computed(() => waTemplateBodyVariableCount(this.bodyText()));
@@ -985,7 +661,6 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   protected readonly variableRows = computed(() =>
     Array.from({ length: Math.min(this.bodyVariableCount(), this.bodyVariablesMax) }, (_, i) => i),
   );
-  protected readonly nextVariableLabel = computed(() => `{{${this.bodyVariableCount() + 1}}}`);
 
   /** Design assembled from the form; feeds the preview, the validator and the save. */
   protected readonly design = computed<WaTemplateDesign>(() => {
@@ -1059,6 +734,51 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
       return { header, body, buttons, offer_expiration_hours: Number(this.offerHours()) };
     }
     return { header, body, buttons };
+  });
+
+  /**
+   * Design and bindings the bubble renders: with real data, each bound
+   * variable shows its value (as the example) and the keys the store has no
+   * value for keep the catalog example. The saved design is never touched.
+   */
+  protected readonly previewData = computed(() => {
+    const design = this.design();
+    const bindings = this.bindingsPayload();
+    const values = this.sampleValues();
+    if (!values) return { design, bindings };
+    const valueOf = (token: string | undefined): string => (token ? (values[token] ?? '') : '');
+    const examplesOf = (examples: string[], tokens: string[]) =>
+      examples.map((example, i) => valueOf(tokens[i]) || example);
+    const unboundIfKnown = (tokens: string[]) => tokens.map((token) => (valueOf(token) ? '' : token));
+    const header =
+      design.header?.format === 'TEXT' && valueOf(bindings.header)
+        ? { ...design.header, example: valueOf(bindings.header) }
+        : design.header;
+    return {
+      design: {
+        ...design,
+        header,
+        body: { ...design.body, examples: examplesOf(design.body.examples ?? [], bindings.body) },
+        ...(design.carousel
+          ? {
+              carousel: {
+                cards: design.carousel.cards.map((card, i) => ({
+                  ...card,
+                  body: { ...card.body, examples: examplesOf(card.body.examples ?? [], bindings.cards?.[i]?.body ?? []) },
+                })),
+              },
+            }
+          : {}),
+      },
+      bindings: {
+        ...bindings,
+        header: valueOf(bindings.header) ? '' : bindings.header,
+        body: unboundIfKnown(bindings.body),
+        ...(bindings.cards
+          ? { cards: bindings.cards.map((card) => ({ ...card, body: unboundIfKnown(card.body) })) }
+          : {}),
+      },
+    };
   });
 
   /** Countdown hours: kept with the bindings, so the shared validator does not see them. */
@@ -1150,7 +870,10 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     const actions: TemplateCardAction[] = [{ id: 'history', label: 'Historial', icon: 'history' }];
     if (this.canManage()) {
       actions.push({ id: 'duplicate', label: 'Duplicar', icon: 'copy' });
-      if (!this.readOnly()) actions.push({ id: 'factory', label: 'Restaurar de fábrica', icon: 'factory', danger: true });
+      // A WhatsApp template has no factory design: it goes back to its first version (H26).
+      if (!this.readOnly()) {
+        actions.push({ id: 'factory', label: 'Volver a la primera versión', icon: 'rotate-ccw', danger: true });
+      }
     }
     return actions;
   });
@@ -1180,6 +903,13 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
 
   constructor() {
     warnOnUnload(this.dirty);
+    // «Datos reales»: ask the store's values for the chosen customer and/or order.
+    effect(() => {
+      const sample = this.sample();
+      const customerId = sampleCustomerId(sample);
+      const orderId = sampleOrderId(sample);
+      untracked(() => void this.loadSample(customerId, orderId));
+    });
     // «Duplicar» and the first save open another id on the same route.
     this.route.paramMap.pipe(takeUntilDestroyed()).subscribe((params) => {
       const id = params.get('id');
@@ -1222,6 +952,28 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     }
   }
 
+  private async loadSample(customerId: number | null, orderId: number | null): Promise<void> {
+    const request = ++this.sampleRequest;
+    if (customerId === null && orderId === null) {
+      this.sampleValues.set(null);
+      this.sampleError.set(null);
+      this.sampleLoading.set(false);
+      return;
+    }
+    this.sampleLoading.set(true);
+    this.sampleError.set(null);
+    try {
+      const result = await firstValueFrom(this.variablesApi.sample({ channel: 'whatsapp', customerId, orderId }));
+      if (request === this.sampleRequest) this.sampleValues.set(result.values ?? {});
+    } catch {
+      if (request !== this.sampleRequest) return;
+      this.sampleValues.set(null);
+      this.sampleError.set('No pudimos cargar los datos reales. La vista previa sigue con tus ejemplos.');
+    } finally {
+      if (request === this.sampleRequest) this.sampleLoading.set(false);
+    }
+  }
+
   protected fieldError(field: string): string | undefined {
     const local = this.touched().has(field) || this.attempted() ? this.localIssueMap().get(field) : undefined;
     return local ?? this.serverIssueMap().get(field);
@@ -1237,10 +989,6 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
 
   protected bindingAt(index: number): string {
     return this.bindings().body[index] ?? '';
-  }
-
-  protected buttonBindingAt(index: number): string {
-    return this.bindings().buttons[index] ?? '';
   }
 
   protected setName(value: string): void {
@@ -1479,6 +1227,8 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     if (!this.canSave()) return false;
     this.busy.set('save');
     try {
+      // The live check does not block Guardar while it runs: wait for it and re-check (H22).
+      if (!(await this.variablesSettled())) return false;
       await this.persist();
       this.toast.success('Plantilla guardada como borrador.');
       return true;
@@ -1495,6 +1245,7 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     if (this.submitBlockedReason()) return;
     this.busy.set('submit');
     try {
+      if (!(await this.variablesSettled())) return;
       // Saved from here on: if Meta's submit fails the draft is kept.
       const row = this.dirty() || !this.template() ? await this.persist() : this.template()!;
       const submitted = await firstValueFrom(this.api.submit(row.id));
@@ -1507,6 +1258,12 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     }
   }
 
+  /** Waits for the variable check in flight and tells whether Guardar is still allowed. */
+  private async variablesSettled(): Promise<boolean> {
+    await this.validation.settled();
+    return !this.saveBlockedReason();
+  }
+
   private async persist(): Promise<WaTemplateRow> {
     this.saveError.set(null);
     this.serverIssues.set([]);
@@ -1517,7 +1274,11 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
       : await firstValueFrom(this.api.create(payload));
     this.template.set(row);
     this.savedSnapshot.set(this.snapshot());
-    if (!id) void this.router.navigateByUrl(templatesUrl('whatsapp', row.id), { replaceUrl: true });
+    // The first save gives the new template its address without recreating the editor (D100).
+    if (!id) {
+      this.routeId = String(row.id);
+      this.location.replaceState(templatesUrl('whatsapp', row.id));
+    }
     return row;
   }
 
@@ -1580,19 +1341,9 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     }
   }
 
-  /** Design to store: a media header carries Meta's handle and the S3 key, never the signed URL. */
+  /** Design to store: no signed preview URLs (see `savedWaDesign`). */
   private savedDesign(): WaTemplateDesign {
-    const design = this.design();
-    const header = design.header;
-    const withoutUrl = <T extends { media_url?: string }>({ media_url: _url, ...rest }: T) => rest;
-    const saved = header && header.format && header.format !== 'TEXT' ? { ...design, header: withoutUrl(header) } : design;
-    if (saved.carousel) {
-      return {
-        ...saved,
-        carousel: { cards: saved.carousel.cards.map((card) => ({ ...card, header: withoutUrl(card.header) })) },
-      };
-    }
-    return saved;
+    return savedWaDesign(this.design());
   }
 
   private toCard(card: CarouselCardDraft): WaTemplateCarouselCard {

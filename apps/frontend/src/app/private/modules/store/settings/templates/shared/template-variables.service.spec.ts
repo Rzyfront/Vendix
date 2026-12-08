@@ -58,4 +58,19 @@ describe('TemplateVariablesService (QUI-1199 P8)', () => {
     request.flush({ success: true, data: { valid: true, issues: [] } });
     expect(await result).toEqual({ valid: true, issues: [] });
   });
+
+  it('asks for the sample values of a customer and an order, naming the ids as the API does', async () => {
+    const result = firstValueFrom(service.sample({ channel: 'whatsapp', customerId: 4, orderId: 9 }));
+    const request = http.expectOne(`${URL}/sample`);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ channel: 'whatsapp', customer_id: 4, order_id: 9 });
+    request.flush({ success: true, data: { values: { 'customer.first_name': 'Ana' } } });
+    expect(await result).toEqual({ values: { 'customer.first_name': 'Ana' } });
+
+    const onlyOrder = firstValueFrom(service.sample({ channel: 'whatsapp', customerId: null, orderId: 9 }));
+    const second = http.expectOne(`${URL}/sample`);
+    expect(second.request.body).toEqual({ channel: 'whatsapp', order_id: 9 });
+    second.flush({ success: true, data: { values: {} } });
+    await onlyOrder;
+  });
 });

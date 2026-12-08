@@ -1,7 +1,9 @@
+import { Location } from '@angular/common';
 import { Component, input, output } from '@angular/core';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideMockStore } from '@ngrx/store/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
 import { BehaviorSubject, of, throwError } from 'rxjs';
@@ -13,6 +15,7 @@ import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-desi
 import { WhatsappTemplateDesignChatService } from '../../../customers/crm/whatsapp-templates/whatsapp-template-design-chat.service';
 import type { WaTemplateRow } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
 import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.component';
 import type { TemplateVariable } from '../shared/template-variables.model';
 import { TemplateVariablesService } from '../shared/template-variables.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
@@ -91,6 +94,8 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
   let templatesApi: jasmine.SpyObj<TemplatesApiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let validate: jasmine.Spy;
+  let sample: jasmine.Spy;
+  let replaceState: jasmine.Spy;
   let navigate: jasmine.Spy;
   let requireFeature: jasmine.Spy;
   let params: BehaviorSubject<ParamMap>;
@@ -136,6 +141,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
     templatesApi.versions.and.returnValue(of([]));
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
     validate = jasmine.createSpy('validate').and.returnValue(of({ valid: true, issues: [] }));
+    sample = jasmine.createSpy('sample').and.returnValue(of({ values: {} }));
     requireFeature = jasmine.createSpy('requireFeature').and.returnValue(true);
 
     await TestBed.configureTestingModule({
@@ -155,7 +161,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
         { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: TemplateVariablesService,
-          useValue: { validate, catalog: () => of({ channel: 'whatsapp', groups: [] }) },
+          useValue: { validate, sample, catalog: () => of({ channel: 'whatsapp', groups: [] }) },
         },
         {
           provide: AuthFacade,
@@ -170,6 +176,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       .compileComponents();
 
     navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    replaceState = spyOn(TestBed.inject(Location), 'replaceState');
     fixture = TestBed.createComponent(WhatsappTemplateEditorPage);
     await settle();
     await settle();
@@ -338,12 +345,59 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
         design: jasmine.objectContaining({ name: 'aviso_pedido', body: { text: 'Hola {{1}}', examples: ['Laura'] } }),
         variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
       });
-      expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9', { replaceUrl: true });
+      // D100: the address changes in place, the editor is not recreated.
+      expect(replaceState).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9');
+      expect(navigate).not.toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith('Plantilla guardada como borrador.');
       params.next(convertToParamMap({ id: '9' }));
       await settle();
       expect(api.get).not.toHaveBeenCalled();
       expect(page().dirty()).toBeFalse();
+      expect(page().name()).toBe('aviso_pedido');
+      expect(page().template().id).toBe(9);
+      // The next save updates the same template instead of creating another one.
+      page().setBodyText('Hola {{1}}, gracias');
+      await afterDebounce();
+      expect(await page().saveDraft()).toBeTrue();
+      expect(api.create).toHaveBeenCalledTimes(1);
+      expect(api.update).toHaveBeenCalledWith(9, jasmine.anything());
+      expect(replaceState).toHaveBeenCalledTimes(1);
+    });
+
+    it('Guardar espera la revisión de variables en curso y no guarda si resulta inválida (H22)', async () => {
+      await setup();
+      validate.and.returnValue(
+        of({
+          valid: false,
+          issues: [
+            { key: 'customer.apodo', field: 'variable_bindings.body.1', index: 0, line: 1, column: 1, message: 'No existe.' },
+          ],
+        }),
+      );
+      page().setBinding(1, 'customer.apodo');
+      await settle();
+      // Checking does not disable Guardar (it would flicker on every keystroke)...
+      expect(page().validation.status()).toBe('checking');
+      expect(page().canSave()).toBeTrue();
+      // ...but saving waits for the answer and re-checks before persisting.
+      expect(await page().saveDraft()).toBeFalse();
+      expect(api.update).not.toHaveBeenCalled();
+      expect(page().validation.status()).toBe('invalid');
+      expect(page().busy()).toBeNull();
+    });
+
+    it('Guardar y «Enviar a Meta» siguen cuando la revisión en curso resulta válida (H22)', async () => {
+      await setup();
+      page().setBinding(1, 'store.name');
+      await settle();
+      expect(page().validation.status()).toBe('checking');
+      expect(await page().saveDraft()).toBeTrue();
+      expect(api.update).toHaveBeenCalledTimes(1);
+
+      page().setBinding(1, 'customer.last_name');
+      await settle();
+      await page().submitToMeta();
+      expect(api.submit).toHaveBeenCalledWith(7);
     });
 
     it('«Enviar a Meta» guarda los cambios, la envía y la deja en revisión sin poder editarla', async () => {
@@ -383,6 +437,83 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       await settle();
       expect(templatesApi.duplicate).toHaveBeenCalledWith('whatsapp', '7');
       expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/30');
+    });
+  });
+
+  describe('variables inválidas, datos reales y menú (r1)', () => {
+    const layout = () => fixture.debugElement.query(By.directive(TemplateEditorLayoutComponent)).componentInstance;
+
+    it('H7: una variable inválida se lista una sola vez, arriba del formulario, y queda marcada en su campo', async () => {
+      await setup();
+      validate.and.returnValue(
+        of({
+          valid: false,
+          issues: [
+            { key: 'customer.apodo', field: 'variable_bindings.body.1', index: 0, line: 1, column: 1, message: 'No existe.' },
+          ],
+        }),
+      );
+      page().setBinding(1, 'customer.apodo');
+      await afterDebounce();
+      const notices = root().querySelectorAll('[data-testid="template-editor-variable-issues"]');
+      expect(notices.length).toBe(1);
+      expect(notices[0].textContent).toContain('Hay 1 variable que no existe.');
+      expect(notices[0].textContent).toContain('customer.apodo');
+      expect(page().fieldError('variable_bindings.body.1')).toBe('No existe.');
+    });
+
+    it('H20: la propuesta pendiente de Vex se le avisa al marco para mostrarla también en celular', async () => {
+      permissions = ['store:social_sales:manage'];
+      vexEnabled = true;
+      await setup();
+      expect(layout().vexProposalPending()).toBeFalse();
+      page().onVexPreview({
+        document: {
+          design: { ...row().design, body: { text: 'Hola {{1}}, te esperamos.', examples: ['Ana'] } },
+          variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
+        },
+        summary: 'Texto más cálido',
+        touchedBlockId: null,
+      });
+      await settle();
+      expect(layout().vexProposalPending()).toBeTrue();
+    });
+
+    it('H8: con datos reales la burbuja usa los valores del cliente y, donde faltan, el ejemplo; sin datos vuelve a los ejemplos', async () => {
+      await setup();
+      expect(sample).not.toHaveBeenCalled();
+      sample.and.returnValue(of({ values: { 'customer.first_name': 'Ana' } }));
+      page().sample.set({ kind: 'real', customer: { id: 4, name: 'Ana Pérez' } as never, order: null });
+      await settle();
+      expect(sample).toHaveBeenCalledWith({ channel: 'whatsapp', customerId: 4, orderId: null });
+      expect(text()).toContain('Hola Ana, en Tienda hay oferta.');
+      expect(text()).toContain('datos reales elegidos');
+      // The saved design keeps the person's own examples.
+      expect(page().design().body.examples).toEqual(['Laura', 'Tienda']);
+      expect(page().dirty()).toBeFalse();
+
+      page().sample.set({ kind: 'demo' });
+      await settle();
+      expect(page().sampleValues()).toBeNull();
+      expect(text()).not.toContain('Hola Ana');
+    });
+
+    it('H8: una orden sola también pide los datos y un error deja los ejemplos con un aviso corto', async () => {
+      await setup();
+      sample.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+      page().sample.set({ kind: 'real', customer: null, order: { id: 12 } as never });
+      await settle();
+      expect(sample).toHaveBeenCalledWith({ channel: 'whatsapp', customerId: null, orderId: 12 });
+      expect(byTestId('wa-sample-error')?.textContent).toContain('No pudimos cargar los datos reales');
+      expect(page().sampleValues()).toBeNull();
+      expect(text()).not.toContain('Hola Ana');
+    });
+
+    it('H26: «Más» ofrece volver a la primera versión (no «fábrica») y lo delega al historial, que revisa si hay a qué volver', async () => {
+      await setup();
+      const action = page().menuActions().find((a: { id: string }) => a.id === 'factory');
+      expect(action.label).toBe('Volver a la primera versión');
+      expect(action.danger).toBeTrue();
     });
   });
 

@@ -9,6 +9,18 @@ import type {
   TemplateVariableValidationRequest,
 } from './template-variables.model';
 
+/** `POST store/templates/variables/sample`: real data of a customer and/or an order. */
+export interface TemplateSampleValuesRequest {
+  channel: TemplateVariableCatalogQuery['channel'];
+  customerId?: number | null;
+  orderId?: number | null;
+}
+
+/** Text of each variable key for that data (the catalog example where the store has none). */
+export interface TemplateSampleValues {
+  values: Record<string, string>;
+}
+
 interface ApiResponse<T> {
   success: boolean;
   data: T;
@@ -54,6 +66,20 @@ export class TemplateVariablesService {
         ...rest,
         ...(formatType ? { format_type: formatType } : {}),
         ...(scope ? { scope } : {}),
+      })
+      .pipe(map((response) => response.data));
+  }
+
+  /**
+   * QUI-1199 (D93) · Values the preview substitutes when the person picks
+   * «Datos reales» (WhatsApp has no preview of its own in the backend).
+   */
+  sample(request: TemplateSampleValuesRequest): Observable<TemplateSampleValues> {
+    return this.http
+      .post<ApiResponse<TemplateSampleValues>>(`${this.url}/sample`, {
+        channel: request.channel,
+        ...(request.customerId ? { customer_id: request.customerId } : {}),
+        ...(request.orderId ? { order_id: request.orderId } : {}),
       })
       .pipe(map((response) => response.data));
   }
