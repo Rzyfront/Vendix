@@ -827,6 +827,8 @@ export class PosPaymentService {
       initial_payment_method_id?: number;
       /** QUI-1159 — cuenta de destino de un abono por transferencia. */
       initial_payment_bank_account_id?: number;
+      /** Optional reference of a non-cash initial payment. */
+      initial_payment_reference?: string;
     },
     editingOrderId?: number | null,
   ): Observable<any> {
@@ -948,6 +950,9 @@ export class PosPaymentService {
         initial_payment_method_id: creditConfig.initial_payment_method_id,
         initial_payment_bank_account_id:
           creditConfig.initial_payment_bank_account_id,
+        ...(creditConfig.initial_payment_reference
+          ? { initial_payment_reference: creditConfig.initial_payment_reference }
+          : {}),
       };
     } else if (paymentRequest) {
       // Pago del método elegido. Incluye contra entrega: el backend usa el
@@ -1121,6 +1126,8 @@ export class PosPaymentService {
       initial_payment_method_id?: number;
       /** QUI-1159 — cuenta de destino de un abono por transferencia. */
       initial_payment_bank_account_id?: number;
+      /** Optional reference of a non-cash initial payment. */
+      initial_payment_reference?: string;
     },
     createdBy: string,
     creditType: 'installments' | 'free' = 'installments',
@@ -1188,6 +1195,9 @@ export class PosPaymentService {
         initial_payment_method_id: creditConfig.initial_payment_method_id,
         initial_payment_bank_account_id:
           creditConfig.initial_payment_bank_account_id,
+        ...(creditConfig.initial_payment_reference
+          ? { initial_payment_reference: creditConfig.initial_payment_reference }
+          : {}),
       },
     };
 

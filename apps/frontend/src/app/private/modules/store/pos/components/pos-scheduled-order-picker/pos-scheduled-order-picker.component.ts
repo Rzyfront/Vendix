@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   FulfillmentDay,
   FulfillmentSlot,
@@ -15,7 +16,7 @@ import { CartItem, isProducibleProduct } from '../../models/cart.model';
  * `summary` (Envío: the chosen day/slot above the store's shipping methods).
  * State lives in the service.
  */
-export type ScheduledPickerSection = 'toggle' | 'slot' | 'summary';
+export type ScheduledPickerSection = 'toggle' | 'slot' | 'summary' | 'inline';
 
 /** Motivo visible de una franja que no se puede elegir. */
 const SLOT_REASON_LABELS: Record<Exclude<SlotBlockedReason, null>, string> = {
@@ -41,7 +42,7 @@ interface DayState {
   selector: 'app-pos-scheduled-order-picker',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, NonProducibleNoticeComponent],
+  imports: [IconComponent, NonProducibleNoticeComponent, NgTemplateOutlet],
   template: `
     @if (service.enabled()) {
       @switch (section()) {
@@ -97,6 +98,79 @@ interface DayState {
         }
 
         @case ('slot') {
+          <ng-container [ngTemplateOutlet]="slotPanel"></ng-container>
+        }
+
+        @case ('inline') {
+          @if (!service.active()) {
+            <button
+              type="button"
+              class="w-full flex items-center gap-2 rounded-xl border border-dashed border-border bg-transparent px-4 py-2.5 text-left text-sm text-text-secondary transition hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              aria-label="Programar para más tarde"
+              [attr.aria-pressed]="false"
+              (click)="toggle(true)"
+            >
+              <app-icon name="calendar-clock" [size]="18"></app-icon>
+              <span>Programar para más tarde</span>
+            </button>
+          } @else if (service.hasSlot() && !editing()) {
+            <div class="flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-4 py-2.5 text-sm text-text-primary">
+              <app-icon name="calendar-check" [size]="18" class="text-primary"></app-icon>
+              <b class="min-w-0 flex-1 truncate">Programado · {{ summaryText(false) }}</b>
+              <button
+                type="button"
+                class="rounded-lg px-2 py-1.5 text-sm font-semibold text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                aria-label="Editar la programación"
+                (click)="editing.set(true)"
+              >Editar</button>
+              <button
+                type="button"
+                class="rounded-lg px-2 py-1.5 text-sm font-semibold text-text-secondary hover:bg-error/10 hover:text-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error/20"
+                aria-label="Quitar la programación"
+                (click)="toggle(false)"
+              >Quitar</button>
+            </div>
+          } @else {
+            <div class="rounded-xl border border-primary bg-primary/10 p-3 space-y-3">
+              <div class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+                <app-icon name="calendar-check" [size]="18" class="text-primary"></app-icon>
+                <span class="flex-1">Programar para más tarde</span>
+                <button
+                  type="button"
+                  class="rounded-lg px-2 py-1.5 text-sm font-semibold text-text-secondary hover:bg-error/10 hover:text-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error/20"
+                  aria-label="Quitar la programación"
+                  (click)="toggle(false)"
+                >Quitar</button>
+              </div>
+              <ng-container [ngTemplateOutlet]="slotPanel"></ng-container>
+            </div>
+          }
+        }
+
+        @case ('summary') {
+          @if (service.active()) {
+            <section
+              class="mb-3 flex items-start gap-2 rounded-2xl border border-primary/25 bg-primary/10 p-3"
+              role="status"
+            >
+              <app-icon name="calendar-clock" [size]="16" class="text-primary"></app-icon>
+              <div class="min-w-0">
+                @if (summaryText(true); as text) {
+                  <p class="text-sm font-semibold text-primary-on-tint">Entrega: {{ text }}</p>
+                  <p class="text-xs text-text-secondary">
+                    Elige abajo uno de los métodos de envío de la tienda. El despacho se hace luego desde la orden.
+                  </p>
+                } @else {
+                  <p class="text-sm font-semibold text-text-primary">Falta elegir el día y la franja de entrega.</p>
+                }
+              </div>
+            </section>
+          }
+        }
+      }
+    }
+
+    <ng-template #slotPanel>
           @if (service.active()) {
             <section class="rounded-2xl border border-border bg-surface p-3 mt-3 space-y-4">
               <p class="flex items-center gap-2 text-sm font-semibold text-text-primary">
@@ -215,36 +289,23 @@ interface DayState {
               }
             </section>
           }
-        }
-
-        @case ('summary') {
-          @if (service.active()) {
-            <section
-              class="mb-3 flex items-start gap-2 rounded-2xl border border-primary/25 bg-primary/10 p-3"
-              role="status"
-            >
-              <app-icon name="calendar-clock" [size]="16" class="text-primary"></app-icon>
-              <div class="min-w-0">
-                @if (summaryText(true); as text) {
-                  <p class="text-sm font-semibold text-primary-on-tint">Entrega: {{ text }}</p>
-                  <p class="text-xs text-text-secondary">
-                    Elige abajo uno de los métodos de envío de la tienda. El despacho se hace luego desde la orden.
-                  </p>
-                } @else {
-                  <p class="text-sm font-semibold text-text-primary">Falta elegir el día y la franja de entrega.</p>
-                }
-              </div>
-            </section>
-          }
-        }
-      }
-    }
+    </ng-template>
   `,
 })
 export class PosScheduledOrderPickerComponent {
   protected readonly service = inject(PosScheduledOrderService);
 
   readonly section = input<ScheduledPickerSection>('toggle');
+  /** `inline` section: the cashier reopened the day/slot choice with «Editar». */
+  protected readonly editing = signal(false);
+
+  constructor() {
+    // A new slot closes the editor: the zone collapses to «Programado · día · franja».
+    effect(() => {
+      this.service.selectedStart();
+      untracked(() => this.editing.set(false));
+    });
+  }
   /** Nombre del método de envío elegido en el paso Envío (para el resumen). */
   readonly methodName = input<string | null>(null);
   /** Hay un cliente en la venta (el pedido programado lo exige). */
@@ -374,6 +435,6 @@ export class PosScheduledOrderPickerComponent {
 
   protected toggle(checked: boolean): void {
     if (checked) this.service.activate();
-    else this.service.reset();
+    else this.service.reset({ revertDelivery: true });
   }
 }

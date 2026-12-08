@@ -130,6 +130,23 @@
     </div>
   }
 
+  <!-- Optional reference of a non-cash initial payment (POS only) -->
+  @if (showInitialReference()) {
+    <div class="credit-field">
+      <label for="credit-initial-reference">Referencia (opcional)</label>
+      <input
+        id="credit-initial-reference"
+        type="text"
+        class="credit-input"
+        maxlength="100"
+        autocomplete="off"
+        [value]="initialPaymentReference()"
+        (input)="onInitialReference($any($event.target).value)"
+        placeholder="Ej.: número de transferencia"
+      />
+    </div>
+  }
+
   <!-- Installment-only configuration (hidden for fiado libre) -->
   @if (creditType() === 'installments') {
     <!-- Number of installments -->

@@ -982,6 +982,34 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
     expect(component.canSubmit()).toBeTrue();
   });
 
+  it('POS: el abono por transferencia admite una referencia opcional que viaja en los términos', () => {
+    openFreeCredit([multiCashMethod, multiTransferMethod]);
+    abono(40000, multiTransferMethod);
+
+    const input = (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLInputElement>('#credit-initial-reference');
+    expect(input).toBeTruthy();
+    expect(fixture.nativeElement.textContent).toContain('Referencia (opcional)');
+    // Optional: the plan is already usable without it.
+    expect(component.canSubmit()).toBeTrue();
+    expect(component.creditTerms()?.initialPaymentReference).toBeUndefined();
+
+    input!.value = '  TRX-12345 ';
+    input!.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    expect(component.creditTerms()?.initialPaymentReference).toBe('TRX-12345');
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('POS: el abono en efectivo no pide referencia y no la envía', () => {
+    openFreeCredit([multiCashMethod, multiTransferMethod]);
+    abono(40000, multiCashMethod);
+
+    expect((fixture.nativeElement as HTMLElement).querySelector('#credit-initial-reference')).toBeNull();
+    expect(component.creditTerms()?.initialPaymentReference).toBeUndefined();
+  });
+
   it('transferencia con una sola cuenta: queda preseleccionada', () => {
     openFreeCredit([multiCashMethod, multiTransferMethod]);
 

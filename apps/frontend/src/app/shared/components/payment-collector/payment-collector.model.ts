@@ -77,6 +77,11 @@ export interface CreditTerms {
    * terms stay `null` until the cashier picks it.
    */
   initialPaymentBankAccountId?: number;
+  /**
+   * Optional free-text reference (transfer number, voucher) of the initial
+   * payment. Only set in the POS context, for a non-cash initial method.
+   */
+  initialPaymentReference?: string;
 }
 
 /** Wompi slice produced by `app-payment-wompi-fields`. `payload` is the raw

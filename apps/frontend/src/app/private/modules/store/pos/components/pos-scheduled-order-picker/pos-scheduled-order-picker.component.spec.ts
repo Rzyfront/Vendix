@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, input, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
@@ -73,7 +74,7 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
   };
 
   const el = (): HTMLElement => fixture.nativeElement as HTMLElement;
-  const setSection = (section: 'toggle' | 'slot' | 'summary'): void => {
+  const setSection = (section: 'toggle' | 'slot' | 'summary' | 'inline'): void => {
     fixture.componentRef.setInput('section', section);
     fixture.detectChanges();
   };
@@ -116,7 +117,7 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
       providers: [{ provide: PosScheduledOrderService, useValue: serviceMock }],
     });
     TestBed.overrideComponent(PosScheduledOrderPickerComponent, {
-      set: { imports: [IconStub, NoticeStub] },
+      set: { imports: [IconStub, NoticeStub, NgTemplateOutlet] },
     });
     await TestBed.compileComponents();
     fixture = TestBed.createComponent(PosScheduledOrderPickerComponent);
@@ -194,7 +195,40 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
       b.textContent?.includes('Quitar programación'),
     )!;
     remove.click();
-    expect(serviceMock.reset).toHaveBeenCalled();
+    expect(serviceMock.reset).toHaveBeenCalledWith({ revertDelivery: true });
+  });
+
+  describe('zona «Programar para más tarde» (S10/L7)', () => {
+    it('inactiva es una zona tenue: al tocarla activa el pedido programado', () => {
+      serviceMock.active.set(false);
+      setSection('inline');
+      const zone = el().querySelector<HTMLButtonElement>('button[aria-label="Programar para más tarde"]')!;
+      expect(zone.textContent).toContain('Programar para más tarde');
+      zone.click();
+      expect(serviceMock.activate).toHaveBeenCalled();
+    });
+
+    it('activa muestra el día y la franja en la misma zona', () => {
+      serviceMock.active.set(true);
+      setSection('inline');
+      expect(dayButtons().length).toBeGreaterThan(0);
+    });
+
+    it('con franja elegida se contrae a «Programado · …» con Editar y Quitar', () => {
+      serviceMock.active.set(true);
+      serviceMock.selectedDate.set(OPEN_DAY.date);
+      serviceMock.selectedStart.set(OPEN_DAY.slots[0].start);
+      setSection('inline');
+      expect(el().textContent).toContain('Programado ·');
+      expect(dayButtons().length).toBe(0);
+
+      el().querySelector<HTMLButtonElement>('button[aria-label="Editar la programación"]')!.click();
+      fixture.detectChanges();
+      expect(dayButtons().length).toBeGreaterThan(0);
+
+      el().querySelector<HTMLButtonElement>('button[aria-label="Quitar la programación"]')!.click();
+      expect(serviceMock.reset).toHaveBeenCalledWith({ revertDelivery: true });
+    });
   });
 
   it('con el ajuste apagado no se renderiza nada', () => {

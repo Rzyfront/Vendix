@@ -98,6 +98,8 @@ type ShippingCreditConfig = {
   initial_payment_method_id?: number;
   /** QUI-1159 — destination account of a transferred initial payment. */
   initial_payment_bank_account_id?: number;
+  /** Optional reference of a non-cash initial payment. */
+  initial_payment_reference?: string;
 };
 
 /**
@@ -1370,6 +1372,7 @@ export class PosShippingStepComponent {
             initial_payment: credit.initialPayment,
             initial_payment_method_id: credit.initialPaymentMethodId,
             initial_payment_bank_account_id: credit.initialPaymentBankAccountId,
+            initial_payment_reference: credit.initialPaymentReference,
           }
         : undefined;
     }

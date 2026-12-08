@@ -51,6 +51,7 @@
             [financeBase]="effectiveBase()"
             [paymentMethods]="creditInitialMethods()"
             [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
             [currencyDecimals]="currencyDecimals()"
           />
         </div>
@@ -756,6 +757,7 @@
                 [financeBase]="effectiveBase()"
                 [paymentMethods]="creditInitialMethods()"
                 [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
                 [currencyDecimals]="currencyDecimals()"
               />
             </section>
@@ -1253,6 +1255,7 @@
           [financeBase]="effectiveBase()"
           [paymentMethods]="creditInitialMethods()"
           [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
           [currencyDecimals]="currencyDecimals()"
         />
       </section>

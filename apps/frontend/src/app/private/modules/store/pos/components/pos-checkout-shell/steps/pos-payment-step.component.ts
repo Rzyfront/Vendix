@@ -1549,6 +1549,7 @@ export class PosPaymentStepComponent implements OnInit {
         initial_payment: terms.initialPayment,
         initial_payment_method_id: terms.initialPaymentMethodId,
         initial_payment_bank_account_id: terms.initialPaymentBankAccountId,
+        initial_payment_reference: terms.initialPaymentReference,
       },
       'current_user',
       terms.type,

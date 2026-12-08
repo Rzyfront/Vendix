@@ -78,6 +78,19 @@ export class PaymentCreditFieldsComponent implements OnInit {
    * charge does, and it lands in «Pagos sin asignar».
    */
   readonly bankAccountsByMethod = input<Record<string, BankAccountSelectOption[]>>({});
+  /**
+   * POS context only: offer the optional «Referencia» of a non-cash initial
+   * payment. Other contexts keep their terms untouched.
+   */
+  readonly allowInitialReference = input<boolean>(false);
+  /** Optional reference typed for the initial payment. */
+  readonly initialPaymentReference = signal<string>('');
+  /** The reference is offered for a non-cash initial payment above zero. */
+  readonly showInitialReference = computed<boolean>(() => {
+    if (!this.allowInitialReference() || (this.initialPayment() || 0) <= 0) return false;
+    const method = this.initialMethod();
+    return !!method && method.type !== PaymentMethodType.CASH;
+  });
 
   // Independent slices — one signal per concern.
   /**
@@ -231,6 +244,9 @@ export class PaymentCreditFieldsComponent implements OnInit {
   private readonly computedTerms = computed<CreditTerms | null>(() => {
     const initialPayment = this.initialPayment() || 0;
     const initialPaymentMethodId = this.initialPaymentMethodId() ?? undefined;
+    const initialPaymentReference = this.showInitialReference()
+      ? this.initialPaymentReference().trim() || undefined
+      : undefined;
 
     // QUI-1159 — an initial payment the backend would reject keeps the plan
     // unusable (the gate stays closed and the reason is shown inline).
@@ -258,6 +274,7 @@ export class PaymentCreditFieldsComponent implements OnInit {
         initialPayment,
         initialPaymentMethodId,
         initialPaymentBankAccountId,
+        initialPaymentReference,
       };
     }
 
@@ -273,6 +290,7 @@ export class PaymentCreditFieldsComponent implements OnInit {
       initialPayment,
       initialPaymentMethodId,
       initialPaymentBankAccountId,
+      initialPaymentReference,
     };
   });
 
@@ -320,6 +338,10 @@ export class PaymentCreditFieldsComponent implements OnInit {
     );
     // Accounts belong to a method: a new method starts without a pick.
     this.initialPaymentBankAccountKey.set(null);
+  }
+
+  onInitialReference(value: string): void {
+    this.initialPaymentReference.set(String(value ?? '').slice(0, 100));
   }
 
   onInitialBankAccount(key: string): void {
