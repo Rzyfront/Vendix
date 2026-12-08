@@ -39,12 +39,17 @@ Pasos en pantalla:
 
 ## Decisiones
 
-- D1 · Cerrar la carrera con `pg_advisory_xact_lock(KEY, store_id)` (mismo patrón que `org-payroll.service.ts:486`) solo cuando la reserva va a crear un invitado NUEVO. Sesiones y clientes existentes no esperan nada (S5). Llave por tienda (no por fecha): cubre reservas de varios días que se cruzan entre fechas; los invitados nuevos simultáneos en una misma tienda son raros y solo esperan unos cientos de ms.
-- D2 · `lock_timeout` de 10 s dentro de la transacción del lock: si se agota, 409 `SERVICE_BOOKING_CONCURRENCY_001` ("vuelve a intentar"), nunca 500 y sin crear nada.
+- D1 · Cerrar la carrera con un lock consultivo por tienda `(KEY, store_id)` (mismo patrón que `org-payroll.service.ts:486`; desde r1 en su forma no bloqueante, ver D7) solo cuando la reserva va a crear un invitado NUEVO. Sesiones y clientes existentes no esperan nada (S5). Llave por tienda (no por fecha): cubre reservas de varios días que se cruzan entre fechas; los invitados nuevos simultáneos en una misma tienda son raros y solo esperan unos cientos de ms.
+- D2 · (Reemplazada en r1 por D7.) Si no se obtiene el lock: 409 `SERVICE_BOOKING_CONCURRENCY_001` con el texto "Estamos procesando otras reservas en este momento: vuelve a intentar en unos segundos." (el lock es por tienda, no por horario), nunca 500 y sin crear nada.
 - D3 · Si la reserva se completó pero el cierre de la transacción del lock falla, se devuelve la reserva (ya está escrita en su propia conexión).
 - D4 · Riesgo residual aceptado y documentado: un invitado nuevo que compite en el mismo milisegundo con una reserva del panel/POS o de un cliente con sesión (que no toman el lock) puede quedar creado sin reserva. Si reintenta con otro horario se reutiliza el mismo cliente (búsqueda por correo), sin duplicados.
 - D6 · La regla de "fuera del horario" es la que ya aplica `BookingRequestValidator.resolveProviderAndSlot` (agenda del profesional / horario de la tienda vía `isSlotAvailable`), y corre antes de crear al invitado. Los modos que hoy no validan hora en ningún canal (reserva libre sin cupos, sin profesionales configurados) no cambian aquí: es regla de QUI-966, no del orden de creación.
+- D7 · (r1, H1) El lock no se espera con una conexión tomada: cada intento es una transacción corta con `pg_try_advisory_xact_lock`; si está ocupado se cierra al instante y se reintenta tras una pausa sin conexión (8 intentos, backoff 100→800 ms con jitter, unos 4 s). Cola acotada en proceso: máximo 4 invitados nuevos en curso por tienda (el que tiene el lock y 3 esperando); el resto recibe el 409 al instante. Sin conexión libre en 2 s (`P2028`, solo por código): el mismo 409.
 - D5 · Frontend: al elegir otro horario/fecha se limpia el mensaje de error anterior. Sin pasos nuevos.
+- Seguimientos (r1, no se cambian aquí; para abrir en Linear por Rafael/orquestadora, relacionados con QUI-966):
+  - H2 · Un invitado nuevo puede quedar creado sin reserva si la reserva falla después de crearlo por causas ajenas a la carrera entre invitados: carrera contra panel/POS/cliente con sesión (D4), reintentos serializables agotados, fallo de anticipo, cotización, estación u orden pre-creada. Arreglo de fondo: crear el cliente dentro de la transacción serializable de `ReservationsService.create`/`hold` (flujo compartido con panel y POS, fuera del alcance de este ticket). No se compensa archivando al invitado: `customer.created` ya se emitió (workflows, CRM, embeddings) y el siguiente intento con el mismo correo no lo encontraría (`findCustomerId` excluye archivados) y crearía otro.
+  - H3 · Los modos sin verificación de horario (reserva libre sin cupos, sin profesionales configurados, reserva abierta) no validan el horario de la tienda en ningún canal; es una regla de negocio vigente ("A free service without seats keeps skipping the check", `booking-request-validator.ts:143-146`). Cambiarla afecta a clientes registrados, panel y POS: corresponde a QUI-966.
+  - H6 · Prueba del lock contra Postgres real (dos `curl` paralelos de invitados nuevos al mismo horario + `docker logs`): no se ejecutó porque las reglas del encargo prohíben levantar servidores; queda para la QA de la orquestadora.
 - Fuera de alcance: checkout del carrito (otro flujo), apps/mobile, estaciones, pagos, notificaciones.
 
 ## Tasks
@@ -52,6 +57,8 @@ Pasos en pantalla:
 - [x] T1 · S2, S4, S5 · inline · lock por tienda para invitados nuevos en `GuestBookingService` + uso en `createBooking`/`holdBooking` · `6ab887f40`, `1d5f5f71d` · RED 4/27 fallando (el perdedor creaba un 2.º invitado) → GREEN 29/29.
 - [x] T2 · S3 · inline · `booking.component.ts`: limpiar `errorMessage` al cambiar fecha/profesional/horario · `0bea7a329` · RED 2/32 → GREEN 32/32.
 - [x] T3 · S1-S5 · inline · verificación final (ver L4).
+- [x] T4 · S4 (r1 H4) · inline · mensaje propio del 409 del lock · `f29fae315` · RED 1/29 → GREEN 29/29.
+- [x] T5 · S4, S5 (r1 H1, H5) · inline · lock no bloqueante con reintentos sin conexión, cola acotada por tienda, P2028 solo por código · `4b71f1422` · RED 16/32 (servicio anterior) → GREEN 32/32 (dos corridas).
 
 ## Log
 
@@ -60,3 +67,5 @@ Pasos en pantalla:
 - L3 · Entorno: jest con ts-jest tipado agota 2–4 GB (OOM) y el `node_modules` compartido no tiene `nodemailer` ni `grapesjs`; los specs se corrieron con config temporal fuera del repo (`isolatedModules` + stub de `nodemailer`) y `ng test` acotado con stubs de `grapesjs` en /tmp, siempre con heavy-lock.
 - L4 · Verificación: `guest-booking.spec.ts` 29/29 (S2, S4, S5), `reservations.guest-customer.spec.ts` 10/10 (S1, S2: horario ocupado/estación sin cupo → 409 sin crear invitado; horario libre → crea tras validar), `booking.component.spec.ts` 32/32 (S3). `tsc` backend (6 GB): 0 errores en archivos del cambio; 250 ajenos (cliente Prisma del `node_modules` compartido generado con otro schema, dependencias ausentes). `ngc` frontend: 0 errores del cambio; 3 ajenos (`grapesjs` no instalado). El test de P2028 se escribió junto con su arreglo (sin RED observado).
 - Risk: item 4 (concurrencia: lock consultivo que serializa por tienda las reservas de invitados nuevos). Verificador independiente: la compuerta de revisión ciega del encargo.
+- L5 (2026-12-08) · Revisión ciega r1 (84/100): H1 MAJOR (el lock retenía conexiones del pool global hasta 10 s desde un endpoint público) → D7; H4 → mensaje propio; H5 → solo `P2028` por código (con el try-lock ya no existe el `55P03`); H2, H3, H6 → seguimientos documentados (ver Decisiones). Tests nuevos: cola acotada con 10 invitados a la vez (4 reservan, 6 reciben 409 sin pedir conexión, pico de conexiones ≤ 4), cola por tienda, sin conexión abierta durante la pausa entre intentos, espera total ≤ 6 s, y un error con "lock timeout" en el texto ya no se convierte en 409.
+- Risk: item 4 (concurrencia: lock consultivo por tienda y contador en proceso). Verificador independiente: la compuerta de revisión ciega del encargo.
