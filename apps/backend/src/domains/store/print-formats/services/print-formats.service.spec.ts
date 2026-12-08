@@ -494,6 +494,41 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(prisma.store_print_format_configs.create).toHaveBeenCalled();
     });
 
+    it('r5 H3 · con plantilla asignada, una variable heredada de ella no bloquea el guardado aunque los overrides guardados sean {}', async () => {
+      const inheritedBase: PrintFormatDefinition = {
+        ...baseDefinition,
+        sections: [
+          { id: 'sec_notes', type: 'notes', title: 'Notas', enabled: true, order: 1, custom_content: '{{orden.numero_viejo}}' },
+        ],
+      } as PrintFormatDefinition;
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: {} },
+      });
+      const realGateway = Object.create(PrintGatewayService.prototype) as PrintGatewayService;
+      const resolveBaseDefinition = jest.fn().mockResolvedValue(inheritedBase);
+      const service = await build(
+        prisma,
+        { resolveBaseDefinition, mergeDefinition: jest.fn((b, o) => realGateway.mergeDefinition(b, o)) },
+        { assertSaveCompliance: jest.fn() },
+      );
+      const section = (custom_content: string) => ({
+        id: 'sec_notes', type: 'notes', title: 'Notas', enabled: true, order: 1, custom_content,
+      });
+      const save = (content: string) =>
+        service.updateStoreFormat(10, 3, 'quotation', {
+          overrides: { v: 2, paper: { format: 'letter' }, sections: [section(content)], styles: { font_size_base_pt: 11 } },
+        });
+
+      await expect(save('{{orden.numero_viejo}}')).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+
+      // A variable the template did not have is still new and still blocks.
+      await expect(save('{{orden.numero_viejo}} {{cliente.nombre}}')).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+      });
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+    });
+
     it('activar o desactivar sin overrides no revisa variables', async () => {
       const { prisma, service } = await buildForSave();
       await service.updateStoreFormat(10, 3, 'quotation', { is_active: false });

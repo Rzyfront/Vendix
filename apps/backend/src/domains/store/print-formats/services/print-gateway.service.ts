@@ -516,6 +516,24 @@ export class PrintGatewayService {
     if (templateId) {
       const owned = await this.resolveOwnedTemplate(storeId, formatType, templateId);
       if (owned) return owned as PrintFormatDefinition;
+      // r5 H23 · the render prints the template the store row points at with
+      // no owner or format filter (rows older than E-P14 may hold a foreign
+      // one). The preview and the save take that same base so they say what
+      // prints today; nothing the store prints changes. Without a definition
+      // the render falls to the system one, and so does this.
+      const stored = await this.prisma.store_print_format_configs.findFirst({
+        where: { store_id: storeId, format_type: formatType, template_id: templateId },
+        select: { template: { select: { definition: true } } },
+      });
+      if (stored?.template?.definition) {
+        this.logger.warn(
+          `PrintGateway: la plantilla ${templateId} asignada a ${formatType} en la tienda ${storeId} no es del sistema ni de su organización o es de otro formato; la tienda la imprime así y la vista previa y el guardado usan la misma base.`,
+        );
+        return stored.template.definition as unknown as PrintFormatDefinition;
+      }
+      this.logger.warn(
+        `PrintGateway: la plantilla ${templateId} de ${formatType} en la tienda ${storeId} no existe; se usa la plantilla del sistema.`,
+      );
     }
     const systemTemplate = await this.prisma.print_templates.findFirst({
       where: { is_system: true, format_type: formatType },

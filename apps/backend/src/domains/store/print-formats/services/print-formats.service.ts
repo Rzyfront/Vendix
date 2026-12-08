@@ -484,11 +484,22 @@ export class PrintFormatsService {
       );
 
       if (!options.skipVariableValidation) {
-        this.assertDefinitionVariables(
-          formatType,
-          normalizedOverrides,
-          (existing?.overrides ?? null) as Record<string, any> | null,
-        );
+        // r5 H3 · the reference of inherited variables is what the store
+        // printed before this save: the assigned (or system) template merged
+        // with its overrides, the same `previous` of the fiscal rule below.
+        // The editor marks as inherited what comes from that merged
+        // definition, so comparing against the raw overrides turned the
+        // template's own variables into «new» ones.
+        let baseline: Record<string, any> | null = (existing?.overrides ?? null) as Record<string, any> | null;
+        if (existing) {
+          try {
+            const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
+            baseline = this.gateway.mergeDefinition(previousBase, (existing.overrides ?? {}) as Record<string, any>) as Record<string, any>;
+          } catch {
+            // Without a resolvable base the raw overrides stay as the reference.
+          }
+        }
+        this.assertDefinitionVariables(formatType, normalizedOverrides, baseline);
       }
     }
 
