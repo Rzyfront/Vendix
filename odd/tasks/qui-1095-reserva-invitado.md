@@ -43,16 +43,20 @@ Pasos en pantalla:
 - D2 · `lock_timeout` de 10 s dentro de la transacción del lock: si se agota, 409 `SERVICE_BOOKING_CONCURRENCY_001` ("vuelve a intentar"), nunca 500 y sin crear nada.
 - D3 · Si la reserva se completó pero el cierre de la transacción del lock falla, se devuelve la reserva (ya está escrita en su propia conexión).
 - D4 · Riesgo residual aceptado y documentado: un invitado nuevo que compite en el mismo milisegundo con una reserva del panel/POS o de un cliente con sesión (que no toman el lock) puede quedar creado sin reserva. Si reintenta con otro horario se reutiliza el mismo cliente (búsqueda por correo), sin duplicados.
+- D6 · La regla de "fuera del horario" es la que ya aplica `BookingRequestValidator.resolveProviderAndSlot` (agenda del profesional / horario de la tienda vía `isSlotAvailable`), y corre antes de crear al invitado. Los modos que hoy no validan hora en ningún canal (reserva libre sin cupos, sin profesionales configurados) no cambian aquí: es regla de QUI-966, no del orden de creación.
 - D5 · Frontend: al elegir otro horario/fecha se limpia el mensaje de error anterior. Sin pasos nuevos.
 - Fuera de alcance: checkout del carrito (otro flujo), apps/mobile, estaciones, pagos, notificaciones.
 
 ## Tasks
 
-- [ ] T1 · S2, S4, S5 · inline · lock por tienda para invitados nuevos en `GuestBookingService` + uso en `createBooking`/`holdBooking`; tests RED→GREEN en `guest-booking.spec.ts`.
-- [ ] T2 · S3 · inline · `booking.component.ts`: limpiar `errorMessage` al cambiar fecha/horario; test en `booking.component.spec.ts`.
-- [ ] T3 · S1-S5 · inline · verificación final: specs del cambio, `tsc` acotado del backend, ngc acotado si aplica.
+- [x] T1 · S2, S4, S5 · inline · lock por tienda para invitados nuevos en `GuestBookingService` + uso en `createBooking`/`holdBooking` · `6ab887f40`, `86a13c1d4` · RED 4/27 fallando (el perdedor creaba un 2.º invitado) → GREEN 29/29.
+- [x] T2 · S3 · inline · `booking.component.ts`: limpiar `errorMessage` al cambiar fecha/profesional/horario · `0bea7a329` · RED 2/32 → GREEN 32/32.
+- [x] T3 · S1-S5 · inline · verificación final (ver L4).
 
 ## Log
 
 - L1 (2026-12-08) · Pedido: ver `TICKET.md` de QUI-1095 (historia, comportamiento esperado y criterios citados en Specs) y encargo: "horario libre funciona igual que hoy; horario ocupado o fuera del horario de la tienda NO deja invitado ni reserva creados (validar ANTES de crear, o todo en una transacción con rollback); el cliente puede escoger otro horario sin volver a llenar sus datos; condición de carrera (dos invitados al mismo horario) cubierta."
 - L2 · Exploración: #1721 ya validaba antes de crear; queda la carrera (S4). Decisiones D1-D5.
+- L3 · Entorno: jest con ts-jest tipado agota 2–4 GB (OOM) y el `node_modules` compartido no tiene `nodemailer` ni `grapesjs`; los specs se corrieron con config temporal fuera del repo (`isolatedModules` + stub de `nodemailer`) y `ng test` acotado con stubs de `grapesjs` en /tmp, siempre con heavy-lock.
+- L4 · Verificación: `guest-booking.spec.ts` 29/29 (S2, S4, S5), `reservations.guest-customer.spec.ts` 10/10 (S1, S2: horario ocupado/estación sin cupo → 409 sin crear invitado; horario libre → crea tras validar), `booking.component.spec.ts` 32/32 (S3). `tsc` backend (6 GB): 0 errores en archivos del cambio; 250 ajenos (cliente Prisma del `node_modules` compartido generado con otro schema, dependencias ausentes). `ngc` frontend: 0 errores del cambio; 3 ajenos (`grapesjs` no instalado). El test de P2028 se escribió junto con su arreglo (sin RED observado).
+- Risk: item 4 (concurrencia: lock consultivo que serializa por tienda las reservas de invitados nuevos). Verificador independiente: la compuerta de revisión ciega del encargo.
