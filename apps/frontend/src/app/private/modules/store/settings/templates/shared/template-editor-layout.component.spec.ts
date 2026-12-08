@@ -111,6 +111,23 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     expect(root().querySelector('[title="Corrige la variable que no existe antes de guardar."]')).not.toBeNull();
   });
 
+  it('r4 H2 · with a Vex proposal on screen Guardar waits for Aplicar / Descartar, with the reason', async () => {
+    await setup();
+    host().dirty.set(true);
+    host().proposal.set(true);
+    await settle();
+
+    const save = buttonByText('Guardar')!;
+    expect(save.disabled).toBeTrue();
+    expect(root().querySelector('[title="Aplica o descarta la propuesta de Vex primero."]')).not.toBeNull();
+    save.click();
+    expect(host().saves).toBe(0);
+
+    host().proposal.set(false);
+    await settle();
+    expect(buttonByText('Guardar')!.disabled).toBeFalse();
+  });
+
   it('emits the editor buttons and the «Más» menu items', async () => {
     await setup();
     buttonByText('Prueba de impresión')!.click();

@@ -44,6 +44,12 @@ export type TemplateEditorMobileView = 'edit' | 'preview';
 export const TEMPLATE_EDITOR_SAVE_ACTION = 'save';
 
 /**
+ * QUI-1199 r4 H2 · Why Guardar (and every action that saves first) waits while
+ * a Vex proposal is on screen: saving it would skip «Aplicar o Descartar».
+ */
+export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Vex primero.';
+
+/**
  * QUI-1199 (S6) · Frame shared by the print, email and WhatsApp editors:
  *
  * - one `app-sticky-header` with title, state («Sin guardar» wins), the
@@ -275,7 +281,7 @@ export class TemplateEditorLayoutComponent {
   readonly variableIssues = input<TemplateVariableIssue[]>([]);
   /** Side panel that lists the variables; «Ver variables» opens it. */
   readonly variablesPanelId = input('variables');
-  /** True while Vex has a proposal waiting for Aplicar / Descartar. */
+  /** True while Vex has a proposal waiting for Aplicar / Descartar: Guardar waits (r4 H2). */
   readonly vexProposalPending = input(false);
 
   /** Open side panel id, or null. */
@@ -346,8 +352,11 @@ export class TemplateEditorLayoutComponent {
   });
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
-    const blocked = !this.canSave() || this.loading() || !!this.error();
-    const reason = this.saveBlockedReason() || (!this.dirty() ? 'No hay cambios por guardar.' : '');
+    const pending = this.vexProposalPending();
+    const blocked = pending || !this.canSave() || this.loading() || !!this.error();
+    const reason = pending
+      ? VEX_PROPOSAL_PENDING_REASON
+      : this.saveBlockedReason() || (!this.dirty() ? 'No hay cambios por guardar.' : '');
     return [
       ...this.actions(),
       {
@@ -429,8 +438,8 @@ export class TemplateEditorLayoutComponent {
   }
 
   protected onHeaderAction(id: string): void {
-    if (id === TEMPLATE_EDITOR_SAVE_ACTION) this.save.emit();
-    else this.actionClicked.emit(id);
+    if (id !== TEMPLATE_EDITOR_SAVE_ACTION) this.actionClicked.emit(id);
+    else if (!this.vexProposalPending()) this.save.emit();
   }
 
   protected showMobile(view: TemplateEditorMobileView): void {

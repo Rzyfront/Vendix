@@ -59,6 +59,7 @@ import {
 import type { TemplateCardAction } from '../shared/template-card.component';
 import {
   TemplateEditorLayoutComponent,
+  VEX_PROPOSAL_PENDING_REASON,
   type TemplateEditorMobileView,
   type TemplateEditorSidePanel,
   type TemplateEditorStatus,
@@ -161,7 +162,7 @@ export function emailPreviewScale(available: number, width: number): number {
       [canSave]="canSave()"
       [saveBlockedReason]="saveBlockedReason()"
       [variableIssues]="validation.issues()"
-      [vexProposalPending]="!!vex.proposal()"
+      [vexProposalPending]="vex.previewing()"
       [loading]="loading()"
       [error]="error()"
       [actions]="headerActions()"
@@ -592,11 +593,13 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   });
 
   protected readonly canSave = computed(
-    () => this.canManage() && !this.missing() && !this.validation.blocksSave(),
+    () => this.canManage() && !this.vex.previewing() && !this.missing() && !this.validation.blocksSave(),
   );
 
   protected readonly saveBlockedReason = computed(() => {
     if (!this.canManage()) return 'No tienes permiso para cambiar plantillas de correo.';
+    // r4 H2 · a proposal on screen is not the template yet: Aplicar or Descartar first.
+    if (this.vex.previewing()) return VEX_PROPOSAL_PENDING_REASON;
     return this.missing() || this.validation.saveBlockedReason();
   });
 

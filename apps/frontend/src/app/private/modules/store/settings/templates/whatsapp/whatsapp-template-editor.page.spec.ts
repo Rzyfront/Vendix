@@ -644,6 +644,13 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       expect(page().vexCopy().notice).toBe(
         'Esta plantilla deberá pasar por la aprobación de Meta antes de usarse en envíos.',
       );
+      // r4 H2 · Guardar and «Enviar a Meta» wait for Aplicar / Descartar.
+      const layout = fixture.debugElement.query(By.directive(TemplateEditorLayoutComponent))
+        .componentInstance as TemplateEditorLayoutComponent;
+      expect(layout.vexProposalPending()).toBeTrue();
+      const submit = page().headerActions().find((action: { id: string }) => action.id === 'submit');
+      expect(submit?.disabled).toBeTrue();
+      expect(submit?.title).toBe('Aplica o descarta la propuesta de Vex primero.');
 
       page().onVexPreview(null);
       await settle();

@@ -736,6 +736,21 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       expect(service.update).not.toHaveBeenCalled();
     });
 
+    it('r4 H2 · con la propuesta en pantalla Guardar y la prueba esperan a Aplicar o Descartar', async () => {
+      await setup();
+      page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      await settle();
+      expect(page().canSave()).toBeFalse();
+      expect(page().saveBlockedReason()).toBe('Aplica o descarta la propuesta de Vex primero.');
+      expect(page().headerActions()[0].disabled).toBeTrue();
+      expect(await page().save()).toBeFalse();
+      expect(service.update).not.toHaveBeenCalled();
+
+      page().onVexPreview(null);
+      await settle();
+      expect(page().saveBlockedReason()).not.toBe('Aplica o descarta la propuesta de Vex primero.');
+    });
+
     it('Aplicar en una plantilla guardada la guarda como versión de Vex', async () => {
       await setup();
       page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));

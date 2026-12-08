@@ -625,6 +625,9 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     await settle();
 
     expect(layout.vexProposalPending()).toBeTrue();
+    // r4 H2 · saving now would store the proposal without «Aplicar».
+    expect(page()['canSave']()).toBeFalse();
+    expect(page()['saveBlockedReason']()).toBe('Aplica o descarta la propuesta de Vex primero.');
   });
 
   it('«Más» abre el historial y «Restaurar de fábrica» pasa por su confirmación; al restaurar recarga', async () => {

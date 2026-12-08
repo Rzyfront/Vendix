@@ -46,6 +46,7 @@ import { PrintAnnexModalComponent } from '../../print-formats/components/print-a
 import { TemplateEditTabsComponent, type TemplateEditTab } from '../shared/template-edit-tabs.component';
 import {
   TemplateEditorLayoutComponent,
+  VEX_PROPOSAL_PENDING_REASON,
   type TemplateEditorMobileView,
   type TemplateEditorSidePanel,
   type TemplateEditorStatus,
@@ -156,7 +157,7 @@ const NOT_EDITABLE_HERE_NOTE =
       [canSave]="canSave()"
       [saveBlockedReason]="saveBlockedReason()"
       [variableIssues]="validation.issues()"
-      [vexProposalPending]="!!vex.proposal()"
+      [vexProposalPending]="vex.previewing()"
       [loading]="loading()"
       [error]="error()"
       [actions]="headerActions()"
@@ -505,12 +506,18 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   });
 
   protected readonly canSave = computed(
-    () => this.canEdit() && this.facade.saveBlockers().length === 0 && !this.validation.blocksSave(),
+    () =>
+      this.canEdit() &&
+      !this.vex.previewing() &&
+      this.facade.saveBlockers().length === 0 &&
+      !this.validation.blocksSave(),
   );
 
   protected readonly saveBlockedReason = computed(() => {
     if (!this.canManage()) return 'No tienes permiso para cambiar plantillas.';
     if (!this.canEdit()) return 'Esta plantilla es de solo lectura: duplícala para editarla.';
+    // r4 H2 · a proposal on screen is not the template yet: Aplicar or Descartar first.
+    if (this.vex.previewing()) return VEX_PROPOSAL_PENDING_REASON;
     const blockers = this.facade.saveBlockers();
     if (blockers.length) return blockers[0];
     return this.validation.saveBlockedReason();

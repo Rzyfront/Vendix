@@ -61,6 +61,7 @@ import { WhatsappTemplatePreviewComponent } from '../../../customers/crm/whatsap
 import type { TemplateCardAction } from '../shared/template-card.component';
 import {
   TemplateEditorLayoutComponent,
+  VEX_PROPOSAL_PENDING_REASON,
   type TemplateEditorMobileView,
   type TemplateEditorSidePanel,
   type TemplateEditorStatus,
@@ -161,7 +162,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
       (sidePanelChange)="onSidePanel($event)"
       [keepSideMounted]="vex.mounted()"
       [variableIssues]="draft.validation.issues()"
-      [vexProposalPending]="!!vex.proposal()"
+      [vexProposalPending]="vex.previewing()"
       [(mobileView)]="mobileView"
       (save)="draft.saveDraft()"
       (actionClicked)="onAction($event)"
@@ -564,7 +565,8 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     if (this.draft.readOnly()) return [];
-    const reason = this.draft.submitBlockedReason();
+    // r4 H2 · «Enviar a Meta» saves first: a Vex proposal on screen waits for Aplicar / Descartar.
+    const reason = this.vex.previewing() ? VEX_PROPOSAL_PENDING_REASON : this.draft.submitBlockedReason();
     return [
       {
         id: 'submit',
@@ -736,7 +738,7 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   protected onAction(id: string): void {
     switch (id) {
       case 'submit':
-        void this.draft.submitToMeta();
+        if (!this.vex.previewing()) void this.draft.submitToMeta();
         return;
       case 'history':
         this.historyOpen.set(true);
