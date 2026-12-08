@@ -17,6 +17,7 @@ interface Row {
   payment_request_id?: number | null;
   wallet_transaction_id?: number | null;
   payment_id?: number | null;
+  bank_account_id?: number | null;
 }
 
 const match = (row: any, where: any): boolean =>
