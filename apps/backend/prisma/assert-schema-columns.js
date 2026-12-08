@@ -650,7 +650,7 @@ function findBrokenPartialIndexes(rows, required = REQUIRED_PARTIAL_INDEXES) {
 
 /**
  * Índices creados con `CREATE INDEX CONCURRENTLY IF NOT EXISTS` (QUI-1198,
- * 20270304090110-090160 y 090310). Si su construcción se interrumpe, Postgres
+ * 20270304090110-090160, 090310, 090500 y 090510). Si su construcción se interrumpe, Postgres
  * deja el índice INVALID; el reintento con `IF NOT EXISTS` lo salta y la
  * migración queda aplicada con un índice que el planificador nunca usa. El
  * deploy falla para que el operador lo reconstruya:
@@ -665,6 +665,9 @@ const REQUIRED_VALID_INDEXES = [
   'crm_messages_resent_from_message_id_idx',
   'crm_messages_store_id_business_ref_type_business_ref_id_idx',
   'users_email_idx',
+  // r6 H5: búsqueda por asunto y destinatario (GIN trigram, 090500 y 090510).
+  'crm_messages_email_subject_trgm_idx',
+  'crm_messages_email_to_address_trgm_idx',
 ];
 
 /**

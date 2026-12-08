@@ -276,3 +276,27 @@ describe('QUI-1198 r3 H11 · asunto completo en crm_messages', () => {
     expect(modelBlock(schema, 'crm_messages')).toMatch(/\n\s+subject\s+String\?\s+@db\.VarChar\(998\)/);
   });
 });
+
+describe('QUI-1198 r6 H5 · índices trigram de la búsqueda de correos', () => {
+  const cases = [
+    ['20270304090500_crm_messages_subject_trgm_index', 'subject'],
+    ['20270304090510_crm_messages_to_address_trgm_index', 'to_address'],
+  ] as const;
+
+  it.each(cases)('%s: una sola sentencia CONCURRENTLY, idempotente, GIN trigram parcial a correo', (dir, column) => {
+    const sql = sqlOf(dir);
+    expect(sql).toMatch(/-- DATA IMPACT:/);
+    expect(statementsOf(sql)).toEqual([
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "crm_messages_email_${column}_trgm_idx" ON "crm_messages" USING gin ("${column}" gin_trgm_ops) WHERE "channel" = 'email';`,
+    ]);
+    // pg_trgm comes from an earlier migration; this file never creates it.
+    expect(sql.replace(/--[^\n]*/g, '')).not.toMatch(/CREATE EXTENSION/i);
+    expect(readdirSync(MIGRATIONS_DIR).some((name) => name === '20260917113922_pos_search_extensions')).toBe(true);
+  });
+
+  it('el gate del deploy exige que los dos índices estén válidos', () => {
+    const gate = readFileSync(join(PRISMA_DIR, 'assert-schema-columns.js'), 'utf8');
+    expect(gate).toContain("'crm_messages_email_subject_trgm_idx'");
+    expect(gate).toContain("'crm_messages_email_to_address_trgm_idx'");
+  });
+});

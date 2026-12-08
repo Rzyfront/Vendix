@@ -17,8 +17,9 @@ const gate = require('../../../prisma/assert-schema-columns.js') as {
 };
 
 describe('assert-schema-columns: índices CONCURRENTLY válidos (QUI-1198 r5 H14)', () => {
-  it('vigila los siete índices CONCURRENTLY de la Bandeja', () => {
-    expect(gate.REQUIRED_VALID_INDEXES).toHaveLength(7);
+  it('vigila los nueve índices CONCURRENTLY de la Bandeja', () => {
+    expect(gate.REQUIRED_VALID_INDEXES).toHaveLength(9);
+    expect(gate.REQUIRED_VALID_INDEXES).toContain('crm_messages_email_subject_trgm_idx');
     expect(gate.REQUIRED_VALID_INDEXES).toContain('crm_messages_store_id_channel_direction_created_at_idx');
     expect(gate.REQUIRED_VALID_INDEXES).toContain('users_email_idx');
   });
