@@ -788,6 +788,8 @@ export class BookingComponent implements OnInit {
       return;
     }
     if (!keepDeparture) this.selectedDepartureId.set(null);
+    // QUI-1095: a new choice drops the notice of the refused attempt (e.g. slot taken).
+    this.errorMessage.set('');
     this.selectedDate.set(date);
     this.selectedSlot.set(null);
     this.freeBookingTime.set(null);
@@ -802,6 +804,7 @@ export class BookingComponent implements OnInit {
   onProviderSelected(provider: BookingProvider): void {
     this.selectedProvider.set(provider);
     this.selectedSlot.set(null);
+    this.errorMessage.set('');
     this.currentStep.set(this.isDaysService() ? this.confirmStep : 2);
   }
 
@@ -814,6 +817,7 @@ export class BookingComponent implements OnInit {
       return;
     }
     this.selectedSlot.set(slot);
+    this.errorMessage.set('');
     this.currentStep.set(this.confirmStep);
   }
 
@@ -825,6 +829,7 @@ export class BookingComponent implements OnInit {
     }
     this.freeBookingTime.set(slot.time);
     this.freeBookingEndTime.set(slot.endTime);
+    this.errorMessage.set('');
     this.currentStep.set(2);
   }
 
