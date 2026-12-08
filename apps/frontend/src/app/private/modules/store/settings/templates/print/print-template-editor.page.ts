@@ -68,7 +68,7 @@ import { TemplatesApiService } from '../shared/templates-api.service';
 import { injectCanManageTemplates } from '../shared/templates-ui';
 import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
-import { TemplateVexSession } from '../shared/template-vex-session';
+import { TemplateVexSession, saveAppliedVexProposal } from '../shared/template-vex-session';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import { PrintPaperPreviewComponent } from './print-paper-preview.component';
 import {
@@ -748,13 +748,13 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     if (!this.canEdit()) return;
     // The draft refused the proposal (r3 H5): there is nothing new to save.
     if (this.vexRejected) return;
-    // The proposal changed the texts: wait for their variable check, as Guardar does.
-    await this.validation.settled();
-    if (!this.canSave()) {
-      this.toast.warning(`Propuesta aplicada, pero aún no se puede guardar: ${this.saveBlockedReason()}`);
-      return;
-    }
-    await this.facade.saveCurrentFormat({ versionSource: 'vex' });
+    await saveAppliedVexProposal({
+      settled: () => this.validation.settled(),
+      canSave: () => this.canSave(),
+      blockedReason: () => this.saveBlockedReason(),
+      save: () => this.facade.saveCurrentFormat({ versionSource: 'vex' }),
+      warn: (message) => this.toast.warning(message),
+    });
   }
 
   /** An applied change reverted: the previous design goes back to the editor, unsaved. */

@@ -90,3 +90,30 @@ export class TemplateVexSession<T extends VexDesignDocument> {
     this.editor.load(cloneDesignDocument(event.document), 'revert');
   }
 }
+
+/** What an editor's Guardar offers to the save of an applied Vex proposal. */
+export interface TemplateVexSaveGate {
+  /** Resolves once the variable check of the current texts finished. */
+  settled: () => Promise<unknown>;
+  canSave: () => boolean;
+  blockedReason: () => string;
+  /** Saves the template as a Vex version. */
+  save: () => Promise<unknown>;
+  warn: (message: string) => void;
+}
+
+/**
+ * «Aplicar» saves the proposal as a Vex version through the same path as
+ * Guardar (D14, D109): it waits for the variable check of the new texts and,
+ * when Guardar would refuse, keeps the proposal in the editor and says why.
+ * Returns whether it saved.
+ */
+export async function saveAppliedVexProposal(gate: TemplateVexSaveGate): Promise<boolean> {
+  await gate.settled();
+  if (!gate.canSave()) {
+    gate.warn(`Propuesta aplicada, pero aún no se puede guardar: ${gate.blockedReason()}`);
+    return false;
+  }
+  await gate.save();
+  return true;
+}

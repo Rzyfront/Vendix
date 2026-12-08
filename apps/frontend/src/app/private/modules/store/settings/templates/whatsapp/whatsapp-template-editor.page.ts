@@ -48,7 +48,7 @@ import { WhatsappEditorOfferSectionComponent } from './whatsapp-editor-offer-sec
 import { WhatsappTemplateDraftStore } from './whatsapp-template-draft.store';
 import { FORMAT_OPTIONS, spaceBefore, type VariableField } from './whatsapp-editor.model';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
-import { TemplateVexSession } from '../shared/template-vex-session';
+import { TemplateVexSession, saveAppliedVexProposal } from '../shared/template-vex-session';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import type { WaTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
 import { WhatsappTemplateCarouselEditorComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-carousel-editor.component';
@@ -719,15 +719,13 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
    */
   protected async onVexApply(event: VexDesignApplyEvent<WaTemplateDraftDocument>): Promise<void> {
     this.vex.apply(event);
-    // The proposal changed the texts: wait for their variable check, as Guardar does.
-    await this.draft.variablesSettled();
-    if (!this.draft.canSave()) {
-      this.toast.warning(
-        `Propuesta aplicada, pero aún no se puede guardar: ${this.draft.saveBlockedReason() || 'espera a que termine la acción en curso.'}`,
-      );
-      return;
-    }
-    await this.draft.saveDraft({ versionSource: 'vex' });
+    await saveAppliedVexProposal({
+      settled: () => this.draft.variablesSettled(),
+      canSave: () => this.draft.canSave(),
+      blockedReason: () => this.draft.saveBlockedReason() || 'espera a que termine la acción en curso.',
+      save: () => this.draft.saveDraft({ versionSource: 'vex' }),
+      warn: (message) => this.toast.warning(message),
+    });
   }
 
   protected onVexDiscard(event: VexDesignDiscardEvent<WaTemplateDraftDocument>): void {

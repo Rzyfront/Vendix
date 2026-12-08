@@ -47,7 +47,7 @@ import type { EmailTemplateDraftDocument } from '../../../apps/services/vex-desi
 import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
 import { TemplateEditTabsComponent, type TemplateEditTab } from '../shared/template-edit-tabs.component';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
-import { TemplateVexSession, type TemplateVexLoadReason } from '../shared/template-vex-session';
+import { TemplateVexSession, saveAppliedVexProposal, type TemplateVexLoadReason } from '../shared/template-vex-session';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import {
   EMAIL_TEMPLATE_DESIGN_CHAT_COPY,
@@ -792,13 +792,13 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.toast.info('Propuesta aplicada. Guarda la plantilla para conservarla.');
       return;
     }
-    // The proposal changed the texts: wait for their variable check, as Guardar does.
-    await this.validation.settled();
-    if (!this.canSave()) {
-      this.toast.warning(`Propuesta aplicada, pero aún no se puede guardar: ${this.saveBlockedReason()}`);
-      return;
-    }
-    await this.save({ versionSource: 'vex' });
+    await saveAppliedVexProposal({
+      settled: () => this.validation.settled(),
+      canSave: () => this.canSave(),
+      blockedReason: () => this.saveBlockedReason(),
+      save: () => this.save({ versionSource: 'vex' }),
+      warn: (message) => this.toast.warning(message),
+    });
   }
 
   /** An applied change reverted: the previous design goes back to the designer, unsaved. */

@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import type { EmailTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
-import { TemplateVexSession, type TemplateVexLoadReason } from './template-vex-session';
+import { TemplateVexSession, saveAppliedVexProposal, type TemplateVexLoadReason } from './template-vex-session';
 
 /**
  * QUI-1199 (P13, D14) · Propuesta de Vex primero en la vista previa.
@@ -87,5 +87,37 @@ describe('TemplateVexSession (QUI-1199 P13)', () => {
     expect(session.mounted()).toBeFalse();
     session.mount();
     expect(session.mounted()).toBeTrue();
+  });
+
+  describe('saveAppliedVexProposal (D14): «Aplicar» guarda como versión de Vex por el mismo camino que Guardar', () => {
+    function gate(canSave: boolean, reason = 'faltan variables') {
+      const calls: string[] = [];
+      const warn = jasmine.createSpy('warn');
+      return {
+        calls,
+        warn,
+        gate: {
+          settled: async () => void calls.push('settled'),
+          canSave: () => (calls.push('canSave'), canSave),
+          blockedReason: () => reason,
+          save: async () => void calls.push('save'),
+          warn,
+        },
+      };
+    }
+
+    it('espera la revisión de variables y guarda', async () => {
+      const { calls, warn, gate: g } = gate(true);
+      expect(await saveAppliedVexProposal(g)).toBeTrue();
+      expect(calls).toEqual(['settled', 'canSave', 'save']);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('si Guardar lo rechazaría, deja la propuesta y dice por qué', async () => {
+      const { calls, warn, gate: g } = gate(false);
+      expect(await saveAppliedVexProposal(g)).toBeFalse();
+      expect(calls).toEqual(['settled', 'canSave']);
+      expect(warn).toHaveBeenCalledOnceWith('Propuesta aplicada, pero aún no se puede guardar: faltan variables');
+    });
   });
 });
