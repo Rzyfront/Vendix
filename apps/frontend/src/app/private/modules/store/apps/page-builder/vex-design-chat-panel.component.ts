@@ -27,6 +27,12 @@ import {
   type AiPoolStatusView,
 } from '../../../../../core/services/subscription-access.service';
 import { AiTopupModalComponent } from '../../subscription/components/ai-topup/ai-topup-modal.component';
+import {
+  VexDesignAiMeterComponent,
+  VexDesignNoBalanceComponent,
+  vexDesignAiBalance,
+  vexDesignCanTopup,
+} from './vex-design-ai-balance.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { VexPanelPresenceService } from '../../../../../shared/components/vex-floating-avatar/vex-panel-presence.service';
@@ -53,17 +59,7 @@ const DESIGN_TURN_PREFIX = 'vex-design-msg:';
 
 /** Code of the 429 the backend sends when the store's AI pool is exhausted. */
 export const AI_POOL_EXHAUSTED_CODE = 'AI_POOL_001';
-
-/** Compact reading of the store's AI pool for the panel header. */
-export interface VexDesignAiBalance {
-  /** Percent used of the most consumed window (5 h, week or month). */
-  percent: number;
-  /** Percent still available of that window; what the header shows (the ticket says «saldo disponible»). */
-  remaining: number;
-  level: 'ok' | 'warning' | 'paused';
-  /** The plan is full and a paid top-up keeps the AI on. */
-  onTopup: boolean;
-}
+export type { VexDesignAiBalance } from './vex-design-ai-balance.component';
 
 /** QUI-1091: propuesta de logo de la tienda en línea (cambio sensible, se confirma aparte). */
 export interface VexDesignStoreLogoProposal {
@@ -182,7 +178,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
 @Component({
   selector: 'app-vex-design-chat-panel',
   standalone: true,
-  imports: [IconComponent, ButtonComponent, AiTopupModalComponent],
+  imports: [IconComponent, ButtonComponent, AiTopupModalComponent, VexDesignAiMeterComponent, VexDesignNoBalanceComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(keydown.escape)': 'onEscape($event)',
@@ -239,35 +235,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
 
       <!-- Cupo de IA de la tienda (el mismo pool de todas las funciones de IA) -->
       @if (aiBalance(); as balance) {
-        <div
-          class="flex items-center gap-2 border-b border-[var(--color-border)] px-3 py-1.5 text-[11px] text-[var(--color-text-secondary)]"
-          data-testid="vex-design-ai-balance"
-          [attr.data-level]="balance.level"
-        >
-          <app-icon name="gauge" [size]="12" />
-          <span class="shrink-0">Saldo de IA</span>
-          @if (balance.onTopup) {
-            <span class="truncate font-medium text-[var(--color-text-primary)]">Usando tu recarga</span>
-          } @else {
-            <div
-              class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--color-border)]"
-              role="progressbar"
-              aria-label="Saldo de IA disponible"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              [attr.aria-valuenow]="balance.remaining"
-            >
-              <div
-                class="h-full rounded-full transition-all"
-                [class.bg-[var(--color-primary)]]="balance.level === 'ok'"
-                [class.bg-[var(--color-warning)]]="balance.level === 'warning'"
-                [class.bg-[var(--color-error)]]="balance.level === 'paused'"
-                [style.width.%]="balance.remaining"
-              ></div>
-            </div>
-            <span class="shrink-0 tabular-nums">{{ balance.remaining }} % disponible</span>
-          }
-        </div>
+        <app-vex-design-ai-meter [balance]="balance" />
       }
 
       @if (copy()?.notice; as notice) {
@@ -496,37 +464,14 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
 
       <!-- Sin saldo de IA: Vex se detiene, el editor manual sigue (QUI-1199 S9) -->
       @if (noBalance(); as message) {
-        <div
-          class="mx-3 mb-2 rounded-lg border border-[var(--color-error)] bg-[var(--color-background)] p-2.5 text-xs text-[var(--color-text-primary)]"
-          role="alert"
-          data-testid="vex-design-no-balance"
-        >
-          <p class="flex items-start gap-1.5 font-semibold">
-            <app-icon name="alert-circle" [size]="14" class="mt-0.5 shrink-0 text-[var(--color-error)]" />
-            <span>{{ message }}</span>
-          </p>
-          <p class="mt-1 text-[var(--color-text-secondary)]">
-            Puedes seguir editando a mano mientras tanto.
-          </p>
-          <div class="mt-2 flex flex-wrap items-center gap-2">
-            <app-button variant="ai" size="sm" data-testid="vex-design-upgrade" (clicked)="upgradePlan()">
-              <app-icon slot="icon" name="arrow-up-circle" [size]="13" />
-              Mejorar plan
-            </app-button>
-            @if (canTopup()) {
-              <app-button variant="outline" size="sm" data-testid="vex-design-topup" (clicked)="topupOpen.set(true)">
-                <app-icon slot="icon" name="plus-circle" [size]="13" />
-                Recargar tokens
-              </app-button>
-            }
-            @if (lastPrompt()) {
-              <app-button variant="ghost" size="sm" data-testid="vex-design-no-balance-retry" (clicked)="retryWithoutBalance()">
-                <app-icon slot="icon" name="refresh-cw" [size]="13" />
-                Reintentar
-              </app-button>
-            }
-          </div>
-        </div>
+        <app-vex-design-no-balance
+          [message]="message"
+          [canTopup]="canTopup()"
+          [canRetry]="!!lastPrompt()"
+          (upgrade)="upgradePlan()"
+          (topup)="topupOpen.set(true)"
+          (retry)="retryWithoutBalance()"
+        />
       }
 
       <!-- Barra de error -->
@@ -772,21 +717,10 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   readonly topupOpen = signal(false);
   private poolRequest = 0;
 
-  readonly aiBalance = computed<VexDesignAiBalance | null>(() => {
-    const pool = this.aiPool();
-    if (!pool?.tier || !pool.windows.length) return null;
-    const top = pool.windows.reduce((max, w) => (w.percent > max.percent ? w : max));
-    const percent = Math.min(100, Math.max(0, Math.round(top.percent)));
-    return {
-      percent,
-      remaining: 100 - percent,
-      level: pool.level,
-      onTopup: pool.source === 'topup',
-    };
-  });
+  readonly aiBalance = computed(() => vexDesignAiBalance(this.aiPool()));
 
   /** A plan with AI can buy a top-up (same rule as the pool meter). */
-  readonly canTopup = computed(() => (this.aiPool()?.windows ?? []).some((w) => w.tokens_cap > 0));
+  readonly canTopup = computed(() => vexDesignCanTopup(this.aiPool()));
 
   /** Without balance only the input to Vex stops; the editor keeps working. */
   readonly composerLocked = computed(() => this.busy() || this.noBalance() !== null);
