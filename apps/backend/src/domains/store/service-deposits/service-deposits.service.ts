@@ -26,6 +26,7 @@ import {
   depositBalance,
   toCents,
   DEPOSIT_NOT_IN_PERSON_METHODS,
+  NOT_IN_PERSON_DEPOSIT_MESSAGE,
   ServiceDepositRow,
   ServiceDepositTotals,
 } from './utils/service-deposit-math';
@@ -38,10 +39,6 @@ export { isDepositAdvancePayment };
 
 /** Orders that can still hold the deposit as a payment of the account (open, not billed nor cancelled). */
 const ACCOUNT_ORDER_STATES: string[] = ['draft', 'created', 'pending_payment', 'processing'];
-
-/** D3: why a gateway, link or cash-on-delivery method cannot seat a desk deposit. */
-const NOT_IN_PERSON_DEPOSIT_MESSAGE =
-  'El anticipo de la estación se cobra en el momento: efectivo, tarjeta o transferencia. Un cobro por pasarela, enlace o contra entrega no lo asienta.';
 
 /** Payload of `service_deposit.received` (booked DR cash/bank, CR 2805). */
 export interface ServiceDepositReceivedEvent {

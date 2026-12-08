@@ -25,7 +25,7 @@ import { ServicePlansService, type PlanBookingResolution } from './service-plans
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
-import { toCents, DEPOSIT_NOT_IN_PERSON_METHODS } from '../service-deposits/utils/service-deposit-math';
+import { toCents, DEPOSIT_NOT_IN_PERSON_METHODS, NOT_IN_PERSON_DEPOSIT_MESSAGE } from '../service-deposits/utils/service-deposit-math';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
@@ -679,12 +679,10 @@ export class OrderLineBookingsService {
           { stage: 'booking_validation' },
         );
       }
+      // Cheap pre-check on the method the client sent, before any booking is written. The rule itself (D3) lives in
+      // `ServiceDepositsService.receiveInTx`, which re-checks it on the store method's resolved type: same code/message.
       if (DEPOSIT_NOT_IN_PERSON_METHODS.includes(deposit.method)) {
-        throw new VendixHttpException(
-          ErrorCodes.POS_BOOKING_INVALID,
-          'El anticipo de la estación se cobra en el momento: efectivo, tarjeta o transferencia. Un cobro por pasarela, enlace o contra entrega no lo asienta.',
-          { stage: 'booking_validation' },
-        );
+        throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_014, NOT_IN_PERSON_DEPOSIT_MESSAGE);
       }
       if (toCents(deposit.amount) < charge.min_cents) {
         throw new VendixHttpException(

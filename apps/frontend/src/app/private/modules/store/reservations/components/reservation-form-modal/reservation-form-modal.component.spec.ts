@@ -932,6 +932,18 @@ describe('ReservationFormModalComponent — anticipo de estación (QUI-1166)', (
     expect(c.depositPayment()?.bank_account_id).toBe(12);
   });
 
+  it('r12 P3-1: cambiar de estación descarta el anticipo registrado para la anterior', () => {
+    const c = create({ deposit_policy: 'required', deposit_amount: 300000 }, { mode: 'consumable', min_amount: 300000, max_amount: null });
+    c.depositMode.set('desk');
+    c.onDepositRegistered({ amount: 300000, method: 'bank_transfer', store_payment_method_id: 7, bank_account_id: 12, request_id: 'r1' });
+    expect(c.depositPayment()).not.toBeNull();
+    c.selectedStation.set({ id: 4, name: 'Cancha 2', capacity: 1, deposit_policy: 'required', deposit_amount: 300000 } as any);
+    TestBed.tick();
+    expect(c.depositPayment()).toBeNull();
+    c.depositMode.set('desk');
+    expect(c.depositInvalid()).toBeTrue();
+  });
+
   it('no regresión: una estación sin anticipo ni cobro no se cotiza ni cambia el formulario', () => {
     const c = create({ deposit_policy: 'none', booking_prepay_mode: 'none' }, { mode: 'none', min_amount: 0, max_amount: null });
     expect(quote).not.toHaveBeenCalled();

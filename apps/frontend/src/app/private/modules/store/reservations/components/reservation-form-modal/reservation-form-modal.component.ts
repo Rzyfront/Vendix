@@ -712,6 +712,8 @@ export class ReservationFormModalComponent {
       const policy = station?.deposit_policy ?? 'none';
       this.depositAmount.set(Number(station?.deposit_amount ?? 0));
       this.depositMode.set(policy === 'required' ? 'link' : 'none');
+      // A deposit registered for another station (method, account, amount) never carries over.
+      this.depositPayment.set(null);
     });
   });
 

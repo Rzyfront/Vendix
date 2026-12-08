@@ -364,7 +364,7 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       it('D3: un anticipo por pasarela, enlace o contra entrega no asienta el anticipo', async () => {
         for (const method of ['wompi', 'cash_on_delivery', 'wallet']) {
           const db = freeSetup();
-          await expect(sellWith(db, build().service, { ...deposit, method })).rejects.toMatchObject({ errorCode: 'POS_BOOKING_INVALID' });
+          await expect(sellWith(db, build().service, { ...deposit, method })).rejects.toMatchObject({ errorCode: 'SERVICE_DEPOSIT_014' });
           expect(db.state.bookings).toHaveLength(0);
         }
       });
