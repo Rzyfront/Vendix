@@ -670,9 +670,7 @@ export function summarize(text: string | undefined, html: string): string | null
   const source =
     text && text.trim()
       ? text
-      : (html ?? '')
-          .replace(/<(style|script|head)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-          .replace(/<[^>]+>/g, ' ')
+      : stripTags(html ?? '')
           .replace(/&nbsp;/gi, ' ')
           .replace(/&amp;/gi, '&')
           .replace(/&lt;/gi, '<')
@@ -681,6 +679,56 @@ export function summarize(text: string | undefined, html: string): string | null
           .replace(/&#39;/gi, "'");
   const collapsed = source.replace(/\s+/g, ' ').trim();
   return truncate(collapsed, BODY_SUMMARY_MAX_LENGTH);
+}
+
+const SKIPPED_BLOCKS = ['style', 'script', 'head'] as const;
+
+/**
+ * Text of an HTML document: tags out, `<style>`, `<script>` and `<head>`
+ * blocks out with their content. One linear pass (r5 H13): the store writes
+ * campaign HTML, and a backtracking regex over a large document with
+ * unclosed tags would block the event loop that also sends the emails.
+ * Every `indexOf` moves forward and a closing tag that is not there is
+ * remembered, so no position is scanned more than a bounded number of times.
+ */
+export function stripTags(html: string): string {
+  const lower = html.toLowerCase();
+  const nextClose = new Map<string, number>();
+  const parts: string[] = [];
+  let i = 0;
+  let nextGt = -2;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) {
+      parts.push(html.slice(i));
+      break;
+    }
+    parts.push(html.slice(i, lt));
+    if (nextGt !== -1 && nextGt <= lt) nextGt = html.indexOf('>', lt + 1);
+    if (nextGt === -1) {
+      // No `>` left: the rest is not a tag (same as the former regex).
+      parts.push(html.slice(lt));
+      break;
+    }
+    const gt = nextGt;
+    parts.push(' ');
+    i = gt + 1;
+    const block = SKIPPED_BLOCKS.find(
+      (tag) =>
+        lower.startsWith(tag, lt + 1) &&
+        !/[a-z0-9-]/.test(lower.charAt(lt + 1 + tag.length)),
+    );
+    if (!block) continue;
+    let close = nextClose.get(block);
+    if (close === undefined || (close !== -1 && close < gt)) {
+      close = lower.indexOf(`</${block}`, gt + 1);
+      nextClose.set(block, close);
+    }
+    if (close === -1) continue;
+    const end = html.indexOf('>', close);
+    i = end === -1 ? html.length : end + 1;
+  }
+  return parts.join('');
 }
 
 function textAsHtml(text: string): string {

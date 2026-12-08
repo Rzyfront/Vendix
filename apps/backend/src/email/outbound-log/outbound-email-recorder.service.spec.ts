@@ -12,6 +12,7 @@ import {
   PROTECTED_CONTENT_BODY,
   outboundProviderColumn,
   summarize,
+  stripTags,
 } from './outbound-email-recorder.service';
 import type { EmailResult } from '../interfaces/email.interface';
 
@@ -612,5 +613,28 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     expect(outboundProviderColumn('console')).toBe('console_email');
     expect(summarize('  texto   plano ', '<p>x</p>')).toBe('texto plano');
     expect(summarize(undefined, `<p>${'a'.repeat(600)}</p>`)).toHaveLength(500);
+  });
+
+  describe('stripTags (r5 H13)', () => {
+    it('drops tags and the style, script and head blocks with their content', () => {
+      expect(
+        stripTags('<html><HEAD><title>t</title></HEAD><style>p{}</style><body><p>Hola</p><script>x()</script>chau</body></html>')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      ).toBe('Hola chau');
+      // <header> is not <head>: its text stays.
+      expect(stripTags('<header>Arriba</header><p>x</p>').replace(/\s+/g, ' ').trim()).toBe('Arriba x');
+      // An unclosed block keeps its text, like the former regex.
+      expect(stripTags('<style>p{}<p>Hola').replace(/\s+/g, ' ').trim()).toBe('p{} Hola');
+      expect(stripTags('a < b')).toBe('a < b');
+    });
+
+    it('is linear on hostile HTML: unclosed blocks and stray < over 2 MB take well under a second', () => {
+      const hostile = `${'<style>'.repeat(150_000)}${'<script x'.repeat(50_000)}${'<'.repeat(400_000)}`;
+      const started = Date.now();
+      const summary = summarize(undefined, hostile);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(summary).not.toBeNull();
+    });
   });
 });
