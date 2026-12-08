@@ -129,16 +129,16 @@ import { templatesUrl } from '../../../../../../shared/constants/templates-modul
         <app-order-email-templates-settings />
       </app-settings-section>
 
-      <!-- Formatos de Impresión — Centralizados en el Hub -->
+      <!-- Formatos de impresión: se editan en Configuración → Plantillas -->
       <app-settings-section
         anchorId="section-printing"
         icon="printer"
         iconTone="indigo"
-        title="Formatos de Impresión"
-        hint="Diseño, márgenes, papel y auto-impresión de los 16 tipos de documentos de la tienda.">
+        title="Formatos de impresión"
+        hint="Diseño, márgenes, papel y auto-impresión de los 17 tipos de documentos de la tienda.">
         <div class="p-4 rounded-xl bg-surface-secondary border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div class="space-y-1">
-            <p class="text-xs font-semibold text-text-primary">Hub de Formatos Centralizado</p>
+            <p class="text-xs font-semibold text-text-primary">Configuración → Plantillas → Formatos de impresión</p>
             <p class="text-xs text-text-secondary">
               Personaliza el diseño visual, papel térmico/hojas, copias y flags de auto-impresión para tiquetes POS, facturas electrónicas y guías desde un solo lugar.
             </p>

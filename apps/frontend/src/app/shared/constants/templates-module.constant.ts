@@ -11,6 +11,9 @@ export const TEMPLATES_CHANNELS: readonly TemplatesChannel[] = ['print', 'email'
 
 export const TEMPLATES_ROUTE = '/admin/settings/templates';
 
+/** Where the print formats are edited, as the menu names it (r6 H11: the old «Hub» no longer exists). */
+export const PRINT_FORMATS_MENU_PATH = 'Configuración → Plantillas → Formatos de impresión';
+
 /** Absolute URL of a channel tab, or of one of its templates (`'new'` opens a blank one). */
 export function templatesUrl(channel: TemplatesChannel, id?: number | string | null): string {
   const base = `${TEMPLATES_ROUTE}/${channel}`;

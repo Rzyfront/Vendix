@@ -46,6 +46,7 @@ import {
   weekToPosHours,
 } from '../../../../../../../shared/components/weekly-hours-editor/weekly-hours.util';
 import { agendaQueryParams, AGENDA_ROUTE } from '../../../../scheduling/scheduling-tabs';
+import { templatesUrl } from '../../../../../../../shared/constants/templates-module.constant';
 
 @Component({
   selector: 'app-pos-settings-form',
@@ -603,6 +604,8 @@ export class PosSettingsForm implements OnInit {
   /** Agenda → Configuración → Horario: the same store schedule, editable there. */
   readonly agendaHoursRoute = AGENDA_ROUTE;
   readonly agendaHoursParams = agendaQueryParams('configuracion', 'horario');
+  /** Where the ticket's paper is edited (r6 H11). */
+  protected readonly printTemplatesRoute = templatesUrl('print');
 
   /**
    * The store schedule edited with the shared weekly editor (same component as

@@ -124,7 +124,7 @@ export interface FormatoSectionPaths {
 
       @if (libraryFailed()) {
         <p class="text-[11px] text-warning">
-          No se pudo leer la biblioteca del Hub.
+          No se pudo leer la biblioteca de plantillas de impresión.
           @if (isProfile()) {
             El perfil se guarda igual y la factura se imprimirá con la
             plantilla activa de la tienda.
@@ -167,7 +167,7 @@ export interface FormatoSectionPaths {
           [formControl]="legacyControl"
           [maxlength]="templateKeyLimit()"
           size="sm"
-          helperText="Catálogo anterior. Si eliges una plantilla del Hub arriba, manda esa."
+          helperText="Catálogo anterior. Si eliges una plantilla de impresión arriba, manda esa."
         ></app-input>
       }
 
