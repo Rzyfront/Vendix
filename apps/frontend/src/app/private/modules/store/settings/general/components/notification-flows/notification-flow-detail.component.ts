@@ -25,6 +25,7 @@ import {
 import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
 import { NotificationFlowEmailPreviewComponent } from './notification-flow-email-preview.component';
 import { notificationFlowParamError } from './notification-flow-params';
+import { emailTestUnavailableReason } from './notification-flow-test';
 import {
   FLOW_SOUND_DEFAULT,
   FLOW_SOUND_NONE,
@@ -161,12 +162,12 @@ export class NotificationFlowDetailComponent {
     );
   });
 
-  readonly canTestEmail = computed(() => {
-    const flow = this.flow();
-    if (!flow.channels.email || !flow.templates) return false;
-    // A customer default email is built by each module with real data: only a template can be tested.
-    return this.isAdmin() || this.emailTemplateValue() !== DEFAULT_EMAIL;
-  });
+  /** Why the e-mail has no test right now, shown under the test buttons. */
+  readonly emailTestHint = computed(() =>
+    emailTestUnavailableReason(this.flow(), this.emailTemplateValue() === DEFAULT_EMAIL),
+  );
+
+  readonly canTestEmail = computed(() => this.flow().channels.email && this.emailTestHint() === null);
 
   // ── Recipients ──
   readonly roleOptions = computed<MultiSelectorOption[]>(() =>

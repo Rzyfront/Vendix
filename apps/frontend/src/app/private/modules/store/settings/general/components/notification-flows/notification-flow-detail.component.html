@@ -313,15 +313,15 @@
   </div>
 
   <!-- Enviar prueba -->
-  @if (canTestEmail() || (f.channels.whatsapp && whatsappConnected())) {
+  @if (f.channels.email || (f.channels.whatsapp && whatsappConnected())) {
     <div class="flex flex-wrap items-center gap-2 border-t border-border pt-3">
       <span class="text-sm text-text-secondary">Enviar prueba a tu correo o a tu WhatsApp:</span>
-      @if (f.channels.email && f.templates) {
+      @if (f.channels.email) {
         <app-button
           variant="outline"
           size="sm"
           [disabled]="busy() || !canTestEmail()"
-          [title]="canTestEmail() ? 'Enviar el correo de este aviso a tu correo' : 'Elige una plantilla para probar el correo'"
+          [title]="emailTestHint() ?? 'Enviar el correo de este aviso a tu correo'"
           (clicked)="test.emit('email')"
         >
           <app-icon name="send" [size]="14" slot="icon" />
@@ -339,6 +339,12 @@
           <app-icon name="send" [size]="14" slot="icon" />
           Probar WhatsApp
         </app-button>
+      }
+      @if (emailTestHint(); as hint) {
+        <p class="flex w-full items-start gap-1.5 text-xs text-text-secondary">
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+          <span>{{ hint }}</span>
+        </p>
       }
     </div>
   }
