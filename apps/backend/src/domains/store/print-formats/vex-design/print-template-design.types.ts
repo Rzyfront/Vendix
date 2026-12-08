@@ -51,6 +51,11 @@ export interface PrintTemplateDesignSession {
   user_id: number;
   conversation_id: number;
   format_type: print_format_type_enum;
+  /**
+   * Template the editor has open (library or store); `null` = the draft is the
+   * overrides of the store format (merged over their base when printed).
+   */
+  template_id?: number | null;
   initial_document: PrintTemplateDraftDocument;
   current_document: PrintTemplateDraftDocument;
   history: PrintTemplateDesignChange[];

@@ -34,4 +34,13 @@ export class PrintTemplateDesignStreamIntentDto {
   @ValidateNested()
   @Type(() => PrintTemplateDesignDraftDto)
   draft!: PrintTemplateDesignDraftDto;
+
+  /**
+   * Template the editor has open (library or store). Omit it when the draft is
+   * the overrides of the store format: those print merged over their base.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  template_id?: number;
 }

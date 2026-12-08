@@ -9,6 +9,13 @@ import { DocumentDataProviderRegistry } from '../providers/document-data-provide
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { SYSTEM_PRINT_TEMPLATES } from '../../../../../prisma/seeds/print-templates.seed';
+import { PrintLayoutComposerService } from '../services/print-layout-composer.service';
+import { PrintTemplateCompilerService } from '../services/print-template-compiler.service';
+import { allPrintFormatProviders } from '../../../../testing/print-format-providers';
+import {
+  buildPrintSampleData,
+  buildPrintVariableCatalog,
+} from '../../templates/variables/print-variables.catalog';
 import { PrintTemplateDesignService } from './print-template-design.service';
 
 /**
@@ -48,6 +55,7 @@ function withFooterDisclaimer(definition: Definition, enabled: boolean): Definit
 
 describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impresión)', () => {
   let printFormats: PrintFormatsService;
+  let gateway: PrintGatewayService;
   let service: PrintTemplateDesignService;
 
   beforeEach(async () => {
@@ -56,20 +64,43 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
         PrintFormatsService,
         PrintFiscalValidatorService,
         FormatAdapterRegistryService,
-        { provide: StorePrismaService, useValue: {} },
+        PrintGatewayService,
+        PrintLayoutComposerService,
+        PrintTemplateCompilerService,
+        {
+          // The REAL gateway runs over this fake store: no stored config, the system templates as base.
+          provide: StorePrismaService,
+          useValue: {
+            stores: { findFirst: jest.fn().mockResolvedValue({ organization_id: 1 }) },
+            store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+            store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
+            print_templates: {
+              findFirst: jest.fn(({ where }: { where: { format_type: string } }) => {
+                const found = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === where.format_type);
+                return Promise.resolve(found ? { definition: JSON.parse(JSON.stringify(found.definition)) } : null);
+              }),
+            },
+          },
+        },
         { provide: OrganizationPrismaService, useValue: {} },
-        { provide: PrintGatewayService, useValue: {} },
         { provide: TemplateVersionsService, useValue: { record: jest.fn(), captureOriginal: jest.fn() } },
         { provide: TemplatesUsageService, useValue: {} },
         {
           provide: DocumentDataProviderRegistry,
           useValue: {
-            getProvider: jest.fn().mockReturnValue({ getAvailableTokens: jest.fn().mockReturnValue([]) }),
+            getProvider: jest.fn((formatType: string) => ({
+              getAvailableTokens: jest.fn().mockReturnValue([]),
+              getSampleData: jest.fn().mockImplementation(() => {
+                const tokens = allPrintFormatProviders().get(formatType as never)?.getAvailableTokens() ?? [];
+                return Promise.resolve(buildPrintSampleData(buildPrintVariableCatalog(formatType as never, tokens)));
+              }),
+            })),
           },
         },
       ],
     }).compile();
     printFormats = module.get(PrintFormatsService);
+    gateway = module.get(PrintGatewayService);
     service = new PrintTemplateDesignService(printFormats, module.get(FormatAdapterRegistryService));
   });
 
@@ -240,5 +271,102 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     const fiscal = (await service.buildPromptContext(22, 2))!;
     expect(fiscal).toContain('Formato fiscal DIAN');
     expect(fiscal).toContain('fiscal_qr_section');
+  });
+
+  describe('a redesign of a store format prints what the proposal says (r2 H1, D101)', () => {
+    const count = (html: string, needle: string) => html.split(needle).length - 1;
+
+    /** A full redesign that keeps no id: every section and column renamed. */
+    function renamedRedesign(): Definition {
+      const base = posTicket();
+      return {
+        ...base,
+        sections: base.sections.map((section: Definition, i: number) => ({
+          ...section,
+          id: `nuevo_${i}_${section.type}`,
+          order: i + 1,
+        })),
+        columns: base.columns.map((column: Definition, i: number) => ({ ...column, id: `nueva_col_${i}` })),
+      };
+    }
+
+    it('renamed ids: the base blocks come back hidden, the printed HTML has no duplicates and columns sum 100', async () => {
+      await open();
+      const applied = await service.apply(22, 1, renamedRedesign(), 'Rediseño completo');
+      expect(applied.ok).toBe(true);
+      const definition = applied.ok ? (applied.document.definition as Definition) : {};
+
+      // What apply stores as `overrides` is what prints: the same preview path of the gateway.
+      const preview = await gateway.preview(22, 'pos_sale_ticket', definition);
+
+      // The composer draws each block once; a base block brought back would draw it twice.
+      for (const block of ['header', 'doc-info', 'items', 'totals']) {
+        expect(count(preview.html, `class="print-section section-${block}"`)).toBe(1);
+      }
+      expect(preview.definition.sections.filter((section) => section.enabled)).toHaveLength(
+        renamedRedesign().sections.length,
+      );
+      const printedColumns = (preview.definition.columns ?? []).filter((column) => column.enabled);
+      expect(printedColumns.reduce((sum, column) => sum + column.width_percent, 0)).toBe(100);
+      expect(printedColumns.map((column) => column.id)).toEqual(renamedRedesign().columns.map((c: Definition) => c.id));
+    });
+
+    it('omitted blocks (a section and a column dropped) are completed hidden, same ids', async () => {
+      await open();
+      const proposal = posTicket();
+      proposal.sections = proposal.sections.filter((s: Definition) => s.id !== 'sec_customer');
+      proposal.columns = [
+        { ...proposal.columns[0], width_percent: 70 },
+        { ...proposal.columns[2], width_percent: 30 },
+      ];
+
+      const applied = await service.apply(22, 1, proposal, 'Sin cliente ni cantidad');
+
+      const definition = applied.ok ? (applied.document.definition as Definition) : {};
+      expect(applied.ok).toBe(true);
+      expect(definition.sections.find((s: Definition) => s.id === 'sec_customer')).toEqual(
+        expect.objectContaining({ enabled: false }),
+      );
+      expect(definition.columns.find((c: Definition) => c.id === 'col_qty')).toEqual(
+        expect.objectContaining({ enabled: false }),
+      );
+      const preview = await gateway.preview(22, 'pos_sale_ticket', definition);
+      expect(preview.html).not.toContain('class="print-section section-customer"');
+      expect(count(preview.html, 'class="print-section section-items"')).toBe(1);
+      const enabled = (preview.definition.columns ?? []).filter((column) => column.enabled);
+      expect(enabled.reduce((sum, column) => sum + column.width_percent, 0)).toBe(100);
+    });
+
+    it('a proposal whose merged result breaks a fiscal rule is rejected with the usual shape', async () => {
+      await open();
+      const proposal = withFooterDisclaimer(posTicket(), false);
+
+      const result = await service.apply(22, 1, proposal, 'Sin leyenda');
+
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toContain('no se aplicó ningún cambio');
+      expect(result.error).toContain('Leyenda No Fiscal');
+    });
+
+    it('a template (library or store) is saved whole: no base block is added to it', async () => {
+      await open({ templateId: 9 });
+      const applied = await service.apply(22, 1, renamedRedesign(), 'Rediseño completo');
+      const definition = applied.ok ? (applied.document.definition as Definition) : {};
+      expect(applied.ok).toBe(true);
+      expect(definition.sections.map((s: Definition) => s.id)).toEqual(
+        renamedRedesign().sections.map((s: Definition) => s.id),
+      );
+    });
+
+    it('the turn context tells Vex to keep the real ids and lists them', async () => {
+      await open();
+      const context = (await service.buildPromptContext(22, 1))!;
+      expect(context).toContain('conserva los `id` existentes');
+      expect(context).toContain('para quitar un bloque usa `enabled:false`');
+      expect(context).not.toContain('kebab-case');
+      expect(context).toContain('- sections: sec_header, sec_doc_info, sec_customer, sec_items, sec_totals, sec_footer');
+      expect(context).toContain('- columns: col_desc, col_qty, col_tot');
+    });
   });
 });

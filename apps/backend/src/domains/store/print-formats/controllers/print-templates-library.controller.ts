@@ -116,12 +116,17 @@ export class PrintTemplatesLibraryController {
   ) {
     const context = RequestContextService.getContext();
     const orgId = context?.organization_id;
+    const storeId = context?.store_id;
 
     if (!orgId) {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_002);
     }
+    if (!storeId) {
+      throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
+    }
 
     const updated = await this.printFormatsService.updateTemplateShareState(
+      storeId,
       orgId,
       templateId,
       dto.is_shared,

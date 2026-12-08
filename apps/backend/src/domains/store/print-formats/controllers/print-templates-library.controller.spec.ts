@@ -51,14 +51,30 @@ function row(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function build(found: ReturnType<typeof row> | null, uses: unknown[] = []) {
+/** Minimal evaluation of the `where` the service sends, so a dropped scope filter fails a test. */
+function matchesWhere(candidate: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  return Object.entries(where).every(([key, condition]) =>
+    key === 'OR'
+      ? (condition as Record<string, unknown>[]).some((branch) => matchesWhere(candidate, branch))
+      : candidate[key] === condition,
+  );
+}
+
+async function build(found: ReturnType<typeof row> | null, uses: unknown[] = [], honorWhere = false) {
   const printTemplates = {
-    findFirst: jest.fn().mockResolvedValue(found),
+    findFirst: honorWhere
+      ? jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
+          found && matchesWhere(found, where) ? found : null,
+        )
+      : jest.fn().mockResolvedValue(found),
     create: jest.fn(async ({ data }) => row({ ...data, id: 30 })),
     update: jest.fn(async ({ data }) => ({ ...found, ...data })),
     delete: jest.fn().mockResolvedValue(found),
   };
-  const orgPrintTemplates = { findMany: jest.fn().mockResolvedValue([]) };
+  const orgPrintTemplates = {
+    findMany: jest.fn().mockResolvedValue([]),
+    update: jest.fn(async ({ data }) => ({ ...found, ...data })),
+  };
   const storePrisma = {
     withoutScope: jest.fn(() => ({ print_templates: printTemplates })),
     store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -77,7 +93,11 @@ async function build(found: ReturnType<typeof row> | null, uses: unknown[] = [])
       PrintFormatsService,
       ResponseService,
       { provide: StorePrismaService, useValue: storePrisma },
-      { provide: OrganizationPrismaService, useValue: { withoutScope: () => ({ print_templates: orgPrintTemplates }) } },
+      { provide: OrganizationPrismaService, useValue: {
+          withoutScope: () => ({ print_templates: orgPrintTemplates }),
+          print_templates: orgPrintTemplates,
+        },
+      },
       {
         provide: PrintGatewayService,
         useValue: { resolveEffectiveConfig: jest.fn().mockResolvedValue({ definition: DEFINITION }) },
@@ -255,10 +275,102 @@ describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
     });
 
     it('una de otra tienda no existe para esta (404)', async () => {
-      const { controller } = await build(null);
+      // The fake honours the `where`: the row belongs to another store, so only
+      // the `store_id` scope of the query can hide it (H23).
+      const { controller, printTemplates, printTemplates: { update } } = await build(
+        row({ store_id: STORE + 1 }),
+        [],
+        true,
+      );
       expect((await failure(controller.updateTemplate(4, { name: 'x' }))).errorCode).toBe(
         'PRINT_TEMPLATE_NOT_FOUND_001',
       );
+      expect(printTemplates.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 4,
+          OR: [
+            { is_system: true },
+            { organization_id: ORG, OR: [{ store_id: null }, { store_id: STORE }] },
+          ],
+        },
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('compartir (PUT :id/share, r2 H10)', () => {
+    it('una plantilla privada de otra tienda de la organización no existe para esta (404) y no se toca', async () => {
+      const { controller, orgPrintTemplates } = await build(row({ store_id: STORE + 1 }), [], true);
+      const error = await failure(controller.updateShare(4, { is_shared: true }));
+      expect(error.errorCode).toBe('PRINT_TEMPLATE_NOT_FOUND_001');
+      expect(orgPrintTemplates.update).not.toHaveBeenCalled();
+    });
+
+    it('una plantilla privada de la propia tienda no se comparte (error claro, sin escribir)', async () => {
+      const { controller, orgPrintTemplates } = await build(row(), [], true);
+      const error = await failure(controller.updateShare(4, { is_shared: true }));
+      expect(error.errorCode).toBe('SYS_VALIDATION_001');
+      expect(JSON.stringify(error.getResponse?.())).toContain('privada');
+      expect(orgPrintTemplates.update).not.toHaveBeenCalled();
+    });
+
+    it('una de sistema sigue protegida', async () => {
+      const { controller, orgPrintTemplates } = await build(
+        row({ is_system: true, store_id: null, organization_id: null }),
+        [],
+        true,
+      );
+      expect((await failure(controller.updateShare(4, { is_shared: false }))).errorCode).toBe(
+        'PRINT_TEMPLATE_SYSTEM_PROTECTED_001',
+      );
+      expect(orgPrintTemplates.update).not.toHaveBeenCalled();
+    });
+
+    it('una de la organización que creaste se comparte y se deja de compartir', async () => {
+      const { controller, orgPrintTemplates } = await build(row({ store_id: null, created_by: USER }), [], true);
+      await controller.updateShare(4, { is_shared: true });
+      expect(orgPrintTemplates.update).toHaveBeenCalledWith({
+        where: { id: 4 },
+        data: expect.objectContaining({ is_shared: true }),
+      });
+    });
+
+    it('una de la organización que no creaste y sin permiso de organización → 403', async () => {
+      const { controller, orgPrintTemplates } = await build(row({ store_id: null, created_by: 99 }), [], true);
+      expect((await failure(controller.updateShare(4, { is_shared: true }))).errorCode).toBe(
+        'PRINT_TEMPLATE_NOT_EDITABLE_001',
+      );
+      expect(orgPrintTemplates.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('aplicar a la tienda (POST :id/clone, r2 H10)', () => {
+    const spyFormatWrites = () => ({
+      update: jest.spyOn(PrintFormatsService.prototype, 'updateStoreFormat').mockResolvedValue({} as never),
+      detail: jest.spyOn(PrintFormatsService.prototype, 'getStoreFormatDetail').mockResolvedValue({} as never),
+    });
+
+    it('una plantilla privada de otra tienda no existe para esta (404) y no se aplica', async () => {
+      const { controller } = await build(row({ store_id: STORE + 1 }), [], true);
+      const spies = spyFormatWrites();
+      expect((await failure(controller.cloneTemplate(4))).errorCode).toBe('PRINT_TEMPLATE_NOT_FOUND_001');
+      expect(spies.update).not.toHaveBeenCalled();
+    });
+
+    it('una de la organización o de la propia tienda se aplica al formato', async () => {
+      for (const found of [row({ store_id: null }), row()]) {
+        const { controller } = await build(found, [], true);
+        const spies = spyFormatWrites();
+        await controller.cloneTemplate(4);
+        expect(spies.update).toHaveBeenCalledWith(
+          STORE,
+          ORG,
+          'quotation',
+          expect.objectContaining({ template_id: 4 }),
+        );
+        jest.restoreAllMocks();
+        context();
+      }
     });
   });
 

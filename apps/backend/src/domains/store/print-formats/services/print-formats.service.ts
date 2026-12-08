@@ -640,26 +640,18 @@ export class PrintFormatsService {
     });
   }
 
+  /**
+   * Applies a library template to the store's format. Scoped like every other
+   * library read (`getLibraryTemplate`): a system template, one of the
+   * organization or one of THIS store; a template private to another store is
+   * a 404 even inside the same organization (QUI-1199 r2 H10).
+   */
   async cloneTemplateToStore(
     storeId: number,
     organizationId: number,
     templateId: number,
   ) {
-    // Mismo motivo que en `listLibraryTemplates`: el `OR` que admite plantillas
-    // de sistema (`organization_id = NULL`) quedaría ANDado con la igualdad de
-    // alcance que `this.orgPrisma.print_templates` inyecta sola, y ninguna
-    // plantilla de sistema pasaría el filtro. `withoutScope()` con el `OR`
-    // manual de abajo (que ya acota a `organizationId`) es el filtro correcto.
-    const template = await this.orgPrisma.withoutScope().print_templates.findFirst({
-      where: {
-        id: templateId,
-        OR: [{ is_system: true }, { organization_id: organizationId }],
-      },
-    });
-
-    if (!template) {
-      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
-    }
+    const template = await this.getLibraryTemplate(storeId, organizationId, templateId);
 
     await this.updateStoreFormat(storeId, organizationId, template.format_type, {
       template_id: template.id,
@@ -671,28 +663,33 @@ export class PrintFormatsService {
     return this.getStoreFormatDetail(storeId, template.format_type);
   }
 
+  /**
+   * Shares an ORGANIZATION template with the stores of the organization.
+   * Same scope and edit rules as editing it (QUI-1199 r2 H10): a template
+   * private to another store is a 404, a system one is protected, and one that
+   * belongs to a store is never shared (it is private by design, D5).
+   */
   async updateTemplateShareState(
+    storeId: number,
     organizationId: number,
     templateId: number,
     isShared: boolean,
   ) {
-    const template = await this.orgPrisma.print_templates.findFirst({
-      where: { id: templateId, organization_id: organizationId },
-    });
+    const template = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
 
-    if (!template) {
-      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
-    }
-
-    if (template.is_system) {
-      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_SYSTEM_PROTECTED_001);
+    if (template.store_id !== null) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_VALIDATION_001,
+        'Una plantilla de la tienda es privada y no se puede compartir. Duplícala como plantilla de la organización para compartirla.',
+      );
     }
 
     return this.orgPrisma.print_templates.update({
-      where: { id: templateId },
+      where: { id: template.id },
       data: { is_shared: isShared, updated_at: new Date() },
     });
   }
+
   /**
    * Normaliza y valida una `definition` COMPLETA de plantilla (biblioteca o
    * tienda): AJV, regiones del adapter, variables del catálogo y reglas
@@ -751,9 +748,10 @@ export class PrintFormatsService {
   reviewTemplateDefinition(
     formatType: print_format_type_enum,
     definition: Record<string, any>,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
   ): PrintDefinitionReview {
     try {
-      return { ok: true, definition: this.validateTemplateDefinition(formatType, definition) };
+      return { ok: true, definition: this.validateTemplateDefinition(formatType, definition, options) };
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;
       const body = error.getResponse() as {
@@ -768,6 +766,45 @@ export class PrintFormatsService {
         issues: definitionReviewIssues(message, body.details),
       };
     }
+  }
+
+  /**
+   * QUI-1199 (r2 H1, D101) — the save gate for a draft of a STORE format, which
+   * is stored as `overrides` and printed as `mergeDefinition(base, overrides)`:
+   * that merge keeps every base section or column whose `id` the draft omits,
+   * so a redesign that renames or drops blocks would print them twice. The
+   * draft is validated as a template (AJV, regions, variables, fiscal rules),
+   * the base blocks it omits are completed with `enabled: false` (what the
+   * person would do by hand), and the MERGED result must pass AJV (columns sum
+   * 100) and the fiscal rules too. Returns the completed definition, which is
+   * what Vex proposes and the editor saves.
+   */
+  async reviewStoreFormatDraft(
+    storeId: number,
+    formatType: print_format_type_enum,
+    definition: Record<string, any>,
+  ): Promise<PrintDefinitionReview> {
+    const draft = this.reviewTemplateDefinition(formatType, definition);
+    if (!draft.ok) return draft;
+
+    let base: PrintFormatDefinition;
+    try {
+      const config = await this.storePrisma.store_print_format_configs.findFirst({
+        where: { store_id: storeId, format_type: formatType },
+        select: { template_id: true },
+      });
+      base = await this.gateway.resolveBaseDefinition(storeId, formatType, config?.template_id);
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      const message = 'No se pudo resolver la plantilla base del formato para validar el diseño.';
+      return { ok: false, error_code: error.errorCode, message, issues: [{ field: '', message }] };
+    }
+
+    const completed = completeOmittedBaseBlocks(base, draft.definition);
+    const merged = this.reviewTemplateDefinition(formatType, this.gateway.mergeDefinition(base, completed), {
+      skipVariableValidation: true,
+    });
+    return merged.ok ? { ok: true, definition: completed } : merged;
   }
 
   // ============================================
@@ -948,6 +985,33 @@ export class PrintFormatsService {
       options,
     );
   }
+}
+
+/**
+ * QUI-1199 (r2 H1, D101) · The base sections and columns a store-format draft
+ * omits, added to it hidden (`enabled: false`) so `mergeDefinition` has nothing
+ * left to bring back. Ids the draft already has are never touched.
+ */
+export function completeOmittedBaseBlocks(
+  base: PrintFormatDefinition,
+  draft: Record<string, any>,
+): Record<string, any> {
+  const completeById = <T extends { id: string; enabled: boolean }>(
+    baseItems: T[] | undefined,
+    draftItems: unknown,
+  ): T[] | undefined => {
+    if (!Array.isArray(draftItems)) return undefined;
+    const present = new Set(draftItems.map((item) => (item as { id?: unknown })?.id));
+    const omitted = (baseItems ?? []).filter((item) => !present.has(item.id));
+    return [...(draftItems as T[]), ...omitted.map((item) => ({ ...item, enabled: false }))];
+  };
+  const sections = completeById(base.sections, draft.sections);
+  const columns = completeById(base.columns, draft.columns);
+  return {
+    ...draft,
+    ...(sections ? { sections } : {}),
+    ...(columns ? { columns } : {}),
+  };
 }
 
 /** `<nombre> (copia)` dentro del tope de la columna. */

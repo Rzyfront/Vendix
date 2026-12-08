@@ -126,6 +126,7 @@ export class PrintTemplateDesignController {
         conversationId,
         formatType,
         draft: dto.draft,
+        templateId: dto.template_id,
       });
     } catch (err) {
       throw designError((err as Error).message);

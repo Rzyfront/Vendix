@@ -87,6 +87,11 @@ export class PrintTemplateDesignService {
     conversationId: number;
     formatType: print_format_type_enum;
     draft?: unknown;
+    /**
+     * Library or store template the editor has open. Absent = the draft is the
+     * overrides of the STORE format, which print merged over their base (D101).
+     */
+    templateId?: number | null;
   }): Promise<PrintTemplateDesignSession> {
     const incoming = coercePrintTemplateDocument(params.draft);
     if (!incoming) {
@@ -104,6 +109,7 @@ export class PrintTemplateDesignService {
         JSON.stringify(existing.current_document) === JSON.stringify(incoming);
       const next: PrintTemplateDesignSession = {
         ...existing,
+        template_id: params.templateId ?? null,
         current_document: incoming,
         history: unchanged ? existing.history : [],
         updated_at: new Date().toISOString(),
@@ -116,6 +122,7 @@ export class PrintTemplateDesignService {
       user_id: params.userId,
       conversation_id: params.conversationId,
       format_type: params.formatType,
+      template_id: params.templateId ?? null,
       initial_document: clone(incoming),
       current_document: incoming,
       history: [],
@@ -142,10 +149,7 @@ export class PrintTemplateDesignService {
   > {
     const session = await this.loadSession(storeId, conversationId);
     if (!session) return { ok: false, error: NO_SESSION };
-    const review = this.printFormats.reviewTemplateDefinition(
-      session.format_type,
-      clone(session.current_document.definition),
-    );
+    const review = await this.reviewDraft(session, clone(session.current_document.definition));
     return {
       ok: true,
       format_type: session.format_type,
@@ -177,7 +181,7 @@ export class PrintTemplateDesignService {
     }
 
     const candidate = keepStoreLogo(clone(definition), session.current_document.definition);
-    const review = this.printFormats.reviewTemplateDefinition(session.format_type, candidate);
+    const review = await this.reviewDraft(session, candidate);
     if (!review.ok) {
       return {
         ok: false,
@@ -199,6 +203,18 @@ export class PrintTemplateDesignService {
     };
     await this.saveSession(saved);
     return { ok: true, ...this.state(saved) };
+  }
+
+  /**
+   * The save gate for this session's target. A template (library or store) is
+   * saved whole, so it is reviewed as it is; a store format is saved as
+   * overrides over its base, so the draft is completed against that base and
+   * the merged result is reviewed (r2 H1, D101).
+   */
+  private reviewDraft(session: PrintTemplateDesignSession, definition: Record<string, unknown>) {
+    return session.template_id
+      ? Promise.resolve(this.printFormats.reviewTemplateDefinition(session.format_type, definition))
+      : this.printFormats.reviewStoreFormatDraft(session.store_id, session.format_type, definition);
   }
 
   /** Deshace el último cambio que aplicó Vex en esta conversación. */
@@ -258,6 +274,12 @@ export class PrintTemplateDesignService {
     const draftTypes = (Array.isArray(definition.sections) ? definition.sections : [])
       .map((section) => (isObj(section) && typeof section.type === 'string' ? section.type : ''))
       .filter(Boolean);
+    const idsOf = (items: unknown): string[] =>
+      (Array.isArray(items) ? items : [])
+        .map((item) => (isObj(item) && typeof item.id === 'string' ? item.id : ''))
+        .filter(Boolean);
+    const sectionIds = idsOf(definition.sections);
+    const columnIds = idsOf(definition.columns);
     const sectionTypes = [...new Set([...draftTypes, ...regionTypes])];
     const sectionLines = sectionTypes.map((type) => {
       const fields = catalogFieldsForSectionType(type).map((f) => `${f.id} = ${f.key} («${f.label}»)`);
@@ -283,10 +305,15 @@ export class PrintTemplateDesignService {
       '- paper: { format: thermal_80 | thermal_58 | a4 | letter | half_letter | custom, margin_mm?, margin_top_mm?, margin_right_mm?, margin_bottom_mm?, margin_left_mm?, copies?, orientation? (solo hojas), printable_width_mm? (solo rollos) }. custom exige width_mm (58-600) y height_mm (50-2000). Conserva el papel salvo que la persona pida cambiarlo.',
       '- logo: { position: left | center | right | full, size_mm (5-100), opacity (0-1) }. No cambies ni inventes la url: se conserva la imagen que la tienda ya tiene.',
       '- company_block: { fields: [ { key: NIT | DV | regimen | address | phone | email | website, enabled } ] }.',
-      '- sections: [ { id (único, kebab-case), type, title, enabled, order (entero), fields?: [ { id, key, label?, enabled } ], custom_content? } ]. El orden visual sale de order (ascendente). Una sección sin fields imprime todos sus campos.',
-      '- columns (tabla de ítems): [ { id, key, label, width_percent (5-100), align: left | center | right, enabled } ]; los anchos de las columnas habilitadas deben sumar 100.',
+      '- sections: [ { id, type, title, enabled, order (entero), fields?: [ { id, key, label?, enabled } ], custom_content? } ]. El orden visual sale de order (ascendente). Una sección sin fields imprime todos sus campos.',
+      '- IDENTIFICADORES: conserva los `id` existentes de secciones y columnas (los reales son snake_case, como `sec_header`, `sec_items`, `col_qty`); para quitar un bloque usa `enabled:false`, no lo borres ni le cambies el `id`, porque el sistema vuelve a poner los bloques de fábrica que falten. Solo un bloque nuevo lleva un `id` nuevo, único y en snake_case.',
+      '- columns (tabla de ítems): [ { id (conserva el existente), key, label, width_percent (5-100), align: left | center | right, enabled } ]; los anchos de las columnas habilitadas deben sumar 100.',
       '- styles: { font_family, font_size_base_pt, primary_color (#rrggbb), header_alignment: left | center | right, show_borders, compact_mode }.',
       '- custom_template: HTML completo con variables; si existe reemplaza a las secciones. Prefiere secciones salvo que la persona pida un diseño libre.',
+      '',
+      'IDS ACTUALES DEL BORRADOR (consérvalos al proponer)',
+      `- sections: ${sectionIds.length ? sectionIds.join(', ') : '(ninguna)'}`,
+      `- columns: ${columnIds.length ? columnIds.join(', ') : '(ninguna)'}`,
       '',
       'SECCIONES DE ESTE FORMATO Y SUS CAMPOS (id = variable)',
       ...sectionLines,
