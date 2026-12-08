@@ -28,7 +28,10 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       Promise.resolve({ flow_key, in_app, hub_email }),
     ),
   });
-  const makeDispatcher = () => ({ queueBroadcastEmail: jest.fn().mockResolvedValue(1) });
+  const makeDispatcher = (copies: number[] = []) => ({
+    queueBroadcastEmail: jest.fn().mockResolvedValue(1),
+    copyRecipients: jest.fn().mockResolvedValue(copies),
+  });
 
   it('los 3 sitios comparten las constantes (misma forma que handlePqrCreated)', () => {
     expect(PQR_SUPER_ADMIN_ROLE_NAMES).toEqual(['super_admin', 'SUPER_ADMIN']);
@@ -257,6 +260,41 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       expect(prisma.notifications.createMany).not.toHaveBeenCalled();
       expect(dispatcher.queueBroadcastEmail).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'pqr_update', flow_key: 'pqr_update', user_ids: [11] }),
+      );
+    });
+
+    // The store may add roles or people who also get the notice (S8.4).
+    it('pqr_new con copias guardadas: la campana llega también a las copias, una vez cada una', async () => {
+      const prisma: any = makePrisma();
+      prisma.users.findMany.mockResolvedValue([{ id: 21 }, { id: 22 }]);
+      const dispatcher = makeDispatcher([22, 30]);
+      const flowPolicy = makeFlowPolicy();
+      const listener = new PqrNotificationsListener(prisma, makePlatform() as any, flowPolicy as any, dispatcher as any);
+      await listener.handlePqrCreated({
+        ticket: storeTicket,
+        contact: { pqr_type: 'PETITION', name: 'Leo', email: 'leo@x.co' },
+      } as any);
+      expect(dispatcher.copyRecipients).toHaveBeenCalledWith(10, expect.objectContaining({ flow_key: 'pqr_new' }), 'pqr_new');
+      const rows = prisma.notifications.createMany.mock.calls[0][0].data;
+      expect(rows.map((r: any) => r.data.target_user_id)).toEqual([21, 22, 30]);
+    });
+
+    it('pqr_update con copias guardadas: campana y correo también a las copias', async () => {
+      const prisma: any = makePrisma();
+      prisma.support_tickets.findUnique.mockResolvedValue(storeTicket);
+      prisma.users.findMany.mockResolvedValue([{ id: 11 }]);
+      const dispatcher = makeDispatcher([30]);
+      const listener = new PqrNotificationsListener(
+        prisma,
+        makePlatform() as any,
+        makeFlowPolicy(true, true) as any,
+        dispatcher as any,
+      );
+      await listener.handlePqrResponseSent({ ticket_id: 4 } as any);
+      const rows = prisma.notifications.createMany.mock.calls[0][0].data;
+      expect(rows.map((r: any) => r.data.target_user_id)).toEqual([11, 30]);
+      expect(dispatcher.queueBroadcastEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'pqr_update', user_ids: [11, 30] }),
       );
     });
 

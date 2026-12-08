@@ -274,6 +274,31 @@ export class NotificationDispatcher {
   }
 
   /**
+   * People who get a copy of a targeted notice that an emitter writes on its
+   * own (PQR to the store administrators): the roles and people the store
+   * chose, kept only if they are still active staff of the store (S8.4).
+   * Never throws: on a failure the notice goes to its own people only.
+   */
+  async copyRecipients(
+    store_id: number,
+    flow: Pick<EffectiveNotificationFlow, 'copies'>,
+    type: string,
+  ): Promise<number[]> {
+    if (!flow.copies) return [];
+    try {
+      const ids = await this.withCopies(store_id, [], flow.copies, type);
+      if (ids.length === 0) return [];
+      const eligible = await this.recipients.classify(store_id, ids);
+      return ids.filter((id) => eligible.get(id)?.kind === 'staff');
+    } catch (error) {
+      this.logger.warn(
+        `[${type}] store ${store_id}: copies unresolved, the notice goes to its own people: ${(error as Error)?.message}`,
+      );
+      return [];
+    }
+  }
+
+  /**
    * Correo de un aviso difundido cuyo flujo tiene el correo encendido y sin
    * destinatarios elegidos (QUI-1196, S6.2): una fila en
    * `notification_deliveries` por cada persona del personal activo de la

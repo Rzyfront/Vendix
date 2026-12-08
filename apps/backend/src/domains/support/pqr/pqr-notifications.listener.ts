@@ -72,6 +72,20 @@ export class PqrNotificationsListener {
   ) {}
 
   /**
+   * Store administrators plus the copies the store chose for the flow
+   * (QUI-1196, S8.4), each person once.
+   */
+  private async withFlowCopies(
+    store_id: number,
+    flow: EffectiveNotificationFlow,
+    type: 'pqr_new' | 'pqr_update',
+    admin_ids: number[],
+  ): Promise<number[]> {
+    const copies = await this.dispatcher.copyRecipients(store_id, flow, type);
+    return [...new Set([...admin_ids, ...copies])];
+  }
+
+  /**
    * E-mail of the store flow (QUI-1196, S1.3): only when the store turned it
    * on, to the same admins as the bell. Off by default, as before the flows.
    */
@@ -182,7 +196,13 @@ export class PqrNotificationsListener {
           select: { id: true },
         });
 
-        if (storeAdmins.length === 0) {
+        const recipients = await this.withFlowCopies(
+          ticket.store_id,
+          flow,
+          'pqr_new',
+          storeAdmins.map((u) => u.id),
+        );
+        if (recipients.length === 0) {
           this.logger.warn(
             `pqr.created: no store-admin or org-admin user found for store_id=${ticket.store_id}`,
           );
@@ -192,7 +212,7 @@ export class PqrNotificationsListener {
         const title = `Nueva ${typeLabel}: ${ticket.ticket_number}`;
         const body = `${ticket.title} — de ${payload.contact.name} (${payload.contact.email}).`;
         await this.globalPrisma.notifications.createMany({
-          data: storeAdmins.map((u) => ({
+          data: recipients.map((user_id) => ({
             store_id: ticket.store_id,
             type: 'pqr_new' as any,
             severity: 'info' as any,
@@ -205,14 +225,14 @@ export class PqrNotificationsListener {
               organization_id: ticket.organization_id,
               store_id: ticket.store_id,
               pqr_type: pqrType,
-              target_user_id: u.id,
+              target_user_id: user_id,
             },
           })),
           skipDuplicates: false,
         });
 
         this.logger.log(
-          `pqr.created: notified ${storeAdmins.length} store/org admin(s) for store PQR ${ticket.ticket_number}`,
+          `pqr.created: notified ${recipients.length} store/org admin(s) for store PQR ${ticket.ticket_number}`,
         );
         return;
       }
@@ -288,7 +308,13 @@ export class PqrNotificationsListener {
         select: { id: true },
       });
 
-      if (storeAdmins.length === 0) {
+      const recipients = await this.withFlowCopies(
+        ticket.store_id,
+        flow,
+        'pqr_update',
+        storeAdmins.map((u) => u.id),
+      );
+      if (recipients.length === 0) {
         this.logger.warn(
           `pqr.response_sent: no store-admin for store_id=${ticket.store_id}`,
         );
@@ -299,7 +325,7 @@ export class PqrNotificationsListener {
       const body = `El equipo de soporte respondió: ${ticket.title}.`;
       if (flow.in_app) {
         await this.globalPrisma.notifications.createMany({
-          data: storeAdmins.map((u) => ({
+          data: recipients.map((user_id) => ({
             store_id: ticket.store_id,
             type: 'pqr_update' as any,
             severity: 'info' as any,
@@ -309,7 +335,7 @@ export class PqrNotificationsListener {
               kind: 'pqr.response_sent',
               ticket_id: ticket.id,
               ticket_number: ticket.ticket_number,
-              target_user_id: u.id,
+              target_user_id: user_id,
             },
           })),
         });
@@ -318,11 +344,11 @@ export class PqrNotificationsListener {
         ticket.store_id,
         flow,
         { type: 'pqr_update', title, body },
-        storeAdmins.map((u) => u.id),
+        recipients,
       );
 
       this.logger.log(
-        `pqr.response_sent: notified ${storeAdmins.length} store-admin(s) for ${ticket.ticket_number}`,
+        `pqr.response_sent: notified ${recipients.length} store-admin(s) for ${ticket.ticket_number}`,
       );
     } catch (err) {
       this.logger.error(

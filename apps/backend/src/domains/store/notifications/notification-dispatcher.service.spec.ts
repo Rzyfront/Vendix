@@ -353,6 +353,16 @@ describe('NotificationDispatcher.notify', () => {
       expect(sse.pushToUser.mock.calls.filter((c) => c[1] === 8)).toHaveLength(1);
     });
 
+    it('copyRecipients: roles y personas elegidos que siguen en el personal; sin copias, nadie (S8.4)', async () => {
+      const { dispatcher, classify } = build({
+        recipients: [staff(5), staff(8)],
+        roleUsers: [5, 6],
+      });
+      expect(await dispatcher.copyRecipients(STORE_ID, { copies: { role_ids: [3], user_ids: [8] } }, 'pqr_new')).toEqual([5, 8]);
+      expect(classify).toHaveBeenCalledWith(STORE_ID, [5, 6, 8]);
+      expect(await dispatcher.copyRecipients(STORE_ID, { copies: null }, 'pqr_new')).toEqual([]);
+    });
+
     it('sin copias guardadas no busca roles; si fallan, la persona del aviso lo recibe igual (S8.4)', async () => {
       const plain = build();
       await plain.dispatcher.notify(input());
