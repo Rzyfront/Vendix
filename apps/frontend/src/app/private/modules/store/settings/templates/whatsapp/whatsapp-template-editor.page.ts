@@ -34,7 +34,6 @@ import {
   type WaTemplateStatus,
 } from '../../../../../../shared/constants/whatsapp-templates';
 import {
-  VexDesignChatPanelComponent,
   type VexDesignApplyEvent,
   type VexDesignChatCopy,
   type VexDesignDiscardEvent,
@@ -50,6 +49,7 @@ import { WhatsappTemplateDraftStore } from './whatsapp-template-draft.store';
 import { FORMAT_OPTIONS, spaceBefore, type VariableField } from './whatsapp-editor.model';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession } from '../shared/template-vex-session';
+import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import type { WaTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
 import { WhatsappTemplateCarouselEditorComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-carousel-editor.component';
 import {
@@ -129,7 +129,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
     TemplateSampleDataPickerComponent,
     TemplateVariablesPanelComponent,
     TemplateVexProposalBarComponent,
-    VexDesignChatPanelComponent,
+    TemplateVexHostComponent,
     WhatsappEditorAuthSectionComponent,
     WhatsappEditorBodySectionComponent,
     WhatsappEditorButtonsSectionComponent,
@@ -368,10 +368,10 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
         @if (vex.proposal(); as summary) {
           <app-template-vex-proposal-bar
             [summary]="summary"
-            [busy]="vexPanel()?.streaming() ?? false"
+            [busy]="vexHost()?.streaming() ?? false"
             applyHint="Al aplicarla se guarda como borrador con su versión en el historial: envíala a Meta para aprobarla."
-            (apply)="vexPanel()?.applyPendingProposal()"
-            (discard)="vexPanel()?.discardPendingProposal()"
+            (apply)="vexHost()?.applyPendingProposal()"
+            (discard)="vexHost()?.discardPendingProposal()"
           />
         }
         <span class="text-xs font-medium text-text-secondary">Vista previa</span>
@@ -416,25 +416,18 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
             (selected)="onVariablePicked($event)"
           />
         }
-        @if (vex.mounted() && canUseVex()) {
-          @if (vex.draft(); as draft) {
-            @for (key of [vexKind()]; track key) {
-              <div class="h-[32rem] lg:h-[calc(100vh-14rem)]" [class.hidden]="sidePanel() !== 'vex'">
-                <app-vex-design-chat-panel
-                  [kind]="key"
-                  [draft]="draft"
-                  [open]="sidePanel() === 'vex'"
-                  [transport]="vexChat"
-                  [copy]="vexCopy()"
-                  [allowPhotos]="false"
-                  (close)="sidePanel.set(null)"
-                  (previewDraft)="onVexPreview($event)"
-                  (applyDraft)="onVexApply($event)"
-                  (discardDraft)="onVexDiscard($event)"
-                />
-              </div>
-            }
-          }
+        @if (canUseVex()) {
+          <app-template-vex-host
+            [session]="vex"
+            [kind]="vexKind()"
+            [open]="sidePanel() === 'vex'"
+            [transport]="vexChat"
+            [copy]="vexCopy()"
+            (close)="sidePanel.set(null)"
+            (previewDraft)="onVexPreview($event)"
+            (applyDraft)="onVexApply($event)"
+            (discardDraft)="onVexDiscard($event)"
+          />
         }
       </div>
     </app-template-editor-layout>
@@ -461,10 +454,9 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly paywall = inject(PlanPaywallService);
   private readonly variablesApi = inject(TemplateVariablesService);
-  private readonly history = viewChild(TemplateHistoryDrawerComponent);
 
   protected readonly vexChat = inject(WhatsappTemplateDesignChatService);
-  protected readonly vexPanel = viewChild(VexDesignChatPanelComponent);
+  protected readonly vexHost = viewChild(TemplateVexHostComponent);
 
   protected readonly backRoute = BACK_ROUTE;
   protected readonly onlyApprovedNotice = WA_ONLY_APPROVED_NOTICE;
@@ -591,10 +583,8 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     const actions: TemplateCardAction[] = [{ id: 'history', label: 'Historial', icon: 'history' }];
     if (this.draft.canManage()) {
       actions.push({ id: 'duplicate', label: 'Duplicar', icon: 'copy' });
-      // A WhatsApp template has no factory design: it goes back to its first version (H26).
-      if (!this.draft.readOnly()) {
-        actions.push({ id: 'factory', label: 'Volver a la primera versión', icon: 'rotate-ccw', danger: true });
-      }
+      // D106: «Volver a la primera versión» lives in «Historial», which only
+      // shows it when there is a first version to go back to.
     }
     return actions;
   });
@@ -750,9 +740,6 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
         return;
       case 'history':
         this.historyOpen.set(true);
-        return;
-      case 'factory':
-        void this.history()?.restoreFactory();
         return;
       case 'duplicate':
         void this.duplicate();

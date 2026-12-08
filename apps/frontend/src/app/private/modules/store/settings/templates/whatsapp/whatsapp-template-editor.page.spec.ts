@@ -12,6 +12,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
+import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import { WhatsappTemplateDesignChatService } from '../../../customers/crm/whatsapp-templates/whatsapp-template-design-chat.service';
 import type { WaTemplateRow } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
 import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
@@ -181,7 +182,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
         },
       ],
     })
-      .overrideComponent(WhatsappTemplateEditorPage, {
+      .overrideComponent(TemplateVexHostComponent, {
         remove: { imports: [VexDesignChatPanelComponent] },
         add: { imports: [FakeVexPanelComponent] },
       })
@@ -521,11 +522,9 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       expect(text()).not.toContain('Hola Ana');
     });
 
-    it('H26: «Más» ofrece volver a la primera versión (no «fábrica») y lo delega al historial, que revisa si hay a qué volver', async () => {
+    it('H8: «Más» no ofrece «fábrica» ni la primera versión: eso vive en Historial, que la oculta sin versiones', async () => {
       await setup();
-      const action = page().menuActions().find((a: { id: string }) => a.id === 'factory');
-      expect(action.label).toBe('Volver a la primera versión');
-      expect(action.danger).toBeTrue();
+      expect(page().menuActions().map((a: { id: string }) => a.id)).toEqual(['history', 'duplicate']);
     });
   });
 
