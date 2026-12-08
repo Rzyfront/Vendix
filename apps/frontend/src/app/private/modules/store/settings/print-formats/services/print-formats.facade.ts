@@ -73,9 +73,16 @@ export class PrintFormatsFacade {
   readonly previewPrintableWidthMm = signal<number | null>(null);
   /** Mensaje del último preview rechazado por configuración de papel inválida; null si el último fue bueno. */
   readonly previewConfigError = signal<string | null>(null);
+  /**
+   * Name of the template the real document is reprinted with, when its profile
+   * froze one and the preview shows it (D105, r2 H6); null otherwise.
+   */
+  readonly previewProfileTemplate = signal<{ name: string | null } | null>(null);
   readonly isLoading = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
   readonly isPreviewLoading = signal<boolean>(false);
+  /** A draft change waits out the 300 ms debounce: the paper still shows the previous render (r2 H7). */
+  readonly isPreviewScheduled = signal<boolean>(false);
   readonly previewMode = signal<PrintPreviewMode>('dummy');
   readonly selectedElement = signal<PrintSelectedElement | null>(null);
   readonly selectedRegionId = signal<string | null>(null);
@@ -210,12 +217,14 @@ export class PrintFormatsFacade {
     this.previewHtml.set('');
     this.previewPrintableWidthMm.set(null);
     this.previewConfigError.set(null);
+    this.previewProfileTemplate.set(null);
     this.previewDocumentId.set(null);
     this.recentDocuments.set([]);
     if (this.previewDebounceTimer) {
       clearTimeout(this.previewDebounceTimer);
       this.previewDebounceTimer = null;
     }
+    this.isPreviewScheduled.set(false);
   }
 
   updateDraftDefinition(updater: (current: PrintFormatDefinition) => PrintFormatDefinition): void {
@@ -246,14 +255,17 @@ export class PrintFormatsFacade {
       clearTimeout(this.previewDebounceTimer);
       this.previewDebounceTimer = null;
     }
+    this.isPreviewScheduled.set(false);
 
     const trigger = () => this.refreshPreviewNow(sampleDocId);
     if (immediate) {
       await trigger();
       return;
     }
+    this.isPreviewScheduled.set(true);
     this.previewDebounceTimer = setTimeout(() => {
       this.previewDebounceTimer = null;
+      this.isPreviewScheduled.set(false);
       void trigger();
     }, 300);
   }
@@ -285,6 +297,9 @@ export class PrintFormatsFacade {
       this.previewIsRoll.set(preview.is_roll);
       this.previewPrintableWidthMm.set(preview.printable_width_mm ?? null);
       this.previewConfigError.set(null);
+      this.previewProfileTemplate.set(
+        preview.template_source === 'document_profile' ? { name: preview.template_name ?? null } : null,
+      );
     } catch (err: any) {
       // Papel inválido (422 PRINT_CONFIG_VALIDATION_001) o sintaxis de la
       // plantilla (422 PRINT_TOKEN_SYNTAX_001): mensaje en línea y se conserva
@@ -306,26 +321,6 @@ export class PrintFormatsFacade {
         this.isPreviewLoading.set(false);
       }
     }
-  }
-
-  /**
-   * QUI-1199 (r1 H6, D92): the PDF file of what the paper shows (same draft,
-   * same sample or real document, same template), drawn by the backend.
-   * Rejects when the backend cannot make it.
-   */
-  async previewPdf(): Promise<Blob> {
-    const formatType = this.editorFormatType();
-    const draft = this.draftDefinition();
-    if (!formatType || !draft) throw new Error('No hay una plantilla abierta.');
-    return firstValueFrom(
-      this.client.previewFormatPdf(
-        formatType,
-        draft,
-        this.previewDocumentId() ?? undefined,
-        this.previewMode(),
-        this.editingTemplate()?.id,
-      ),
-    );
   }
 
   setPreviewMode(mode: PrintPreviewMode): void {

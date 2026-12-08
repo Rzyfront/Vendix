@@ -256,6 +256,13 @@ export interface PrintPreviewResponse {
   content_width_mm?: number;
   is_roll: boolean;
   definition: PrintFormatDefinition;
+  /**
+   * Only when previewing a real document without a draft whose profile froze a
+   * template (D105): the preview shows that template, the one the document is
+   * reprinted with.
+   */
+  template_source?: 'document_profile';
+  template_name?: string | null;
 }
 
 export interface RenderPrintDocumentResponse {

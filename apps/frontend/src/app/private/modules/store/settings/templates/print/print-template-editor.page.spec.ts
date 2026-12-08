@@ -18,6 +18,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
+import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
 import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.component';
@@ -37,7 +38,7 @@ import { PrintTemplateEditorPage } from './print-template-editor.page';
  *
  * Pasos en pantalla: «Editar» en la tarjeta de Cotización → mover un bloque,
  * ver «Sin guardar» → Guardar; «Prueba de impresión» abre el diálogo con el mismo
- * documento de la vista previa y «Descargar PDF» baja el archivo PDF de ese documento.
+ * documento de la vista previa y «Guardar como PDF» imprime ese mismo HTML por el mismo diálogo.
  */
 function definition(): PrintFormatDefinition {
   return {
@@ -118,7 +119,6 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       'getFormatDetail',
       'getLibraryTemplate',
       'previewFormat',
-      'previewFormatPdf',
       'updateFormat',
       'updateLibraryTemplate',
       'listFormats',
@@ -128,7 +128,6 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     client.getFormatDetail.and.callFake(() => of(detail()));
     client.getLibraryTemplate.and.callFake(() => of(libraryTemplate()));
     client.previewFormat.and.returnValue(of(PREVIEW) as never);
-    client.previewFormatPdf.and.returnValue(of(new Blob(['%PDF-1.3'], { type: 'application/pdf' })));
     client.updateFormat.and.callFake(() => of(detail()));
     client.updateLibraryTemplate.and.callFake(() => of(libraryTemplate()));
     client.listFormats.and.returnValue(of([]));
@@ -168,7 +167,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
         },
       ],
     })
-      .overrideComponent(PrintTemplateEditorPage, {
+      .overrideComponent(TemplateVexHostComponent, {
         remove: { imports: [VexDesignChatPanelComponent] },
         add: { imports: [FakeVexPanelComponent] },
       })
@@ -220,6 +219,14 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     facade().updateDraftDefinition((draft) => ({ ...draft, styles: { ...draft.styles, font_size_base_pt: 11 } }));
     await settle();
   }
+
+  /** Lets the 300 ms preview debounce fire and its response land. */
+  async function afterDebounce(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await settle();
+  }
+
+  const isDisabled = (label: string) => button(label).disabled;
 
   beforeEach(() => {
     permissions = ['store:templates:read', 'store:templates:manage'];
@@ -408,6 +415,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       of({ ...PREVIEW, html: '<html><body><p>cotización</p><script>window.parent.postMessage(1,"*")</script></body></html>' }) as never,
     );
     await changeFontSize();
+    await afterDebounce();
 
     button('Prueba de impresión').click();
     await settle();
@@ -415,29 +423,91 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith('<html><body><p>cotización</p></body></html>', 2);
   });
 
-  it('«Descargar PDF» baja un archivo PDF del mismo borrador, sin abrir el diálogo de impresión (r1 H6)', async () => {
+  it('«Guardar como PDF» manda al mismo diálogo el mismo HTML y papel que la prueba de impresión, y avisa del destino (r2 H2)', async () => {
     await setup({ formatType: 'quotation' });
-    const download = spyOn(HTMLAnchorElement.prototype, 'click').and.stub();
+    await changeFontSize();
+    await afterDebounce();
 
-    button('Descargar PDF').click();
+    button('Prueba de impresión').click();
+    await settle();
+    const [testHtml, testCopies] = printer.printGatewayHtml.calls.mostRecent().args;
+    printer.printGatewayHtml.calls.reset();
+
+    button('Guardar como PDF').click();
     await settle();
 
-    expect(client.previewFormatPdf).toHaveBeenCalledOnceWith('quotation', definition(), undefined, 'dummy', undefined);
-    expect(download).toHaveBeenCalledTimes(1);
-    expect(printer.printGatewayHtml).not.toHaveBeenCalled();
-    expect(toast.success).toHaveBeenCalledWith('PDF descargado.');
+    expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith(testHtml, testCopies);
+    expect(toast.info).toHaveBeenCalledWith(
+      'En el diálogo de impresión elige «Guardar como PDF» como destino.',
+      undefined,
+      4000,
+    );
+    expect(root().textContent).not.toContain('Descargar PDF');
   });
 
-  it('si el PDF no se puede generar lo dice y no descarga nada', async () => {
+  it('r2 H7: con la vista previa desfasada no se imprime ni se guarda como PDF, y cada motivo está en el title', async () => {
     await setup({ formatType: 'quotation' });
-    const download = spyOn(HTMLAnchorElement.prototype, 'click').and.stub();
-    client.previewFormatPdf.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    // The sticky header puts the action's `title` on its `app-button` host.
+    const title = (label: string) => button(label).closest('app-button')?.getAttribute('title') ?? '';
+    expect(isDisabled('Prueba de impresión')).toBeFalse();
+    expect(isDisabled('Guardar como PDF')).toBeFalse();
 
-    button('Descargar PDF').click();
+    // 1. A change waits out the debounce: the paper still shows the previous render.
+    facade().updateDraftDefinition((draft) => ({ ...draft, styles: { ...draft.styles, font_size_base_pt: 12 } }));
+    await settle();
+    for (const label of ['Prueba de impresión', 'Guardar como PDF']) {
+      expect(isDisabled(label)).withContext(label).toBeTrue();
+      expect(title(label)).toContain('Espera a que la vista previa se actualice');
+    }
+    page()['onAction']('print-test');
+    page()['onAction']('pdf');
+    await settle();
+    expect(printer.printGatewayHtml).not.toHaveBeenCalled();
+    await afterDebounce();
+    expect(isDisabled('Prueba de impresión')).toBeFalse();
+
+    // 2. The last preview was rejected: the facade keeps the previous good HTML.
+    facade().previewConfigError.set('El ancho imprimible no cabe en el papel.');
+    await settle();
+    for (const label of ['Prueba de impresión', 'Guardar como PDF']) {
+      expect(isDisabled(label)).withContext(label).toBeTrue();
+      expect(title(label)).toContain('La vista previa no se pudo actualizar');
+    }
+    facade().previewConfigError.set(null);
+
+    // 3. Variables mode shows labels, not values.
+    client.previewFormat.and.returnValue(of({ ...PREVIEW, html: '<html><body>{{customer.name}}</body></html>' }) as never);
+    facade().setPreviewMode('tokenized');
+    await settle();
+    for (const label of ['Prueba de impresión', 'Guardar como PDF']) {
+      expect(isDisabled(label)).withContext(label).toBeTrue();
+      expect(title(label)).toContain('se imprimirían las etiquetas');
+    }
+    facade().setPreviewMode('dummy');
+    await settle();
+    expect(isDisabled('Prueba de impresión')).toBeFalse();
+    expect(isDisabled('Guardar como PDF')).toBeFalse();
+  });
+
+  it('r2 H6: al previsualizar una factura con plantilla congelada en su perfil lo avisa; sin ella no hay aviso', async () => {
+    await setup({ formatType: 'quotation' });
+    expect(root().querySelector('[data-testid="print-editor-profile-template"]')).toBeNull();
+
+    client.previewFormat.and.returnValue(
+      of({ ...PREVIEW, template_source: 'document_profile', template_name: 'Factura clásica' }) as never,
+    );
+    await facade().refreshPreview(undefined, true);
     await settle();
 
-    expect(download).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith('No se pudo generar el PDF. Intenta de nuevo.');
+    const note = root().querySelector('[data-testid="print-editor-profile-template"]');
+    expect(note?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Esta factura se reimprime con la plantilla de su perfil: Factura clásica. La vista previa muestra esa plantilla.',
+    );
+
+    client.previewFormat.and.returnValue(of(PREVIEW) as never);
+    await facade().refreshPreview(undefined, true);
+    await settle();
+    expect(root().querySelector('[data-testid="print-editor-profile-template"]')).toBeNull();
   });
 
   it('r1 H5: sin permiso de gestión los editores de bloques y columnas son de solo lectura y no hay «Sin guardar»', async () => {

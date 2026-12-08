@@ -15,7 +15,6 @@ import { catchError, firstValueFrom, map, of, switchMap } from 'rxjs';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components/sticky-header/sticky-header.component';
-import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
 import { printTemplateEditorUrl, templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
@@ -23,7 +22,6 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
-  VexDesignChatPanelComponent,
   type VexDesignApplyEvent,
   type VexDesignDiscardEvent,
   type VexDesignPreviewEvent,
@@ -69,6 +67,7 @@ import { injectCanManageTemplates } from '../shared/templates-ui';
 import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession } from '../shared/template-vex-session';
+import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import { PrintPaperPreviewComponent } from './print-paper-preview.component';
 import {
   PRINT_TEMPLATE_DESIGN_CHAT_COPY,
@@ -103,7 +102,7 @@ const BACK_ROUTE = templatesUrl('print');
  * Variables panel) and on the print pieces that already existed (blocks,
  * columns and properties). The paper is the backend render
  * (`PrintPaperPreviewComponent`), so «Prueba de impresión» sends that same HTML to the browser dialog (D13)
- * and «Descargar PDF» downloads the PDF the backend draws from it (D92).
+ * and «Guardar como PDF» sends the very same HTML through the same dialog (D102).
  *
  * «Diseñar con Vex» (S9, P13): the shared chat panel; a proposal shows first
  * on the paper with «Aplicar» / «Descartar», and «Aplicar» saves it as a
@@ -127,7 +126,7 @@ const BACK_ROUTE = templatesUrl('print');
     TemplateSampleDataPickerComponent,
     TemplateVariablesPanelComponent,
     TemplateVexProposalBarComponent,
-    VexDesignChatPanelComponent,
+    TemplateVexHostComponent,
   ],
   providers: [TemplateVariableTargetRegistry],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -250,11 +249,24 @@ const BACK_ROUTE = templatesUrl('print');
         @if (vex.proposal(); as summary) {
           <app-template-vex-proposal-bar
             [summary]="summary"
-            [busy]="vexPanel()?.streaming() ?? false"
+            [busy]="vexHost()?.streaming() ?? false"
             applyHint="Al aplicarla se guarda como una versión nueva."
-            (apply)="vexPanel()?.applyPendingProposal()"
-            (discard)="vexPanel()?.discardPendingProposal()"
+            (apply)="vexHost()?.applyPendingProposal()"
+            (discard)="vexHost()?.discardPendingProposal()"
           />
+        }
+        @if (facade.previewProfileTemplate(); as profile) {
+          <div
+            class="mb-2 flex items-start gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
+            role="note"
+            data-testid="print-editor-profile-template"
+          >
+            <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-primary" />
+            <p class="min-w-0 flex-1">
+              Esta factura se reimprime con la plantilla de su perfil{{ profile.name ? ': ' + profile.name : '' }}. La
+              vista previa muestra esa plantilla.
+            </p>
+          </div>
         }
         <app-print-paper-preview (blockSelected)="onBlockSelected()" />
       </div>
@@ -269,26 +281,17 @@ const BACK_ROUTE = templatesUrl('print');
             (issueSelected)="onIssueSelected($event)"
           />
         }
-        @if (vex.mounted() && vexKind(); as kind) {
-          @if (vex.draft(); as draft) {
-            @for (key of [kind]; track key) {
-              <div class="h-[32rem] lg:h-[calc(100vh-14rem)]" [class.hidden]="sidePanel() !== 'vex'">
-                <app-vex-design-chat-panel
-                  [kind]="key"
-                  [draft]="draft"
-                  [open]="sidePanel() === 'vex'"
-                  [transport]="vexChat"
-                  [copy]="vexCopy"
-                  [allowPhotos]="false"
-                  (close)="sidePanel.set(null)"
-                  (previewDraft)="onVexPreview($event)"
-                  (applyDraft)="onVexApply($event)"
-                  (discardDraft)="onVexDiscard($event)"
-                />
-              </div>
-            }
-          }
-        }
+        <app-template-vex-host
+          [session]="vex"
+          [kind]="vexKind()"
+          [open]="sidePanel() === 'vex'"
+          [transport]="vexChat"
+          [copy]="vexCopy"
+          (close)="sidePanel.set(null)"
+          (previewDraft)="onVexPreview($event)"
+          (applyDraft)="onVexApply($event)"
+          (discardDraft)="onVexDiscard($event)"
+        />
       </div>
     </app-template-editor-layout>
 
@@ -340,10 +343,9 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly libraryOpen = signal(false);
   protected readonly annexOpen = signal(false);
   private readonly duplicating = signal(false);
-  private readonly pdfDownloading = signal(false);
 
   private readonly history = viewChild(TemplateHistoryDrawerComponent);
-  protected readonly vexPanel = viewChild(VexDesignChatPanelComponent);
+  protected readonly vexHost = viewChild(TemplateVexHostComponent);
 
   /** The paper shows a pending Vex proposal before the person decides (D14). */
   protected readonly vex = new TemplateVexSession<PrintTemplateDraftDocument>({
@@ -444,18 +446,43 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     return this.validation.saveBlockedReason();
   });
 
+  /**
+   * Why the print actions are off, or '' when the paper shows the current
+   * draft (r2 H7): a print would otherwise send the previous render.
+   */
+  protected readonly printBlockedReason = computed(() => {
+    if (!this.facade.previewHtml()) return 'Espera a que cargue la vista previa.';
+    if (this.facade.isPreviewScheduled() || this.facade.isPreviewLoading()) {
+      return 'Espera a que la vista previa se actualice con tus cambios.';
+    }
+    if (this.facade.previewConfigError()) {
+      return 'La vista previa no se pudo actualizar: corrige el papel o la plantilla para imprimir lo que ves.';
+    }
+    if (this.facade.previewMode() === 'tokenized') {
+      return 'Cambia la vista previa a datos de ejemplo o a un documento real: con variables se imprimirían las etiquetas.';
+    }
+    return '';
+  });
+
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
-    const noPreview = !this.facade.previewHtml();
-    const reason = noPreview ? 'Espera a que cargue la vista previa.' : '';
+    const reason = this.printBlockedReason();
+    const blocked = reason !== '';
     return [
-      { id: 'print-test', label: 'Prueba de impresión', variant: 'outline', icon: 'printer', disabled: noPreview, title: reason },
+      {
+        id: 'print-test',
+        label: 'Prueba de impresión',
+        variant: 'outline',
+        icon: 'printer',
+        disabled: blocked,
+        title: blocked ? reason : 'Imprime lo mismo que ves en la vista previa.',
+      },
       {
         id: 'pdf',
-        label: 'Descargar PDF',
+        label: 'Guardar como PDF',
         variant: 'outline',
         icon: 'file-down',
-        disabled: noPreview || this.pdfDownloading(),
-        title: reason,
+        disabled: blocked,
+        title: blocked ? reason : 'Abre el diálogo de impresión: elige «Guardar como PDF» como destino.',
       },
     ];
   });
@@ -582,7 +609,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
         void this.printTest();
         return;
       case 'pdf':
-        void this.downloadPdf();
+        void this.saveAsPdf();
         return;
       case 'history':
         this.historyOpen.set(true);
@@ -692,39 +719,22 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   /** Same HTML as the paper (without its click bridge), to the browser dialog (D13, r1 H25). */
   private async printTest(): Promise<void> {
+    if (this.printBlockedReason()) return;
     const html = this.facade.printableHtml();
     if (!html) return;
     await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1);
   }
 
   /**
-   * QUI-1199 (r1 H6, D92): a real PDF file of the same draft and sample data
-   * the paper shows, drawn by the backend; no print dialog.
+   * QUI-1199 (r2 H2, D102): the PDF is what gets printed. The same HTML goes
+   * through the same dialog as «Prueba de impresión», with `@page` at the paper
+   * size; the person picks «Guardar como PDF» as the destination.
    */
-  protected async downloadPdf(): Promise<void> {
-    if (this.pdfDownloading()) return;
-    this.pdfDownloading.set(true);
-    try {
-      const pdf = await this.facade.previewPdf();
-      downloadBlob(pdf, `${pdfFileName(this.title())}.pdf`);
-      this.toast.success('PDF descargado.');
-    } catch {
-      this.toast.error('No se pudo generar el PDF. Intenta de nuevo.');
-    } finally {
-      this.pdfDownloading.set(false);
-    }
+  protected async saveAsPdf(): Promise<void> {
+    if (this.printBlockedReason()) return;
+    this.toast.info('En el diálogo de impresión elige «Guardar como PDF» como destino.', undefined, 4000);
+    await this.printTest();
   }
-}
-
-/** A file name from the template name: no accents, spaces or symbols. */
-function pdfFileName(title: string): string {
-  const name = title
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase();
-  return name || 'plantilla';
 }
 
 function editorTarget(formatType: string | null, id: string | null): EditorTarget {

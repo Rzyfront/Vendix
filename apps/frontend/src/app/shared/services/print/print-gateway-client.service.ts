@@ -109,29 +109,6 @@ export class PrintGatewayClientService {
       .pipe(map((res) => res.data));
   }
 
-  /**
-   * QUI-1199 (r1 H6, D92): the same preview (draft + sample or real document)
-   * as a PDF file, drawn by the backend. Same permission as `previewFormat`.
-   */
-  previewFormatPdf(
-    formatType: PrintFormatType,
-    overrides?: Record<string, any>,
-    sampleDocumentId?: number,
-    renderMode?: 'dummy' | 'tokenized' | 'real',
-    templateId?: number,
-  ): Observable<Blob> {
-    return this.http.post(
-      `${this.baseUrl}/${formatType}/preview/pdf`,
-      {
-        overrides,
-        sample_document_id: sampleDocumentId,
-        render_mode: renderMode,
-        ...(templateId ? { template_id: templateId } : {}),
-      },
-      { responseType: 'blob' },
-    );
-  }
-
   activateGateway(formatType: PrintFormatType): Observable<{ format_type: PrintFormatType; gateway_enabled: boolean }> {
     return this.http
       .post<{ success: boolean; data: { format_type: PrintFormatType; gateway_enabled: boolean } }>(
