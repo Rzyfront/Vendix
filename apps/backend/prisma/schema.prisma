@@ -17127,6 +17127,8 @@ model crm_message_attachments {
   content_id   String?  @db.VarChar(160)
   /// Nulo si la subida falló, superó el tope o el contenido es protegido.
   s3_key       String?  @db.Text
+  /// Qué contiene el adjunto tal como salió (p. ej. el ZIP de la factura con o sin PDF).
+  description  String?  @db.VarChar(160)
   created_at   DateTime @default(now()) @db.Timestamp(6)
 
   store   stores       @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)

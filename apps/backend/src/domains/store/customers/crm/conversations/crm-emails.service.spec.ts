@@ -631,14 +631,14 @@ describe('CrmEmailsService', () => {
       });
       expect(detail.events.map((e) => e.event_type)).toEqual(['sent', 'delivered']);
       expect(detail.attachments).toEqual([
-        // r9 H13: the DIAN ZIP of the invoice says it carries the PDF and the XML.
+        // r10 H3: a row without a stored description never promises the PDF.
         {
           id: 11,
           filename: 'Factura-11.zip',
           content_type: 'application/zip',
           size_bytes: 1200,
           inline: false,
-          description: 'Factura electrónica (ZIP con el PDF y el XML de la DIAN)',
+          description: 'Factura electrónica (ZIP de la DIAN)',
           available: true,
         },
         { id: 12, filename: 'logo.png', content_type: 'image/png', size_bytes: 1200, inline: true, description: null, available: true },

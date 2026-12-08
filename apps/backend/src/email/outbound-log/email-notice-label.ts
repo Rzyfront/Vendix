@@ -1,3 +1,4 @@
+import AdmZip = require('adm-zip');
 /**
  * QUI-1198 r1 H4: readable name of the fixed notice an email belongs to
  * (`crm_messages.origin_key`), shown as «Aviso: …» when the email has no
@@ -51,18 +52,58 @@ export function emailNoticeLabel(originKey: string | null | undefined): string |
 }
 
 /**
- * QUI-1198 r9 H13: the electronic invoice travels as the DIAN ZIP (XML,
- * AttachedDocument and the PDF when the whole ZIP fits the 2 MB limit). The
- * inbox names it for what it is, so the store knows the PDF is inside.
+ * QUI-1198 r9 H13 / r10 H3: the electronic invoice travels as the DIAN ZIP
+ * (XML, AttachedDocument and the PDF only when the whole ZIP fits the 2 MB
+ * limit, or when the PDF could be generated). The recorder reads the ZIP it
+ * sent and stores what it really holds, so the inbox never promises a PDF
+ * that did not go out.
  */
-export const INVOICE_ZIP_DESCRIPTION = 'Factura electrónica (ZIP con el PDF y el XML de la DIAN)';
+export const INVOICE_ZIP_WITH_PDF_DESCRIPTION =
+  'Factura electrónica (ZIP con el PDF y el XML de la DIAN)';
+export const INVOICE_ZIP_WITHOUT_PDF_DESCRIPTION =
+  'Factura electrónica (ZIP con el XML de la DIAN, sin el PDF)';
+/** Rows recorded before r10, or a ZIP that could not be read. */
+export const INVOICE_ZIP_DESCRIPTION = 'Factura electrónica (ZIP de la DIAN)';
 
+function isInvoiceZip(
+  originKey: string | null | undefined,
+  filename: string,
+  contentType: string | null | undefined,
+): boolean {
+  if (originKey !== 'invoice_delivery') return false;
+  return contentType === 'application/zip' || /\.zip$/i.test(filename);
+}
+
+/**
+ * Description stored when the email is recorded (resends keep the original
+ * `origin_key`, so they are described from their own copy). Never throws: an
+ * unreadable ZIP gets the generic text.
+ */
+export function describeSentAttachment(
+  originKey: string | null | undefined,
+  filename: string,
+  contentType: string | null | undefined,
+  content: unknown,
+): string | null {
+  if (!isInvoiceZip(originKey, filename, contentType)) return null;
+  if (!Buffer.isBuffer(content)) return INVOICE_ZIP_DESCRIPTION;
+  try {
+    const entries = new AdmZip(content).getEntries();
+    return entries.some((entry) => /\.pdf$/i.test(entry.entryName))
+      ? INVOICE_ZIP_WITH_PDF_DESCRIPTION
+      : INVOICE_ZIP_WITHOUT_PDF_DESCRIPTION;
+  } catch {
+    return INVOICE_ZIP_DESCRIPTION;
+  }
+}
+
+/** Description shown by the inbox: the stored one, or the generic text. */
 export function emailAttachmentDescription(
   originKey: string | null | undefined,
   filename: string,
   contentType: string | null | undefined,
+  stored?: string | null,
 ): string | null {
-  if (originKey !== 'invoice_delivery') return null;
-  const isZip = contentType === 'application/zip' || /\.zip$/i.test(filename);
-  return isZip ? INVOICE_ZIP_DESCRIPTION : null;
+  if (stored) return stored;
+  return isInvoiceZip(originKey, filename, contentType) ? INVOICE_ZIP_DESCRIPTION : null;
 }

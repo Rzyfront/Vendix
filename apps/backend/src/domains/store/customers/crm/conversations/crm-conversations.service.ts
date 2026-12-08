@@ -74,6 +74,7 @@ const MESSAGE_INCLUDE = {
       size_bytes: true,
       content_id: true,
       s3_key: true,
+      description: true,
     },
     orderBy: { id: 'asc' },
   },
@@ -684,6 +685,7 @@ export class CrmConversationsService {
           row.origin_key,
           attachment.filename,
           attachment.content_type,
+          attachment.description,
         ),
         // r7 H15: same rule as the email detail (protected content or no stored file).
         available:

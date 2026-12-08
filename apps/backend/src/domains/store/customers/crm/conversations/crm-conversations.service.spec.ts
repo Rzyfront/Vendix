@@ -585,7 +585,7 @@ describe('CrmConversationsService', () => {
         status_reason_code: 'bounce_no_email',
         error_message: 'La dirección de correo no existe.',
         attachments: [
-          { id: 7, filename: 'FE-77.zip', content_type: 'application/zip', size_bytes: 1200, content_id: null, s3_key: 'stores/1/outbound-email/FE-77.zip' },
+          { id: 7, filename: 'FE-77.zip', content_type: 'application/zip', size_bytes: 1200, content_id: null, s3_key: 'stores/1/outbound-email/FE-77.zip', description: 'Factura electrónica (ZIP con el XML de la DIAN, sin el PDF)' },
           { id: 8, filename: 'FE-77.pdf', content_type: 'application/pdf', size_bytes: 900, content_id: null, s3_key: null },
         ],
       });
@@ -602,14 +602,14 @@ describe('CrmConversationsService', () => {
         status_reason: 'La dirección de correo no existe.',
         has_attachments: true,
         attachments: [
-          // r9 H13: the DIAN ZIP says it carries the PDF and the XML.
+          // r10 H3: the inbox shows what the ZIP really held when it was sent.
           {
             id: 7,
             filename: 'FE-77.zip',
             content_type: 'application/zip',
             size_bytes: 1200,
             inline: false,
-            description: 'Factura electrónica (ZIP con el PDF y el XML de la DIAN)',
+            description: 'Factura electrónica (ZIP con el XML de la DIAN, sin el PDF)',
             available: true,
           },
           { id: 8, filename: 'FE-77.pdf', content_type: 'application/pdf', size_bytes: 900, inline: false, description: null, available: false },

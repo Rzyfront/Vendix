@@ -20,6 +20,7 @@ import {
 import { DeliveryReasonCode, deliveryReasonText } from './delivery-reason';
 import { staffRecipientExcluder } from './outbound-email-staff';
 import { asciiLowerCase } from './html-tag-scan';
+import { describeSentAttachment } from './email-notice-label';
 
 const gzipAsync = promisify(gzip);
 
@@ -778,6 +779,7 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
       size_bytes: number;
       content_id: string | null;
       s3_key: string | null;
+      description: string | null;
     }> = [];
     for (const [index, attachment] of attachments.entries()) {
       let key: string | null = null;
@@ -802,6 +804,16 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
         size_bytes: attachmentSize(attachment),
         content_id: truncate(attachment.cid, 160),
         s3_key: key,
+        // r10 H3: what the attachment really held (e.g. the invoice ZIP without its PDF).
+        description: truncate(
+          describeSentAttachment(
+            snapshot.context.origin_key,
+            attachment.filename,
+            attachment.contentType,
+            attachment.content,
+          ),
+          160,
+        ),
       });
     }
 

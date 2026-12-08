@@ -1,3 +1,4 @@
+import AdmZip = require('adm-zip');
 import { gunzipSync } from 'zlib';
 import { Prisma } from '@prisma/client';
 import { Logger } from '@nestjs/common';
@@ -622,6 +623,35 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     expect(rows).toEqual([
       expect.objectContaining({ store_id: 7, message_id: 21, filename: 'factura FE-1.zip', size_bytes: 3, content_id: null, s3_key: expect.stringMatching(/att-1-/) }),
       expect.objectContaining({ filename: 'logo.png', content_id: 'logo', s3_key: expect.stringMatching(/att-2-logo\.png$/) }),
+    ]);
+  });
+
+  it('r10 H3: stores what the invoice ZIP really held, so the inbox never promises a missing PDF', async () => {
+    const zip = (...names: string[]) => {
+      const archive = new AdmZip();
+      for (const name of names) archive.addFile(name, Buffer.from('x'));
+      return archive.toBuffer();
+    };
+    const { recorder, prisma } = build();
+    const invoice = { store_id: 7, origin: 'notification' as const, origin_key: 'invoice_delivery' };
+    await recorder.capture(
+      snapshot({
+        context: invoice,
+        attachments: [{ filename: 'z1.zip', contentType: 'application/zip', content: zip('Factura-1.xml') }],
+      }),
+      SENT,
+    );
+    await recorder.capture(
+      snapshot({
+        context: invoice,
+        attachments: [{ filename: 'z2.zip', contentType: 'application/zip', content: zip('Factura-2.pdf', 'Factura-2.xml') }],
+      }),
+      SENT,
+    );
+    const descriptions = prisma.crm_message_attachments.createMany.mock.calls.map(([arg]: any) => arg.data[0].description);
+    expect(descriptions).toEqual([
+      'Factura electrónica (ZIP con el XML de la DIAN, sin el PDF)',
+      'Factura electrónica (ZIP con el PDF y el XML de la DIAN)',
     ]);
   });
 
