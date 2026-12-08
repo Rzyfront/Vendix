@@ -18,9 +18,14 @@ export type TemplateVariableValidationStatus = 'idle' | 'checking' | 'valid' | '
 
 export interface TemplateVariableValidationState {
   status: Signal<TemplateVariableValidationStatus>;
+  /** Every issue the backend returned (legacy ones carry `legacy: true`). */
   issues: Signal<TemplateVariableIssue[]>;
+  /** H10 · Issues new in this edit: the only ones that block saving. */
+  blockingIssues: Signal<TemplateVariableIssue[]>;
+  /** H10 · Invalid variables the saved content already had: a warning, never a block. */
+  legacyIssues: Signal<TemplateVariableIssue[]>;
   /**
-   * True only with invalid variables: the editor disables Guardar. A pending
+   * True only with NEW invalid variables (legacy ones never block): the editor disables Guardar. A pending
    * check does not block (Guardar would flicker on every keystroke); the save
    * awaits `settled()` and re-checks instead.
    */
@@ -78,15 +83,19 @@ export function injectTemplateVariableValidation(
     .subscribe((result) => {
       if (!result) return;
       issues.set(result.issues);
-      status.set(!result.ok ? 'unavailable' : result.issues.length ? 'invalid' : 'valid');
+      status.set(
+        !result.ok ? 'unavailable' : result.issues.some((item) => !item.legacy) ? 'invalid' : 'valid',
+      );
     });
   destroyRef.onDestroy(() => subscription.unsubscribe());
   const status$ = toObservable(status);
 
+  const blockingIssues = computed(() => issues().filter((item) => !item.legacy));
+  const legacyIssues = computed(() => issues().filter((item) => item.legacy));
   const blocksSave = computed(() => status() === 'invalid');
   const saveBlockedReason = computed(() => {
     if (status() !== 'invalid') return '';
-    const count = issues().length;
+    const count = blockingIssues().length;
     return count === 1
       ? 'Corrige la variable que no existe antes de guardar.'
       : `Corrige las ${count} variables que no existen antes de guardar.`;
@@ -95,6 +104,8 @@ export function injectTemplateVariableValidation(
   return {
     status: status.asReadonly(),
     issues: issues.asReadonly(),
+    blockingIssues,
+    legacyIssues,
     blocksSave,
     saveBlockedReason,
     settled: () =>

@@ -38,6 +38,7 @@ import { buildPrintVariableCatalog } from '../../templates/variables/print-varia
 import {
   assertTemplateVariablesValid,
   findInvalidPrintDefinitionVariables,
+  markLegacyIssues,
 } from '../../templates/variables/template-variables.validator';
 import type { TemplateVariableCatalog } from '../../templates/variables/template-variables.types';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -310,10 +311,50 @@ export class PrintFormatsService {
   private assertDefinitionVariables(
     formatType: print_format_type_enum,
     definition: Record<string, any> | null | undefined,
+    baseline?: Record<string, any> | null,
   ): void {
+    const catalog = this.getVariableCatalog(formatType);
+    const found = findInvalidPrintDefinitionVariables(catalog, definition);
+    // H10: invalid variables already in what is stored never block another save.
     assertTemplateVariablesValid(
-      findInvalidPrintDefinitionVariables(this.getVariableCatalog(formatType), definition),
+      baseline ? markLegacyIssues(found, findInvalidPrintDefinitionVariables(catalog, baseline)) : found,
     );
+  }
+
+  /**
+   * H10: fiscal rules at save time reject only what the stored definition did
+   * not already break (same error before and after): a store whose saved format
+   * predates a rule can still change its font size.
+   */
+  private assertSaveComplianceNoWorse(
+    formatType: print_format_type_enum,
+    next: PrintFormatDefinition,
+    previous: () => Promise<PrintFormatDefinition | null> | PrintFormatDefinition | null,
+  ): Promise<void> {
+    return (async () => {
+      try {
+        this.fiscalValidator.assertSaveCompliance(formatType, next);
+      } catch (error) {
+        if (!(error instanceof VendixHttpException)) throw error;
+        let before: PrintFormatDefinition | null = null;
+        try {
+          before = await previous();
+        } catch {
+          before = null;
+        }
+        if (before) {
+          try {
+            this.fiscalValidator.assertSaveCompliance(formatType, before);
+          } catch (previousError) {
+            if (previousError instanceof VendixHttpException && previousError.message === error.message) {
+              this.logger.warn(`Saving ${formatType} with a legacy fiscal error: ${error.message}`);
+              return;
+            }
+          }
+        }
+        throw error;
+      }
+    })();
   }
 
   /**
@@ -410,6 +451,9 @@ export class PrintFormatsService {
     // falta) y LO NORMALIZADO es lo que se valida, se usa en el chequeo de
     // regiones del adapter, se funde para el chequeo fiscal, y finalmente
     // se persiste — nunca el payload crudo.
+    const existing = await this.storePrisma.store_print_format_configs.findFirst({
+      where: { store_id: storeId, format_type: formatType },
+    });
     const rawOverrides = dto.overrides;
     const overridesIsNoop = isEmptyDefinitionPayload(rawOverrides);
     let normalizedOverrides: Record<string, any> | null | undefined = rawOverrides as
@@ -440,13 +484,13 @@ export class PrintFormatsService {
       );
 
       if (!options.skipVariableValidation) {
-        this.assertDefinitionVariables(formatType, normalizedOverrides);
+        this.assertDefinitionVariables(
+          formatType,
+          normalizedOverrides,
+          (existing?.overrides ?? null) as Record<string, any> | null,
+        );
       }
     }
-
-    const existing = await this.storePrisma.store_print_format_configs.findFirst({
-      where: { store_id: storeId, format_type: formatType },
-    });
 
     // QUI-1199 (E-P14): la plantilla que se asigna debe ser del sistema o de
     // la organización de la tienda y del mismo formato. Sin esto, cualquier id
@@ -473,7 +517,11 @@ export class PrintFormatsService {
       const templateId = dto.template_id !== undefined ? dto.template_id : existing?.template_id ?? null;
       const base = await this.gateway.resolveBaseDefinition(storeId, formatType, templateId);
       const merged = this.gateway.mergeDefinition(base, normalizedOverrides);
-      this.fiscalValidator.assertSaveCompliance(formatType, merged);
+      await this.assertSaveComplianceNoWorse(formatType, merged, async () => {
+        if (!existing?.overrides) return null;
+        const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
+        return this.gateway.mergeDefinition(previousBase, existing.overrides as Record<string, any>);
+      });
     }
 
     // H18: the original is stored BEFORE the first overwrite (a failure stops
@@ -633,7 +681,7 @@ export class PrintFormatsService {
         format_type: dto.format_type,
         name: dto.name,
         description: dto.description || null,
-        definition: normalizedDefinition as any,
+        definition: normalizedDefinition as Prisma.InputJsonValue,
         is_system: false,
         is_shared: dto.is_shared ?? true,
       },
@@ -698,7 +746,10 @@ export class PrintFormatsService {
   private validateTemplateDefinition(
     formatType: print_format_type_enum,
     definition: Record<string, any>,
-    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> & {
+      /** H10: the stored definition (library edit): its legacy issues never block. */
+      baselineDefinition?: Record<string, any> | null;
+    } = {},
   ): Record<string, any> {
     // [print-editor-dsk] — Normalización + validación INCONDICIONAL. Las
     // plantillas de biblioteca son SIEMPRE una `definition` completa (no un
@@ -728,13 +779,27 @@ export class PrintFormatsService {
     );
 
     if (!options.skipVariableValidation) {
-      this.assertDefinitionVariables(formatType, normalizedDefinition);
+      this.assertDefinitionVariables(formatType, normalizedDefinition, options.baselineDefinition);
     }
 
-    this.fiscalValidator.assertSaveCompliance(
-      formatType,
-      normalizedDefinition as PrintFormatDefinition,
-    );
+    const baseline = options.baselineDefinition;
+    try {
+      this.fiscalValidator.assertSaveCompliance(
+        formatType,
+        normalizedDefinition as PrintFormatDefinition,
+      );
+    } catch (error) {
+      // H10: a library template saved before a fiscal rule can still be edited.
+      if (!baseline || !(error instanceof VendixHttpException)) throw error;
+      try {
+        this.fiscalValidator.assertSaveCompliance(formatType, baseline as PrintFormatDefinition);
+      } catch (previousError) {
+        if (!(previousError instanceof VendixHttpException) || previousError.message !== error.message) throw error;
+        this.logger.warn(`Saving a ${formatType} template with a legacy fiscal error: ${error.message}`);
+        return normalizedDefinition;
+      }
+      throw error;
+    }
 
     return normalizedDefinition;
   }
@@ -907,7 +972,10 @@ export class PrintFormatsService {
     const current = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
     const definition =
       dto.definition !== undefined
-        ? this.validateTemplateDefinition(current.format_type, dto.definition, options)
+        ? this.validateTemplateDefinition(current.format_type, dto.definition, {
+            ...options,
+            baselineDefinition: current.definition as Record<string, any> | null,
+          })
         : undefined;
     await this.versions.captureOriginal('print', printLibraryRef(current.id), printTemplateSnapshot(current));
     const updated = await this.storePrisma.withoutScope().print_templates.update({

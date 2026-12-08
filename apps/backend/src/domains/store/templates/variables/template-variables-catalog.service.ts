@@ -11,8 +11,10 @@ import {
   findInvalidPrintDefinitionVariables,
   findInvalidPrintVariables,
   findInvalidWhatsappBindings,
+  markLegacyIssues,
 } from './template-variables.validator';
 import type {
+  TemplateTextField,
   TemplateVariableCatalog,
   TemplateVariableIssue,
 } from './template-variables.types';
@@ -42,25 +44,34 @@ export class TemplateVariablesCatalogService {
     }
   }
 
+  /**
+   * `valid` is true when nothing NEW is invalid. With a `baseline` (the saved
+   * content the editor opened), invalid variables already there are returned
+   * with `legacy: true` and do not count (H10).
+   */
   validate(dto: ValidateTemplateVariablesDto): { valid: boolean; issues: TemplateVariableIssue[] } {
-    const issues = this.findIssues(dto);
-    return { valid: issues.length === 0, issues };
+    const found = this.findIssues(dto, dto);
+    const issues = dto.baseline ? markLegacyIssues(found, this.findIssues(dto, dto.baseline)) : found;
+    return { valid: !issues.some((item) => !item.legacy), issues };
   }
 
-  private findIssues(dto: ValidateTemplateVariablesDto): TemplateVariableIssue[] {
-    const texts = dto.texts ?? [];
+  private findIssues(
+    dto: ValidateTemplateVariablesDto,
+    content: { texts?: TemplateTextField[]; definition?: Record<string, unknown>; bindings?: { field: string; token: string }[] },
+  ): TemplateVariableIssue[] {
+    const texts = content.texts ?? [];
     switch (dto.channel) {
       case 'print': {
         const catalog = this.printFormats.getVariableCatalog(dto.format_type as print_format_type_enum);
         return [
-          ...findInvalidPrintDefinitionVariables(catalog, dto.definition),
+          ...findInvalidPrintDefinitionVariables(catalog, content.definition),
           ...texts.flatMap(({ field, text }) => findInvalidPrintVariables(catalog, field, text)),
         ];
       }
       case 'email':
         return findInvalidEmailVariables(texts);
       case 'whatsapp':
-        return findInvalidWhatsappBindings(dto.bindings ?? []);
+        return findInvalidWhatsappBindings(content.bindings ?? []);
     }
   }
 }

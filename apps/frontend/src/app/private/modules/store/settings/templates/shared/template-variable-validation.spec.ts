@@ -81,6 +81,28 @@ describe('injectTemplateVariableValidation (QUI-1199 P8)', () => {
     expect(state().saveBlockedReason()).toBe('Corrige la variable que no existe antes de guardar.');
   });
 
+  it('H10 · a legacy invalid variable is a warning: it does not block saving, a new one does', () => {
+    const legacy = { ...ISSUE, legacy: true };
+    service.validate.and.returnValue(of({ valid: true, issues: [legacy] }));
+    type('<p>{{orden.numero_malo}}</p>');
+    jasmine.clock().tick(51);
+    expect(state().status()).toBe('valid');
+    expect(state().blocksSave()).toBeFalse();
+    expect(state().saveBlockedReason()).toBe('');
+    expect(state().legacyIssues()).toEqual([legacy]);
+    expect(state().blockingIssues()).toEqual([]);
+
+    const fresh = { ...ISSUE, key: 'orden.otra', index: 20 };
+    service.validate.and.returnValue(of({ valid: false, issues: [legacy, fresh] }));
+    type('<p>{{orden.numero_malo}} {{orden.otra}}</p>');
+    jasmine.clock().tick(51);
+    expect(state().status()).toBe('invalid');
+    expect(state().blocksSave()).toBeTrue();
+    expect(state().blockingIssues()).toEqual([fresh]);
+    expect(state().legacyIssues()).toEqual([legacy]);
+    expect(state().saveBlockedReason()).toBe('Corrige la variable que no existe antes de guardar.');
+  });
+
   it('frees Guardar when the variables are fixed', () => {
     service.validate.and.returnValue(of({ valid: false, issues: [ISSUE, { ...ISSUE, index: 9 }] }));
     type('a');

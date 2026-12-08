@@ -204,6 +204,24 @@ describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
     expect(host().picked[0].key).toBe('orden.numero_malo');
   });
 
+  it('H10 · una variable heredada se muestra como aviso, no como error', async () => {
+    await setup();
+    host().issues.set([
+      { key: 'orden.vieja', field: 'subject', index: 0, line: 1, column: 1, message: 'La variable «orden.vieja» no existe para este formato.', legacy: true },
+    ]);
+    await settle();
+
+    expect(root().querySelector('[data-testid="template-variables-issues"]')).toBeNull();
+    const legacy = root().querySelector('[data-testid="template-variables-legacy"]') as HTMLElement;
+    expect(legacy.textContent).toContain('Hay 1 variable heredada');
+    expect(legacy.textContent).toContain('Variable heredada: corrígela cuando puedas');
+    expect(legacy.textContent).toContain('Asunto · línea 1, columna 1');
+    expect(legacy.getAttribute('role')).toBe('status');
+
+    (root().querySelector('[data-testid="template-variable-legacy-orden.vieja"]') as HTMLButtonElement).click();
+    expect(host().picked[0].key).toBe('orden.vieja');
+  });
+
   it('P11 · en WhatsApp la variable inválida se ubica por su dato, sin línea ni columna', async () => {
     await setup();
     host().channel.set('whatsapp');

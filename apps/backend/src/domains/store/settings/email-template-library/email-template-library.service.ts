@@ -38,6 +38,7 @@ import {
 import {
   assertTemplateVariablesValid,
   findInvalidEmailVariables,
+  markLegacyIssues,
 } from '../../templates/variables/template-variables.validator';
 
 export const EMAIL_TEMPLATE_LIBRARY_KIND = 'library';
@@ -270,6 +271,12 @@ export class EmailTemplateLibraryService {
         contentHtml,
         dto.body_text !== undefined ? dto.body_text : current.body_text,
         preheader,
+        {
+          subject: current.subject,
+          bodyHtml: stripEmailPreheader(current.body_html),
+          bodyText: current.body_text,
+          preheader: currentPreheader,
+        },
       );
     }
     // Untouched HTML stays byte for byte (a template without preheader never
@@ -550,14 +557,23 @@ export class EmailTemplateLibraryService {
     bodyHtml: string,
     bodyText: string | null | undefined,
     preheader: string | null,
+    baseline?: { subject: string; bodyHtml: string; bodyText: string | null | undefined; preheader: string | null },
   ): void {
+    const fieldsOf = (value: {
+      subject: string;
+      bodyHtml: string;
+      bodyText: string | null | undefined;
+      preheader: string | null;
+    }) => [
+      { field: 'subject', text: value.subject },
+      { field: 'preheader', text: value.preheader },
+      { field: 'body_html', text: value.bodyHtml },
+      { field: 'body_text', text: value.bodyText },
+    ];
+    const found = findInvalidEmailVariables(fieldsOf({ subject, bodyHtml, bodyText, preheader }));
+    // H10: a variable already invalid in the saved template never blocks another edit.
     assertTemplateVariablesValid(
-      findInvalidEmailVariables([
-        { field: 'subject', text: subject },
-        { field: 'preheader', text: preheader },
-        { field: 'body_html', text: bodyHtml },
-        { field: 'body_text', text: bodyText },
-      ]),
+      baseline ? markLegacyIssues(found, findInvalidEmailVariables(fieldsOf(baseline))) : found,
     );
   }
 

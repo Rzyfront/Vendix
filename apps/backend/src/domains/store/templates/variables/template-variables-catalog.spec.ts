@@ -22,6 +22,9 @@ import {
   findInvalidPrintDefinitionVariables,
   findInvalidPrintVariables,
   findInvalidWhatsappBindings,
+  markLegacyIssues,
+  NESTED_EACH_MESSAGE,
+  NESTED_IF_MESSAGE,
 } from './template-variables.validator';
 import type { TemplateVariable, TemplateVariableCatalog } from './template-variables.types';
 
@@ -109,6 +112,22 @@ describe('Validación de variables de impresión', () => {
     ).toEqual([]);
   });
 
+  it('H27 · rechaza {{#each}} dentro de {{#each}} y {{#if}} dentro de {{#if}} (el compilador no los anida)', () => {
+    expect(invalid('{{#each items}}{{#each items}}{{product_name}}{{/each}}{{/each}}').map((i) => i.message)).toEqual([
+      NESTED_EACH_MESSAGE,
+    ]);
+    expect(invalid('{{#if store.name}}{{#if customer.name}}x{{/if}}{{/if}}').map((i) => i.message)).toEqual([
+      NESTED_IF_MESSAGE,
+    ]);
+  });
+
+  it('H27 · un {{#if}} dentro de un {{#each}}, un {{#each}} dentro de un {{#if}} y bloques seguidos sí valen', () => {
+    expect(invalid('{{#each items}}{{#if product_name}}{{product_name}}{{/if}}{{/each}}')).toEqual([]);
+    expect(invalid('{{#if store.name}}{{#each items}}{{product_name}}{{/each}}{{/if}}')).toEqual([]);
+    expect(invalid('{{#if store.name}}a{{/if}}{{#if customer.name}}b{{/if}}')).toEqual([]);
+    expect(invalid('{{#each items}}{{#if product_name}}a{{/if}}{{#if quantity}}b{{/if}}{{/each}}')).toEqual([]);
+  });
+
   it('marca la variable que no existe con su mensaje y su posición', () => {
     const issues = invalid('Ticket\n  {{orden.numero_malo}}');
     expect(issues).toEqual([
@@ -133,7 +152,10 @@ describe('Validación de variables de impresión', () => {
   });
 
   it('las listas anidadas de una fila y las listas propias del formato aceptan sus campos', () => {
-    expect(invalid('{{#each items}}{{#each modifiers}}{{this}}{{/each}}{{/each}}')).toEqual([]);
+    // H27: the compiler does not nest `{{#each}}`, so a list inside a row's list is rejected on save.
+    expect(invalid('{{#each items}}{{#each modifiers}}{{this}}{{/each}}{{/each}}').map((issue) => issue.message)).toEqual([
+      NESTED_EACH_MESSAGE,
+    ]);
     const route = buildPrintVariableCatalog('dispatch_route');
     expect(
       findInvalidPrintVariables(route, 'custom_template', '{{#each custom_variables.stops}}{{order_number}}{{/each}}'),
@@ -345,6 +367,18 @@ describe('assertTemplateVariablesValid (D11: 422 con la lista)', () => {
     });
   });
 
+  it('H10 · una variable heredada (ya en lo guardado) no bloquea; una nueva sí', () => {
+    const found = findInvalidPrintVariables(catalog, 'custom_template', '{{a.b}} {{c.d}}');
+    const baseline = findInvalidPrintVariables(catalog, 'custom_template', '{{a.b}}');
+    const marked = markLegacyIssues(found, baseline);
+    expect(marked.map((i) => [i.key, i.legacy ?? false])).toEqual([
+      ['a.b', true],
+      ['c.d', false],
+    ]);
+    expect(() => assertTemplateVariablesValid(marked)).toThrow('La variable «c.d» no existe');
+    expect(() => assertTemplateVariablesValid(markLegacyIssues(baseline, baseline))).not.toThrow();
+  });
+
   it('varias variables: un mensaje con todas, sin repetir', () => {
     const issues = findInvalidPrintVariables(catalog, 'custom_template', '{{a.b}} {{c.d}} {{a.b}}');
     expect(() => assertTemplateVariablesValid(issues)).toThrow(
@@ -384,12 +418,51 @@ describe('TemplateVariablesCatalogService y su controlador', () => {
     ).toBe(false);
   });
 
+  it('H10 · con baseline: lo heredado vuelve con legacy y valid solo mira lo nuevo', () => {
+    const base = { channel: 'print' as const, format_type: 'pos_sale_ticket' as const };
+    const legacyOnly = service.validate({
+      ...base,
+      definition: { custom_template: '{{orden.vieja}}' },
+      baseline: { definition: { custom_template: '{{orden.vieja}}' } },
+    });
+    expect(legacyOnly.valid).toBe(true);
+    expect(legacyOnly.issues).toMatchObject([{ key: 'orden.vieja', legacy: true }]);
+
+    const withNew = service.validate({
+      ...base,
+      definition: { custom_template: '{{orden.vieja}} {{orden.nueva}}' },
+      baseline: { definition: { custom_template: '{{orden.vieja}}' } },
+    });
+    expect(withNew.valid).toBe(false);
+    expect(withNew.issues.map((i) => [i.key, i.legacy ?? false])).toEqual([
+      ['orden.vieja', true],
+      ['orden.nueva', false],
+    ]);
+
+    expect(
+      service.validate({
+        channel: 'whatsapp',
+        bindings: [{ field: 'variable_bindings.body.0', token: 'x.y' }],
+        baseline: { bindings: [{ field: 'variable_bindings.body.2', token: 'x.y' }] },
+      }),
+    ).toMatchObject({ valid: true, issues: [{ key: 'x.y', legacy: true }] });
+    expect(
+      service.validate({
+        channel: 'email',
+        texts: [{ field: 'subject', text: '{{no.existe}}' }],
+        baseline: { texts: [{ field: 'subject', text: '{{store.name}}' }] },
+      }).valid,
+    ).toBe(false);
+  });
+
   it('D3: se lee con el permiso nuevo o con el permiso de cualquier canal (nadie pierde acceso)', () => {
     const expected = [
       'store:templates:read',
       'store:settings:read',
       'store:email_templates:read',
       'store:social_sales:read',
+      'invoicing:read',
+      'store:crm_campaigns:send',
     ];
     const proto = TemplateVariablesController.prototype;
     expect(Reflect.getMetadata(PERMISSIONS_KEY, proto.getCatalog)).toEqual(expected);

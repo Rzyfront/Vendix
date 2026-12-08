@@ -12,6 +12,7 @@
  * A template saved before with an unknown variable keeps rendering as before
  * (D11); these checks only run when it is saved again.
  */
+import { Logger } from '@nestjs/common';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { normalizeWaBindingToken } from '../../customers/crm/templates/whatsapp-templates';
 import { buildEmailVariableCatalog, buildWhatsappVariableCatalog, catalogKeys } from './message-variables.catalog';
@@ -22,6 +23,8 @@ import type {
   TemplateVariableChannel,
   TemplateVariableIssue,
 } from './template-variables.types';
+
+const logger = new Logger('TemplateVariables');
 
 const TAG = /\{\{(\{?)([^{}]*)\}?\}\}/g;
 const PATH = /^[@a-zA-Z0-9_.]+$/;
@@ -44,6 +47,11 @@ const CHANNEL_NOUN: Record<TemplateVariableChannel, string> = {
   email: 'las plantillas de correo',
   whatsapp: 'las plantillas de WhatsApp',
 };
+
+export const NESTED_EACH_MESSAGE =
+  'No se puede poner un bloque {{#each}} dentro de otro {{#each}}: al imprimir no se anidan. Usa un solo bloque por lista.';
+export const NESTED_IF_MESSAGE =
+  'No se puede poner un bloque {{#if}} dentro de otro {{#if}}: al imprimir no se anidan. Usa condiciones separadas, una después de otra.';
 
 export function unknownVariableMessage(channel: TemplateVariableChannel, key: string): string {
   return `La variable «${key}» no existe para ${CHANNEL_NOUN[channel]}.`;
@@ -143,6 +151,10 @@ export function findInvalidPrintVariables(
   const index = indexPrintCatalog(catalog);
   const issues: TemplateVariableIssue[] = [];
   const scopes: PrintScope[] = [];
+  // H27 · the compiler resolves blocks with non-greedy regexes: `{{#each}}` inside
+  // `{{#each}}` and `{{#if}}` inside `{{#if}}` do not nest. An `{{#if}}` inside an
+  // `{{#each}}` (or the other way round) is supported.
+  const openIfs: number[] = [0];
   const check = (path: string, at: number): boolean => {
     if (PATH.test(path) && isPrintPathInScope(index, scopes, path)) return true;
     issues.push(issue(field, text, at, path, unknownVariableMessage('print', path)));
@@ -157,14 +169,23 @@ export function findInvalidPrintVariables(
       if (check(body, at) && !SAFE_HTML_PRINT_PATHS.has(body)) issues.push(issue(field, text, at, body, unescapedVariableMessage(body)));
       continue;
     }
-    if (body === 'else' || body === '/if') continue;
+    if (body === 'else') continue;
+    if (body === '/if') {
+      openIfs[openIfs.length - 1] = Math.max(0, openIfs[openIfs.length - 1] - 1);
+      continue;
+    }
     if (body === '/each') {
       scopes.pop();
+      if (openIfs.length > 1) openIfs.pop();
       continue;
     }
     const each = /^#each\s+(\S+)$/.exec(body);
     if (each) {
       const list = each[1];
+      if (scopes.length > 0) {
+        issues.push(issue(field, text, at, match[0], NESTED_EACH_MESSAGE));
+      }
+      openIfs.push(0);
       const valid = PATH.test(list) && isPrintPathInScope(index, scopes, list);
       if (!valid) issues.push(issue(field, text, at, list, unknownVariableMessage('print', list)));
       scopes.push(eachScope(index, scopes, list));
@@ -172,6 +193,10 @@ export function findInvalidPrintVariables(
     }
     const condition = /^#if\s+!?\s*(\S+)$/.exec(body);
     if (condition) {
+      if (openIfs[openIfs.length - 1] > 0) {
+        issues.push(issue(field, text, at, match[0], NESTED_IF_MESSAGE));
+      }
+      openIfs[openIfs.length - 1] += 1;
       check(condition[1], at);
       continue;
     }
@@ -261,8 +286,29 @@ export function findInvalidWhatsappBindings(tokens: { field: string; token: stri
     }));
 }
 
-/** 422 `TEMPLATE_VARIABLE_INVALID_001` with the full list when anything is invalid. */
-export function assertTemplateVariablesValid(issues: TemplateVariableIssue[]): void {
+/**
+ * H10 · Marks as `legacy` every issue that the saved content (the baseline)
+ * already had: same variable and same problem. Only new issues may block a save.
+ */
+export function markLegacyIssues(
+  issues: TemplateVariableIssue[],
+  baseline: TemplateVariableIssue[],
+): TemplateVariableIssue[] {
+  if (!baseline.length) return issues;
+  const known = new Set(baseline.map((item) => `${item.key}\u0000${item.message}`));
+  return issues.map((item) => (known.has(`${item.key}\u0000${item.message}`) ? { ...item, legacy: true } : item));
+}
+
+/**
+ * 422 `TEMPLATE_VARIABLE_INVALID_001` with the full list when anything NEW is
+ * invalid. Legacy issues (already in the saved content, H10) are only logged.
+ */
+export function assertTemplateVariablesValid(allIssues: TemplateVariableIssue[]): void {
+  const legacy = allIssues.filter((item) => item.legacy);
+  if (legacy.length) {
+    logger.warn(`Saving with ${legacy.length} legacy invalid variable(s): ${[...new Set(legacy.map((item) => item.key))].join(', ')}`);
+  }
+  const issues = allIssues.filter((item) => !item.legacy);
   if (!issues.length) return;
   const keys = [...new Set(issues.map((item) => item.key))];
   const message =

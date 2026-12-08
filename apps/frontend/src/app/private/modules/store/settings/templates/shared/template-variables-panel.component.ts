@@ -56,19 +56,44 @@ import { TemplateVariablesService } from './template-variables.service';
         </p>
       </header>
 
-      @if (issues().length) {
+      @if (blockingIssues().length) {
         <div class="rounded-xl border border-error/25 bg-error/5 p-3" role="alert" data-testid="template-variables-issues">
           <p class="flex items-center gap-1.5 text-sm font-medium text-error">
             <app-icon name="alert-triangle" [size]="15" />
             {{ issuesTitle() }}
           </p>
           <ul class="mt-2 flex flex-col gap-1">
-            @for (issue of issues(); track issue.field + ':' + issue.index) {
+            @for (issue of blockingIssues(); track issue.field + ':' + issue.index) {
               <li>
                 <button
                   type="button"
                   class="w-full rounded-xl px-2 py-1 text-left text-xs text-text-primary hover:bg-error/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-error"
                   [attr.data-testid]="'template-variable-issue-' + issue.key"
+                  (click)="issueSelected.emit(issue)"
+                >
+                  {{ issue.message }}
+                  <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                </button>
+              </li>
+            }
+          </ul>
+        </div>
+      }
+
+      @if (legacyIssues().length) {
+        <div class="rounded-xl border border-warning/30 bg-warning/10 p-3" role="status" data-testid="template-variables-legacy">
+          <p class="flex items-center gap-1.5 text-sm font-medium text-text-primary">
+            <app-icon name="alert-triangle" [size]="15" class="text-warning" />
+            {{ legacyTitle() }}
+          </p>
+          <p class="mt-1 text-xs text-text-secondary">Variable heredada: corrígela cuando puedas. No impide guardar.</p>
+          <ul class="mt-2 flex flex-col gap-1">
+            @for (issue of legacyIssues(); track issue.field + ':' + issue.index) {
+              <li>
+                <button
+                  type="button"
+                  class="w-full rounded-xl px-2 py-1 text-left text-xs text-text-primary hover:bg-warning/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warning"
+                  [attr.data-testid]="'template-variable-legacy-' + issue.key"
                   (click)="issueSelected.emit(issue)"
                 >
                   {{ issue.message }}
@@ -188,7 +213,7 @@ export class TemplateVariablesPanelComponent {
   readonly formatType = input<PrintFormatType | null>(null);
   /** Email/WhatsApp: narrow to one use; null shows every group (D37). */
   readonly scope = input<TemplateVariableScope | null>(null);
-  /** Invalid variables reported by the validator (`injectTemplateVariableValidation`). */
+  /** Issues reported by the validator (`injectTemplateVariableValidation`); legacy ones show as a warning. */
   readonly issues = input<TemplateVariableIssue[]>([]);
   /** Spanish name of each validated field (`subject` → «Asunto»); unknown fields show as sent. */
   readonly fieldLabels = input<Readonly<Record<string, string>>>({});
@@ -219,9 +244,19 @@ export class TemplateVariablesPanelComponent {
       .filter((group) => group.variables.length > 0);
   });
 
+  /** Issues new in this edit (they block saving). */
+  protected readonly blockingIssues = computed(() => this.issues().filter((issue) => !issue.legacy));
+  /** H10 · invalid variables the saved content already had: warning only. */
+  protected readonly legacyIssues = computed(() => this.issues().filter((issue) => issue.legacy));
+
   protected readonly issuesTitle = computed(() => {
-    const count = this.issues().length;
+    const count = this.blockingIssues().length;
     return count === 1 ? 'Hay 1 variable que no existe' : `Hay ${count} variables que no existen`;
+  });
+
+  protected readonly legacyTitle = computed(() => {
+    const count = this.legacyIssues().length;
+    return count === 1 ? 'Hay 1 variable heredada' : `Hay ${count} variables heredadas`;
   });
 
   constructor() {

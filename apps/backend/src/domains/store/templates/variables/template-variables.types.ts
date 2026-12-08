@@ -95,6 +95,19 @@ export interface TemplateVariableIssue {
   line: number;
   column: number;
   message: string;
+  /**
+   * H10 · true when the same invalid variable already exists in the saved
+   * content the editor opened (the baseline): it is reported but never blocks
+   * a save, only new ones do.
+   */
+  legacy?: boolean;
+}
+
+/** H10 · The saved content the editor opened, to tell legacy issues from new ones. */
+export interface TemplateVariableBaseline {
+  texts?: TemplateTextField[];
+  definition?: Record<string, unknown>;
+  bindings?: { field: string; token: string }[];
 }
 
 /** A named piece of text to validate (`field` is echoed in each issue). */

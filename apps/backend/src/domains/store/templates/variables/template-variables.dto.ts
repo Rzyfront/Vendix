@@ -56,6 +56,30 @@ export class TemplateBindingDto {
 }
 
 /**
+ * H10 · The saved content the editor opened. Variables that are already
+ * invalid there come back as `legacy` and do not make the result invalid.
+ */
+export class TemplateVariablesBaselineDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => TemplateTextFieldDto)
+  texts?: TemplateTextFieldDto[];
+
+  @IsOptional()
+  @IsObject()
+  definition?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => TemplateBindingDto)
+  bindings?: TemplateBindingDto[];
+}
+
+/**
  * What to check: print reads `definition` (its `custom_template` and each
  * section's `custom_content`) and/or `texts`; email reads `texts` (subject,
  * HTML, plain text); WhatsApp reads `bindings`.
@@ -78,6 +102,12 @@ export class ValidateTemplateVariablesDto extends QueryTemplateVariablesDto {
   @ValidateNested({ each: true })
   @Type(() => TemplateBindingDto)
   bindings?: TemplateBindingDto[];
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => TemplateVariablesBaselineDto)
+  baseline?: TemplateVariablesBaselineDto;
 }
 
 /**

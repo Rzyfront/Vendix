@@ -46,7 +46,7 @@ import {
   waTemplateSendBlocker,
   waTemplateUnsupportedFormat,
 } from './whatsapp-templates';
-import { findInvalidWhatsappBindings } from '../../../templates/variables/template-variables.validator';
+import { findInvalidWhatsappBindings, markLegacyIssues } from '../../../templates/variables/template-variables.validator';
 
 const TEMPLATE_SELECT = {
   id: true,
@@ -207,6 +207,7 @@ export class WhatsappTemplatesService {
     const design = this.normalizeDesign(dto.design);
     const bindings = this.validateDraft(design, dto.variable_bindings, {
       skipVariableValidation: options.skipVariableValidation,
+      baselineBindings: normalizeWaTemplateBindings(current.variable_bindings ?? {}),
     });
     const headerMedia = await this.headerMediaOf(design);
 
@@ -700,7 +701,10 @@ export class WhatsappTemplatesService {
   private validateDraft(
     design: WaTemplateDesign,
     rawBindings: unknown,
-    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> & {
+      /** H10: the saved bindings; variables already invalid there never block a save. */
+      baselineBindings?: WaTemplateBindings;
+    } = {},
   ): WaTemplateBindings {
     const issues: WaTemplateIssue[] = validateWaTemplate(design).filter(
       (issue) =>
@@ -728,17 +732,27 @@ export class WhatsappTemplatesService {
     }
     // QUI-1199 (S7): each bound datum must be in the shared variable catalog;
     // the issue names the variable instead of a generic message.
-    const bound = [
-      { field: 'variable_bindings.header', token: bindings.header },
-      ...bindings.body.map((token, i) => ({ field: `variable_bindings.body.${i}`, token })),
-      ...bindings.buttons.map((token, i) => ({ field: `variable_bindings.buttons.${i}`, token })),
-      ...cards.flatMap((card, c) => [
+    const boundOf = (value: WaTemplateBindings) => [
+      { field: 'variable_bindings.header', token: value.header },
+      ...value.body.map((token, i) => ({ field: `variable_bindings.body.${i}`, token })),
+      ...value.buttons.map((token, i) => ({ field: `variable_bindings.buttons.${i}`, token })),
+      ...(value.cards ?? []).flatMap((card, c) => [
         ...card.body.map((token, i) => ({ field: `variable_bindings.cards.${c}.body.${i}`, token })),
         ...card.buttons.map((token, i) => ({ field: `variable_bindings.cards.${c}.buttons.${i}`, token })),
       ]),
     ];
+    const bound = boundOf(bindings);
     // D91: a restore writes back bindings that were already saved.
-    for (const invalid of options.skipVariableValidation ? [] : findInvalidWhatsappBindings(bound)) {
+    // H10: bindings already invalid in the saved template never block another save.
+    const invalidBound = options.skipVariableValidation ? [] : findInvalidWhatsappBindings(bound);
+    const legacyBound = options.baselineBindings
+      ? markLegacyIssues(invalidBound, findInvalidWhatsappBindings(boundOf(options.baselineBindings)))
+      : invalidBound;
+    for (const invalid of legacyBound) {
+      if (invalid.legacy) {
+        this.logger.warn(`WhatsApp template saved with a legacy invalid variable: ${invalid.key}`);
+        continue;
+      }
       issues.push({ field: invalid.field, message: invalid.message });
     }
     const hours = bindings.offer_expiration_hours;

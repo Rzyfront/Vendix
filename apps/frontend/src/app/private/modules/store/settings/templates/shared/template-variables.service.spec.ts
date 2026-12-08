@@ -59,6 +59,23 @@ describe('TemplateVariablesService (QUI-1199 P8)', () => {
     expect(await result).toEqual({ valid: true, issues: [] });
   });
 
+  it('H10 · sends the saved content as the baseline and returns legacy flags', async () => {
+    const baseline = { texts: [{ field: 'custom_template', text: '{{viejo.x}}' }] };
+    const result = firstValueFrom(
+      service.validate({
+        channel: 'print',
+        formatType: 'pos_sale_ticket',
+        texts: [{ field: 'custom_template', text: '{{viejo.x}}' }],
+        baseline,
+      }),
+    );
+    const request = http.expectOne(`${URL}/validate`);
+    expect(request.request.body.baseline).toEqual(baseline);
+    const issue = { key: 'viejo.x', field: 'custom_template', index: 0, line: 1, column: 1, message: 'm', legacy: true };
+    request.flush({ success: true, data: { valid: true, issues: [issue] } });
+    expect(await result).toEqual({ valid: true, issues: [issue] });
+  });
+
   it('asks for the sample values of a customer and an order, naming the ids as the API does', async () => {
     const result = firstValueFrom(service.sample({ channel: 'whatsapp', customerId: 4, orderId: 9 }));
     const request = http.expectOne(`${URL}/sample`);

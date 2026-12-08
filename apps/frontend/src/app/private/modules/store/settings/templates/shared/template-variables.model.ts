@@ -67,6 +67,11 @@ export interface TemplateVariableIssue {
   line: number;
   column: number;
   message: string;
+  /**
+   * H10 · true when the same invalid variable is already in the saved content
+   * the editor opened (the baseline): shown as a warning, never blocks a save.
+   */
+  legacy?: boolean;
 }
 
 export interface TemplateVariableValidation {
@@ -92,6 +97,19 @@ export interface TemplateVariableText {
  * texts, email its subject/HTML/plain text, WhatsApp its bindings.
  */
 export interface TemplateVariableValidationRequest extends TemplateVariableCatalogQuery {
+  texts?: TemplateVariableText[];
+  definition?: Record<string, unknown>;
+  bindings?: { field: string; token: string }[];
+  /**
+   * H10 · the saved content the editor opened. The backend flags the invalid
+   * variables that are already in it as `legacy`, so an old invalid variable
+   * does not block saving something else.
+   */
+  baseline?: TemplateVariableBaseline;
+}
+
+/** Saved content to compare against (same shapes as the request). */
+export interface TemplateVariableBaseline {
   texts?: TemplateVariableText[];
   definition?: Record<string, unknown>;
   bindings?: { field: string; token: string }[];
