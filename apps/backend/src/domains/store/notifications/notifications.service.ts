@@ -14,6 +14,7 @@ import {
   resolveEffectiveChannels,
 } from './notification-catalog';
 import { NotificationRecipientsService } from './notification-recipients.service';
+import { getNotificationFlow } from './flows/notification-flow-catalog';
 import {
   EffectiveNotificationFlow,
   NotificationFlowPolicyService,
@@ -98,7 +99,12 @@ export class NotificationsService {
       // never mails the whole staff with it, as before the flows.
       const broadcast_email =
         flow.hub_email && !(getNotificationCatalogEntry(String(type))?.channels.email ?? false);
-      if (!flow.in_app && !broadcast_email) return null;
+      // A flow without a bell (`email_only`) never writes one from the hub,
+      // locked or not: its `in_app` only means "the emitter keeps its own row".
+      const bell =
+        flow.in_app &&
+        !(flow.flow_key !== null && getNotificationFlow(flow.flow_key)?.delivery === 'email_only');
+      if (!bell && !broadcast_email) return null;
       if (flow.recipients) {
         const chosen = await this.sendToChosenRecipients(
           store_id,
@@ -131,7 +137,7 @@ export class NotificationsService {
           dedupe_key: options.dedupe_key,
         });
       }
-      const notification = flow.in_app
+      const notification = bell
         ? await this.broadcastToBell(store_id, type, title, body, data, flow.sound_id)
         : null;
       if (broadcast_email && !options.dedupe_key) {

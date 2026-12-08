@@ -403,8 +403,9 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
         const { service, create, queueBroadcastEmail } = buildService();
         const data = match.variant ? { flow_variant: match.variant } : { url: '/admin' };
         await service.createAndBroadcast(STORE_ID, match.type, 'T', 'B', data);
-        // A notice added by QUI-1196 starts off: nothing until the store turns it on (D111).
-        const bell = flow.defaults.enabled ? 1 : 0;
+        // A notice added by QUI-1196 starts off: nothing until the store turns
+        // it on (D111). A flow without a bell (email_only) never writes one.
+        const bell = flow.defaults.enabled && flow.delivery !== 'email_only' ? 1 : 0;
         expect([flow.key, match.type, create.mock.calls.length, queueBroadcastEmail.mock.calls.length])
           .toEqual([flow.key, match.type, bell, 0]);
       }
@@ -597,6 +598,36 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {}, { flow: flow as never });
     expect(resolve).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [9], flow }));
+  });
+
+  // A flow without a bell (email_only) with a lock must not write one: the
+  // lock keeps it on, but there is nothing to show in the bell.
+  it('flujo solo de correo con candado y correo apagado: no escribe campana ni encola correo', async () => {
+    const { service, create, sse, push, queueBroadcastEmail, notify } = buildService();
+    const result = await service.createAndBroadcast(STORE_ID, 'subscription_suspended', 'T', 'B', {}, {
+      dedupe_key: 'subscription_suspended:1:2026-12',
+    });
+    expect(result).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(sse.push).not.toHaveBeenCalled();
+    expect(push.sendToStore).not.toHaveBeenCalled();
+    expect(queueBroadcastEmail).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('flujo solo de correo con candado y correo encendido: solo encola el correo', async () => {
+    const { service, create, sse, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'subscription_suspended', email_enabled: true }],
+    });
+    const result = await service.createAndBroadcast(STORE_ID, 'subscription_suspended', 'T', 'B', {}, {
+      dedupe_key: 'subscription_suspended:1:2026-12',
+    });
+    expect(result).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(sse.push).not.toHaveBeenCalled();
+    expect(queueBroadcastEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ flow_key: 'subscription_suspended', notification: null }),
+    );
   });
 
   // QUI-1196: sin fila de campana, la clave estable del emisor es lo que
