@@ -2132,6 +2132,19 @@ export class BreadcrumbService {
       parent: 'Plantillas',
       icon: 'printer',
     },
+    // The editor of a format (`print/:formatType`, the POS ticket included) and of a library template.
+    {
+      path: '/admin/settings/templates/print/library/:id',
+      title: 'Plantilla de impresión',
+      parent: 'Formatos de impresión',
+      icon: 'pencil',
+    },
+    {
+      path: '/admin/settings/templates/print/:formatType',
+      title: 'Formato de impresión',
+      parent: 'Formatos de impresión',
+      icon: 'pencil',
+    },
     {
       path: '/admin/settings/templates/email',
       title: 'Plantillas de correo',
@@ -2155,6 +2168,12 @@ export class BreadcrumbService {
       title: 'Plantillas de WhatsApp',
       parent: 'Plantillas',
       icon: 'message-circle',
+    },
+    {
+      path: '/admin/settings/templates/whatsapp/new',
+      title: 'Nueva plantilla de WhatsApp',
+      parent: 'Plantillas de WhatsApp',
+      icon: 'file-plus',
     },
     {
       path: '/admin/settings/templates/whatsapp/:id',

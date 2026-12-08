@@ -83,6 +83,37 @@ describe('BreadcrumbService · Super Admin system pages', () => {
     expect(service.breadcrumb().parent?.label).toBe('Plantillas');
   });
 
+  it('QUI-1199 r2 H5: the print editors (format, POS ticket, library) hang from «Formatos de impresión»', () => {
+    const cases: Array<[string, string]> = [
+      ['/admin/settings/templates/print/pos_sale_ticket', 'Formato de impresión'],
+      ['/admin/settings/templates/print/quotation', 'Formato de impresión'],
+      ['/admin/settings/templates/print/library/7', 'Plantilla de impresión'],
+    ];
+    cases.forEach(([url, label], index) => {
+      routerEvents$.next(new NavigationEnd(index + 1, url, url));
+      const crumb = service.breadcrumb();
+      expect(crumb.current.label).withContext(url).toBe(label);
+      expect(crumb.parent?.label).withContext(url).toBe('Formatos de impresión');
+      // The super-admin table prefixes its own root; the chain that matters ends with the module.
+      expect((crumb.parents ?? []).map((p) => p.label).slice(-3)).withContext(url).toEqual([
+        'Configuración',
+        'Plantillas',
+        'Formatos de impresión',
+      ]);
+    });
+  });
+
+  it('QUI-1199 r2 H5: a new WhatsApp template reads «Nueva plantilla de WhatsApp», not the editor of an existing one', () => {
+    const url = '/admin/settings/templates/whatsapp/new';
+    routerEvents$.next(new NavigationEnd(1, url, url));
+    expect(service.breadcrumb().current.label).toBe('Nueva plantilla de WhatsApp');
+    expect(service.breadcrumb().parent?.label).toBe('Plantillas de WhatsApp');
+
+    const existing = '/admin/settings/templates/whatsapp/5';
+    routerEvents$.next(new NavigationEnd(2, existing, existing));
+    expect(service.breadcrumb().current.label).toBe('Plantilla de WhatsApp');
+  });
+
   it('keeps the existing /super-admin/domains entry', () => {
     const url = '/super-admin/domains';
     routerEvents$.next(new NavigationEnd(1, url, url));
