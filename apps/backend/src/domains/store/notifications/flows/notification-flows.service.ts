@@ -49,7 +49,12 @@ import {
   type NotificationFlowSettingsSnapshot,
 } from './notification-flow-policy.service';
 import { NOTIFICATION_FLOWS_ROUTE } from './notification-flow-attention.listener';
-import { connectedWhatsappChannelWhere, waTemplateUnassignedVariables } from './notification-flow-whatsapp';
+import {
+  connectedWhatsappChannelWhere,
+  waTemplateBindingsWithSlots,
+  waTemplateUnassignedVariables,
+  waTemplateVariableSlots,
+} from './notification-flow-whatsapp';
 import type {
   NotificationFlowAudience,
   NotificationFlowChannels,
@@ -63,6 +68,7 @@ import type {
   NotificationFlowVariable,
 } from './notification-flow.types';
 import type {
+  AssignNotificationFlowWhatsappVariablesDto,
   BulkUpdateNotificationFlowsDto,
   NotificationFlowRecipientsDto,
   TestNotificationFlowDto,
@@ -117,11 +123,28 @@ export interface NotificationFlowView {
   /** WhatsApp goes out while the flow is on (template on, not stopped, not switched off). */
   whatsapp_enabled: boolean;
   whatsapp_template: NotificationFlowTemplateView | null;
+  /**
+   * Variables of the WhatsApp template of the flow, in the order the sender
+   * fills them, with the data bound to each (`assigned`: data of this flow).
+   * `null` without a WhatsApp template (r2 H6).
+   */
+  whatsapp_variables: NotificationFlowWhatsappVariableView[] | null;
   /** Only broadcast flows; `null` = today's recipients. */
   recipients: NotificationFlowRecipientsOverride | null;
   needs_attention: boolean;
   attention_reason: string | null;
   attention_since: Date | null;
+}
+
+export interface NotificationFlowWhatsappVariableView {
+  /** Where its binding lives: `header`, `body.0`, `button.1`, `card.0.body.0`… */
+  key: string;
+  /** Meta's example: what goes out while the variable has no data. */
+  example: string;
+  /** Data bound to it, `''` = fixed text. */
+  token: string;
+  /** Bound to data this flow has. */
+  assigned: boolean;
 }
 
 export interface NotificationFlowsView {
@@ -358,6 +381,46 @@ export class NotificationFlowsService {
     });
     await this.policy.invalidate(store_id);
 
+    return this.toView(flow, await this.loadState());
+  }
+
+  /**
+   * «Qué dato del aviso va en cada variable» of its WhatsApp template (ticket
+   * §4.3, r2 H6). Only the template the flow uses, only its variables, and
+   * only data of this flow or fixed text. The binding lives on the template
+   * (D5), so it is also what any other notice using it sends; Meta never sees
+   * it, so an approved template stays approved.
+   */
+  async assignWhatsappVariables(
+    flow_key: string,
+    dto: AssignNotificationFlowWhatsappVariablesDto,
+  ): Promise<NotificationFlowView> {
+    const { store_id } = this.context();
+    const flow = this.flowOrFail(flow_key);
+    const binding = notificationFlowTemplateScope(flow);
+    if (!flow.channels.whatsapp || !binding) this.unavailable();
+    const current = await this.currentAssignment(binding, 'whatsapp');
+    if (!current || current.template_id !== dto.template_id) {
+      throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED);
+    }
+    const template = await this.prisma.crm_message_templates.findFirst({
+      where: { id: dto.template_id },
+      select: { components: true, variable_bindings: true },
+    });
+    if (!template) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
+
+    const slots = new Set(waTemplateVariableSlots(template.components, template.variable_bindings).map((s) => s.key));
+    const tokens = new Set(getNotificationFlowVariables(flow).map((v) => v.token));
+    for (const [key, token] of Object.entries(dto.variables)) {
+      if (!slots.has(key) || typeof token !== 'string' || (token !== '' && !tokens.has(token))) {
+        throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID);
+      }
+    }
+    const bindings = waTemplateBindingsWithSlots(template.variable_bindings, dto.variables);
+    await this.prisma.crm_message_templates.updateMany({
+      where: { id: dto.template_id, store_id },
+      data: { variable_bindings: bindings as unknown as Prisma.InputJsonValue },
+    });
     return this.toView(flow, await this.loadState());
   }
 
@@ -769,6 +832,7 @@ export class NotificationFlowsService {
     settings: unknown;
     snapshot: NotificationFlowSettingsSnapshot;
     assignments: Map<string, AssignmentRow>;
+    whatsapp_templates: Map<number, { components: Prisma.JsonValue; variable_bindings: Prisma.JsonValue }>;
   }> {
     const [rows, settingsRow, assignmentRows] = await Promise.all([
       this.prisma.store_notification_flows.findMany({ select: OVERRIDE_SELECT }),
@@ -779,7 +843,17 @@ export class NotificationFlowsService {
       }),
     ]);
     const settings = settingsRow?.settings ?? null;
+    const whatsappIds = [
+      ...new Set(assignmentRows.filter((row) => row.channel === 'whatsapp').map((row) => row.template_id)),
+    ];
+    const templates = whatsappIds.length
+      ? await this.prisma.crm_message_templates.findMany({
+          where: { id: { in: whatsappIds } },
+          select: { id: true, components: true, variable_bindings: true },
+        })
+      : [];
     return {
+      whatsapp_templates: new Map(templates.map(({ id, ...template }) => [id, template])),
       overrides: new Map(rows.map((row) => [row.flow_key, row])),
       settings,
       snapshot: notificationFlowSettingsSnapshot(settings),
@@ -837,12 +911,27 @@ export class NotificationFlowsService {
       whatsapp_enabled:
         !!whatsapp_template?.enabled && override?.whatsapp_enabled !== false && !needs_attention,
       whatsapp_template,
+      whatsapp_variables: this.whatsappVariables(flow, whatsapp_template, state.whatsapp_templates),
       recipients:
         flow.delivery === 'broadcast' ? parseNotificationFlowRecipients(override?.recipients) : null,
       needs_attention,
       attention_reason: override?.attention_reason ?? null,
       attention_since: override?.attention_since ?? null,
     };
+  }
+
+  private whatsappVariables(
+    flow: NotificationFlowDefinition,
+    assignment: NotificationFlowTemplateView | null,
+    templates: Map<number, { components: Prisma.JsonValue; variable_bindings: Prisma.JsonValue }>,
+  ): NotificationFlowWhatsappVariableView[] | null {
+    const template = assignment ? templates.get(assignment.template_id) : undefined;
+    if (!template) return null;
+    const tokens = new Set(getNotificationFlowVariables(flow).map((v) => v.token));
+    return waTemplateVariableSlots(template.components, template.variable_bindings).map((slot) => ({
+      ...slot,
+      assigned: tokens.has(slot.token),
+    }));
   }
 
   /**

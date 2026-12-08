@@ -5,6 +5,7 @@ import {
   NOTIFICATION_FLOWS,
   NOTIFICATION_FLOW_MODULES,
   getNotificationFlow,
+  getNotificationFlowVariables,
   notificationFlowTemplateScope,
 } from './notification-flow-catalog';
 import type { NotificationFlowDefinition } from './notification-flow.types';
@@ -41,6 +42,11 @@ const APPROVED_WA = {
   variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
   header_media: null,
 };
+
+/** A data token of the WhatsApp flow other than the customer name. */
+function WA_FLOW_TOKEN(): string {
+  return getNotificationFlowVariables(WA_FLOW).find((v) => v.token !== 'customer.first_name')!.token;
+}
 
 function reject(code: string) {
   return expect.objectContaining({ errorCode: code });
@@ -79,7 +85,11 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
       social_channels: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
-      crm_message_templates: { findFirst: jest.fn().mockResolvedValue({ id: 30, ...APPROVED_WA }) },
+      crm_message_templates: {
+        findFirst: jest.fn().mockResolvedValue({ id: 30, ...APPROVED_WA }),
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       email_templates: {
         findFirst: jest.fn().mockResolvedValue({ subject: 'Hola', body_html: '<p>{{customer.first_name}}</p>' }),
       },
@@ -622,6 +632,61 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         const data = storePrisma.store_notification_flows.upsert.mock.calls[0][0].create;
         expect(data).not.toHaveProperty('needs_attention');
       });
+    });
+  });
+
+  // r2 H6: «qué dato del flujo va en cada variable» se asigna en el módulo.
+  describe('variables de WhatsApp del flujo', () => {
+    const TWO_VARS = {
+      components: [{ type: 'BODY', text: 'Hola {{1}}, pedido {{2}}', example: { body_text: [['María', 'ORD-1']] } }],
+      variable_bindings: { header: '', body: ['customer.first_name', ''], buttons: [] },
+    };
+    const scope = () => notificationFlowTemplateScope(WA_FLOW)!;
+
+    it('GET muestra cada variable de la plantilla con su dato y si está asignada', async () => {
+      storePrisma.template_assignments.findMany.mockResolvedValue([
+        { ...scope(), channel: 'whatsapp', template_id: 30, enabled: false },
+      ]);
+      storePrisma.crm_message_templates.findMany.mockResolvedValue([{ id: 30, ...TWO_VARS }]);
+      const view = await service.list('customer');
+      const flowView = view.flows.find((f) => f.key === WA_FLOW.key)!;
+      expect(flowView.whatsapp_variables).toEqual([
+        { key: 'body.0', example: 'María', token: 'customer.first_name', assigned: true },
+        { key: 'body.1', example: 'ORD-1', token: '', assigned: false },
+      ]);
+      expect(view.flows.find((f) => f.key !== WA_FLOW.key && f.channels.whatsapp)?.whatsapp_variables ?? null).toBeNull();
+    });
+
+    it('asigna un dato del flujo a una variable de su plantilla, en la plantilla de la tienda', async () => {
+      storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: false });
+      storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
+      const token = WA_FLOW_TOKEN();
+      await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': token } });
+      expect(storePrisma.crm_message_templates.updateMany).toHaveBeenCalledWith({
+        where: { id: 30, store_id: STORE },
+        data: { variable_bindings: { header: '', body: ['customer.first_name', token], buttons: [] } },
+      });
+    });
+
+    it('rechaza otra plantilla que la del flujo, una variable que no existe o un dato ajeno al flujo', async () => {
+      storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: false });
+      storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
+      await expect(
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 31, variables: { 'body.1': '' } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED'));
+      await expect(
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.5': '' } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID'));
+      await expect(
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': 'stay.room_number' } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID'));
+      expect(storePrisma.crm_message_templates.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('un aviso al personal no tiene WhatsApp', async () => {
+      await expect(
+        service.assignWhatsappVariables(NEW_ORDER.key, { template_id: 30, variables: {} }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'));
     });
   });
 

@@ -147,3 +147,19 @@ export class TestNotificationFlowDto {
   @Min(1)
   template_id?: number | null;
 }
+
+/**
+ * Data of the notice that goes in each variable of its WhatsApp template
+ * (r2 H6): `variables` maps the variable (`header`, `body.0`, `button.1`,
+ * `card.0.body.0`) to a token of the flow, or `''` for Meta's example as
+ * fixed text. The service checks every key against the variables of the
+ * template and every token against the data of the flow.
+ */
+export class AssignNotificationFlowWhatsappVariablesDto {
+  @IsInt()
+  @Min(1)
+  template_id!: number;
+
+  @IsObject()
+  variables!: Record<string, string>;
+}

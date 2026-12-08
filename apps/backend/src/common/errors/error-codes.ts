@@ -8280,6 +8280,12 @@ export const ErrorCodes = {
     devMessage: 'Asigna un dato de este aviso a cada variable de la plantilla de WhatsApp.',
     field: 'whatsapp_template_id',
   },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID',
+    httpStatus: 422,
+    devMessage: 'Cada variable de la plantilla solo puede llevar un dato de este aviso o el texto de ejemplo.',
+    field: 'variables',
+  },
   NOTIFICATION_FLOW_BULK_EMPTY: {
     code: 'NOTIFICATION_FLOW_BULK_EMPTY',
     httpStatus: 400,

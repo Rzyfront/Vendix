@@ -1,4 +1,9 @@
-import { connectedWhatsappChannelWhere, waTemplateUnassignedVariables } from './notification-flow-whatsapp';
+import {
+  connectedWhatsappChannelWhere,
+  waTemplateBindingsWithSlots,
+  waTemplateUnassignedVariables,
+  waTemplateVariableSlots,
+} from './notification-flow-whatsapp';
 
 const FLOW_TOKENS = new Set(['customer.first_name', 'order.number', 'order.tracking_url']);
 
@@ -52,5 +57,61 @@ describe('notification flow WhatsApp requirements (QUI-1196 · S1.8)', () => {
       provider: 'meta_cloud',
       status: 'connected',
     });
+  });
+});
+
+// QUI-1196 r2 H6: the variables of the template are assigned from the flow.
+describe('WhatsApp variables of a flow template (r2 H6)', () => {
+  it('lists the slots the sender fills, with Meta example and current binding', () => {
+    const slots = waTemplateVariableSlots(TEMPLATE, { header: 'order.number', body: ['', 'order.number'] });
+    expect(slots).toEqual([
+      { key: 'header', example: 'ORD-1', token: 'order.number' },
+      { key: 'body.0', example: 'María', token: '' },
+      { key: 'body.1', example: 'ORD-1', token: 'order.number' },
+      { key: 'button.0', example: 'abc', token: '' },
+    ]);
+  });
+
+  it('has exactly the slots the unassigned count checks', () => {
+    const bindings = { header: '', body: ['customer.first_name', ''], buttons: [] };
+    const slots = waTemplateVariableSlots(TEMPLATE, bindings);
+    const unassigned = slots.filter((slot) => !FLOW_TOKENS.has(slot.token)).length;
+    expect(unassigned).toBe(waTemplateUnassignedVariables(TEMPLATE, bindings, FLOW_TOKENS));
+  });
+
+  it('assigning slots completes the template and keeps the other bindings', () => {
+    const current = { header: 'order.number', body: ['customer.first_name'], buttons: [], offer_expiration_hours: 24 };
+    const next = waTemplateBindingsWithSlots(current, { 'body.1': 'order.number', 'button.0': 'order.tracking_url' });
+    expect(next).toEqual({
+      header: 'order.number',
+      body: ['customer.first_name', 'order.number'],
+      buttons: ['order.tracking_url'],
+      offer_expiration_hours: 24,
+    });
+    expect(waTemplateUnassignedVariables(TEMPLATE, next, FLOW_TOKENS)).toBe(0);
+  });
+
+  it('carousel cards: body variables and link suffixes per card', () => {
+    const carousel = [
+      { type: 'BODY', text: 'Mira esto' },
+      {
+        type: 'CAROUSEL',
+        cards: [
+          {
+            components: [
+              { type: 'HEADER', format: 'IMAGE' },
+              { type: 'BODY', text: 'Hola {{1}}', example: { body_text: [['Ana']] } },
+              { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://t.co/{{1}}', example: ['https://t.co/x'] }] },
+            ],
+          },
+        ],
+      },
+    ];
+    expect(waTemplateVariableSlots(carousel, {}).map((slot) => slot.key)).toEqual([
+      'card.0.body.0',
+      'card.0.button.0',
+    ]);
+    const next = waTemplateBindingsWithSlots({}, { 'card.0.body.0': 'customer.first_name' });
+    expect(next.cards).toEqual([{ body: ['customer.first_name'], buttons: [] }]);
   });
 });

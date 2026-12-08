@@ -4,6 +4,7 @@ import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { NotificationFlowsService } from './notification-flows.service';
 import {
+  AssignNotificationFlowWhatsappVariablesDto,
   BulkUpdateNotificationFlowsDto,
   QueryNotificationFlowsDto,
   TestNotificationFlowDto,
@@ -40,6 +41,18 @@ export class NotificationFlowsController {
   @Permissions('store:settings:update')
   async update(@Param('flow_key') flow_key: string, @Body() dto: UpdateNotificationFlowDto) {
     return this.response_service.success(await this.flows.update(flow_key, dto), 'Aviso actualizado');
+  }
+
+  @Patch(':flow_key/whatsapp-variables')
+  @Permissions('store:settings:update')
+  async assignWhatsappVariables(
+    @Param('flow_key') flow_key: string,
+    @Body() dto: AssignNotificationFlowWhatsappVariablesDto,
+  ) {
+    return this.response_service.success(
+      await this.flows.assignWhatsappVariables(flow_key, dto),
+      'Variables de WhatsApp asignadas',
+    );
   }
 
   @Post(':flow_key/test')

@@ -6320,7 +6320,7 @@ model store_notification_flows {
   params             Json?
   /// Lo escribe el sistema cuando el flujo deja de poder enviar por WhatsApp.
   needs_attention    Boolean   @default(false)
-  /// whatsapp_disconnected | template_not_approved | template_missing_variables
+  /// whatsapp_disconnected | template_not_approved
   attention_reason   String?   @db.VarChar(60)
   attention_since    DateTime? @db.Timestamp(6)
   updated_by_user_id Int?
