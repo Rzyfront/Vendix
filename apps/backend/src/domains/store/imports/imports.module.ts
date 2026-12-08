@@ -10,12 +10,19 @@ import {
   ImportAnalysisPipeline,
   ImportAnalysisStubPipeline,
 } from './analysis/import-analysis-pipeline';
+import { ImportTargetRegistry } from './registry/import-target-registry';
 
 /**
- * Universal importer (odd/tasks/importador-universal.md). F0 · T0.5: runs,
- * base endpoints and the isolated `import-analyze` queue. The analysis
- * pipeline is a stub until f1-07 binds the real one to `ImportAnalysisPipeline`.
- * `StorePrismaService`, Redis and `AuditService` come from global modules.
+ * Universal importer (odd/tasks/importador-universal.md, S4 · S7).
+ *
+ * - `ImportTargetRegistry`: target adapters (products, customers, …) register
+ *   themselves on it in `onModuleInit`.
+ * - F0 · T0.5: runs, base endpoints and the isolated `import-analyze` queue.
+ *   The analysis pipeline is a stub until f1-07 binds the real one to
+ *   `ImportAnalysisPipeline`.
+ *
+ * `StorePrismaService`, Redis and `AuditService` come from global modules, so
+ * they are not redeclared here (prisma-singleton audit).
  */
 @Module({
   imports: [
@@ -24,11 +31,12 @@ import {
   ],
   controllers: [ImportsController],
   providers: [
+    ImportTargetRegistry,
     ImportRunsService,
     ImportRunLimitsService,
     ImportAnalyzeProcessor,
     { provide: ImportAnalysisPipeline, useClass: ImportAnalysisStubPipeline },
   ],
-  exports: [ImportRunsService],
+  exports: [ImportTargetRegistry, ImportRunsService],
 })
 export class ImportsModule {}
