@@ -64,8 +64,16 @@ export function flowKeywordHits(
   return flow.keywords.filter((keyword) => normalizeText(keyword).includes(term));
 }
 
-/** The channel goes out today: the flow is on and that channel too. */
-export function flowChannelActive(flow: NotificationFlow, channel: FlowChannelFilter): boolean {
+/**
+ * The channel goes out today: the flow is on and that channel too. WhatsApp
+ * also needs the store's connection (r5 H13); `whatsappConnected` defaults to
+ * true so callers that do not know it keep the flow-only reading.
+ */
+export function flowChannelActive(
+  flow: NotificationFlow,
+  channel: FlowChannelFilter,
+  whatsappConnected = true,
+): boolean {
   if (!flow.enabled) return false;
   switch (channel) {
     case 'in_app':
@@ -73,13 +81,17 @@ export function flowChannelActive(flow: NotificationFlow, channel: FlowChannelFi
     case 'email':
       return flow.channels.email && flow.email_enabled;
     case 'whatsapp':
-      return flow.channels.whatsapp && flow.whatsapp_enabled;
+      return flow.channels.whatsapp && flow.whatsapp_enabled && whatsappConnected;
   }
 }
 
-export function flowMatchesCriteria(flow: NotificationFlow, criteria: FlowCriteria): boolean {
+export function flowMatchesCriteria(
+  flow: NotificationFlow,
+  criteria: FlowCriteria,
+  whatsappConnected = true,
+): boolean {
   if (criteria.module && flow.module !== criteria.module) return false;
-  if (criteria.channel && !flowChannelActive(flow, criteria.channel)) return false;
+  if (criteria.channel && !flowChannelActive(flow, criteria.channel, whatsappConnected)) return false;
   if (criteria.status === 'active' && !flow.enabled) return false;
   if (criteria.status === 'inactive' && flow.enabled) return false;
   if (criteria.attention && !flow.needs_attention) return false;
@@ -107,6 +119,7 @@ export function groupFlows(
   flows: readonly NotificationFlow[],
   criteria: FlowCriteria,
   isFlowActiveInStore: (flow: NotificationFlow) => boolean,
+  whatsappConnected = true,
 ): FlowGroup[] {
   return modules
     .map((module) => {
@@ -114,7 +127,7 @@ export function groupFlows(
       return {
         key: module.key,
         label: module.label,
-        flows: own.filter((flow) => flowMatchesCriteria(flow, criteria)),
+        flows: own.filter((flow) => flowMatchesCriteria(flow, criteria, whatsappConnected)),
         total: own.length,
         active: own.filter((flow) => flow.enabled).length,
         inactive: own.length > 0 && !own.some(isFlowActiveInStore),

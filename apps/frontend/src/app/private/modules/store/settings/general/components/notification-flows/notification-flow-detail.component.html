@@ -121,8 +121,8 @@
             <app-button
               variant="outline"
               size="sm"
-              [disabled]="emailTemplateValue() === 0"
-              title="Ver la plantilla con datos de ejemplo"
+              [disabled]="!f.channels.email"
+              [title]="emailTemplateValue() === 0 ? 'Ver el correo por defecto con datos de ejemplo' : 'Ver la plantilla con datos de ejemplo'"
               (clicked)="previewOpen.set(true)"
             >
               <app-icon name="eye" [size]="14" slot="icon" />
@@ -183,7 +183,7 @@
             <span class="text-sm text-text-secondary">Enviar por WhatsApp</span>
             <app-toggle [checked]="false" [disabled]="true" ariaLabel="Enviar por WhatsApp" />
           </div>
-          <p class="text-sm text-text-secondary">Conecta WhatsApp para usar este canal.</p>
+          <p class="text-sm text-text-secondary">Conecta WhatsApp para usar este canal</p>
           <a
             class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary hover:underline"
             routerLink="/admin/integrations/channels"
@@ -417,6 +417,7 @@
   <app-notification-flow-email-preview
     [(isOpen)]="previewOpen"
     [templateId]="emailTemplateValue()"
+    [flowKey]="flow().key"
     [variables]="flow().variables"
   />
 }

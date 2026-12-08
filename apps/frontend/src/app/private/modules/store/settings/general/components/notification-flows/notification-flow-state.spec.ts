@@ -1,9 +1,11 @@
 import {
   bulkFlowScope,
+  flowsSavedSince,
   lockedFlowHint,
   mergeReloadedFlows,
   notificationFlowBulkPatch,
   optimisticFlow,
+  protectedFlowKeys,
   savedParamsKey,
   savedRecipientsKey,
   savedWhatsappVariablesKey,
@@ -237,6 +239,34 @@ describe('notification flow state (QUI-1196 r2)', () => {
       const reloaded = view([flow({ key: 'a' })]);
       expect(mergeReloadedFlows(view([]), reloaded, new Set())).toBe(reloaded);
       expect(mergeReloadedFlows(null, reloaded, new Set(['a']))).toBe(reloaded);
+    });
+  });
+
+  // r5 H3: a read that started before a save finished never overwrites it.
+  describe('flowsSavedSince / protectedFlowKeys', () => {
+    it('only flows saved after the read started are protected', () => {
+      const savedAt = new Map([
+        ['old', 2],
+        ['during', 7],
+      ]);
+      expect([...flowsSavedSince(savedAt, 5)]).toEqual(['during']);
+      expect([...flowsSavedSince(savedAt, 1)].sort()).toEqual(['during', 'old']);
+      expect(flowsSavedSince(savedAt, 9).size).toBe(0);
+    });
+
+    it('a stale read keeps the saved flow on the merge', () => {
+      const view = (flows: NotificationFlow[]): NotificationFlowsView => ({
+        audience: 'admin',
+        modules: [],
+        flows,
+        whatsapp_connected: false,
+        default_sound_id: null,
+      });
+      const shown = view([flow({ key: 'a', in_app: false }), flow({ key: 'b', in_app: false })]);
+      const staleRead = view([flow({ key: 'a', in_app: true }), flow({ key: 'b', in_app: true })]);
+      const keep = protectedFlowKeys(new Set(['b']), new Map([['a', 8]]), 5);
+      expect([...keep].sort()).toEqual(['a', 'b']);
+      expect(mergeReloadedFlows(shown, staleRead, keep).flows.map((f) => f.in_app)).toEqual([false, false]);
     });
   });
 

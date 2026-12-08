@@ -43,8 +43,9 @@ const TABS: ScrollableTab[] = [
         </div>
         <p class="page-intro__text">
           <span class="page-intro__lead">Elige qué avisa la tienda y por dónde.</span>
-          Cada aviso se configura por separado y se guarda al instante. Apagar un
-          aviso deja de avisar a todo el equipo, no solo a ti.
+          Cada aviso se configura por separado y sus cambios se guardan al instante.
+          Apagar un aviso deja de avisar a todo el equipo, no solo a ti. Solo los
+          ajustes de toda la tienda en «Preferencias generales» esperan a «Guardar Cambios».
         </p>
       </div>
 
@@ -61,7 +62,7 @@ const TABS: ScrollableTab[] = [
           icon="sliders-horizontal"
           iconTone="purple"
           title="Preferencias generales"
-          hint="Sonido por defecto, silencio y volumen, correo al personal y tus preferencias personales. Se guarda con «Guardar Cambios».">
+          hint="Sonido por defecto, silencio y volumen, correo al personal y tus preferencias personales. Tus preferencias personales se guardan al instante; los ajustes de toda la tienda, con «Guardar Cambios».">
           <app-notifications-settings-form
             [settings]="store.settings().notifications"
             (settingsChange)="store.onSectionChange('notifications', $event)" />

@@ -1,4 +1,4 @@
-import { Component, DestroyRef, OnInit, computed, inject, input, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, computed, effect, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Observable, finalize, map } from 'rxjs';
 
@@ -43,6 +43,7 @@ import {
   mergeReloadedFlows,
   notificationFlowBulkPatch,
   optimisticFlow,
+  protectedFlowKeys,
 } from './notification-flow-state';
 import {
   FlowRoleOption,
@@ -196,8 +197,17 @@ export class NotificationFlowsComponent implements OnInit {
   });
 
   readonly groups = computed<FlowGroup[]>(() =>
-    groupFlows(this.view()?.modules ?? [], this.screenFlows(), this.criteria(), this.isFlowActiveInStore),
+    groupFlows(
+      this.view()?.modules ?? [],
+      this.screenFlows(),
+      this.criteria(),
+      this.isFlowActiveInStore,
+      this.whatsappConnected(),
+    ),
   );
+
+  /** The store's WhatsApp line is connected: without it the channel never goes out (r5 H13). */
+  readonly whatsappConnected = computed(() => this.view()?.whatsapp_connected ?? false);
 
   readonly hasCriteria = computed(() => hasFlowCriteria(this.criteria()));
   readonly resultCount = computed(() => this.groups().reduce((n, g) => n + g.flows.length, 0));
@@ -221,6 +231,12 @@ export class NotificationFlowsComponent implements OnInit {
 
   readonly counter = flowGroupCounter;
 
+  constructor() {
+    // «Guardar Cambios» of the page waits while this list may be old (r5 H3).
+    effect(() => this.settingsStore.setFlowsStale(this.audience(), this.stale()));
+    this.destroyRef.onDestroy(() => this.settingsStore.setFlowsStale(this.audience(), false));
+  }
+
   ngOnInit(): void {
     this.load();
     this.loadChoices();
@@ -228,9 +244,21 @@ export class NotificationFlowsComponent implements OnInit {
 
   /** Order of the list reads: an older answer never replaces a newer one (r4 H15). */
   private listRead = 0;
+  /**
+   * One monotonic counter for read starts and save answers: a read that
+   * started before a flow's save answer never overwrites that flow (r5 H3).
+   */
+  private clock = 0;
+  private readonly savedAt = new Map<string, number>();
+
+  private markSaved(keys: Iterable<string>): void {
+    const tick = ++this.clock;
+    for (const key of keys) this.savedAt.set(key, tick);
+  }
 
   load(): void {
     const read = ++this.listRead;
+    const startedAt = ++this.clock;
     this.loading.set(true);
     this.loadError.set(null);
     this.api
@@ -245,7 +273,9 @@ export class NotificationFlowsComponent implements OnInit {
         next: (view) => {
           if (read !== this.listRead) return;
           // Flows still saving keep what the screen shows (r3 H12, r4 H15).
-          this.view.set(mergeReloadedFlows(this.view(), view, this.busyFlows()));
+          this.view.set(
+            mergeReloadedFlows(this.view(), view, protectedFlowKeys(this.busyFlows(), this.savedAt, startedAt)),
+          );
         },
         error: (error) => {
           if (read === this.listRead) this.loadError.set(parseApiError(error).userMessage);
@@ -368,7 +398,7 @@ export class NotificationFlowsComponent implements OnInit {
   }
 
   channelOn(flow: NotificationFlow, channel: 'in_app' | 'email' | 'whatsapp'): boolean {
-    return flowChannelActive(flow, channel);
+    return flowChannelActive(flow, channel, this.whatsappConnected());
   }
 
   inAppTooltip(flow: NotificationFlow): string {
@@ -379,9 +409,19 @@ export class NotificationFlowsComponent implements OnInit {
     return this.silent(flow) ? 'Campana, sin sonido' : 'Campana con sonido';
   }
 
+  /** One summary of the row's channel indicators for assistive technology (r5 H16). */
+  indicatorsSummary(flow: NotificationFlow): string {
+    const parts: string[] = [];
+    if (flow.channels.in_app) parts.push(this.inAppTooltip(flow));
+    if (flow.channels.email) parts.push(this.channelOn(flow, 'email') ? 'Correo activo' : 'Correo apagado');
+    if (flow.channels.whatsapp) parts.push(this.channelOn(flow, 'whatsapp') ? 'WhatsApp activo' : 'WhatsApp apagado');
+    if (flow.lock) parts.push(`No se puede apagar: ${flow.lock.reason}`);
+    return parts.join('. ');
+  }
+
   /** «Sin sonido» shown on the row only when the bell rings for this notice. */
   silent(flow: NotificationFlow): boolean {
-    return flow.sound === FLOW_SOUND_NONE || (flow.sound === FLOW_SOUND_DEFAULT && !this.defaultSoundId());
+    return this.soundsMuted() || flow.sound === FLOW_SOUND_NONE || (flow.sound === FLOW_SOUND_DEFAULT && !this.defaultSoundId());
   }
 
   // ── Saving one flow ──
@@ -415,8 +455,11 @@ export class NotificationFlowsComponent implements OnInit {
     this.busyFlows.update((set) => withKey(set, flow.key));
     const release = () => this.busyFlows.update((set) => withoutKey(set, flow.key));
     this.replaceFlow(shown);
-    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    // A write is never cancelled by leaving the page: it finishes and syncs the
+    // page settings; only reads are cancelled on destroy (r5 H16).
+    request.subscribe({
       next: (saved) => {
+        this.markSaved([saved.key]);
         this.replaceFlow(saved);
         this.syncBoundSettings(saved);
         this.toast.success(success);
@@ -533,9 +576,9 @@ export class NotificationFlowsComponent implements OnInit {
     this.busyGroup.set(pending.module);
     this.api
       .bulk(this.audience(), pending.module, pending.patch, pending.flow_keys)
-      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          this.markSaved(result.updated);
           this.toast.success(
             result.skipped.length
               ? `${result.updated.length} avisos actualizados; ${result.skipped.length} sin cambio (candado o sin ese canal)`
@@ -554,19 +597,25 @@ export class NotificationFlowsComponent implements OnInit {
   /** The group rows stay disabled until the screen shows what the server saved (r2 H8). */
   private reloadAfterBulk(module: string, updated: ReadonlySet<string>): void {
     const read = ++this.listRead;
+    const startedAt = ++this.clock;
     this.busyGroup.set(module);
+    // Not cancelled on destroy: it copies the bound settings the page would
+    // otherwise send back with «Guardar Cambios» (r5 H3, H16).
     this.api
       .list(this.audience())
-      .pipe(
-        finalize(() => this.busyGroup.set(null)),
-        takeUntilDestroyed(this.destroyRef),
-      )
+      .pipe(finalize(() => this.busyGroup.set(null)))
       .subscribe({
         next: (view) => {
-          // Flows of other groups still saving keep what the screen shows (r3 H12).
-          if (read === this.listRead) this.view.set(mergeReloadedFlows(this.view(), view, this.busyFlows()));
-          this.stale.set(false);
-          view.flows.filter((f) => updated.has(f.key)).forEach((f) => this.syncBoundSettings(f));
+          const keep = protectedFlowKeys(this.busyFlows(), this.savedAt, startedAt);
+          // Flows saving, or saved after this read started, keep what the screen shows (r3 H12, r5 H3).
+          // A read superseded by a newer one is not applied and does not clear «stale».
+          if (read === this.listRead) {
+            this.view.set(mergeReloadedFlows(this.view(), view, keep));
+            this.stale.set(false);
+          }
+          view.flows
+            .filter((f) => updated.has(f.key) && !keep.has(f.key))
+            .forEach((f) => this.syncBoundSettings(f));
         },
         error: () => this.stale.set(true),
       });

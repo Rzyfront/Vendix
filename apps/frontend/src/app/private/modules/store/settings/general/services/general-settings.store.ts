@@ -68,6 +68,13 @@ export class GeneralSettingsStore {
   readonly settingsLoaded = signal(false);
   readonly isSaving = signal(false);
   readonly hasUnsavedChanges = signal(false);
+  /**
+   * Notification flow lists (by audience) that could not be read again after a
+   * change: the settings bound to a flow may be old here, so «Guardar Cambios»
+   * waits until the list is read again (QUI-1196 r5 H3).
+   */
+  private readonly staleFlowAudiences = signal<ReadonlySet<string>>(new Set());
+  readonly flowsStale = computed(() => this.staleFlowAudiences().size > 0);
   readonly lastSaved = signal<Date | null>(null);
 
   readonly storeAppUrl = signal<string | null>(null);
@@ -294,7 +301,8 @@ export class GeneralSettingsStore {
       // no pasó la verificación (formato o único en la organización).
       disabled:
         (!this.hasUnsavedChanges() && !this.isSaving()) ||
-        this.generalSlugStatus() !== 'valid',
+        this.generalSlugStatus() !== 'valid' ||
+        this.flowsStale(),
     },
   ]);
 
@@ -435,6 +443,17 @@ export class GeneralSettingsStore {
       });
   }
 
+  /** A flows list (by audience) became stale or was read again (r5 H3). */
+  setFlowsStale(audience: string, stale: boolean): void {
+    this.staleFlowAudiences.update((set) => {
+      if (set.has(audience) === stale) return set;
+      const next = new Set(set);
+      if (stale) next.add(audience);
+      else next.delete(audience);
+      return next;
+    });
+  }
+
   /**
    * QUI-1196 · Un aviso de Notificaciones guardó por su cuenta un ajuste
    * (`<sección>.<campo>`, p. ej. `notifications.ap_due_soon_days`). Se copia
@@ -552,6 +571,12 @@ export class GeneralSettingsStore {
   readonly slugResetRequest = signal(0);
 
   async saveAllSettings(): Promise<void> {
+    if (this.flowsStale()) {
+      this.toastService.error(
+        'Vuelve a cargar los avisos de Notificaciones antes de guardar: lo que se ve puede estar desactualizado.',
+      );
+      return;
+    }
     this.isSaving.set(true);
 
     // Validación del GeneralSettingsForm (que embebe el sub-formulario de

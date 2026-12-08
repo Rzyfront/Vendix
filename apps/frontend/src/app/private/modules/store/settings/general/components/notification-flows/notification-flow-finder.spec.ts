@@ -122,6 +122,16 @@ describe('notification-flow-finder (QUI-1196 §6)', () => {
     ).toBe(true);
   });
 
+  it('does not count WhatsApp as active while the store is disconnected (r5 H13)', () => {
+    const on = flow({ channels: { in_app: false, email: false, whatsapp: true }, whatsapp_enabled: true });
+    expect(flowChannelActive(on, 'whatsapp', true)).toBe(true);
+    expect(flowChannelActive(on, 'whatsapp', false)).toBe(false);
+    expect(flowChannelActive(flow({ in_app: true }), 'in_app', false)).toBe(true);
+    expect(flowMatchesCriteria(on, { channel: 'whatsapp' }, false)).toBe(false);
+    expect(flowMatchesCriteria(on, { channel: 'whatsapp' }, true)).toBe(true);
+    expect(groupFlows(MODULES, [on], { channel: 'whatsapp' }, () => true, false)).toEqual([]);
+  });
+
   it('knows when there is something to clear', () => {
     expect(hasFlowCriteria({})).toBe(false);
     expect(hasFlowCriteria({ search: '   ' })).toBe(false);

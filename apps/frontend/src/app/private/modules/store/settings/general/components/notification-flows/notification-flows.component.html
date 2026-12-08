@@ -13,7 +13,8 @@
 
   @if (stale()) {
     <app-alert-banner variant="warning" icon="alert-triangle" heading="Puede que veas datos desactualizados">
-      No se pudo volver a leer la configuración después del último cambio.
+      No se pudo volver a leer la configuración después del último cambio. «Guardar Cambios» queda en espera hasta que
+      vuelvas a cargarla.
       <app-button bannerActions variant="outline" size="sm" (clicked)="reload()">
         <app-icon name="rotate-ccw" [size]="14" slot="icon" />
         Volver a cargar
@@ -173,6 +174,7 @@
                           </app-badge>
                         </app-tooltip>
                       }
+                      <div class="flex items-center gap-1.5" role="group" [attr.aria-label]="indicatorsSummary(flow)">
                       @if (flow.channels.in_app) {
                         <app-tooltip
                           [content]="inAppTooltip(flow)"
@@ -180,11 +182,9 @@
                           color="default"
                         >
                           <span
+                            aria-hidden="true"
                             class="inline-flex h-6 w-6 items-center justify-center rounded-md"
                             [class]="channelOn(flow, 'in_app') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
-                            [attr.aria-label]="inAppTooltip(flow)"
-                            role="img"
-                            tabindex="0"
                           >
                             <app-icon [name]="channelOn(flow, 'in_app') && audience() === 'admin' && silent(flow) ? 'bell-off' : 'bell'" [size]="13" />
                           </span>
@@ -197,11 +197,9 @@
                           color="default"
                         >
                           <span
+                            aria-hidden="true"
                             class="inline-flex h-6 w-6 items-center justify-center rounded-md"
                             [class]="channelOn(flow, 'email') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
-                            [attr.aria-label]="channelOn(flow, 'email') ? 'Correo activo' : 'Correo apagado'"
-                            role="img"
-                            tabindex="0"
                           >
                             <app-icon name="mail" [size]="13" />
                           </span>
@@ -214,11 +212,9 @@
                           color="default"
                         >
                           <span
+                            aria-hidden="true"
                             class="inline-flex h-6 w-6 items-center justify-center rounded-md"
                             [class]="channelOn(flow, 'whatsapp') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
-                            [attr.aria-label]="channelOn(flow, 'whatsapp') ? 'WhatsApp activo' : 'WhatsApp apagado'"
-                            role="img"
-                            tabindex="0"
                           >
                             <app-icon name="message-circle" [size]="13" />
                           </span>
@@ -227,15 +223,14 @@
                       @if (flow.lock) {
                         <app-tooltip [content]="flow.lock.reason" position="left" color="default">
                           <span
+                            aria-hidden="true"
                             class="inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary"
-                            role="img"
-                            tabindex="0"
-                            [attr.aria-label]="'No se puede apagar: ' + flow.lock.reason"
                           >
                             <app-icon name="lock" [size]="13" />
                           </span>
                         </app-tooltip>
                       }
+                      </div>
                       <app-toggle
                         [checked]="flow.enabled"
                         [disabled]="!active || !!flow.lock || isBusy(flow)"

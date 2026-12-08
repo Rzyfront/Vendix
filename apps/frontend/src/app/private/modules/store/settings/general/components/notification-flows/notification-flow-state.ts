@@ -136,6 +136,32 @@ export function mergeReloadedFlows(
   };
 }
 
+/**
+ * Flows whose save finished AFTER a list read started: that read may carry
+ * their old values, so it must not be applied to them (r5 H3). `savedAt`
+ * maps a flow key to the tick at which its save answer arrived; ticks and
+ * read starts share one monotonic counter.
+ */
+export function flowsSavedSince(
+  savedAt: ReadonlyMap<string, number>,
+  readStartedAt: number,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  savedAt.forEach((tick, key) => {
+    if (tick > readStartedAt) keys.add(key);
+  });
+  return keys;
+}
+
+/** Keys a reloaded list must not overwrite: still saving, or saved since the read began. */
+export function protectedFlowKeys(
+  saving: ReadonlySet<string>,
+  savedAt: ReadonlyMap<string, number>,
+  readStartedAt: number,
+): ReadonlySet<string> {
+  return new Set([...saving, ...flowsSavedSince(savedAt, readStartedAt)]);
+}
+
 export type NotificationFlowBulkActionKey =
   | 'enable'
   | 'disable'
