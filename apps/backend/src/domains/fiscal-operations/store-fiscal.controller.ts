@@ -102,7 +102,6 @@ export class StoreFiscalController {
     );
   }
 
-
   @Get('history')
   @Permissions('store:fiscal:history:read')
   async listHistory(@Query() query: FiscalHistoryQueryDto) {

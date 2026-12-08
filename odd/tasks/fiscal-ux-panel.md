@@ -1,7 +1,7 @@
 # fiscal-ux-panel — panel principal sin indicadores invasivos, dashboard fiscal priorizado e Identidad fiscal que carga bien
 
 Rama `feat/fiscal-ux-panel` (desde `origin/develop`). Entrega: commits locales por fase; push/PR los hace la orquestadora.
-Runner (siempre con `~/.openclaw/workspace/scripts/heavy-lock.sh run -- …`, un spec por invocación): frontend `cd apps/frontend && npx ng test --include <spec> --watch=false --browsers=ChromeHeadless`; backend `cd apps/backend && npx jest -c jest.isolated.config.js --runInBand <spec>`. Compilación acotada: `npx tsc -p apps/frontend/tsconfig.app.json --noEmit`.
+Runner (siempre con `~/.openclaw/workspace/scripts/heavy-lock.sh run -- …`, un spec por invocación): frontend `cd apps/frontend && npx ng test --include <spec> --watch=false --browsers=ChromeHeadless`; backend `cd apps/backend && npx jest -c jest.isolated.config.js --runInBand <spec>`. Compilación acotada: `npx ngc -p` sobre un tsconfig de app con `noEmit` (en `apps/frontend/tmp/`, ignorado) — incluye chequeo de templates.
 
 ## Specs
 
@@ -40,12 +40,12 @@ Runner (siempre con `~/.openclaw/workspace/scripts/heavy-lock.sh run -- …`, un
 
 | ID | Specs | Ruta | Estado | Commit |
 |----|-------|------|--------|--------|
-| P0 | plan | inline | hecho | (este commit) |
-| P1 | S1, S2 | inline | pendiente | |
-| P2 | S3, S4 | inline | pendiente | |
-| P3 | S5 | inline | pendiente | |
-| P4 | S6 | inline | pendiente | |
-| P5 | S1-S6 verificación final + tsc acotado | inline | pendiente | |
+| P0 | plan | inline | hecho | 83e3793de |
+| P1 | S1, S2 | inline | hecho | 2a095d610 |
+| P2 | S3, S4 | inline | hecho | d7af7974b |
+| P3 | S5 | inline | hecho (RED→GREEN) | 1843ec207 |
+| P4 | S6 | inline | hecho | 74a5a6ebe |
+| P5 | S1-S6 verificación final + ngc acotado | inline | hecho | (commit de cierre) |
 
 Ruta inline: ninguna fase tiene escritor paralelo independiente de varios minutos con superficie disjunta que lo justifique; sopus cargado, sin delegación.
 
@@ -55,3 +55,10 @@ Risk: item 3 (se retiran endpoints HTTP `flow-state`; único consumidor era la s
 
 - L1 (2026-12-08, pedido literal): ver `/Users/rzy/.openclaw/tmp/encargos/fiscal-ux/TICKET.md` (secciones 1, 2 y 3, citadas en S1-S6).
 - L2: exploración hecha; causa raíz de S5 identificada (arriba). D1-D4 tomadas.
+- L3 (P1): la altura del banner se fija con `[style.height.px]` (36 px, no rem): con letra grande del navegador sigue en 30-40 px. Hallazgo ajeno: `organization/orders/orders-list.component.ts:39` importa su CSS como global y fuerza `flex-wrap`/`fit-content` en todo `.flex.gap-2.items-center` de la app; el banner evita esa combinación. Seguimiento sugerido: encapsular ese CSS.
+- L4 (P2): `FiscalFlowDashboardComponent` pasa a `FiscalDashboardComponent` (`app-fiscal-dashboard`). Se retiran `getFlowState`, tipos `FiscalFlow*` y los 3 endpoints `GET …/fiscal/flow-state`; `FiscalFlowStateService` + `FiscalFlowStateQueryDto` se conservan (Vexi). Specs de controladores ajustados por el parámetro de constructor retirado.
+- L5 (P3): RED observado ejecutando el spec nuevo contra el componente de HEAD (chips vacíos, buscador ofreciendo lo guardado, «13»/«R-99-PJ» sin normalizar); GREEN 21/21.
+- L6 (P4): modo `sectioned` opcional en `LegalDataFormComponent` (los asistentes de activación no cambian). Tras guardar, el panel relee `fiscal_data` (GET) y la pantalla queda con lo almacenado. Las etiquetas de chips ya no repiten el código («R-99-PN - …»).
+- L7 (P5, verificación): búsqueda de código muerto sin restos en `apps/frontend`, `apps/mobile`, `libs` (solo aserciones negativas del spec); backend solo conserva el servicio de Vexi. Regla escrita en `AGENTS.md:25` y `skills/vendix-ui-ux/SKILL.md:66`. `ngc` acotado: 0 errores (advertencias previas ajenas). Specs: fiscal-setup-banner 9/9, fiscal-dashboard 9/9, fiscal-operations 15/15, legal-data-form 21/21, fiscal-identity-panel 12/12, backend store-fiscal.controller 13/13, fiscal-tax-position.controller 5/5. `fiscal-controllers.guards.spec.ts` no arranca en esta máquina: falta `nodemailer` en el node_modules compartido (ambiental, ajeno al cambio; lo cubre CI). Playwright MCP no disponible en la sesión (no hay `npx` en PATH del servidor MCP): sin verificación visual contra el vhost.
+
+Risk: item 3 (se retiran endpoints HTTP `flow-state`, sin consumidores restantes: frontend y móvil verificados) y área fiscal (alto riesgo del repo; marcar para RDD/revisión).

@@ -111,7 +111,6 @@ export class OrganizationFiscalController {
     );
   }
 
-
   @Get('history')
   @Permissions('organization:fiscal:history:read')
   async listHistory(@Query() query: FiscalHistoryQueryDto) {
