@@ -53,10 +53,10 @@ Citas literales del brief de F2/F3 (`BRIEF-F2F3.md`) y del ticket (`ticket-pagos
 
 | ID | S# | Ruta | Estado | Commit / evidencia |
 |---|---|---|---|---|
-| T1 | S7 | delegado (escritor backend, paralelo con T2): servicio + endpoint de reversión, códigos de error, specs | hecho (13 tests) | |
-| T1b | S3 | inline: endpoint de cuentas destino para el filtro (E10) | hecho | |
-| T2 | S1-S6, S8, S9 | inline (orquestador): panel UI `payments`, rutas, menú, servicio HTTP, pestañas, detalle, bandeja, export | hecho, specs en curso | |
-| T3 | todos | revisión ciega ≥95 sin P0/P1 (proceso nuevo, Opus) | pendiente | |
+| T1 | S7 | delegado (escritor backend, paralelo con T2): servicio + endpoint de reversión, códigos de error, specs | hecho | `6ac5f5ed8` (+ correcciones de R1-R3); revert 19/19, controlador 3/3 |
+| T1b | S3 | inline: endpoint de cuentas destino para el filtro (E10) | hecho | `6ac5f5ed8`; lookup 3/3 |
+| T2 | S1-S6, S8, S9 | inline (orquestador): panel UI `payments`, rutas, menú, servicio HTTP, pestañas, detalle, bandeja, export | hecho | `a0841d40e`..`eeee92b42`; frontend AOT 55/55, query 19/19 |
+| T3 | todos | revisión ciega ≥95 sin P0/P1 (proceso nuevo, Opus) | hecho | R1 82, R2 91, R3 95, R4 96, R5 95 PASS sobre `eeee92b42` |
 
 Ruta: T1 y T2 son unidades independientes con superficies disjuntas (backend `payment-validation/` vs `apps/frontend` + config de panel), cada una de varios archivos y más de 100 líneas, lanzadas juntas (Writer trigger a).
 
@@ -88,3 +88,4 @@ Ruta: T1 y T2 son unidades independientes con superficies disjuntas (backend `pa
   - P3-3: la confirmación de «fuera de lo esperado» no detalla `warnings`.
   - P3-4: el texto de «Revertir validación» no cambia cuando el pago ya está anulado.
 - L9 (2026-12-08): el PR1 se mergeó a develop (#1788, punta `16d0e094`). La rama se rebasa con `--onto origin/develop d66d5d1c1` sin conflictos. El último commit del PR1 separa las confirmaciones: `acknowledge_untrusted` (no confiable o leído a medias) y `acknowledge_warnings` (fuera de ventana o cuenta no configurada), con la lista en `details.pending_acknowledgements`. La UI lo adopta: una sola confirmación que nombra cada riesgo pendiente y un reintento con las banderas que correspondan; si aparece un riesgo nuevo entre medio, pregunta de nuevo y conserva lo confirmado. Tests sobre develop: backend 19 + 19 + 3 + 3, frontend AOT 55/55. Como toca el flujo de validar tras el PASS, se pasa la R5.
+- L10 (2026-12-08): revisión ciega R5 sobre develop (`eeee92b42`): 95/100 PASS sin P0/P1/P2. Se actualiza la tabla de tareas (P3-9). Quedan como notas para después del merge: P3-1 (error de descarga como Blob), P3-2 (filtro por intersección), P3-3 (insignia combinada no confiable + sin leer), P3-4 (`refLabel` usa el id del pago), P3-5 (texto de revertir con pago anulado), P3-6 (textos en inglés de `cancelPayment` en una carrera), P3-7 (URL firmada del comprobante vence), P3-8 (tercera confirmación sin texto propio).
