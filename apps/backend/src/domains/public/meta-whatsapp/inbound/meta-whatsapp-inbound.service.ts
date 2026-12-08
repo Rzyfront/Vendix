@@ -21,7 +21,9 @@ import {
 import { normalizeWaTemplateStatus } from '../../../store/customers/crm/templates/whatsapp-templates';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  NOTIFICATION_FLOW_WHATSAPP_RESTORED,
   type NotificationFlowWhatsappDegradedEvent,
+  type NotificationFlowWhatsappRestoredEvent,
 } from '../../../store/notifications/flows/notification-flow-attention.events';
 
 const PROVIDER = 'meta_cloud';
@@ -521,32 +523,37 @@ export class MetaWhatsappInboundService {
         store_id: channel.store_id,
         social_channel_id: channel.id,
       };
+      // QUI-1196 (D70): the status each template had BEFORE this update tells
+      // a template that stops being approved (degrades its flows) from one
+      // still in review (skipped silently, as before) and from one approved
+      // again (its flows come back on their own).
+      let previous: { id: number; status: string }[] = [];
       let count = 0;
-      let matchedBy: Prisma.crm_message_templatesWhereInput = { ...scope, meta_template_id: metaId };
       if (metaId) {
-        count = (
-          await this.prisma.crm_message_templates.updateMany({
-            where: { ...scope, meta_template_id: metaId },
-            data,
-          })
-        ).count;
+        const where = { ...scope, meta_template_id: metaId };
+        previous = await this.templateStatuses(where);
+        count = (await this.prisma.crm_message_templates.updateMany({ where, data })).count;
       }
       if (count === 0 && typeof name === 'string' && typeof language === 'string') {
         // A local draft never sent to Meta only shares the name: keep it.
         // (`submit` stamps `submitted_at` before calling Meta, so a submit
         // still waiting for Meta's answer does match.)
-        matchedBy = { ...scope, name, language, NOT: { status: 'DRAFT', submitted_at: null } };
+        const where: Prisma.crm_message_templatesWhereInput = {
+          ...scope,
+          name,
+          language,
+          NOT: { status: 'DRAFT', submitted_at: null },
+        };
+        previous = await this.templateStatuses(where);
         count = (
           await this.prisma.crm_message_templates.updateMany({
-            where: matchedBy,
+            where,
             data: { ...data, ...(metaId && { meta_template_id: metaId }) },
           })
         ).count;
       }
       matched += count;
-      if (count > 0 && status !== 'APPROVED') {
-        await this.announceTemplateNotApproved(channel.store_id, matchedBy);
-      }
+      if (count > 0) this.announceTemplateStatus(channel.store_id, status, previous);
     }
     if (!matched) {
       this.logger.debug(
@@ -556,30 +563,49 @@ export class MetaWhatsappInboundService {
     return { handled: true };
   }
 
-  /**
-   * QUI-1196 (S1.9): customer flows sending these templates stop WhatsApp and
-   * go to «Requiere atención». Best effort: the status update itself stands.
-   */
-  private async announceTemplateNotApproved(
-    store_id: number,
+  private async templateStatuses(
     where: Prisma.crm_message_templatesWhereInput,
-  ): Promise<void> {
+  ): Promise<{ id: number; status: string }[]> {
     try {
-      const templates = await this.prisma.crm_message_templates.findMany({
+      return await this.prisma.crm_message_templates.findMany({
         where,
-        select: { id: true },
+        select: { id: true, status: true },
       });
-      if (!templates.length) return;
-      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+    } catch (error) {
+      this.logger.warn(`Template statuses not read: ${(error as Error)?.message}`);
+      return [];
+    }
+  }
+
+  /**
+   * QUI-1196 (S1.9, D70): a template that WAS approved and stops being
+   * approved sends its customer flows to «Requiere atención»; one approved
+   * again clears that attention. A template that was never approved changes
+   * nothing: sending skips it silently, as before. Best effort: the status
+   * update itself stands.
+   */
+  private announceTemplateStatus(
+    store_id: number,
+    status: string,
+    previous: { id: number; status: string }[],
+  ): void {
+    if (status === 'APPROVED') {
+      const template_ids = previous.filter((row) => row.status !== 'APPROVED').map((row) => row.id);
+      if (!template_ids.length) return;
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
         store_id,
         reason: 'template_not_approved',
-        template_ids: templates.map((template) => template.id),
-      } satisfies NotificationFlowWhatsappDegradedEvent);
-    } catch (error) {
-      this.logger.warn(
-        `Flows of store ${store_id} not flagged after a template status change: ${(error as Error)?.message}`,
-      );
+        template_ids,
+      } satisfies NotificationFlowWhatsappRestoredEvent);
+      return;
     }
+    const template_ids = previous.filter((row) => row.status === 'APPROVED').map((row) => row.id);
+    if (!template_ids.length) return;
+    this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+      store_id,
+      reason: 'template_not_approved',
+      template_ids,
+    } satisfies NotificationFlowWhatsappDegradedEvent);
   }
 
   /**

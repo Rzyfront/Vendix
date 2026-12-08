@@ -22,7 +22,9 @@ import {
 import { buildWhatsappDisconnectData } from './whatsapp-channel-disconnect';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  NOTIFICATION_FLOW_WHATSAPP_RESTORED,
   type NotificationFlowWhatsappDegradedEvent,
+  type NotificationFlowWhatsappRestoredEvent,
 } from '../../notifications/flows/notification-flow-attention.events';
 
 interface MetaTokenResponse {
@@ -272,6 +274,7 @@ export class MetaWhatsappEmbeddedSignupService {
         },
       });
     }
+    if (data.status === 'connected') this.announceReconnected(store_id);
 
     return this.getWhatsappChannel();
   }
@@ -356,6 +359,9 @@ export class MetaWhatsappEmbeddedSignupService {
         metadata: { ...metadata, registration } as Prisma.InputJsonValue,
       },
     });
+    if (registration.status === 'registered' && existing.status !== 'connected') {
+      this.announceReconnected(this.requireStoreId());
+    }
 
     return this.getWhatsappChannel();
   }
@@ -388,6 +394,18 @@ export class MetaWhatsappEmbeddedSignupService {
     }
 
     return this.getWhatsappChannel();
+  }
+
+  /**
+   * QUI-1196 (D70): the number is connected again, so the customer flows
+   * marked «Requiere atención» for the disconnection send WhatsApp again on
+   * their own, as before the notice flows existed.
+   */
+  private announceReconnected(store_id: number): void {
+    this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
+      store_id,
+      reason: 'whatsapp_disconnected',
+    } satisfies NotificationFlowWhatsappRestoredEvent);
   }
 
   private requireStoreId(): number {

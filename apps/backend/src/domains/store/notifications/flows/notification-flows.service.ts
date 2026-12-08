@@ -322,7 +322,7 @@ export class NotificationFlowsService {
         ? await this.resolveWhatsapp(store_id, flow, binding, dto)
         : null;
     if (whatsapp) {
-      // A person reviewed WhatsApp: «Requiere atención» is cleared (D9, D37).
+      // A person reviewed WhatsApp: «Requiere atención» is cleared (D37, D70).
       changes.whatsapp_enabled = whatsapp.enabled;
       changes.needs_attention = false;
       changes.attention_reason = null;

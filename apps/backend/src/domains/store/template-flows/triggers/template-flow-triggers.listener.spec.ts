@@ -149,7 +149,7 @@ function build(opts: {
   dispatch.registerSender(sender);
   const redis: any = { get: jest.fn(async () => null), set: jest.fn(async () => 'OK') };
   const policy = new NotificationFlowPolicyService(globalPrisma, redis);
-  const customerFlows = new CustomerFlowSenderService(policy, dispatch, globalPrisma, { emit: jest.fn() } as any);
+  const customerFlows = new CustomerFlowSenderService(policy, dispatch, globalPrisma);
   const listener = new TemplateFlowTriggersListener(globalPrisma, dispatch, customerFlows);
   return { listener, sendEmail, globalPrisma };
 }

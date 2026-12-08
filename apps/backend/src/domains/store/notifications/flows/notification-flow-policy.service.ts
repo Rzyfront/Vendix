@@ -113,7 +113,7 @@ const BINDING_PATHS: readonly string[] = [
  * - `whatsapp_enabled`: on unless the store switched it off; whether a
  *   message goes out is still decided by its `template_assignments` row, as
  *   today. A flow that needs attention sends no WhatsApp until a person
- *   reviews it (D9).
+ *   reviews it or its cause goes away (D70).
  * A locked flow can never be switched off nor lose its bell; a locked
  * customer flow never loses its email either (S1.13).
  */

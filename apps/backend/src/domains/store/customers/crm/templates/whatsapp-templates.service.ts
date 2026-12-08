@@ -11,7 +11,9 @@ import { sanitizeUploadFileName } from '../../../data-collection/utils/file-name
 import { resolveCrmViewer } from '../shared/crm-access';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  NOTIFICATION_FLOW_WHATSAPP_RESTORED,
   type NotificationFlowWhatsappDegradedEvent,
+  type NotificationFlowWhatsappRestoredEvent,
 } from '../../../notifications/flows/notification-flow-attention.events';
 import {
   SaveWhatsappTemplateDto,
@@ -363,6 +365,8 @@ export class WhatsappTemplatesService {
     let conflicts = 0;
     /** Approved before this sync and not anymore (QUI-1196, S1.9). */
     const noLongerApproved: number[] = [];
+    /** Not approved before this sync and approved now: their flows come back (D70). */
+    const approvedAgain: number[] = [];
 
     for (const item of remote) {
       if (!item?.name || !item.language) continue;
@@ -391,6 +395,7 @@ export class WhatsappTemplatesService {
         });
         updated++;
         if (local.status === 'APPROVED' && status !== 'APPROVED') noLongerApproved.push(local.id);
+        if (local.status !== 'APPROVED' && status === 'APPROVED') approvedAgain.push(local.id);
       } else {
         try {
           await this.prisma.crm_message_templates.create({
@@ -451,6 +456,13 @@ export class WhatsappTemplatesService {
         reason: 'template_not_approved',
         template_ids: noLongerApproved,
       } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
+    if (approvedAgain.length) {
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
+        store_id: viewer.store_id,
+        reason: 'template_not_approved',
+        template_ids: approvedAgain,
+      } satisfies NotificationFlowWhatsappRestoredEvent);
     }
     return { created, updated, conflicts, disabled };
   }

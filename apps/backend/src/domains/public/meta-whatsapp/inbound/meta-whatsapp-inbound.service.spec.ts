@@ -1166,7 +1166,7 @@ describe('MetaWhatsappInboundService', () => {
         ]);
         prisma.crm_message_templates = {
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-          findMany: jest.fn().mockResolvedValue([{ id: 31 }]),
+          findMany: jest.fn().mockResolvedValue([{ id: 31, status: 'APPROVED' }]),
         };
         return { ...ctx, templates: prisma.crm_message_templates };
       }
@@ -1262,7 +1262,7 @@ describe('MetaWhatsappInboundService', () => {
 
         expect(templates.findMany).toHaveBeenCalledWith({
           where: { store_id: 10, social_channel_id: 5, meta_template_id: '1234567890' },
-          select: { id: true },
+          select: { id: true, status: true },
         });
         expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
           store_id: 10,
@@ -1271,12 +1271,36 @@ describe('MetaWhatsappInboundService', () => {
         });
       });
 
-      it('QUI-1196: an approval does not touch the flows (a person reviews them)', async () => {
-        const { service, templates, eventEmitter } = withTemplates({ ...rejected, event: 'APPROVED', reason: 'NONE' });
+      // QUI-1196 r2 H2 (D70): only a template that WAS approved degrades.
+      it('QUI-1196: a template that was never approved (still in review) does not touch the flows', async () => {
+        const { service, templates, eventEmitter } = withTemplates({ ...rejected, event: 'PENDING', reason: 'NONE' });
+        templates.findMany.mockResolvedValue([{ id: 31, status: 'PENDING' }]);
 
         await service.processEvent(99, defaults);
 
-        expect(templates.findMany).not.toHaveBeenCalled();
+        expect(templates.updateMany).toHaveBeenCalledTimes(1);
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+      });
+
+      it('QUI-1196: a template approved again brings its flows back on their own', async () => {
+        const { service, templates, eventEmitter } = withTemplates({ ...rejected, event: 'APPROVED', reason: 'NONE' });
+        templates.findMany.mockResolvedValue([{ id: 31, status: 'PAUSED' }]);
+
+        await service.processEvent(99, defaults);
+
+        expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+          store_id: 10,
+          reason: 'template_not_approved',
+          template_ids: [31],
+        });
+        expect(eventEmitter.emit).not.toHaveBeenCalledWith('notification_flows.whatsapp_degraded', expect.anything());
+      });
+
+      it('QUI-1196: an approval of an already approved template changes nothing', async () => {
+        const { service, eventEmitter } = withTemplates({ ...rejected, event: 'APPROVED', reason: 'NONE' });
+
+        await service.processEvent(99, defaults);
+
         expect(eventEmitter.emit).not.toHaveBeenCalled();
       });
 

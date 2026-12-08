@@ -668,6 +668,26 @@ describe('WhatsappTemplatesService', () => {
       });
     });
 
+    // QUI-1196 r2 H2 (D70): approved again → the flows come back on their own.
+    it('QUI-1196: templates approved again bring their flows back', async () => {
+      const { service, templates, graph, eventEmitter } = setup();
+      templates.findMany.mockResolvedValue([
+        { id: 2, name: 'pausada', language: 'es', status: 'PAUSED', meta_template_id: 'm2' },
+        { id: 3, name: 'sigue', language: 'es', status: 'APPROVED', meta_template_id: 'm3' },
+      ]);
+      graph.list.mockResolvedValue([
+        { id: 'm2', name: 'pausada', language: 'es', category: 'UTILITY', status: 'APPROVED', components: [] },
+        { id: 'm3', name: 'sigue', language: 'es', category: 'UTILITY', status: 'APPROVED', components: [] },
+      ]);
+      await asStore(() => service.sync());
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+        store_id: STORE,
+        reason: 'template_not_approved',
+        template_ids: [2],
+      });
+    });
+
     it('QUI-1196: a sync without lost approvals announces nothing', async () => {
       const { service, templates, graph, eventEmitter } = setup();
       templates.findMany.mockResolvedValue([

@@ -133,6 +133,24 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
     );
   });
 
+  it('QUI-1196: connecting the number brings back the flows marked for the disconnection', async () => {
+    const create = jest.fn();
+    const { service, eventEmitter } = createService({ create, findFirst: jest.fn().mockResolvedValue(null) });
+    mockGraph({
+      'oauth/access_token': tokenOk,
+      '/waba-1/subscribed_apps': subscribeOk,
+      '/phone-1/register': registerOk,
+    });
+
+    await run(() => service.completeEmbeddedSignup(fullDto));
+
+    expect(create.mock.calls[0][0].data.status).toBe('connected');
+    expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+      store_id: expect.any(Number),
+      reason: 'whatsapp_disconnected',
+    });
+  });
+
   it('registers the number with a random 6 digit PIN stored encrypted', async () => {
     const create = jest.fn();
     const findFirst = jest.fn().mockResolvedValue(null);
@@ -375,6 +393,30 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
         ...extra,
       };
     }
+
+    // QUI-1196 r2 H2 (D70): the number is back → flows marked for the
+    // disconnection send WhatsApp again on their own.
+    it('QUI-1196: a channel in error that registers now brings the flows back', async () => {
+      const updateMany = jest.fn();
+      const base = createService();
+      const channel = channelWith(base.encryption, {
+        status: 'error',
+        metadata: { registration: { status: 'failed' } },
+      });
+      const { service, eventEmitter } = createService({
+        updateMany,
+        findFirst: jest.fn().mockResolvedValue(channel),
+      });
+      mockGraph({ '/phone-1/register': registerOk });
+
+      await run(() => service.retryWhatsappRegistration());
+
+      expect(updateMany.mock.calls[0][0].data.status).toBe('connected');
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+        store_id: expect.any(Number),
+        reason: 'whatsapp_disconnected',
+      });
+    });
 
     it('registers a connected channel that was never registered', async () => {
       const updateMany = jest.fn();

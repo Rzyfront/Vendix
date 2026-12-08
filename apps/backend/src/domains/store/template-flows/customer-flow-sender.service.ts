@@ -1,5 +1,4 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
   customerFlowTemplateScope,
@@ -9,11 +8,7 @@ import {
   NotificationFlowPolicyService,
   type EffectiveNotificationFlow,
 } from '../notifications/flows/notification-flow-policy.service';
-import {
-  NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
-  type NotificationFlowAttentionReason,
-  type NotificationFlowWhatsappDegradedEvent,
-} from '../notifications/flows/notification-flow-attention.events';
+import type { NotificationFlowAttentionReason } from '../notifications/flows/notification-flow-attention.events';
 import type {
   NotificationFlowDefinition,
   NotificationFlowTemplateBinding,
@@ -89,7 +84,6 @@ export class CustomerFlowSenderService {
     private readonly policy: NotificationFlowPolicyService,
     private readonly dispatch: TemplateDispatchService,
     private readonly prisma: GlobalPrismaService,
-    private readonly events: EventEmitter2,
   ) {}
 
   async send(request: CustomerFlowSendRequest): Promise<CustomerFlowSendResult> {
@@ -202,15 +196,12 @@ export class CustomerFlowSenderService {
       });
       if (!assignment) return null;
 
+      // Skipped silently, as before (D70): a template still in review or a
+      // number briefly offline must not switch the flow off. «Requiere
+      // atención» comes from the template status change (webhook, sync) and
+      // the disconnection itself, which know the template WAS approved.
       const problem = await this.whatsappProblem(request.storeId, assignment.template_id);
-      if (problem) {
-        this.events.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
-          store_id: request.storeId,
-          reason: problem,
-          flow_keys: [request.flow_key],
-        } satisfies NotificationFlowWhatsappDegradedEvent);
-        return { sent: false, channel: 'whatsapp', reason: problem };
-      }
+      if (problem) return { sent: false, channel: 'whatsapp', reason: problem };
 
       return await this.dispatch.dispatch({
         storeId: request.storeId,

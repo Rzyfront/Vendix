@@ -222,4 +222,53 @@ describe('NotificationFlowAttentionListener', () => {
       listener.handle({ store_id: STORE, reason: 'whatsapp_disconnected', flow_keys: ['order_created'] }),
     ).resolves.toBeUndefined();
   });
+
+  // QUI-1196 r2 H2 (D70): the cause goes away → WhatsApp comes back on its own.
+  describe('restore', () => {
+    it('al reconectar el número limpia la atención por desconexión, y solo esa', async () => {
+      const { listener, prisma, policy, notifications } = build();
+      prisma.store_notification_flows.updateMany.mockResolvedValueOnce({ count: 2 });
+      await listener.restore({ store_id: STORE, reason: 'whatsapp_disconnected' });
+      expect(prisma.store_notification_flows.updateMany).toHaveBeenCalledWith({
+        where: { store_id: STORE, needs_attention: true, attention_reason: 'whatsapp_disconnected' },
+        data: { needs_attention: false, attention_reason: null, attention_since: null },
+      });
+      expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+      expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    });
+
+    it('al reaprobarse una plantilla limpia solo los flujos que la usan', async () => {
+      const { listener, prisma, policy } = build({
+        assignments: [
+          { scope: 'order_event', scope_ref: 'created', template_id: 21 },
+          { scope: 'order_event', scope_ref: 'paid', template_id: 99 },
+        ],
+      });
+      prisma.store_notification_flows.updateMany.mockResolvedValueOnce({ count: 1 });
+      await listener.restore({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+      expect(prisma.store_notification_flows.updateMany).toHaveBeenCalledWith({
+        where: {
+          store_id: STORE,
+          needs_attention: true,
+          attention_reason: 'template_not_approved',
+          flow_key: { in: ['order_created'] },
+        },
+        data: { needs_attention: false, attention_reason: null, attention_since: null },
+      });
+      expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+    });
+
+    it('sin flujos marcados no invalida nada', async () => {
+      const { listener, prisma, policy } = build();
+      prisma.store_notification_flows.updateMany.mockResolvedValueOnce({ count: 0 });
+      await listener.restore({ store_id: STORE, reason: 'whatsapp_disconnected' });
+      expect(policy.invalidate).not.toHaveBeenCalled();
+    });
+
+    it('plantilla reaprobada que ningún flujo usa: no toca nada', async () => {
+      const { listener, prisma } = build({ assignments: [] });
+      await listener.restore({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+      expect(prisma.store_notification_flows.updateMany).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -9,8 +9,10 @@ import {
 import { NotificationFlowPolicyService } from './notification-flow-policy.service';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  NOTIFICATION_FLOW_WHATSAPP_RESTORED,
   type NotificationFlowAttentionReason,
   type NotificationFlowWhatsappDegradedEvent,
+  type NotificationFlowWhatsappRestoredEvent,
 } from './notification-flow-attention.events';
 
 /** Screen where the store reviews its flows, open on «Notificaciones a clientes» (WhatsApp). */
@@ -29,9 +31,10 @@ const REASON_TEXT: Record<NotificationFlowAttentionReason, string> = {
  * flow stops working, marks the flow (`needs_attention`, reason, since) so
  * the gate stops its WhatsApp, and tells the administrators with one
  * `notification_flow_attention` notice. A flow already marked for the same
- * reason is not marked or announced again. Email is never touched, and the
- * flow does not come back on its own when the template is approved again or
- * the number reconnects: a person reviews it (D9).
+ * reason is not marked or announced again. Email is never touched. When the
+ * cause goes away (the template is approved again or the number reconnects)
+ * the attention of that same reason is cleared and WhatsApp comes back on its
+ * own, as it did before the notice flows existed (D70, supersedes D9).
  */
 @Injectable()
 export class NotificationFlowAttentionListener {
@@ -58,6 +61,47 @@ export class NotificationFlowAttentionListener {
     } catch (error) {
       this.logger.error(
         `Attention of store ${event.store_id} (${event.reason}) not recorded: ${(error as Error)?.message ?? error}`,
+      );
+    }
+  }
+
+  @OnEvent(NOTIFICATION_FLOW_WHATSAPP_RESTORED, { async: true })
+  async restore(event: NotificationFlowWhatsappRestoredEvent): Promise<void> {
+    if (!event?.store_id) return;
+    try {
+      let flow_keys: string[] | null = null;
+      if (event.reason === 'template_not_approved') {
+        if (!event.template_ids?.length) return;
+        const assignments = await this.prisma.template_assignments.findMany({
+          where: {
+            store_id: event.store_id,
+            channel: 'whatsapp',
+            template_id: { in: event.template_ids },
+          },
+          select: { scope: true, scope_ref: true },
+        });
+        flow_keys = [
+          ...new Set(
+            assignments.flatMap(
+              ({ scope, scope_ref }) => findCustomerFlowByTemplateScope(scope, scope_ref)?.key ?? [],
+            ),
+          ),
+        ];
+        if (!flow_keys.length) return;
+      }
+      const { count } = await this.prisma.store_notification_flows.updateMany({
+        where: {
+          store_id: event.store_id,
+          needs_attention: true,
+          attention_reason: event.reason,
+          ...(flow_keys && { flow_key: { in: flow_keys } }),
+        },
+        data: { needs_attention: false, attention_reason: null, attention_since: null },
+      });
+      if (count > 0) await this.policy.invalidate(event.store_id);
+    } catch (error) {
+      this.logger.error(
+        `Attention of store ${event.store_id} (${event.reason}) not cleared: ${(error as Error)?.message ?? error}`,
       );
     }
   }
