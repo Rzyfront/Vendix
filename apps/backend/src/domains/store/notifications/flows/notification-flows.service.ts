@@ -484,10 +484,21 @@ export class NotificationFlowsService {
         flows: broken.map((other) => other.name),
       });
     }
-    await this.prisma.crm_message_templates.updateMany({
-      where: { id: dto.template_id, store_id },
+    // Only over the bindings read above (r5 H16): a change saved meanwhile by
+    // someone else was not checked against the other flows, so it wins and
+    // this one is refused instead of overwriting it.
+    const { count } = await this.prisma.crm_message_templates.updateMany({
+      where: {
+        id: dto.template_id,
+        store_id,
+        variable_bindings:
+          template.variable_bindings === null
+            ? { equals: Prisma.DbNull }
+            : { equals: template.variable_bindings as Prisma.InputJsonValue },
+      },
       data: { variable_bindings: bindings as unknown as Prisma.InputJsonValue },
     });
+    if (count === 0) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_VARIABLES_CHANGED);
     this.events.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
       store_id,
       reason: 'template_variables_unassigned',

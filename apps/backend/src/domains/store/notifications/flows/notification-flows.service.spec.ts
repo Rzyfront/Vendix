@@ -849,13 +849,23 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       enabled,
     });
 
+    it('si otra persona cambió las variables mientras tanto, no las pisa (r5 H16)', async () => {
+      storePrisma.template_assignments.findMany.mockResolvedValue([assigned(30, false)]);
+      storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
+      storePrisma.crm_message_templates.updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': WA_FLOW_TOKEN() } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_VARIABLES_CHANGED'));
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
     it('asigna un dato del flujo a una variable de su plantilla, en la plantilla de la tienda', async () => {
       storePrisma.template_assignments.findMany.mockResolvedValue([assigned(30, false)]);
       storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
       const token = WA_FLOW_TOKEN();
       await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': token } });
       expect(storePrisma.crm_message_templates.updateMany).toHaveBeenCalledWith({
-        where: { id: 30, store_id: STORE },
+        where: { id: 30, store_id: STORE, variable_bindings: { equals: TWO_VARS.variable_bindings } },
         data: { variable_bindings: { header: '', body: ['customer.first_name', token], buttons: [] } },
       });
       // Flows waiting for missing variables are checked again.
