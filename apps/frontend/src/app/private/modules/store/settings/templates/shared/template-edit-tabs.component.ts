@@ -41,7 +41,7 @@ let nextTabsId = 0;
       <div
         role="tabpanel"
         tabindex="0"
-        class="focus-visible:outline-none"
+        class="focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         [class]="panelClass()"
         [id]="panelId"
         [attr.aria-labelledby]="activeTabId()"

@@ -80,6 +80,11 @@ describe('TemplateEditTabsComponent (QUI-1199 P15)', () => {
     expect(panel().textContent).toContain('Contenido de design');
   });
 
+  it('H25 · el panel enfocable por teclado muestra un contorno visible', () => {
+    expect(panel().classList).not.toContain('focus-visible:outline-none');
+    expect(panel().classList).toContain('focus-visible:outline-2');
+  });
+
   it('las flechas recorren las pestañas en círculo, Inicio y Fin van a los extremos, y el foco las sigue', async () => {
     tabs()[0].focus();
     await press('ArrowRight');
