@@ -1,4 +1,4 @@
-import { isServedLine, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './served-line.util';
+import { isServedLine, removeBlockedReason, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './served-line.util';
 
 /** Evaluates the database filter on one line with Prisma's semantics for the operators it uses. */
 function matchesWhere(line: ServedLineCandidate): boolean {
@@ -42,5 +42,14 @@ describe('served-line.util (D9: una sola regla de «lo servido»)', () => {
       'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
     );
     expect(servedLineReason({ product_name: 'Sopa', delivered_at: null })).toContain('Sopa ya se envió a cocina');
+  });
+
+  it('quitar: cada hecho con su motivo; una línea viva sin enviar ni producir se puede quitar', () => {
+    expect(removeBlockedReason(base, false)).toBeNull();
+    expect(removeBlockedReason({ ...base, cancelled_at: when }, false)).toBe('Gaseosa se canceló: no se cobra y queda como registro.');
+    expect(removeBlockedReason({ ...base, delivered_at: when }, false)).toBe('Gaseosa ya se entregó al cliente; no se puede quitar de la cuenta.');
+    // A KDS row, even a cancelled one, keeps the ticket history.
+    expect(removeBlockedReason({ ...base, kitchen_ticket_items: [{ id: 1 }] }, false)).toBe('Gaseosa ya se envió a cocina; no se puede quitar de la cuenta.');
+    expect(removeBlockedReason(base, true)).toBe('Gaseosa ya se produjo; no se puede quitar de la cuenta.');
   });
 });

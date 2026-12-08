@@ -244,16 +244,26 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
       expect(c.showCancelModal()).toBeTrue();
     });
 
-    it('el evento en vivo de ESTA atención (p. ej. cancelada desde la orden) la recarga; el de otra no', () => {
+    it('el evento en vivo de ESTA atención (p. ej. cancelada desde la orden) la recarga una vez por ráfaga; el de otra no', () => {
+      jasmine.clock().install();
+      // debounceTime compares scheduler time (Date.now) too.
+      jasmine.clock().mockDate(new Date('2026-12-08T15:00:00Z'));
       const c = fixture.componentInstance;
       c.sessionId.set(30);
       const refresh = spyOn(c, 'refreshSession');
       const progress = (session_id: number) =>
         actions$.next(receivedNotification({ notification: { id: 1, type: 'service_session.progress', title: '', body: '', data: { session_id, event_type: 'cancelled' }, is_read: false, created_at: '' } as never }));
       progress(31);
+      jasmine.clock().tick(400);
       expect(refresh).not.toHaveBeenCalled();
+      // Several deliveries in a row: one reload after the burst.
       progress(30);
+      progress(30);
+      progress(30);
+      expect(refresh).not.toHaveBeenCalled();
+      jasmine.clock().tick(400);
       expect(refresh).toHaveBeenCalledTimes(1);
+      jasmine.clock().uninstall();
     });
 
     it('sin motivo de bloqueo (nada servido o ya cancelado desde la orden) abre el diálogo', () => {

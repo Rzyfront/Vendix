@@ -69,7 +69,7 @@ import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-coll
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
-import { isServedLine, PRODUCED_VOID_REASON, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
+import { isServedLine, PRODUCED_VOID_REASON, removeBlockedReason, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
@@ -2399,10 +2399,11 @@ export class ServiceSessionsService {
     const normalizedOrder = order
       ? (({ users, payments, ...orderData }) => ({
           ...orderData,
-          order_items: orderData.order_items.map((line) => ({
-            ...line,
-            produced: line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id)),
-          })),
+          order_items: orderData.order_items.map((line) => {
+            const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
+            // The trash shows the API's own reason (same function `removeItem` throws).
+            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced) };
+          }),
           payments: payments?.map((payment) => ({
             id: payment.id,
             amount: payment.amount,
@@ -2990,34 +2991,23 @@ export class ServiceSessionsService {
         throw new VendixHttpException(ErrorCodes.ORD_ITEM_NOTES_NOT_FOUND_001, 'Ítem no encontrado en la orden.');
       }
       // QUI-1192: a line that already reached the kitchen or the customer is a fact; deleting it would orphan
-      // its KDS ticket or erase a delivery. Same rule as the table (`canRemoveItem` blocks delivered lines).
-      // A line cancelled by the kitchen is already out of the totals and stays as the record of that cancellation.
-      if (item.cancelled_at) {
-        throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se canceló en cocina: no se cobra y queda como registro.`);
-      }
-      if (item.delivered_at) {
-        throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se entregó al cliente; no se puede quitar de la cuenta.`);
-      }
-      // Any KDS row (even a cancelled one) keeps the line: deleting it would orphan the ticket history.
-      if (item.inventory_consumed_at_fire || item.kitchen_ticket_items.length > 0) {
-        throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se envió a cocina; no se puede quitar de la cuenta.`);
-      }
-      // A production line whose production order already produced holds finished goods for this account. The sale
-      // has one production order per product + variant (model), so lines of the same product + variant share it.
-      if (item.fulfillment_destination === 'production' && item.product_id) {
-        const produced = await tx.production_orders.findFirst({
-          where: {
-            order_id: session.order_id!,
-            product_id: item.product_id,
-            product_variant_id: item.product_variant_id ?? null,
-            status: { in: ['completed', 'partially_completed'] },
-          },
-          select: { id: true },
-        });
-        if (produced) {
-          throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se produjo; no se puede quitar de la cuenta.`);
-        }
-      }
+      // its KDS ticket or erase a delivery. Same rule as the table (`canRemoveItem` blocks delivered lines); a
+      // cancelled line stays as the record. A production line whose production order already produced holds
+      // finished goods for this account (one production order per product + variant of the sale).
+      const produced =
+        item.fulfillment_destination === 'production' && !!item.product_id
+          ? !!(await tx.production_orders.findFirst({
+              where: {
+                order_id: session.order_id!,
+                product_id: item.product_id,
+                product_variant_id: item.product_variant_id ?? null,
+                status: { in: ['completed', 'partially_completed'] },
+              },
+              select: { id: true },
+            }))
+          : false;
+      const blocked = removeBlockedReason(item, produced);
+      if (blocked) throw new VendixHttpException(ErrorCodes.STATION_006, blocked);
       const tracked = item.products?.product_type === 'physical'
         && (item.product_variants?.track_inventory_override ?? item.products?.track_inventory);
       // Review r6: a production line reserved nothing (made to order, like the table): releasing here would free a
@@ -3552,11 +3542,19 @@ export class ServiceSessionsService {
       }
     }
     const transition: ServiceSessionTransitionDto = { action: 'cancel', public_text: dto.public_text };
-    const { updated } = await this.runTransition(sessionId, transition, false, settleDepositInTx).catch((error: unknown) => {
-      // A concurrent «Retener» created SVC-<id>-G first (unique order number): that request cancels the attention.
-      if (dto.deposit_action === 'retain' && this.isUniqueConflict(error)) throw new VendixHttpException(ErrorCodes.STATION_006);
-      throw error;
-    });
+    let updated: { id: number; status: string; closed_at: Date | null };
+    try {
+      ({ updated } = await this.runTransition(sessionId, transition, false, settleDepositInTx));
+    } catch (error) {
+      // A concurrent «Retener» (double click) created SVC-<id>-G first and cancels the attention: same as a retry,
+      // answer with the attention it left cancelled; only a still-open attention is an error.
+      if (dto.deposit_action !== 'retain' || !this.isUniqueConflict(error)) throw error;
+      const now = await this.prisma.service_sessions.findFirst({ where: { id: sessionId, store_id: storeId }, select: { id: true, status: true, closed_at: true } });
+      if (now?.status !== 'cancelled') {
+        throw new VendixHttpException(ErrorCodes.STATION_006, 'El anticipo se está reteniendo en otra pantalla; actualiza la atención.');
+      }
+      return now;
+    }
     if (settleDepositInTx && dto.deposit_action === 'refund') this.deposits.announceRefunded(refundEvent);
     if (retained && currency) await this.afterDepositRetained(sessionId, retained, currency, userId ?? null);
     return updated;

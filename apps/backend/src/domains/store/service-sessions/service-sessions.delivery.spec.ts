@@ -227,7 +227,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
 
     it('rechaza quitar una línea que cocina canceló (ya no se cobra y queda como registro)', async () => {
       const tx = buildTx({ cancelled_at: new Date(), kitchen_ticket_items: [{ id: 3 }] });
-      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Hamburguesa ya se canceló en cocina: no se cobra y queda como registro.' });
+      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Hamburguesa se canceló: no se cobra y queda como registro.' });
       expect(tx.order_items.delete).not.toHaveBeenCalled();
     });
 

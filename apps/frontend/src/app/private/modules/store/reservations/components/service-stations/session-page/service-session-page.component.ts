@@ -72,7 +72,7 @@ import type { TableSessionAddItem } from '../../../../restaurant-ops/tables/inte
 import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines } from './session-summary.util';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
-import { serviceSessionProgress$ } from '../service-session-progress.util';
+import { LIVE_EVENT_DEBOUNCE_MS, serviceSessionProgress$ } from '../service-session-progress.util';
 import { Actions } from '@ngrx/effects';
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
@@ -609,6 +609,8 @@ export class ServiceSessionPageComponent {
     serviceSessionProgress$(this.actions)
       .pipe(
         filter((event) => event.session_id === this.sessionId()),
+        // A burst (this screen's own delivery plus its event, several deliveries in a row) reloads once.
+        debounceTime(LIVE_EVENT_DEBOUNCE_MS),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe(() => this.refreshSession());

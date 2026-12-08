@@ -51,8 +51,10 @@ import { ServiceStationsService } from '../../../service-stations.service';
 /** A line of the attention account as `GET /service-sessions/:id` returns it (QUI-1192 fields included). */
 export interface StationServiceLine {
   id: number;
-  /** Production line whose production order already produced (the API refuses to remove it). */
+  /** Production line whose production order already produced. */
   produced?: boolean;
+  /** Why the API refuses to remove this line (same function `removeItem` throws), or null. */
+  remove_blocked_reason?: string | null;
   product_id: number | null;
   product_name: string;
   quantity: number | string;
@@ -308,12 +310,9 @@ export class SessionItemsPanelComponent {
   }
 
   /** Why the trash button is disabled (D2), or null when the line can be removed. */
+  /** The API's own reason (`findOne` computes it with the rule `removeItem` applies); no client copy of the rule. */
   removeBlockedReason(item: StationServiceLine): string | null {
-    if (this.isCancelled(item)) return 'Se canceló: no se cobra y queda como registro.';
-    if (this.isDelivered(item)) return 'Ya se entregó al cliente; no se puede quitar de la cuenta.';
-    if (this.isFired(item)) return 'Ya se envió a cocina; no se puede quitar de la cuenta.';
-    if (item.produced) return 'Ya se produjo; no se puede quitar de la cuenta.';
-    return null;
+    return item.remove_blocked_reason ?? null;
   }
 
   ticketNumber(item: StationServiceLine): number | null {

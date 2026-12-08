@@ -8,6 +8,9 @@ export interface ServiceSessionProgressEvent {
   event_type: string;
 }
 
+/** A burst of live events (several deliveries in a row) reloads once, after the burst. */
+export const LIVE_EVENT_DEBOUNCE_MS = 400;
+
 /**
  * D9 — the attention changes outside its screen (cancelled from Órdenes, closed elsewhere): the store notification
  * stream already carries `service_session.progress`; the board and the attention page listen to it here.

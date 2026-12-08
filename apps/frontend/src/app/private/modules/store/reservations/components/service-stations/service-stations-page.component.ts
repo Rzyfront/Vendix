@@ -49,7 +49,7 @@ import {
   StationType,
 } from './service-stations.service';
 import { SessionIntakeFormComponent } from './session-intake-form/session-intake-form.component';
-import { serviceSessionProgress$ } from './service-session-progress.util';
+import { LIVE_EVENT_DEBOUNCE_MS, serviceSessionProgress$ } from './service-session-progress.util';
 import {
   buildIntakeEntries,
   flattenIntakeSections,
@@ -935,7 +935,7 @@ export class ServiceStationsPageComponent implements OnInit {
     this.loadData();
     // D9: an attention cancelled from Órdenes (or changed elsewhere) frees or updates its card live.
     serviceSessionProgress$(this.actions)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(debounceTime(LIVE_EVENT_DEBOUNCE_MS), takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.loadActiveSessions());
     this.initCheckinProductSearch();
     interval(1000)

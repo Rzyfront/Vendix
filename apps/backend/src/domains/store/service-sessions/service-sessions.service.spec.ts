@@ -1534,6 +1534,8 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       jest.spyOn(service as any, 'buildChargeSummary').mockResolvedValue(null);
       const result: any = await service.findOne(21);
       expect(result.order.order_items.map((line: any) => line.produced)).toEqual([true, false]);
+      // The trash reason comes from the same function `removeItem` throws.
+      expect(result.order.order_items.map((line: any) => line.remove_blocked_reason)).toEqual(['Torta ya se produjo; no se puede quitar de la cuenta.', null]);
       expect(result.void_blocked_reason).toBe('Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.');
       expect(prisma.production_orders.findFirst).not.toHaveBeenCalled();
 
@@ -4016,12 +4018,21 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
     expect(after).toHaveBeenCalledWith(77, retained, 'COP', 9);
   });
 
-  it('P3-2: un «Retener» concurrente que choca con SVC-<id>-G responde que la atención ya no está activa (no 500)', async () => {
+  it('P3-2: doble clic en «Retener» (choca con SVC-<id>-G) responde con la atención ya cancelada, como un reintento (no 500)', async () => {
     service.settings = { getStoreCurrency: jest.fn().mockResolvedValue('COP') };
     service.runTransition.mockRejectedValue(Object.assign(new Error('Unique constraint'), { code: 'P2002' }));
+    const closedAt = new Date('2026-12-08T16:00:00Z');
+    service.prisma.service_sessions = { findFirst: jest.fn().mockResolvedValue({ id: 77, status: 'cancelled', closed_at: closedAt }) };
     const after = jest.spyOn(service, 'afterDepositRetained').mockResolvedValue(undefined);
-    await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain' })).rejects.toMatchObject({ errorCode: 'STATION_006' });
+    await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain' })).resolves.toEqual({ id: 77, status: 'cancelled', closed_at: closedAt });
     expect(after).not.toHaveBeenCalled();
+
+    // The other request has not finished yet: a clear message, never a bare error.
+    service.prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', closed_at: null });
+    await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain' })).rejects.toMatchObject({
+      errorCode: 'STATION_006',
+      message: 'El anticipo se está reteniendo en otra pantalla; actualiza la atención.',
+    });
   });
 
   it('sin anticipo retenido cancela directo (no pide decisión)', async () => {

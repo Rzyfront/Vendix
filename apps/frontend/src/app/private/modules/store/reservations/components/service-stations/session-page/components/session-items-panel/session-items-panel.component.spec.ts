@@ -127,7 +127,7 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
   });
 
   it('S1.2: lo entregado muestra hora y quién, y ya no se puede quitar', () => {
-    const el = render([line({ delivered_at: '2026-12-08T15:42:00Z', delivered_by_user: { id: 9, first_name: 'Ana', last_name: 'Pérez' } })]);
+    const el = render([line({ delivered_at: '2026-12-08T15:42:00Z', delivered_by_user: { id: 9, first_name: 'Ana', last_name: 'Pérez' }, remove_blocked_reason: 'Gaseosa ya se entregó al cliente; no se puede quitar de la cuenta.' })]);
     expect(q(el, 'item-delivered-by')?.textContent).toContain('10:42 · Ana Pérez');
     expect(q(el, 'deliver-7')).toBeNull();
     expect((q(el, 'remove-7') as HTMLElement).querySelector('button')!.disabled).toBeTrue();
@@ -178,19 +178,19 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
   it('D2: lo enviado a cocina no se puede quitar de la cuenta', () => {
     const removed: number[] = [];
     fixture.componentInstance.removeRequested.subscribe((id) => removed.push(id));
-    const el = render([dish({ kitchen_ticket_items: [kdsRow('pending')] }), line({ id: 9 })]);
+    const el = render([dish({ kitchen_ticket_items: [kdsRow('pending')], remove_blocked_reason: 'Hamburguesa ya se envió a cocina; no se puede quitar de la cuenta.' }), line({ id: 9, remove_blocked_reason: null })]);
     expect((q(el, 'remove-8') as HTMLElement).querySelector('button')!.disabled).toBeTrue();
     (q(el, 'remove-9') as HTMLElement).querySelector('button')!.click();
     expect(removed).toEqual([9]);
   });
 
-  it('producción: una línea ya producida no se puede quitar y lo dice (revisión r8)', () => {
+  it('la papelera muestra el motivo que da la API (p. ej. ya producida) y no quita la línea (revisiones r8-r10)', () => {
     const removed: number[] = [];
     fixture.componentInstance.removeRequested.subscribe((id) => removed.push(id));
-    const el = render([line({ id: 9, produced: true })]);
+    const el = render([line({ id: 9, produced: true, remove_blocked_reason: 'Torta ya se produjo; no se puede quitar de la cuenta.' })]);
     const button = (q(el, 'remove-9') as HTMLElement).querySelector('button')!;
     expect(button.disabled).toBeTrue();
-    expect(button.getAttribute('aria-label')).toBe('Ya se produjo; no se puede quitar de la cuenta.');
+    expect(button.getAttribute('aria-label')).toBe('Torta ya se produjo; no se puede quitar de la cuenta.');
     button.click();
     expect(removed).toEqual([]);
   });
@@ -218,7 +218,7 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
 
   it('una línea cancelada en cocina se ve como en la mesa: no se cobra, monto tachado y sin acciones', () => {
     const el = render([
-      dish({ id: 9, cancelled_at: '2026-12-08T15:00:00Z', cancellation_reason: 'Sin insumos', kitchen_ticket_items: [kdsRow('cancelled')] }),
+      dish({ id: 9, cancelled_at: '2026-12-08T15:00:00Z', cancellation_reason: 'Sin insumos', kitchen_ticket_items: [kdsRow('cancelled')], remove_blocked_reason: 'Hamburguesa se canceló: no se cobra y queda como registro.' }),
     ]);
     const row = q(el, 'session-item-9') as HTMLElement;
     expect(row.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('cancelled');
@@ -228,7 +228,7 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(q(el, 'deliver-9')).toBeNull();
     // Same column as every line (amounts stay aligned), disabled with its reason.
     expect(q(el, 'remove-9')?.querySelector('button')?.disabled).toBeTrue();
-    expect(q(el, 'remove-9')?.querySelector('button')?.getAttribute('aria-label')).toBe('Se canceló: no se cobra y queda como registro.');
+    expect(q(el, 'remove-9')?.querySelector('button')?.getAttribute('aria-label')).toBe('Hamburguesa se canceló: no se cobra y queda como registro.');
     expect(q(el, 'summary-to-deliver')?.textContent).toContain('Por entregar 0');
   });
 
