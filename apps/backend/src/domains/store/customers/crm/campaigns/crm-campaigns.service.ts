@@ -132,6 +132,22 @@ const CAMPAIGN_SELECT = {
 
 type CampaignRow = Prisma.crm_campaignsGetPayload<{ select: typeof CAMPAIGN_SELECT }>;
 
+interface CampaignTemplateCandidate {
+  id: number;
+  status: string;
+  category: string;
+  is_active: boolean | null;
+}
+
+/**
+ * QUI-1199 (H28): the template a campaign sends when several share its name and
+ * language: approved marketing ones only, an active one before a switched-off one.
+ */
+function pickCampaignTemplate<T extends CampaignTemplateCandidate>(rows: T[]): T | null {
+  const eligible = rows.filter((row) => row.status === 'APPROVED' && row.category === 'MARKETING');
+  return eligible.find((row) => row.is_active !== false) ?? eligible[0] ?? null;
+}
+
 /**
  * Marketing campaigns over a saved segment (PLAN-CRM §4.7). A campaign is a
  * draft until someone with `store:crm_campaigns:send` confirms the current
@@ -973,14 +989,15 @@ export class CrmCampaignsService {
     if (!content.template_name || !content.template_language) {
       throw invalid('Las campañas de WhatsApp solo se envían con una plantilla aprobada.');
     }
-    const cached = await this.prisma.crm_message_templates.findMany({
-      where: { name: content.template_name, language: content.template_language },
-      select: { status: true, category: true, components: true, header_media: true, is_active: true },
-    });
-    if (!cached.length) return false;
-    const usable = cached.find(
-      (row) => row.status === 'APPROVED' && row.category === 'MARKETING',
+    // QUI-1199 (H28): the store can keep several templates with the same name
+    // and language (one per channel). Validate the one the campaign will send,
+    // the same one `linkWhatsappTemplate` records as its assignment.
+    const cached = await this.whatsappTemplateCandidates(
+      content.template_name,
+      content.template_language,
     );
+    if (!cached.length) return false;
+    const usable = pickCampaignTemplate(cached);
     if (!usable) {
       throw invalid('La plantilla debe estar aprobada en Meta y ser de categoría MARKETING.');
     }
@@ -1002,6 +1019,22 @@ export class CrmCampaignsService {
     return true;
   }
 
+  /** Every template of the store with this name and language, oldest first. */
+  private whatsappTemplateCandidates(name: string, language: string) {
+    return this.prisma.crm_message_templates.findMany({
+      where: { name, language },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        status: true,
+        category: true,
+        components: true,
+        header_media: true,
+        is_active: true,
+      },
+    });
+  }
+
   /**
    * QUI-1132 · Contract of templates in flows: the template of a WhatsApp
    * campaign is its `campaign:<id>` assignment, with the «Enviar este WhatsApp»
@@ -1018,10 +1051,9 @@ export class CrmCampaignsService {
       return;
     }
     try {
-      const template = await this.prisma.crm_message_templates.findFirst({
-        where: { name: content.template_name, language: content.template_language },
-        select: { id: true },
-      });
+      const template = pickCampaignTemplate(
+        await this.whatsappTemplateCandidates(content.template_name, content.template_language),
+      );
       // A template Vendix does not keep yet (typed by name) is sent by name, as before.
       if (!template) return;
       await this.assignments.upsert({

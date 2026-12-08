@@ -304,6 +304,34 @@ describe('CrmCampaignsService', () => {
       expect(ok.template_verified).toBe(true);
     });
 
+    // QUI-1199 (H28): two templates of the store share name and language; the
+    // campaign validates and links the one it will send, not the first row.
+    it('QUI-1199 · with two templates sharing name and language it validates and links the active one', async () => {
+      const body = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const switchedOff = { id: 40, status: 'APPROVED', category: 'MARKETING', components: body, is_active: false };
+      const active = { id: 41, status: 'APPROVED', category: 'MARKETING', components: body, is_active: true };
+      const template = { name: 'promo', language: 'es', variables: ['{first_name}'] };
+
+      const both = setup({ templates: [switchedOff, active] });
+      const ok = await asStore(() => both.service.estimate({ segment_id: 4, channel: 'whatsapp', template }));
+      expect(ok.template_verified).toBe(true);
+      await asStore(() =>
+        both.service.create({
+          name: 'Promo',
+          segment_id: 4,
+          channel: 'whatsapp',
+          template,
+          whatsapp_template_enabled: true,
+        }),
+      );
+      expect(both.assignments.upsert).toHaveBeenCalledWith(expect.objectContaining({ template_id: 41 }));
+
+      const onlyOff = setup({ templates: [switchedOff, { ...active, id: 42, status: 'PENDING' }] });
+      await expect(
+        errorCode(asStore(() => onlyOff.service.estimate({ segment_id: 4, channel: 'whatsapp', template }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
     it.each([
       ['a header variable', [{ type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}' }]],
       ['a dynamic link', [{ type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://x.co/{{1}}' }] }]],
