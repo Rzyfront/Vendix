@@ -36,6 +36,15 @@ import {
 } from './agent-tool-catalog';
 
 /**
+ * Whether `held` opens a non-public tool: its own `permissionCheck` when it
+ * declares one, otherwise every listed permission (the default rule).
+ */
+function holdsToolPermissions(tool: RegisteredTool, held: readonly string[]): boolean {
+  if (tool.permissionCheck) return tool.permissionCheck(held);
+  return (tool.requiredPermissions ?? []).every((p) => held.includes(p));
+}
+
+/**
  * T13 (N4): why a tool's access rule is invalid, or `null` when it is valid.
  * Exactly one of a non-empty `requiredPermissions` or `access: 'public'` with
  * a written `accessReason`.
@@ -490,7 +499,7 @@ export class AIToolRegistry {
     if (toolAccessProblem(tool)) return false;
     if (tool.access === 'public') return true;
     if (!userPermissions) return false;
-    return tool.requiredPermissions!.every((p) => userPermissions.includes(p));
+    return holdsToolPermissions(tool, userPermissions);
   }
 
   /**
@@ -617,10 +626,7 @@ export class AIToolRegistry {
       : (context.roles ?? []);
     if (
       toolAccessProblem(tool) ||
-      (tool.access !== 'public' &&
-        tool.requiredPermissions!.some(
-          (permission) => !granted.includes(permission),
-        ))
+      (tool.access !== 'public' && !holdsToolPermissions(tool, granted))
     )
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004);
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
@@ -750,9 +756,7 @@ export class AIToolRegistry {
       // for a user whose permission list resolved empty. Check length.
       const granted = requestContext?.permissions;
       const userPermissions = granted?.length ? granted : (context.roles ?? []);
-      const hasPermission = tool.requiredPermissions.every((p) =>
-        userPermissions.includes(p),
-      );
+      const hasPermission = holdsToolPermissions(tool, userPermissions);
       if (!hasPermission) {
         throw new VendixHttpException(
           ErrorCodes.AI_AGENT_004,

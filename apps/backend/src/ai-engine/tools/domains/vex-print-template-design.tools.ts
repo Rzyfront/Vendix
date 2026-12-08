@@ -7,7 +7,10 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import type { PrintTemplateDesignService } from '../../../domains/store/print-formats/vex-design/print-template-design.service';
 import type { PlanFeatureGateService } from '../../../domains/store/subscriptions/services/plan-feature-gate.service';
-import { TEMPLATES_PERMISSIONS } from '../../../domains/store/templates/templates-permissions.constant';
+import {
+  TEMPLATES_PERMISSIONS,
+  canAccessTemplatesChannel,
+} from '../../../domains/store/templates/templates-permissions.constant';
 
 export interface VexPrintTemplateDesignToolDeps {
   design: Pick<PrintTemplateDesignService, 'read' | 'apply' | 'discardLast'>;
@@ -20,6 +23,12 @@ export interface VexPrintTemplateDesignToolDeps {
 
 const DOMAIN = 'vex_print_template_design';
 const PERMISSION = TEMPLATES_PERMISSIONS.MANAGE;
+/**
+ * H15 · same access as the channel's own endpoints (D3): the module permission
+ * OR the old permission of this channel, never only the module one.
+ */
+const canManageChannel = (held: readonly string[]) =>
+  canAccessTemplatesChannel([...held], 'print', 'manage');
 const CONVERSATION_ARG = {
   type: 'number',
   description: 'Conversación del editor. El servidor la fija automáticamente al turno actual.',
@@ -31,7 +40,7 @@ const CONVERSATION_ARG = {
  * a la conversación del turno: nunca escriben `print_templates` ni la
  * configuración del formato. Cada cambio pasa por la compuerta del guardado.
  *
- * - Permiso `store:templates:manage`, `store_id` del contexto y conversación
+ * - Permiso `store:templates:manage` o el viejo de impresión (`permissionCheck`), `store_id` del contexto y conversación
  *   del turno (`TURN_BOUND_CONVERSATION_TOOLS`).
  * - Solo existen dentro del editor: en `/admin/vex` se niegan siempre.
  * - Revalidan el switch de plan `vex_editor` en cada llamada.
@@ -105,6 +114,7 @@ export function createVexPrintTemplateDesignTools({
       version: '1',
       readOnly: true,
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description:
         'Devuelve la definición de la plantilla de impresión abierta en el editor (papel, logo, secciones, columnas, estilos o plantilla personalizada) y si pasaría la validación del guardado (problemas en español). Léela siempre antes de vex_print_template_apply.',
       parameters: {
@@ -142,6 +152,7 @@ export function createVexPrintTemplateDesignTools({
       domain: DOMAIN,
       version: '1',
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description:
         'Reemplaza el borrador de la plantilla de impresión por la definición COMPLETA que envías (parte de la que leíste con vex_print_template_read). Pasa por la misma validación que Guardar: si hay problemas NO aplica nada y devuelve la lista para corregir y reenviar. Solo una definición válida llega a la persona como propuesta. Nunca guarda ni imprime.',
       parameters: {
@@ -196,6 +207,7 @@ export function createVexPrintTemplateDesignTools({
       domain: DOMAIN,
       version: '1',
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description: 'Deshace el último cambio que aplicaste al borrador de la plantilla de impresión en esta conversación.',
       parameters: {
         type: 'object',

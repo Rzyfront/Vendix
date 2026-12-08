@@ -5684,8 +5684,6 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:metadata:read') ||
       p.name.includes('store:customers:history:read') ||
       p.name.includes('store:email_templates:read') ||
-      // QUI-1199 D3: quien ve plantillas de correo ve el módulo Plantillas.
-      p.name === 'store:templates:read' ||
       p.name.includes('store:reservations:write') ||
       p.name.includes('store:settings:write'),
   );
@@ -5887,8 +5885,6 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:ecommerce:read') ||
       // Configuración de tienda - solo lectura
       p.name.includes('store:settings:read') ||
-      // QUI-1199 D3: lee los formatos de impresión con settings:read.
-      p.name === 'store:templates:read' ||
       // Proveedores - solo lectura
       p.name.includes('store:inventory:suppliers:read') ||
       // Transferencias - solo lectura

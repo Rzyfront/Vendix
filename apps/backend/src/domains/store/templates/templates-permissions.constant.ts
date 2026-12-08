@@ -3,9 +3,11 @@
  *
  * The module has its own pair of permissions. Every endpoint of the old
  * channel screens (print formats, email library, WhatsApp templates) keeps
- * accepting its old permission OR the new one, and the migration
- * `20270303090000_templates_unified` grants the new ones to every role that
- * already held an old one, so nobody loses access.
+ * accepting its old permission OR the new one, so nobody loses access. The
+ * new permissions open the three channels, so the migration
+ * `20270303090000_templates_unified` and the seed derive them only for roles
+ * that already held the old equivalent of ALL THREE channels (D90); any other
+ * role keeps reaching its own channel through the old permission.
  */
 export const TEMPLATES_PERMISSIONS = {
   READ: 'store:templates:read',
@@ -32,18 +34,31 @@ export const TEMPLATES_READ_ANY_OF = [
   ...LEGACY_TEMPLATES_READ_PERMISSIONS,
 ] as const;
 
+/** Old read-level permissions of each channel (managing a channel also reads it). */
+const LEGACY_CHANNEL_GROUPS = [
+  { read: 'store:settings:read', manage: 'store:settings:update' },
+  { read: 'store:email_templates:read', manage: 'store:email_templates:write' },
+  { read: 'store:social_sales:read', manage: 'store:social_sales:manage' },
+] as const;
+
 /**
- * New permissions a role must hold given the permissions it already has:
- * an old read permission implies `read`; an old manage permission implies
- * `manage` and `read` (managing a template requires seeing it).
+ * New permissions a role must hold given the permissions it already has
+ * (D90). The new permissions open print, email and WhatsApp together, so a
+ * role gets them only when it held the old equivalent of ALL THREE channels:
+ * `read` needs the read or manage permission of every channel; `manage` needs
+ * the manage permission of every channel (and implies `read`). A role with
+ * fewer channels is not granted anything: it keeps entering its own channel
+ * through the old permission (OR on every endpoint), so nobody loses access
+ * and nobody gains a channel they could not open before.
  */
 export function templatesPermissionsImpliedBy(
   held: Iterable<string>,
 ): Array<(typeof TEMPLATES_PERMISSIONS)[keyof typeof TEMPLATES_PERMISSIONS]> {
   const names = new Set(held);
-  const manage = LEGACY_TEMPLATES_MANAGE_PERMISSIONS.some((p) => names.has(p));
+  const manage = LEGACY_CHANNEL_GROUPS.every((g) => names.has(g.manage));
   const read =
-    manage || LEGACY_TEMPLATES_READ_PERMISSIONS.some((p) => names.has(p));
+    manage ||
+    LEGACY_CHANNEL_GROUPS.every((g) => names.has(g.read) || names.has(g.manage));
   return [
     ...(read ? [TEMPLATES_PERMISSIONS.READ] : []),
     ...(manage ? [TEMPLATES_PERMISSIONS.MANAGE] : []),
@@ -58,9 +73,10 @@ export const TEMPLATES_MANAGE_ANY_OF = [
 
 /**
  * Old permission of each channel (the one its old screen and endpoints
- * require). The module permissions open the three channels; an old one opens
- * only its own channel, so the facade never shows a channel the role could
- * not open before.
+ * require). The module permissions open the three channels and are only
+ * derived for roles that held all three old ones (D90); an old permission
+ * opens only its own channel, so the facade never shows a channel the role
+ * could not open before.
  */
 const CHANNEL_LEGACY_PERMISSIONS: Record<
   'print' | 'email' | 'whatsapp',

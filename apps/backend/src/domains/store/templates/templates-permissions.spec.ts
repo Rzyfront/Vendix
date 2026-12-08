@@ -39,16 +39,37 @@ function legacyListGranting(permission: string): string[] {
   return [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
 }
 
-describe('QUI-1199 · templatesPermissionsImpliedBy', () => {
-  it.each(LEGACY_TEMPLATES_READ_PERMISSIONS)('%s gives read only', (legacy) => {
-    expect(templatesPermissionsImpliedBy([legacy])).toEqual([TEMPLATES_PERMISSIONS.READ]);
+describe('QUI-1199 · templatesPermissionsImpliedBy (D90)', () => {
+  const READS = ['store:settings:read', 'store:email_templates:read', 'store:social_sales:read'];
+  const MANAGES = ['store:settings:update', 'store:email_templates:write', 'store:social_sales:manage'];
+
+  it.each([...LEGACY_TEMPLATES_READ_PERMISSIONS, ...LEGACY_TEMPLATES_MANAGE_PERMISSIONS])(
+    'a single channel permission (%s) gives nothing',
+    (legacy) => {
+      expect(templatesPermissionsImpliedBy([legacy])).toEqual([]);
+    },
+  );
+
+  it('two channels out of three give nothing', () => {
+    expect(templatesPermissionsImpliedBy(['store:settings:update', 'store:email_templates:write'])).toEqual([]);
+    expect(templatesPermissionsImpliedBy(['store:settings:read', 'store:social_sales:read'])).toEqual([]);
   });
 
-  it.each(LEGACY_TEMPLATES_MANAGE_PERMISSIONS)('%s gives read and manage', (legacy) => {
-    expect(templatesPermissionsImpliedBy([legacy])).toEqual([
+  it('the read permission of the three channels gives read only', () => {
+    expect(templatesPermissionsImpliedBy(READS)).toEqual([TEMPLATES_PERMISSIONS.READ]);
+  });
+
+  it('the manage permission of the three channels gives read and manage', () => {
+    expect(templatesPermissionsImpliedBy(MANAGES)).toEqual([
       TEMPLATES_PERMISSIONS.READ,
       TEMPLATES_PERMISSIONS.MANAGE,
     ]);
+  });
+
+  it('a mix of read and manage permissions reads every channel but does not manage', () => {
+    expect(
+      templatesPermissionsImpliedBy(['store:settings:update', 'store:email_templates:read', 'store:social_sales:read']),
+    ).toEqual([TEMPLATES_PERMISSIONS.READ]);
   });
 
   it('gives nothing to a role without template permissions', () => {
@@ -100,28 +121,40 @@ describe('migration 20270303090000_templates_unified', () => {
 
   it('adds the columns with defaults that keep today behaviour', () => {
     expect(executable).toContain('ALTER TABLE "print_templates" ADD COLUMN IF NOT EXISTS "store_id" INTEGER;');
-    expect(executable).toContain('ALTER TABLE "email_templates" ADD COLUMN IF NOT EXISTS "origin_key" VARCHAR(80);');
     // D8: every existing WhatsApp template stays active and keeps sending.
     expect(executable).toContain(
       'ALTER TABLE "crm_message_templates" ADD COLUMN IF NOT EXISTS "is_active" BOOLEAN NOT NULL DEFAULT TRUE;',
     );
-    expect(executable).toContain('ALTER TABLE "crm_message_templates" ADD COLUMN IF NOT EXISTS "origin_key" VARCHAR(80);');
+    expect(executable).toContain('ALTER TABLE "crm_message_templates" ADD COLUMN IF NOT EXISTS "edited_at" TIMESTAMP(6);');
   });
 
-  it('guards channel and source of the versions and never cascades from stores', () => {
+  it('guards channel and source of the versions and never cascades or nulls from stores', () => {
     expect(executable).toContain(`CHECK ("channel" IN ('print', 'email', 'whatsapp'))`);
     expect(executable).toContain(`CHECK ("source" IN ('original', 'manual', 'vex', 'restore', 'factory'))`);
     expect(executable).toMatch(/"template_versions_store_id_fkey"\s+FOREIGN KEY \("store_id"\) REFERENCES "stores"\("id"\) ON DELETE RESTRICT/);
-    expect(executable).toMatch(/"print_templates_store_id_fkey"\s+FOREIGN KEY \("store_id"\) REFERENCES "stores"\("id"\) ON DELETE SET NULL/);
+    expect(executable).toMatch(/"print_templates_store_id_fkey"\s+FOREIGN KEY \("store_id"\) REFERENCES "stores"\("id"\) ON DELETE RESTRICT/);
   });
 
-  it('grants the new permissions with the same rule as the code', () => {
+  it('grants the new permissions with the same rule as the code (all three channels, granted only)', () => {
     expect(legacyListGranting(TEMPLATES_PERMISSIONS.READ)).toEqual(
       [...LEGACY_TEMPLATES_READ_PERMISSIONS, ...LEGACY_TEMPLATES_MANAGE_PERMISSIONS].sort(),
     );
     expect(legacyListGranting(TEMPLATES_PERMISSIONS.MANAGE)).toEqual(
       [...LEGACY_TEMPLATES_MANAGE_PERMISSIONS].sort(),
     );
+    const grants = executable.split('INSERT INTO "role_permissions"').slice(1);
+    expect(grants).toHaveLength(2);
+    for (const grant of grants) {
+      // Revoked rows (granted = false) never count, and a single channel is not enough.
+      expect(grant).toContain('rp."granted" = TRUE');
+      expect(grant).toContain('GROUP BY rp."role_id"');
+      expect(grant).toMatch(/HAVING/);
+    }
+    // read: one read-or-manage permission per channel; manage: the three manage ones.
+    expect(grants[0]).toContain(`bool_or(p_old."name" IN ('store:settings:read', 'store:settings:update'))`);
+    expect(grants[0]).toContain(`bool_or(p_old."name" IN ('store:email_templates:read', 'store:email_templates:write'))`);
+    expect(grants[0]).toContain(`bool_or(p_old."name" IN ('store:social_sales:read', 'store:social_sales:manage'))`);
+    expect(grants[1]).toContain('HAVING COUNT(DISTINCT p_old."name") = 3');
   });
 });
 
@@ -165,7 +198,7 @@ describe('seed · permisos de Plantillas', () => {
     expect(mismatches).toEqual([]);
   });
 
-  it('gives owner, admin and manager both; supervisor and cashier only read; others none', async () => {
+  it('gives owner, admin and manager both; roles without the three channels none (D90)', async () => {
     const fake = fakeSeedClient();
     await seedPermissionsAndRoles(fake.client as never);
     const templatesOf = (role: string) =>
@@ -174,8 +207,9 @@ describe('seed · permisos de Plantillas', () => {
     for (const role of ['owner', 'admin', 'manager']) {
       expect(templatesOf(role)).toEqual(['store:templates:manage', 'store:templates:read']);
     }
-    expect(templatesOf('supervisor')).toEqual(['store:templates:read']);
-    expect(templatesOf('cashier')).toEqual(['store:templates:read']);
+    // supervisor and cashier keep reading their channels through the old permission (OR).
+    expect(templatesOf('supervisor')).toEqual([]);
+    expect(templatesOf('cashier')).toEqual([]);
     expect(templatesOf('waiter')).toEqual([]);
     expect(templatesOf('customer')).toEqual([]);
   });

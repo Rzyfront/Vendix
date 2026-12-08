@@ -7,7 +7,10 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import type { WaTemplateDesignService } from '../../../domains/store/customers/crm/templates/vex-design/wa-template-design.service';
 import type { PlanFeatureGateService } from '../../../domains/store/subscriptions/services/plan-feature-gate.service';
-import { TEMPLATES_PERMISSIONS } from '../../../domains/store/templates/templates-permissions.constant';
+import {
+  TEMPLATES_PERMISSIONS,
+  canAccessTemplatesChannel,
+} from '../../../domains/store/templates/templates-permissions.constant';
 
 export interface VexWaTemplateDesignToolDeps {
   design: Pick<WaTemplateDesignService, 'read' | 'apply' | 'discardLast'>;
@@ -20,11 +23,17 @@ export interface VexWaTemplateDesignToolDeps {
 
 const DOMAIN = 'vex_wa_template_design';
 /**
- * QUI-1199 (D83): the module's permission, like the print tools (D81). The
- * registry requires every listed permission, and the D3 migration granted
- * it to every role that held the old channel permission.
+ * QUI-1199 (D83): the module's canonical permission, like the print tools
+ * (D81). The registry gates with `permissionCheck` (below), so a role that
+ * only holds the old permission of this channel keeps using the tools.
  */
 const PERMISSION = TEMPLATES_PERMISSIONS.MANAGE;
+/**
+ * H15 · same access as the channel's own endpoints (D3): the module permission
+ * OR the old permission of this channel, never only the module one.
+ */
+const canManageChannel = (held: readonly string[]) =>
+  canAccessTemplatesChannel([...held], 'whatsapp', 'manage');
 const CONVERSATION_ARG = {
   type: 'number',
   description:
@@ -119,6 +128,7 @@ export function createVexWaTemplateDesignTools({
       version: '1',
       readOnly: true,
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description:
         'Devuelve el borrador de la plantilla de WhatsApp abierta en el editor ({ design, variable_bindings }) y el veredicto del validador (problemas en español). Léela siempre antes de vex_wa_template_apply.',
       parameters: {
@@ -157,6 +167,7 @@ export function createVexWaTemplateDesignTools({
       domain: DOMAIN,
       version: '1',
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description:
         'Reemplaza el borrador de la plantilla de WhatsApp abierta por la plantilla COMPLETA que envías ({ design, variable_bindings }; parte de la que leíste con vex_wa_template_read). El validador decide: si hay problemas NO aplica nada y devuelve la lista para corregir y reenviar. Solo una plantilla válida llega a la persona como propuesta. Nunca guarda la plantilla ni la envía a Meta.',
       parameters: {
@@ -216,6 +227,7 @@ export function createVexWaTemplateDesignTools({
       domain: DOMAIN,
       version: '1',
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description:
         'Deshace el último cambio que aplicaste al borrador de la plantilla en esta conversación.',
       parameters: {
