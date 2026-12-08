@@ -2,7 +2,9 @@ import { gunzipSync } from 'zlib';
 import { Prisma } from '@prisma/client';
 import { Logger } from '@nestjs/common';
 import {
+  CAPTURE_FAILURE_LOG_TAG,
   CAPTURE_SLOT_HARD_LIMIT_MS,
+  SHUTDOWN_DRAIN_MS,
   MAX_CAPTURES_IN_FLIGHT,
   MAX_CAPTURES_QUEUED,
   MAX_QUEUED_ATTACHMENT_BYTES,
@@ -25,7 +27,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
 
   function prismaMock() {
     return {
-      users: { findFirst: jest.fn().mockResolvedValue(null) },
+      users: { findFirst: jest.fn().mockResolvedValue(null), count: jest.fn().mockResolvedValue(0) },
       crm_conversations: {
         upsert: jest.fn().mockResolvedValue({ id: 11, customer_id: null }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -87,7 +89,82 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     releases.splice(0).forEach((release) => release());
     await expect(Promise.all(captures)).resolves.toHaveLength(total);
     expect(prisma.crm_messages.create).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT + MAX_CAPTURES_QUEUED);
+    // r6 H4: the dropped capture is counted and tagged for the log alarm.
+    expect(recorder.stats).toMatchObject({ dropped: 1, pending: 0 });
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(`${CAPTURE_FAILURE_LOG_TAG} step=capture`));
     error.mockRestore();
+  });
+
+  it('r6 H4: on shutdown it waits for the captures it holds, and counts and logs the ones it could not finish', async () => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const prisma = prismaMock();
+    const releases: Array<() => void> = [];
+    prisma.users.findFirst.mockImplementation(
+      () => new Promise((resolve) => releases.push(() => resolve(null))),
+    );
+    const { recorder } = build(prisma);
+    const captures = Array.from({ length: MAX_CAPTURES_IN_FLIGHT + 2 }, () => recorder.capture(snapshot(), SENT));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(recorder.stats.pending).toBe(MAX_CAPTURES_IN_FLIGHT + 2);
+
+    // A drain that ends while captures are still held reports them.
+    await expect(recorder.drain(30)).resolves.toBe(false);
+    expect(recorder.stats.lost_at_shutdown).toBe(MAX_CAPTURES_IN_FLIGHT + 2);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining(`${CAPTURE_FAILURE_LOG_TAG} step=shutdown pending=${MAX_CAPTURES_IN_FLIGHT + 2}`),
+    );
+
+    // The shutdown hook waits until the database answers and every capture is recorded.
+    prisma.users.findFirst.mockResolvedValue(null);
+    const shutdown = recorder.onApplicationShutdown();
+    releases.splice(0).forEach((release) => release());
+    await shutdown;
+    await Promise.all(captures);
+    expect(recorder.stats.pending).toBe(0);
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT + 2);
+    expect(SHUTDOWN_DRAIN_MS).toBeLessThanOrEqual(8_000);
+    error.mockRestore();
+  });
+
+  it('r6 H6: the store staff is never recorded by default; an explicit check replaces it and a resend skips it', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const prisma = prismaMock();
+    prisma.users.count.mockImplementation(async (args: { where: { email: string } }) =>
+      args.where.email === 'equipo@tienda.co' ? 1 : 0,
+    );
+    const { recorder } = build(prisma);
+
+    await recorder.capture(snapshot({ to: 'equipo@tienda.co, cliente@x.co' }), SENT);
+    expect(prisma.users.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        email: 'equipo@tienda.co',
+        organizations: { stores: { some: { id: 7 } } },
+      }),
+    });
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+    expect(prisma.crm_conversations.upsert.mock.calls[0][0].create.contact_address).toBe('cliente@x.co');
+
+    prisma.users.count.mockClear();
+    const exclude_recipient = jest.fn(async () => false);
+    await recorder.capture(
+      snapshot({ to: 'equipo@tienda.co', context: { store_id: 7, origin: 'flow', origin_key: 'workflow_email', exclude_recipient } }),
+      SENT,
+    );
+    expect(exclude_recipient).toHaveBeenCalledWith('equipo@tienda.co');
+    expect(prisma.users.count).not.toHaveBeenCalled();
+
+    await recorder.capture(
+      snapshot({ to: 'cliente@x.co', context: { store_id: 7, origin: 'resend', origin_key: 'crm_resend' } }),
+      SENT,
+    );
+    expect(prisma.users.count).not.toHaveBeenCalled();
+
+    // A failed lookup counts as internal, like an explicit check (r2 H3).
+    prisma.crm_messages.create.mockClear();
+    prisma.users.count.mockRejectedValue(new Error('db down'));
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('r3 H3: waiting captures hold at most MAX_QUEUED_ATTACHMENT_BYTES of attachments; past it they wait with metadata only', async () => {

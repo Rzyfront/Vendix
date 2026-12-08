@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationShutdown, Optional } from '@nestjs/common';
 import { promisify } from 'util';
 import { gzip } from 'zlib';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
@@ -18,6 +18,7 @@ import {
   resolveOutboundEmailConversation,
 } from './outbound-email-conversation';
 import { DeliveryReasonCode, deliveryReasonText } from './delivery-reason';
+import { staffRecipientExcluder } from './outbound-email-staff';
 
 const gzipAsync = promisify(gzip);
 
@@ -48,6 +49,18 @@ export const MAX_CAPTURES_QUEUED = 200;
  * send already went out with its attachments.
  */
 export const MAX_QUEUED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+/**
+ * r6 H4: on an orderly shutdown (deploy, restart) the process waits this long
+ * for the captures it holds; the worker enables the shutdown hooks
+ * (`main.ts`). Captures still pending are counted in one error log.
+ */
+export const SHUTDOWN_DRAIN_MS = 8_000;
+/**
+ * r6 H4: stable prefix of every lost or failed capture, for a log metric
+ * filter and its alarm (plan S6.2 checklist). The send never depends on it.
+ */
+export const CAPTURE_FAILURE_LOG_TAG = 'OUTBOUND_EMAIL_CAPTURE_FAILED';
+
 /** Attachments above this total keep only their metadata. */
 export const MAX_STORED_ATTACHMENTS_BYTES = 10 * 1024 * 1024;
 /** Plain-text summary kept in `crm_messages.body` (list and search). */
@@ -146,8 +159,10 @@ export function outboundProviderColumn(provider: string): string {
  * transaction) and gives up after {@link CAPTURE_TIMEOUT_MS}.
  */
 @Injectable()
-export class OutboundEmailRecorderService {
+export class OutboundEmailRecorderService implements OnApplicationShutdown {
   private readonly logger = new Logger(OutboundEmailRecorderService.name);
+  /** r6 H4: process counters (observability and specs). */
+  private readonly counters = { dropped: 0, failed: 0, lost_at_shutdown: 0 };
   private inFlight = 0;
   private readonly waiting: Array<() => void> = [];
   /** Attachment bytes held by the captures in `waiting` (r3 H3). */
@@ -167,6 +182,7 @@ export class OutboundEmailRecorderService {
       return;
     }
     if (this.inFlight >= MAX_CAPTURES_IN_FLIGHT && this.waiting.length >= MAX_CAPTURES_QUEUED) {
+      this.counters.dropped += 1;
       this.logFailure('capture', context, snapshot.to, new Error('capture queue full; dropped'));
       return;
     }
@@ -192,6 +208,44 @@ export class OutboundEmailRecorderService {
     } finally {
       this.releaseSlot();
     }
+  }
+
+  /**
+   * Captures dropped (queue full), failed steps and captures still pending
+   * at shutdown, since the process started.
+   */
+  get stats(): { dropped: number; failed: number; lost_at_shutdown: number; pending: number } {
+    return { ...this.counters, pending: this.pending };
+  }
+
+  private get pending(): number {
+    // `inFlight` keeps its slots while captures wait (handed over in `releaseSlot`).
+    return this.inFlight + this.waiting.length;
+  }
+
+  /**
+   * r6 H4: a deploy or restart no longer drops what the process holds in
+   * memory without a trace: it waits up to {@link SHUTDOWN_DRAIN_MS} for the
+   * captures in flight and queued, and logs the ones it could not finish.
+   */
+  async onApplicationShutdown(): Promise<void> {
+    await this.drain(SHUTDOWN_DRAIN_MS);
+  }
+
+  /** True when every capture finished within `timeoutMs`. */
+  async drain(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.pending > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const pending = this.pending;
+    if (pending > 0) {
+      this.counters.lost_at_shutdown += pending;
+      this.logger.error(
+        `${CAPTURE_FAILURE_LOG_TAG} step=shutdown pending=${pending}: outbound emails already sent were not recorded`,
+      );
+    }
+    return pending === 0;
   }
 
   /** Attachment bytes the waiting captures hold now (observability and specs). */
@@ -456,9 +510,17 @@ export class OutboundEmailRecorderService {
     context: OutboundEmailLogContext,
     address: string,
   ): Promise<boolean> {
-    if (!context.exclude_recipient) return false;
+    // r6 H6: the store's own team is never recorded, whatever the sender;
+    // an explicit check replaces this one. A resend goes to an address that
+    // was already recorded, so it needs no lookup.
+    const exclude =
+      context.exclude_recipient ??
+      (context.origin === 'resend'
+        ? null
+        : staffRecipientExcluder(this.prisma, { store_id: context.store_id }));
+    if (!exclude) return false;
     try {
-      return (await context.exclude_recipient(address)) === true;
+      return (await exclude(address)) === true;
     } catch (error) {
       this.logger.warn(
         `Outbound email not recorded: recipient check failed (store ${context.store_id}, ${context.origin_key}, ${maskEmail(address)}): ${errorMessage(error)}`,
@@ -621,8 +683,9 @@ export class OutboundEmailRecorderService {
     to: string,
     error: unknown,
   ): void {
+    this.counters.failed += 1;
     this.logger.error(
-      `Outbound email ${step} not recorded (store ${context?.store_id}, ${context?.origin_key}, ${maskEmail(
+      `${CAPTURE_FAILURE_LOG_TAG} step=${step.replace(/\s+/g, '_')} Outbound email ${step} not recorded (store ${context?.store_id}, ${context?.origin_key}, ${maskEmail(
         parseRecipientAddresses(to ?? '')[0] ?? '',
       )}): ${errorMessage(error)}`,
     );
