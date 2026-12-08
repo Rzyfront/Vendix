@@ -373,3 +373,33 @@ export function noticeDisplayStatus(notice: BankNotice): { label: string; varian
   }
   return { label: NOTICE_STATUS_LABELS[notice.status], variant: NOTICE_STATUS_VARIANTS[notice.status] };
 }
+
+/** Order states in Spanish (same wording as the orders list). */
+export const ORDER_STATE_LABELS: Record<string, string> = {
+  draft: 'Borrador',
+  created: 'Creada',
+  pending_payment: 'Pago pendiente',
+  pending_delivery: 'Pendiente de despacho',
+  processing: 'Procesando',
+  shipped: 'Enviada',
+  delivered: 'Entregada',
+  cancelled: 'Cancelada',
+  refunded: 'Reembolsada',
+  partially_refunded: 'Reembolso parcial',
+  finished: 'Finalizada',
+};
+
+export function orderStateLabel(state: string | null | undefined): string {
+  if (!state) return '';
+  return ORDER_STATE_LABELS[state] ?? state;
+}
+
+/**
+ * Notice a queue row may validate with in one click: only a non-ambiguous
+ * «Verificado» or «Revisar» suggestion. «Alerta» and «Sin coincidencia» never
+ * consume a notice from the row (the person decides in the detail).
+ */
+export function rowNoticeId(match: NoticeCandidate | null | undefined): number | undefined {
+  if (!match || match.ambiguous) return undefined;
+  return match.band === 'verified' || match.band === 'review' ? match.notice_id : undefined;
+}

@@ -165,7 +165,7 @@ describe('PaymentValidationRevertService.revert', () => {
         store_id: 100,
         record_id: 50,
         reason: 'error de monto',
-        payload: { notice_id: 1, order_id: 910 },
+        payload: { notice_id: 1, order_id: 910, payment_already_voided: false },
       }),
     );
     expect(audit.log).toHaveBeenCalledWith(
@@ -234,4 +234,53 @@ describe('PaymentValidationRevertService.revert', () => {
       where: { store_id: 100, source_type: 'order_payment', source_id: 10 },
     });
   });
+
+  it('reintento tras la advertencia: el pago ya anulado no se vuelve a anular y se libera el aviso', async () => {
+    const { service, prisma, state, orderFlow } = build();
+    prisma.$transaction.mockRejectedValueOnce(new Error('db caída'));
+    const first = await service.revert(REF, { reason: 'error de monto' }, 'a@b.co');
+    expect(first.warning).toBe('PAYVAL_REVERT_BOOKKEEPING_FAILED');
+    expect(orderFlow.cancelPayment).toHaveBeenCalledTimes(1);
+
+    // The payment is now voided (cancelPayment committed), the record still «validated».
+    prisma.payments.findFirst.mockResolvedValueOnce({
+      id: 10,
+      state: 'cancelled',
+      order_id: 910,
+      orders: { id: 910, payments: [{ id: 10, state: 'cancelled' }] },
+    });
+    const second = await service.revert(REF, { reason: 'error de monto' }, 'a@b.co');
+
+    expect(orderFlow.cancelPayment).toHaveBeenCalledTimes(1);
+    expect(second).toEqual({ ref: REF, order_id: 910, released_notice_id: 1 });
+    expect(state.notice.status).toBe('unassigned');
+    expect(state.events[0].payload).toEqual({ notice_id: 1, order_id: 910, payment_already_voided: true });
+  });
+
+  it('pago anulado desde la orden («Anular pago»): completa la reversión sin anular otra vez', async () => {
+    const { service, orderFlow, prisma } = build({
+      payment: {
+        id: 10,
+        state: 'cancelled',
+        order_id: 910,
+        orders: { id: 910, payments: [{ id: 10, state: 'cancelled' }, { id: 12, state: 'succeeded' }] },
+      },
+    });
+    const result = await service.revert(REF, { reason: 'anulado en la orden' }, 'a@b.co');
+    expect(orderFlow.cancelPayment).not.toHaveBeenCalled();
+    expect(prisma.payment_validation_records.update).toHaveBeenCalled();
+    expect(result.released_notice_id).toBe(1);
+  });
+
+  it('pago en otro estado (pendiente, fallido): 409 no validado y no toca nada', async () => {
+    const { service, orderFlow, prisma } = build({
+      payment: { id: 10, state: 'pending', order_id: 910, orders: { id: 910, payments: [{ id: 10, state: 'pending' }] } },
+    });
+    expect(await codeOf(service.revert(REF, { reason: 'error de monto' }, 'a@b.co'))).toBe(
+      ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED.code,
+    );
+    expect(orderFlow.cancelPayment).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
 });
+

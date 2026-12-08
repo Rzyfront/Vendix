@@ -44,6 +44,10 @@ Citas literales del brief de F2/F3 (`BRIEF-F2F3.md`) y del ticket (`ticket-pagos
 - **E9 · Filtro de valor.** Rangos predefinidos en un select (hasta 100 mil, 100 mil a 500 mil, 500 mil a 2 millones, más de 2 millones) que se traducen a `amount_min`/`amount_max`; el desplegable de filtros no tiene campo numérico libre.
 - **E10 · Filtro por cuenta destino.** Endpoint propio de solo lectura `GET store/payment-center/bank-accounts` con `store:payments:view`, que devuelve nombre, banco y últimos 4 dígitos (nunca el número completo). El endpoint contable exige permisos de contabilidad que un cajero o administrador de pagos puede no tener.
 
+- **E11 · Indicador de confianza en el listado.** El listado (`payments`) adjunta la mejor sugerencia del asistente solo a las filas pendientes, con el mismo helper que la cola (`attachMatches`). La pestaña Pagos la muestra en la columna «Asistente».
+- **E12 · Validar desde la fila de la cola.** Solo una sugerencia «Verificado» o «Revisar», sin ambigüedad, se usa con un clic, y la confirmación muestra su banda y su puntaje. «Alerta» y «Sin coincidencia» validan sin aviso o se deciden en el detalle.
+- **E13 · Reversión idempotente.** Si el pago ya está anulado (un reintento tras la advertencia de contabilidad, o «Anular pago» desde la orden), «Revertir validación» no vuelve a anular: solo libera el aviso y cierra el registro. Riesgo residual aceptado (P3-1): la verificación de «único pago activo» corre fuera del candado de `cancelPayment`; para cerrarla habría que cambiar la anulación compartida de órdenes, fuera de alcance.
+
 ## Tasks
 
 | ID | S# | Ruta | Estado | Commit / evidencia |
@@ -60,3 +64,4 @@ Ruta: T1 y T2 son unidades independientes con superficies disjuntas (backend `pa
 - L1 (2026-12-08, pedido original): brief `QUI-1197 · Fases 2 y 3 — módulo Pagos USABLE en la web + asistente y configuración` (Rafael vía Aurora, 8-dic 12:48): «probarlo en una DEMO con el equipo y sus cuentas, así que tiene que quedar **usable en la web**». Fase 2 citada en las Specs.
 - L2 (2026-12-08): exploración. API del PR1 en `store/payment-center` (listado, resumen, detalle, cola, avisos, candidatos, validar, rechazar, enlazar, descartar, configuración). No hay reversión ni export. `cancelPayment` (order-flow.service.ts:4488) es la anulación de administradores reutilizable. Paridad `module-industries.parity.spec.ts` ya existe.
 - L3 (2026-12-08): T1 auditado por el orquestador (diff contra superficie, spec 13/13, spec de acciones 45/45). T1b agregado por E10. Playwright MCP no disponible (npx fuera del PATH): verificación de UI con specs karma JIT.
+- L4 (2026-12-08): revisión ciega R1, 82/100 sin P0/P1. Se corrigen P2-1 a P2-6 y P3-2, P3-3, P3-5, P3-8 y P3-10. Quedan como notas: P3-1 (E13), P3-4 (la reversión cuenta como rechazo en la tarjeta, por E6 sin migración), P3-6 (el enlace «Ver pago» identifica el uso), P3-7 (`unclaimedStatus` vive en un archivo del PR1 que cierra otro agente), P3-9 (las etiquetas de rango son COP).

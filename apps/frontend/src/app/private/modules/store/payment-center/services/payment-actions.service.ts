@@ -27,11 +27,20 @@ export class PaymentActionsService {
   private readonly toast = inject(ToastService);
   private readonly currency = inject(CurrencyFormatService);
 
-  async validate(item: Pick<PaymentCenterItem, 'ref' | 'amount'>, noticeId?: number): Promise<boolean> {
+  /**
+   * @param noticeLabel band and score of the suggested notice (e.g. «Verificado · 85»),
+   *   shown in the confirmation so nobody consumes a notice blindly.
+   */
+  async validate(
+    item: Pick<PaymentCenterItem, 'ref' | 'amount'>,
+    noticeId?: number,
+    noticeLabel?: string,
+  ): Promise<boolean> {
+    const noticeText = noticeLabel ? `el aviso del banco sugerido (${noticeLabel})` : 'el aviso del banco seleccionado';
     const ok = await this.dialog.confirm({
       title: 'Validar pago',
       message: noticeId
-        ? `Vas a validar el pago de ${this.money(item.amount)} con el aviso del banco seleccionado. La orden avanza igual que al confirmar el pago desde ella.`
+        ? `Vas a validar el pago de ${this.money(item.amount)} con ${noticeText}. El aviso queda usado por este pago. La orden avanza igual que al confirmar el pago desde ella.`
         : `Vas a validar el pago de ${this.money(item.amount)} sin aviso del banco. Hazlo solo si ya viste la transferencia en tu banco.`,
       confirmText: 'Validar pago',
     });
@@ -85,7 +94,7 @@ export class PaymentActionsService {
     try {
       const result = await firstValueFrom(this.api.revert(item.ref, reason));
       if (result?.warning) {
-        this.toast.warning('La validación se revirtió y el pago quedó anulado, pero el aviso del banco sigue retenido. Revísalo en la bandeja.');
+        this.toast.warning('El pago quedó anulado, pero el aviso del banco sigue retenido. Vuelve a pulsar «Revertir validación» para terminar de liberarlo.');
       } else {
         this.toast.success('Validación revertida');
       }

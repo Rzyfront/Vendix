@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subscription } from 'rxjs';
 import { Router } from '@angular/router';
 import {
   CardComponent,
@@ -61,6 +62,7 @@ const PAGE_SIZE = 20;
   templateUrl: './payment-notices-page.component.html',
 })
 export class PaymentNoticesPageComponent implements OnInit {
+  private loadSub?: Subscription;
   private readonly api = inject(PaymentCenterService);
   private readonly paymentActions = inject(PaymentActionsService);
   private readonly router = inject(Router);
@@ -238,7 +240,9 @@ export class PaymentNoticesPageComponent implements OnInit {
   load(): void {
     this.loading.set(true);
     this.loadError.set(null);
-    this.api
+    // A newer load cancels the previous request, so a stale answer never wins.
+    this.loadSub?.unsubscribe();
+    this.loadSub = this.api
       .notices(this.filters())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

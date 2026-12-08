@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subscription } from 'rxjs';
 import { Router } from '@angular/router';
 import {
   ButtonComponent,
@@ -45,6 +46,7 @@ import {
   originLabel,
   stateLabel,
   stateVariant,
+  listMatchText,
   validationColor,
   VARIANT_COLOR,
 } from '../../utils/payment-center-view.util';
@@ -59,12 +61,46 @@ export const AMOUNT_RANGES: Record<string, { min?: number; max?: number; label: 
   over_2m: { min: 2_000_000, label: 'Más de $2.000.000' },
 };
 
-const SORTS: Record<string, Pick<PaymentCenterFilters, 'sort_by' | 'sort_order'> & { label: string }> = {
+export const SORTS: Record<string, Pick<PaymentCenterFilters, 'sort_by' | 'sort_order'> & { label: string }> = {
   recent: { sort_by: 'created_at', sort_order: 'desc', label: 'Más recientes' },
   oldest: { sort_by: 'created_at', sort_order: 'asc', label: 'Más antiguos' },
   amount_desc: { sort_by: 'amount', sort_order: 'desc', label: 'Mayor valor' },
   amount_asc: { sort_by: 'amount', sort_order: 'asc', label: 'Menor valor' },
 };
+
+/**
+ * Filter values of the dropdown → API filters (E9). «Pagado» also sends
+ * `captured`, which the options hide to avoid two «Pagado» entries.
+ */
+export function paymentFiltersFromValues(values: FilterValues): Partial<PaymentCenterFilters> {
+  const list = (key: string) => {
+    const v = values[key];
+    return Array.isArray(v) && v.length ? v.map(String) : undefined;
+  };
+  const one = (key: string) => {
+    const v = values[key];
+    return typeof v === 'string' && v ? v : undefined;
+  };
+  const sort = SORTS[one('sort') ?? 'recent'] ?? SORTS['recent'];
+  const range = AMOUNT_RANGES[one('amount_range') ?? ''];
+  const receipt = one('has_receipt');
+  const states = list('state');
+  return {
+    date_from: one('date_from'),
+    date_to: one('date_to'),
+    validation_state: list('validation_state') as PaymentCenterFilters['validation_state'],
+    state: states?.includes('succeeded') && !states.includes('captured') ? [...states, 'captured'] : states,
+    source: list('source') as PaymentCenterFilters['source'],
+    method_type: list('method_type'),
+    channel: list('channel'),
+    bank_account_id: list('bank_account_id')?.map(Number),
+    has_receipt: receipt === undefined ? null : receipt === 'true',
+    amount_min: range?.min ?? null,
+    amount_max: range?.max ?? null,
+    sort_by: sort.sort_by,
+    sort_order: sort.sort_order,
+  };
+}
 
 const options = (labels: Record<string, string>) =>
   Object.entries(labels).map(([value, label]) => ({ value, label }));
@@ -92,6 +128,8 @@ const options = (labels: Record<string, string>) =>
   templateUrl: './payments-list-page.component.html',
 })
 export class PaymentsListPageComponent implements OnInit {
+  private summarySub?: Subscription;
+  private loadSub?: Subscription;
   private readonly api = inject(PaymentCenterService);
   private readonly exporter = inject(PaymentExportService);
   private readonly router = inject(Router);
@@ -181,6 +219,12 @@ export class PaymentsListPageComponent implements OnInit {
       badgeTransform: (v) => VALIDATION_LABELS[v as keyof typeof VALIDATION_LABELS] ?? String(v),
       transform: (v) => VALIDATION_LABELS[v as keyof typeof VALIDATION_LABELS] ?? String(v),
     },
+    {
+      key: 'match',
+      label: 'Asistente',
+      priority: 2,
+      transform: (_v, item: PaymentCenterItem) => listMatchText(item),
+    },
     { key: 'has_receipt', label: 'Comprobante', align: 'center', priority: 2, transform: (v) => (v ? 'Sí' : 'No') },
   ];
 
@@ -196,6 +240,7 @@ export class PaymentsListPageComponent implements OnInit {
       { key: 'state', label: 'Estado', icon: 'circle', transform: (v) => stateLabel(v) },
       { key: 'bank_account', label: 'Cuenta', icon: 'landmark', transform: (_v, item: PaymentCenterItem) => bankAccountLabel(item) },
       { key: 'has_receipt', label: 'Comprobante', icon: 'receipt', transform: (v) => (v ? 'Sí' : 'No') },
+      { key: 'match', label: 'Asistente', icon: 'sparkles', transform: (_v, item: PaymentCenterItem) => listMatchText(item) },
     ],
     footerKey: 'amount',
     footerLabel: 'Valor',
@@ -222,36 +267,12 @@ export class PaymentsListPageComponent implements OnInit {
 
   onFilterChange(values: FilterValues): void {
     this.filterValues.set(values);
-    const list = (key: string) => {
-      const v = values[key];
-      return Array.isArray(v) && v.length ? v : undefined;
-    };
-    const one = (key: string) => {
-      const v = values[key];
-      return typeof v === 'string' && v ? v : undefined;
-    };
-    const sort = SORTS[one('sort') ?? 'recent'] ?? SORTS['recent'];
-    const range = AMOUNT_RANGES[one('amount_range') ?? ''];
-    const receipt = one('has_receipt');
+    const changes = paymentFiltersFromValues(values);
     const datesChanged =
-      (one('date_from') ?? null) !== (this.filters().date_from ?? null) ||
-      (one('date_to') ?? null) !== (this.filters().date_to ?? null);
+      (changes.date_from ?? null) !== (this.filters().date_from ?? null) ||
+      (changes.date_to ?? null) !== (this.filters().date_to ?? null);
     this.patch(
-      {
-        date_from: one('date_from'),
-        date_to: one('date_to'),
-        validation_state: list('validation_state'),
-        state: list('state'),
-        source: list('source'),
-        method_type: list('method_type'),
-        channel: list('channel'),
-        bank_account_id: list('bank_account_id')?.map(Number),
-        has_receipt: receipt === undefined ? null : receipt === 'true',
-        amount_min: range?.min ?? null,
-        amount_max: range?.max ?? null,
-        sort_by: sort.sort_by,
-        sort_order: sort.sort_order,
-      },
+      changes,
       datesChanged,
     );
   }
@@ -319,7 +340,9 @@ export class PaymentsListPageComponent implements OnInit {
   private load(): void {
     this.loading.set(true);
     this.loadError.set(null);
-    this.api
+    // A newer load cancels the previous request, so a stale answer never wins.
+    this.loadSub?.unsubscribe();
+    this.loadSub = this.api
       .list(this.filters())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -341,7 +364,9 @@ export class PaymentsListPageComponent implements OnInit {
   private loadSummary(): void {
     const { date_from, date_to } = this.filters();
     this.summaryLoading.set(true);
-    this.api
+    // A newer load cancels the previous request, so a stale answer never wins.
+    this.summarySub?.unsubscribe();
+    this.summarySub = this.api
       .summary({ date_from, date_to })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

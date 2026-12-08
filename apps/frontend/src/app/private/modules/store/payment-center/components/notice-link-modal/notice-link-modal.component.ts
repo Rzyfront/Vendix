@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { catchError, forkJoin, map, of, Subscription, switchMap } from 'rxjs';
 import {
   BadgeComponent,
   ButtonComponent,
@@ -30,11 +31,15 @@ interface LinkOption {
   candidate: NoticeCandidate | null;
 }
 
+/** Assistant candidates whose payment is fetched when it is not in the loaded queue page. */
+const MAX_CANDIDATE_PAYMENTS = 10;
+
 /**
  * Enlace manual de un aviso sin asignar a un pago pendiente (ticket 13). Arriba
  * los candidatos del asistente con su puntaje; debajo, la cola completa con
  * búsqueda para elegir cualquier otro pago pendiente.
  */
+
 @Component({
   selector: 'app-notice-link-modal',
   standalone: true,
@@ -125,6 +130,8 @@ interface LinkOption {
   `,
 })
 export class NoticeLinkModalComponent {
+  private loadSub?: Subscription;
+  private candidatesSub?: Subscription;
   private readonly api = inject(PaymentCenterService);
   private readonly paymentActions = inject(PaymentActionsService);
   private readonly storeSettings = inject(StoreSettingsFacade);
@@ -143,6 +150,8 @@ export class NoticeLinkModalComponent {
   private readonly search = signal('');
   private readonly pending = signal<PaymentCenterItem[]>([]);
   private readonly candidates = signal<NoticeCandidate[]>([]);
+  /** Candidate payments that are not in the loaded queue page (fetched one by one). */
+  private readonly candidatePayments = signal<PaymentCenterItem[]>([]);
 
   readonly subtitle = computed(() => {
     const n = this.notice();
@@ -152,7 +161,10 @@ export class NoticeLinkModalComponent {
   /** Candidatos del asistente primero (por puntaje), luego el resto de la cola. */
   readonly options = computed<LinkOption[]>(() => {
     const byRef = new Map(this.candidates().map((c) => [c.payment_ref, c]));
-    return this.pending()
+    const pending = this.pending();
+    const loaded = new Set(pending.map((item) => item.ref));
+    const extra = this.candidatePayments().filter((item) => !loaded.has(item.ref));
+    return [...extra, ...pending]
       .map((item) => ({ item, candidate: byRef.get(item.ref) ?? null }))
       .sort((a, b) => (b.candidate?.score ?? -1) - (a.candidate?.score ?? -1));
   });
@@ -181,7 +193,9 @@ export class NoticeLinkModalComponent {
   load(): void {
     this.loading.set(true);
     this.error.set(null);
-    this.api
+    // A newer load cancels the previous request, so a stale answer never wins.
+    this.loadSub?.unsubscribe();
+    this.loadSub = this.api
       .queue({ page: 1, limit: 50, search: this.search() || undefined })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -230,11 +244,41 @@ export class NoticeLinkModalComponent {
     return BAND_VARIANTS[candidate.band];
   }
 
+  /**
+   * Assistant candidates for the notice. Their payments may be beyond the first
+   * queue page, so each one is fetched (at most MAX_CANDIDATE_PAYMENTS) and
+   * shown first even when the list does not include it.
+   */
   private loadCandidates(noticeId: number): void {
     this.candidates.set([]);
-    this.api
+    this.candidatePayments.set([]);
+    this.candidatesSub?.unsubscribe();
+    this.candidatesSub = this.api
       .noticeCandidates(noticeId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({ next: (r) => this.candidates.set(r.candidates ?? []), error: () => this.candidates.set([]) });
+      .pipe(
+        switchMap((r) => {
+          const candidates = r.candidates ?? [];
+          this.candidates.set(candidates);
+          const refs = candidates.slice(0, MAX_CANDIDATE_PAYMENTS).map((c) => c.payment_ref);
+          if (!refs.length) return of([] as PaymentCenterItem[]);
+          return forkJoin(
+            refs.map((ref) =>
+              this.api.detail(ref).pipe(
+                map((detail) => detail as PaymentCenterItem | null),
+                catchError(() => of(null)),
+              ),
+            ),
+          ).pipe(
+            map((items) =>
+              items.filter((item): item is PaymentCenterItem => !!item && item.validation_state === 'pending'),
+            ),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (items) => this.candidatePayments.set(items),
+        error: () => this.candidates.set([]),
+      });
   }
 }

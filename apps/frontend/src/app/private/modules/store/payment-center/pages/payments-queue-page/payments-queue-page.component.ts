@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, Subscription } from 'rxjs';
 import {
   ButtonComponent,
   CardComponent,
@@ -30,6 +30,7 @@ import {
   PAYMENTS_VALIDATE_PERMISSION,
   PaymentCenterFilters,
   PaymentCenterItem,
+  rowNoticeId,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
@@ -66,6 +67,7 @@ export function isBatchValidatable(item: PaymentCenterItem): boolean {
   templateUrl: './payments-queue-page.component.html',
 })
 export class PaymentsQueuePageComponent implements OnInit {
+  private loadSub?: Subscription;
   private readonly api = inject(PaymentCenterService);
   private readonly paymentActions = inject(PaymentActionsService);
   private readonly dialog = inject(DialogService);
@@ -129,7 +131,7 @@ export class PaymentsQueuePageComponent implements OnInit {
 
   readonly actions: TableAction[] = [
     {
-      label: (item: PaymentCenterItem) => (item.match ? 'Validar con aviso' : 'Validar'),
+      label: (item: PaymentCenterItem) => (rowNoticeId(item.match) ? 'Validar con aviso' : 'Validar'),
       icon: 'check-circle',
       variant: 'success',
       show: () => this.canValidate(),
@@ -176,9 +178,9 @@ export class PaymentsQueuePageComponent implements OnInit {
   async validate(item: PaymentCenterItem): Promise<void> {
     if (this.working()) return;
     this.working.set(true);
-    // Un candidato ambiguo nunca se usa solo: la persona elige en el detalle.
-    const noticeId = item.match && !item.match.ambiguous ? item.match.notice_id : undefined;
-    const done = await this.paymentActions.validate(item, noticeId);
+    // Solo una sugerencia Verificado/Revisar sin ambigüedad se usa desde la fila.
+    const noticeId = rowNoticeId(item.match);
+    const done = await this.paymentActions.validate(item, noticeId, noticeId ? this.matchText(item.match) : undefined);
     this.working.set(false);
     if (done) this.load();
   }
@@ -204,17 +206,24 @@ export class PaymentsQueuePageComponent implements OnInit {
     if (!ok) return;
     this.working.set(true);
     let validated = 0;
+    let withWarning = 0;
     const failures: string[] = [];
     for (const item of items) {
       try {
-        await firstValueFrom(this.api.validate(item.ref, { notice_id: item.match!.notice_id }));
+        const result = await firstValueFrom(this.api.validate(item.ref, { notice_id: item.match!.notice_id }));
         validated += 1;
+        if (result?.warning) withWarning += 1;
       } catch (error) {
         failures.push(`${originLabel(item)}: ${extractApiErrorMessage(error) || 'no se pudo validar'}`);
       }
     }
     this.working.set(false);
     if (validated) this.toast.success(`${validated} ${validated === 1 ? 'pago validado' : 'pagos validados'}`);
+    if (withWarning) {
+      this.toast.warning(
+        `${withWarning} ${withWarning === 1 ? 'pago quedó validado' : 'pagos quedaron validados'}, pero un efecto posterior no se completó. Revisa sus órdenes.`,
+      );
+    }
     if (failures.length) this.toast.error(failures.slice(0, 3).join(' · '), 'Algunos pagos no se validaron', 6000);
     this.load();
   }
@@ -235,7 +244,9 @@ export class PaymentsQueuePageComponent implements OnInit {
   private load(): void {
     this.loading.set(true);
     this.loadError.set(null);
-    this.api
+    // A newer load cancels the previous request, so a stale answer never wins.
+    this.loadSub?.unsubscribe();
+    this.loadSub = this.api
       .queue(this.filters())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

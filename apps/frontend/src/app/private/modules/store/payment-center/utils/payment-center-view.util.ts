@@ -1,5 +1,6 @@
 import type { BadgeVariant } from '../../../../../shared/components/badge/badge.component';
 import {
+  BAND_LABELS,
   CHANNEL_LABELS,
   METHOD_TYPE_LABELS,
   PaymentCenterItem,
@@ -65,3 +66,14 @@ export function validationColor(item: Pick<PaymentCenterItem, 'validation_state'
 }
 
 export { originLabel };
+
+/** Assistant suggestion of a row: «Verificado · 92», or «Sin aviso». */
+export function matchText(match: PaymentCenterItem['match']): string {
+  if (!match) return 'Sin aviso';
+  return `${BAND_LABELS[match.band]} · ${match.score}`;
+}
+
+/** List column «Asistente»: only pending rows have a suggestion; the rest show a dash. */
+export function listMatchText(item: Pick<PaymentCenterItem, 'validation_state' | 'match'>): string {
+  return item.validation_state === 'pending' ? matchText(item.match) : '—';
+}

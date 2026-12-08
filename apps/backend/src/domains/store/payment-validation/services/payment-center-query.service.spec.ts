@@ -188,6 +188,28 @@ describe('PaymentCenterQueryService', () => {
       await expect(service.list({})).rejects.toMatchObject({ errorCode: 'STORE_CONTEXT_001' });
       spy.mockRestore();
     });
+
+    it('F2 (ticket 4): con el asistente activo, solo las filas pendientes llevan su indicador de confianza', async () => {
+      const validated = { ...orderRow(), source_id: 12, validation_state: 'validated' };
+      raw.$queryRaw.mockImplementation(async (q: any) =>
+        /COUNT\(\*\)/.test(q.text) ? [{ total: 2n }] : [orderRow(), validated],
+      );
+      matching.getSettings.mockResolvedValue({ enabled: true });
+      const candidate = { notice_id: 9, payment_ref: 'order_payment:11', score: 90, band: 'verified', explanation: 'Valor exacto', ambiguous: false, trusted: true };
+      matching.summarize.mockResolvedValue(new Map([['order_payment:11', candidate]]));
+      const out = await run(() => service.list({}));
+      expect(matching.summarize.mock.calls[0][0].map((p: any) => p.ref)).toEqual(['order_payment:11']);
+      expect(out.data.map((i: any) => i.match)).toEqual([candidate, null]);
+    });
+
+    it('F2: con el asistente apagado el listado no consulta la conciliación', async () => {
+      raw.$queryRaw.mockImplementation(async (q: any) =>
+        /COUNT\(\*\)/.test(q.text) ? [{ total: 1n }] : [orderRow()],
+      );
+      const out = await run(() => service.list({}));
+      expect(matching.summarize).not.toHaveBeenCalled();
+      expect(out.data[0].match).toBeNull();
+    });
   });
 
   describe('summary', () => {

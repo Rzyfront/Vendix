@@ -11,6 +11,8 @@ const REASON_MIN = 3;
 const REASON_MAX = 500;
 const ACTIVE_STATES = ['succeeded', 'captured', 'pending'];
 const PAID_STATES = ['succeeded', 'captured'];
+/** Payment already voided (a revert whose bookkeeping failed, or «Anular pago» from the order). */
+const VOIDED_STATE = 'cancelled';
 
 export const REVERT_BOOKKEEPING_FAILED = 'PAYVAL_REVERT_BOOKKEEPING_FAILED';
 
@@ -31,6 +33,10 @@ function cleanReason(reason: unknown): string {
  * rechazado. Si el paso posterior falla tras anular, no se lanza error: el
  * aviso queda retenido (nunca reutilizable con estado ambiguo) y se responde
  * con una advertencia.
+ *
+ * Idempotente: si el pago ya está anulado (reintento tras esa advertencia, o
+ * «Anular pago» hecho desde la orden) no se vuelve a anular; solo se completa
+ * la liberación del aviso y el registro.
  */
 @Injectable()
 export class PaymentValidationRevertService {
@@ -74,19 +80,22 @@ export class PaymentValidationRevertService {
     if (!payment || payment.order_id == null) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
     }
-    if (!PAID_STATES.includes(String(payment.state))) {
+    const alreadyVoided = String(payment.state) === VOIDED_STATE;
+    if (!alreadyVoided && !PAID_STATES.includes(String(payment.state))) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED);
-    }
-    const active = (payment.orders?.payments ?? []).filter((p: any) =>
-      ACTIVE_STATES.includes(String(p.state)),
-    );
-    if (active.length !== 1 || active[0].id !== payment.id) {
-      throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_MULTI_LEG);
     }
     const orderId: number = payment.order_id;
 
-    // Los errores de la anulación se propagan sin cambios y nada más se toca.
-    await this.orderFlowService.cancelPayment(orderId, { reason }, cancelledBy);
+    if (!alreadyVoided) {
+      const active = (payment.orders?.payments ?? []).filter((p: any) =>
+        ACTIVE_STATES.includes(String(p.state)),
+      );
+      if (active.length !== 1 || active[0].id !== payment.id) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_MULTI_LEG);
+      }
+      // Los errores de la anulación se propagan sin cambios y nada más se toca.
+      await this.orderFlowService.cancelPayment(orderId, { reason }, cancelledBy);
+    }
 
     let releasedNoticeId: number | null = null;
     try {
@@ -98,6 +107,7 @@ export class PaymentValidationRevertService {
         sourceId: parsed.source_id,
         orderId,
         reason,
+        alreadyVoided,
       });
     } catch (error) {
       this.logger.error(
@@ -116,7 +126,12 @@ export class PaymentValidationRevertService {
         resourceId: record.id,
         oldValues: { status: 'validated', notice_id: record.notice_id ?? null },
         newValues: { status: 'rejected', reason },
-        metadata: { payment_ref: ref, order_id: orderId, released_notice_id: releasedNoticeId },
+        metadata: {
+          payment_ref: ref,
+          order_id: orderId,
+          released_notice_id: releasedNoticeId,
+          payment_already_voided: alreadyVoided,
+        },
       });
     } catch (error) {
       this.logger.error(`[revert] ${ref} sin auditoría: ${(error as Error).message}`);
@@ -134,6 +149,7 @@ export class PaymentValidationRevertService {
     sourceId: number;
     orderId: number;
     reason: string;
+    alreadyVoided: boolean;
   }): Promise<number | null> {
     const { storeId, userId, recordId, sourceType, sourceId, orderId, reason } = args;
     return this.prisma.$transaction(async (tx: any) => {
@@ -175,7 +191,7 @@ export class PaymentValidationRevertService {
           action: 'validation_reverted',
           actor_user_id: userId ?? null,
           reason,
-          payload: { notice_id: released, order_id: orderId },
+          payload: { notice_id: released, order_id: orderId, payment_already_voided: args.alreadyVoided },
         },
       });
       if (released != null) {

@@ -97,7 +97,7 @@
               @if (d.order_state) {
                 <div>
                   <dt class="text-xs text-text-secondary">Estado de la orden</dt>
-                  <dd class="font-medium text-text-primary">{{ d.order_state === 'pending_payment' ? 'Pendiente de pago' : d.order_state }}</dd>
+                  <dd class="font-medium text-text-primary">{{ orderStateLabel(d.order_state) }}</dd>
                 </div>
               }
               @if (d.description) {

@@ -30,6 +30,7 @@ import {
   bankLabel,
   historyLabel,
   originLabel,
+  orderStateLabel,
   originRoute,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
@@ -45,11 +46,15 @@ interface CandidateView {
 /** Roles que pueden revertir una validación (E7, igual que «Anular pago»). */
 const REVERT_ROLES = ['owner', 'admin', 'OWNER', 'ADMIN'];
 
+/** Payment states from which «Revertir validación» can run (see the revert service). */
+const REVERTIBLE_PAYMENT_STATES = ['succeeded', 'captured', 'cancelled'];
+
 /**
  * Detalle de un pago (QUI-1197, ticket 7-8): datos, cliente, origen enlazado,
  * comprobante con zoom, historial, avisos candidatos con puntaje y banda, y
  * las acciones Validar, Rechazar y Revertir validación.
  */
+
 @Component({
   selector: 'app-payment-detail-page',
   standalone: true,
@@ -108,7 +113,11 @@ export class PaymentDetailPageComponent implements OnInit {
       this.canValidate() &&
       d.source_type === 'order_payment' &&
       d.validation_state === 'validated' &&
-      !!d.validation.validated_at
+      !!d.validation.validated_at &&
+      // Paid, or already voided (a revert to finish, or «Anular pago» from the order).
+      REVERTIBLE_PAYMENT_STATES.includes(d.state) &&
+      // A finished order cannot void its payment (backend blocks it too).
+      d.order_state !== 'finished'
     );
   });
 
@@ -210,6 +219,8 @@ export class PaymentDetailPageComponent implements OnInit {
 
   // ------------------------------------------------------------- vista
 
+  readonly orderStateLabel = orderStateLabel;
+
   money(value: number | null | undefined): string {
     return this.currency.format(Number(value) || 0);
   }
@@ -283,7 +294,7 @@ export class PaymentDetailPageComponent implements OnInit {
       .pipe(
         switchMap((result) => {
           this.assistantEnabled.set(result.assistant_enabled);
-          const list = (result.candidates ?? []).slice(0, 5);
+          const list = result.candidates ?? [];
           if (!list.length) return of([] as CandidateView[]);
           // E5: el detalle de cada aviso (banco, valor, fecha, pagador) viene de `notices/:id`.
           return forkJoin(
