@@ -367,8 +367,8 @@
         <app-button
           variant="outline"
           size="sm"
-          [disabled]="busy() || testing() || !canTestEmail()"
-          [title]="emailTestHint() ?? 'Enviar el correo de este aviso a tu correo'"
+          [disabled]="busy() || testing()"
+          title="Enviar el correo de este aviso a tu correo"
           (clicked)="test.emit('email')"
         >
           <app-icon name="send" [size]="14" slot="icon" />

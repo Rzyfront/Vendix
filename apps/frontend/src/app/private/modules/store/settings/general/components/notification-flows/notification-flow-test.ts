@@ -1,25 +1,25 @@
 /**
- * QUI-1196 · «Enviar prueba» of the e-mail (ticket §4.4). Pure function: the
- * detail shows why a notice has no e-mail test instead of hiding the button.
+ * QUI-1196 · «Enviar prueba» of the e-mail (ticket §4.4). Pure function: every
+ * notice with e-mail can be tested (r4 H2); the detail tells when the test is
+ * a sample of the default e-mail instead of the e-mail itself.
  */
 import { NotificationFlow } from './notification-flows.interface';
 
-export const EMAIL_TEST_EMITTER_HINT =
-  'Este correo lo arma el módulo con los datos reales de cada aviso, por eso no tiene prueba con datos de ejemplo.';
-
-export const EMAIL_TEST_DEFAULT_CUSTOMER_HINT =
-  'El correo por defecto de Vendix se arma con los datos reales de cada caso. Para enviarte una prueba, elige una de tus plantillas.';
+export const EMAIL_TEST_DEFAULT_SAMPLE_NOTE =
+  'La prueba del correo por defecto usa el diseño de Vendix con datos de ejemplo. El aviso real lleva los datos de cada caso.';
 
 /**
- * Why the e-mail of the notice cannot be tested right now, or `null` when it
- * can (or the notice has no e-mail).
+ * What the e-mail test sends when it is not the e-mail itself: the default
+ * e-mail of a customer notice and the e-mail its module writes are built with
+ * the real data of each case, so the test is a sample with example data.
+ * `null` when the test is the real e-mail (or the notice has no e-mail).
  */
-export function emailTestUnavailableReason(
+export function emailTestNote(
   flow: Pick<NotificationFlow, 'audience' | 'channels' | 'templates'>,
   usesDefaultEmail: boolean,
 ): string | null {
   if (!flow.channels.email) return null;
-  if (!flow.templates) return EMAIL_TEST_EMITTER_HINT;
-  if (flow.audience === 'customer' && usesDefaultEmail) return EMAIL_TEST_DEFAULT_CUSTOMER_HINT;
+  if (!flow.templates) return EMAIL_TEST_DEFAULT_SAMPLE_NOTE;
+  if (flow.audience === 'customer' && usesDefaultEmail) return EMAIL_TEST_DEFAULT_SAMPLE_NOTE;
   return null;
 }

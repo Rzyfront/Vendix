@@ -949,10 +949,31 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       );
     });
 
-    it('asks for a template to test a customer email', async () => {
-      await expect(service.test(WA_FLOW.key, { channel: 'email' }, 1_000)).rejects.toEqual(
-        reject('NOTIFICATION_FLOW_TEST_TEMPLATE_REQUIRED'),
+    it('sends the default email sample of a customer flow without a store template (r4 H2)', async () => {
+      const result = await service.test(WA_FLOW.key, { channel: 'email' }, 1_000);
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+      expect(email.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          store_id: STORE,
+          to: 'ana@tienda.com',
+          first_name: 'Ana',
+          title: `Prueba: ${WA_FLOW.name}`,
+          body: expect.stringContaining(WA_FLOW.description),
+          url: null,
+          flow_key: null,
+          template_id: null,
+        }),
       );
+      // The sample data of the flow travels in the body instead of real data.
+      expect((email.send.mock.calls[0][0] as { body: string }).body).toContain('María');
+      expect(result).toEqual({ channel: 'email', status: 'sent', to: 'a***@tienda.com' });
+    });
+
+    it('the customer default sample does not depend on the staff email master (r4 H2)', async () => {
+      email.isStoreEmailEnabled.mockResolvedValue(false);
+      const result = await service.test(WA_FLOW.key, { channel: 'email', template_id: null }, 1_000);
+      expect(email.send).toHaveBeenCalledWith(expect.objectContaining({ template_id: null, flow_key: null }));
+      expect(result.status).toBe('sent');
     });
 
     it('sends the WhatsApp test to the phone of the person asking', async () => {
@@ -1007,8 +1028,29 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(email.send).not.toHaveBeenCalled();
     });
 
-    it('has no email test for a staff notice whose emitter writes its own email', async () => {
-      await expect(service.test(STAFF_EMITTER_EMAIL.key, { channel: 'email' }, 1_000)).rejects.toEqual(
+    it('sends the default sample of a staff email its emitter writes, behind the store master (r4 H2)', async () => {
+      const result = await service.test(STAFF_EMITTER_EMAIL.key, { channel: 'email' }, 1_000);
+      expect(email.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Prueba: ${STAFF_EMITTER_EMAIL.name}`,
+          body: expect.stringContaining(STAFF_EMITTER_EMAIL.description),
+          flow_key: null,
+          template_id: null,
+        }),
+      );
+      expect(result.status).toBe('sent');
+
+      email.send.mockClear();
+      email.isStoreEmailEnabled.mockResolvedValue(false);
+      expect(await service.test(STAFF_EMITTER_EMAIL.key, { channel: 'email' }, 50_000)).toEqual(
+        expect.objectContaining({ status: 'store_disabled' }),
+      );
+      expect(email.send).not.toHaveBeenCalled();
+    });
+
+    it('still has no email test for a notice without email', async () => {
+      const no_email = flow((f) => !f.channels.email);
+      await expect(service.test(no_email.key, { channel: 'email' }, 1_000)).rejects.toEqual(
         reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'),
       );
     });

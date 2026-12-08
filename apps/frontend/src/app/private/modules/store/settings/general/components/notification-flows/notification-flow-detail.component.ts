@@ -21,7 +21,7 @@ import { WA_TEMPLATE_STATUS_LABEL } from '../../../../../../../shared/constants/
 import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
 import { NotificationFlowEmailPreviewComponent } from './notification-flow-email-preview.component';
 import { notificationFlowParamError } from './notification-flow-params';
-import { emailTestUnavailableReason } from './notification-flow-test';
+import { emailTestNote } from './notification-flow-test';
 import {
   savedParamsKey,
   savedRecipientsKey,
@@ -211,12 +211,10 @@ export class NotificationFlowDetailComponent {
     );
   });
 
-  /** Why the e-mail has no test right now, shown under the test buttons. */
+  /** When the e-mail test is a sample of the default e-mail, shown under the test buttons. */
   readonly emailTestHint = computed(() =>
-    emailTestUnavailableReason(this.flow(), this.emailTemplateValue() === DEFAULT_EMAIL),
+    emailTestNote(this.flow(), this.emailTemplateValue() === DEFAULT_EMAIL),
   );
-
-  readonly canTestEmail = computed(() => this.flow().channels.email && this.emailTestHint() === null);
 
   // ── Recipients ──
   readonly roleOptions = computed<MultiSelectorOption[]>(() =>

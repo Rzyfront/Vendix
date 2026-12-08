@@ -21,6 +21,7 @@ import type {
   TemplateChannel,
   TemplateDispatchResult,
 } from '../../template-flows/template-flows.types';
+import type { EmailResult } from '../../../../email/interfaces/email.interface';
 import { NotificationEmailService } from '../notification-email.service';
 import { NotificationRecipientsService } from '../notification-recipients.service';
 import { acquireNotificationTestSlot } from '../notification-test-cooldown';
@@ -199,7 +200,9 @@ type SettingWrites = Record<string, boolean | number>;
 type TestPlan =
   | { kind: 'whatsapp'; template_id: number }
   | { kind: 'customer_email'; template_id: number }
-  | { kind: 'staff_email'; template_id: number | null | undefined };
+  | { kind: 'staff_email'; template_id: number | null | undefined }
+  /** Default email of the flow, rendered as a sample with the data of its variables (r4 H2). */
+  | { kind: 'default_sample'; behind_store_master: boolean };
 type AssignmentRow = { scope: string; scope_ref: string; channel: string; template_id: number; enabled: boolean };
 type FlowsState = {
   overrides: Map<string, FlowOverrideRow>;
@@ -267,6 +270,24 @@ function sampleData(variables: readonly NotificationFlowVariable[]): EmailTempla
   const data: Record<string, unknown> = {};
   for (const variable of variables) setPath(data, variable.token, variable.sample);
   return data;
+}
+
+/**
+ * Body of the default-email sample (r4 H2): the default email of a customer
+ * notice and the staff email an emitter writes are built by each module with
+ * the real data of the case, so the test sends the Vendix default layout with
+ * what the notice is about and the sample data of its variables.
+ */
+export function defaultEmailSampleBody(flow: NotificationFlowDefinition): string {
+  const samples = getNotificationFlowVariables(flow)
+    .filter((variable) => variable.sample)
+    .map((variable) => `${variable.label}: ${variable.sample}`);
+  const lines = [
+    `Prueba del correo por defecto de Vendix del aviso «${flow.name}». ${flow.description}`,
+    'El correo real lleva los datos de cada caso.',
+  ];
+  if (samples.length) lines.push(`Datos de ejemplo: ${samples.join(' · ')}.`);
+  return lines.join('\n\n');
 }
 
 /**
@@ -660,8 +681,25 @@ export class NotificationFlowsService {
       return this.testResult(sent, maskEmail(email));
     }
 
-    const store_email_on = await this.email_service.isStoreEmailEnabled(store_id).catch(() => false);
-    if (!store_email_on) return { channel: 'email', status: 'store_disabled', to: maskEmail(email) };
+    if (plan.kind === 'default_sample') {
+      if (plan.behind_store_master && !(await this.storeEmailOn(store_id))) {
+        return { channel: 'email', status: 'store_disabled', to: maskEmail(email) };
+      }
+      const sent = await this.email_service.send({
+        store_id,
+        to: email,
+        first_name: name,
+        title: `Prueba: ${flow.name}`,
+        body: defaultEmailSampleBody(flow),
+        url: null,
+        // No flow: a saved staff template must not replace the default sample.
+        flow_key: null,
+        template_id: null,
+      });
+      return this.emailResult(flow, store_id, sent, email);
+    }
+
+    if (!(await this.storeEmailOn(store_id))) return { channel: 'email', status: 'store_disabled', to: maskEmail(email) };
     const sent = await this.email_service.send({
       store_id,
       to: email,
@@ -672,6 +710,20 @@ export class NotificationFlowsService {
       flow_key: flow.key,
       template_id: plan.template_id,
     });
+    return this.emailResult(flow, store_id, sent, email);
+  }
+
+  /** Store master of the staff email; unreadable counts as off (the test is not sent). */
+  private storeEmailOn(store_id: number): Promise<boolean> {
+    return this.email_service.isStoreEmailEnabled(store_id).catch(() => false);
+  }
+
+  private emailResult(
+    flow: NotificationFlowDefinition,
+    store_id: number,
+    sent: EmailResult,
+    email: string,
+  ): NotificationFlowTestResult {
     if (!sent.success) {
       this.logger.warn(`Test e-mail of flow ${flow.key} (store ${store_id}) failed: ${sent.error}`);
     }
@@ -727,10 +779,14 @@ export class NotificationFlowsService {
    * What a test sends, validated before spending the cooldown:
    * - WhatsApp: the template of the request or the saved one, with every
    *   requirement of S1.8 (a test never reaches Meta with a broken template).
-   * - Customer email: a store template (request or enabled assignment); the
-   *   default email of a customer flow is built by its emitter with real data.
-   * - Staff email: the template of the request, the default (`null`) or what
-   *   the flow has saved (`undefined`, resolved by `NotificationEmailService`).
+   * - Customer email: a store template (request or enabled assignment); with
+   *   none, the sample of its default email (r4 H2), which every emitter
+   *   builds with real data.
+   * - Staff email the hub sends: the template of the request, the default
+   *   (`null`) or what the flow has saved (`undefined`, resolved by
+   *   `NotificationEmailService`).
+   * - Staff email its emitter writes: the sample of its default email, behind
+   *   the store master like the real one.
    */
   private async testPlan(
     store_id: number,
@@ -749,9 +805,13 @@ export class NotificationFlowsService {
       return { kind: 'whatsapp', template_id };
     }
 
-    if (!this.testsEmail(flow)) this.unavailable();
+    if (!flow.channels.email) this.unavailable();
     if (typeof dto.template_id === 'number' && !binding) this.unavailable();
     if (flow.audience === 'admin') {
+      if (flow.email_sender !== 'hub') {
+        if (typeof dto.template_id === 'number') this.unavailable();
+        return { kind: 'default_sample', behind_store_master: true };
+      }
       if (typeof dto.template_id === 'number') await this.assertEmailTemplate(flow, dto.template_id);
       return { kind: 'staff_email', template_id: dto.template_id };
     }
@@ -760,22 +820,9 @@ export class NotificationFlowsService {
       const saved = await this.currentAssignment(binding, 'email');
       template_id = saved?.enabled ? saved.template_id : null;
     }
-    if (!template_id) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_TEST_TEMPLATE_REQUIRED);
+    if (!template_id) return { kind: 'default_sample', behind_store_master: false };
     await this.assertEmailTemplate(flow, template_id);
     return { kind: 'customer_email', template_id };
-  }
-
-  /**
-   * Email test: customer flows with a template (their default email is built
-   * by each emitter with real data) and staff notices the hub sends (default
-   * notice or store template). A staff email its emitter writes (personal
-   * reminder, Flujos step) has no generic preview.
-   */
-  private testsEmail(flow: NotificationFlowDefinition): boolean {
-    if (!flow.channels.email) return false;
-    return flow.audience === 'customer'
-      ? notificationFlowTemplateScope(flow) !== null
-      : flow.email_sender === 'hub';
   }
 
   /** Master switch: the bound setting when there is one (D3), otherwise the override. */

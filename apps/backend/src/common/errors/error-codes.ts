@@ -8298,11 +8298,6 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Indica qué quieres cambiar en el grupo.',
   },
-  NOTIFICATION_FLOW_TEST_TEMPLATE_REQUIRED: {
-    code: 'NOTIFICATION_FLOW_TEST_TEMPLATE_REQUIRED',
-    httpStatus: 422,
-    devMessage: 'Elige una plantilla para enviarte la prueba de este aviso.',
-  },
 
   // Help Center
   HELP_ARTICLE_NOT_FOUND: {
