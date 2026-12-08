@@ -280,12 +280,19 @@ describe('GeneralSettingsStore · borradores de avisos (QUI-1196)', () => {
     expect(store.hasFlowDrafts()).toBeTrue();
   });
 
-  it('«Salir sin guardar» deja salir y descarta la cuenta', async () => {
+  it('«Salir sin guardar» deja salir; la cuenta sigue hasta que la pantalla se cierra', async () => {
     confirm.and.returnValue(Promise.resolve(true));
     store.setFlowDraftCount('admin', 1);
 
     expect(await store.confirmDiscardFlowDrafts()).toBeTrue();
     expect(confirm.calls.mostRecent().args[0].message).toContain('Un aviso tiene cambios sin guardar');
+    // Another guard may cancel the navigation: the next attempt asks again.
+    expect(store.hasFlowDrafts()).toBeTrue();
+    expect(await store.confirmDiscardFlowDrafts()).toBeTrue();
+    expect(confirm).toHaveBeenCalledTimes(2);
+
+    // The flows screen reports 0 when it is destroyed.
+    store.setFlowDraftCount('admin', 0);
     expect(store.hasFlowDrafts()).toBeFalse();
   });
 });

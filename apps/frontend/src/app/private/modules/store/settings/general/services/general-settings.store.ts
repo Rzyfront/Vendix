@@ -494,7 +494,9 @@ export class GeneralSettingsStore {
       cancelText: 'Seguir editando',
       confirmVariant: 'danger',
     });
-    if (discard) this.flowDraftCounts.set({});
+    // The count is not reset here: another guard may still cancel the
+    // navigation, and the next attempt must ask again. The flows screen sets
+    // it to 0 when it is destroyed.
     return discard;
   }
 
