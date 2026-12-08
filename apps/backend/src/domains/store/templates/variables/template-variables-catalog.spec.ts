@@ -196,8 +196,12 @@ describe('Validación de variables de impresión', () => {
     ]);
     const route = buildPrintVariableCatalog('dispatch_route');
     expect(
-      findInvalidPrintVariables(route, 'custom_template', '{{#each custom_variables.stops}}{{order_number}}{{/each}}'),
+      findInvalidPrintVariables(route, 'custom_template', '{{#each custom_variables.stops}}{{dispatch_number}} {{customer}}{{/each}}'),
     ).toEqual([]);
+    // r6 H7 · the rows of a catalogued list accept only their real fields.
+    expect(
+      findInvalidPrintVariables(route, 'custom_template', '{{#each custom_variables.stops}}{{order_number}}{{/each}}').map((i) => i.key),
+    ).toEqual(['order_number']);
   });
 
   it('D33 + r1 H13: acepta los datos libres que SU provider llena (custom_variables.*) y rechaza el resto', () => {
@@ -217,6 +221,44 @@ describe('Validación de variables de impresión', () => {
       'custom_variables.cash_report.cash.expected',
     ]);
     expect(invalid('{{custom_variables.courier_name}} {{custom_variables.refunds.totals.refunded_amount_formatted}}')).toEqual([]);
+  });
+
+  it('r6 H7 (D132): custom_variables se valida por la ruta completa y el panel lista las rutas reales', () => {
+    // A typo below a known root prints empty: it is marked before saving.
+    expect(invalid('{{custom_variables.refunds.totals.refunded_amount_formateddd}}').map((issue) => issue.key)).toEqual([
+      'custom_variables.refunds.totals.refunded_amount_formateddd',
+    ]);
+    // Real paths the POS ticket fills are offered and valid.
+    const pos = buildPrintVariableCatalog('pos_sale_ticket');
+    expect(find(pos, 'custom_variables.credit.balance_formatted')).toMatchObject({ group: 'format', label: 'Saldo pendiente' });
+    expect(find(pos, 'amount_formatted', 'custom_variables.credit.pending_installments')).toBeDefined();
+    expect(
+      findInvalidPrintVariables(
+        pos,
+        'custom_template',
+        '{{#if custom_variables.credit}}{{custom_variables.credit.balance_formatted}}{{/if}}' +
+          '{{#each custom_variables.credit.pending_installments}}{{number}} {{amount_formatted}}{{/each}}',
+      ),
+    ).toEqual([]);
+    // An object prints nothing useful: it is a condition, not a value.
+    expect(findInvalidPrintVariables(pos, 'custom_template', '{{custom_variables.credit}}').map((issue) => issue.key)).toEqual([
+      'custom_variables.credit',
+    ]);
+    expect(
+      findInvalidPrintVariables(pos, 'custom_template', '{{#each custom_variables.credit.payments}}{{saldo}}{{/each}}').map(
+        (issue) => issue.key,
+      ),
+    ).toEqual(['saldo']);
+    // The cash close report stays open below its root (its section draws it).
+    expect(
+      findInvalidPrintVariables(
+        buildPrintVariableCatalog('cash_session_close', [
+          { token: '{{custom_variables.cash_report.cash.expected}}', path: 'custom_variables.cash_report.cash.expected', description: 'Efectivo esperado', example: '900.000' },
+        ]),
+        'custom_template',
+        '{{custom_variables.cash_report.sales.grand_total}}',
+      ),
+    ).toEqual([]);
   });
 
   it('r1 H13 (D96): cada formato ofrece solo los bloques que su provider llena', () => {

@@ -116,17 +116,32 @@ function customRootOf(path: string): string {
 }
 
 /**
- * `custom_variables.*` is the free bag of each provider, but a root the
- * provider never fills prints empty (r1 H13, D96): only the roots the format's
- * catalog lists are accepted (everything below a known root is the provider's).
+ * Roots of `custom_variables` whose inner paths are not catalogued one by one:
+ * the cash close report is an aggregate its own section draws (D132), so a
+ * path below it is accepted as before. Every other root is checked whole
+ * (r6 H7): `custom_variables.refunds.totals.typo` prints empty and is marked.
  */
+const OPEN_CUSTOM_ROOTS: ReadonlySet<string> = new Set(['cash_report']);
+
 function isGlobalPrintPath(index: PrintIndex, path: string): boolean {
   if (index.values.has(path) || index.lists.has(path)) return true;
   if (path.startsWith(PRINT_FORMAT_DATA_PREFIX) && path.length > PRINT_FORMAT_DATA_PREFIX.length) {
-    return index.customRoots.has(customRootOf(path));
+    const root = customRootOf(path);
+    if (OPEN_CUSTOM_ROOTS.has(root) && index.customRoots.has(root)) return true;
   }
   const lengthOf = /^(.+)\.length$/.exec(path);
   return Boolean(lengthOf && index.lists.has(lengthOf[1]));
+}
+
+/**
+ * An object of the data that holds catalog variables (`custom_variables.credit`,
+ * `custom_variables.credit.last_payment`): it is a valid `{{#if}}` condition
+ * (does the ticket carry it?) but prints nothing useful as a value.
+ */
+function isObjectNode(index: PrintIndex, path: string): boolean {
+  const prefix = `${path}.`;
+  for (const key of [...index.values, ...index.lists]) if (key.startsWith(prefix)) return true;
+  return false;
 }
 
 function isPrintPathInScope(index: PrintIndex, scopes: PrintScope[], path: string): boolean {
@@ -141,11 +156,12 @@ function isPrintPathInScope(index: PrintIndex, scopes: PrintScope[], path: strin
 
 /** Opens the scope of `{{#each list}}`: known row fields or open for an unknown list. */
 function eachScope(index: PrintIndex, scopes: PrintScope[], list: string): PrintScope {
-  // Provider lists (`custom_variables.stops`) and nested lists of a row
-  // (`modifiers`, `addons`) render whatever their rows carry.
-  if (list.startsWith(PRINT_FORMAT_DATA_PREFIX)) return { fields: null };
+  // A list with catalogued rows accepts only those fields (r6 H7); a provider
+  // list without them (inside the open cash report) and the nested lists of a
+  // row (`modifiers`, `addons`) render whatever their rows carry.
   const known = index.rows.get(list);
   if (known) return { fields: known };
+  if (list.startsWith(PRINT_FORMAT_DATA_PREFIX)) return { fields: null };
   return { fields: scopes.length ? null : new Set() };
 }
 
@@ -255,7 +271,7 @@ export function findInvalidPrintVariables(
       // `@number` print as text but are not conditions (it would print the tag).
       if (condition[1].startsWith('@')) {
         issues.push(issue(field, text, at, condition[1], IF_ROW_COUNTER_MESSAGE(condition[1])));
-      } else {
+      } else if (!(scopes.length === 0 && isObjectNode(index, condition[1]))) {
         check(condition[1], at);
       }
       continue;

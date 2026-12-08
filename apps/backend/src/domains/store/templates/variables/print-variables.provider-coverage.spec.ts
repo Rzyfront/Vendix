@@ -90,6 +90,18 @@ function customVariableRootsInSource(source: string): string[] {
 
 const PROVIDERS_DIR = resolve(__dirname, '../../print-formats/providers');
 
+/**
+ * A root of the bag is known when the template can use it: as a value, as a
+ * list or, for an object with catalogued paths inside (`refunds`, `credit`),
+ * as an `{{#if}}` condition (r6 H7).
+ */
+const rootIssues = (catalog: ReturnType<typeof buildPrintVariableCatalog>, path: string): string[] => {
+  const asValue = findInvalidPrintVariables(catalog, 'custom_template', `{{${path}}}`);
+  const asList = findInvalidPrintVariables(catalog, 'custom_template', `{{#each ${path}}}x{{/each}}`);
+  const asCondition = findInvalidPrintVariables(catalog, 'custom_template', `{{#if ${path}}}x{{/if}}`);
+  return [asValue, asList, asCondition].some((issues) => issues.length === 0) ? [] : asValue.map((i) => i.key);
+};
+
 const isFilled = (value: unknown): boolean =>
   value !== undefined && value !== null && (typeof value !== 'object' || Object.keys(value).length > 0);
 
@@ -129,12 +141,7 @@ describe('Catálogo de impresión = lo que llena el provider de cada formato', (
     it('lo que el provider pone en custom_variables es válido', () => {
       for (const root of Object.keys(sample.custom_variables ?? {})) {
         if (NOT_PRINTABLE_ROOTS.has(root)) continue;
-        const path = `custom_variables.${root}`;
-        const text = Array.isArray(sample.custom_variables[root]) ? `{{#each ${path}}}x{{/each}}` : `{{${path}}}`;
-        expect({ root, issues: findInvalidPrintVariables(catalog, 'custom_template', text).map((i) => i.key) }).toEqual({
-          root,
-          issues: [],
-        });
+        expect({ root, issues: rootIssues(catalog, `custom_variables.${root}`) }).toEqual({ root, issues: [] });
       }
     });
 
@@ -170,10 +177,7 @@ describe('Catálogo de impresión = lo que llena el provider de cada formato', (
       const roots = customVariableRootsInSource(readFileSync(resolve(PROVIDERS_DIR, name as string), 'utf8'));
       for (const root of roots) {
         if (NOT_PRINTABLE_ROOTS.has(root)) continue;
-        expect({
-          root,
-          issues: findInvalidPrintVariables(catalog, 'custom_template', `{{custom_variables.${root}}}`).map((i) => i.key),
-        }).toEqual({ root, issues: [] });
+        expect({ root, issues: rootIssues(catalog, `custom_variables.${root}`) }).toEqual({ root, issues: [] });
       }
     });
 

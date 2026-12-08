@@ -519,6 +519,137 @@ export function projectPrintSampleToFormat<
 const cv = (key: string, label: string, sample: string, description?: string): Entry =>
   entry('format', `${PRINT_FORMAT_DATA_PREFIX}${key}`, label, sample, description);
 
+/** A list of a provider's bag (`custom_variables.<path>`), repeated with `{{#each}}`. */
+const cvList = (key: string, label: string, description: string): Entry =>
+  entry('format', `${PRINT_FORMAT_DATA_PREFIX}${key}`, label, '', `${description}; repite su contenido con {{#each ${PRINT_FORMAT_DATA_PREFIX}${key}}}…{{/each}}`, { kind: 'list' });
+
+/** A row field of a list of the bag, written bare inside its `{{#each}}`. */
+const cvRow = (list: string, key: string, label: string, sample: string): Entry =>
+  entry('format', key, label, sample, `${label}; va dentro de {{#each ${PRINT_FORMAT_DATA_PREFIX}${list}}}…{{/each}}`, {
+    collection: `${PRINT_FORMAT_DATA_PREFIX}${list}`,
+  });
+
+/**
+ * QUI-1199 (r6 H7, D132) · The real paths of the nested bags, so the panel
+ * lists them and the save checks the whole path (a typo below a known root is
+ * marked too). Read from the providers that fill them.
+ */
+/** `custom_variables.refunds` of the POS ticket and the sales order (`pos-sale-ticket.provider.ts`, `sales-order-invoice.provider.ts`). */
+const REFUNDS_BAG: Entry[] = [
+  cvList('refunds.lines', 'Productos devueltos', 'Líneas con devolución'),
+  cvRow('refunds.lines', 'product_name', 'Producto devuelto', 'Camiseta básica'),
+  cvRow('refunds.lines', 'refunded_qty', 'Cantidad devuelta', '1'),
+  cvRow('refunds.lines', 'refunded_amount', 'Valor devuelto (número)', '20000'),
+  cvRow('refunds.lines', 'refunded_amount_formatted', 'Valor devuelto', '$20.000'),
+  cvRow('refunds.lines', 'nc_covered_qty', 'Cantidad en nota crédito', '1'),
+  cvRow('refunds.lines', 'nc_covered_amount', 'Valor en nota crédito (número)', '20000'),
+  cv('refunds.totals.refunded_amount', 'Total devuelto (número)', '20000'),
+  cv('refunds.totals.refunded_amount_formatted', 'Total devuelto', '$20.000'),
+  cv('refunds.totals.nc_covered_amount', 'Total en notas crédito (número)', '20000'),
+  cv('refunds.totals.nc_covered_amount_formatted', 'Total en notas crédito', '$20.000'),
+  cvList('refunds.refunds', 'Reembolsos', 'Reembolsos de la venta'),
+  cvRow('refunds.refunds', 'id', 'Número del reembolso', '15'),
+  cvRow('refunds.refunds', 'state', 'Estado del reembolso', 'completed'),
+  cvRow('refunds.refunds', 'amount', 'Valor reembolsado (número)', '20000'),
+  cvRow('refunds.refunds', 'amount_formatted', 'Valor reembolsado', '$20.000'),
+  cvRow('refunds.refunds', 'refund_method', 'Medio del reembolso', 'cash'),
+  cvRow('refunds.refunds', 'reason', 'Motivo del reembolso', 'Talla equivocada'),
+  cvRow('refunds.refunds', 'requested_at', 'Fecha de solicitud (técnica)', '2026-12-08T15:00:00.000Z'),
+  cvRow('refunds.refunds', 'processed_at', 'Fecha de proceso (técnica)', '2026-12-08T15:05:00.000Z'),
+];
+
+/** `custom_variables.credit` of the POS ticket (`pos-sale-ticket.provider.ts`). */
+const CREDIT_BAG: Entry[] = [
+  cv('credit.is_installments', 'Venta a cuotas', 'true'),
+  cv('credit.total', 'Total de la venta a crédito (número)', '87500'),
+  cv('credit.total_formatted', 'Total de la venta a crédito', '$87.500'),
+  cv('credit.paid_total', 'Abonado (número)', '30000'),
+  cv('credit.paid_total_formatted', 'Abonado', '$30.000'),
+  cv('credit.balance', 'Saldo pendiente (número)', '57500'),
+  cv('credit.balance_formatted', 'Saldo pendiente', '$57.500'),
+  cv('credit.installments_total', 'Número de cuotas', '3'),
+  cv('credit.installments_paid', 'Cuotas pagadas', '1'),
+  cv('credit.last_payment.amount', 'Último abono (número)', '30000'),
+  cv('credit.last_payment.amount_formatted', 'Último abono', '$30.000'),
+  cv('credit.last_payment.date', 'Fecha del último abono (técnica)', '2026-12-08T14:25:00.000Z'),
+  cv('credit.last_payment.date_formatted', 'Fecha del último abono', '08/12/2026'),
+  cvList('credit.payments', 'Abonos', 'Historial de abonos'),
+  cvRow('credit.payments', 'date', 'Fecha del abono (técnica)', '2026-12-08T14:25:00.000Z'),
+  cvRow('credit.payments', 'date_formatted', 'Fecha del abono', '08/12/2026'),
+  cvRow('credit.payments', 'amount', 'Valor del abono (número)', '30000'),
+  cvRow('credit.payments', 'amount_formatted', 'Valor del abono', '$30.000'),
+  cvRow('credit.payments', 'method', 'Medio del abono', 'Efectivo'),
+  cvRow('credit.payments', 'is_initial', 'Es la cuota inicial', 'true'),
+  cvList('credit.pending_installments', 'Cuotas pendientes', 'Cuotas por pagar'),
+  cvRow('credit.pending_installments', 'number', 'Número de la cuota', '2'),
+  cvRow('credit.pending_installments', 'state', 'Estado de la cuota', 'pending'),
+  cvRow('credit.pending_installments', 'due_date', 'Vencimiento (técnico)', '2027-01-08T00:00:00.000Z'),
+  cvRow('credit.pending_installments', 'due_date_formatted', 'Vencimiento', '08/01/2027'),
+  cvRow('credit.pending_installments', 'amount', 'Valor de la cuota (número)', '28750'),
+  cvRow('credit.pending_installments', 'amount_formatted', 'Valor de la cuota', '$28.750'),
+  cvRow('credit.pending_installments', 'balance', 'Saldo de la cuota (número)', '28750'),
+  cvRow('credit.pending_installments', 'balance_formatted', 'Saldo de la cuota', '$28.750'),
+];
+
+const money = (prefix: string, key: string, label: string, sample: string, row?: string): Entry[] =>
+  row
+    ? [cvRow(row, key, `${label} (número)`, sample.replace(/\D/g, '')), cvRow(row, `${key}_formatted`, label, sample)]
+    : [cv(`${prefix}${key}`, `${label} (número)`, sample.replace(/\D/g, '')), cv(`${prefix}${key}_formatted`, label, sample)];
+
+/** `custom_variables.contract_presentation` of a contract quotation (`quotation-contract-presentation.ts`). */
+const CONTRACT_BAG: Entry[] = [
+  cv('contract_presentation.contract_object', 'Objeto del contrato', 'Obra civil bodega norte'),
+  cv('contract_presentation.accounting_model', 'Modelo contable', 'sumada'),
+  cv('contract_presentation.invoice_profile_name', 'Perfil de facturación', 'Contratos AIU'),
+  cv('contract_presentation.invoice_profile_version', 'Versión del perfil', '2'),
+  cv('contract_presentation.due_date', 'Vencimiento (técnico)', '2027-01-31'),
+  cv('contract_presentation.due_date_formatted', 'Vencimiento', '31/01/2027'),
+  cv('contract_presentation.agreed_notes', 'Notas pactadas', 'Pago a 30 días'),
+  cv('contract_presentation.terms_and_conditions', 'Términos del contrato', 'Anticipo del 30 %'),
+  ...money('contract_presentation.', 'gross_subtotal', 'Subtotal bruto pactado', '$80.000'),
+  ...money('contract_presentation.', 'discount_total', 'Descuentos pactados', '$5.000'),
+  ...money('contract_presentation.', 'net_subtotal', 'Subtotal neto pactado', '$75.000'),
+  ...money('contract_presentation.', 'tax_total', 'Impuestos pactados', '$12.500'),
+  ...money('contract_presentation.', 'grand_total', 'Total pactado en el contrato', '$87.500'),
+  cvList('contract_presentation.lines', 'Líneas del contrato', 'Líneas pactadas'),
+  cvRow('contract_presentation.lines', 'description', 'Descripción de la línea', 'Administración'),
+  cvRow('contract_presentation.lines', 'bucket', 'Grupo de la línea', 'aiu'),
+  cvRow('contract_presentation.lines', 'aiu_component', 'Componente AIU', 'A'),
+  cvRow('contract_presentation.lines', 'quantity', 'Cantidad', '1'),
+  ...money('', 'unit_price', 'Precio unitario', '$40.000', 'contract_presentation.lines'),
+  ...money('', 'discount_amount', 'Descuento', '$0', 'contract_presentation.lines'),
+  ...money('', 'net_base', 'Base neta', '$40.000', 'contract_presentation.lines'),
+  ...money('', 'total_amount', 'Total de la línea', '$47.600', 'contract_presentation.lines'),
+  cvList('contract_presentation.source_cost_details', 'Costos de origen', 'Detalle de costos del contrato'),
+  cvRow('contract_presentation.source_cost_details', 'description', 'Costo', 'Cemento'),
+  cvRow('contract_presentation.source_cost_details', 'quantity', 'Cantidad del costo', '10'),
+  ...money('', 'unit_price', 'Precio unitario del costo', '$4.000', 'contract_presentation.source_cost_details'),
+  ...money('', 'discount_amount', 'Descuento del costo', '$0', 'contract_presentation.source_cost_details'),
+  ...money('', 'net_base', 'Base neta del costo', '$40.000', 'contract_presentation.source_cost_details'),
+  cvList('contract_presentation.tax_summary', 'Resumen de impuestos del contrato', 'Impuestos pactados por tarifa'),
+  cvRow('contract_presentation.tax_summary', 'dian_tax_code', 'Código DIAN del impuesto', '01'),
+  cvRow('contract_presentation.tax_summary', 'tax_name', 'Impuesto', 'IVA'),
+  cvRow('contract_presentation.tax_summary', 'tax_type', 'Tipo de impuesto', 'IVA'),
+  cvRow('contract_presentation.tax_summary', 'tax_rate', 'Tarifa (número)', '19'),
+  cvRow('contract_presentation.tax_summary', 'tax_rate_formatted', 'Tarifa', '19 %'),
+  ...money('', 'taxable_amount', 'Base gravable', '$40.000', 'contract_presentation.tax_summary'),
+  ...money('', 'tax_amount', 'Valor del impuesto', '$7.600', 'contract_presentation.tax_summary'),
+];
+
+/** Rows of `custom_variables.stops` of the dispatch route (`dispatch-route.provider.ts`). */
+const STOPS_ROWS: Entry[] = [
+  cvRow('stops', 'sequence', 'Orden de la parada', '1'),
+  cvRow('stops', 'dispatch_number', 'Remisión de la parada', 'REM-2026-00452'),
+  cvRow('stops', 'customer', 'Cliente por parada', 'Cliente Demo 1'),
+  cvRow('stops', 'phone', 'Teléfono del cliente', '300 123 4567'),
+  cvRow('stops', 'address', 'Dirección de entrega', 'Calle 100 # 15-20'),
+  cvRow('stops', 'status', 'Estado de la parada', 'pending'),
+  cvRow('stops', 'result', 'Resultado de la parada', 'delivered'),
+  cvRow('stops', 'collected_amount', 'Recaudado en la parada', '0'),
+  cvRow('stops', 'withholding_amount', 'Retenido en la parada', '0'),
+  cvRow('stops', 'is_prepaid', 'Parada prepagada', 'false'),
+];
+
 const WITHHOLDING_COMMON: Entry[] = [
   cv('role', 'Papel de la retención', 'practiced'),
   cv('concept_name', 'Concepto de la retención', 'Retención en la fuente'),
@@ -534,12 +665,9 @@ const WITHHOLDING_COMMON: Entry[] = [
  * `custom_variables.<root>…` path only when its root is in the catalog.
  */
 const FORMAT_CUSTOM_VARIABLES: Record<string, Entry[]> = {
-  pos_sale_ticket: [
-    cv('refunds.totals.refunded_amount_formatted', 'Total devuelto', '$20.000'),
-    cv('credit.total_formatted', 'Total de la venta a crédito', '$87.500'),
-  ],
-  sales_order_invoice: [cv('refunds.totals.refunded_amount_formatted', 'Total devuelto', '$20.000')],
-  quotation: [cv('contract_presentation.grand_total_formatted', 'Total pactado en el contrato', '$87.500')],
+  pos_sale_ticket: [...REFUNDS_BAG, ...CREDIT_BAG],
+  sales_order_invoice: REFUNDS_BAG,
+  quotation: CONTRACT_BAG,
   kitchen_ticket: [
     cv('kds_name', 'Pantalla de cocina', 'Cocina caliente'),
     cv('kds_station_type', 'Código de la estación', 'hot'),
@@ -559,6 +687,7 @@ const FORMAT_CUSTOM_VARIABLES: Record<string, Entry[]> = {
     cv('approval_status', 'Estado de aprobación', 'Aprobado'),
   ],
   dispatch_route: [
+    ...STOPS_ROWS,
     cv('vehicle_description', 'Vehículo', 'Camión Furgón'),
     cv('driver_document', 'Documento del conductor', '1020304050'),
     cv('origin_location', 'Bodega de origen', 'Bodega Central'),
