@@ -1,4 +1,8 @@
-import { emailNoticeLabel } from './email-notice-label';
+import {
+  INVOICE_ZIP_DESCRIPTION,
+  emailAttachmentDescription,
+  emailNoticeLabel,
+} from './email-notice-label';
 
 describe('emailNoticeLabel (QUI-1198 r1 H4)', () => {
   it.each([
@@ -23,4 +27,19 @@ describe('emailNoticeLabel (QUI-1198 r1 H4)', () => {
       expect(emailNoticeLabel(key as string | null | undefined)).toBeNull();
     },
   );
+});
+
+describe('emailAttachmentDescription (QUI-1198 r9 H13)', () => {
+  it('names the DIAN ZIP of an invoice as the electronic invoice with its PDF and XML', () => {
+    expect(emailAttachmentDescription('invoice_delivery', 'z0900123456000026000001.zip', 'application/zip')).toBe(
+      INVOICE_ZIP_DESCRIPTION,
+    );
+    expect(emailAttachmentDescription('invoice_delivery', 'Factura-FE-77.ZIP', null)).toBe(INVOICE_ZIP_DESCRIPTION);
+  });
+
+  it('leaves any other attachment or origin without a description', () => {
+    expect(emailAttachmentDescription('invoice_delivery', 'logo.png', 'image/png')).toBeNull();
+    expect(emailAttachmentDescription('quotation', 'cotizacion.zip', 'application/zip')).toBeNull();
+    expect(emailAttachmentDescription(null, 'f.zip', 'application/zip')).toBeNull();
+  });
 });

@@ -533,6 +533,18 @@ describe('CrmConversationsService', () => {
       expect(searchesEmails()).toBe(true);
     });
 
+    it('r9 H7: escapa %, _ y \\ y no busca en los correos si solo hay comodines', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      const lastWhere = () =>
+        JSON.stringify(prisma.crm_conversations.findMany.mock.calls.at(-1)?.[0]?.where);
+      await service.list({ q: '___' });
+      expect(lastWhere()).not.toContain('"subject"');
+      expect(lastWhere()).toContain('"contains":"\\\\_\\\\_\\\\_"');
+      await service.list({ q: 'fe_77%' });
+      expect(lastWhere()).toContain('"subject":{"contains":"fe\\\\_77\\\\%"');
+    });
+
     it('el vendedor sigue viendo solo lo asignado aunque filtre por correo', async () => {
       const { service } = withEmails();
       as('sellerA');
@@ -580,8 +592,17 @@ describe('CrmConversationsService', () => {
         status_reason: 'La dirección de correo no existe.',
         has_attachments: true,
         attachments: [
-          { id: 7, filename: 'FE-77.zip', content_type: 'application/zip', size_bytes: 1200, inline: false, available: true },
-          { id: 8, filename: 'FE-77.pdf', content_type: 'application/pdf', size_bytes: 900, inline: false, available: false },
+          // r9 H13: the DIAN ZIP says it carries the PDF and the XML.
+          {
+            id: 7,
+            filename: 'FE-77.zip',
+            content_type: 'application/zip',
+            size_bytes: 1200,
+            inline: false,
+            description: 'Factura electrónica (ZIP con el PDF y el XML de la DIAN)',
+            available: true,
+          },
+          { id: 8, filename: 'FE-77.pdf', content_type: 'application/pdf', size_bytes: 900, inline: false, description: null, available: false },
         ],
       });
       expect(JSON.stringify(data[0])).not.toContain('s3_key');
@@ -600,7 +621,7 @@ describe('CrmConversationsService', () => {
       });
       const { data } = await service.messages(2, {});
       expect(data[0].attachments).toEqual([
-        { id: 9, filename: 'pin.pdf', content_type: 'application/pdf', size_bytes: 10, inline: false, available: false },
+        { id: 9, filename: 'pin.pdf', content_type: 'application/pdf', size_bytes: 10, inline: false, description: null, available: false },
       ]);
     });
 

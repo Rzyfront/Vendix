@@ -7,6 +7,7 @@ import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { escapeLikePattern, literalSearchLength } from '../../../../../common/utils/email.util';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.queue';
 import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.service';
@@ -32,7 +33,10 @@ import {
   inboxVisibility,
   resolveInboxViewer,
 } from './crm-inbox-viewer';
-import { emailNoticeLabel } from '../../../../../email/outbound-log/email-notice-label';
+import {
+  emailAttachmentDescription,
+  emailNoticeLabel,
+} from '../../../../../email/outbound-log/email-notice-label';
 
 const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
@@ -426,13 +430,16 @@ export class CrmConversationsService {
     } else if (query.assigned) {
       and.push({ assigned_user_id: Number(query.assigned) });
     }
-    const q = query.q?.trim();
-    if (q) {
+    const text = query.q?.trim();
+    if (text) {
+      // r9 H7: `%`, `_` and `\` match literally, and only real characters
+      // count toward the minimum, so `___` never scans every message.
+      const q = escapeLikePattern(text);
       // Searching inside the emails scans the store's messages: only when the
       // list can hold email conversations and the text is long enough.
       const searchEmails =
         (!query.channel || query.channel === 'email') &&
-        q.length >= EMAIL_SEARCH_MIN_LENGTH;
+        literalSearchLength(text) >= EMAIL_SEARCH_MIN_LENGTH;
       const anyOf: Prisma.crm_conversationsWhereInput[] = [
         { contact_address: { contains: q, mode: 'insensitive' } },
         { customer: { first_name: { contains: q, mode: 'insensitive' } } },
@@ -666,6 +673,11 @@ export class CrmConversationsService {
         content_type: attachment.content_type,
         size_bytes: attachment.size_bytes,
         inline: !!attachment.content_id,
+        description: emailAttachmentDescription(
+          row.origin_key,
+          attachment.filename,
+          attachment.content_type,
+        ),
         // r7 H15: same rule as the email detail (protected content or no stored file).
         available:
           !row.content_protected && row.storage_status !== 'protected' && !!attachment.s3_key,

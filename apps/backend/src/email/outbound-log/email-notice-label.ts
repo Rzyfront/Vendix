@@ -49,3 +49,20 @@ export function emailNoticeLabel(originKey: string | null | undefined): string |
     ? NOTICE_LABELS[originKey]
     : null;
 }
+
+/**
+ * QUI-1198 r9 H13: the electronic invoice travels as the DIAN ZIP (XML,
+ * AttachedDocument and the PDF when the whole ZIP fits the 2 MB limit). The
+ * inbox names it for what it is, so the store knows the PDF is inside.
+ */
+export const INVOICE_ZIP_DESCRIPTION = 'Factura electrónica (ZIP con el PDF y el XML de la DIAN)';
+
+export function emailAttachmentDescription(
+  originKey: string | null | undefined,
+  filename: string,
+  contentType: string | null | undefined,
+): string | null {
+  if (originKey !== 'invoice_delivery') return null;
+  const isZip = contentType === 'application/zip' || /\.zip$/i.test(filename);
+  return isZip ? INVOICE_ZIP_DESCRIPTION : null;
+}

@@ -7,6 +7,8 @@ import {
   MAX_EXPORT_ROWS,
   SIGNED_URL_TTL_SECONDS,
   hasRemoteImages,
+  isSafeHref,
+  storeKey,
   emailAssetsSource,
   removeOpenTrackingPixel,
   rewriteInlineImages,
@@ -304,7 +306,7 @@ function setup() {
     limiter as never,
     audit as never,
   );
-  return { service, prisma, s3, emailService, limiter, audit, html, htmlWithoutPixel, messages, events };
+  return { service, prisma, s3, emailService, limiter, audit, html, htmlWithoutPixel, messages, events, attachments };
 }
 
 async function readSheet(buffer: Buffer): Promise<unknown[][]> {
@@ -408,6 +410,18 @@ describe('CrmEmailsService', () => {
       Object.assign(messages.find((m) => m.id === 2)!, { to_address: 'otra@correo.co' });
       expect(await ids(service, { q: 'cliente101@' })).toEqual([43]);
       expect(await ids(service, { q: 'otra@correo' })).toEqual([2]);
+    });
+
+    it('r9 H7: los comodines %, _ y \\ se buscan literales y no cuentan para el mínimo de 3', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const all = await ids(service);
+      expect(await ids(service, { q: '___' })).toEqual(all);
+      expect(await ids(service, { q: '%%%' })).toEqual(all);
+      expect(await ids(service, { q: 'a_%' })).toEqual(all);
+      await service.list({ q: 'fe_77%' } as never);
+      const where = JSON.stringify(prisma.crm_messages.findMany.mock.calls.at(-1)?.[0]?.where);
+      expect(where).toContain('"contains":"fe\\\\_77\\\\%"');
     });
 
     it('las fechas son días de la tienda (America/Bogota), no de UTC', async () => {
@@ -617,8 +631,17 @@ describe('CrmEmailsService', () => {
       });
       expect(detail.events.map((e) => e.event_type)).toEqual(['sent', 'delivered']);
       expect(detail.attachments).toEqual([
-        { id: 11, filename: 'Factura-11.zip', content_type: 'application/zip', size_bytes: 1200, inline: false, available: true },
-        { id: 12, filename: 'logo.png', content_type: 'image/png', size_bytes: 1200, inline: true, available: true },
+        // r9 H13: the DIAN ZIP of the invoice says it carries the PDF and the XML.
+        {
+          id: 11,
+          filename: 'Factura-11.zip',
+          content_type: 'application/zip',
+          size_bytes: 1200,
+          inline: false,
+          description: 'Factura electrónica (ZIP con el PDF y el XML de la DIAN)',
+          available: true,
+        },
+        { id: 12, filename: 'logo.png', content_type: 'image/png', size_bytes: 1200, inline: true, description: null, available: true },
       ]);
       expect(JSON.stringify(detail)).not.toContain('outbound-email/');
     });
@@ -795,6 +818,17 @@ describe('CrmEmailsService', () => {
       await expect(service.attachmentUrl(1, 13)).rejects.toEqual(NOT_FOUND);
       await expect(service.attachmentUrl(1, 21)).rejects.toEqual(NOT_FOUND);
       expect(s3.getPresignedUrl).not.toHaveBeenCalled();
+    });
+
+    it('r9 N1: una llave de S3 fuera del prefijo de la tienda nunca se firma (409)', async () => {
+      const { service, s3, attachments } = setup();
+      as('ownerA');
+      Object.assign(attachments.find((a) => a.id === 11)!, { s3_key: 'stores/20/outbound-email/2026/12/9/att-1.zip' });
+      await expect(service.attachmentUrl(1, 11)).rejects.toEqual(error('CRM_EMAIL_ATTACHMENT_UNAVAILABLE'));
+      expect(s3.getPresignedUrl).not.toHaveBeenCalled();
+      expect(storeKey(10, 'stores/10/inbound-email/x.jpg')).toBe('stores/10/inbound-email/x.jpg');
+      expect(() => storeKey(10, 'stores/100/x')).toThrow();
+      expect(() => storeKey(10, 'stores/10/../20/x')).toThrow();
     });
 
     it('adjunto sin guardar responde 409', async () => {
@@ -1112,6 +1146,33 @@ describe('rewriteInlineImages / stripActiveContent / removeOpenTrackingPixel', (
     expect(stripActiveContent('<p>a</p><script src="x.js">b')).toBe('<p>a</p>b');
     // Not a closing tag: `</scripts>` does not end the script.
     expect(stripActiveContent('<script>a</scripts>b</script>c')).toBe('c');
+  });
+
+  it('r9 N7: quita los href que no son web, correo o teléfono, también ocultos con entidades o espacios', () => {
+    expect(
+      stripActiveContent(
+        '<a href="javascript:alert(1)">a</a><a HREF=\'data:text/html,x\'>b</a>' +
+          '<a href="jav&#x09;ascript:x">c</a><a href=" java\tscript:x">d</a>' +
+          '<svg><a xlink:href="javascript:x">e</a></svg>',
+      ),
+    ).toBe(
+      '<a target="_blank" rel="noopener noreferrer">a</a><a target="_blank" rel="noopener noreferrer">b</a>' +
+        '<a target="_blank" rel="noopener noreferrer">c</a><a target="_blank" rel="noopener noreferrer">d</a>' +
+        '<svg><a target="_blank" rel="noopener noreferrer">e</a></svg>',
+    );
+    expect(
+      stripActiveContent(
+        '<a href="https://tienda.co/p?x=a:b">w</a><a href=mailto:ana@correo.co>m</a><a href="tel:+57300">t</a><a href="#arriba">f</a>',
+      ),
+    ).toBe(
+      '<a target="_blank" rel="noopener noreferrer" href="https://tienda.co/p?x=a:b">w</a>' +
+        '<a target="_blank" rel="noopener noreferrer" href=mailto:ana@correo.co>m</a>' +
+        '<a target="_blank" rel="noopener noreferrer" href="tel:+57300">t</a>' +
+        '<a target="_blank" rel="noopener noreferrer" href="#arriba">f</a>',
+    );
+    expect(isSafeHref('HTTPS://x.co')).toBe(true);
+    expect(isSafeHref('pedido/77?a=b:c')).toBe(true);
+    expect(isSafeHref('vbscript:x')).toBe(false);
   });
 
   it('abre todo enlace en otra pestaña aunque el correo diga target="_self" (r8 H8)', () => {

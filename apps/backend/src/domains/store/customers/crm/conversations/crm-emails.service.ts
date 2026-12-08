@@ -6,6 +6,7 @@ import { gunzip } from 'zlib';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { escapeLikePattern, literalSearchLength } from '../../../../../common/utils/email.util';
 import { EmailService } from '../../../../../email/email.service';
 import { AuditAction, AuditService } from '../../../../../common/audit/audit.service';
 import type {
@@ -17,7 +18,10 @@ import {
   isValidEmailAddress,
   maskEmail,
 } from '../../../../../email/outbound-log/outbound-email-address';
-import { emailNoticeLabel } from '../../../../../email/outbound-log/email-notice-label';
+import {
+  emailAttachmentDescription,
+  emailNoticeLabel,
+} from '../../../../../email/outbound-log/email-notice-label';
 import { PERMANENT_BOUNCE_REASON_CODES } from '../../../../../email/outbound-log/delivery-reason';
 import { rewriteHtmlTags } from '../../../../../email/outbound-log/html-tag-scan';
 import { CrmEmailResendLimiter } from './crm-email-resend-limiter';
@@ -397,6 +401,11 @@ export class CrmEmailsService {
         content_type: attachment.content_type,
         size_bytes: attachment.size_bytes,
         inline: !!attachment.content_id,
+        description: emailAttachmentDescription(
+          row.origin_key,
+          attachment.filename,
+          attachment.content_type,
+        ),
         available: !isProtected(row) && !!attachment.s3_key,
       })),
       events,
@@ -442,7 +451,7 @@ export class CrmEmailsService {
             inline.set(
               normalizeCid(attachment.content_id as string),
               await this.s3.getPresignedUrl(
-                attachment.s3_key as string,
+                storeKey(row.store_id, attachment.s3_key as string),
                 SIGNED_URL_TTL_SECONDS,
               ),
             );
@@ -484,7 +493,7 @@ export class CrmEmailsService {
     }
     try {
       const url = await this.s3.getPresignedUrl(
-        attachment.s3_key,
+        storeKey(row.store_id, attachment.s3_key),
         SIGNED_URL_TTL_SECONDS,
         { downloadName: attachment.filename },
       );
@@ -641,8 +650,10 @@ export class CrmEmailsService {
     // `subject` and `to_address` (D113) cannot serve it. The address of the
     // conversation is read only for rows without `to_address` (sent before the
     // column existed, or CRM rows queued and never captured).
-    const q = query.q?.trim();
-    if (q && q.length >= EMAIL_SEARCH_MIN_LENGTH) {
+    // r9 H7: wildcards match literally and do not count toward the minimum.
+    const text = query.q?.trim();
+    if (text && literalSearchLength(text) >= EMAIL_SEARCH_MIN_LENGTH) {
+      const q = escapeLikePattern(text);
       and.push({
         OR: [
           { subject: { contains: q, mode: 'insensitive' } },
@@ -683,7 +694,9 @@ export class CrmEmailsService {
 
   private async readHtml(row: EmailRow): Promise<string> {
     try {
-      const compressed = await this.s3.downloadFile(row.html_s3_key as string);
+      const compressed = await this.s3.downloadFile(
+        storeKey(row.store_id, row.html_s3_key as string),
+      );
       const html = await gunzipAsync(compressed, {
         maxOutputLength: MAX_PREVIEW_HTML_BYTES,
       });
@@ -702,7 +715,7 @@ export class CrmEmailsService {
         row.attachments.map(async (attachment) => ({
           filename: attachment.filename,
           contentType: attachment.content_type,
-          content: await this.s3.downloadFile(attachment.s3_key as string),
+          content: await this.s3.downloadFile(storeKey(row.store_id, attachment.s3_key as string)),
           ...(attachment.content_id ? { cid: attachment.content_id } : {}),
         })),
       );
@@ -1038,13 +1051,54 @@ export function stripActiveContent(html: string): string {
       return { remove: true };
     }
     if (LINK_TAGS.has(tag.name)) {
-      const rest = tag.source.slice(1 + tag.name.length);
+      const rest = withoutUnsafeHrefs(tag.source.slice(1 + tag.name.length));
       return {
         replace: `<${tag.name} target="_blank" rel="noopener noreferrer"${rest}`,
       };
     }
     return undefined;
   });
+}
+
+/** `href` / `xlink:href` attributes of a tag, quoted or not. */
+const HREF_ATTRIBUTE = /\s(?:xlink:)?href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const SAFE_LINK_SCHEME = /^(?:https?:|mailto:|tel:)/i;
+
+/**
+ * r9 N7: a link of the preview may only go to the web, a mail or a phone. A
+ * `javascript:`, `data:` or any other scheme (also written with entities or
+ * control characters to hide it) is dropped before the HTML reaches the
+ * sandboxed iframe. Relative links and fragments stay.
+ */
+export function isSafeHref(value: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  const compact = value.replace(/[\u0000-\u0020\u007f]/g, '');
+  if (SAFE_LINK_SCHEME.test(compact)) return true;
+  const beforePath = compact.split(/[/?#]/, 1)[0];
+  return !beforePath.includes(':') && !beforePath.includes('&');
+}
+
+function withoutUnsafeHrefs(attributes: string): string {
+  return attributes.replace(HREF_ATTRIBUTE, (attribute: string) => {
+    const value = attribute
+      .slice(attribute.indexOf('=') + 1)
+      .trim()
+      .replace(/^(["'])([\s\S]*)\1$/, '$2');
+    return isSafeHref(value) ? attribute : '';
+  });
+}
+
+/**
+ * r9 N1: a stored file of an email is only read or signed under its own
+ * store's prefix (`stores/<id>/`, written by the recorder and the reply
+ * receiver). A key of another store, even if a row ever pointed to it,
+ * throws instead of being signed; callers turn it into «not available».
+ */
+export function storeKey(storeId: number, key: string): string {
+  if (!Number.isInteger(storeId) || storeId <= 0 || !key.startsWith(`stores/${storeId}/`) || key.includes('..')) {
+    throw new Error(`S3 key outside store ${storeId}`);
+  }
+  return key;
 }
 
 function decodeCid(cid: string): string {
