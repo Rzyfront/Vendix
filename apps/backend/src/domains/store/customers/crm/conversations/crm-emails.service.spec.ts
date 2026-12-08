@@ -1099,4 +1099,47 @@ describe('rewriteInlineImages / stripActiveContent / removeOpenTrackingPixel', (
       '<table><tr><td style="color:red">Hola</td></tr></table>',
     );
   });
+
+  it('quita bloques activos con su contenido y deja intactas las etiquetas parecidas (r8 H1)', () => {
+    expect(
+      stripActiveContent(
+        '<object data="x"><param name="a"></object><embed src="x"><frame src="x">' +
+          '<script-card>ok</script-card><Script>a()</script >' +
+          '<iframe src="x" /><p>dentro</p></iframe><p>fin</p>',
+      ),
+    ).toBe('<script-card>ok</script-card><p>fin</p>');
+    // Unclosed: only the opening tag goes; the rest is shown as text.
+    expect(stripActiveContent('<p>a</p><script src="x.js">b')).toBe('<p>a</p>b');
+    // Not a closing tag: `</scripts>` does not end the script.
+    expect(stripActiveContent('<script>a</scripts>b</script>c')).toBe('c');
+  });
+
+  it('abre todo enlace en otra pestaña aunque el correo diga target="_self" (r8 H8)', () => {
+    expect(
+      stripActiveContent(
+        '<A HREF="https://x.co" target="_self">a</A><area href="/b" target=_parent><abbr>c</abbr>',
+      ),
+    ).toBe(
+      '<a target="_blank" rel="noopener noreferrer" HREF="https://x.co" target="_self">a</A>' +
+        '<area target="_blank" rel="noopener noreferrer" href="/b" target=_parent><abbr>c</abbr>',
+    );
+  });
+
+  it('procesa 1 MB de etiquetas sin cerrar en menos de 200 ms (r8 H1)', () => {
+    // Closed tags of unclosed blocks, then tags that never close.
+    const hostile = [
+      '<script>'.repeat(30_000),
+      '<iframe>'.repeat(20_000),
+      '<img alt=x>'.repeat(20_000),
+      '<object>'.repeat(10_000),
+      '<a href=x>'.repeat(20_000),
+      '<script '.repeat(20_000),
+      '<img '.repeat(20_000),
+    ].join('');
+    expect(hostile.length).toBeGreaterThan(1_000_000);
+    const started = Date.now();
+    stripActiveContent(removeOpenTrackingPixel(hostile));
+    stripActiveContent(removeOpenTrackingPixel(`${hostile}>`));
+    expect(Date.now() - started).toBeLessThan(200);
+  });
 });

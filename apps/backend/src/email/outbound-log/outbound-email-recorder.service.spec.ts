@@ -851,6 +851,12 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       expect(stripTags('a < b')).toBe('a < b');
     });
 
+    it('keeps its cuts aligned after letters whose lowercase is longer (İ)', () => {
+      expect(
+        stripTags('<p>İİİİ</p><STYLE>p{}</STYLE>fin').replace(/\s+/g, ' ').trim(),
+      ).toBe('İİİİ fin');
+    });
+
     it('is linear on hostile HTML: unclosed blocks and stray < over 2 MB take well under a second', () => {
       const hostile = `${'<style>'.repeat(150_000)}${'<script x'.repeat(50_000)}${'<'.repeat(400_000)}`;
       const started = Date.now();

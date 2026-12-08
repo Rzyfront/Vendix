@@ -19,6 +19,7 @@ import {
 } from './outbound-email-conversation';
 import { DeliveryReasonCode, deliveryReasonText } from './delivery-reason';
 import { staffRecipientExcluder } from './outbound-email-staff';
+import { asciiLowerCase } from './html-tag-scan';
 
 const gzipAsync = promisify(gzip);
 
@@ -861,7 +862,9 @@ const SKIPPED_BLOCKS = ['style', 'script', 'head'] as const;
  * remembered, so no position is scanned more than a bounded number of times.
  */
 export function stripTags(html: string): string {
-  const lower = html.toLowerCase();
+  // ASCII-only, so every index of `lower` is an index of `html` too
+  // (`'İ'.toLowerCase()` is two code units).
+  const lower = asciiLowerCase(html);
   const nextClose = new Map<string, number>();
   const parts: string[] = [];
   let i = 0;

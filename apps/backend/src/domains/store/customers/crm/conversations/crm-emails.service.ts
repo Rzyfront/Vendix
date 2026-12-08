@@ -19,6 +19,7 @@ import {
 } from '../../../../../email/outbound-log/outbound-email-address';
 import { emailNoticeLabel } from '../../../../../email/outbound-log/email-notice-label';
 import { PERMANENT_BOUNCE_REASON_CODES } from '../../../../../email/outbound-log/delivery-reason';
+import { rewriteHtmlTags } from '../../../../../email/outbound-log/html-tag-scan';
 import { CrmEmailResendLimiter } from './crm-email-resend-limiter';
 import {
   EMAIL_ASSETS_PATH,
@@ -999,21 +1000,49 @@ export function hasRemoteImages(html: string, allowedOrigins: string[]): boolean
 /**
  * Removes the campaign open-tracking pixel (`/public/crm/open?t=...`, see
  * `CrmUnsubscribeService.openUrl`): loading it marks the message as opened.
+ * Any `<img>` that names that path goes; one linear pass (r8 H1).
  */
 export function removeOpenTrackingPixel(html: string): string {
-  return html.replace(
-    /<img\b[^>]*\bsrc\s*=\s*["']?[^"'\s>]*\/public\/crm\/open\?[^>]*>/gi,
-    '',
+  return rewriteHtmlTags(html, (tag) =>
+    tag.name === 'img' && tag.lower.includes(OPEN_TRACKING_PATH)
+      ? { remove: true }
+      : undefined,
   );
 }
 
-/** Removes scripts, frames and meta refreshes; markup and styles stay. */
+const OPEN_TRACKING_PATH = '/public/crm/open?';
+/** Removed with their content, up to their closing tag when there is one. */
+const ACTIVE_BLOCKS = new Set(['script', 'iframe', 'object']);
+/** Removed alone: they have no content. */
+const ACTIVE_VOID_TAGS = new Set(['embed', 'frame']);
+/** Links: the first `target` attribute wins, so ours overrides the email's. */
+const LINK_TAGS = new Set(['a', 'area']);
+
+/**
+ * Removes scripts, frames, plugins and meta refreshes; markup and styles
+ * stay. Links get `target="_blank"` first (r8 H8): a `target="_self"` of the
+ * email would otherwise load the site inside the preview iframe, where the
+ * remote-image policy no longer applies. One linear pass (r8 H1).
+ */
 export function stripActiveContent(html: string): string {
-  return html
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<script\b[^>]*\/?>/gi, '')
-    .replace(/<(iframe|frame|object|embed)\b[\s\S]*?(<\/\1\s*>|\/>)/gi, '')
-    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>/gi, '');
+  return rewriteHtmlTags(html, (tag) => {
+    if (ACTIVE_BLOCKS.has(tag.name)) return { remove: true, through: tag.name };
+    if (ACTIVE_VOID_TAGS.has(tag.name)) return { remove: true };
+    if (
+      tag.name === 'meta' &&
+      tag.lower.includes('http-equiv') &&
+      tag.lower.includes('refresh')
+    ) {
+      return { remove: true };
+    }
+    if (LINK_TAGS.has(tag.name)) {
+      const rest = tag.source.slice(1 + tag.name.length);
+      return {
+        replace: `<${tag.name} target="_blank" rel="noopener noreferrer"${rest}`,
+      };
+    }
+    return undefined;
+  });
 }
 
 function decodeCid(cid: string): string {
