@@ -189,6 +189,51 @@ describe('SubscriptionMetricsService', () => {
       expect(churn.rate_pct).toBe(20);
     });
 
+    it('headline churn counts only paid subscriptions; `all` keeps trials and $0 plans (OPS-37)', async () => {
+      // November-like data: 9 cancellations out of 13 overall, but only 1 of 10
+      // paid subscriptions cancelled (the rest were trials / $0 plans).
+      prisma.subscription_events.findMany.mockImplementation(({ where }) =>
+        Promise.resolve(
+          where.store_subscription
+            ? [{ store_subscription_id: 1 }]
+            : Array.from({ length: 9 }, (_, i) => ({
+                store_subscription_id: i + 1,
+              })),
+        ),
+      );
+      prisma.store_subscriptions.count.mockImplementation(({ where }) =>
+        Promise.resolve(where.invoices ? 10 : 13),
+      );
+
+      const churn = await service.getChurnRate(
+        new Date('2026-11-01T05:00:00Z'),
+        new Date('2026-12-01T04:59:59Z'),
+      );
+
+      expect(churn.rate_pct).toBe(10);
+      expect(churn.cancelled_count).toBe(1);
+      expect(churn.active_at_start).toBe(10);
+      expect(churn.all).toEqual({
+        rate_pct: 69.23,
+        cancelled_count: 9,
+        active_at_start: 13,
+      });
+
+      // The paid filter: a paid invoice above $0, on both queries.
+      const paidEvents = prisma.subscription_events.findMany.mock.calls.find(
+        ([arg]) => arg.where.store_subscription,
+      )[0];
+      expect(paidEvents.where.store_subscription).toEqual({
+        invoices: { some: { state: 'paid', total: { gt: 0 } } },
+      });
+      const paidCount = prisma.store_subscriptions.count.mock.calls.find(
+        ([arg]) => arg.where.invoices,
+      )[0];
+      expect(paidCount.where.invoices).toEqual({
+        some: { state: 'paid', total: { gt: 0 } },
+      });
+    });
+
     it('returns 0% when no active subs at start', async () => {
       prisma.subscription_events.findMany.mockResolvedValue([]);
       prisma.store_subscriptions.count.mockResolvedValue(0);
