@@ -600,10 +600,23 @@ export class StoresService {
     settingsDto: UpdateStoreSettingsDto,
   ) {
     await this.findOne(storeId);
+    // PATCH by section (QUI-1196 r5 H12): a section the request does not
+    // carry keeps what is stored, so a modal opened before a notice flow
+    // saved its bound setting (`notifications.low_stock_alerts`) does not
+    // bring the old value back.
+    const current = await this.prisma.store_settings.findUnique({
+      where: { store_id: storeId },
+      select: { settings: true },
+    });
+    const stored =
+      current?.settings && typeof current.settings === 'object' && !Array.isArray(current.settings)
+        ? (current.settings as Record<string, unknown>)
+        : {};
+    const settings = { ...stored, ...(settingsDto.settings as Record<string, unknown>) } as Prisma.InputJsonValue;
     const saved = await this.prisma.store_settings.upsert({
       where: { store_id: storeId },
-      update: { settings: settingsDto.settings, updated_at: new Date() },
-      create: { store_id: storeId, settings: settingsDto.settings },
+      update: { settings, updated_at: new Date() },
+      create: { store_id: storeId, settings },
     });
     // The notice flows cache the default sound and the switches bound to
     // these settings: drop that copy now, not after its TTL (QUI-1196 r3 H17).

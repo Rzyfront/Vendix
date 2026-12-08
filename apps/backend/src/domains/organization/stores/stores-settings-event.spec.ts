@@ -6,10 +6,13 @@ import { StoresService } from './stores.service';
  * sound and bound switches at once instead of after its TTL.
  */
 describe('Organization StoresService · updateStoreSettings avisa del cambio', () => {
-  function build(eventEmitter?: { emit: jest.Mock }) {
+  function build(eventEmitter?: { emit: jest.Mock }, stored?: Record<string, unknown>) {
     const prisma: any = {
       stores: { findUnique: jest.fn().mockResolvedValue({ id: 9, organization_id: 3 }) },
-      store_settings: { upsert: jest.fn().mockResolvedValue({ store_id: 9 }) },
+      store_settings: {
+        findUnique: jest.fn().mockResolvedValue(stored === undefined ? null : { settings: stored }),
+        upsert: jest.fn().mockResolvedValue({ store_id: 9 }),
+      },
     };
     const service = new StoresService(
       prisma,
@@ -35,6 +38,19 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
       expect.objectContaining({ where: { store_id: 9 } }),
     );
     expect(emit).toHaveBeenCalledWith('store_settings.updated', { store_id: 9 });
+  });
+
+  it('una sección que el pedido no trae conserva lo guardado (r5 H12)', async () => {
+    const { service, prisma } = build(undefined, {
+      notifications: { low_stock_alerts: false },
+      inventory: { low_stock_threshold: 4 },
+    });
+    await service.updateStoreSettings(9, { settings: { inventory: { low_stock_threshold: 6 } } } as any);
+    const saved = prisma.store_settings.upsert.mock.calls[0][0];
+    expect(saved.update.settings).toEqual({
+      notifications: { low_stock_alerts: false },
+      inventory: { low_stock_threshold: 6 },
+    });
   });
 
   it('sin bus de eventos guarda igual', async () => {

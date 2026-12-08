@@ -417,6 +417,12 @@ export class StoreConfigurationModalComponent
   readonly isLoading = signal(false);
   readonly isSaving = signal(false);
   readonly hasUnsavedChanges = signal(false);
+  /**
+   * Sections changed in this modal: only those are sent, so a setting a
+   * notice flow saved meanwhile (`notifications.low_stock_alerts`) is not
+   * reverted by a copy read before (QUI-1196 r5 H12).
+   */
+  private readonly dirtySections = new Set<keyof StoreSettings>();
   readonly lastSaved = signal<Date | null>(null);
 
   // Tabs del modal
@@ -530,6 +536,7 @@ export class StoreConfigurationModalComponent
           } else {
             this.settings.set({ ...this.defaultSettings });
           }
+          this.dirtySections.clear();
           this.isLoading.set(false);
           this.hasUnsavedChanges.set(false);
         },
@@ -547,6 +554,7 @@ export class StoreConfigurationModalComponent
       ...s,
       [section]: { ...newSettings },
     }));
+    this.dirtySections.add(section);
     this.hasUnsavedChanges.set(true);
     this.lastSaved.set(null);
   }
@@ -560,8 +568,13 @@ export class StoreConfigurationModalComponent
     if (!storeId) return;
 
     this.isSaving.set(true);
+    const settings = this.settings();
+    const changed: Partial<StoreSettings> = {};
+    for (const section of this.dirtySections) {
+      (changed as Record<string, unknown>)[section] = settings[section];
+    }
     this.settings_service
-      .saveSettingsNow(storeId, this.settings())
+      .saveSettingsNow(storeId, changed)
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (response: ApiResponse<StoreSettings>) => {
           if (response.data) {
@@ -570,6 +583,7 @@ export class StoreConfigurationModalComponent
               this.storeName.set(response.data.app.name);
             }
           }
+          this.dirtySections.clear();
           this.isSaving.set(false);
           this.hasUnsavedChanges.set(false);
           this.lastSaved.set(new Date());
@@ -646,6 +660,7 @@ export class StoreConfigurationModalComponent
         .resetToDefault(storeId)
         .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
           next: (response: ApiResponse<StoreSettings>) => {
+            this.dirtySections.clear();
             if (response.data) {
               this.settings.set(response.data);
               if (response.data.app?.name) {
