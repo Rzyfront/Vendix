@@ -125,12 +125,13 @@
 
       <!--
         QUI-1191: one header for every station card, whatever its state:
-        name and type on the left (truncated, never pushing), status and QR on the right.
+        name and type on the left (the name wraps to two lines, never pushing), status and the
+        only QR access of the card on the right.
       -->
       <ng-template #stationCardHeader let-station let-variant="variant" let-label="label" let-live="live">
         <div class="flex items-start justify-between gap-2 pb-3 border-b border-border">
           <div class="min-w-0 flex-1">
-            <span class="block font-bold text-sm text-text-primary truncate" [attr.title]="station.name">{{ station.name }}</span>
+            <span class="block font-bold text-sm text-text-primary break-words line-clamp-2" [attr.title]="station.name">{{ station.name }}</span>
             <span class="block text-xs text-text-secondary truncate" [attr.title]="stationTypeSubtitle(station)">{{ stationTypeSubtitle(station) }}</span>
           </div>
           <div class="flex items-center gap-1 shrink-0">
@@ -304,9 +305,6 @@
                               <app-button variant="primary" size="sm" class="flex-1 [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="openSessionPage(session)">
                                 <app-icon name="file-text" [size]="14" slot="icon" /> Ver cuenta
                               </app-button>
-                              <app-button variant="outline" size="sm" class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
-                                <app-icon name="qr-code" [size]="14" slot="icon" />
-                              </app-button>
                               <app-button variant="outline" size="sm" class="shrink-0 [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="openSessionPage(session, true)">
                                 Finalizar
                               </app-button>
@@ -347,9 +345,6 @@
                               <app-button variant="outline-success" size="sm" class="flex-1 [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="resumeSession(session)">
                                 <app-icon name="play" [size]="14" slot="icon" /> Reanudar
                               </app-button>
-                              <app-button variant="outline" size="sm" class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
-                                <app-icon name="qr-code" [size]="14" slot="icon" />
-                              </app-button>
                               <app-button variant="outline" size="sm" class="shrink-0 [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="openSessionPage(session)">
                                 Detalle
                               </app-button>
@@ -388,9 +383,6 @@
                                 <app-icon name="plus" [size]="14" slot="icon" />
                                 {{ station.booking_only ? 'Solo con reserva' : 'Asignar' }}
                               </app-button>
-                              <app-button variant="outline" size="sm" class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
-                                <app-icon name="qr-code" [size]="14" slot="icon" />
-                              </app-button>
                               <app-button variant="ghost" size="sm" class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" (clicked)="selectStationForConfig(station)" ariaLabel="Configurar estación" title="Configurar estación">
                                 <app-icon name="settings" [size]="14" slot="icon" />
                               </app-button>
@@ -416,9 +408,6 @@
                             <div class="mt-4 pt-3 border-t border-border flex items-center gap-2">
                               <app-button variant="outline" size="sm" class="flex-1 [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="selectStationForConfig(station)">
                                 <app-icon name="settings" [size]="14" slot="icon" /> Configurar / Activar
-                              </app-button>
-                              <app-button variant="outline" size="sm" class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
-                                <app-icon name="qr-code" [size]="14" slot="icon" />
                               </app-button>
                             </div>
                           </div>
