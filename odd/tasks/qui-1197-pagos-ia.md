@@ -112,8 +112,8 @@ Citas literales de `TICKET.md` (encargo pagos-ia, Rafael 8-dic 15:22) y de `TICK
 | P2 | S2, S3, S4, S7, S12 | delegado (escritor A, paralelo): lector de visión, cliente decisions + respaldo chat, extractor de avisos (adaptadores con primario/respaldo y cobro con llave estable) + specs | hecho | 31f6c446d; decisions 8/8, schemas 5/5, visión 8/8, clasificador 7/7, avisos 4/4 |
 | P3 | S5, S6, S7, S8, S9, S10, S11, S12 | delegado (escritor B, paralelo): orquestador, cola, procesador, barrido, idempotencia, ai-pool, huellas y reutilizado, señales al puntaje, avisos IA en el cruce, notificación, endpoints, configuración + specs | hecho | 485952529; scoring 53, matching 50, settings 27, actions 52, catálogo 15, señales 17, reutilizado 6, orquestador 32, consulta 21, processor 4, barrido 11, controlador 5 |
 | P4 | S7, S9, S13 | delegado (escritor C, paralelo): UI del detalle «Lectura del comprobante», configuración (interruptor real, saldo y consumo, privacidad) + specs | hecho | 96f4eb442; karma lectura 19/19, detalle 13/13, asistente 27/27, servicio 3/3 |
-| P5 | todos | orquestador: integración, specs del cambio de a uno, compilación acotada del frontend, verificación de cada criterio | pendiente | |
-| P6 | todos | verificador independiente (alto riesgo: dinero, migración, IA) | pendiente | |
+| P5 | todos | orquestador: integración, specs del cambio de a uno, compilación acotada del frontend, verificación de cada criterio | hecho | 9644e0387 (índices), tsc acotado 0 propios, ngc AOT 0 errores |
+| P6 | todos | verificador independiente (alto riesgo: dinero, migración, IA) | hecho | b1927265e (B1, B2, A2); matching 53/53, barrido 14/14, orquestador 32/32 |
 
 Ruta: P2, P3 y P4 son unidades independientes con superficies disjuntas (P2: `payment-validation/ai/adapters` + `ai-engine/decisions`; P3: `payment-validation/ai/` orquestación + servicios existentes del módulo; P4: `apps/frontend/.../payment-center`). Cada una suma varios archivos y más de 100 líneas, se lanzan juntas (Writer trigger a) contra los contratos que deja P1. Modelo de los escritores: `sonnet` (skill `sopus`). El verificador hereda el modelo grande.
 
@@ -138,4 +138,9 @@ Ruta: P2, P3 y P4 son unidades independientes con superficies disjuntas (P2: `pa
   - Frontend con `ngc -p tsconfig.buildcheck.json` (AOT + strictTemplates): 0 errores.
   - Karma no compilaba porque `grapesjs` falta en el node_modules compartido. Se instaló en /tmp y se enlazó temporalmente, y se quita al cerrar.
   - `ng test --aot` con varias specs cae en una aserción interna del plugin de esbuild. Se usó `ngc` como compilación AOT.
-
+- L6 (2026-12-08): verificador independiente (Opus, P6). PASS en S1-S3, S6, S7, S9-S13. Dos bloqueadores, corregidos en b1927265e con pruebas de regresión:
+  - B1: con la IA apagada, un aviso leído por IA todavía mostraba candidatos desde la pantalla del aviso. Ahora `candidatesForNotice` lo descarta si la IA está apagada (el interruptor apagado vuelve a ser cero cambios).
+  - B2: una lectura cortada (pending/running sin terminar) bloqueaba el pago para siempre. El barrido la vuelve a encolar pasados `PAYMENT_AI_LIMITS.stale_claim_ms` (10 min, el mismo umbral del orquestador), con una clave nueva `:stale:<ts>`. Las manuales no se reencolan.
+  - A2 (advertencia tomada): si el cliente vuelve a subir el comprobante, las señales de la lectura anterior ya no cuentan para el puntaje.
+  - Seguimientos no bloqueantes (no se tocan en esta fase): A1 una lectura `no_balance` solo se repite con «Volver a analizar»; A3 si primario y respaldo tienen el mismo model_id se registra como primario; A4 el tope de 3 lecturas automáticas puede pasarse en 1 con concurrencia; A5 el dedup del ai-pool es mensual; A6 posible subcobro si el proveedor no reporta tokens; A7 el adaptador de visión exige config primaria.
+  - Sin dry-run de la migración sobre Postgres real (no hay base en la máquina); queda para el entorno de la orquestadora.
