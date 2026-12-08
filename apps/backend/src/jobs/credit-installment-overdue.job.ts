@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
+import { NotificationFlowPolicyService } from '../domains/store/notifications/flows/notification-flow-policy.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PAGE_SIZE = 500;
@@ -11,6 +12,8 @@ export const OVERDUE_CATCH_UP_DAYS = 7;
 /** `credit_installment_reminder_logs` marker: rule key and channel of the overdue notice. */
 export const OVERDUE_RULE_KEY = 'overdue';
 export const OVERDUE_CHANNEL = 'bell';
+/** The flows that listen to `installment.overdue`: the staff notice and the customer message. */
+export const OVERDUE_FLOW_KEYS = ['installment_overdue', 'credit_installment_overdue_customer'] as const;
 
 /**
  * Daily cron (07:00 UTC) that announces credit-sale installments that went
@@ -21,8 +24,10 @@ export const OVERDUE_CHANNEL = 'bell';
  * row in `credit_installment_reminder_logs` (unique on installment, rule and
  * channel) inserted with `skipDuplicates`, so two runs, or two workers, never
  * announce the same installment twice and no migration is needed. The event is
- * emitted whatever the staff flow says, because the customer message listens
- * to it too; the staff flow gate sits in the notifications hub.
+ * emitted while the staff flow or the customer flow is on, because both listen
+ * to it; each flow keeps its own gate. With both off the installment is left
+ * unclaimed, so if the store turns one on within the catch-up week it is still
+ * announced, and no marker row is written for nothing.
  *
  * Payload (credit = the credit-sale order): `credit_id` and `credit_number`
  * are the order id and number; `amount` is the installment balance still owed.
@@ -35,6 +40,7 @@ export class CreditInstallmentOverdueJob {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly flowPolicy: NotificationFlowPolicyService,
   ) {}
 
   @Cron('0 7 * * *')
@@ -62,6 +68,7 @@ export class CreditInstallmentOverdueJob {
     const oldest = new Date(today.getTime() - OVERDUE_CATCH_UP_DAYS * DAY_MS);
     let emitted = 0;
     let after: number | undefined;
+    const listened = new Map<number, boolean>();
 
     for (let page = 0; page < MAX_PAGES; page++) {
       const installments = await client.order_installments.findMany({
@@ -84,6 +91,7 @@ export class CreditInstallmentOverdueJob {
 
       for (const inst of installments) {
         try {
+          if (!(await this.anyFlowOn(listened, inst.orders.store_id))) continue;
           const claimed = await client.credit_installment_reminder_logs.createMany({
             data: [
               {
@@ -121,5 +129,26 @@ export class CreditInstallmentOverdueJob {
       after = installments[installments.length - 1].id;
     }
     return emitted;
+  }
+
+  /**
+   * Whether the store has the staff or the customer flow on, read once per
+   * store and run. If the flows cannot be read the installment is announced,
+   * as before the flows: each listener still applies its own gate.
+   */
+  private async anyFlowOn(cache: Map<number, boolean>, store_id: number): Promise<boolean> {
+    const cached = cache.get(store_id);
+    if (cached !== undefined) return cached;
+    let on = true;
+    try {
+      const flows = await Promise.all(
+        OVERDUE_FLOW_KEYS.map((key) => this.flowPolicy.resolveFlow(store_id, key)),
+      );
+      on = flows.some((flow) => flow.enabled);
+    } catch (err: any) {
+      this.logger.warn(`Overdue flows of store ${store_id} not resolved: ${err?.message ?? err}`);
+    }
+    cache.set(store_id, on);
+    return on;
   }
 }

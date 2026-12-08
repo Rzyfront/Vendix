@@ -12,7 +12,11 @@ const installment = (id: number) => ({
 });
 
 describe('CreditInstallmentOverdueJob', () => {
-  const make = (rows: any[], claimed: Set<number> = new Set()) => {
+  const make = (
+    rows: any[],
+    claimed: Set<number> = new Set(),
+    enabled: Record<string, boolean> = { installment_overdue: true },
+  ) => {
     const findMany = jest.fn().mockResolvedValue(rows);
     const createMany = jest.fn(async ({ data }: any) => {
       const id = data[0].installment_id;
@@ -27,7 +31,9 @@ describe('CreditInstallmentOverdueJob', () => {
       }),
     };
     const emitter: any = { emit: jest.fn() };
-    return { job: new CreditInstallmentOverdueJob(prisma, emitter), findMany, createMany, emitter };
+    const resolveFlow = jest.fn(async (_store: number, key: string) => ({ enabled: enabled[key] ?? false }));
+    const job = new CreditInstallmentOverdueJob(prisma, emitter, { resolveFlow } as any);
+    return { job, findMany, createMany, emitter, resolveFlow };
   };
 
   it('emits installment.overdue with the agreed payload and claims the installment', async () => {
@@ -68,6 +74,33 @@ describe('CreditInstallmentOverdueJob', () => {
   it('keeps going when one installment fails', async () => {
     const { job, emitter, createMany } = make([installment(1), installment(2)]);
     createMany.mockRejectedValueOnce(new Error('db'));
+    expect(await job.run(NOW)).toBe(1);
+    expect(emitter.emit).toHaveBeenCalledTimes(1);
+  });
+
+  // Both flows off: no claim, so turning one on within the week still
+  // announces it, and no marker row is written for nothing.
+  it('with the staff and the customer flows off, neither claims nor emits', async () => {
+    const { job, emitter, createMany, resolveFlow } = make([installment(1), installment(2)], new Set(), {});
+    expect(await job.run(NOW)).toBe(0);
+    expect(createMany).not.toHaveBeenCalled();
+    expect(emitter.emit).not.toHaveBeenCalled();
+    // Read once per store and run.
+    expect(resolveFlow.mock.calls.map((c) => c[1]).sort()).toEqual([
+      'credit_installment_overdue_customer',
+      'installment_overdue',
+    ]);
+  });
+
+  it('only the customer flow on is enough to announce it', async () => {
+    const { job, emitter } = make([installment(1)], new Set(), { credit_installment_overdue_customer: true });
+    expect(await job.run(NOW)).toBe(1);
+    expect(emitter.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('if the flows cannot be read, the installment is announced as before', async () => {
+    const { job, emitter, resolveFlow } = make([installment(1)], new Set(), {});
+    resolveFlow.mockRejectedValue(new Error('db'));
     expect(await job.run(NOW)).toBe(1);
     expect(emitter.emit).toHaveBeenCalledTimes(1);
   });

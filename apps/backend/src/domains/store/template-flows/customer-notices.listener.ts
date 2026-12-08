@@ -6,6 +6,7 @@ import { REDIS_CLIENT } from '../../../common/redis/redis.module';
 import { EmailBrandingService } from '../../../email/services/email-branding.service';
 import { CustomerNoticeEmailService, type CustomerNotice } from './customer-notice-email.service';
 import type { TemplateContextRefs, TemplateRecipient } from './template-flows.types';
+import { NotificationFlowPolicyService } from '../notifications/flows/notification-flow-policy.service';
 
 const CLAIM_TTL_SECONDS = 60 * 24 * 60 * 60;
 const LOCAL_CLAIMS_MAX = 10_000;
@@ -64,7 +65,9 @@ const fullName = (first?: string | null, last?: string | null): string | null =>
  *
  * Listeners run without request context: reads go through the global Prisma
  * client with an explicit `store_id`. A notice goes out once per case (Redis
- * `SET NX`, in-process fallback), and a handler never throws.
+ * `SET NX`, in-process fallback), and a handler never throws. A flow the store
+ * has off is checked first: no read, no claim (so turning it on later still
+ * notifies the next case).
  */
 @Injectable()
 export class CustomerNoticesListener {
@@ -76,6 +79,7 @@ export class CustomerNoticesListener {
     private readonly notices: CustomerNoticeEmailService,
     private readonly branding: EmailBrandingService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly flowPolicy: NotificationFlowPolicyService,
   ) {}
 
   // ── Orders and payments ───────────────────────────────────────────────
@@ -84,6 +88,7 @@ export class CustomerNoticesListener {
   async onPaymentFailed(event: CustomerEvent & { order_id: number; order_number: string; payment_id: number; amount: number; reason?: string }) {
     await this.guard('payment.failed', async () => {
       if (!event.store_id || !event.customer_id) return;
+      if (await this.flowOff(event.store_id, NOTICE_FLOW.payment_failed)) return;
       if (!(await this.claim(`payment_failed:${event.store_id}:${event.payment_id}`))) return;
       await this.notify(event.store_id, NOTICE_FLOW.payment_failed, { customer_id: event.customer_id }, {
         order_id: event.order_id,
@@ -103,6 +108,13 @@ export class CustomerNoticesListener {
     await this.guard('order.status_changed', async () => {
       if (!event.store_id || !event.order_id || event.old_state === event.new_state) return;
       if (!['processing', 'shipped', 'delivered', 'finished'].includes(event.new_state ?? '')) return;
+      const flow_key =
+        event.new_state === 'processing'
+          ? NOTICE_FLOW.order_processing
+          : event.new_state === 'shipped'
+            ? NOTICE_FLOW.order_ready
+            : NOTICE_FLOW.review;
+      if (await this.flowOff(event.store_id, flow_key)) return;
       const order = await this.prisma.orders.findFirst({
         where: { id: event.order_id, store_id: event.store_id },
         select: {
@@ -210,6 +222,7 @@ export class CustomerNoticesListener {
   ) {
     await this.guard(name, async () => {
       if (!event.store_id || !event.booking_id) return;
+      if (await this.flowOff(event.store_id, flow_key)) return;
       const booking = await this.prisma.bookings.findFirst({
         where: { id: event.booking_id, store_id: event.store_id },
         select: {
@@ -253,6 +266,7 @@ export class CustomerNoticesListener {
   ) {
     await this.guard('installment.overdue', async () => {
       if (!event.store_id || !event.customer_id) return;
+      if (await this.flowOff(event.store_id, NOTICE_FLOW.installment_overdue)) return;
       if (!(await this.claim(`installment_overdue:${event.store_id}:${event.installment_id}`))) return;
       await this.notify(event.store_id, NOTICE_FLOW.installment_overdue, { customer_id: event.customer_id }, {
         order_id: event.order_id ?? null,
@@ -274,6 +288,7 @@ export class CustomerNoticesListener {
   ) {
     await this.guard('installment_payment.received', async () => {
       if (!event.store_id || !event.customer_id) return;
+      if (await this.flowOff(event.store_id, NOTICE_FLOW.installment_paid)) return;
       if (!(await this.claim(`installment_paid:${event.store_id}:${event.payment_id}`))) return;
       await this.notify(event.store_id, NOTICE_FLOW.installment_paid, { customer_id: event.customer_id }, {
         order_id: event.order_id ?? null,
@@ -289,6 +304,7 @@ export class CustomerNoticesListener {
   async onCreditCompleted(event: CustomerEvent & { credit_id: number; credit_number: string; order_id?: number }) {
     await this.guard('credit.completed', async () => {
       if (!event.store_id || !event.customer_id) return;
+      if (await this.flowOff(event.store_id, NOTICE_FLOW.credit_completed)) return;
       if (!(await this.claim(`credit_completed:${event.store_id}:${event.credit_id}`))) return;
       await this.notify(event.store_id, NOTICE_FLOW.credit_completed, { customer_id: event.customer_id }, {
         order_id: event.order_id ?? null,
@@ -349,6 +365,7 @@ export class CustomerNoticesListener {
   private async layawayNotice(event: LayawayEvent, name: string, flow_key: string, claimKey: string, notice: CustomerNotice) {
     await this.guard(name, async () => {
       if (!event.store_id || !event.customer_id) return;
+      if (await this.flowOff(event.store_id, flow_key)) return;
       if (!(await this.claim(claimKey))) return;
       await this.notify(event.store_id, flow_key, { customer_id: event.customer_id }, { customer_id: event.customer_id }, notice);
     });
@@ -376,6 +393,7 @@ export class CustomerNoticesListener {
   private async membershipNotice(event: MembershipEvent, name: string, flow_key: string, notice: CustomerNotice) {
     await this.guard(name, async () => {
       if (!event.store_id || !event.customer_id || !event.membership_id) return;
+      if (await this.flowOff(event.store_id, flow_key)) return;
       const period = event.period_end ? String(event.period_end) : 'none';
       if (!(await this.claim(`${flow_key}:${event.store_id}:${event.membership_id}:${period}`))) return;
       await this.notify(event.store_id, flow_key, { customer_id: event.customer_id }, { customer_id: event.customer_id }, notice);
@@ -408,6 +426,7 @@ export class CustomerNoticesListener {
   ) {
     await this.guard(name, async () => {
       if (!event.store_id || !event.entry_id) return;
+      if (await this.flowOff(event.store_id, flow_key)) return;
       const entry = await this.prisma.customer_queue.findFirst({
         where: { id: event.entry_id, store_id: event.store_id },
         select: { id: true, position: true, first_name: true, last_name: true, email: true, phone: true, customer_id: true },
@@ -429,6 +448,7 @@ export class CustomerNoticesListener {
   async onInvoiceDataRequestCreated(event: StoreEvent & { request_id: number; order_id: number; token: string; status?: string }) {
     await this.guard('invoice_data_request.created', async () => {
       if (!event.store_id || !event.request_id || !event.token) return;
+      if (await this.flowOff(event.store_id, NOTICE_FLOW.invoice_data)) return;
       const [request, base] = await Promise.all([
         this.prisma.withoutScope().invoice_data_requests.findFirst({
           where: { id: event.request_id, store_id: event.store_id },
@@ -457,6 +477,19 @@ export class CustomerNoticesListener {
 
   private notify(storeId: number, flow_key: string, recipient: TemplateRecipient, context: TemplateContextRefs, notice: CustomerNotice) {
     return this.notices.notify({ storeId, flow_key, recipient, context, notice });
+  }
+
+  /**
+   * The store has the flow off: nothing to read nor to claim. If the flow
+   * cannot be read the notice goes on, and the sender applies the gate again.
+   */
+  private async flowOff(storeId: number, flow_key: string): Promise<boolean> {
+    try {
+      return !(await this.flowPolicy.resolveFlow(storeId, flow_key)).enabled;
+    } catch (error) {
+      this.logger.warn(`Flow ${flow_key} of store ${storeId} not resolved: ${(error as Error)?.message ?? error}`);
+      return false;
+    }
   }
 
   /** A listener never throws into the emitter. */

@@ -8,7 +8,7 @@ import { CustomerNoticesListener } from './customer-notices.listener';
  */
 const STORE = 7;
 
-function build(opts: { claimed?: boolean; baseUrl?: string | null } = {}) {
+function build(opts: { claimed?: boolean; baseUrl?: string | null; off?: boolean } = {}) {
   const prisma = {
     orders: {
       findFirst: jest.fn().mockResolvedValue({
@@ -62,13 +62,16 @@ function build(opts: { claimed?: boolean; baseUrl?: string | null } = {}) {
       .mockResolvedValue(opts.baseUrl === undefined ? 'https://tienda.test' : opts.baseUrl),
   };
   const redis = { set: jest.fn().mockResolvedValue(opts.claimed ? null : 'OK') };
+  // Every flow on unless a test turns them off: the sender gates again.
+  const flowPolicy = { resolveFlow: jest.fn().mockResolvedValue({ enabled: !opts.off }) };
   const listener = new CustomerNoticesListener(
     prisma as any,
     notices as any,
     branding as any,
     redis as any,
+    flowPolicy as any,
   );
-  return { listener, prisma, notices, branding, redis };
+  return { listener, prisma, notices, branding, redis, flowPolicy };
 }
 
 function lastCall(notices: { notify: jest.Mock }) {
@@ -337,6 +340,38 @@ describe('CustomerNoticesListener · nunca lanza', () => {
     const event = { store_id: STORE, credit_id: 1, credit_number: 'X', customer_id: 5, order_id: 1 };
     await listener.onCreditCompleted(event);
     await listener.onCreditCompleted(event);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A flow the store has off is checked before anything else: no read and no
+// claim, so turning it on later still notifies the next case.
+describe('CustomerNoticesListener · flujo apagado', () => {
+  it('pedido: no lee el pedido ni reclama la clave', async () => {
+    const { listener, notices, prisma, redis, flowPolicy } = build({ off: true });
+    await listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'pending_payment', new_state: 'processing' });
+    expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(STORE, 'order_processing');
+    expect(prisma.orders.findFirst).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('cuota vencida: no reclama la clave', async () => {
+    const { listener, notices, redis, flowPolicy } = build({ off: true });
+    await listener.onInstallmentOverdue({
+      store_id: STORE, customer_id: 5, credit_number: 'ORD-31', installment_id: 2, installment_number: 2, amount: 100, due_date: '2027-03-05',
+    });
+    expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(STORE, 'credit_installment_overdue_customer');
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('si el flujo no se puede leer, sigue y el remitente decide', async () => {
+    const { listener, notices, flowPolicy } = build();
+    flowPolicy.resolveFlow.mockRejectedValue(new Error('redis down'));
+    await listener.onPaymentFailed({
+      store_id: STORE, order_id: 31, order_number: 'ORD-31', payment_id: 8, amount: 50000, reason: 'declined', customer_id: 5,
+    });
     expect(notices.notify).toHaveBeenCalledTimes(1);
   });
 });
