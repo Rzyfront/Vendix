@@ -107,11 +107,11 @@ Citas literales de `TICKET.md` (encargo pagos-ia, Rafael 8-dic 15:22) y de `TICK
 
 | ID | S# | Ruta | Estado | Commit / evidencia |
 |---|---|---|---|---|
-| P0 | todos | inline: plan | hecho | este commit |
-| P1 | S2, S3, S7, S8, S10, S12, S13 | inline (orquestador): schema y migración (tablas `payment_ai_analyses` y `payment_receipt_fingerprints`, `parse_status 'ai'`, enum de notificación, 4 apps), seed, `system-app-keys`, opción `poolDedupId` del motor + `ExtractOptions`, contratos en `payment-validation.types.ts`, códigos de error | pendiente | |
-| P2 | S2, S3, S4, S7, S12 | delegado (escritor A, paralelo): lector de visión, cliente decisions + respaldo chat, extractor de avisos (adaptadores con primario/respaldo y cobro con llave estable) + specs | pendiente | |
-| P3 | S5, S6, S7, S8, S9, S10, S11, S12 | delegado (escritor B, paralelo): orquestador, cola, procesador, barrido, idempotencia, ai-pool, huellas y reutilizado, señales al puntaje, avisos IA en el cruce, notificación, endpoints, configuración + specs | pendiente | |
-| P4 | S7, S9, S13 | delegado (escritor C, paralelo): UI del detalle «Lectura del comprobante», configuración (interruptor real, saldo y consumo, privacidad) + specs | pendiente | |
+| P0 | todos | inline: plan | hecho | 4009d74ef |
+| P1 | S2, S3, S7, S8, S10, S12, S13 | inline (orquestador): schema y migración (tablas `payment_ai_analyses` y `payment_receipt_fingerprints`, `parse_status 'ai'`, enum de notificación, 4 apps), seed, `system-app-keys`, opción `poolDedupId` del motor + `ExtractOptions`, contratos en `payment-validation.types.ts`, códigos de error | hecho | b6bd4b96b, 9644e0387; pool-dedup 3/3, extraction pool-dedup 3/3, system-app-keys 3/3, fallback 7/7, extraction 10/10, log-context 6/6 |
+| P2 | S2, S3, S4, S7, S12 | delegado (escritor A, paralelo): lector de visión, cliente decisions + respaldo chat, extractor de avisos (adaptadores con primario/respaldo y cobro con llave estable) + specs | hecho | 31f6c446d; decisions 8/8, schemas 5/5, visión 8/8, clasificador 7/7, avisos 4/4 |
+| P3 | S5, S6, S7, S8, S9, S10, S11, S12 | delegado (escritor B, paralelo): orquestador, cola, procesador, barrido, idempotencia, ai-pool, huellas y reutilizado, señales al puntaje, avisos IA en el cruce, notificación, endpoints, configuración + specs | hecho | 485952529; scoring 53, matching 50, settings 27, actions 52, catálogo 15, señales 17, reutilizado 6, orquestador 32, consulta 21, processor 4, barrido 11, controlador 5 |
+| P4 | S7, S9, S13 | delegado (escritor C, paralelo): UI del detalle «Lectura del comprobante», configuración (interruptor real, saldo y consumo, privacidad) + specs | hecho | 96f4eb442; karma lectura 19/19, detalle 13/13, asistente 27/27, servicio 3/3 |
 | P5 | todos | orquestador: integración, specs del cambio de a uno, compilación acotada del frontend, verificación de cada criterio | pendiente | |
 | P6 | todos | verificador independiente (alto riesgo: dinero, migración, IA) | pendiente | |
 
@@ -126,3 +126,16 @@ Ruta: P2, P3 y P4 son unidades independientes con superficies disjuntas (P2: `pa
   - decisions no tiene cliente genérico, de ahí H2;
   - el lector de compras no se exporta, de ahí H1;
   - QUI-1196 no está en develop, de ahí H11.
+- L3 (2026-12-08): P1 inline. La migración se contrastó con `prisma migrate diff` (schema de develop → schema nuevo): dos nombres de índice no coincidían y se corrigieron (9644e0387). `migration-lock-audit` OK. No hay Postgres ni Docker activo en la máquina, así que no se hizo el dry-run sobre una base real.
+- L4 (2026-12-08): P2, P3 y P4 los hicieron tres escritores en paralelo (sonnet, skill `sopus`). El orquestador los auditó: superficies disjuntas, candado de idempotencia, barrido y regla de oro del puntaje. Decisiones de implementación:
+  - El `jobId` de BullMQ no admite `:`, así que usa `|`.
+  - El barrido encola por `receipt_uploaded_at` y el job calcula el sha256, así no se descarga cada archivo en cada pasada.
+  - Una lectura `no_balance` no se reintenta sola; se puede «Volver a analizar».
+  - El cobro de decisions se hace aunque la respuesta no sirva, si el proveedor devolvió tokens. Sigue siendo una sola vez por llave.
+  - Fraude también topa en `review`.
+- L5 (2026-12-08): verificación de P5.
+  - Typecheck acotado del backend (29 archivos, cliente Prisma regenerado en /tmp): 0 errores propios y 6 de entorno (mailparser, @aws-sdk/client-sqs/sns y nodemailer no están en el node_modules compartido).
+  - Frontend con `ngc -p tsconfig.buildcheck.json` (AOT + strictTemplates): 0 errores.
+  - Karma no compilaba porque `grapesjs` falta en el node_modules compartido. Se instaló en /tmp y se enlazó temporalmente, y se quita al cerrar.
+  - `ng test --aot` con varias specs cae en una aserción interna del plugin de esbuild. Se usó `ngc` como compilación AOT.
+
