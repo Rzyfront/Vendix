@@ -63,6 +63,8 @@ function cleanReason(reason: unknown): string {
  * reserva ANTES de confirmar (fila bloqueada + uso único) y la reserva se
  * deshace si el confirmador falla (D5, S4).
  */
+type ActionContext = { storeId: number; organizationId: number | undefined; userId: number | undefined };
+
 @Injectable()
 export class PaymentValidationActionsService {
   private readonly logger = new Logger(PaymentValidationActionsService.name);
@@ -97,56 +99,24 @@ export class PaymentValidationActionsService {
     try {
       await this.confirm(payment);
     } catch (error) {
-      if (claim) await this.releaseClaim(ctx.storeId, input.notice_id as number, claim);
+      // `confirmPayment` puede fallar DESPUÉS de su commit (proyección a mesa,
+      // efectos post-commit). Se relee el pago: solo si sigue pendiente se
+      // libera el aviso; si ya quedó confirmado, la reserva se conserva y se
+      // registra la validación, para que el aviso no pueda validar otro pago.
+      const stillPending = await this.isStillPending(payment);
+      if (stillPending === true) {
+        if (claim) await this.releaseClaim(ctx.storeId, input.notice_id as number, claim);
+      } else if (stillPending === false) {
+        await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
+      } else {
+        // Sin poder releer: el aviso queda retenido (nunca reutilizable) y el
+        // pago no se marca validado; el error se propaga.
+        this.logger.error(`[validate] ${ref}: no se pudo releer el pago tras un error; aviso retenido.`);
+      }
       throw error;
     }
 
-    let scored: NoticeCandidate | null = suggested;
-    if (claim && !scored) scored = await this.scoreClaimed(payment, claim.notice);
-
-    try {
-      const record = await this.saveRecord(ctx.storeId, parsed, {
-        status: 'validated',
-        validation_source: 'manual',
-        notice_id: claim ? input.notice_id : null,
-        score: scored?.score ?? null,
-        explanation: scored?.explanation ?? null,
-        validated_by_user_id: ctx.userId,
-        validated_at: new Date(),
-      });
-      await this.addEvent(ctx, record.id, 'validated', null, {
-        payment_ref: ref,
-        notice_id: claim ? input.notice_id : null,
-      });
-      if (claim) {
-        await this.addEvent(ctx, record.id, 'notice_linked', null, {
-          notice_id: input.notice_id,
-          score: scored?.score ?? null,
-          acknowledged_untrusted: input.acknowledge_untrusted === true,
-        });
-      }
-    } catch (error) {
-      // El pago ya quedó confirmado y el aviso reservado: no se deshace nada.
-      this.logger.error(
-        `[validate] ${ref} confirmado pero sin registro de validación: ${(error as Error).message}`,
-      );
-    }
-
-    await this.audit.log({
-      userId: ctx.userId,
-      storeId: ctx.storeId,
-      organizationId: ctx.organizationId,
-      action: 'payment.validated',
-      resource: 'payments',
-      resourceId: parsed.source_id,
-      newValues: { status: 'validated', validation_source: 'manual' },
-      metadata: {
-        payment_ref: ref,
-        source_type: parsed.source_type,
-        notice_id: claim ? input.notice_id : null,
-        score: scored?.score ?? null,
-      },
-    });
+    const scored = await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
 
     return {
       payment_ref: ref,
@@ -258,6 +228,78 @@ export class PaymentValidationActionsService {
       organizationId: RequestContextService.getOrganizationId(),
       userId: RequestContextService.getUserId(),
     };
+  }
+
+  /** Registro, historial y auditoría de una validación ya confirmada. */
+  private async finishValidated(
+    ctx: ActionContext,
+    ref: string,
+    parsed: { source_type: PaymentSourceType; source_id: number },
+    payment: LoadedPayment,
+    input: ValidatePaymentInput,
+    claim: NoticeClaim | null,
+    suggested: NoticeCandidate | null,
+  ): Promise<NoticeCandidate | null> {
+    let scored: NoticeCandidate | null = suggested;
+    if (claim && !scored) scored = await this.scoreClaimed(payment, claim.notice);
+
+    try {
+      const record = await this.saveRecord(ctx.storeId, parsed, {
+        status: 'validated',
+        validation_source: 'manual',
+        notice_id: claim ? input.notice_id : null,
+        score: scored?.score ?? null,
+        explanation: scored?.explanation ?? null,
+        validated_by_user_id: ctx.userId,
+        validated_at: new Date(),
+      });
+      await this.addEvent(ctx, record.id, 'validated', null, {
+        payment_ref: ref,
+        notice_id: claim ? input.notice_id : null,
+      });
+      if (claim) {
+        await this.addEvent(ctx, record.id, 'notice_linked', null, {
+          notice_id: input.notice_id,
+          score: scored?.score ?? null,
+          acknowledged_untrusted: input.acknowledge_untrusted === true,
+        });
+      }
+    } catch (error) {
+      // El pago ya quedó confirmado y el aviso reservado: no se deshace nada.
+      this.logger.error(
+        `[validate] ${ref} confirmado pero sin registro de validación: ${(error as Error).message}`,
+      );
+    }
+
+    await this.audit.log({
+      userId: ctx.userId,
+      storeId: ctx.storeId,
+      organizationId: ctx.organizationId,
+      action: 'payment.validated',
+      resource: 'payments',
+      resourceId: parsed.source_id,
+      newValues: { status: 'validated', validation_source: 'manual' },
+      metadata: {
+        payment_ref: ref,
+        source_type: parsed.source_type,
+        notice_id: claim ? input.notice_id : null,
+        score: scored?.score ?? null,
+      },
+    });
+    return scored;
+  }
+
+  /**
+   * ¿El pago sigue pendiente en su origen? `null` si no se pudo releer: en
+   * ese caso no se libera el aviso (mejor retenido que reutilizable).
+   */
+  private async isStillPending(payment: LoadedPayment): Promise<boolean | null> {
+    try {
+      const fresh = await this.matching.loadMatchablePayment(payment.ref);
+      return fresh.pending_basis;
+    } catch {
+      return null;
+    }
   }
 
   /** Regla D3: pendiente de validación o 409; inexistente 404 (lo lanza el cargador). */

@@ -57,6 +57,7 @@ function delivery(raw: Buffer | (() => Promise<Readable>), over: Partial<Payment
     ses_message_id: 'ses-1',
     from_header: BANK_FROM,
     envelope_sender: 'owner+caf_=target@gmail.com',
+    spf_status: 'PASS',
     received_at: RECEIVED,
     raw_bucket: 'bucket',
     raw_key: 'raw/ses-1',
@@ -197,11 +198,17 @@ describe('PaymentNoticeReceiverService', () => {
     expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'forwarder_not_authorized', forwarder_authorized: false });
   });
 
-  it('accepts the forwarder from the first X-Forwarded-For address', async () => {
+  it('never trusts the unsigned X-Forwarded-For header to authorize the forwarder', async () => {
     const h = build();
     const raw = Buffer.concat([Buffer.from('X-Forwarded-For: owner@gmail.com target@recepcion.vendix.online\r\n'), bankMail()]);
     await h.service.receive(delivery(raw, { envelope_sender: 'bounce@other.example' }));
-    expect(h.created[0]).toMatchObject({ status: 'unassigned', forwarder_authorized: true });
+    expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'forwarder_not_authorized', forwarder_authorized: false });
+  });
+
+  it('marks the notice untrusted when SES did not pass SPF for the forwarder', async () => {
+    const h = build();
+    await h.service.receive(delivery(bankMail(), { spf_status: 'FAIL' }));
+    expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'forwarder_not_authorized', forwarder_authorized: false });
   });
 
   it('stores an unrecognized format as a hint without amount', async () => {

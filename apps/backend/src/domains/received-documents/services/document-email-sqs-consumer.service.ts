@@ -23,7 +23,7 @@ import {
 type Message = document_reception_email_messages;
 type JsonRecord = Record<string, unknown>;
 type Binding = { environment: string; domain: string; region: string; topic: string; bucket: string; prefix: string; queue: string };
-type Delivery = { ses_id: string; sns_id: string; recipients: string[]; bucket: string; key: string; received_at: Date; rfc_hash: string | null; sender: string | null; envelope_sender: string | null; subject: string | null; from_header: string | null; facts: DocumentEmailTransportFacts };
+type Delivery = { ses_id: string; sns_id: string; recipients: string[]; bucket: string; key: string; received_at: Date; rfc_hash: string | null; sender: string | null; envelope_sender: string | null; spf_status: string; subject: string | null; from_header: string | null; facts: DocumentEmailTransportFacts };
 export interface DocumentEmailDeliveryResult { acknowledged: boolean; handled: number }
 const MAX_RAW = 20 * 1024 * 1024;
 const DAILY_BYTES = 1024 * 1024 * 1024;
@@ -178,7 +178,7 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
    */
   private async routePaymentMailboxes(delivery: Delivery, transport: DocumentEmailTransport, signal: AbortSignal): Promise<boolean> {
     return this.routeMailboxes<PaymentNoticeReceiver>(delivery, 'pagos-', PAYMENT_NOTICE_RECEIVER, 'Payment notice mailbox', (receiver, recipient) =>
-      receiver.receive({ recipient, ses_message_id: delivery.ses_id, from_header: delivery.from_header, envelope_sender: delivery.envelope_sender,
+      receiver.receive({ recipient, ses_message_id: delivery.ses_id, from_header: delivery.from_header, envelope_sender: delivery.envelope_sender, spf_status: delivery.spf_status,
         received_at: delivery.received_at, raw_bucket: delivery.bucket, raw_key: delivery.key,
         facts: { virus_status: delivery.facts.virus_status, spam_status: delivery.facts.spam_status, gmail_authenticated: delivery.facts.gmail_authenticated },
         openRaw: () => transport.readRaw(delivery.bucket, delivery.key, signal), signal }));
@@ -375,7 +375,7 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
       gmail_authenticated: googleFrom && this.verdict(receipt.dkimVerdict) === 'PASS' && this.verdict(receipt.dmarcVerdict) === 'PASS' };
     const rfcId = headers?.messageId;
     return { ses_id: mail.messageId, sns_id: envelope.MessageId, bucket: binding.bucket, key: action.objectKey as string,
-      recipients: [...new Set(receipt.recipients as string[])], received_at: receivedAt, facts, sender: this.sanitizeText(Array.isArray(from) ? from[0] : null), envelope_sender: typeof mail.source === 'string' ? mail.source.slice(0, 320) : null, from_header: Array.isArray(from) && typeof from[0] === 'string' ? from[0].slice(0, 320) : null,
+      recipients: [...new Set(receipt.recipients as string[])], received_at: receivedAt, facts, sender: this.sanitizeText(Array.isArray(from) ? from[0] : null), envelope_sender: typeof mail.source === 'string' ? mail.source.slice(0, 320) : null, spf_status: this.verdict(receipt.spfVerdict), from_header: Array.isArray(from) && typeof from[0] === 'string' ? from[0].slice(0, 320) : null,
       subject: googleFrom ? 'Confirmación de reenvío de Gmail' : this.sanitizeText(headers?.subject),
       rfc_hash: typeof rfcId === 'string' && rfcId.length <= 1024 ? createHash('sha256').update(rfcId).digest('hex') : null };
   }

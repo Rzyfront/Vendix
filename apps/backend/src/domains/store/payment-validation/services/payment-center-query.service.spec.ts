@@ -142,7 +142,9 @@ describe('PaymentCenterQueryService', () => {
       const { sql } = dataQuery();
       const flat = sql.replace(/\s+/g, ' ');
       // Pago de orden: manual pendiente en orden pending_payment, sin registro / pendiente / rechazado con comprobante nuevo.
-      expect(flat).toContain("sys.type::text NOT IN ('wallet', 'wompi')");
+      // D15: solo transferencias son validables (efectivo/tarjeta siguen por caja).
+      expect(flat).toContain("sys.type::text = 'bank_transfer'");
+      expect(flat).not.toContain("sys.type::text NOT IN ('wallet', 'wompi')");
       expect(flat).toContain("sys.processing_mode::text <> 'ON_DELIVERY'");
       expect(flat).toContain("o.state::text = 'pending_payment'");
       expect(flat).toContain("(p.receipt_uploaded_at AT TIME ZONE 'UTC') > r.rejected_at");

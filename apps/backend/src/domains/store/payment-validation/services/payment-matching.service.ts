@@ -89,6 +89,19 @@ const ORDER_PAYMENT_INCLUDE = {
   },
 } as const;
 
+/**
+ * D1/D15: desde Pagos solo se validan TRANSFERENCIAS pendientes de
+ * confirmación manual. Efectivo, tarjeta o voucher pendientes siguen el
+ * carril de siempre («Registrar pago», con caja abierta): validarlos aquí
+ * saltaría la sesión de caja.
+ */
+export function isValidatableTransfer(payment: Parameters<typeof isManualConfirmationPending>[0]): boolean {
+  return (
+    isManualConfirmationPending(payment) &&
+    payment?.store_payment_method?.system_payment_method?.type === 'bank_transfer'
+  );
+}
+
 @Injectable()
 export class PaymentMatchingService {
   constructor(private readonly prisma: StorePrismaService) {}
@@ -308,7 +321,7 @@ export class PaymentMatchingService {
       bank_account_id: payment.bank_account_id ?? null,
       receipt_reference: null,
       order_id: payment.order_id ?? order?.id ?? null,
-      pending_basis: order?.state === 'pending_payment' && isManualConfirmationPending(payment),
+      pending_basis: order?.state === 'pending_payment' && isValidatableTransfer(payment),
       resubmitted_at: payment.receipt_uploaded_at ?? null,
     };
   }

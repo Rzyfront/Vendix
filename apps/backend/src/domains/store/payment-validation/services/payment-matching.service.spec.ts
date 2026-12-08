@@ -1,10 +1,18 @@
 import { mockRequestContext } from 'src/testing/prisma-mock';
-import { PaymentMatchingService, isPendingByRecord, lastDigits } from './payment-matching.service';
+import { PaymentMatchingService, isPendingByRecord, isValidatableTransfer, lastDigits } from './payment-matching.service';
 
 jest.mock('../../orders/order-flow/order-flow.service', () => ({
-  isManualConfirmationPending: (payment: any) =>
-    payment?.state === 'pending' &&
-    !['wallet', 'wompi'].includes(payment?.store_payment_method?.system_payment_method?.type ?? ''),
+  // Mismo criterio que la función real (order-flow.service.ts): pendiente,
+  // con método resoluble, no contra entrega y no billetera/pasarela.
+  isManualConfirmationPending: (payment: any) => {
+    const system = payment?.store_payment_method?.system_payment_method;
+    return (
+      payment?.state === 'pending' &&
+      !!system &&
+      system.processing_mode !== 'ON_DELIVERY' &&
+      !['wallet', 'wompi'].includes(system.type ?? '')
+    );
+  },
 }));
 
 const REGISTERED = new Date('2026-12-01T10:00:00.000Z');
@@ -416,3 +424,27 @@ describe('PaymentMatchingService.summarize', () => {
     expect(prisma.payment_assistant_settings.findFirst).not.toHaveBeenCalled();
   });
 });
+
+describe('isValidatableTransfer (D15)', () => {
+  const pay = (type: string, processing_mode = 'DIRECT', state = 'pending') => ({
+    state,
+    store_payment_method: { system_payment_method: { type, processing_mode } },
+  });
+
+  it('solo una transferencia pendiente de confirmación manual es validable desde Pagos', () => {
+    expect(isValidatableTransfer(pay('bank_transfer'))).toBe(true);
+  });
+
+  it('efectivo, tarjeta y voucher pendientes siguen por Registrar pago (con caja)', () => {
+    expect(isValidatableTransfer(pay('cash'))).toBe(false);
+    expect(isValidatableTransfer(pay('card'))).toBe(false);
+    expect(isValidatableTransfer(pay('voucher'))).toBe(false);
+  });
+
+  it('transferencia ya cobrada, contra entrega o sin método: no validable', () => {
+    expect(isValidatableTransfer(pay('bank_transfer', 'DIRECT', 'succeeded'))).toBe(false);
+    expect(isValidatableTransfer(pay('bank_transfer', 'ON_DELIVERY'))).toBe(false);
+    expect(isValidatableTransfer({ state: 'pending', store_payment_method: null })).toBe(false);
+  });
+});
+

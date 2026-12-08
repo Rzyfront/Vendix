@@ -19,6 +19,8 @@ export interface PaymentNoticeDelivery {
   received_at: Date;
   raw_bucket: string;
   raw_key: string;
+  /** Veredicto SPF de SES para el remitente de sobre (`PASS` | `FAIL` | `GRAY` | …). */
+  spf_status: string;
   facts: { virus_status: string; spam_status: string; gmail_authenticated: boolean };
   /** Opens the raw MIME; only called once the mail passed the cheap checks. */
   openRaw: () => Promise<Readable>;

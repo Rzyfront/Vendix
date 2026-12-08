@@ -133,7 +133,8 @@ export class PaymentCenterQueryService {
         CASE
           WHEN r.status::text = 'validated' THEN 'validated'
           WHEN p.state::text = 'pending' AND sys.id IS NOT NULL
-            AND sys.type::text NOT IN ('wallet', 'wompi')
+            -- D15: solo transferencias (mismo criterio que isValidatableTransfer).
+            AND sys.type::text = 'bank_transfer'
             AND sys.processing_mode::text <> 'ON_DELIVERY'
             AND o.state::text = 'pending_payment'
             AND (r.id IS NULL OR r.status::text = 'pending'
@@ -188,7 +189,7 @@ export class PaymentCenterQueryService {
               OR (r.status::text = 'rejected' AND pr.transfer_submitted_at IS NOT NULL
                   AND pr.transfer_submitted_at > r.rejected_at))
             THEN 'pending'
-          WHEN r.id IS NOT NULL THEN r.status::text
+          WHEN r.status::text = 'rejected' THEN 'rejected'
           ELSE 'not_required'
         END,
         (pr.transfer_receipt_s3_key IS NOT NULL), pr.transfer_receipt_s3_key::text,

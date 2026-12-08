@@ -246,6 +246,44 @@ describe('PaymentValidationActionsService.validate', () => {
     expect(audit.log).not.toHaveBeenCalled();
   });
 
+  it('si el confirmador falla DESPUÉS de su commit: conserva el aviso, registra la validación y relanza', async () => {
+    const { VendixHttpException } = jest.requireActual('../../../../common/errors/vendix-http.exception');
+    const { ErrorCodes } = jest.requireActual('../../../../common/errors/error-codes');
+    const { service, orderFlow, matching, state, audit } = build();
+    // Primera lectura: pendiente. Relectura tras el error: ya confirmado.
+    matching.loadMatchablePayment
+      .mockResolvedValueOnce(loaded())
+      .mockResolvedValue(loaded({ pending_basis: false }));
+    orderFlow.confirmPayment.mockRejectedValue(
+      new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001),
+    );
+
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
+    });
+
+    expect(state.uses).toHaveLength(1);
+    expect(state.notices[1].status).toBe('assigned');
+    expect(state.records).toHaveLength(1);
+    expect(state.records[0]).toMatchObject({ status: 'validated', notice_id: 1 });
+    expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'payment.validated' }));
+  });
+
+  it('si tras el error no se puede releer el pago: el aviso queda retenido y el pago no se marca validado', async () => {
+    const { service, orderFlow, matching, state, audit } = build();
+    matching.loadMatchablePayment
+      .mockResolvedValueOnce(loaded())
+      .mockRejectedValue(new Error('db down'));
+    orderFlow.confirmPayment.mockRejectedValue(new Error('boom'));
+
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toThrow('boom');
+
+    expect(state.uses).toHaveLength(1);
+    expect(state.notices[1].status).toBe('assigned');
+    expect(state.records).toHaveLength(0);
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
   it('confirmPayment que no aplica: PAYVAL_PAYMENT_NOT_PENDING y libera el aviso', async () => {
     const { service, orderFlow, state } = build();
     orderFlow.confirmPayment.mockResolvedValue({ payment_confirmation_applied: false });

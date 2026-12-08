@@ -178,13 +178,15 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     const html = typeof parsedMail.html === 'string' ? parsedMail.html : '';
     const text = (parsedMail.text || stripHtml(html)).toString();
 
+    // Remitente autorizado (ticket 21): el remitente de SOBRE del reenvío
+    // automático debe ser el correo configurado y SES debe haberlo validado
+    // con SPF. Las cabeceras como `X-Forwarded-For` no cuentan: no van
+    // firmadas y las controla quien envía.
     const forwarderSetting = normalizeForwarder(settings.authorized_forwarder_email);
-    const xForwardedFor = parsedMail.headers.get('x-forwarded-for');
-    const firstForwardedFor =
-      typeof xForwardedFor === 'string' ? normalizeForwarder(xForwardedFor.split(/[\s,]+/).find((t) => t.includes('@'))) : null;
     const forwarderAuthorized =
       forwarderSetting !== null &&
-      (normalizeForwarder(delivery.envelope_sender) === forwarderSetting || firstForwardedFor === forwarderSetting);
+      delivery.spf_status === 'PASS' &&
+      normalizeForwarder(delivery.envelope_sender) === forwarderSetting;
 
     const parsed: ParsedBankNotice | null = bank.key === 'bancolombia' ? parseBancolombiaNotice(text) : null;
     const trusted = signature.verified && forwarderAuthorized;
