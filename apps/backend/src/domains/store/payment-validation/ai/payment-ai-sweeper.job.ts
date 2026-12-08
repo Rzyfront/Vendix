@@ -8,6 +8,9 @@ import { jobIdFor } from './payment-ai-signals';
 import { PaymentAiQueueService } from './payment-ai-queue.service';
 import { PaymentReceiptSourceService } from './payment-receipt-source.service';
 
+/** Páginas de avisos por barrido: acota la consulta aunque haya muchos ya tratados (H6 r1). */
+const NOTICE_SWEEP_MAX_PAGES = 20;
+
 interface StoreScope {
   store_id: number;
   organization_id: number | null;
@@ -149,29 +152,43 @@ export class PaymentAiSweeperJob {
     return queued;
   }
 
-  /** (c) Avisos `unrecognized` con el original aún en el bucket y sin extracción. */
+  /**
+   * (c) Avisos `unrecognized` con el original aún en el bucket y sin extracción.
+   * Pagina por id (H6 r1): los que ya se trataron y siguen `unrecognized`
+   * (no era transferencia, sin saldo, fallo agotado) no tapan a los nuevos.
+   */
   private async sweepNotices(scope: StoreScope, room: number): Promise<number> {
-    const candidates = (await this.prisma.bank_payment_notices.findMany({
-      where: { parse_status: 'unrecognized', status: { not: 'discarded' }, raw_expires_at: { gt: new Date() } },
-      select: { id: true },
-      orderBy: { id: 'asc' },
-      take: room * 3,
-    })) as Array<{ id: number }>;
-    if (!candidates.length) return 0;
-    const done = (await this.prisma.payment_ai_analyses.findMany({
-      where: { kind: 'notice_parse', notice_id: { in: candidates.map((c) => c.id) } },
-      select: { notice_id: true },
-    })) as Array<{ notice_id: number | null }>;
-    const handled = new Set(done.map((d) => d.notice_id));
     let queued = 0;
-    for (const notice of candidates) {
-      if (queued >= room) break;
-      if (handled.has(notice.id)) continue;
-      await this.queue.enqueue(
-        { kind: 'notice', store_id: scope.store_id, organization_id: scope.organization_id, notice_id: notice.id },
-        jobIdFor(scope.store_id, `notice:${notice.id}`),
-      );
-      queued += 1;
+    let afterId = 0;
+    for (let page = 0; page < NOTICE_SWEEP_MAX_PAGES && queued < room; page += 1) {
+      const candidates = (await this.prisma.bank_payment_notices.findMany({
+        where: {
+          parse_status: 'unrecognized',
+          status: { not: 'discarded' },
+          raw_expires_at: { gt: new Date() },
+          id: { gt: afterId },
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: room * 3,
+      })) as Array<{ id: number }>;
+      if (!candidates.length) break;
+      afterId = candidates[candidates.length - 1].id;
+      const done = (await this.prisma.payment_ai_analyses.findMany({
+        where: { kind: 'notice_parse', notice_id: { in: candidates.map((c) => c.id) } },
+        select: { notice_id: true },
+      })) as Array<{ notice_id: number | null }>;
+      const handled = new Set(done.map((d) => d.notice_id));
+      for (const notice of candidates) {
+        if (queued >= room) break;
+        if (handled.has(notice.id)) continue;
+        await this.queue.enqueue(
+          { kind: 'notice', store_id: scope.store_id, organization_id: scope.organization_id, notice_id: notice.id },
+          jobIdFor(scope.store_id, `notice:${notice.id}`),
+        );
+        queued += 1;
+      }
+      if (candidates.length < room * 3) break;
     }
     return queued;
   }

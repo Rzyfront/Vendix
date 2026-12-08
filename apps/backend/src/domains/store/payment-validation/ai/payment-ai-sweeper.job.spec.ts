@@ -143,6 +143,28 @@ describe('PaymentAiSweeperJob (H7)', () => {
     );
   });
 
+  it('H6 r1: más de room*3 avisos ya tratados delante no tapan a uno nuevo', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    const room = PAYMENT_AI_LIMITS.max_jobs_per_store_per_sweep;
+    const handled = Array.from({ length: room * 3 + 5 }, (_, i) => i + 1);
+    const fresh = handled.length + 1;
+    const all = [...handled, fresh];
+    t.prisma.bank_payment_notices.findMany.mockImplementation(async ({ where, take }: any) =>
+      all.filter((id) => id > where.id.gt).slice(0, take).map((id) => ({ id })),
+    );
+    t.prisma.payment_ai_analyses.findMany.mockImplementation(async ({ where }: any) =>
+      where.notice_id ? where.notice_id.in.filter((id: number) => id !== fresh).map((id: number) => ({ notice_id: id })) : [],
+    );
+    await t.job.sweep();
+    expect(t.queue.enqueue).toHaveBeenCalledTimes(1);
+    expect(t.queue.enqueue).toHaveBeenCalledWith(
+      { kind: 'notice', store_id: 100, organization_id: 1, notice_id: fresh },
+      `100|notice|${fresh}`,
+    );
+    expect(t.prisma.bank_payment_notices.findMany.mock.calls[1][0].where.id).toEqual({ gt: room * 3 });
+  });
+
   it('máximo de trabajos por tienda y por pasada', async () => {
     const t = build();
     t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
