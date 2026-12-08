@@ -166,6 +166,12 @@ export interface PrintTokenDefinition {
   path: string;
   description: string;
   example: string;
+  /**
+   * r5 H13 · what the editor inserts when the path is a row field
+   * (`items[].sku`): the field only means something inside its list, so the
+   * whole `{{#each …}}` block is published. Absent: `{{path}}`.
+   */
+  insert?: string;
 }
 
 /**

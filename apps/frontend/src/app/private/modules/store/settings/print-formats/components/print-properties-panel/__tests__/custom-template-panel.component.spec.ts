@@ -73,6 +73,22 @@ describe('PrintCustomTemplatePanelComponent (QUI-1199 E-P1/E-P4)', () => {
     expect(emitted.at(-1)?.custom_template).toBe('<p>N.º {{document.number}}</p>');
   });
 
+  it('r5 H13 · un campo de fila se inserta con su bloque publicado por el backend, no como {{items[].x}}', async () => {
+    setTemplate('<p></p>');
+    await fixture.whenStable();
+    textarea().setSelectionRange(3, 3);
+
+    component.insertToken({
+      token: '{{items[].variant_sku}}',
+      path: 'items[].variant_sku',
+      description: 'SKU',
+      example: 'SKU-001',
+      insert: '{{#each items}}{{variant_sku}}{{/each}}',
+    });
+
+    expect(emitted.at(-1)?.custom_template).toBe('<p>{{#each items}}{{variant_sku}}{{/each}}</p>');
+  });
+
   it('un `{{` recién escrito abre las sugerencias con las variables del formato', async () => {
     setTemplate('<p>{{');
     await fixture.whenStable();

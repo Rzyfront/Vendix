@@ -172,6 +172,8 @@ export interface PrintTokenDefinition {
   path: string;
   description: string;
   example: string;
+  /** Snippet to insert when `path` is a row field (`items[].sku`); absent: `{{path}}`. */
+  insert?: string;
 }
 
 /**

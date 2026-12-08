@@ -4,9 +4,11 @@ import {
   computed,
   input,
   output,
+  inject,
   signal,
   viewChild,
 } from '@angular/core';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { TemplateVariableTargetDirective } from '../../../templates/shared/template-variable-target';
@@ -74,7 +76,7 @@ import {
           (keyup)="onKeyUp()"
           (blur)="closeSuggestions()"
           placeholder="{{ '{{path.to.field}}' }}"
-          class="w-full p-3 font-mono text-xs bg-slate-950 text-emerald-400 border border-slate-800 rounded-lg focus:border-primary-500 focus:outline-none leading-relaxed"
+          class="w-full p-3 font-mono text-xs bg-surface-secondary text-text-primary border border-border rounded-lg focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 leading-relaxed"
         ></textarea>
 
         <!-- Footer -->
@@ -84,7 +86,7 @@ import {
             <button
               type="button"
               (click)="clearTemplate()"
-              class="text-red-500 hover:text-red-400 underline"
+              class="text-error hover:opacity-80 underline"
             >
               Volver a modo estructurado
             </button>
@@ -117,6 +119,7 @@ export class PrintCustomTemplatePanelComponent {
   readonly availableTokens = input<PrintTokenDefinition[]>([]);
   readonly definitionChanged = output<PrintFormatDefinition>();
 
+  private readonly dialog = inject(DialogService);
   private readonly editorRef = viewChild<ElementRef<HTMLTextAreaElement>>('editor');
 
   readonly template = computed<string>(() => {
@@ -171,7 +174,7 @@ export class PrintCustomTemplatePanelComponent {
     const start = editor?.selectionStart ?? current.length;
     const end = editor?.selectionEnd ?? current.length;
     const from = findOpenTokenStart(current, start) ?? start;
-    const snippet = `{{${token.path}}}`;
+    const snippet = token.insert ?? `{{${token.path}}}`;
     const next = current.slice(0, from) + snippet + current.slice(end);
     this.emit({ ...this.definition(), custom_template: next });
     this.suggestionPrefix.set(null);
@@ -185,7 +188,17 @@ export class PrintCustomTemplatePanelComponent {
     });
   }
 
-  clearTemplate(): void {
+  /** r5 H26: going back to blocks deletes what was written, so it asks first. */
+  async clearTemplate(): Promise<void> {
+    const confirmed = await this.dialog.confirm({
+      title: 'Volver a modo estructurado',
+      message:
+        'Se borra la plantilla personalizada que escribiste y el documento vuelve a armarse con los bloques y columnas. Si todavía no guardas, puedes recuperarla saliendo sin guardar.',
+      confirmText: 'Borrar y volver',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
     this.emit({ ...this.definition(), custom_template: '' });
     this.suggestionPrefix.set(null);
   }
