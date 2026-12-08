@@ -1,4 +1,4 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, Injector, computed, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import {
   ActivatedRoute,
@@ -15,7 +15,7 @@ import {
 } from '../sticky-header/sticky-header.component';
 import { ModuleShellActionsService } from './module-shell-actions.service';
 import { ModuleTab, canOpenModuleTab } from './module-tab.model';
-import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { moduleTabAccess } from './module-tab-permission.guard';
 import {
   FiscalModuleNoticeComponent,
   FiscalNoticeFamily,
@@ -129,7 +129,7 @@ export class ModuleTabsShellComponent {
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
-  private readonly authFacade = inject(AuthFacade);
+  private readonly tabAccess = moduleTabAccess(inject(Injector));
 
   private readonly data = toSignal(this.route.data, {
     initialValue: this.route.snapshot.data,
@@ -149,7 +149,7 @@ export class ModuleTabsShellComponent {
   );
   readonly tabs = computed<StickyHeaderTab[]>(() =>
     ((this.data()?.['moduleTabs'] as ModuleTab[] | undefined) ?? []).filter((tab) =>
-      canOpenModuleTab(tab, this.authFacade),
+      canOpenModuleTab(tab, this.tabAccess),
     ),
   );
 

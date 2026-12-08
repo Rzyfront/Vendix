@@ -214,14 +214,14 @@
       <app-icon name="printer" size="16"></app-icon>
       <span>
         La activación y la impresión automática de cada documento se configuran en
-        <strong>Formatos de impresión</strong>. Desactivar la automática no impide
+        <strong>Configuración → Plantillas</strong>. Desactivar la automática no impide
         imprimir manualmente.
       </span>
       <a
-        routerLink="/admin/settings/print-formats"
+        [routerLink]="printTemplatesRoute"
         class="text-[var(--color-primary)] underline underline-offset-2 font-medium inline-flex items-center gap-1 hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
       >
-        Abrir Formatos de impresión
+        Abrir plantillas de impresión
         <app-icon name="external-link" size="14"></app-icon>
       </a>
     </div>

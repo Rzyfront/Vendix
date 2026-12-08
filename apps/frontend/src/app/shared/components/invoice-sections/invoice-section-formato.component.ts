@@ -57,6 +57,7 @@ export interface FormatoSectionPaths {
  * la garantía fiscal de E.1 («el papel dice lo mismo que la DIAN») se rompería
  * en silencio.
  */
+import { templatesUrl } from '../../constants/templates-module.constant';
 @Component({
   selector: 'vendix-invoice-section-formato',
   standalone: true,
@@ -85,20 +86,20 @@ export interface FormatoSectionPaths {
       <p class="text-xs leading-relaxed text-text-secondary">
         @if (isProfile()) {
           El diseño del documento —papel, secciones, columnas y estilos— se
-          edita en el
+          edita en
           <a
-            routerLink="/admin/settings/print-formats"
+            [routerLink]="printTemplatesRoute"
             class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
-            >Hub de formatos de impresión</a
+            >Configuración → Plantillas</a
           >, sobre el formato <strong>Factura Electrónica (DIAN)</strong>.
           Aquí sólo se elige la plantilla con que este perfil imprime y qué se
           muestra en ella.
         } @else {
-          El diseño se edita en el
+          El diseño se edita en
           <a
-            routerLink="/admin/settings/print-formats"
+            [routerLink]="printTemplatesRoute"
             class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
-            >Hub de formatos de impresión</a
+            >Configuración → Plantillas</a
           >. La biblioteca es de la <strong>ORGANIZACIÓN</strong>: la comparten
           todas sus tiendas. Cambiar el formato no altera ningún importe del XML.
         }
@@ -192,6 +193,9 @@ export interface FormatoSectionPaths {
   `,
 })
 export class InvoiceSectionFormatoComponent {
+  /** Print tab of Configuración → Plantillas (QUI-1199). */
+  protected readonly printTemplatesRoute = templatesUrl('print');
+
   readonly context = input.required<InvoiceSectionContext>();
   readonly isInvoice = computed(() => isInvoiceContext(this.context()));
   readonly isProfile = computed(() => isProfileContext(this.context()));

@@ -286,6 +286,9 @@ export class DefaultPanelUIService {
         // cualquier guardado de `panel_ui` de un usuario que tuviera ese árbol completo
         // disparara `SYS_VALIDATION_001` desde `PanelUiKeysWhitelist`.
         settings_print_formats: true,
+        // QUI-1199: Configuración → Plantillas. Opt-out in the sidebar; each
+        // tab keeps the verdict of the entry it replaced (D4).
+        settings_templates: true,
         settings_fiscal_management: true,
         accounting_withholding_tax: true,
         accounting_exogenous: true,

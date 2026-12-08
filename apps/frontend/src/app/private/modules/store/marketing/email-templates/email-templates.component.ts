@@ -19,7 +19,8 @@ import {
 import { EmailTemplateSummary } from './email-templates.interface';
 import { EmailTemplatesService } from './email-templates.service';
 
-/** QUI-1131 · Marketing → Plantillas de correo (list). */
+/** QUI-1131 · Plantillas de correo (list), the Correo tab of Configuración → Plantillas (QUI-1199). */
+import { templatesUrl } from '../../../../../shared/constants/templates-module.constant';
 @Component({
   selector: 'app-email-templates',
   standalone: true,
@@ -247,11 +248,11 @@ export class EmailTemplatesComponent {
   }
 
   protected create(): void {
-    void this.router.navigate(['/admin/marketing/email-templates/new']);
+    void this.router.navigateByUrl(templatesUrl('email', 'new'));
   }
 
   protected edit(row: EmailTemplateSummary): void {
-    void this.router.navigate(['/admin/marketing/email-templates', row.id]);
+    void this.router.navigateByUrl(templatesUrl('email', row.id));
   }
 
   private async load(): Promise<void> {

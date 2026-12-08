@@ -37,7 +37,12 @@ describe('TemplateAssignmentService · WhatsApp source (QUI-1132)', () => {
   it('registers email and WhatsApp in the same shared component', () => {
     expect(service.source('email')?.toggleLabel).toBe('Enviar este correo');
     expect(service.source('whatsapp')?.toggleLabel).toBe('Enviar este WhatsApp');
-    expect(service.source('whatsapp')?.manageRoute).toBe('/admin/customers/whatsapp-templates');
+    expect(service.source('whatsapp')?.manageRoute).toBe('/admin/settings/templates/whatsapp');
+  });
+
+  it('QUI-1199: both channels manage their templates in Configuración → Plantillas', () => {
+    expect(service.source('email')?.manageRoute).toBe('/admin/settings/templates/email');
+    expect(service.source('whatsapp')?.manageRoute).toBe('/admin/settings/templates/whatsapp');
   });
 
   it('offers every approved template Vendix can send in a business flow', async () => {

@@ -88,6 +88,16 @@ interface ChannelState {
               <a class="font-medium text-primary underline" [routerLink]="row.manageRoute">Crear una plantilla</a>
             </p>
           }
+          @if (row.template_id) {
+            <a
+              class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary underline underline-offset-2"
+              [routerLink]="[row.manageRoute, row.template_id]"
+              data-testid="template-assignment-edit"
+            >
+              <app-icon name="pencil" [size]="12" />
+              Editar plantilla
+            </a>
+          }
           @if (row.enabled && row.template_id) {
             <p class="text-xs text-text-secondary">Se enviará con los datos reales del destinatario.</p>
           } @else if (!row.enabled) {

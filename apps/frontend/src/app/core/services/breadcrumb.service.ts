@@ -1167,12 +1167,6 @@ export class BreadcrumbService {
       parent: 'Clientes',
       icon: 'users',
     },
-    {
-      path: '/admin/customers/whatsapp-templates',
-      title: 'Plantillas WhatsApp',
-      parent: 'Clientes',
-      icon: 'message-circle',
-    },
     // Antes de '/admin/customers/:id' por consistencia con el árbol de rutas de
     // Angular: `findRouteMatch` prueba coincidencia EXACTA primero, pero
     // mantenerlo evita que un cambio del matcher rompa la ruta.
@@ -1245,12 +1239,6 @@ export class BreadcrumbService {
       title: 'Anuncios',
       parent: 'Marketing',
       icon: 'image',
-    },
-    {
-      path: '/admin/marketing/email-templates',
-      title: 'Plantillas de correo',
-      parent: 'Marketing',
-      icon: 'mail',
     },
 
     // Integraciones
@@ -1513,20 +1501,20 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/documents/templates',
-      title: 'Plantillas',
+      title: 'Plantillas de documentos',
       parent: 'Documentos',
       icon: 'file-text',
     },
     {
       path: '/admin/documents/templates/new',
       title: 'Nueva plantilla',
-      parent: 'Plantillas',
+      parent: 'Plantillas de documentos',
       icon: 'file-plus',
     },
     {
       path: '/admin/documents/templates/:id',
       title: 'Plantilla',
-      parent: 'Plantillas',
+      parent: 'Plantillas de documentos',
       icon: 'pencil',
     },
     {
@@ -2131,11 +2119,48 @@ export class BreadcrumbService {
       parent: 'Configuración',
       icon: 'credit-card',
     },
+    // QUI-1199: Configuración → Plantillas (impresión, correo y WhatsApp).
     {
-      path: '/admin/settings/print-formats',
-      title: 'Formatos de Impresión',
+      path: '/admin/settings/templates',
+      title: 'Plantillas',
       parent: 'Configuración',
+      icon: 'file-text',
+    },
+    {
+      path: '/admin/settings/templates/print',
+      title: 'Formatos de impresión',
+      parent: 'Plantillas',
       icon: 'printer',
+    },
+    {
+      path: '/admin/settings/templates/email',
+      title: 'Plantillas de correo',
+      parent: 'Plantillas',
+      icon: 'mail',
+    },
+    {
+      path: '/admin/settings/templates/email/new',
+      title: 'Nueva plantilla de correo',
+      parent: 'Plantillas de correo',
+      icon: 'file-plus',
+    },
+    {
+      path: '/admin/settings/templates/email/:id',
+      title: 'Plantilla de correo',
+      parent: 'Plantillas de correo',
+      icon: 'pencil',
+    },
+    {
+      path: '/admin/settings/templates/whatsapp',
+      title: 'Plantillas de WhatsApp',
+      parent: 'Plantillas',
+      icon: 'message-circle',
+    },
+    {
+      path: '/admin/settings/templates/whatsapp/:id',
+      title: 'Plantilla de WhatsApp',
+      parent: 'Plantillas de WhatsApp',
+      icon: 'pencil',
     },
     {
       path: '/admin/settings/appearance',

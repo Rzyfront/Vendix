@@ -1,0 +1,60 @@
+/**
+ * QUI-1199 · Configuración → Plantillas: one module for print, email and
+ * WhatsApp templates. Routes, panel_ui keys and permissions live here so the
+ * routes, the sidebar, the panel filter and the template selectors share them.
+ */
+
+export type TemplatesChannel = 'print' | 'email' | 'whatsapp';
+
+/** Tab order of the module (S4.1). */
+export const TEMPLATES_CHANNELS: readonly TemplatesChannel[] = ['print', 'email', 'whatsapp'];
+
+export const TEMPLATES_ROUTE = '/admin/settings/templates';
+
+/** Absolute URL of a channel tab, or of one of its templates (`'new'` opens a blank one). */
+export function templatesUrl(channel: TemplatesChannel, id?: number | string | null): string {
+  const base = `${TEMPLATES_ROUTE}/${channel}`;
+  return id === null || id === undefined || id === '' ? base : `${base}/${id}`;
+}
+
+/** panel_ui key of the module entry (D4), opt-out. */
+export const TEMPLATES_PANEL_KEY = 'settings_templates';
+
+/**
+ * Sidebar path of the entry each tab replaces (D4), one level per item (group,
+ * entry) with the panel_ui keys of that level (any of them): «Formatos de
+ * Impresión» (Configuración is audit-only, so only the entry counts),
+ * Marketing → «Plantillas de correo» and Clientes → «Plantillas WhatsApp». A
+ * tab shows when that entry would have shown, so a store or a user that hid
+ * an entry (or its group) keeps the tab hidden, and the module hides when the
+ * three are hidden.
+ */
+export const TEMPLATES_LEGACY_PANEL_PATHS: Readonly<
+  Record<TemplatesChannel, readonly (readonly string[])[]>
+> = {
+  print: [['settings_print_formats', 'settings_general', 'settings']],
+  email: [['marketing'], ['marketing_email_templates']],
+  whatsapp: [['customers'], ['customers_segments']],
+};
+
+/**
+ * Read permission of each tab (D3, D42): the module permission or the old one
+ * of the channel, the same pair its API accepts.
+ */
+export const TEMPLATES_READ_PERMISSIONS: Readonly<Record<TemplatesChannel, readonly string[]>> = {
+  print: ['store:templates:read', 'store:settings:read'],
+  email: ['store:templates:read', 'store:email_templates:read'],
+  whatsapp: ['store:templates:read', 'store:social_sales:read'],
+};
+
+/** Write permission of each channel (D3, D42). */
+export const TEMPLATES_MANAGE_PERMISSIONS: Readonly<Record<TemplatesChannel, readonly string[]>> = {
+  print: ['store:templates:manage', 'store:settings:update'],
+  email: ['store:templates:manage', 'store:email_templates:write'],
+  whatsapp: ['store:templates:manage', 'store:social_sales:manage'],
+};
+
+/** Any permission that opens at least one tab: the sidebar entry's gate. */
+export const TEMPLATES_ANY_READ_PERMISSION: readonly string[] = [
+  ...new Set(TEMPLATES_CHANNELS.flatMap((channel) => TEMPLATES_READ_PERMISSIONS[channel])),
+];

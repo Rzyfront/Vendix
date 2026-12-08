@@ -58,6 +58,7 @@ export interface ReceiptsSettings {
  */
 export type EmissionStage = 'receipts' | 'pending' | 'live';
 
+import { templatesUrl } from '../../../../../../../shared/constants/templates-module.constant';
 @Component({
   selector: 'app-receipts-settings-form',
   standalone: true,
@@ -76,6 +77,9 @@ export type EmissionStage = 'receipts' | 'pending' | 'live';
   styleUrls: ['./receipts-settings-form.component.scss'],
 })
 export class ReceiptsSettingsForm {
+  /** Print tab of Configuración → Plantillas (QUI-1199). */
+  protected readonly printTemplatesRoute = templatesUrl('print');
+
   private readonly invoicingService = inject(InvoicingService);
   private readonly posTicketService = inject(PosTicketService);
   private readonly destroyRef = inject(DestroyRef);

@@ -55,16 +55,32 @@ describe('BreadcrumbService · Super Admin system pages', () => {
     });
   }
 
-  it('keeps /admin/documents/templates/new under "Documentos > Plantillas", not Super Admin', () => {
+  it('keeps /admin/documents/templates/new under "Documentos > Plantillas de documentos", not Super Admin', () => {
     const url = '/admin/documents/templates/new';
     routerEvents$.next(new NavigationEnd(1, url, url));
 
     const crumb = service.breadcrumb();
     const labels = (crumb.parents ?? []).map((p) => p.label);
     expect(crumb.current.label).toBe('Nueva plantilla');
-    expect(crumb.parent?.label).toBe('Plantillas');
+    expect(crumb.parent?.label).toBe('Plantillas de documentos');
     expect(labels).toContain('Documentos');
     expect(labels).not.toContain('Super Admin');
+  });
+
+  it('QUI-1199: hangs Configuración → Plantillas and its editors under «Configuración»', () => {
+    const url = '/admin/settings/templates/email/12';
+    routerEvents$.next(new NavigationEnd(1, url, url));
+    const crumb = service.breadcrumb();
+    const labels = (crumb.parents ?? []).map((p) => p.label);
+    expect(crumb.current.label).toBe('Plantilla de correo');
+    expect(crumb.parent?.label).toBe('Plantillas de correo');
+    expect(labels).toContain('Plantillas');
+    expect(labels).toContain('Configuración');
+
+    const tab = '/admin/settings/templates/whatsapp';
+    routerEvents$.next(new NavigationEnd(2, tab, tab));
+    expect(service.breadcrumb().current.label).toBe('Plantillas de WhatsApp');
+    expect(service.breadcrumb().parent?.label).toBe('Plantillas');
   });
 
   it('keeps the existing /super-admin/domains entry', () => {

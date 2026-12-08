@@ -16,7 +16,7 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
   const emailSource: TemplateChannelSource = {
     toggleLabel: 'Enviar este correo',
     selectorLabel: 'Plantilla de correo',
-    manageRoute: '/admin/marketing/email-templates',
+    manageRoute: '/admin/settings/templates/email',
     list: () => of([
       { id: 9, name: 'Gracias por tu compra' },
       { id: 10, name: 'Promo' },
@@ -70,6 +70,22 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
     expect(fixture.nativeElement.textContent).toContain(
       'Se enviará con los datos reales del destinatario.',
     );
+  });
+
+  it('QUI-1199: links «Editar plantilla» to the chosen template in Configuración → Plantillas', async () => {
+    await setup(15, [
+      { id: 1, scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true },
+    ]);
+    const link = fixture.nativeElement.querySelector(
+      '[data-testid="template-assignment-edit"]',
+    ) as HTMLAnchorElement | null;
+    expect(link?.textContent?.trim()).toBe('Editar plantilla');
+    expect(link?.getAttribute('href')).toBe('/admin/settings/templates/email/9');
+  });
+
+  it('QUI-1199: offers no «Editar plantilla» while no template is chosen', async () => {
+    await setup(15);
+    expect(fixture.nativeElement.querySelector('[data-testid="template-assignment-edit"]')).toBeNull();
   });
 
   it('saves at once when the record exists', async () => {

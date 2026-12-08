@@ -56,6 +56,7 @@ const PREVIEW_DEBOUNCE_MS = 400;
  * HTML) and Vista previa (rendered by the backend with sample data or with a
  * real customer of the store).
  */
+import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 @Component({
   selector: 'app-email-template-editor-page',
   standalone: true,
@@ -75,7 +76,7 @@ const PREVIEW_DEBOUNCE_MS = 400;
         subtitle="Diseña el correo con bloques, imágenes y datos de tu negocio"
         icon="mail"
         [showBackButton]="true"
-        backRoute="/admin/marketing/email-templates"
+        [backRoute]="listRoute"
         [badgeText]="dirty() ? 'Sin guardar' : ''"
         badgeColor="yellow"
         [actions]="headerActions()"
@@ -393,6 +394,8 @@ const PREVIEW_DEBOUNCE_MS = 400;
   `,
 })
 export class EmailTemplateEditorPageComponent {
+  /** Correo tab of Configuración → Plantillas (QUI-1199). */
+  protected readonly listRoute = templatesUrl('email');
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly service = inject(EmailTemplatesService);
@@ -655,7 +658,7 @@ export class EmailTemplateEditorPageComponent {
       }
     } catch (error) {
       this.toast.error(extractApiErrorMessage(error));
-      if (id) void this.router.navigate(['/admin/marketing/email-templates']);
+      if (id) void this.router.navigateByUrl(this.listRoute);
     } finally {
       this.loading.set(false);
     }
@@ -705,10 +708,9 @@ export class EmailTemplateEditorPageComponent {
       this.toast.success('Plantilla guardada.');
       if (!id && response.data) {
         this.templateId.set(response.data.id);
-        void this.router.navigate(
-          ['/admin/marketing/email-templates', response.data.id],
-          { replaceUrl: true },
-        );
+        void this.router.navigateByUrl(templatesUrl('email', response.data.id), {
+          replaceUrl: true,
+        });
       }
       return true;
     } catch (error) {

@@ -1,4 +1,7 @@
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router } from '@angular/router';
+import { map } from 'rxjs/operators';
 import { firstValueFrom } from 'rxjs';
 import {
   CardComponent,
@@ -7,10 +10,14 @@ import {
   ListSearchBarComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
-  StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components';
+import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
+import {
+  TEMPLATES_MANAGE_PERMISSIONS,
+  templatesUrl,
+} from '../../../../../../shared/constants/templates-module.constant';
 import type {
   ItemListCardConfig,
   TableAction,
@@ -42,9 +49,13 @@ const SUBMITTABLE: WaTemplateStatus[] = ['DRAFT', 'REJECTED', 'PAUSED'];
 const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((l) => [l.code, l.label]));
 
 /**
- * Clientes, Plantillas WhatsApp: design, submit to Meta and follow the review
- * of the store's message templates. Reading needs `store:social_sales:read`;
- * writing `store:social_sales:manage` (the API enforces both).
+ * Configuración → Plantillas → WhatsApp (QUI-1199; before, Clientes →
+ * Plantillas WhatsApp): design, submit to Meta and follow the review of the
+ * store's message templates. Reading needs `store:templates:read` or
+ * `store:social_sales:read`; writing `store:templates:manage` or
+ * `store:social_sales:manage` (the API enforces both). Its header buttons go
+ * to the module's sticky header; `whatsapp/new` and `whatsapp/:id` open the
+ * editor over the list.
  */
 @Component({
   selector: 'app-whatsapp-templates',
@@ -56,19 +67,10 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((l) => [l.code, l.label
     ListSearchBarComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
-    StickyHeaderComponent,
     WhatsappTemplateEditorModalComponent,
   ],
   template: `
     <section class="w-full">
-      <app-sticky-header
-        title="Plantillas WhatsApp"
-        subtitle="Diseña tus mensajes, envíalos a Meta para aprobación y úsalos en campañas."
-        icon="message-circle"
-        [actions]="headerActions()"
-        (actionClicked)="onHeaderAction($event)"
-      ></app-sticky-header>
-
       <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
         <app-stats
           title="Total"
@@ -153,7 +155,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((l) => [l.code, l.label
 
       <app-wa-template-editor-modal
         [isOpen]="editorOpen()"
-        (isOpenChange)="editorOpen.set($event)"
+        (isOpenChange)="onEditorOpenChange($event)"
         [template]="editing()"
         (saved)="load(true)"
       ></app-wa-template-editor-modal>
@@ -174,9 +176,19 @@ export class WhatsappTemplatesComponent {
   private readonly api = inject(WhatsappTemplatesService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
+  private readonly router = inject(Router);
+  private readonly shellActions = inject(ModuleShellActionsService);
+
+  /** `whatsapp/:id` (`'new'` = blank template); absent on the list URL. */
+  private readonly routeId = toSignal(
+    inject(ActivatedRoute).paramMap.pipe(map((params) => params.get('id'))),
+    { initialValue: null },
+  );
 
   protected readonly canManage = computed(
-    () => this.auth.isOwner() || this.auth.hasPermission('store:social_sales:manage'),
+    () =>
+      this.auth.isOwner() ||
+      TEMPLATES_MANAGE_PERMISSIONS.whatsapp.some((permission) => this.auth.hasPermission(permission)),
   );
 
   // Pagination exception: the API returns every template of the store (Meta caps them at 250).
@@ -333,7 +345,14 @@ export class WhatsappTemplatesComponent {
   ];
 
   constructor() {
-    void this.load();
+    // The module shell owns the sticky header: publish the buttons there.
+    effect(() => {
+      this.shellActions.set(
+        this.headerActions().map((action) => ({ ...action, run: () => this.onHeaderAction(action.id) })),
+      );
+    });
+    inject(DestroyRef).onDestroy(() => this.shellActions.clear());
+    void this.load().then(() => this.openFromRoute());
     // Poll Meta every minute while any template is under review; the effect
     // re-runs only when "has pending" flips, and its cleanup stops the timer
     // (also when the page is destroyed).
@@ -361,6 +380,32 @@ export class WhatsappTemplatesComponent {
   protected openEditor(row: WaTemplateRow): void {
     this.editing.set(row);
     this.editorOpen.set(true);
+  }
+
+  /** Closing the editor opened by URL goes back to the list URL. */
+  protected onEditorOpenChange(open: boolean): void {
+    this.editorOpen.set(open);
+    if (!open && this.routeId()) {
+      void this.router.navigateByUrl(templatesUrl('whatsapp'), { replaceUrl: true });
+    }
+  }
+
+  /** `whatsapp/new` and `whatsapp/:id` (selectors' «Editar plantilla» link). */
+  private openFromRoute(): void {
+    const id = this.routeId();
+    if (!id || this.error()) return;
+    if (id === 'new') {
+      if (this.canManage()) this.openNew();
+      else void this.router.navigateByUrl(templatesUrl('whatsapp'), { replaceUrl: true });
+      return;
+    }
+    const row = this.rows().find((candidate) => String(candidate.id) === id);
+    if (row) {
+      this.openEditor(row);
+      return;
+    }
+    this.toast.error('No encontramos esa plantilla de WhatsApp. Puede que se haya eliminado.');
+    void this.router.navigateByUrl(templatesUrl('whatsapp'), { replaceUrl: true });
   }
 
   protected askDelete(row: WaTemplateRow): void {

@@ -18,6 +18,7 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
  * Reúne «Punto de Venta», «Recibos y Facturación», «Formatos de Impresión» y «Promociones».
  * Las cuatro viven juntas a propósito: el store se encarga de persistir cada bloque.
  */
+import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 @Component({
   selector: 'app-sales-settings-page',
   standalone: true,
@@ -143,11 +144,11 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
             </p>
           </div>
           <a
-            routerLink="/admin/settings/print-formats"
+            [routerLink]="printTemplatesRoute"
             class="px-4 py-2 rounded-xl bg-primary-600 hover:bg-primary-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shadow-sm"
           >
             <app-icon name="printer" [size]="14"></app-icon>
-            Ir al Hub de Formatos
+            Abrir plantillas de impresión
           </a>
         </div>
       </app-settings-section>
@@ -156,6 +157,9 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
   styleUrls: ['./_settings-page.scss'],
 })
 export class SalesSettingsPage {
+  /** Print tab of Configuración → Plantillas (QUI-1199). */
+  protected readonly printTemplatesRoute = templatesUrl('print');
+
   protected readonly store = inject(GeneralSettingsStore);
   private readonly menuFilter = inject(MenuFilterService);
   /**
