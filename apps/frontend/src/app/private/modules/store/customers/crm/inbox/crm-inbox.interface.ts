@@ -185,6 +185,15 @@ export interface CrmEmailDetail {
   resent_from: { id: number; created_at: string } | null;
 }
 
+/** Stored HTML of an email (`/crm/emails/:id/preview`). */
+export interface CrmEmailPreview {
+  html: string;
+  /** Origins of the signed URLs of its inline (`cid:`) images. */
+  inline_image_origins: string[];
+  /** It loads images from somewhere else (blocked until the advisor asks, r2 H11). */
+  remote_images: boolean;
+}
+
 export interface CrmEmailAttachmentUrl {
   url: string;
   filename: string;

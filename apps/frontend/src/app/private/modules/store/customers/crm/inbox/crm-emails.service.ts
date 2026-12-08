@@ -4,6 +4,7 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
   CrmEmailAttachmentUrl,
+  CrmEmailPreview,
   CrmEmailDetail,
   CrmEmailListItem,
   CrmEmailResendResult,
@@ -96,10 +97,16 @@ export class CrmEmailsService {
   }
 
   /** HTML as the customer received it; only rendered in a sandboxed iframe. */
-  preview(messageId: number): Observable<string> {
+  preview(messageId: number): Observable<CrmEmailPreview> {
     return this.http
-      .get<ApiResponse<{ html: string }>>(`${this.baseUrl}/${messageId}/preview`)
-      .pipe(map((response) => response.data.html));
+      .get<ApiResponse<CrmEmailPreview>>(`${this.baseUrl}/${messageId}/preview`)
+      .pipe(
+        map((response) => ({
+          html: response.data.html,
+          inline_image_origins: response.data.inline_image_origins ?? [],
+          remote_images: response.data.remote_images ?? false,
+        })),
+      );
   }
 
   /** Temporary signed URL (a few minutes) of one attachment. */

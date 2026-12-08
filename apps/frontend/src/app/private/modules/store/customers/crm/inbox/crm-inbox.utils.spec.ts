@@ -24,6 +24,7 @@ import {
   toAdvancedFilters,
   customerSentEmailsLink,
   emailSubjectLabel,
+  withBlockedRemoteImages,
 } from './crm-inbox.utils';
 import { CrmConversation, CrmMessage } from './crm-inbox.interface';
 
@@ -397,4 +398,31 @@ describe('crm-inbox.utils', () => {
       expect(filenameFromDisposition(null)).toBeNull();
     });
   });
+
+  describe('withBlockedRemoteImages (r2 H11)', () => {
+    const policy = (origins: string) =>
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${origins}; style-src 'unsafe-inline'; font-src data:">`;
+
+    it('puts the policy first in <head>, allowing only the inline image origins', () => {
+      expect(
+        withBlockedRemoteImages('<!DOCTYPE html><html><head lang="es"><title>x</title></head><body></body></html>', ['https://s3.test']),
+      ).toBe(`<!DOCTYPE html><html><head lang="es">${policy(' https://s3.test')}<title>x</title></head><body></body></html>`);
+    });
+
+    it('without <head> it adds one after <html>, or goes after the doctype, never before it', () => {
+      expect(withBlockedRemoteImages('<html><body>x</body></html>', [])).toBe(
+        `<html><head>${policy('')}</head><body>x</body></html>`,
+      );
+      expect(withBlockedRemoteImages('<!doctype html><p>x</p>', [])).toBe(`<!doctype html>${policy('')}<p>x</p>`);
+      expect(withBlockedRemoteImages('<p>x</p>', [])).toBe(`${policy('')}<p>x</p>`);
+    });
+
+    it('drops origins that could break out of the policy', () => {
+      const html = withBlockedRemoteImages('<p>x</p>', ['https://s3.test', 'https://a.co; script-src *', 'http://plain.co', '"><script>']);
+      expect(html).toContain("img-src data: https://s3.test;");
+      expect(html).not.toContain('script-src');
+      expect(html).not.toContain('plain.co');
+    });
+  });
 });
+

@@ -488,3 +488,34 @@ export function filenameFromDisposition(header: string | null): string | null {
   const plain = /filename="?([^";]+)"?/i.exec(header);
   return plain ? plain[1].trim() || null : null;
 }
+
+const SAFE_ORIGIN = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i;
+
+/**
+ * r2 H11: the email HTML with a Content-Security-Policy that blocks every
+ * remote resource (images, CSS, fonts) except its own inline images, so
+ * opening the preview never tells an outside sender nor leaks the advisor's
+ * IP. The policy goes first in `<head>` (a CSP meta only covers what follows
+ * it) and never before the doctype (that would switch to quirks mode).
+ */
+export function withBlockedRemoteImages(html: string, inlineOrigins: string[]): string {
+  const origins = inlineOrigins.filter((origin) => SAFE_ORIGIN.test(origin));
+  const policy = [
+    "default-src 'none'",
+    ['img-src', 'data:', ...origins].join(' '),
+    "style-src 'unsafe-inline'",
+    'font-src data:',
+  ].join('; ');
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
+  const head = /<head\b[^>]*>/i.exec(html);
+  if (head) return insertAt(html, head.index + head[0].length, meta);
+  const root = /<html\b[^>]*>/i.exec(html);
+  if (root) return insertAt(html, root.index + root[0].length, `<head>${meta}</head>`);
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  if (doctype) return insertAt(html, doctype[0].length, meta);
+  return meta + html;
+}
+
+function insertAt(text: string, index: number, value: string): string {
+  return text.slice(0, index) + value + text.slice(index);
+}

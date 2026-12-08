@@ -369,8 +369,15 @@ export class CrmEmailsService {
    * inbox is not the customer opening it) and scripts and meta refreshes are
    * dropped as defence in depth; the client still renders it inside a
    * sandboxed iframe.
+   *
+   * r2 H11: `inline_image_origins` are the origins of those signed URLs and
+   * `remote_images` says whether the email loads images from anywhere else;
+   * the client blocks the latter until the advisor asks to show them, so
+   * opening the email never tells an outside sender nor leaks the IP.
    */
-  async preview(messageId: number): Promise<{ html: string }> {
+  async preview(
+    messageId: number,
+  ): Promise<{ html: string; inline_image_origins: string[]; remote_images: boolean }> {
     const row = await this.findVisible(this.viewer(), messageId);
     if (isProtected(row)) {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_CONTENT_PROTECTED);
@@ -399,11 +406,15 @@ export class CrmEmailsService {
           }
         }),
     );
+    const rendered = rewriteInlineImages(
+      stripActiveContent(removeOpenTrackingPixel(html)),
+      inline,
+    );
+    const origins = urlOrigins([...inline.values()]);
     return {
-      html: rewriteInlineImages(
-        stripActiveContent(removeOpenTrackingPixel(html)),
-        inline,
-      ),
+      html: rendered,
+      inline_image_origins: origins,
+      remote_images: hasRemoteImages(rendered, origins),
     };
   }
 
@@ -785,6 +796,36 @@ export function rewriteInlineImages(
       return `${quote}${quote === '(' ? url : escapeAttribute(url)}`;
     },
   );
+}
+
+function urlOrigins(urls: string[]): string[] {
+  const origins = new Set<string>();
+  for (const url of urls) {
+    try {
+      origins.add(new URL(url).origin);
+    } catch {
+      // A malformed signed URL is simply not allowed.
+    }
+  }
+  return [...origins];
+}
+
+/**
+ * r2 H11: whether the HTML loads an image (or any URL from CSS) from outside
+ * the given origins: `src`, `srcset`, `background` and `url(...)`.
+ */
+export function hasRemoteImages(html: string, allowedOrigins: string[]): boolean {
+  const pattern =
+    /(?:\b(?:src|srcset|background)\s*=\s*["']?\s*|url\(\s*["']?)((?:https?:)?\/\/[^"'\s)>,]+)/gi;
+  for (const match of html.matchAll(pattern)) {
+    try {
+      const url = new URL(match[1].startsWith('//') ? `https:${match[1]}` : match[1]);
+      if (!allowedOrigins.includes(url.origin)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

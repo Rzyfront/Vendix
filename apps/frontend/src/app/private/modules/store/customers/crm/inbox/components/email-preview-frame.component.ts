@@ -1,6 +1,7 @@
 import {
   Component,
   DestroyRef,
+  computed,
   effect,
   inject,
   input,
@@ -12,6 +13,8 @@ import { firstValueFrom } from 'rxjs';
 import { EmptyStateComponent, IconComponent } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { CrmEmailsService } from '../crm-emails.service';
+import { CrmEmailPreview } from '../crm-inbox.interface';
+import { withBlockedRemoteImages } from '../crm-inbox.utils';
 
 /**
  * Email exactly as the customer received it (QUI-1198), isolated in an
@@ -19,6 +22,11 @@ import { CrmEmailsService } from '../crm-emails.service';
  * opaque origin, so the email cannot read or touch the app. The HTML is only
  * trusted for the `srcdoc` of that iframe; it is never written into the DOM
  * of the app.
+ *
+ * Remote images (and CSS or fonts) are blocked by a Content-Security-Policy
+ * until the advisor presses «Mostrar imágenes» (r2 H11): opening the email
+ * never tells an outside sender nor leaks the advisor's IP. Its own inline
+ * images (signed URLs) always load.
  */
 @Component({
   selector: 'app-crm-email-preview-frame',
@@ -45,6 +53,26 @@ import { CrmEmailsService } from '../crm-emails.service';
         Cargando vista previa…
       </div>
     } @else {
+      @if (remoteBlocked()) {
+        <div
+          class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-background px-3 py-2 text-xs text-[var(--color-text-secondary)]"
+          role="note"
+        >
+          <span class="inline-flex min-w-0 items-center gap-1">
+            <app-icon name="image-off" [size]="14" class="shrink-0"></app-icon>
+            Las imágenes externas están ocultas para proteger tu privacidad.
+          </span>
+          <button
+            type="button"
+            class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-surface px-2 py-1 font-semibold text-primary hover:bg-primary/5"
+            data-testid="show-remote-images"
+            (click)="showRemoteImages.set(true)"
+          >
+            <app-icon name="image" [size]="14"></app-icon>
+            Mostrar imágenes
+          </button>
+        </div>
+      }
       <iframe
         class="block h-[60vh] min-h-80 w-full rounded-xl border border-[var(--color-border)] bg-white"
         sandbox=""
@@ -65,7 +93,21 @@ export class EmailPreviewFrameComponent {
   /** Accessible name of the frame (the email subject). */
   readonly frameTitle = input('Vista previa del correo');
 
-  protected readonly html = signal<SafeHtml | null>(null);
+  private readonly preview = signal<CrmEmailPreview | null>(null);
+  /** The advisor chose to load the remote images of this email. */
+  protected readonly showRemoteImages = signal(false);
+  protected readonly remoteBlocked = computed(
+    () => !!this.preview()?.remote_images && !this.showRemoteImages(),
+  );
+  /** Trusted only as the srcdoc of the sandboxed iframe above. */
+  protected readonly html = computed<SafeHtml | null>(() => {
+    const preview = this.preview();
+    if (!preview) return null;
+    const source = this.remoteBlocked()
+      ? withBlockedRemoteImages(preview.html, preview.inline_image_origins)
+      : preview.html;
+    return this.sanitizer.bypassSecurityTrustHtml(source);
+  });
   protected readonly loading = signal(false);
   protected readonly error = signal<string | null>(null);
   private seq = 0;
@@ -83,12 +125,12 @@ export class EmailPreviewFrameComponent {
     const seq = ++this.seq;
     this.loading.set(true);
     this.error.set(null);
-    this.html.set(null);
+    this.preview.set(null);
+    this.showRemoteImages.set(false);
     try {
-      const raw = await firstValueFrom(this.emails.preview(id));
+      const preview = await firstValueFrom(this.emails.preview(id));
       if (seq !== this.seq || this.destroyed) return;
-      // Trusted only as the srcdoc of the sandboxed iframe above.
-      this.html.set(this.sanitizer.bypassSecurityTrustHtml(raw));
+      this.preview.set(preview);
     } catch (error) {
       if (seq !== this.seq || this.destroyed) return;
       this.error.set(parseApiError(error).userMessage);

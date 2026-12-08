@@ -6,6 +6,7 @@ import {
   CrmEmailsService,
   MAX_EXPORT_ROWS,
   SIGNED_URL_TTL_SECONDS,
+  hasRemoteImages,
   removeOpenTrackingPixel,
   rewriteInlineImages,
   stripActiveContent,
@@ -591,6 +592,25 @@ describe('CrmEmailsService', () => {
       expect(html).not.toContain('cid:');
       expect(html).not.toContain('<script');
       expect(html).toContain('<p>Factura</p>');
+    });
+
+    it('informa el origen de las imágenes firmadas y que no hay imágenes remotas (r2 H11)', async () => {
+      const { service } = setup();
+      as('ownerA');
+      await expect(service.preview(1)).resolves.toMatchObject({
+        inline_image_origins: ['https://s3.test'],
+        remote_images: false,
+      });
+    });
+
+    it('hasRemoteImages detecta src, srcset, background y url() fuera de los orígenes permitidos (r2 H11)', () => {
+      const allowed = ['https://s3.test'];
+      expect(hasRemoteImages('<img src="https://s3.test/a.png?x=1">', allowed)).toBe(false);
+      expect(hasRemoteImages('<img src="data:image/png;base64,AAA"><a href="https://x.co">x</a>', allowed)).toBe(false);
+      expect(hasRemoteImages('<img src="https://tracker.co/p.gif">', allowed)).toBe(true);
+      expect(hasRemoteImages("<img srcset='//cdn.co/a.png 2x'>", allowed)).toBe(true);
+      expect(hasRemoteImages('<td background="http://img.co/bg.jpg">', allowed)).toBe(true);
+      expect(hasRemoteImages('<div style="background-image:url( \'https://img.co/b.png\' )">', allowed)).toBe(true);
     });
 
     it('quita el píxel de apertura: verlo en la Bandeja no lo marca como abierto', async () => {
