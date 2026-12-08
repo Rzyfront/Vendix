@@ -483,6 +483,7 @@ describe('NotificationsEventsListener — comprobante de transferencia por confi
         amount: 400000,
         purpose: 'service_deposit',
         route: '/admin/reservations/payment-requests',
+        flow_variant: 'receipt_submitted',
       },
     );
   });
@@ -524,6 +525,7 @@ describe('NotificationsEventsListener — comprobante de reserva sin revisar (QU
         review_reminder_day: 2,
         submitted_at: '2026-12-03T10:00:00.000Z',
         route: '/admin/reservations/payment-requests',
+        flow_variant: 'receipt_submitted',
       },
     );
   });
@@ -766,6 +768,7 @@ describe('NotificationsEventsListener — customer order notifications (QUI-854)
         order_number: 'ORD-77',
         new_state: 'shipped',
         audience: 'customer',
+        flow_variant: 'customer',
         route: '/account/orders/77',
       },
     );
@@ -843,6 +846,7 @@ describe('NotificationsEventsListener — customer order notifications (QUI-854)
         order_id: 77,
         order_number: 'ORD-77',
         audience: 'customer',
+        flow_variant: 'customer',
         route: '/account/orders/77',
       },
     );
@@ -902,7 +906,7 @@ describe('NotificationsEventsListener — pago tardío sin cupo («el pago gana 
       'payment_received',
       'Pago recibido sin cupo',
       'Pago recibido de Ana Ruiz para Tour Cocora (2026-12-20 08:00), pero el cupo ya se ocupó: re-agéndalo o devuelve el dinero. Pedido ORD-300.',
-      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_unavailable' },
+      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_unavailable', flow_variant: 'late_payment' },
     );
 
     // A booking the team cancelled on purpose gets its own wording (#1512 r2 P1-1).
@@ -924,7 +928,7 @@ describe('NotificationsEventsListener — pago tardío sin cupo («el pago gana 
       'payment_received',
       'Pago recibido de cita cancelada',
       'Pago recibido de Ana Ruiz para Tour Cocora (2026-12-20 08:00), pero la cita fue cancelada por el equipo: re-agéndala o devuelve el dinero. Pedido ORD-300.',
-      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_cancelled_by_team' },
+      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_cancelled_by_team', flow_variant: 'late_payment' },
     );
   });
 });

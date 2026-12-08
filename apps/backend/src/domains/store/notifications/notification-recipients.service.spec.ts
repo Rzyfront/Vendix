@@ -111,3 +111,30 @@ describe('NotificationRecipientsService.classify', () => {
     expect(storeUsersFindMany).not.toHaveBeenCalled();
   });
 });
+
+describe('NotificationRecipientsService.userIdsByRoles (QUI-1196)', () => {
+  function buildRoles(assignments: { user_id: number | null }[]) {
+    const userRolesFindMany = jest.fn().mockResolvedValue(assignments);
+    const prisma = { user_roles: { findMany: userRolesFindMany } } as any;
+    return { service: new NotificationRecipientsService(prisma), userRolesFindMany };
+  }
+
+  it('busca solo asignaciones de esos roles que aplican a ESA tienda y con vínculo a ella', async () => {
+    const { service, userRolesFindMany } = buildRoles([{ user_id: 4 }, { user_id: 4 }, { user_id: 9 }, { user_id: null }]);
+    expect(await service.userIdsByRoles(STORE_ID, [3, 3, 5])).toEqual([4, 9]);
+    expect(userRolesFindMany).toHaveBeenCalledWith({
+      where: {
+        role_id: { in: [3, 5] },
+        OR: [{ store_id: STORE_ID }, { store_id: null }],
+        users: { store_users: { some: { store_id: STORE_ID } } },
+      },
+      select: { user_id: true },
+    });
+  });
+
+  it('sin roles válidos no consulta', async () => {
+    const { service, userRolesFindMany } = buildRoles([]);
+    expect(await service.userIdsByRoles(STORE_ID, [0, -2])).toEqual([]);
+    expect(userRolesFindMany).not.toHaveBeenCalled();
+  });
+});

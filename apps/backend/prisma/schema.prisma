@@ -6314,7 +6314,7 @@ model store_notification_flows {
   sound              String?   @db.VarChar(64)
   email_enabled      Boolean?
   whatsapp_enabled   Boolean?
-  /// `{ roles: string[], user_ids: number[] }`; solo flujos que hoy van a toda la tienda.
+  /// `{ role_ids: number[], user_ids: number[] }`; solo flujos que hoy van a toda la tienda.
   recipients         Json?
   /// Parámetros del flujo sin setting propio.
   params             Json?

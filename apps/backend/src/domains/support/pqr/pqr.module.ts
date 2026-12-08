@@ -8,6 +8,7 @@ import { PqrService } from './pqr.service';
 import { PqrEmailService } from './pqr-email.service';
 import { PqrNotificationsListener } from './pqr-notifications.listener';
 import { PlatformNotificationsModule } from '../../superadmin/platform-notifications/platform-notifications.module';
+import { NotificationFlowsModule } from '../../store/notifications/flows/notification-flows.module';
 
 /**
  * PQR module. Exposes:
@@ -23,7 +24,7 @@ import { PlatformNotificationsModule } from '../../superadmin/platform-notificat
  *   (QUI-658; that module depends only on Prisma/Response, so no cycle).
  */
 @Module({
-  imports: [PrismaModule, EmailModule, PlatformNotificationsModule],
+  imports: [PrismaModule, EmailModule, PlatformNotificationsModule, NotificationFlowsModule],
   controllers: [PqrController, StorePqrController, AdminPqrController],
   providers: [PqrService, PqrEmailService, PqrNotificationsListener],
   exports: [PqrService],

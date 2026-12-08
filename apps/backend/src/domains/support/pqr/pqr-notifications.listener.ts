@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { PlatformNotificationsService } from '../../superadmin/platform-notifications/platform-notifications.service';
 import { PLATFORM_SUPER_ADMIN_ROLE_NAMES } from '../../superadmin/platform-notifications/platform-notification-catalog';
+import { NotificationFlowPolicyService } from '../../store/notifications/flows/notification-flow-policy.service';
 import {
   PqrCreatedEvent,
   PqrResponseSentEvent,
@@ -33,6 +34,9 @@ import {
  *                         and is read through /superadmin/notifications.
  *                         This listener never chooses scope or store for
  *                         platform rows.
+ *
+ * QUI-1196: the store rows respect the store flows `pqr_new` / `pqr_update`
+ * (flow or its bell off = no row). The platform feed is not a store flow.
  */
 /**
  * F-006 — roles destino canónicos, compartidos por los 3 sitios de este
@@ -59,7 +63,13 @@ export class PqrNotificationsListener {
   constructor(
     private readonly globalPrisma: GlobalPrismaService,
     private readonly platformNotifications: PlatformNotificationsService,
+    private readonly flowPolicy: NotificationFlowPolicyService,
   ) {}
+
+  /** The store flow of the notice keeps its bell on. */
+  private async storeBellOn(store_id: number, type: 'pqr_new' | 'pqr_update'): Promise<boolean> {
+    return (await this.flowPolicy.resolveEmission(store_id, type)).in_app;
+  }
 
   /**
    * Broadcast a "new PQR" in-app notification to every super-admin.
@@ -82,6 +92,7 @@ export class PqrNotificationsListener {
       }[pqrType] ?? pqrType;
 
       if (ticket.store_id) {
+        if (!(await this.storeBellOn(ticket.store_id, 'pqr_new'))) return;
         // Store PQR: Notify store admins, owners, managers of this store
         const storeAdmins = await this.globalPrisma.users.findMany({
           where: {
@@ -231,6 +242,8 @@ export class PqrNotificationsListener {
         await this.notifySuperAdminsOfResponse(ticket);
         return;
       }
+
+      if (!(await this.storeBellOn(ticket.store_id, 'pqr_update'))) return;
 
       // Look up admins of the owning store. Owner/admin/manager (más
       // ambas cajas de STORE_ADMIN) son la audiencia, igual que en

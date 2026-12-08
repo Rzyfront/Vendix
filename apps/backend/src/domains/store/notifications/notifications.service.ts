@@ -10,6 +10,8 @@ import {
   NotifyRecipientResult,
 } from './notification-dispatcher.service';
 import { resolveEffectiveChannels } from './notification-catalog';
+import { NotificationRecipientsService } from './notification-recipients.service';
+import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
 import { NotificationQueryDto, UpdateSubscriptionDto } from './dto';
 
 @Injectable()
@@ -20,6 +22,8 @@ export class NotificationsService {
     private readonly sse_service: NotificationsSseService,
     private readonly push_service: NotificationsPushService,
     private readonly dispatcher: NotificationDispatcher,
+    private readonly flow_policy: NotificationFlowPolicyService,
+    private readonly recipients: NotificationRecipientsService,
   ) {}
 
   private getContext() {
@@ -41,6 +45,11 @@ export class NotificationsService {
    * Uses GlobalPrismaService to bypass request-context scoping,
    * since this method is called from event listeners that may run
    * in ecommerce/customer contexts (not store-admin context).
+   *
+   * QUI-1196: the store flow decides first (S6.2). Flow off or its bell off =
+   * nothing is created. When the store chose recipients (roles or people),
+   * the notice goes to them through the dispatcher instead of the whole
+   * store. Without configuration the notice goes out exactly as before.
    */
   async createAndBroadcast(
     store_id: number,
@@ -50,6 +59,19 @@ export class NotificationsService {
     data?: any,
   ) {
     try {
+      const flow = await this.flow_policy.resolveEmission(store_id, String(type), data);
+      if (!flow.in_app) return null;
+      if (flow.recipients) {
+        return await this.sendToChosenRecipients(
+          store_id,
+          type,
+          title,
+          body,
+          data,
+          flow.recipients,
+        );
+      }
+
       const notification = await this.global_prisma.notifications.create({
         data: {
           store_id,
@@ -82,6 +104,31 @@ export class NotificationsService {
       );
       return null;
     }
+  }
+
+  /**
+   * Broadcast of a flow whose recipients the store chose: one targeted notice
+   * per active staff member holding one of the roles or picked by name.
+   * Answers the first bell row (callers only test for null).
+   */
+  private async sendToChosenRecipients(
+    store_id: number,
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data: any,
+    chosen: { role_ids: number[]; user_ids: number[] },
+  ) {
+    const by_role = await this.recipients.userIdsByRoles(store_id, chosen.role_ids);
+    const results = await this.dispatcher.notify({
+      store_id,
+      user_ids: [...by_role, ...chosen.user_ids],
+      type,
+      title,
+      body,
+      data,
+    });
+    return results.find((r) => r.notification)?.notification ?? null;
   }
 
   /**

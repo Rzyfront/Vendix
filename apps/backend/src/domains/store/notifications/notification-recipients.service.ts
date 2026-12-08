@@ -42,6 +42,32 @@ export interface ClassifyRecipientsOptions {
 export class NotificationRecipientsService {
   constructor(private readonly global_prisma: GlobalPrismaService) {}
 
+  /**
+   * Users linked to the store that hold one of `role_ids` in it: assigned to
+   * the store or to its whole organization (`user_roles.store_id` null), same
+   * rule as `classify`. Only candidates: `classify` still drops anyone who is
+   * not active staff of the store.
+   */
+  async userIdsByRoles(store_id: number, role_ids: number[]): Promise<number[]> {
+    const ids = [...new Set(role_ids.filter((id) => Number.isInteger(id) && id > 0))];
+    if (ids.length === 0) return [];
+    const assignments = await this.global_prisma.user_roles.findMany({
+      where: {
+        role_id: { in: ids },
+        OR: [{ store_id }, { store_id: null }],
+        users: { store_users: { some: { store_id } } },
+      },
+      select: { user_id: true },
+    });
+    return [
+      ...new Set(
+        assignments
+          .map((a) => a.user_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+  }
+
   async classify(
     store_id: number,
     user_ids: number[],

@@ -22,6 +22,10 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
   const makePlatform = () => ({
     notifyPlatform: jest.fn().mockResolvedValue(1),
   });
+  // Flujos de la tienda sin configuración: la campana sale como hoy.
+  const makeFlowPolicy = (in_app = true) => ({
+    resolveEmission: jest.fn().mockResolvedValue({ in_app }),
+  });
 
   it('los 3 sitios comparten las constantes (misma forma que handlePqrCreated)', () => {
     expect(PQR_SUPER_ADMIN_ROLE_NAMES).toEqual(['super_admin', 'SUPER_ADMIN']);
@@ -44,7 +48,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
     });
     prisma.users.findMany.mockResolvedValue([{ id: 11 }, { id: 12 }]);
     const platform = makePlatform();
-    const listener = new PqrNotificationsListener(prisma, platform as any);
+    const listener = new PqrNotificationsListener(prisma, platform as any, makeFlowPolicy() as any);
 
     await listener.handlePqrResponseSent({ ticket_id: 7 } as any);
 
@@ -70,7 +74,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       organization_id: null,
     });
     const platform = makePlatform();
-    const listener = new PqrNotificationsListener(prisma, platform as any);
+    const listener = new PqrNotificationsListener(prisma, platform as any, makeFlowPolicy() as any);
 
     await listener.handlePqrResponseSent({ ticket_id: 9 } as any);
 
@@ -95,7 +99,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
   it('pqr.created sin tienda va al feed de plataforma con el mismo contenido', async () => {
     const prisma: any = makePrisma();
     const platform = makePlatform();
-    const listener = new PqrNotificationsListener(prisma, platform as any);
+    const listener = new PqrNotificationsListener(prisma, platform as any, makeFlowPolicy() as any);
 
     await listener.handlePqrCreated({
       ticket: {
@@ -129,7 +133,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
     const prisma: any = makePrisma();
     prisma.users.findMany.mockResolvedValue([{ id: 21 }]);
     const platform = makePlatform();
-    const listener = new PqrNotificationsListener(prisma, platform as any);
+    const listener = new PqrNotificationsListener(prisma, platform as any, makeFlowPolicy() as any);
 
     await listener.handlePqrCreated({
       ticket: {
@@ -148,5 +152,47 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
     expect(rows[0].store_id).toBe(10);
     expect(rows[0]).not.toHaveProperty('scope');
     expect(rows[0].data.target_user_id).toBe(21);
+  });
+
+  describe('QUI-1196: flujos pqr_new / pqr_update de la tienda', () => {
+    const storeTicket = { id: 4, ticket_number: 'PQR-4', title: 'Consulta', store_id: 10, organization_id: 1 };
+
+    it('pqr_new con la campana apagada: ni busca administradores ni crea filas', async () => {
+      const prisma: any = makePrisma();
+      const flowPolicy = makeFlowPolicy(false);
+      const listener = new PqrNotificationsListener(prisma, makePlatform() as any, flowPolicy as any);
+      await listener.handlePqrCreated({
+        ticket: storeTicket,
+        contact: { pqr_type: 'PETITION', name: 'Leo', email: 'leo@x.co' },
+      } as any);
+      expect(flowPolicy.resolveEmission).toHaveBeenCalledWith(10, 'pqr_new');
+      expect(prisma.users.findMany).not.toHaveBeenCalled();
+      expect(prisma.notifications.createMany).not.toHaveBeenCalled();
+    });
+
+    it('pqr_update con la campana apagada: sin filas', async () => {
+      const prisma: any = makePrisma();
+      prisma.support_tickets.findUnique.mockResolvedValue(storeTicket);
+      prisma.users.findMany.mockResolvedValue([{ id: 11 }]);
+      const flowPolicy = makeFlowPolicy(false);
+      const listener = new PqrNotificationsListener(prisma, makePlatform() as any, flowPolicy as any);
+      await listener.handlePqrResponseSent({ ticket_id: 4 } as any);
+      expect(flowPolicy.resolveEmission).toHaveBeenCalledWith(10, 'pqr_update');
+      expect(prisma.notifications.createMany).not.toHaveBeenCalled();
+    });
+
+    it('la PQR sin tienda (feed de plataforma) no consulta flujos de tienda', async () => {
+      const prisma: any = makePrisma();
+      prisma.users.findMany.mockResolvedValue([{ id: 1 }]);
+      const flowPolicy = makeFlowPolicy(false);
+      const platform = makePlatform();
+      const listener = new PqrNotificationsListener(prisma, platform as any, flowPolicy as any);
+      await listener.handlePqrCreated({
+        ticket: { ...storeTicket, store_id: null },
+        contact: { pqr_type: 'PETITION', name: 'Leo', email: 'leo@x.co' },
+      } as any);
+      expect(flowPolicy.resolveEmission).not.toHaveBeenCalled();
+      expect(platform.notifyPlatform).toHaveBeenCalled();
+    });
   });
 });

@@ -5,6 +5,7 @@ jest.mock('./notification-email.service', () => ({ NotificationEmailService: cla
 import { NotificationDispatcher, NotifyInput } from './notification-dispatcher.service';
 import { NotificationRecipient } from './notification-recipients.service';
 import { NotificationChannelFlags } from './notification-catalog';
+import type { EffectiveNotificationFlow } from './flows/notification-flow-policy.service';
 
 const STORE_ID = 10;
 
@@ -18,6 +19,7 @@ function build(opts: {
   storeEmail?: boolean | Error;
   createManyCount?: number;
   createNotification?: jest.Mock;
+  flow?: Partial<EffectiveNotificationFlow>;
 } = {}) {
   let nextId = 100;
   const notificationsCreate =
@@ -52,6 +54,19 @@ function build(opts: {
       : Promise.resolve(opts.storeEmail ?? true),
   );
 
+  // Sin configuración de la tienda: el flujo deja todo como hoy.
+  const resolveEmission = jest.fn().mockResolvedValue({
+    flow_key: 'crm_task_assigned',
+    audience: 'admin',
+    locked: false,
+    enabled: true,
+    in_app: true,
+    email_enabled: true,
+    sound_id: null,
+    recipients: null,
+    ...opts.flow,
+  });
+
   const dispatcher = new NotificationDispatcher(
     prisma,
     sse,
@@ -59,6 +74,7 @@ function build(opts: {
     { resolveForUsers } as any,
     { classify } as any,
     { isStoreEmailEnabled } as any,
+    { resolveEmission } as any,
   );
   return {
     dispatcher,
@@ -69,6 +85,7 @@ function build(opts: {
     classify,
     resolveForUsers,
     isStoreEmailEnabled,
+    resolveEmission,
   };
 }
 
@@ -248,5 +265,75 @@ describe('NotificationDispatcher.notify', () => {
       expect.objectContaining({ user_id: 1, status: 'failed', reason: 'error' }),
       expect.objectContaining({ user_id: 2, status: 'failed', reason: 'error' }),
     ]);
+  });
+
+  describe('flujo de la tienda (QUI-1196)', () => {
+    it('consulta el flujo con la tienda, el tipo y los datos del aviso', async () => {
+      const { dispatcher, resolveEmission } = build();
+      await dispatcher.notify(input());
+      expect(resolveEmission).toHaveBeenCalledWith(STORE_ID, 'crm_task_assigned', {
+        url: '/admin/customers/tasks',
+        task_id: 7,
+      });
+    });
+
+    it('flujo apagado: nada para nadie y ni siquiera clasifica (S1.5)', async () => {
+      const { dispatcher, classify, notificationsCreate, sse, push, deliveriesCreateMany } = build({
+        flow: { enabled: false, in_app: false, email_enabled: false },
+        prefs: { 1: { push: true, email: true } },
+      });
+      const results = await dispatcher.notify(input({ user_ids: [1, 2, 1] }));
+      expect(results).toEqual([
+        { user_id: 1, status: 'skipped', reason: 'flow_disabled', notification: null, push: false, email: null },
+        { user_id: 2, status: 'skipped', reason: 'flow_disabled', notification: null, push: false, email: null },
+      ]);
+      expect(classify).not.toHaveBeenCalled();
+      expect(notificationsCreate).not.toHaveBeenCalled();
+      expect(sse.pushToUser).not.toHaveBeenCalled();
+      expect(push.sendToUser).not.toHaveBeenCalled();
+      expect(deliveriesCreateMany).not.toHaveBeenCalled();
+    });
+
+    it('campana apagada: sin fila, SSE ni push; el correo pedido sale igual', async () => {
+      const { dispatcher, notificationsCreate, sse, push, deliveriesCreateMany } = build({
+        flow: { in_app: false },
+        prefs: { 1: { push: true, email: true } },
+      });
+      const [result] = await dispatcher.notify(input());
+      expect(notificationsCreate).not.toHaveBeenCalled();
+      expect(sse.pushToUser).not.toHaveBeenCalled();
+      expect(push.sendToUser).not.toHaveBeenCalled();
+      const row = deliveriesCreateMany.mock.calls[0][0].data[0];
+      expect(row).toMatchObject({ notification_id: null, user_id: 1, channel: 'email' });
+      expect(row.dedupe_key).toMatch(/^notice:[0-9a-f-]{36}$/);
+      expect(result).toEqual({
+        user_id: 1,
+        status: 'delivered',
+        notification: null,
+        push: false,
+        email: 'queued',
+      });
+    });
+
+    it('correo del flujo apagado por la tienda: no encola aunque la persona lo pida', async () => {
+      const { dispatcher, deliveriesCreateMany, isStoreEmailEnabled, notificationsCreate } = build({
+        flow: { email_enabled: false },
+        prefs: { 1: { push: true, email: true } },
+      });
+      const [result] = await dispatcher.notify(input());
+      expect(notificationsCreate).toHaveBeenCalledTimes(1);
+      expect(deliveriesCreateMany).not.toHaveBeenCalled();
+      expect(isStoreEmailEnabled).not.toHaveBeenCalled();
+      expect(result.email).toBe('store_disabled');
+    });
+
+    it('correo del flujo permitido + preferencia apagada: sin correo (tienda Y persona)', async () => {
+      const { dispatcher, deliveriesCreateMany } = build({
+        prefs: { 1: { push: true, email: false } },
+      });
+      const [result] = await dispatcher.notify(input());
+      expect(deliveriesCreateMany).not.toHaveBeenCalled();
+      expect(result.email).toBe('off');
+    });
   });
 });

@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { StorePrismaService } from '../prisma/services/store-prisma.service';
+import { NotificationFlowPolicyService } from '../domains/store/notifications/flows/notification-flow-policy.service';
+import { NotificationsService } from '../domains/store/notifications/notifications.service';
 
 /**
  * F-114 (CP-pos-exclusive-tax-double-charge) — `accounting_entry_failures`
@@ -37,6 +39,10 @@ import { StorePrismaService } from '../prisma/services/store-prisma.service';
  * `type === 'weekly_report'` (grep sin resultados) — el riesgo de colisión
  * visual es nulo hoy. Se desambigua igualmente vía `data.alert_type` por si
  * alguna vista futura empieza a filtrar por tipo.
+ *
+ * QUI-1196: la alerta es el flujo `accounting_entry_failures` (variante del
+ * tipo en `data.flow_variant`). Flujo o campana apagados = sin fila; si la
+ * tienda eligió destinatarios, se les entrega por el hub de notificaciones.
  */
 @Injectable()
 export class AccountingEntryFailuresAlertJob {
@@ -53,7 +59,11 @@ export class AccountingEntryFailuresAlertJob {
    */
   private static readonly MAX_ROWS_PER_RUN = 5000;
 
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly flowPolicy: NotificationFlowPolicyService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   /**
    * Corre a diario a las 9 AM (una hora después de la alerta de certificados
@@ -225,6 +235,34 @@ export class AccountingEntryFailuresAlertJob {
           `(${new_since_last_alert} nuevo(s) desde la última alerta). ` +
           `Causas: ${causes.join(', ')}. Revise Contabilidad > Fallos de asientos.`;
 
+        const data = {
+          alert_type: AccountingEntryFailuresAlertJob.ALERT_TYPE,
+          // Flujo `accounting_entry_failures` del catálogo de notificaciones.
+          flow_variant: 'accounting_entry_failures',
+          organization_id: group.organization_id,
+          total_unresolved,
+          new_since_last_alert,
+          causes,
+          newest_failure_created_at: newest_row_created_at.toISOString(),
+        };
+        const flow = await this.flowPolicy.resolveEmission(
+          target_store_id,
+          'weekly_report',
+          data,
+        );
+        if (!flow.in_app) continue;
+        if (flow.recipients) {
+          const delivered = await this.notifications.createAndBroadcast(
+            target_store_id,
+            'weekly_report',
+            title,
+            body,
+            data,
+          );
+          if (delivered) sent++;
+          continue;
+        }
+
         await db.notifications.create({
           data: {
             store_id: target_store_id,
@@ -232,14 +270,7 @@ export class AccountingEntryFailuresAlertJob {
             severity: 'warning' as any,
             title,
             body,
-            data: {
-              alert_type: AccountingEntryFailuresAlertJob.ALERT_TYPE,
-              organization_id: group.organization_id,
-              total_unresolved,
-              new_since_last_alert,
-              causes,
-              newest_failure_created_at: newest_row_created_at.toISOString(),
-            },
+            data,
           },
         });
         sent++;

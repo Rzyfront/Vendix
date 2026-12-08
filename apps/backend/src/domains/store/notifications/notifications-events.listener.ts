@@ -243,6 +243,8 @@ export class NotificationsEventsListener {
           order_id,
           ...data,
           audience: 'customer',
+          // QUI-1196: the customer's copy of a staff notice type is its own flow.
+          flow_variant: 'customer',
           route: `/account/orders/${order_id}`,
         },
       );
@@ -465,6 +467,7 @@ export class NotificationsEventsListener {
         amount: event.amount,
         purpose: event.purpose,
         route: '/admin/reservations/payment-requests',
+        flow_variant: 'receipt_submitted',
       },
     );
   }
@@ -493,6 +496,7 @@ export class NotificationsEventsListener {
         purpose: event.purpose,
         review_reminder_day: event.days,
         submitted_at: event.submitted_at,
+        flow_variant: 'receipt_submitted',
         route: '/admin/reservations/payment-requests',
       },
     );
@@ -595,7 +599,7 @@ export class NotificationsEventsListener {
       'layaway_completed', // reuse type for "created" since there's no specific one — actually use a valid type
       'Nuevo Plan Separé',
       `Plan ${event.plan_number} creado para ${customer_name} por $${event.total_amount}`,
-      { plan_id: event.plan_id, plan_number: event.plan_number },
+      { plan_id: event.plan_id, plan_number: event.plan_number, flow_variant: 'created' },
     );
   }
 
@@ -1194,6 +1198,7 @@ export class NotificationsEventsListener {
         booking_id: event.booking_id,
         booking_number: event.booking_number,
         reason: byTeam ? 'late_payment_booking_cancelled_by_team' : 'late_payment_booking_unavailable',
+        flow_variant: 'late_payment',
       },
     );
   }
@@ -1211,7 +1216,12 @@ export class NotificationsEventsListener {
       'payment_received',
       'Pago recibido en pedido cancelado',
       `Pago recibido de ${event.customer_name} para el pedido ${event.order_number}, que está cancelado y no se reabrió: revísalo, re-agenda la cita o devuelve el dinero.`,
-      { order_id: event.order_id, order_number: event.order_number, reason: 'late_payment_order_not_reopened' },
+      {
+        order_id: event.order_id,
+        order_number: event.order_number,
+        reason: 'late_payment_order_not_reopened',
+        flow_variant: 'late_payment',
+      },
     );
   }
 
@@ -1827,6 +1837,7 @@ export class NotificationsEventsListener {
         booking_id: event.booking_id,
         booking_number: event.booking_number,
         kind: 'double_booking',
+        flow_variant: 'double_booking',
       },
     );
   }

@@ -1,0 +1,318 @@
+import { Logger } from '@nestjs/common';
+import {
+  NOTIFICATION_FLOWS_CACHE_PREFIX,
+  NOTIFICATION_FLOWS_CACHE_TTL_SECONDS,
+  NotificationFlowPolicyService,
+} from './notification-flow-policy.service';
+import { NOTIFICATION_FLOWS, getNotificationFlow } from './notification-flow-catalog';
+import { NOTIFICATION_CATALOG } from '../notification-catalog';
+
+const STORE_ID = 7;
+const SOUND = '3f1b2c4d-0000-4000-8000-000000000001';
+const OTHER_SOUND = '3f1b2c4d-0000-4000-8000-000000000002';
+
+interface Row {
+  flow_key: string;
+  enabled?: boolean | null;
+  in_app?: boolean | null;
+  sound?: string | null;
+  email_enabled?: boolean | null;
+  recipients?: unknown;
+}
+
+function build(opts: {
+  rows?: Row[];
+  settings?: Record<string, unknown> | null;
+  rowsError?: Error;
+  cached?: string | null;
+  redisGetError?: Error;
+} = {}) {
+  const findMany = jest.fn().mockImplementation(() =>
+    opts.rowsError
+      ? Promise.reject(opts.rowsError)
+      : Promise.resolve(
+          (opts.rows ?? []).map((r) => ({
+            enabled: null,
+            in_app: null,
+            sound: null,
+            email_enabled: null,
+            recipients: null,
+            ...r,
+          })),
+        ),
+  );
+  const findFirst = jest
+    .fn()
+    .mockResolvedValue(opts.settings === null ? null : { settings: opts.settings ?? {} });
+  const redis = {
+    get: jest.fn().mockImplementation(() =>
+      opts.redisGetError ? Promise.reject(opts.redisGetError) : Promise.resolve(opts.cached ?? null),
+    ),
+    set: jest.fn().mockResolvedValue('OK'),
+    del: jest.fn().mockResolvedValue(1),
+  };
+  const prisma = {
+    store_notification_flows: { findMany },
+    store_settings: { findFirst },
+  } as any;
+  const service = new NotificationFlowPolicyService(prisma, redis as any);
+  return { service, findMany, findFirst, redis };
+}
+
+describe('NotificationFlowPolicyService', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('tienda sin configuración: recibe exactamente lo de hoy (S1.15)', () => {
+    const emissions = NOTIFICATION_FLOWS.flatMap((flow) =>
+      flow.match.map((m) => ({ flow, type: m.type, variant: m.variant })),
+    );
+
+    it.each(emissions.map((e) => [`${e.type}${e.variant ? `/${e.variant}` : ''}`, e]))(
+      '%s: encendido, en la campana, sin destinatarios propios',
+      async (_label, { flow, type, variant }) => {
+        const { service } = build({ settings: { notifications: { sound_id: SOUND } } });
+        const effective = await service.resolveEmission(
+          STORE_ID,
+          type,
+          variant ? { flow_variant: variant } : { any: 'data' },
+        );
+        expect(effective).toEqual({
+          flow_key: flow.key,
+          audience: flow.audience,
+          locked: flow.lock !== null,
+          enabled: true,
+          in_app: true,
+          email_enabled: flow.defaults.email,
+          sound_id: SOUND,
+          recipients: null,
+        });
+      },
+    );
+
+    it('los difundidos a toda la tienda no mandan correo; los personales que ya lo mandan, sí', () => {
+      for (const flow of NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin')) {
+        if (flow.delivery === 'broadcast' && flow.key !== 'fiscal_scope_changed') {
+          expect([flow.key, flow.defaults.email]).toEqual([flow.key, false]);
+        }
+      }
+    });
+
+    it('todo tipo con correo en las preferencias por persona conserva el correo permitido', async () => {
+      const { service } = build();
+      for (const entry of NOTIFICATION_CATALOG.filter((e) => e.channels.email)) {
+        const effective = await service.resolveEmission(STORE_ID, entry.type);
+        expect([entry.type, effective.email_enabled]).toEqual([entry.type, true]);
+      }
+    });
+
+    it('sin sonido elegido en la tienda no suena (como hoy)', async () => {
+      const { service } = build({ settings: { notifications: { sound_volume: 70 } } });
+      const effective = await service.resolveEmission(STORE_ID, 'new_order');
+      expect(effective.sound_id).toBeNull();
+    });
+
+    it('sin fila de settings vale el default del catálogo', async () => {
+      const { service } = build({ settings: null });
+      const effective = await service.resolveEmission(STORE_ID, 'low_stock');
+      expect(effective).toMatchObject({ enabled: true, in_app: true, sound_id: null });
+    });
+  });
+
+  describe('setting legado enlazado (enabled_binding)', () => {
+    it('low_stock_alerts=false apaga el flujo de stock bajo', async () => {
+      const { service } = build({ settings: { notifications: { low_stock_alerts: false } } });
+      const effective = await service.resolveEmission(STORE_ID, 'low_stock');
+      expect(effective).toMatchObject({ enabled: false, in_app: false, email_enabled: false });
+    });
+
+    it('un valor no booleano vale lo que asume el emisor (encendido)', async () => {
+      const { service } = build({ settings: { notifications: { low_stock_alerts: 'yes' } } });
+      expect((await service.resolveEmission(STORE_ID, 'low_stock')).enabled).toBe(true);
+    });
+
+    it('el setting manda sobre una fila con enabled (una sola fuente)', async () => {
+      const { service } = build({
+        rows: [{ flow_key: 'low_stock', enabled: false }],
+        settings: { notifications: { low_stock_alerts: true } },
+      });
+      expect((await service.resolveEmission(STORE_ID, 'low_stock')).enabled).toBe(true);
+    });
+  });
+
+  describe('overrides de la tienda', () => {
+    it('flujo apagado: sin campana ni correo (S1.5)', async () => {
+      const { service } = build({ rows: [{ flow_key: 'crm_task_assigned', enabled: false }] });
+      const effective = await service.resolveEmission(STORE_ID, 'crm_task_assigned');
+      expect(effective).toMatchObject({
+        enabled: false,
+        in_app: false,
+        email_enabled: false,
+        sound_id: null,
+      });
+    });
+
+    it('campana apagada: sigue encendido y el correo sigue su regla', async () => {
+      const { service } = build({ rows: [{ flow_key: 'crm_task_assigned', in_app: false }] });
+      const effective = await service.resolveEmission(STORE_ID, 'crm_task_assigned');
+      expect(effective).toMatchObject({ enabled: true, in_app: false, email_enabled: true });
+    });
+
+    it('flujo solo correo: la campana que escribe su emisor solo la apaga el interruptor general', async () => {
+      const on = build({ rows: [{ flow_key: 'crm_task_digest', in_app: false }] });
+      expect((await on.service.resolveEmission(STORE_ID, 'crm_task_digest')).in_app).toBe(true);
+      const off = build({ rows: [{ flow_key: 'crm_task_digest', enabled: false }] });
+      expect((await off.service.resolveEmission(STORE_ID, 'crm_task_digest')).in_app).toBe(false);
+    });
+
+    it('correo encendido en un difundido', async () => {
+      const { service } = build({ rows: [{ flow_key: 'new_order', email_enabled: true }] });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).email_enabled).toBe(true);
+    });
+
+    it.each([
+      [null, SOUND],
+      ['default', SOUND],
+      ['none', null],
+      [OTHER_SOUND, OTHER_SOUND],
+    ])('sonido %p → %p', async (sound, expected) => {
+      const { service } = build({
+        rows: [{ flow_key: 'new_order', sound }],
+        settings: { notifications: { sound_id: SOUND } },
+      });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).sound_id).toBe(expected);
+    });
+
+    it('un flujo con candado no se apaga ni pierde la campana (S1.13)', async () => {
+      const { service } = build({
+        rows: [{ flow_key: 'auto_renew_charge_failed', enabled: false, in_app: false }],
+      });
+      const effective = await service.resolveEmission(STORE_ID, 'auto_renew_charge_failed');
+      expect(effective).toMatchObject({ locked: true, enabled: true, in_app: true });
+    });
+
+    it('destinatarios elegidos en un flujo difundido, limpios y sin repetidos', async () => {
+      const { service } = build({
+        rows: [
+          {
+            flow_key: 'new_order',
+            recipients: { role_ids: [3, 3, -1, 'x'], user_ids: [9, 0, 9] },
+          },
+        ],
+      });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).recipients).toEqual({
+        role_ids: [3],
+        user_ids: [9],
+      });
+    });
+
+    it.each([
+      [{ role_ids: [], user_ids: [] }],
+      [{ roles: ['admin'] }],
+      ['todos'],
+      [null],
+    ])('destinatarios vacíos o inválidos (%p) = los de hoy', async (recipients) => {
+      const { service } = build({ rows: [{ flow_key: 'new_order', recipients }] });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).recipients).toBeNull();
+    });
+
+    it('un flujo dirigido ignora destinatarios guardados (son informativos)', async () => {
+      const { service } = build({
+        rows: [{ flow_key: 'crm_task_assigned', recipients: { role_ids: [3], user_ids: [] } }],
+      });
+      expect((await service.resolveEmission(STORE_ID, 'crm_task_assigned')).recipients).toBeNull();
+    });
+
+    it('la configuración de una tienda no afecta a otra (S1.16)', async () => {
+      const { service, findMany } = build({ rows: [{ flow_key: 'new_order', enabled: false }] });
+      await service.resolveEmission(STORE_ID, 'new_order');
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { store_id: STORE_ID } }),
+      );
+    });
+  });
+
+  describe('variantes y avisos fuera del catálogo', () => {
+    it('la variante elige su flujo; una variante sin flujo cae al flujo base', async () => {
+      const { service } = build();
+      expect(
+        (await service.resolveEmission(STORE_ID, 'payment_received', { flow_variant: 'receipt_submitted' }))
+          .flow_key,
+      ).toBe('payment_receipt_submitted');
+      expect(
+        (await service.resolveEmission(STORE_ID, 'payment_received', { flow_variant: 'otra' })).flow_key,
+      ).toBe('payment_received');
+    });
+
+    it('un tipo sin flujo sale con el default administrativo y avisa una sola vez', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+      const { service } = build({ settings: { notifications: { sound_id: SOUND } } });
+      const first = await service.resolveEmission(STORE_ID, 'tipo_que_no_existe');
+      await service.resolveEmission(STORE_ID, 'tipo_que_no_existe');
+      expect(first).toEqual({
+        flow_key: null,
+        audience: 'admin',
+        locked: false,
+        enabled: true,
+        in_app: true,
+        email_enabled: false,
+        sound_id: SOUND,
+        recipients: null,
+      });
+      expect(warn.mock.calls.filter(([m]) => String(m).includes('tipo_que_no_existe'))).toHaveLength(1);
+    });
+
+    it('resolveFlow por clave y error ante una clave desconocida', async () => {
+      const { service } = build();
+      const flow = getNotificationFlow('cash_blind_close_email')!;
+      const effective = await service.resolveFlow(STORE_ID, flow.key);
+      expect(effective).toMatchObject({ flow_key: flow.key, enabled: true, email_enabled: true });
+      await expect(service.resolveFlow(STORE_ID, 'no_existe')).rejects.toThrow('no_existe');
+    });
+  });
+
+  describe('lectura, caché y fallos', () => {
+    it('cachea por tienda 60 s en Redis y lo reutiliza', async () => {
+      const { service, redis, findMany } = build({ settings: { notifications: { sound_id: SOUND } } });
+      await service.resolveEmission(STORE_ID, 'new_order');
+      expect(redis.set).toHaveBeenCalledWith(
+        `${NOTIFICATION_FLOWS_CACHE_PREFIX}${STORE_ID}`,
+        expect.any(String),
+        'EX',
+        NOTIFICATION_FLOWS_CACHE_TTL_SECONDS,
+      );
+      const cached = redis.set.mock.calls[0][1] as string;
+
+      const second = build({ cached });
+      const effective = await second.service.resolveEmission(STORE_ID, 'new_order');
+      expect(second.findMany).not.toHaveBeenCalled();
+      expect(effective.sound_id).toBe(SOUND);
+      expect(findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('invalidate borra la caché de la tienda', async () => {
+      const { service, redis } = build();
+      await service.invalidate(STORE_ID);
+      expect(redis.del).toHaveBeenCalledWith(`${NOTIFICATION_FLOWS_CACHE_PREFIX}${STORE_ID}`);
+    });
+
+    it('Redis caído: lee la base y sigue', async () => {
+      const { service, findMany } = build({
+        redisGetError: new Error('ECONNREFUSED'),
+        rows: [{ flow_key: 'new_order', enabled: false }],
+      });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
+      expect(findMany).toHaveBeenCalled();
+    });
+
+    it('base ilegible: defaults del catálogo (nunca bloquea) y no cachea', async () => {
+      const { service, redis } = build({ rowsError: new Error('db down') });
+      const effective = await service.resolveEmission(STORE_ID, 'new_order');
+      expect(effective).toMatchObject({ flow_key: 'new_order', enabled: true, in_app: true });
+      expect(redis.set).not.toHaveBeenCalled();
+    });
+  });
+});

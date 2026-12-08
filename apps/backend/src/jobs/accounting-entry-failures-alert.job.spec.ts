@@ -1,6 +1,13 @@
+// El hub de notificaciones se sustituye: solo importa su contrato.
+jest.mock('../domains/store/notifications/notifications.service', () => ({
+  NotificationsService: class {},
+}));
+
 import { Test, TestingModule } from '@nestjs/testing';
 import { AccountingEntryFailuresAlertJob } from './accounting-entry-failures-alert.job';
 import { StorePrismaService } from '../prisma/services/store-prisma.service';
+import { NotificationFlowPolicyService } from '../domains/store/notifications/flows/notification-flow-policy.service';
+import { NotificationsService } from '../domains/store/notifications/notifications.service';
 
 /**
  * F-114 (CP-pos-exclusive-tax-double-charge) — `accounting_entry_failures`
@@ -15,6 +22,8 @@ describe('AccountingEntryFailuresAlertJob', () => {
   let storesFindMany: jest.Mock;
   let notificationsFindFirst: jest.Mock;
   let notificationsCreate: jest.Mock;
+  let resolveEmission: jest.Mock;
+  let createAndBroadcast: jest.Mock;
 
   const buildRow = (
     overrides: Partial<{
@@ -38,6 +47,9 @@ describe('AccountingEntryFailuresAlertJob', () => {
     storesFindMany = jest.fn().mockResolvedValue([]);
     notificationsFindFirst = jest.fn().mockResolvedValue(null);
     notificationsCreate = jest.fn().mockResolvedValue(undefined);
+    // Flujo `accounting_entry_failures` sin configuración: campana a toda la tienda.
+    resolveEmission = jest.fn().mockResolvedValue({ in_app: true, recipients: null });
+    createAndBroadcast = jest.fn().mockResolvedValue({ id: 1 });
 
     const prismaMock = {
       withoutScope: () => ({
@@ -54,6 +66,8 @@ describe('AccountingEntryFailuresAlertJob', () => {
       providers: [
         AccountingEntryFailuresAlertJob,
         { provide: StorePrismaService, useValue: prismaMock },
+        { provide: NotificationFlowPolicyService, useValue: { resolveEmission } },
+        { provide: NotificationsService, useValue: { createAndBroadcast } },
       ],
     }).compile();
 
@@ -83,6 +97,12 @@ describe('AccountingEntryFailuresAlertJob', () => {
     expect(call.data.data.total_unresolved).toBe(3);
     expect(call.data.data.new_since_last_alert).toBe(3);
     expect(call.data.data.alert_type).toBe('accounting_entry_failures');
+    expect(call.data.data.flow_variant).toBe('accounting_entry_failures');
+    expect(resolveEmission).toHaveBeenCalledWith(
+      10,
+      'weekly_report',
+      expect.objectContaining({ flow_variant: 'accounting_entry_failures' }),
+    );
   });
 
   it('filas repartidas en DOS tiendas ⇒ DOS notificaciones, una por tienda', async () => {
@@ -172,5 +192,36 @@ describe('AccountingEntryFailuresAlertJob', () => {
       'ERROR',
       'SKIPPED_MISSING_MAPPING',
     ]);
+  });
+
+  describe('QUI-1196: flujo accounting_entry_failures de la tienda', () => {
+    it('campana apagada ⇒ sin fila', async () => {
+      failuresFindMany.mockResolvedValue([buildRow({ id: 1 })]);
+      resolveEmission.mockResolvedValue({ in_app: false, recipients: null });
+
+      await job.handleAccountingEntryFailuresAlert();
+
+      expect(notificationsCreate).not.toHaveBeenCalled();
+      expect(createAndBroadcast).not.toHaveBeenCalled();
+    });
+
+    it('destinatarios elegidos ⇒ va por el hub (que entrega a esas personas), no fila a toda la tienda', async () => {
+      failuresFindMany.mockResolvedValue([buildRow({ id: 1 })]);
+      resolveEmission.mockResolvedValue({ in_app: true, recipients: { role_ids: [3], user_ids: [] } });
+
+      await job.handleAccountingEntryFailuresAlert();
+
+      expect(notificationsCreate).not.toHaveBeenCalled();
+      expect(createAndBroadcast).toHaveBeenCalledWith(
+        10,
+        'weekly_report',
+        expect.any(String),
+        expect.any(String),
+        expect.objectContaining({
+          alert_type: 'accounting_entry_failures',
+          flow_variant: 'accounting_entry_failures',
+        }),
+      );
+    });
   });
 });

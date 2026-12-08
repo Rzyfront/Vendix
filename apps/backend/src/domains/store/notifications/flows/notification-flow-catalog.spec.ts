@@ -133,6 +133,19 @@ describe('notification flow catalog', () => {
       expect(orphan).toEqual([]);
     });
 
+    it('every variant is written by an emitter (data.flow_variant), otherwise its flow would never apply', () => {
+      const emitted = new Set<string>();
+      for (const file of sourceFiles(SRC_ROOT)) {
+        for (const m of readFileSync(file, 'utf8').matchAll(/flow_variant:\s*'([a-z_]+)'/g)) {
+          emitted.add(m[1]);
+        }
+      }
+      const unwritten = NOTIFICATION_FLOWS.flatMap((f) =>
+        f.match.filter((m) => m.variant && !emitted.has(m.variant)).map((m) => `${f.key}: ${m.variant}`),
+      );
+      expect(unwritten).toEqual([]);
+    });
+
     it('every flow names its module, a description and search keywords', () => {
       const modules = new Set(NOTIFICATION_FLOW_MODULES.map((m) => m.key));
       for (const flow of NOTIFICATION_FLOWS) {

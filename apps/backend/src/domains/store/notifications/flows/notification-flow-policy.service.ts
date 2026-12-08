@@ -1,0 +1,317 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type Redis from 'ioredis';
+import { REDIS_CLIENT } from '@common/redis/redis.module';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import {
+  NOTIFICATION_FLOWS,
+  findNotificationFlowByEmission,
+  getNotificationFlow,
+} from './notification-flow-catalog';
+import type {
+  NotificationFlowAudience,
+  NotificationFlowDefinition,
+} from './notification-flow.types';
+
+/** Redis key of the per-store snapshot; dropped when the store saves a flow. */
+export const NOTIFICATION_FLOWS_CACHE_PREFIX = 'notif-flows:';
+export const NOTIFICATION_FLOWS_CACHE_TTL_SECONDS = 60;
+
+/** `sound` column value meaning "no sound for this flow". */
+export const NOTIFICATION_FLOW_SOUND_NONE = 'none';
+/** `sound` column value meaning "the store default sound" (same as null). */
+export const NOTIFICATION_FLOW_SOUND_DEFAULT = 'default';
+
+/** Recipients chosen by the store for a flow that today goes to the whole store. */
+export interface NotificationFlowRecipientsOverride {
+  role_ids: number[];
+  user_ids: number[];
+}
+
+/** One `store_notification_flows` row, only the columns the gate reads. */
+export interface NotificationFlowOverride {
+  enabled: boolean | null;
+  in_app: boolean | null;
+  sound: string | null;
+  email_enabled: boolean | null;
+  recipients: unknown;
+}
+
+/** Store settings the gate needs: default sound and the legacy `enabled_binding`s. */
+export interface NotificationFlowSettingsSnapshot {
+  sound_id: string | null;
+  /** `path → value`; `null` when the setting is missing or not a boolean. */
+  bindings: Record<string, boolean | null>;
+}
+
+export interface StoreNotificationFlowsSnapshot {
+  overrides: Record<string, NotificationFlowOverride>;
+  settings: NotificationFlowSettingsSnapshot;
+}
+
+/** What a store receives for one emission, after its configuration (S6.1). */
+export interface EffectiveNotificationFlow {
+  /** `null` = an emission outside the catalog (handled with the admin default). */
+  flow_key: string | null;
+  audience: NotificationFlowAudience;
+  locked: boolean;
+  /** Master switch of the flow: off = no bell, no push, no email. */
+  enabled: boolean;
+  /** Bell + SSE + web push. */
+  in_app: boolean;
+  /** The store allows the email of this flow (personal preferences still apply). */
+  email_enabled: boolean;
+  /** Effective sound id, `null` = silent. */
+  sound_id: string | null;
+  /** Only flows delivered to the whole store; `null` = today's recipients. */
+  recipients: NotificationFlowRecipientsOverride | null;
+}
+
+const EMPTY_SNAPSHOT: StoreNotificationFlowsSnapshot = {
+  overrides: {},
+  settings: { sound_id: null, bindings: {} },
+};
+
+/** Every setting path a flow binds its `enabled` to (read once per store). */
+const BINDING_PATHS: readonly string[] = [
+  ...new Set(
+    NOTIFICATION_FLOWS.flatMap((flow) =>
+      flow.enabled_binding ? [flow.enabled_binding.path] : [],
+    ),
+  ),
+];
+
+/**
+ * Effective configuration of a flow for a store (S5.3). Without an override
+ * row it reproduces what every store receives today (S1.15):
+ * - `enabled`: the legacy setting when the flow is bound to one, otherwise the
+ *   catalog default (on for everything emitted today).
+ * - `in_app`: the catalog default (every notice reaches the bell today; a
+ *   flow without a configurable bell keeps whatever its emitter writes).
+ * - `email_enabled`: the catalog default (broadcasts off, personal notices on).
+ * - `sound_id`: the store default sound (`notifications.sound_id`); null = silent.
+ * A locked flow can never be switched off nor lose its bell.
+ */
+export function computeEffectiveNotificationFlow(
+  flow: NotificationFlowDefinition,
+  override: NotificationFlowOverride | undefined,
+  settings: NotificationFlowSettingsSnapshot,
+): EffectiveNotificationFlow {
+  const locked = flow.lock !== null;
+  let enabled: boolean;
+  if (locked) {
+    enabled = true;
+  } else if (flow.enabled_binding) {
+    enabled =
+      settings.bindings[flow.enabled_binding.path] ??
+      flow.enabled_binding.missing_value;
+  } else {
+    enabled = override?.enabled ?? flow.defaults.enabled;
+  }
+
+  // A flow without a configurable bell (`email_only`, like the daily task
+  // digest) keeps the bell row its emitter writes today: only the master
+  // switch turns it off.
+  const in_app =
+    enabled &&
+    (locked || !flow.channels.in_app || (override?.in_app ?? flow.defaults.in_app));
+  const email_enabled =
+    enabled &&
+    flow.channels.email &&
+    (override?.email_enabled ?? flow.defaults.email);
+
+  return {
+    flow_key: flow.key,
+    audience: flow.audience,
+    locked,
+    enabled,
+    in_app,
+    email_enabled,
+    sound_id: in_app ? resolveSound(override?.sound ?? null, settings.sound_id) : null,
+    recipients:
+      flow.delivery === 'broadcast' ? parseRecipients(override?.recipients) : null,
+  };
+}
+
+/** Emission without a flow (S4.3): admin default, never lost. */
+function uncataloguedFlow(settings: NotificationFlowSettingsSnapshot): EffectiveNotificationFlow {
+  return {
+    flow_key: null,
+    audience: 'admin',
+    locked: false,
+    enabled: true,
+    in_app: true,
+    email_enabled: false,
+    sound_id: settings.sound_id,
+    recipients: null,
+  };
+}
+
+function resolveSound(sound: string | null, store_default: string | null): string | null {
+  if (!sound || sound === NOTIFICATION_FLOW_SOUND_DEFAULT) return store_default;
+  if (sound === NOTIFICATION_FLOW_SOUND_NONE) return null;
+  return sound;
+}
+
+/** Positive integer ids, without repeats. */
+function idList(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((id): id is number => Number.isInteger(id) && id > 0))];
+}
+
+/** `null` unless the store picked at least one role or user. */
+function parseRecipients(value: unknown): NotificationFlowRecipientsOverride | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as { role_ids?: unknown; user_ids?: unknown };
+  const recipients = { role_ids: idList(raw.role_ids), user_ids: idList(raw.user_ids) };
+  return recipients.role_ids.length > 0 || recipients.user_ids.length > 0
+    ? recipients
+    : null;
+}
+
+function readPath(settings: unknown, path: string): unknown {
+  let current: unknown = settings;
+  for (const part of path.split('.')) {
+    if (!current || typeof current !== 'object') return undefined;
+    current = (current as Record<string, unknown>)[part];
+  }
+  return current;
+}
+
+/** Variant written by emitters that share a notification type (S6.2). */
+function emissionVariant(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const variant = (data as { flow_variant?: unknown }).flow_variant;
+  return typeof variant === 'string' && variant ? variant : null;
+}
+
+/**
+ * Single decision point of every notice (odd/tasks/notificaciones-por-flujo.md
+ * §S6). Runs without request context (listeners, crons), so the store is
+ * always explicit and reads go through `GlobalPrismaService`.
+ *
+ * Never throws and never blocks a business flow: if the configuration cannot
+ * be read, the catalog defaults apply, which reproduce today's behavior.
+ */
+@Injectable()
+export class NotificationFlowPolicyService {
+  private readonly logger = new Logger(NotificationFlowPolicyService.name);
+  /** Emissions without a flow already warned about in this process. */
+  private readonly warned = new Set<string>();
+
+  constructor(
+    private readonly global_prisma: GlobalPrismaService,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
+  ) {}
+
+  /** Configuration that governs an emission of `type` (variant in `data.flow_variant`). */
+  async resolveEmission(
+    store_id: number,
+    type: string,
+    data?: unknown,
+  ): Promise<EffectiveNotificationFlow> {
+    const variant = emissionVariant(data);
+    const flow = findNotificationFlowByEmission(type, variant);
+    const snapshot = await this.snapshot(store_id);
+    if (!flow) {
+      const id = variant ? `${type}/${variant}` : type;
+      if (!this.warned.has(id)) {
+        this.warned.add(id);
+        this.logger.warn(
+          `Notification "${id}" has no flow in the catalog; delivered with the admin default.`,
+        );
+      }
+      return uncataloguedFlow(snapshot.settings);
+    }
+    return computeEffectiveNotificationFlow(flow, snapshot.overrides[flow.key], snapshot.settings);
+  }
+
+  /** Configuration of a flow by key (email-only flows and direct senders). */
+  async resolveFlow(store_id: number, flow_key: string): Promise<EffectiveNotificationFlow> {
+    const flow = getNotificationFlow(flow_key);
+    if (!flow) throw new Error(`Unknown notification flow "${flow_key}"`);
+    const snapshot = await this.snapshot(store_id);
+    return computeEffectiveNotificationFlow(flow, snapshot.overrides[flow.key], snapshot.settings);
+  }
+
+  /** Drops the cached snapshot of the store; call it after saving its flows or settings. */
+  async invalidate(store_id: number): Promise<void> {
+    try {
+      await this.redis.del(this.cacheKey(store_id));
+    } catch (error) {
+      this.logger.warn(
+        `Notification flows cache of store ${store_id} not invalidated: ${(error as Error)?.message}`,
+      );
+    }
+  }
+
+  private cacheKey(store_id: number): string {
+    return `${NOTIFICATION_FLOWS_CACHE_PREFIX}${store_id}`;
+  }
+
+  private async snapshot(store_id: number): Promise<StoreNotificationFlowsSnapshot> {
+    const key = this.cacheKey(store_id);
+    try {
+      const cached = await this.redis.get(key);
+      if (cached) return JSON.parse(cached) as StoreNotificationFlowsSnapshot;
+    } catch (error) {
+      this.logger.debug(
+        `Notification flows cache unreadable for store ${store_id}: ${(error as Error)?.message}`,
+      );
+    }
+
+    let snapshot: StoreNotificationFlowsSnapshot;
+    try {
+      snapshot = await this.load(store_id);
+    } catch (error) {
+      this.logger.warn(
+        `Notification flows of store ${store_id} unreadable; catalog defaults apply: ${(error as Error)?.message}`,
+      );
+      return EMPTY_SNAPSHOT;
+    }
+
+    try {
+      await this.redis.set(key, JSON.stringify(snapshot), 'EX', NOTIFICATION_FLOWS_CACHE_TTL_SECONDS);
+    } catch {
+      // Without cache the next emission reads the database again.
+    }
+    return snapshot;
+  }
+
+  private async load(store_id: number): Promise<StoreNotificationFlowsSnapshot> {
+    const [rows, settingsRow] = await Promise.all([
+      this.global_prisma.store_notification_flows.findMany({
+        where: { store_id },
+        select: {
+          flow_key: true,
+          enabled: true,
+          in_app: true,
+          sound: true,
+          email_enabled: true,
+          recipients: true,
+        },
+      }),
+      this.global_prisma.store_settings.findFirst({
+        where: { store_id },
+        select: { settings: true },
+      }),
+    ]);
+
+    const overrides: Record<string, NotificationFlowOverride> = {};
+    for (const { flow_key, ...override } of rows) overrides[flow_key] = override;
+
+    const settings = settingsRow?.settings ?? null;
+    const sound_id = readPath(settings, 'notifications.sound_id');
+    const bindings: Record<string, boolean | null> = {};
+    for (const path of BINDING_PATHS) {
+      const value = readPath(settings, path);
+      bindings[path] = typeof value === 'boolean' ? value : null;
+    }
+    return {
+      overrides,
+      settings: {
+        sound_id: typeof sound_id === 'string' && sound_id ? sound_id : null,
+        bindings,
+      },
+    };
+  }
+}

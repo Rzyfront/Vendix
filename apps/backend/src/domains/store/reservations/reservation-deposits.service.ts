@@ -693,7 +693,7 @@ export class ReservationDepositsService {
       retaken
         ? `La reserva ${booking?.booking_number ?? bookingId} recuperó su horario con el pago tardío.`
         : `El cliente pagó el anticipo de la reserva ${booking?.booking_number ?? bookingId} después de vencer el apartado y el horario ya no está disponible. El dinero quedó como saldo a favor del cliente.`,
-      { booking_id: bookingId, retaken },
+      { booking_id: bookingId, retaken, flow_variant: 'late_payment' },
     );
   }
 

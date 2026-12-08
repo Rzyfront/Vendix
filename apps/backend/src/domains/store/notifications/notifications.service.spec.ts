@@ -3,6 +3,7 @@
 jest.mock('./notification-dispatcher.service', () => ({ NotificationDispatcher: class {} }));
 
 import { NotificationsService } from './notifications.service';
+import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { notification_type_enum } from '@prisma/client';
 
@@ -29,6 +30,8 @@ describe('NotificationsService — initDefaultSubscriptions', () => {
       sseMock,
       pushMock,
       dispatcherMock,
+      {} as any,
+      {} as any,
     );
 
     return { service, subscriptionsFindMany, subscriptionsCreateMany };
@@ -134,6 +137,8 @@ describe('NotificationsService — QUI-854 multi-tenant fail-closed', () => {
       sseMock,
       pushMock,
       dispatcherMock,
+      {} as any,
+      {} as any,
     );
 
     return { service, prismaMock, queryRawUnsafe, executeRawUnsafe };
@@ -235,6 +240,8 @@ describe('NotificationsService — sendToUser delega en NotificationDispatcher',
       {} as any,
       {} as any,
       { notify } as any,
+      {} as any,
+      {} as any,
     );
     return { service, notify };
   }
@@ -281,5 +288,181 @@ describe('NotificationsService — sendToUser delega en NotificationDispatcher',
     await expect(
       service.sendToUserDetailed(42, 5, 'reminder_due', 't', 'b'),
     ).resolves.toEqual(skipped);
+  });
+});
+
+describe('NotificationsService — createAndBroadcast respeta el flujo de la tienda (QUI-1196)', () => {
+  const STORE_ID = 42;
+  const SOUND = '3f1b2c4d-0000-4000-8000-000000000001';
+  const CREATED_AT = new Date('2026-12-08T15:00:00Z');
+
+  function buildService(opts: { rows?: Record<string, unknown>[]; settings?: unknown } = {}) {
+    const create = jest
+      .fn()
+      .mockImplementation(({ data }) => Promise.resolve({ id: 501, ...data, created_at: CREATED_AT }));
+    const globalPrisma = {
+      notifications: { create },
+      store_notification_flows: {
+        findMany: jest.fn().mockResolvedValue(
+          (opts.rows ?? []).map((r) => ({
+            enabled: null,
+            in_app: null,
+            sound: null,
+            email_enabled: null,
+            recipients: null,
+            ...r,
+          })),
+        ),
+      },
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({
+          settings: opts.settings ?? { notifications: { sound_id: SOUND } },
+        }),
+      },
+    } as any;
+    const redis = {
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockResolvedValue('OK'),
+      del: jest.fn(),
+    } as any;
+    const policy = new NotificationFlowPolicyService(globalPrisma, redis);
+    const sse = { push: jest.fn() } as any;
+    const push = { sendToStore: jest.fn().mockResolvedValue(undefined) } as any;
+    const notify = jest.fn().mockResolvedValue([]);
+    const userIdsByRoles = jest.fn().mockResolvedValue([]);
+    const service = new NotificationsService(
+      {} as any,
+      globalPrisma,
+      sse,
+      push,
+      { notify } as any,
+      policy,
+      { userIdsByRoles } as any,
+    );
+    return { service, create, sse, push, notify, userIdsByRoles };
+  }
+
+  beforeEach(() => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  // Tipos representativos: difundido simple, con setting enlazado, variantes,
+  // candado, con correo aparte y un tipo fuera del catálogo.
+  const REPRESENTATIVE: Array<[string, Record<string, unknown> | undefined]> = [
+    ['new_order', { order_id: 1, order_number: 'ORD-1' }],
+    ['low_stock', { product_id: 3 }],
+    ['payment_received', { order_id: 1, flow_variant: 'receipt_submitted' }],
+    ['payment_received', { order_id: 1, flow_variant: 'late_payment' }],
+    ['booking_attending', { booking_id: 4, kind: 'double_booking', flow_variant: 'double_booking' }],
+    ['workflow_task', { kind: 'workflow_ai_quota', flow_variant: 'usage_alert' }],
+    ['auto_renew_charge_failed', { subscription_id: 8 }],
+    ['fiscal_scope_changed', { organization_id: 2 }],
+    ['table_call_waiter', undefined],
+    ['tipo_fuera_del_catalogo', { any: 1 }],
+  ];
+
+  it.each(REPRESENTATIVE)(
+    'sin configuración, %s sale idéntico a hoy: fila, SSE a la tienda y push',
+    async (type, data) => {
+      const { service, create, sse, push, notify } = buildService();
+      const result = await service.createAndBroadcast(STORE_ID, type, 'Título', 'Cuerpo', data);
+
+      expect(create).toHaveBeenCalledWith({
+        data: { store_id: STORE_ID, type, title: 'Título', body: 'Cuerpo', data },
+      });
+      expect(sse.push).toHaveBeenCalledWith(STORE_ID, {
+        id: 501,
+        type,
+        title: 'Título',
+        body: 'Cuerpo',
+        data,
+        created_at: CREATED_AT.toISOString(),
+      });
+      expect(push.sendToStore).toHaveBeenCalledWith(STORE_ID, type, 'Título', 'Cuerpo', data);
+      expect(notify).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ id: 501 });
+    },
+  );
+
+  it('flujo apagado: ni fila, ni SSE, ni push (S1.5)', async () => {
+    const { service, create, sse, push } = buildService({
+      rows: [{ flow_key: 'new_order', enabled: false }],
+    });
+    expect(await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {})).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(sse.push).not.toHaveBeenCalled();
+    expect(push.sendToStore).not.toHaveBeenCalled();
+  });
+
+  it('campana apagada: ni fila, ni SSE, ni push', async () => {
+    const { service, create, sse, push } = buildService({
+      rows: [{ flow_key: 'payment_receipt_submitted', in_app: false }],
+    });
+    const result = await service.createAndBroadcast(STORE_ID, 'payment_received', 'T', 'B', {
+      flow_variant: 'receipt_submitted',
+    });
+    expect(result).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(sse.push).not.toHaveBeenCalled();
+    expect(push.sendToStore).not.toHaveBeenCalled();
+  });
+
+  it('apagar una variante no apaga el flujo base del mismo tipo', async () => {
+    const { service, create } = buildService({
+      rows: [{ flow_key: 'payment_receipt_submitted', enabled: false }],
+    });
+    await service.createAndBroadcast(STORE_ID, 'payment_received', 'T', 'B', { order_id: 1 });
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('low_stock_alerts=false en settings apaga el aviso de stock bajo', async () => {
+    const { service, create } = buildService({
+      settings: { notifications: { low_stock_alerts: false } },
+    });
+    expect(await service.createAndBroadcast(STORE_ID, 'low_stock', 'T', 'B', {})).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('un aviso crítico con candado sale aunque haya una fila que lo apague (S1.13)', async () => {
+    const { service, create } = buildService({
+      rows: [{ flow_key: 'auto_renew_charge_failed', enabled: false, in_app: false }],
+    });
+    await service.createAndBroadcast(STORE_ID, 'auto_renew_charge_failed', 'T', 'B', {});
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('destinatarios elegidos: va solo a ellos por el despachador, no a toda la tienda', async () => {
+    const { service, create, sse, push, notify, userIdsByRoles } = buildService({
+      rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [9, 11] } }],
+    });
+    userIdsByRoles.mockResolvedValue([11, 12]);
+    const bell = { id: 77 };
+    notify.mockResolvedValue([
+      { user_id: 11, status: 'delivered', notification: bell, push: true, email: 'not_supported' },
+    ]);
+
+    const data = { order_id: 1 };
+    const result = await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', data);
+
+    expect(userIdsByRoles).toHaveBeenCalledWith(STORE_ID, [3]);
+    expect(notify).toHaveBeenCalledWith({
+      store_id: STORE_ID,
+      user_ids: [11, 12, 9, 11],
+      type: 'new_order',
+      title: 'T',
+      body: 'B',
+      data,
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(sse.push).not.toHaveBeenCalled();
+    expect(push.sendToStore).not.toHaveBeenCalled();
+    expect(result).toBe(bell);
+  });
+
+  it('nunca lanza: si falla la fila devuelve null', async () => {
+    const { service, create } = buildService();
+    create.mockRejectedValue(new Error('db down'));
+    await expect(service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {})).resolves.toBeNull();
   });
 });
