@@ -23,6 +23,18 @@ const gzipAsync = promisify(gzip);
 
 /** The recorder gives up after this; nobody awaits it, so nothing blocks. */
 export const CAPTURE_TIMEOUT_MS = 10_000;
+/**
+ * Captures that touch the database and S3 at once. Each one runs a few
+ * queries and an upload, so a campaign or an invoice batch never takes more
+ * than this share of the connection pool the sends and the API also use.
+ */
+export const MAX_CAPTURES_IN_FLIGHT = 8;
+/**
+ * Captures waiting for a slot (each one holds its HTML and attachments in
+ * memory). Past this, a capture is dropped with an error log; the send it
+ * belongs to already went out and is never affected.
+ */
+export const MAX_CAPTURES_QUEUED = 200;
 /** Attachments above this total keep only their metadata. */
 export const MAX_STORED_ATTACHMENTS_BYTES = 10 * 1024 * 1024;
 /** Plain-text summary kept in `crm_messages.body` (list and search). */
@@ -82,6 +94,8 @@ export function outboundProviderColumn(provider: string): string {
 @Injectable()
 export class OutboundEmailRecorderService {
   private readonly logger = new Logger(OutboundEmailRecorderService.name);
+  private inFlight = 0;
+  private readonly waiting: Array<() => void> = [];
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -96,6 +110,39 @@ export class OutboundEmailRecorderService {
     if (!context || !Number.isInteger(context.store_id) || context.store_id <= 0) {
       return;
     }
+    if (this.inFlight >= MAX_CAPTURES_IN_FLIGHT && this.waiting.length >= MAX_CAPTURES_QUEUED) {
+      this.logFailure('capture', context, snapshot.to, new Error('capture queue full; dropped'));
+      return;
+    }
+    await this.acquireSlot();
+    try {
+      await this.captureWithTimeout(snapshot, result);
+    } finally {
+      this.releaseSlot();
+    }
+  }
+
+  private acquireSlot(): Promise<void> {
+    if (this.inFlight < MAX_CAPTURES_IN_FLIGHT) {
+      this.inFlight += 1;
+      return Promise.resolve();
+    }
+    // The slot is handed over by `releaseSlot` without decrementing.
+    return new Promise<void>((resolve) => this.waiting.push(resolve));
+  }
+
+  private releaseSlot(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.inFlight -= 1;
+  }
+
+  /** The time limit starts once the capture has its slot. */
+  private async captureWithTimeout(
+    snapshot: OutboundEmailSnapshot,
+    result: EmailResult,
+  ): Promise<void> {
+    const { context } = snapshot;
     let timer: NodeJS.Timeout | undefined;
     try {
       const deadline = Date.now() + CAPTURE_TIMEOUT_MS;

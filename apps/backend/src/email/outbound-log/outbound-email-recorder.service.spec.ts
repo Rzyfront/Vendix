@@ -1,6 +1,9 @@
 import { gunzipSync } from 'zlib';
 import { Prisma } from '@prisma/client';
+import { Logger } from '@nestjs/common';
 import {
+  MAX_CAPTURES_IN_FLIGHT,
+  MAX_CAPTURES_QUEUED,
   MAX_STORED_ATTACHMENTS_BYTES,
   OutboundEmailRecorderService,
   OutboundEmailSnapshot,
@@ -54,6 +57,35 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
   function build(prisma = prismaMock(), s3: any = s3Mock()) {
     return { recorder: new OutboundEmailRecorderService(prisma as any, s3), prisma, s3 };
   }
+
+  it('runs at most MAX_CAPTURES_IN_FLIGHT captures at once, queues the rest and drops past the queue limit without rejecting', async () => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const prisma = prismaMock();
+    const releases: Array<() => void> = [];
+    prisma.users.findFirst.mockImplementation(
+      () => new Promise((resolve) => releases.push(() => resolve(null))),
+    );
+    const { recorder } = build(prisma);
+    const total = MAX_CAPTURES_IN_FLIGHT + MAX_CAPTURES_QUEUED + 1;
+    const captures = Array.from({ length: total }, () => recorder.capture(snapshot(), SENT));
+    await new Promise((resolve) => setImmediate(resolve));
+    // Only the first batch reached the database.
+    expect(prisma.users.findFirst).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT);
+    // The one past the queue resolved at once, with an error log.
+    await expect(captures[total - 1]).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('capture queue full'));
+    // Each finished capture lets one queued capture in.
+    releases.shift()!();
+    await captures[0];
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(prisma.users.findFirst).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT + 1);
+    // Draining everything: every capture resolves, none rejects.
+    prisma.users.findFirst.mockResolvedValue(null);
+    releases.splice(0).forEach((release) => release());
+    await expect(Promise.all(captures)).resolves.toHaveLength(total);
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT + MAX_CAPTURES_QUEUED);
+    error.mockRestore();
+  });
 
   it('without store_id touches nothing', async () => {
     const { recorder, prisma, s3 } = build();
@@ -380,7 +412,8 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       prisma.users.findFirst.mockReturnValue(new Promise(() => undefined));
       const { recorder } = build(prisma);
       const pending = recorder.capture(snapshot(), SENT);
-      jest.advanceTimersByTime(10_001);
+      // The limit starts once the capture holds its slot (next microtask).
+      await jest.advanceTimersByTimeAsync(10_001);
       await expect(pending).resolves.toBeUndefined();
     } finally {
       jest.useRealTimers();
