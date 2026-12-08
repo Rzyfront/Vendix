@@ -2,9 +2,13 @@ import { Prisma } from '@prisma/client';
 
 import { ImportCleanupService } from './import-cleanup.service';
 import {
+  IMPORT_CLEANUP_ITEM_MAX_CHUNKS,
+  IMPORT_CLEANUP_SOURCE_BATCH,
   IMPORT_CLEANUP_STAGING_CHUNK,
+  IMPORT_CLEANUP_STAGING_MAX_CHUNKS,
   LEGACY_TEMP_PREFIXES,
 } from './import-cleanup.constants';
+import { undoWindowCutoff } from '../contracts/import-decisions';
 
 /**
  * Retención del importador universal (ODD importador-universal T0.6, S12).
@@ -98,37 +102,87 @@ describe('ImportCleanupService', () => {
         in: [BigInt(9_999_999)],
       });
     });
+
+    it('acota los lotes por pasada; la siguiente pasada continúa', async () => {
+      const { db, service } = build();
+      db.import_runs.findMany.mockResolvedValue([{ id: 10, store_id: 4 }]);
+      const full = Array.from({ length: IMPORT_CLEANUP_STAGING_CHUNK }, (_, i) => ({
+        id: BigInt(i + 1),
+      }));
+      db.import_staging_rows.findMany.mockResolvedValue(full);
+      db.import_staging_rows.deleteMany.mockResolvedValue({
+        count: IMPORT_CLEANUP_STAGING_CHUNK,
+      });
+
+      const res = await service.purgeStaging(NOW);
+
+      expect(db.import_staging_rows.deleteMany).toHaveBeenCalledTimes(
+        IMPORT_CLEANUP_STAGING_MAX_CHUNKS,
+      );
+      expect(res.rows).toBe(IMPORT_CLEANUP_STAGING_MAX_CHUNKS * IMPORT_CLEANUP_STAGING_CHUNK);
+    });
   });
 
   describe('retención de before y receipt (ventana de deshacer, 7 días)', () => {
-    it('pone before y receipt en null sin borrar la fila del rastro', async () => {
+    const HAS_UNDO = {
+      OR: [
+        { before: { not: Prisma.AnyNull } },
+        { receipt: { not: Prisma.AnyNull } },
+      ],
+    };
+
+    it('el corte de la ventana es el del contrato compartido', () => {
+      expect(undoWindowCutoff(NOW)).toEqual(D7_AGO);
+    });
+
+    it('elige primero los runs vencidos y limpia sus ítems por run_id y store_id, sin borrar la fila', async () => {
       const { db, service } = build();
+      db.import_runs.findMany.mockResolvedValue([{ id: 10, store_id: 4 }]);
       db.import_run_items.findMany.mockResolvedValueOnce([{ id: 1n }, { id: 2n }]);
       db.import_run_items.updateMany.mockResolvedValue({ count: 2 });
 
       await expect(service.clearExpiredUndoData(NOW)).resolves.toBe(2);
 
-      const where = db.import_run_items.findMany.mock.calls[0][0].where;
-      expect(where.created_at).toEqual({ lte: D7_AGO });
-      expect(where.run).toEqual({
+      expect(db.import_runs.findMany.mock.calls[0][0].where).toEqual({
         status: { notIn: ['applying', 'reverting'] },
         updated_at: { lte: D7_AGO },
+        items: { some: HAS_UNDO },
       });
-      expect(where.OR).toEqual([
-        { before: { not: Prisma.AnyNull } },
-        { receipt: { not: Prisma.AnyNull } },
-      ]);
+      expect(db.import_run_items.findMany.mock.calls[0][0].where).toEqual({
+        run_id: 10,
+        store_id: 4,
+        created_at: { lte: D7_AGO },
+        ...HAS_UNDO,
+      });
       expect(db.import_run_items.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: [1n, 2n] } },
+        where: { id: { in: [1n, 2n] }, run_id: 10, store_id: 4 },
         data: { before: Prisma.DbNull, receipt: Prisma.DbNull },
       });
       expect((db.import_run_items as any).deleteMany).toBeUndefined();
     });
 
-    it('no escribe nada si no hay datos de deshacer vencidos', async () => {
+    it('acota los lotes de ítems por pasada entre todos los runs', async () => {
       const { db, service } = build();
-      db.import_run_items.findMany.mockResolvedValue([]);
+      db.import_runs.findMany.mockResolvedValue([
+        { id: 10, store_id: 4 },
+        { id: 11, store_id: 4 },
+      ]);
+      const full = Array.from({ length: 5_000 }, (_, i) => ({ id: BigInt(i + 1) }));
+      db.import_run_items.findMany.mockResolvedValue(full);
+      db.import_run_items.updateMany.mockResolvedValue({ count: 5_000 });
+
+      await service.clearExpiredUndoData(NOW);
+
+      expect(db.import_run_items.updateMany).toHaveBeenCalledTimes(
+        IMPORT_CLEANUP_ITEM_MAX_CHUNKS,
+      );
+    });
+
+    it('no escribe nada si no hay runs con datos de deshacer vencidos', async () => {
+      const { db, service } = build();
+      db.import_runs.findMany.mockResolvedValue([]);
       await expect(service.clearExpiredUndoData(NOW)).resolves.toBe(0);
+      expect(db.import_run_items.findMany).not.toHaveBeenCalled();
       expect(db.import_run_items.updateMany).not.toHaveBeenCalled();
     });
   });
@@ -153,6 +207,7 @@ describe('ImportCleanupService', () => {
       });
 
       expect(db.import_sources.findMany.mock.calls[0][0].where).toEqual({
+        id: { gt: 0 },
         deleted_at: null,
         created_at: { lte: D30_AGO },
         s3_key: { startsWith: 'imports/' },
@@ -168,6 +223,56 @@ describe('ImportCleanupService', () => {
         where: { id: { in: [1, 2] }, deleted_at: null },
         data: { deleted_at: NOW },
       });
+    });
+
+    it('fallos permanentes no bloquean: la siguiente pasada sigue después del último id y luego vuelve al inicio', async () => {
+      const { db, s3, service } = build();
+      const batch = Array.from({ length: IMPORT_CLEANUP_SOURCE_BATCH }, (_, i) => ({
+        id: i + 1,
+        store_id: 4,
+        s3_key: `imports/2/4/r/${i + 1}`,
+      }));
+      db.import_sources.findMany
+        .mockResolvedValueOnce(batch)
+        .mockResolvedValueOnce([{ id: 900, store_id: 4, s3_key: 'imports/2/4/r/900' }])
+        .mockResolvedValueOnce([]);
+      s3.deleteObjects.mockImplementation(async (keys: string[]) => ({
+        deleted: [],
+        failed: keys.map((key) => ({ key, message: 'AccessDenied: no' })),
+      }));
+
+      await service.purgeOriginalFiles(NOW);
+      await service.purgeOriginalFiles(NOW);
+      await service.purgeOriginalFiles(NOW);
+
+      const ids = db.import_sources.findMany.mock.calls.map(([a]: any[]) => a.where.id);
+      expect(ids).toEqual([
+        { gt: 0 },
+        { gt: IMPORT_CLEANUP_SOURCE_BATCH },
+        { gt: 0 },
+      ]);
+      expect(db.import_sources.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('una key insegura se omite y no impide borrar las demás', async () => {
+      const { db, s3, service, logger } = build();
+      db.import_sources.findMany.mockResolvedValue([
+        { id: 1, store_id: 4, s3_key: 'imports/../secret' },
+        { id: 2, store_id: 4, s3_key: 'imports/2/4/r/ok' },
+      ]);
+      s3.deleteObjects.mockResolvedValue({ deleted: ['imports/2/4/r/ok'], failed: [] });
+      db.import_sources.updateMany.mockResolvedValue({ count: 1 });
+
+      await expect(service.purgeOriginalFiles(NOW)).resolves.toEqual({
+        deleted: 1,
+        failed: 1,
+      });
+      expect(s3.deleteObjects).toHaveBeenCalledWith(['imports/2/4/r/ok']);
+      expect(db.import_sources.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [2] }, deleted_at: null },
+        data: { deleted_at: NOW },
+      });
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('source 1'));
     });
 
     it('no llama a S3 si no hay archivos vencidos', async () => {
@@ -186,7 +291,6 @@ describe('ImportCleanupService', () => {
       const { db, s3, service, logger } = build();
       db.import_runs.updateMany.mockRejectedValue(new Error('db down'));
       db.import_runs.findMany.mockResolvedValue([]);
-      db.import_run_items.findMany.mockResolvedValue([]);
       db.import_sources.findMany.mockResolvedValue([
         { id: 7, store_id: 1, s3_key: 'imports/1/1/r/x' },
       ]);

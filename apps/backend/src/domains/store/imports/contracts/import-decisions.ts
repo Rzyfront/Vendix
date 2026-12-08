@@ -41,6 +41,20 @@ export const IMPORT_CLASSIFIER_DAILY_CALLS_PER_STORE_DEFAULT = 200;
 export const UNDO_WINDOW_DAYS = 7;
 
 /**
+ * Column of `import_runs` the undo window (and the finished-staging life) is
+ * counted from. Until the run has a dedicated `completed_at`, the anchor is
+ * its last change (`updated_at`): any later write to the run only extends
+ * the window, never shortens it. The undo service and the retention sweep
+ * must both use this anchor and `undoWindowCutoff`, so they never disagree.
+ */
+export const UNDO_WINDOW_ANCHOR = 'updated_at' as const;
+
+/** Runs whose `UNDO_WINDOW_ANCHOR` is at or before this instant are past undo. */
+export function undoWindowCutoff(now: Date): Date {
+  return new Date(now.getTime() - UNDO_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+}
+
+/**
  * Q3 = B · Every plan imports sheets, CSV, JSON and text; PDF, images and AI
  * classification only on plans with AI. Values are format classes.
  */

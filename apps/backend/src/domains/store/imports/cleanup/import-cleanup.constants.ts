@@ -32,7 +32,7 @@ export const IMPORT_CLEANUP_CANCELLED_STATUSES: readonly ImportRunStatus[] = [
 
 /**
  * Runs that went through a load: their staging is kept for the undo window
- * after the last status change (`updated_at`) and then goes. `applying` and
+ * after `UNDO_WINDOW_ANCHOR` of the run and then goes. `applying` and
  * `reverting` are never touched.
  */
 export const IMPORT_CLEANUP_FINISHED_STATUSES: readonly ImportRunStatus[] = [
@@ -73,6 +73,8 @@ export const LEGACY_TEMP_RETENTION_DAYS = 7;
 export const IMPORT_CLEANUP_RUN_BATCH = 50;
 /** Staging rows deleted per statement (a run holds up to 50.000). */
 export const IMPORT_CLEANUP_STAGING_CHUNK = 5_000;
+/** Staging chunks per sweep (bounds one tick; the next tick continues). */
+export const IMPORT_CLEANUP_STAGING_MAX_CHUNKS = 100;
 /** Sources (original files) handled per sweep (≤ 1000: one DeleteObjects). */
 export const IMPORT_CLEANUP_SOURCE_BATCH = 500;
 /** Run items whose undo data is cleared per statement. */

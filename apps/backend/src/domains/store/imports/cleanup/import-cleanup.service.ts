@@ -1,12 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
+import { isSafeS3Key } from '@common/helpers/s3-url.helper';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_LIMITS,
   ORIGINAL_FILE_RETENTION_DAYS,
-  UNDO_WINDOW_DAYS,
+  UNDO_WINDOW_ANCHOR,
+  undoWindowCutoff,
 } from '../contracts/import-decisions';
 import { IMPORTS_S3_PREFIX } from '../contracts/imports-contract';
 import {
@@ -19,6 +21,7 @@ import {
   IMPORT_CLEANUP_RUN_BATCH,
   IMPORT_CLEANUP_SOURCE_BATCH,
   IMPORT_CLEANUP_STAGING_CHUNK,
+  IMPORT_CLEANUP_STAGING_MAX_CHUNKS,
   LEGACY_TEMP_MAX_PAGES_PER_PREFIX,
   LEGACY_TEMP_PREFIXES,
   LEGACY_TEMP_RETENTION_DAYS,
@@ -75,6 +78,11 @@ export class ImportCleanupService {
   private readonly logger = new Logger(ImportCleanupService.name);
   /** Last key seen per legacy prefix, so a long prefix is walked across sweeps. */
   private readonly legacyCursor = new Map<string, string>();
+  /**
+   * Last `import_sources.id` handled, so sources whose delete keeps failing
+   * never block the ones after them; wraps to the start at the end.
+   */
+  private sourceCursor = 0;
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -167,7 +175,7 @@ export class ImportCleanupService {
           },
           {
             status: { in: [...IMPORT_CLEANUP_FINISHED_STATUSES] },
-            updated_at: { lte: finishedCutoff },
+            [UNDO_WINDOW_ANCHOR]: { lte: finishedCutoff },
           },
         ],
       },
@@ -176,9 +184,13 @@ export class ImportCleanupService {
       take: IMPORT_CLEANUP_RUN_BATCH,
     });
 
+    // Bounded per sweep (a run holds up to 50.000 rows); the next sweep
+    // continues, since a run keeps matching while it has staging rows.
     let rows = 0;
+    let chunks = 0;
     for (const run of runs) {
-      for (;;) {
+      while (chunks < IMPORT_CLEANUP_STAGING_MAX_CHUNKS) {
+        chunks++;
         const chunk = await db.import_staging_rows.findMany({
           where: { run_id: run.id, store_id: run.store_id },
           select: { id: true },
@@ -202,38 +214,61 @@ export class ImportCleanupService {
 
   /**
    * At the end of the undo window `before` and `receipt` become null. The
-   * window is counted from the run's last change, so a run still being
-   * applied or reverted keeps its undo data.
+   * window is counted from `UNDO_WINDOW_ANCHOR` of the run (shared with the
+   * undo service), so a run still being applied or reverted keeps its undo
+   * data. Expired runs are picked first (few rows) and their items are then
+   * cleared by `run_id`, which is indexed: the item table keeps growing as
+   * the audit trail and is never scanned by date.
    */
   async clearExpiredUndoData(now: Date): Promise<number> {
     const db = this.prisma.withoutScope();
-    const cutoff = new Date(now.getTime() - UNDO_WINDOW_DAYS * DAY_MS);
+    const cutoff = undoWindowCutoff(now);
+    const hasUndoData = {
+      OR: [
+        { before: { not: Prisma.AnyNull } },
+        { receipt: { not: Prisma.AnyNull } },
+      ],
+    };
+
+    const runs = await db.import_runs.findMany({
+      where: {
+        status: { notIn: [...IMPORT_CLEANUP_BUSY_STATUSES] },
+        [UNDO_WINDOW_ANCHOR]: { lte: cutoff },
+        items: { some: hasUndoData },
+      },
+      select: { id: true, store_id: true },
+      orderBy: { id: 'asc' },
+      take: IMPORT_CLEANUP_RUN_BATCH,
+    });
 
     let cleared = 0;
-    for (let i = 0; i < IMPORT_CLEANUP_ITEM_MAX_CHUNKS; i++) {
-      const items = await db.import_run_items.findMany({
-        where: {
-          created_at: { lte: cutoff },
-          OR: [
-            { before: { not: Prisma.AnyNull } },
-            { receipt: { not: Prisma.AnyNull } },
-          ],
-          run: {
-            status: { notIn: [...IMPORT_CLEANUP_BUSY_STATUSES] },
-            updated_at: { lte: cutoff },
+    let chunks = 0;
+    for (const run of runs) {
+      while (chunks < IMPORT_CLEANUP_ITEM_MAX_CHUNKS) {
+        chunks++;
+        const items = await db.import_run_items.findMany({
+          where: {
+            run_id: run.id,
+            store_id: run.store_id,
+            created_at: { lte: cutoff },
+            ...hasUndoData,
           },
-        },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-        take: IMPORT_CLEANUP_ITEM_CHUNK,
-      });
-      if (items.length === 0) break;
-      const res = await db.import_run_items.updateMany({
-        where: { id: { in: items.map((it) => it.id) } },
-        data: { before: Prisma.DbNull, receipt: Prisma.DbNull },
-      });
-      cleared += res.count;
-      if (items.length < IMPORT_CLEANUP_ITEM_CHUNK) break;
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: IMPORT_CLEANUP_ITEM_CHUNK,
+        });
+        if (items.length === 0) break;
+        const res = await db.import_run_items.updateMany({
+          where: {
+            id: { in: items.map((it) => it.id) },
+            run_id: run.id,
+            store_id: run.store_id,
+          },
+          data: { before: Prisma.DbNull, receipt: Prisma.DbNull },
+        });
+        cleared += res.count;
+        if (items.length < IMPORT_CLEANUP_ITEM_CHUNK) break;
+      }
     }
     return cleared;
   }
@@ -241,7 +276,9 @@ export class ImportCleanupService {
   /**
    * Deletes original files older than the retention from S3 and marks their
    * row `deleted_at`. Only keys under `imports/` are ever deleted; a key whose
-   * delete fails keeps `deleted_at` null and is retried on the next sweep.
+   * delete fails keeps `deleted_at` null and is retried when the id cursor
+   * wraps around, so permanent failures never block the sources after them.
+   * A key that is not a safe S3 key is skipped (and logged), never sent.
    */
   async purgeOriginalFiles(
     now: Date,
@@ -253,6 +290,7 @@ export class ImportCleanupService {
 
     const sources = await db.import_sources.findMany({
       where: {
+        id: { gt: this.sourceCursor },
         deleted_at: null,
         created_at: { lte: cutoff },
         s3_key: { startsWith: IMPORTS_S3_PREFIX },
@@ -262,10 +300,25 @@ export class ImportCleanupService {
       orderBy: { id: 'asc' },
       take: IMPORT_CLEANUP_SOURCE_BATCH,
     });
+    this.sourceCursor =
+      sources.length < IMPORT_CLEANUP_SOURCE_BATCH
+        ? 0
+        : sources[sources.length - 1].id;
     if (sources.length === 0) return { deleted: 0, failed: 0 };
 
-    const keys = [...new Set(sources.map((s) => s.s3_key))];
-    const { deleted, failed } = await this.s3.deleteObjects(keys);
+    const unsafe = sources.filter((s) => !isSafeS3Key(s.s3_key));
+    for (const s of unsafe.slice(0, 5)) {
+      this.logger.warn(`Import original skipped, unsafe key (source ${s.id})`);
+    }
+    const keys = [
+      ...new Set(
+        sources.filter((s) => isSafeS3Key(s.s3_key)).map((s) => s.s3_key),
+      ),
+    ];
+    const { deleted, failed } =
+      keys.length > 0
+        ? await this.s3.deleteObjects(keys)
+        : { deleted: [], failed: [] };
     for (const f of failed.slice(0, 5)) {
       this.logger.warn(`Import original not deleted (${f.key}): ${f.message}`);
     }
