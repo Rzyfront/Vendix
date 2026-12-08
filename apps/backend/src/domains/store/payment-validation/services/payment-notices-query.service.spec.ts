@@ -102,6 +102,13 @@ describe('PaymentNoticesQueryService', () => {
     });
   });
 
+  it('H2 r1: aviso leído con IA queda marcado «Leído con IA» y como solo sugerencia', async () => {
+    notices.findFirst.mockResolvedValueOnce(row({ parse_status: 'ai' }));
+    const out: any = await run(() => service.detail(1));
+    expect(out.review).toEqual({ needed: true, label: 'Leído con IA', reason: 'Datos leídos con IA: solo sugerencia, revisa el banco' });
+    expect(out.suggestion_only).toBe(true);
+  });
+
   it('D18: formato desconocido y cuenta dudosa quedan «Sin leer / revisar»', async () => {
     notices.findFirst.mockResolvedValueOnce(row({ parse_status: 'unrecognized', amount: null }));
     notices.findFirst.mockResolvedValueOnce(row({ parse_status: 'partial', destination_account_last4: null }));

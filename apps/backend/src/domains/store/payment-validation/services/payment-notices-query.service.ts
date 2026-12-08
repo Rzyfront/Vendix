@@ -55,6 +55,11 @@ function reviewOf(parseStatus: string): { needed: boolean; label: string | null;
   if (parseStatus === 'partial') {
     return { needed: true, label: 'Sin leer / revisar', reason: 'No se pudo leer la cuenta de destino con seguridad' };
   }
+  // QUI-1197 F4 r1 (H2): datos sacados por IA de un aviso de formato desconocido.
+  // La marca queda aunque luego se apague la IA.
+  if (parseStatus === 'ai') {
+    return { needed: true, label: 'Leído con IA', reason: 'Datos leídos con IA: solo sugerencia, revisa el banco' };
+  }
   return { needed: false, label: null, reason: null };
 }
 
@@ -154,8 +159,8 @@ export class PaymentNoticesQueryService {
       payer_name: r.payer_name ?? null,
       reference: r.reference ?? null,
       parse_status: r.parse_status,
-      // Formato desconocido: solo sugerencia, nunca valida solo.
-      suggestion_only: r.parse_status === 'unrecognized',
+      // Formato desconocido, o leído con IA (H2 r1): solo sugerencia, nunca valida solo.
+      suggestion_only: r.parse_status === 'unrecognized' || r.parse_status === 'ai',
       review: reviewOf(r.parse_status),
       trust: {
         signature_method: r.signature_method,
