@@ -195,6 +195,32 @@ describe('PrintTemplateCompilerService', () => {
       expect(out).toContain('x');
     });
 
+    it('a template with an unclosed <embed> keeps the content that follows', () => {
+      const out = compile('<p>a</p><embed src="//evil.example/x"><p>after</p>');
+      expect(out).not.toMatch(/<embed|evil/i);
+      expect(out).toContain('<p>after</p>');
+    });
+
+    it('an unclosed <iframe> or <object> drops only its own tag', () => {
+      expect(compile('<p>a</p><iframe src="//evil.example/x"><p>after</p>')).toContain('<p>after</p>');
+      expect(compile('<p>a</p><object data="//evil.example/x"><p>after</p>')).toContain('<p>after</p>');
+    });
+
+    it('a <form> loses its tags but keeps the printed text', () => {
+      expect(compile('<form action="//x.example"><b>Total</b></form>')).toBe('<b>Total</b>');
+    });
+
+    it('keeps an https font <link> and a plain <meta>', () => {
+      const template =
+        '<meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto"><p>x</p>';
+      expect(compile(template)).toBe(template);
+    });
+
+    it('drops a <link> with another rel or a non-https href', () => {
+      expect(compile('<link rel="import" href="https://a.example/x"><p>x</p>')).toBe('<p>x</p>');
+      expect(compile('<link rel="stylesheet" href="http://a.example/x.css"><p>x</p>')).toBe('<p>x</p>');
+    });
+
     it('keeps what legitimate templates use', () => {
       const template =
         '<div style="color:red"><a href="https://vendix.example/x?a=1&amp;b=2">link</a><img src="data:image/png;base64,iVBORw0KGgo=" alt="logo"><a href="mailto:a@b.co">m</a></div>';

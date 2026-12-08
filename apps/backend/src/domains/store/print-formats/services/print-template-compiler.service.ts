@@ -156,7 +156,8 @@ export class PrintTemplateCompilerService {
    * QUI-1199 (r2 H11, D107) · The template text may come from a person or from
    * Vex, and it prints in the cashier's origin. Removes, before anything else:
    * script-capable and navigation elements (`script`, `iframe`, `object`,
-   * `embed`, `applet`, `base`, `form`, `meta`, `link`, frames), `srcdoc`,
+   * `embed`, `applet`, `base`, `form`, frames, `meta http-equiv`, any `link`
+   * other than an https stylesheet), `srcdoc`,
    * inline event handlers and any URL attribute that resolves to
    * `javascript:`, `vbscript:` or `data:text/html`, also when the scheme is
    * written with entities or with tabs/newlines inside. A denylist is a last
@@ -169,10 +170,17 @@ export class PrintTemplateCompilerService {
     for (let pass = 0; pass < 5; pass++) {
       const before = out;
       out = out
-        // Paired elements go with their content; an unclosed one drops the rest.
-        .replace(/<(script|iframe|object|embed|noembed|applet|frameset)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
-        // Stray opening or closing tags of any of them, and the void/structural ones.
-        .replace(/<\/?(?:script|iframe|object|embed|noembed|applet|frameset|frame|param|base|form|meta|link)\b[^>]*>?/gi, '');
+        // Script-like elements go with their content (an unclosed one drops the rest).
+        .replace(/<(script|noembed|applet|frameset)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+        // iframe/object go with their content only when they are really closed.
+        .replace(/<(iframe|object)\b[\s\S]*?<\/\1\s*>/gi, '')
+        // Stray opening or closing tags (void or unclosed elements, `form` keeps its
+        // children): only the tag itself goes, never the rest of the document.
+        .replace(/<\/?(?:script|iframe|object|embed|noembed|applet|frameset|frame|param|base|form)\b[^>]*>?/gi, '')
+        // `link` and `meta` are kept when they cannot navigate or load code.
+        .replace(/<(link|meta)\b[^>]*>?/gi, (tag: string, name: string) =>
+          this.isSafeHeadTag(name.toLowerCase(), tag) ? tag : '',
+        );
       if (out === before) break;
     }
     out = out
@@ -185,6 +193,21 @@ export class PrintTemplateCompilerService {
           this.isDangerousUrl(dq ?? sq ?? bare ?? '') ? '' : whole,
       );
     return out.replace(/javascript:/gi, '');
+  }
+
+  /**
+   * H2 (golden rule): saved templates keep `<link rel="stylesheet" href="https://...">`
+   * (fonts) and plain `<meta>`; `meta http-equiv` (refresh) and any other `link` go.
+   */
+  private isSafeHeadTag(name: string, tag: string): boolean {
+    if (name === 'meta') return !/\bhttp-equiv\s*=/i.test(tag);
+    const rel = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const relValue = (rel?.[1] ?? rel?.[2] ?? rel?.[3] ?? '').trim().toLowerCase();
+    const hrefValue = this.decodeHtmlEntities(href?.[1] ?? href?.[2] ?? href?.[3] ?? '')
+      .replace(/[\u0000-\u0020\u007f-\u009f]/g, '')
+      .toLowerCase();
+    return relValue === 'stylesheet' && hrefValue.startsWith('https://') && tag.trimEnd().endsWith('>');
   }
 
   /** True when the attribute value, as a browser would read it, is a script-capable URL. */
