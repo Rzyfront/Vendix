@@ -165,7 +165,9 @@ export const EMAIL_STATUS_FILTER_OPTIONS: {
   { label: 'En cola', value: 'queued' },
   { label: 'Enviados', value: 'sent' },
   { label: 'Entregados', value: 'delivered' },
-  { label: 'Abiertos', value: 'read' },
+  // «Abierto» only exists for campaigns (their pixel): SES open tracking would
+  // rewrite the HTML the customer receives (plan S6.5, D7).
+  { label: 'Abiertos (campañas)', value: 'read' },
   { label: 'Rebotados', value: 'bounced' },
   { label: 'Fallidos', value: 'failed' },
 ];

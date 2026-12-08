@@ -165,7 +165,7 @@ const FILTERS: FilterConfig[] = [
       <app-stats
         title="Abiertos"
         [value]="stats()?.opened ?? 0"
-        smallText="Toca para verlos"
+        smallText="Solo campañas · toca para verlos"
         iconName="eye"
         [loading]="statsLoading()"
         [clickable]="true"
