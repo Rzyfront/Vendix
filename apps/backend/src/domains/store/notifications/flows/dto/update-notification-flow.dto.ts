@@ -9,9 +9,13 @@ import {
   IsOptional,
   IsString,
   Matches,
+  MaxLength,
   Min,
+  Validate,
   ValidateIf,
   ValidateNested,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
 } from 'class-validator';
 import { NOTIFICATION_FLOW_MODULES } from '../notification-flow-catalog';
 import type {
@@ -154,6 +158,7 @@ export class BulkUpdateNotificationFlowsDto {
   @IsArray()
   @ArrayMaxSize(200)
   @IsString({ each: true })
+  @MaxLength(100, { each: true })
   flow_keys?: string[];
 }
 
@@ -182,11 +187,41 @@ export class TestNotificationFlowDto {
  * fixed text. The service checks every key against the variables of the
  * template and every token against the data of the flow.
  */
+/** Most variables a WhatsApp template can carry, with room to spare. */
+export const WHATSAPP_VARIABLES_MAX_KEYS = 100;
+const WHATSAPP_VARIABLE_MAX_LENGTH = 100;
+
+/**
+ * Bounds the `variables` map before the service walks it: at most
+ * {@link WHATSAPP_VARIABLES_MAX_KEYS} keys, short string keys and values.
+ */
+@ValidatorConstraint({ name: 'whatsappVariablesShape', async: false })
+class WhatsappVariablesShape implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const entries = Object.entries(value as Record<string, unknown>);
+    return (
+      entries.length <= WHATSAPP_VARIABLES_MAX_KEYS &&
+      entries.every(
+        ([key, token]) =>
+          key.length <= WHATSAPP_VARIABLE_MAX_LENGTH &&
+          typeof token === 'string' &&
+          token.length <= WHATSAPP_VARIABLE_MAX_LENGTH,
+      )
+    );
+  }
+
+  defaultMessage(): string {
+    return `variables must map at most ${WHATSAPP_VARIABLES_MAX_KEYS} keys to strings of up to ${WHATSAPP_VARIABLE_MAX_LENGTH} characters`;
+  }
+}
+
 export class AssignNotificationFlowWhatsappVariablesDto {
   @IsInt()
   @Min(1)
   template_id!: number;
 
   @IsObject()
+  @Validate(WhatsappVariablesShape)
   variables!: Record<string, string>;
 }

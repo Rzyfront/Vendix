@@ -2,7 +2,9 @@ import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
+  AssignNotificationFlowWhatsappVariablesDto,
   BulkUpdateNotificationFlowsDto,
+  WHATSAPP_VARIABLES_MAX_KEYS,
   QueryNotificationFlowsDto,
   TestNotificationFlowDto,
   UpdateNotificationFlowDto,
@@ -150,6 +152,40 @@ describe('Notification flow DTOs (QUI-1196)', () => {
       expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: ['new_order'] })).toEqual([]);
       expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: 'new_order' })).toEqual(['flow_keys']);
       expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: [1] })).toEqual(['flow_keys']);
+      expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: ['x'.repeat(101)] })).toEqual([
+        'flow_keys',
+      ]);
+    });
+  });
+
+  describe('AssignNotificationFlowWhatsappVariablesDto.variables', () => {
+    const many = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`body.${i}`, 'order_number']));
+
+    it('accepts a map of variables to tokens, Meta example included', async () => {
+      expect(
+        await properties(AssignNotificationFlowWhatsappVariablesDto, {
+          template_id: 30,
+          variables: { header: '', 'body.0': 'order_number' },
+        }),
+      ).toEqual([]);
+      expect(
+        await properties(AssignNotificationFlowWhatsappVariablesDto, {
+          template_id: 30,
+          variables: many(WHATSAPP_VARIABLES_MAX_KEYS),
+        }),
+      ).toEqual([]);
+    });
+
+    it.each([
+      ['too many keys', many(WHATSAPP_VARIABLES_MAX_KEYS + 1)],
+      ['a value that is not a string', { 'body.0': 5 }],
+      ['a too long value', { 'body.0': 'x'.repeat(101) }],
+      ['a too long key', { ['x'.repeat(101)]: 'order_number' }],
+    ])('rejects %s', async (_label, variables) => {
+      expect(await properties(AssignNotificationFlowWhatsappVariablesDto, { template_id: 30, variables })).toEqual([
+        'variables',
+      ]);
     });
   });
 
