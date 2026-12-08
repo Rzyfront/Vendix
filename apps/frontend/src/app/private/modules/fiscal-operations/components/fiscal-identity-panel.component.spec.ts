@@ -9,6 +9,7 @@ import { of, throwError } from 'rxjs';
 import { FiscalIdentityPanelComponent } from './fiscal-identity-panel.component';
 import {
   LegalDataFormComponent,
+  LegalDataValue,
 } from '../../../../shared/components/forms/legal-data-form/legal-data-form.component';
 import { FiscalOperationsService } from '../services/fiscal-operations.service';
 import { FiscalOperationsHeaderActionsService } from '../services/fiscal-operations-header-actions.service';
@@ -169,10 +170,11 @@ describe('FiscalIdentityPanelComponent — periodicidad de IVA y calendario', ()
     return { fixture, panel, form };
   }
 
-  function choosePeriodicity(form: LegalDataFormComponent, value: string): void {
-    form.form.controls.vat_periodicity.setValue(
-      value as never,
-    );
+  function choosePeriodicity(
+    form: LegalDataFormComponent,
+    value: LegalDataValue['vat_periodicity'],
+  ): void {
+    form.form.controls.vat_periodicity.setValue(value);
   }
 
   afterEach(() => TestBed.resetTestingModule());
