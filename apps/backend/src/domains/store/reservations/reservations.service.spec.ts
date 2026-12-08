@@ -1631,6 +1631,7 @@ describe('ReservationsService — station deposits', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       tables: { updateMany: jest.fn() },
+      service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     const coordinator: any = {
@@ -2159,6 +2160,18 @@ describe('ReservationsService — station deposits', () => {
     const detail: any = await service.findOneDetail(77);
     expect(deposits.summary).toHaveBeenCalledWith(77, due);
     expect(detail.deposit).toBe(block);
+  });
+
+  it('findOneDetail: exposes the open station session of the booking and null when there is none (QUI-1190)', async () => {
+    const { service, prisma } = build();
+    const none: any = await service.findOneDetail(77);
+    expect(none.active_session_id).toBeNull();
+    expect(prisma.service_sessions.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { booking_id: 77, status: { in: ['open', 'paused'] } } }),
+    );
+    prisma.service_sessions.findFirst.mockResolvedValue({ id: 321 });
+    const open: any = await service.findOneDetail(77);
+    expect(open.active_session_id).toBe(321);
   });
 
   it('decideDeposit: retain, refund and credit go to the deposits service and answer the detail', async () => {

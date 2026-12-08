@@ -136,6 +136,8 @@ const CHARGE_PAYMENT_SELECT = {
   created_at: true,
   gateway_response: true,
   store_payment_method: { select: { display_name: true, system_payment_method: { select: { display_name: true, type: true } } } },
+  // QUI-1195: a transfer (deposit or payment) shows the account it went to.
+  bank_account: { select: { name: true, bank_name: true, account_number: true } },
 } satisfies Prisma.paymentsSelect;
 const ITEM_SESSION_STATUSES = ['open', 'in_progress', 'paused'];
 /** Reintentos de un walk-in sin estación cuando otra atención le gana la estación elegida. */
@@ -601,8 +603,10 @@ export class ServiceSessionsService {
           deposit_on_order: depositOnOrder,
           ...(snapshotColumns.rental_billing_mode != null && station.pricing_mode === 'fixed' ? { rental_flat: true } : {}),
           ...(rentalOrderId ? { rental_order_id: rentalOrderId } : {}),
-          // A rental-mode booking paid its deposit on the order: no consumable deposit rules on the session.
-          ...(station.deposit_policy && !chargesRental
+          // A rental-mode booking paid its deposit on the order: no consumable deposit rules on the session, unless the
+          // station is in «recargar» mode (QUI-1189): then the rules are copied so the consumption is capped at what
+          // the customer already paid (the booking prepayment plus the deposits) and can be recharged.
+          ...(station.deposit_policy && (!chargesRental || station.deposit_exhausted_policy === 'recharge')
             ? {
                 deposit_policy: station.deposit_policy,
                 deposit_required_amount: requiredDepositCents > 0 ? centsToAmount(requiredDepositCents) : (station.deposit_amount ?? null),
@@ -771,6 +775,7 @@ export class ServiceSessionsService {
           amount: dto.deposit.amount,
           method: dto.deposit.method,
           store_payment_method_id: dto.deposit.store_payment_method_id ?? null,
+          bank_account_id: dto.deposit.bank_account_id ?? null,
           request_id: dto.deposit.request_id,
           user_id: userId ?? null,
         });
@@ -782,8 +787,11 @@ export class ServiceSessionsService {
       }
       if (DEPOSIT_POLICIES.includes(depositPolicy) && station.deposit_exhausted_policy === 'recharge') {
         const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId: session.id, bookingId: booking?.id ?? null });
-        if (toCents(held.received) > 0) {
-          await writeDepositBudget(tx, { storeId, sessionId: session.id, orderId: orderId!, amountCents: toCents(held.received), currency });
+        // QUI-1189: a booking session also counts what the booking already paid on the account (prepayment).
+        const paidCents = booking ? await this.accountPaidOutsideDepositsCents(tx, storeId, { id: session.id, booking_id: booking.id }, orderId!) : 0;
+        const budgetCents = toCents(held.received) + paidCents;
+        if (budgetCents > 0) {
+          await writeDepositBudget(tx, { storeId, sessionId: session.id, orderId: orderId!, amountCents: budgetCents, currency });
         }
       }
 
@@ -2207,6 +2215,7 @@ export class ServiceSessionsService {
                     : null,
                 }
               : null,
+            bank_account: payment.bank_account ?? null,
           })),
           customer: users
             ? (({ document_number, ...customer }) => ({ ...customer, identification_number: document_number }))(users)
@@ -2505,7 +2514,8 @@ export class ServiceSessionsService {
       // S8: in recharge mode the consumption cannot pass what the customer has deposited.
       if (live.deposit_exhausted_policy === 'recharge' && live.deposit_policy && DEPOSIT_POLICIES.includes(live.deposit_policy)) {
         const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId: session.id, bookingId: session.booking_id });
-        const receivedCents = toCents(held.received);
+        // QUI-1189: what a booking already paid on the account (prepayment) counts as received.
+        const receivedCents = toCents(held.received) + (session.booking_id ? await this.accountPaidOutsideDepositsCents(tx, storeId, session, orderId) : 0);
         // Same base as the deposit summary (`remaining_for_consumption`) and the settlement: rental and extension
         // lines count (the settlement applies the deposit to them); the tip does not.
         const [orderTip, lines] = await Promise.all([
@@ -2813,6 +2823,21 @@ export class ServiceSessionsService {
     return !!error && typeof error === 'object' && (error as { code?: string }).code === 'P2002';
   }
 
+  /**
+   * Cents paid on the account that are not deposits (e.g. the booking prepayment of a rental-mode booking, QUI-1166).
+   * Deposits living on the order are excluded: they are already counted as received.
+   */
+  private async accountPaidOutsideDepositsCents(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    session: { id: number; booking_id: number | null },
+    orderId: number,
+  ): Promise<number> {
+    const order = await tx.orders.findFirst({ where: { id: orderId, store_id: storeId }, select: { total_paid: true } });
+    const onOrder = await this.deposits.onOrderCentsInTx(tx, storeId, { session_id: session.id, booking_id: session.booking_id }, orderId);
+    return Math.max(0, toCents(order?.total_paid) - onOrder);
+  }
+
   /** S4/S9: top-up of the consumable deposit of an active session (`POST :id/deposits`). */
   async addDeposit(sessionId: number, dto: ServiceSessionDepositDto) {
     const { storeId, userId } = this.requireContext();
@@ -2851,6 +2876,7 @@ export class ServiceSessionsService {
         amount: dto.amount,
         method: dto.method,
         store_payment_method_id: dto.store_payment_method_id ?? null,
+        bank_account_id: dto.bank_account_id ?? null,
         request_id: dto.request_id,
         user_id: userId ?? null,
       });
@@ -2862,7 +2888,7 @@ export class ServiceSessionsService {
           storeId,
           sessionId,
           orderId,
-          amountCents: toCents(held.received),
+          amountCents: toCents(held.received) + (session.booking_id ? await this.accountPaidOutsideDepositsCents(tx, storeId, { id: sessionId, booking_id: session.booking_id }, orderId) : 0),
           currency: order.currency ?? (await this.settings.getStoreCurrency()),
         });
       }
