@@ -544,6 +544,12 @@ describe('QUI-1132 · catálogo de variables igual al resolver compartido (QUI-1
     expect(waKeys.size).toBe(WA_TEMPLATE_TOKENS.length);
   });
 
+  it('r5 H11 · ambos catálogos publican las mismas variables: ninguna válida en un canal se rechaza en el otro', () => {
+    const emailKeys = new Set(EMAIL_TEMPLATE_VARIABLE_GROUPS.flatMap((g) => g.variables.map((v) => v.key)));
+    expect([...waKeys].filter((key) => !emailKeys.has(key))).toEqual([]);
+    expect([...emailKeys].filter((key) => !waKeys.has(key))).toEqual([]);
+  });
+
   it('cada lugar que envía ofrece los grupos de datos que el resolver le llena', () => {
     expect(WA_TEMPLATE_SCOPE_GROUPS.campaign).toEqual(['customer', 'promotion', 'store', 'extra']);
     expect(WA_TEMPLATE_SCOPE_GROUPS.order_event).toContain('booking');

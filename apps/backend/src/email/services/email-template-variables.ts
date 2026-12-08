@@ -106,6 +106,7 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
       variables: [
         { key: 'product.name', label: 'Nombre', fallback: 'nuestros productos', sample: 'Camiseta básica' },
         { key: 'product.price', label: 'Precio', fallback: 'precio especial', sample: '$ 59.900' },
+        { key: 'product.quantity', label: 'Cantidad comprada', fallback: '1', sample: '2' },
         { key: 'product.image_url', label: 'Imagen (URL)', fallback: '', sample: 'https://placehold.co/600x400/png?text=Producto' },
         { key: 'product.url', label: 'Enlace', fallback: '', sample: 'https://mitienda.vendix.com/producto/camiseta-basica' },
         { key: 'product.duration', label: 'Duración (servicio)', fallback: '', sample: '90 minutos' },
