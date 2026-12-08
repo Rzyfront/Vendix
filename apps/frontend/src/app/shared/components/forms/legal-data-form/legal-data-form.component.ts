@@ -421,11 +421,13 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
       </div>
 
       <!--
-        "Ubicación DIAN": códigos DANE del municipio (Divipola 5 dígitos) y
-        CIIU dedicado. El backend persiste estos valores en columnas reales
-        (stores.municipality_code, stores.ciiu_code) que consume
-        calculateIca al generar declaraciones. El catálogo api-colombia es
-        solo referencia (devuelve IDs no-DANE; el código oficial lo captura
+        "Ubicación DIAN": código DANE del municipio (Divipola 5 dígitos) y, solo
+        en modo compacto (asistentes), el CIIU dedicado. En modo por secciones
+        (Identidad fiscal) ciiu_code viaja desde el campo de «Actividad
+        económica» (ver getValue()). El backend persiste estos valores en
+        columnas reales (stores.municipality_code, stores.ciiu_code) que
+        consume calculateIca al generar declaraciones. El catálogo api-colombia
+        es solo referencia (devuelve IDs no-DANE; el código oficial lo captura
         el usuario).
       -->
       @if (showLocationHelpers()) {
