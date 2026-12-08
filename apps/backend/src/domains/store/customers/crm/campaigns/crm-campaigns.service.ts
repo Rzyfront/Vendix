@@ -975,7 +975,7 @@ export class CrmCampaignsService {
     }
     const cached = await this.prisma.crm_message_templates.findMany({
       where: { name: content.template_name, language: content.template_language },
-      select: { status: true, category: true, components: true, header_media: true },
+      select: { status: true, category: true, components: true, header_media: true, is_active: true },
     });
     if (!cached.length) return false;
     const usable = cached.find(
@@ -983,6 +983,10 @@ export class CrmCampaignsService {
     );
     if (!usable) {
       throw invalid('La plantilla debe estar aprobada en Meta y ser de categoría MARKETING.');
+    }
+    // QUI-1199 (D8): the dispatcher would not send a switched-off template.
+    if (usable.is_active === false) {
+      throw invalid('La plantilla está desactivada. Actívala en Configuración → Plantillas.');
     }
     // Same reading of the stored files as the dispatcher, so a carousel the
     // dispatcher would send is not refused here (QUI-1199 · E-W1).

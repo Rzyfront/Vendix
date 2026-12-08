@@ -4,6 +4,8 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { PrintGatewayService } from './print-gateway.service';
 import { PrintFiscalValidatorService } from './print-fiscal-validator.service';
+import { TemplateVersionsService } from '../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
 import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
 import { FormatAdapterRegistryService } from './format-adapter-registry.service';
 import { PrintFormatDefinition } from '../interfaces/print-format.interface';
@@ -58,6 +60,11 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
         PrintFormatsService,
         { provide: StorePrismaService, useValue: storePrismaStub },
         { provide: OrganizationPrismaService, useValue: {} },
+        { provide: TemplateVersionsService, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
+        {
+          provide: TemplatesUsageService,
+          useValue: { printTemplateUses: jest.fn().mockResolvedValue(new Map()), assertNotInUse: jest.fn() },
+        },
         {
           provide: PrintGatewayService,
           useValue: {
@@ -446,6 +453,68 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       const keys = catalog.groups.flatMap((group) => group.variables.map((variable) => variable.key));
       expect(catalog.format_type).toBe('quotation');
       expect(keys).toEqual(expect.arrayContaining(['document.number', 'customer.name', 'totals.grand_total_formatted']));
+    });
+  });
+
+  // QUI-1199 P5 (D9, D10) · Como dueño, quiero que cada guardado del formato
+  // quede en su Historial y que «Restaurar de fábrica» guarde antes lo que
+  // tenía, para poder deshacer cualquiera de los dos.
+  describe('QUI-1199 (P5) — versiones del formato', () => {
+    const versionsOf = (service: PrintFormatsService) =>
+      (service as unknown as { versions: { record: jest.Mock } }).versions;
+
+    it('guardar escribe versión con lo que había y lo que queda (la primera vez queda como «Original»)', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: {} },
+      });
+      prisma.store_print_format_configs.update.mockImplementation(async ({ data }) => ({ id: 1, ...data }));
+      const service = await build(prisma, { resolveBaseDefinition: jest.fn().mockResolvedValue(baseDefinition), mergeDefinition: jest.fn((b) => b) }, { assertSaveCompliance: jest.fn() });
+      const overrides = { paper: baseDefinition.paper, sections: [] };
+
+      await service.updateStoreFormat(10, 3, 'quotation', { overrides }, { source: 'vex', label: 'Propuesta de Vex' });
+
+      expect(versionsOf(service).record).toHaveBeenCalledWith({
+        channel: 'print',
+        ref: 'quotation',
+        // `{}` overrides print the same as none: both are stored as null.
+        before: { template_id: 9, overrides: null },
+        after: { template_id: 9, overrides: expect.objectContaining({ paper: expect.any(Object) }) },
+        source: 'vex',
+        label: 'Propuesta de Vex',
+      });
+    });
+
+    it('restaurar de fábrica borra la configuración y guarda versión «factory» con lo anterior', async () => {
+      const previous = { id: 1, template_id: 9, overrides: { styles: { font_size: 11 } } };
+      const prisma = buildStorePrismaStub({ findFirstConfig: previous });
+      const service = await build(prisma);
+
+      await service.resetStoreFormatToDefault(10, 'pos_sale_ticket');
+
+      expect(prisma.store_print_format_configs.delete).toHaveBeenCalledWith({ where: { id: 1 } });
+      expect(versionsOf(service).record).toHaveBeenCalledWith({
+        channel: 'print',
+        ref: 'pos_sale_ticket',
+        before: { template_id: 9, overrides: { styles: { font_size: 11 } } },
+        after: { template_id: null, overrides: null },
+        source: 'factory',
+        label: 'Restaurado de fábrica',
+      });
+    });
+
+    it('el listado marca D17: certificados y planilla «no editable aquí», formatos sin consumidor «sin uso actual»', async () => {
+      const service = await build(buildStorePrismaStub({}));
+      const list = await service.listStoreFormats(10, 3);
+      const availability = Object.fromEntries(list.map((f) => [f.format_type, f.availability]));
+      expect(availability).toMatchObject({
+        pos_sale_ticket: 'editable',
+        dispatch_route: 'not_editable_here',
+        withholding_practiced: 'not_editable_here',
+        sales_order_invoice: 'no_current_use',
+        credit_note: 'no_current_use',
+        transfer_note: 'no_current_use',
+      });
+      expect(list.every((f) => f.is_customized === false && f.template_id === null)).toBe(true);
     });
   });
 });

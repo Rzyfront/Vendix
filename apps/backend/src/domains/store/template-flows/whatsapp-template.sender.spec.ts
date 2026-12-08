@@ -137,6 +137,17 @@ describe('WhatsappTemplateSender', () => {
     expect(await missing.sender.send(request())).toMatchObject({ reason: 'template_not_found' });
   });
 
+  // QUI-1199 (D8) · regla de oro: templates are active by default and send
+  // as before; one switched off in Configuración → Plantillas does not.
+  it('QUI-1199 · sends an active template as before and never a switched-off one', async () => {
+    const active = setup({ row: template({ is_active: true }) });
+    expect(await active.sender.send(request())).toMatchObject({ sent: true });
+
+    const inactive = setup({ row: template({ is_active: false }) });
+    expect(await inactive.sender.send(request())).toMatchObject({ sent: false, reason: 'template_inactive' });
+    expect(inactive.outbound.enqueue).not.toHaveBeenCalled();
+  });
+
   it('does nothing without a phone', async () => {
     const { sender, created } = setup({ phone: '' });
     expect(await sender.send(request())).toMatchObject({ sent: false, reason: 'no_address' });

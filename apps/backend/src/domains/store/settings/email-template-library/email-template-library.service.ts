@@ -12,6 +12,9 @@ import { EmailService } from '../../../../email/email.service';
 import { TemplateTokenResolver } from '../../template-flows/template-token-resolver.service';
 import { EmailAssetUrlService } from '../../template-flows/email-asset-url.service';
 import { sanitizeEmailHtml } from '../../../../email/services/email-html-sanitizer';
+import { TemplateVersionsService } from '../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
+import type { TemplateSaveOptions } from '../../templates/core/templates.types';
 import {
   EMAIL_TEMPLATE_VARIABLE_GROUPS,
   buildSampleEmailTemplateData,
@@ -76,6 +79,25 @@ export function imageSourcesToKeys(
 
 type EmailTemplateRow = email_templates;
 
+/** Content of an email template, as its versions store it (QUI-1199 D9). */
+export interface EmailTemplateSnapshot {
+  name: string | null;
+  subject: string;
+  body_html: string;
+  body_text: string | null;
+  design_json: Prisma.JsonValue | null;
+}
+
+export function emailTemplateSnapshot(row: EmailTemplateRow): EmailTemplateSnapshot {
+  return {
+    name: row.name,
+    subject: row.subject,
+    body_html: row.body_html,
+    body_text: row.body_text,
+    design_json: row.design_json ?? null,
+  };
+}
+
 /** Visual design stored in `email_templates.design_json`. */
 export interface EmailTemplateDesign {
   mjml: string;
@@ -120,6 +142,8 @@ export class EmailTemplateLibraryService {
     private readonly assets: EmailAssetUrlService,
     private readonly email: EmailService,
     private readonly globalPrisma: GlobalPrismaService,
+    private readonly versions: TemplateVersionsService,
+    private readonly usage: TemplatesUsageService,
   ) {}
 
   private readonly testSends = new Map<number, number[]>();
@@ -172,10 +196,16 @@ export class EmailTemplateLibraryService {
         }),
       },
     });
+    await this.versions.record({
+      channel: 'email',
+      ref: String(row.id),
+      after: emailTemplateSnapshot(row),
+      label: 'Creada',
+    });
     return this.toDetail(row);
   }
 
-  async update(id: number, dto: UpdateEmailTemplateDto) {
+  async update(id: number, dto: UpdateEmailTemplateDto, options: TemplateSaveOptions = {}) {
     const current = await this.getOwned(id);
     const subject = dto.subject?.trim() ?? current.subject;
     const bodyHtml =
@@ -211,6 +241,15 @@ export class EmailTemplateLibraryService {
         updated_at: new Date(),
       },
     });
+    // QUI-1199 (D9): a content change is a version; on/off is not.
+    await this.versions.record({
+      channel: 'email',
+      ref: String(row.id),
+      before: emailTemplateSnapshot(current),
+      after: emailTemplateSnapshot(row),
+      source: options.source,
+      label: options.label,
+    });
     return this.toDetail(row);
   }
 
@@ -233,12 +272,30 @@ export class EmailTemplateLibraryService {
         is_active: source.is_active,
       },
     });
+    await this.versions.record({
+      channel: 'email',
+      ref: String(row.id),
+      after: emailTemplateSnapshot(row),
+      label: 'Duplicada',
+    });
     return this.toDetail(row);
   }
 
+  /**
+   * QUI-1199 (E-C3, D7): a template a switched-on flow or a campaign still to
+   * send uses is not deleted (409 with the uses); the flow would silently go
+   * back to its fixed email.
+   */
   async remove(id: number) {
     const current = await this.getOwned(id);
+    const uses = await this.usage.emailUses([current.id]);
+    this.usage.assertNotInUse(uses.get(current.id));
     await this.prisma.email_templates.delete({ where: { id: current.id } });
+  }
+
+  /** Content as its versions store it (Configuración → Plantillas). */
+  async snapshot(id: number): Promise<EmailTemplateSnapshot> {
+    return emailTemplateSnapshot(await this.getOwned(id));
   }
 
   /** Renders the draft with sample data, exactly as the recipient sees it. */

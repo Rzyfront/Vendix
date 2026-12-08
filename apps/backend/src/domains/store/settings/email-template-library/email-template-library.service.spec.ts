@@ -42,6 +42,8 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
   let assets: { publishImageKeys: jest.Mock };
   let email: { sendEmail: jest.Mock };
   let globalPrisma: { users: { findFirst: jest.Mock } };
+  let versions: { record: jest.Mock };
+  let usage: { emailUses: jest.Mock; assertNotInUse: jest.Mock };
 
   beforeEach(() => {
     prisma = {
@@ -64,6 +66,11 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
     globalPrisma = {
       users: { findFirst: jest.fn().mockResolvedValue({ email: 'yo@tienda.co' }) },
     };
+    versions = { record: jest.fn().mockResolvedValue(undefined) };
+    usage = {
+      emailUses: jest.fn().mockResolvedValue(new Map()),
+      assertNotInUse: jest.fn(),
+    };
     service = new EmailTemplateLibraryService(
       prisma as never,
       s3 as never,
@@ -71,6 +78,8 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       assets as never,
       email as never,
       globalPrisma as never,
+      versions as never,
+      usage as never,
     );
     jest
       .spyOn(RequestContextService, 'getContext')
@@ -353,6 +362,56 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       expect(email.sendEmail).toHaveBeenCalledTimes(10);
     });
   });
+
+  // QUI-1199 P5 (D9) · Como dueño, quiero que cada guardado de una plantilla
+  // de correo quede en su Historial (con lo anterior como «Original» la primera
+  // vez), y que cambiar solo el estado no llene el historial.
+  describe('QUI-1199 · versiones al guardar', () => {
+    it('editar el contenido escribe versión con el antes y el después', async () => {
+      await service.update(7, { subject: 'Nuevo asunto' }, { source: 'vex', label: 'Propuesta de Vex' });
+
+      expect(versions.record).toHaveBeenCalledWith({
+        channel: 'email',
+        ref: '7',
+        before: expect.objectContaining({ subject: 'Hola {{customer.first_name}}' }),
+        after: expect.objectContaining({ subject: 'Nuevo asunto' }),
+        source: 'vex',
+        label: 'Propuesta de Vex',
+      });
+    });
+
+    it('crear y duplicar dejan su primera versión', async () => {
+      await service.create({ name: 'Nueva', subject: 'Hola', body_html: '<p>Hola</p>' });
+      await service.duplicate(7);
+      expect(versions.record.mock.calls.map(([input]) => [input.ref, input.label, input.before])).toEqual([
+        ['8', 'Creada', undefined],
+        ['8', 'Duplicada', undefined],
+      ]);
+    });
+  });
+
+  // QUI-1199 P5 (E-C3, D7) · Como dueño, quiero que no me deje eliminar una
+  // plantilla que un correo automático, una orden, un flujo o una campaña aún
+  // usan, para que ese correo no vuelva al genérico sin que me entere.
+  describe('QUI-1199 · eliminar una plantilla en uso', () => {
+    it('consulta los usos y no borra si alguno está activo', async () => {
+      const uses = [{ kind: 'automatic_email', ref: 'service_reminder', label: 'x', active: true }];
+      usage.emailUses.mockResolvedValue(new Map([[7, uses]]));
+      usage.assertNotInUse.mockImplementation(() => {
+        throw new Error('TEMPLATE_IN_USE_001');
+      });
+
+      await expect(service.remove(7)).rejects.toThrow('TEMPLATE_IN_USE_001');
+      expect(usage.emailUses).toHaveBeenCalledWith([7]);
+      expect(usage.assertNotInUse).toHaveBeenCalledWith(uses);
+      expect(prisma.email_templates.delete).not.toHaveBeenCalled();
+    });
+
+    it('sin usos activos la elimina como antes', async () => {
+      await service.remove(7);
+      expect(prisma.email_templates.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+    });
+  });
 });
 
 describe('email HTML normalization (QUI-1131)', () => {
@@ -392,6 +451,7 @@ describe('email HTML normalization (QUI-1131)', () => {
       `<img src="${SIGNED}">`,
     );
   });
+
 });
 
 describe('EmailTemplateLibraryService · image signing scope (QUI-1131)', () => {
@@ -403,6 +463,8 @@ describe('EmailTemplateLibraryService · image signing scope (QUI-1131)', () => 
     const service = new EmailTemplateLibraryService(
       {} as never,
       s3 as never,
+      {} as never,
+      {} as never,
       {} as never,
       {} as never,
       {} as never,
@@ -432,6 +494,8 @@ describe('EmailTemplateLibraryService · image signing scope (QUI-1131)', () => 
     const service = new EmailTemplateLibraryService(
       {} as never,
       s3 as never,
+      {} as never,
+      {} as never,
       {} as never,
       {} as never,
       {} as never,

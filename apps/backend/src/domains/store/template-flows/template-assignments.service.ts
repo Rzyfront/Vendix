@@ -211,11 +211,14 @@ export class TemplateAssignmentsService {
       // one that Vendix knows how to send (`waTemplateSendBlocker`) resolves.
       const row = await this.globalPrisma.crm_message_templates.findFirst({
         where: { id: templateId, store_id: storeId },
-        select: { status: true, components: true, header_media: true },
+        select: { status: true, components: true, header_media: true, is_active: true },
       });
       if (!row) return false;
       if (!activeOnly) return true;
+      // QUI-1199 (D8): switched off in Plantillas = not resolved, like an
+      // inactive email template. Every template is active by default.
       return (
+        row.is_active !== false &&
         row.status === 'APPROVED' &&
         waTemplateSendBlocker(row.components, waTemplateStoredFiles(row.header_media)) === null
       );

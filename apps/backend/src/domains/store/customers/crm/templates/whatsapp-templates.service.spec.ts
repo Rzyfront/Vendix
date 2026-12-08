@@ -105,14 +105,21 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     buildStorePath: (org: { slug: string; id: number }, store: { slug: string; id: number }) =>
       `organizations/${org.slug}-${org.id}/stores/${store.slug}-${store.id}`,
   };
+  const versions = { record: jest.fn().mockResolvedValue(undefined) };
+  const usage = {
+    whatsappUses: jest.fn().mockResolvedValue(new Map()),
+    assertNotInUse: jest.fn(),
+  };
   const service = new WhatsappTemplatesService(
     prisma as never,
     messaging as never,
     graph as unknown as WhatsappTemplatesGraphClient,
     s3 as never,
     s3Path as never,
+    versions as never,
+    usage as never,
   );
-  return { service, templates, prisma, graph, messaging, s3 };
+  return { service, templates, prisma, graph, messaging, s3, versions, usage };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -870,6 +877,87 @@ describe('WhatsappTemplatesService', () => {
       const error = await failure(asStore(() => service.remove(1)));
       expect(error.errorCode).toBe('CRM_WA_TEMPLATE_004');
       expect(templates.delete).not.toHaveBeenCalled();
+    });
+
+    // QUI-1199 P5 (D7): a draft a flow or campaign points at is not deleted.
+    it('QUI-1199 · refuses to delete a draft a flow or a campaign still uses', async () => {
+      const { service, templates, usage } = setup();
+      const uses = [{ kind: 'campaign', ref: '4', label: 'Campaña: Verano', active: true }];
+      usage.whatsappUses.mockResolvedValue(new Map([[1, uses]]));
+      usage.assertNotInUse.mockImplementation(() => {
+        throw new Error('TEMPLATE_IN_USE_001');
+      });
+
+      await expect(asStore(() => service.remove(1))).rejects.toThrow('TEMPLATE_IN_USE_001');
+      expect(usage.whatsappUses).toHaveBeenCalledWith([expect.objectContaining({ id: 1, name: 'promo_verano', language: 'es' })]);
+      expect(usage.assertNotInUse).toHaveBeenCalledWith(uses);
+      expect(templates.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1199 P5 (D8) · Como dueño, quiero desactivar una plantilla de WhatsApp
+  // (aunque esté aprobada) para que deje de usarse en flujos y campañas sin
+  // borrarla ni volver a pasar por Meta.
+  describe('QUI-1199 · setActive', () => {
+    it.each(['DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'PAUSED', 'DISABLED'])(
+      'switches a %s template off and on without touching its content',
+      async (status) => {
+        const { service, templates, graph, versions } = setup();
+        templates.findFirst.mockResolvedValue(row({ status, meta_template_id: status === 'DRAFT' ? null : 'm' }));
+
+        const result = await asStore(() => service.setActive(1, false));
+
+        expect(templates.update).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 1 }, data: { is_active: false } }),
+        );
+        expect(result).toMatchObject({ is_active: false });
+        expect(graph.edit).not.toHaveBeenCalled();
+        expect(versions.record).not.toHaveBeenCalled();
+      },
+    );
+
+    it('404 when the template is not of the store', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValue(null);
+      const error = await failure(asStore(() => service.setActive(1, false)));
+      expect(error.errorCode).toBe('CRM_WA_TEMPLATE_001');
+      expect(templates.update).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1199 P5 (D9) · every save is a version; restore sends it back.
+  describe('QUI-1199 · versions', () => {
+    it('a save records the design before and after', async () => {
+      const { service, versions } = setup();
+      await asStore(() =>
+        service.update(1, { design: design(), variable_bindings: ['{first_name}'] }, { source: 'restore', label: 'Restaurada la versión 1' }),
+      );
+      expect(versions.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: 'whatsapp',
+          ref: '1',
+          before: expect.objectContaining({ design: expect.objectContaining({ name: 'promo_verano' }) }),
+          after: expect.objectContaining({ design: expect.objectContaining({ name: 'promo_verano' }) }),
+          source: 'restore',
+          label: 'Restaurada la versión 1',
+        }),
+      );
+    });
+
+    it('the snapshot keeps the stored header file key, never a signed URL', async () => {
+      const { service, templates } = setup();
+      const key = 'organizations/org-2/stores/tienda-10/whatsapp-templates/a.png';
+      templates.findFirst.mockResolvedValue(
+        row({
+          components: toWaTemplateComponents(design({ header: { format: 'IMAGE' } } as Partial<WaTemplateDesign>)),
+          header_media: { format: 'IMAGE', s3_key: key, filename: 'a.png' },
+        }),
+      );
+
+      const snapshot = await asStore(() => service.snapshot(1));
+
+      expect(snapshot.design.header).toMatchObject({ media_key: key, filename: 'a.png' });
+      expect(JSON.stringify(snapshot)).not.toContain('https://');
     });
   });
 });

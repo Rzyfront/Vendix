@@ -620,16 +620,19 @@ export class CrmCampaignDispatcher {
       });
       if (!row) return 'template_unavailable';
     } else {
-      row = await this.prisma.crm_message_templates.findFirst({
+      const named = await this.prisma.crm_message_templates.findFirst({
         where: {
           store_id: storeId,
           name: content.template_name as string,
           language: content.template_language as string,
           status: 'APPROVED',
         },
-        select,
+        select: { ...select, is_active: true },
       });
-      if (!row) return null;
+      if (!named) return null;
+      // QUI-1199 (D8): the owner switched the template off in Plantillas.
+      if (named.is_active === false) return 'template_unavailable';
+      row = named;
     }
     const media = (row.header_media ?? null) as { s3_key?: string; filename?: string } | null;
     if (

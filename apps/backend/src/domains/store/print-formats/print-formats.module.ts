@@ -1,5 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { TemplatesCoreModule } from '../templates/core/templates-core.module';
 import { ResponseService } from '@common/responses/response.service';
 import { QrService } from '../../../common/services/qr.service';
 import { S3Module } from '../../../common/services/s3.module';
@@ -107,6 +108,7 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
 @Module({
   imports: [
     PrismaModule,
+    TemplatesCoreModule,
     // E.11 casilla 4 — el render PDF bajo demanda descarga el logo del emisor
     // desde S3 (best-effort), igual que hace `generatePdf` en invoicing.
     S3Module,

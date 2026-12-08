@@ -60,10 +60,11 @@ export class UpdateEmailTemplateDto {
   @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
   body_html?: string;
 
+  /** `null` clears the plain-text part (`@IsOptional` already lets it through). */
   @IsOptional()
   @IsString()
   @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
-  body_text?: string;
+  body_text?: string | null;
 
   @IsOptional()
   @IsBoolean()

@@ -23,6 +23,7 @@ import {
   WhatsappTemplatesQueryDto,
 } from './dto/whatsapp-templates.dto';
 import { WA_TEMPLATE_MEDIA_RULES } from './whatsapp-templates';
+import { TEMPLATES_PERMISSIONS } from '../../../templates/templates-permissions.constant';
 
 /** Largest file Meta admits in a header (a PDF document). */
 const MAX_MEDIA_BYTES = WA_TEMPLATE_MEDIA_RULES.DOCUMENT.max_bytes;
@@ -42,13 +43,13 @@ export class WhatsappTemplatesController {
   ) {}
 
   @Get()
-  @Permissions('store:social_sales:read', 'store:crm_campaigns:send')
+  @Permissions('store:social_sales:read', 'store:crm_campaigns:send', TEMPLATES_PERMISSIONS.READ)
   async list(@Query() query: WhatsappTemplatesQueryDto) {
     return this.response.success(await this.service.list(query));
   }
 
   @Post('sync')
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   async sync() {
     return this.response.success(
       await this.service.sync(),
@@ -58,7 +59,7 @@ export class WhatsappTemplatesController {
 
   /** Media header file: stored by Vendix and uploaded to Meta for review. */
   @Post('media')
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_MEDIA_BYTES } }))
   async uploadMedia(
     @Body() dto: UploadWhatsappTemplateMediaDto,
@@ -71,13 +72,13 @@ export class WhatsappTemplatesController {
   }
 
   @Get(':id')
-  @Permissions('store:social_sales:read', 'store:crm_campaigns:send')
+  @Permissions('store:social_sales:read', 'store:crm_campaigns:send', TEMPLATES_PERMISSIONS.READ)
   async get(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(await this.service.get(id));
   }
 
   @Post()
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   async create(@Body() dto: SaveWhatsappTemplateDto) {
     return this.response.success(
       await this.service.create(dto),
@@ -86,7 +87,7 @@ export class WhatsappTemplatesController {
   }
 
   @Patch(':id')
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   async update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: SaveWhatsappTemplateDto,
@@ -98,7 +99,7 @@ export class WhatsappTemplatesController {
   }
 
   @Post(':id/duplicate')
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   async duplicate(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(
       await this.service.duplicate(id),
@@ -107,7 +108,7 @@ export class WhatsappTemplatesController {
   }
 
   @Post(':id/submit')
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   async submit(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(
       await this.service.submit(id),
@@ -116,7 +117,7 @@ export class WhatsappTemplatesController {
   }
 
   @Delete(':id')
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   async remove(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(
       await this.service.remove(id),

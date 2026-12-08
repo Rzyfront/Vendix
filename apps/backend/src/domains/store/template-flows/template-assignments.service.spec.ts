@@ -174,5 +174,36 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
         'email',
       ]);
     });
+
+    // QUI-1199 (D8) · regla de oro: every existing template is active (column
+    // default true), so it resolves exactly as before; only one the owner
+    // switched off in Plantillas stops resolving.
+    it('QUI-1199 · resolves an active WhatsApp template as before and skips a switched-off one', async () => {
+      const row = { id: 1, store_id: 2, channel: 'whatsapp', template_id: 3, enabled: true };
+      globalPrisma.template_assignments.findFirst.mockResolvedValue(row);
+      const approved = { status: 'APPROVED', components: [{ type: 'BODY', text: 'Hola' }], header_media: null };
+
+      globalPrisma.crm_message_templates.findFirst.mockResolvedValue({ ...approved, is_active: true });
+      await expect(service.resolve(2, 'order_event', 'paid', 'whatsapp')).resolves.toBe(row);
+      expect(globalPrisma.crm_message_templates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ select: expect.objectContaining({ is_active: true }) }),
+      );
+
+      globalPrisma.crm_message_templates.findFirst.mockResolvedValue({ ...approved, is_active: false });
+      await expect(service.resolve(2, 'order_event', 'paid', 'whatsapp')).resolves.toBeNull();
+    });
+
+    it('QUI-1199 · a switched-off WhatsApp template can still be chosen (it just does not send)', async () => {
+      globalPrisma.crm_message_templates.findFirst.mockResolvedValue({
+        status: 'APPROVED',
+        components: [],
+        header_media: null,
+        is_active: false,
+      });
+
+      await expect(
+        service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'whatsapp', template_id: 3 }),
+      ).resolves.toMatchObject({ template_id: 3 });
+    });
   });
 });

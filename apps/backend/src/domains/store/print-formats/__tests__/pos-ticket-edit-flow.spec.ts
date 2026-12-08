@@ -4,6 +4,8 @@ import { PrintGatewayService } from '../services/print-gateway.service';
 import { PrintFiscalValidatorService } from '../services/print-fiscal-validator.service';
 import { PrintTemplateCompilerService } from '../services/print-template-compiler.service';
 import { FormatAdapterRegistryService } from '../services/format-adapter-registry.service';
+import { TemplateVersionsService } from '../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
 import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
@@ -54,6 +56,11 @@ describe('Ticket POS — flujo de edición completo (E-P9)', () => {
         FormatAdapterRegistryService,
         { provide: StorePrismaService, useValue: storePrisma },
         { provide: OrganizationPrismaService, useValue: {} },
+        { provide: TemplateVersionsService, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
+        {
+          provide: TemplatesUsageService,
+          useValue: { printTemplateUses: jest.fn().mockResolvedValue(new Map()), assertNotInUse: jest.fn() },
+        },
         {
           provide: PrintGatewayService,
           useValue: {

@@ -1,0 +1,261 @@
+import { Test } from '@nestjs/testing';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ResponseService } from '@common/responses/response.service';
+import { PrintTemplatesLibraryController } from './print-templates-library.controller';
+import { PrintFormatsService } from '../services/print-formats.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
+import { PrintGatewayService } from '../services/print-gateway.service';
+import { PrintFiscalValidatorService } from '../services/print-fiscal-validator.service';
+import { TemplateVersionsService } from '../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
+import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
+import { FormatAdapterRegistryService } from '../services/format-adapter-registry.service';
+
+/**
+ * QUI-1199 P5 (E-P16, D5, D7) · Biblioteca de impresión.
+ *
+ * Como dueño de una tienda en Configuración → Plantillas → Formatos de
+ * impresión, quiero renombrar, rediseñar, duplicar y eliminar mis plantillas
+ * de impresión, para mantener la biblioteca ordenada sin tocar las de otras
+ * tiendas ni romper lo que ya imprimo.
+ *
+ * Pasos en pantalla: en una plantilla propia, Más → Renombrar y Guardar (queda
+ * versión); Duplicar una de sistema (queda «(copia)» en tu tienda); Eliminar una
+ * que usa otra tienda (aparece «La plantilla está en uso» con la lista).
+ */
+const STORE = 10;
+const ORG = 1;
+const USER = 7;
+
+const DEFINITION = {
+  paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 10, copies: 1 },
+  sections: [],
+};
+
+function row(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 4,
+    organization_id: ORG,
+    store_id: STORE,
+    format_type: 'quotation',
+    name: 'Cotización tienda',
+    description: null,
+    definition: DEFINITION,
+    is_system: false,
+    is_shared: false,
+    created_by: USER,
+    created_at: new Date(),
+    updated_at: new Date(),
+    ...overrides,
+  };
+}
+
+async function build(found: ReturnType<typeof row> | null, uses: unknown[] = []) {
+  const printTemplates = {
+    findFirst: jest.fn().mockResolvedValue(found),
+    create: jest.fn(async ({ data }) => row({ ...data, id: 30 })),
+    update: jest.fn(async ({ data }) => ({ ...found, ...data })),
+    delete: jest.fn().mockResolvedValue(found),
+  };
+  const orgPrintTemplates = { findMany: jest.fn().mockResolvedValue([]) };
+  const storePrisma = {
+    withoutScope: jest.fn(() => ({ print_templates: printTemplates })),
+    store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
+  };
+  const versions = { record: jest.fn().mockResolvedValue(undefined) };
+  const usage = {
+    printTemplateUses: jest.fn().mockResolvedValue(new Map([[4, uses]])),
+    assertNotInUse: new TemplatesUsageService({} as never).assertNotInUse,
+  };
+  const module = await Test.createTestingModule({
+    controllers: [PrintTemplatesLibraryController],
+    providers: [
+      PrintFormatsService,
+      ResponseService,
+      { provide: StorePrismaService, useValue: storePrisma },
+      { provide: OrganizationPrismaService, useValue: { withoutScope: () => ({ print_templates: orgPrintTemplates }) } },
+      {
+        provide: PrintGatewayService,
+        useValue: { resolveEffectiveConfig: jest.fn().mockResolvedValue({ definition: DEFINITION }) },
+      },
+      { provide: PrintFiscalValidatorService, useValue: { assertSaveCompliance: jest.fn() } },
+      { provide: TemplateVersionsService, useValue: versions },
+      { provide: TemplatesUsageService, useValue: usage },
+      {
+        provide: DocumentDataProviderRegistry,
+        useValue: { getProvider: jest.fn().mockReturnValue({ getAvailableTokens: jest.fn().mockReturnValue([]) }) },
+      },
+      FormatAdapterRegistryService,
+    ],
+  }).compile();
+  return {
+    controller: module.get(PrintTemplatesLibraryController),
+    printTemplates,
+    orgPrintTemplates,
+    versions,
+    usage,
+  };
+}
+
+function context(permissions: string[] = ['store:templates:manage']) {
+  jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+    store_id: STORE,
+    organization_id: ORG,
+    user_id: USER,
+    is_super_admin: false,
+    permissions,
+  } as never);
+}
+
+const failure = async (promise: Promise<unknown>) => {
+  try {
+    await promise;
+  } catch (error) {
+    return error as { errorCode?: string; getStatus?: () => number; getResponse?: () => unknown };
+  }
+  throw new Error('expected a failure');
+};
+
+describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
+  beforeEach(() => context());
+  afterEach(() => jest.restoreAllMocks());
+
+  it('el listado de la tienda incluye la biblioteca y lo propio, nunca lo de otra tienda', async () => {
+    const { controller, orgPrintTemplates } = await build(row());
+    await controller.listTemplates(undefined);
+    expect(orgPrintTemplates.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: [
+            { is_system: true },
+            { organization_id: ORG, OR: [{ store_id: null }, { store_id: STORE }] },
+          ],
+        },
+      }),
+    );
+  });
+
+  describe('editar (PATCH :id)', () => {
+    it('renombra una plantilla de la tienda y deja versión con lo anterior', async () => {
+      const { controller, printTemplates, versions } = await build(row());
+
+      await controller.updateTemplate(4, { name: '  Cotización 2027  ' });
+
+      expect(printTemplates.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 4,
+          OR: [
+            { is_system: true },
+            { organization_id: ORG, OR: [{ store_id: null }, { store_id: STORE }] },
+          ],
+        },
+      });
+      expect(printTemplates.update).toHaveBeenCalledWith({
+        where: { id: 4 },
+        data: expect.objectContaining({ name: 'Cotización 2027' }),
+      });
+      expect(versions.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: 'print',
+          ref: 'lib:4',
+          before: expect.objectContaining({ name: 'Cotización tienda' }),
+          after: expect.objectContaining({ name: 'Cotización 2027' }),
+        }),
+      );
+    });
+
+    it('valida la definición nueva igual que al crear (variable inexistente → 422)', async () => {
+      const { controller, printTemplates } = await build(row());
+      const error = await failure(
+        controller.updateTemplate(4, {
+          definition: { ...DEFINITION, custom_template: '<p>{{orden.numero_malo}}</p>' },
+        }),
+      );
+      expect(error.errorCode).toBe('TEMPLATE_VARIABLE_INVALID_001');
+      expect(printTemplates.update).not.toHaveBeenCalled();
+    });
+
+    it('una de sistema está protegida', async () => {
+      const { controller } = await build(row({ is_system: true, store_id: null, organization_id: null }));
+      expect((await failure(controller.updateTemplate(4, { name: 'x' }))).errorCode).toBe(
+        'PRINT_TEMPLATE_SYSTEM_PROTECTED_001',
+      );
+    });
+
+    it('una de la organización que no creaste y sin permiso de organización → 403 (duplícala)', async () => {
+      const { controller } = await build(row({ store_id: null, created_by: 99 }));
+      const error = await failure(controller.updateTemplate(4, { name: 'x' }));
+      expect(error.errorCode).toBe('PRINT_TEMPLATE_NOT_EDITABLE_001');
+      expect(error.getStatus?.()).toBe(403);
+    });
+
+    it('una de la organización se edita si la creaste o tienes permiso de organización', async () => {
+      const mine = await build(row({ store_id: null, created_by: USER }));
+      await expect(mine.controller.updateTemplate(4, { name: 'x' })).resolves.toBeDefined();
+
+      context(['store:templates:manage', 'organization:settings:update']);
+      const org = await build(row({ store_id: null, created_by: 99 }));
+      await expect(org.controller.updateTemplate(4, { name: 'x' })).resolves.toBeDefined();
+    });
+
+    it('una de otra tienda no existe para esta (404)', async () => {
+      const { controller } = await build(null);
+      expect((await failure(controller.updateTemplate(4, { name: 'x' }))).errorCode).toBe(
+        'PRINT_TEMPLATE_NOT_FOUND_001',
+      );
+    });
+  });
+
+  describe('eliminar (DELETE :id)', () => {
+    it('sin usos se elimina', async () => {
+      const { controller, printTemplates, usage } = await build(row());
+      await controller.deleteTemplate(4);
+      expect(usage.printTemplateUses).toHaveBeenCalledWith(ORG, [4]);
+      expect(printTemplates.delete).toHaveBeenCalledWith({ where: { id: 4 } });
+    });
+
+    it('en uso por un formato o un perfil de facturación → 409 con la lista y no se borra', async () => {
+      const { controller, printTemplates } = await build(row(), [
+        { kind: 'invoice_profile', ref: '2', label: 'Perfil de facturación: POS', active: true },
+      ]);
+      const error = await failure(controller.deleteTemplate(4));
+      expect(error.errorCode).toBe('TEMPLATE_IN_USE_001');
+      expect(JSON.stringify(error.getResponse?.())).toContain('Perfil de facturación: POS');
+      expect(printTemplates.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('duplicar (POST :id/duplicate)', () => {
+    it('copia cualquier plantilla visible (también de sistema) como plantilla de la tienda', async () => {
+      const { controller, printTemplates, versions } = await build(
+        row({ is_system: true, store_id: null, organization_id: null, name: 'Cotización Vendix' }),
+      );
+
+      await controller.duplicateTemplate(4);
+
+      expect(printTemplates.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          organization_id: ORG,
+          store_id: STORE,
+          created_by: USER,
+          format_type: 'quotation',
+          name: 'Cotización Vendix (copia)',
+          is_system: false,
+          is_shared: false,
+        }),
+      });
+      expect(versions.record).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'print', ref: 'lib:30', label: 'Creada' }),
+      );
+    });
+
+    it('el nombre de la copia respeta el tope de 120 caracteres', async () => {
+      const { controller, printTemplates } = await build(row({ name: 'x'.repeat(120) }));
+      await controller.duplicateTemplate(4);
+      const name = printTemplates.create.mock.calls[0][0].data.name as string;
+      expect(name).toHaveLength(120);
+      expect(name.endsWith(' (copia)')).toBe(true);
+    });
+  });
+});

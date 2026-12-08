@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { isAlwaysActiveFormat } from '../lib/always-active-formats';
-import { print_format_type_enum } from '@prisma/client';
+import { Prisma, print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -19,6 +19,7 @@ import {
 } from '../dto/print-format-config.dto';
 import {
   CreatePrintTemplateDto,
+  PRINT_TEMPLATE_NAME_MAX,
   UpdatePrintTemplateDto,
 } from '../dto/print-template.dto';
 // [print-editor-dsk P1.1] — AJV runtime validation against definition-v2.schema.json.
@@ -38,6 +39,51 @@ import {
   findInvalidPrintDefinitionVariables,
 } from '../../templates/variables/template-variables.validator';
 import type { TemplateVariableCatalog } from '../../templates/variables/template-variables.types';
+import { RequestContextService } from '@common/context/request-context.service';
+import { TemplateVersionsService } from '../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
+import {
+  printLibraryRef,
+  type TemplateSaveOptions,
+} from '../../templates/core/templates.types';
+import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
+import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
+
+/** What a store format prints: the template it points at plus its overrides. */
+export interface PrintFormatSnapshot {
+  template_id: number | null;
+  overrides: Record<string, any> | null;
+}
+
+/** Content of a library or store template, as stored in its versions. */
+export interface PrintTemplateSnapshot {
+  name: string;
+  description: string | null;
+  definition: Record<string, any>;
+}
+
+/** `{}` and `null` overrides print the same (no customization): both are `null`. */
+export function printFormatSnapshot(
+  config: { template_id: number | null; overrides: unknown } | null | undefined,
+): PrintFormatSnapshot {
+  const overrides = config?.overrides as Record<string, any> | null | undefined;
+  return {
+    template_id: config?.template_id ?? null,
+    overrides: overrides && Object.keys(overrides).length ? overrides : null,
+  };
+}
+
+export function printTemplateSnapshot(template: {
+  name: string;
+  description: string | null;
+  definition: unknown;
+}): PrintTemplateSnapshot {
+  return {
+    name: template.name,
+    description: template.description,
+    definition: (template.definition ?? {}) as Record<string, any>,
+  };
+}
 
 /**
  * @deprecated [print-editor-dsk] — La validación pasó a ser INCONDICIONAL:
@@ -207,6 +253,8 @@ export class PrintFormatsService {
     // [print-editor-dsk P7] — DI for the adapter registry, used to enforce
     // `availableRegions` allowlist on overrides / template definitions.
     private readonly adapterRegistry: FormatAdapterRegistryService,
+    private readonly versions: TemplateVersionsService,
+    private readonly usage: TemplatesUsageService,
   ) {}
 
   /**
@@ -265,6 +313,10 @@ export class PrintFormatsService {
         always_active: isAlwaysActiveFormat(type),
         gateway_enabled: cfg?.gateway_enabled ?? false,
         template_name: cfg?.template?.name || (cfg?.overrides ? 'Personalizado (Overrides)' : 'Por defecto del sistema'),
+        template_id: cfg?.template_id ?? null,
+        is_customized: Boolean(cfg?.template_id || cfg?.overrides),
+        /** QUI-1199 D17: `editable`, `not_editable_here` or `no_current_use`. */
+        availability: PRINT_FORMAT_AVAILABILITY[type] ?? 'editable',
         updated_at: cfg?.updated_at || null,
       };
     });
@@ -307,6 +359,7 @@ export class PrintFormatsService {
     organizationId: number,
     formatType: print_format_type_enum,
     dto: UpdatePrintFormatConfigDto,
+    options: TemplateSaveOptions = {},
   ) {
     // Formato siempre activo (p. ej. `cash_session_close`): desactivarlo se
     // rechaza de forma explícita; cualquier otro payload persiste `true`.
@@ -419,6 +472,17 @@ export class PrintFormatsService {
       });
     }
 
+    // QUI-1199 (D9): every change of what the format prints is a version.
+    // Switching the gateway or the format on and off is not (same content).
+    await this.versions.record({
+      channel: 'print',
+      ref: formatType,
+      before: printFormatSnapshot(existing),
+      after: printFormatSnapshot(result),
+      source: options.source,
+      label: options.label,
+    });
+
     return this.getStoreFormatDetail(storeId, formatType);
   }
 
@@ -435,6 +499,17 @@ export class PrintFormatsService {
         where: { id: existing.id },
       });
     }
+
+    // QUI-1199 (D10): restoring to factory keeps what the store had as a
+    // version, so it can be restored back.
+    await this.versions.record({
+      channel: 'print',
+      ref: formatType,
+      before: printFormatSnapshot(existing),
+      after: printFormatSnapshot(null),
+      source: 'factory',
+      label: 'Restaurado de fábrica',
+    });
 
     return { success: true, message: 'Configuración restablecida a los valores por defecto del sistema.' };
   }
@@ -459,13 +534,13 @@ export class PrintFormatsService {
   // BIBLIOTECA DE ORGANIZACIÓN (TEMPLATES COMPARTIDOS)
   // ============================================
 
-  async listLibraryTemplates(organizationId: number, formatType?: print_format_type_enum) {
-    const where: any = {
-      OR: [
-        { is_system: true },
-        { organization_id: organizationId, is_shared: true },
-        { organization_id: organizationId },
-      ],
+  async listLibraryTemplates(
+    organizationId: number,
+    formatType?: print_format_type_enum,
+    storeId?: number,
+  ) {
+    const where: Prisma.print_templatesWhereInput = {
+      OR: [{ is_system: true }, this.visibleToStore(organizationId, storeId)],
     };
 
     if (formatType) {
@@ -509,51 +584,9 @@ export class PrintFormatsService {
     userId: number,
     dto: CreatePrintTemplateDto,
   ) {
-    // [print-editor-dsk] — Normalización + validación INCONDICIONAL. Las
-    // plantillas de biblioteca son SIEMPRE una `definition` completa (no un
-    // parche parcial como `overrides`), así que no hay caso "no-op vacío"
-    // equivalente al de `updateStoreFormat`: un `definition` sin `paper`
-    // debe fallar, no pasarse en silencio.
-    const normalizedDefinition = normalizeRollPaper(
-      normalizeDefinition(dto.definition) as Record<string, any>,
-    );
-
-    const result = validatePrintFormatDefinition(normalizedDefinition);
-    if (!result.valid) {
-      throw new VendixHttpException(
-        ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-        describeDefinitionErrors(result.errors),
-        { errors: result.errors },
-      );
-    }
-
-    // [print-editor-dsk P7] — Per-format region allowlist, same gate as
-    // `updateStoreFormat`. Templates are scoped to a single
-    // `format_type`, so a wrong region means a future render will fall
-    // back to the default for that region (silent regression). Better
-    // to reject at create time.
-    assertSectionsWithinAdapterRegions(
+    const normalizedDefinition = this.validateTemplateDefinition(
       dto.format_type as print_format_type_enum,
-      normalizedDefinition,
-      this.adapterRegistry,
-      'library template',
-    );
-
-    this.assertDefinitionVariables(
-      dto.format_type as print_format_type_enum,
-      normalizedDefinition,
-    );
-
-    // `CreatePrintTemplateDto.format_type` está tipado con el enum TS local
-    // `PrintFormatTypeEnum` (validado por `@IsEnum` en el DTO); el validador
-    // fiscal espera el tipo unión de Prisma `print_format_type_enum`. Ambos
-    // comparten exactamente los mismos 15 valores de string, pero un enum TS
-    // no es estructuralmente idéntico a la unión de literales que genera
-    // Prisma, así que sigue haciendo falta un cast en la frontera — un solo
-    // cast, sin pasar por `unknown`.
-    this.fiscalValidator.assertSaveCompliance(
-      dto.format_type as print_format_type_enum,
-      normalizedDefinition as any,
+      dto.definition,
     );
 
     return this.orgPrisma.print_templates.create({
@@ -623,4 +656,221 @@ export class PrintFormatsService {
       data: { is_shared: isShared, updated_at: new Date() },
     });
   }
+  /**
+   * Normaliza y valida una `definition` COMPLETA de plantilla (biblioteca o
+   * tienda): AJV, regiones del adapter, variables del catálogo y reglas
+   * fiscales. Devuelve lo normalizado, que es lo único que se persiste.
+   */
+  private validateTemplateDefinition(
+    formatType: print_format_type_enum,
+    definition: Record<string, any>,
+  ): Record<string, any> {
+    // [print-editor-dsk] — Normalización + validación INCONDICIONAL. Las
+    // plantillas de biblioteca son SIEMPRE una `definition` completa (no un
+    // parche parcial como `overrides`), así que no hay caso "no-op vacío"
+    // equivalente al de `updateStoreFormat`: un `definition` sin `paper`
+    // debe fallar, no pasarse en silencio.
+    const normalizedDefinition = normalizeRollPaper(
+      normalizeDefinition(definition) as Record<string, any>,
+    );
+
+    const result = validatePrintFormatDefinition(normalizedDefinition);
+    if (!result.valid) {
+      throw new VendixHttpException(
+        ErrorCodes.PRINT_CONFIG_VALIDATION_001,
+        describeDefinitionErrors(result.errors),
+        { errors: result.errors },
+      );
+    }
+
+    // [print-editor-dsk P7] — Per-format region allowlist, same gate as
+    // `updateStoreFormat`. Templates are scoped to a single
+    // `format_type`, so a wrong region means a future render will fall
+    // back to the default for that region (silent regression). Better
+    // to reject at create time.
+    assertSectionsWithinAdapterRegions(
+      formatType,
+      normalizedDefinition,
+      this.adapterRegistry,
+      'library template',
+    );
+
+    this.assertDefinitionVariables(formatType, normalizedDefinition);
+
+    this.fiscalValidator.assertSaveCompliance(
+      formatType,
+      normalizedDefinition as PrintFormatDefinition,
+    );
+
+    return normalizedDefinition;
+  }
+
+  // ============================================
+  // QUI-1199 · PLANTILLAS DE LA TIENDA (D5) Y EDICIÓN DE BIBLIOTECA (E-P16)
+  // ============================================
+
+  /**
+   * Plantillas de organización que ve una tienda: las de la organización sin
+   * dueño (biblioteca, como antes de QUI-1199) y las propias de la tienda.
+   * Nunca las de otra tienda de la misma organización.
+   */
+  private visibleToStore(organizationId: number, storeId?: number): Prisma.print_templatesWhereInput {
+    return {
+      organization_id: organizationId,
+      OR: [{ store_id: null }, ...(storeId ? [{ store_id: storeId }] : [])],
+    };
+  }
+
+  /** Plantilla de tienda nueva (D5): de la tienda, no compartida. */
+  async createStoreTemplate(
+    storeId: number,
+    organizationId: number,
+    userId: number | null,
+    dto: CreatePrintTemplateDto,
+  ) {
+    const formatType = dto.format_type as print_format_type_enum;
+    const definition = this.validateTemplateDefinition(formatType, dto.definition);
+    const created = await this.storePrisma.withoutScope().print_templates.create({
+      data: {
+        organization_id: organizationId,
+        store_id: storeId,
+        created_by: userId,
+        format_type: formatType,
+        name: dto.name.trim(),
+        description: dto.description?.trim() || null,
+        definition: definition as Prisma.InputJsonValue,
+        is_system: false,
+        is_shared: false,
+      },
+    });
+    await this.versions.record({
+      channel: 'print',
+      ref: printLibraryRef(created.id),
+      after: printTemplateSnapshot(created),
+      label: 'Creada',
+    });
+    return created;
+  }
+
+  /** Plantilla de biblioteca o de tienda visible para la tienda, o 404. */
+  async getLibraryTemplate(storeId: number, organizationId: number, templateId: number) {
+    const template = await this.storePrisma.withoutScope().print_templates.findFirst({
+      where: {
+        id: templateId,
+        OR: [{ is_system: true }, this.visibleToStore(organizationId, storeId)],
+      },
+    });
+    if (!template) throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
+    return template;
+  }
+
+  /**
+   * Quién puede editar o borrar una plantilla (D5): nunca las de sistema; las
+   * de la tienda, quien gestiona plantillas de la tienda; las de la
+   * organización, quien las creó o quien tiene permiso de organización.
+   */
+  canEditLibraryTemplate(
+    template: { is_system: boolean; store_id: number | null; created_by: number | null },
+    storeId: number,
+  ): boolean {
+    if (template.is_system) return false;
+    if (template.store_id !== null) return template.store_id === storeId;
+    const context = RequestContextService.getContext();
+    return (
+      !!context?.is_super_admin ||
+      (context?.user_id !== undefined && template.created_by === context.user_id) ||
+      (context?.permissions ?? []).includes('organization:settings:update')
+    );
+  }
+
+  private async getEditableLibraryTemplate(storeId: number, organizationId: number, templateId: number) {
+    const template = await this.getLibraryTemplate(storeId, organizationId, templateId);
+    if (template.is_system) {
+      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_SYSTEM_PROTECTED_001);
+    }
+    if (!this.canEditLibraryTemplate(template, storeId)) {
+      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_EDITABLE_001);
+    }
+    return template;
+  }
+
+  async updateLibraryTemplate(
+    storeId: number,
+    organizationId: number,
+    templateId: number,
+    dto: UpdatePrintTemplateDto,
+    options: TemplateSaveOptions = {},
+  ) {
+    const current = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
+    const definition =
+      dto.definition !== undefined
+        ? this.validateTemplateDefinition(current.format_type, dto.definition)
+        : undefined;
+    const updated = await this.storePrisma.withoutScope().print_templates.update({
+      where: { id: current.id },
+      data: {
+        ...(dto.name !== undefined && { name: dto.name.trim() }),
+        ...(dto.description !== undefined && { description: dto.description.trim() || null }),
+        ...(definition !== undefined && { definition: definition as Prisma.InputJsonValue }),
+        // Compartir solo aplica a plantillas de la organización (sin dueño).
+        ...(dto.is_shared !== undefined && current.store_id === null && { is_shared: dto.is_shared }),
+        updated_at: new Date(),
+      },
+    });
+    await this.versions.record({
+      channel: 'print',
+      ref: printLibraryRef(current.id),
+      before: printTemplateSnapshot(current),
+      after: printTemplateSnapshot(updated),
+      source: options.source,
+      label: options.label,
+    });
+    return updated;
+  }
+
+  /** Borra una plantilla que nada usa (D7); si algo la usa, 409 con la lista. */
+  async deleteLibraryTemplate(storeId: number, organizationId: number, templateId: number) {
+    const current = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
+    const uses = await this.usage.printTemplateUses(organizationId, [current.id]);
+    this.usage.assertNotInUse(uses.get(current.id));
+    await this.storePrisma.withoutScope().print_templates.delete({ where: { id: current.id } });
+    return { id: current.id };
+  }
+
+  /** Copia como plantilla de la tienda (D5): sirve también para las de sistema. */
+  async duplicateLibraryTemplate(
+    storeId: number,
+    organizationId: number,
+    userId: number | null,
+    templateId: number,
+  ) {
+    const source = await this.getLibraryTemplate(storeId, organizationId, templateId);
+    return this.createStoreTemplate(storeId, organizationId, userId, {
+      format_type: source.format_type as CreatePrintTemplateDto['format_type'],
+      name: copyName(source.name),
+      description: source.description ?? undefined,
+      definition: source.definition as Record<string, any>,
+    });
+  }
+
+  /** Lo que la tienda imprime hoy en ese formato, copiado a una plantilla propia. */
+  async duplicateStoreFormat(
+    storeId: number,
+    organizationId: number,
+    userId: number | null,
+    formatType: print_format_type_enum,
+  ) {
+    const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType);
+    return this.createStoreTemplate(storeId, organizationId, userId, {
+      format_type: formatType as CreatePrintTemplateDto['format_type'],
+      name: copyName(FORMAT_TYPE_METADATA[formatType].name),
+      definition: effective.definition as Record<string, any>,
+    });
+  }
+}
+
+/** `<nombre> (copia)` dentro del tope de la columna. */
+function copyName(name: string): string {
+  const suffix = ' (copia)';
+  return `${name.slice(0, PRINT_TEMPLATE_NAME_MAX - suffix.length)}${suffix}`;
 }

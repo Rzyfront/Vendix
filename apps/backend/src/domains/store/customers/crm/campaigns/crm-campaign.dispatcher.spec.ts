@@ -397,6 +397,21 @@ describe('CrmCampaignDispatcher', () => {
         expect.objectContaining({ where: { store_id: 1, name: 'promo', language: 'es', status: 'APPROVED' } }),
       );
     });
+
+    // QUI-1199 (D8) · regla de oro: an active template (every existing one)
+    // keeps sending by name; one switched off in Plantillas fails the campaign
+    // without sending, never by name behind the owner's back.
+    it('QUI-1199 · sin asignación: activa envía como antes; desactivada falla sin enviar', async () => {
+      const active = setup({ row: waCampaign(), recipients: [eligible[0]], template: { ...template, is_active: true } });
+      expect(await active.dispatcher.dispatch(30, NOW)).toBe(1);
+
+      const inactive = setup({ row: waCampaign(), recipients: [eligible[0]], template: { ...template, is_active: false } });
+      expect(await inactive.dispatcher.dispatch(30, NOW)).toBe(0);
+      expect(inactive.prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(inactive.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_unavailable' }) }),
+      );
+    });
   });
 
   describe('QUI-1132 · P2-3 · carrusel y oferta por tiempo limitado', () => {

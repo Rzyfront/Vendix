@@ -21,6 +21,7 @@ import {
   TestSendEmailTemplateDto,
   UpdateEmailTemplateDto,
 } from './email-template-library.dto';
+import { TEMPLATES_PERMISSIONS } from '../../templates/templates-permissions.constant';
 
 /**
  * QUI-1131 · Marketing → Plantillas de correo. Reusable templates of the
@@ -36,31 +37,31 @@ export class EmailTemplateLibraryController {
   ) {}
 
   @Get('variables')
-  @Permissions('store:email_templates:read')
+  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
   getVariables() {
     return this.responseService.success(this.library.getVariableCatalog());
   }
 
   @Post('preview')
-  @Permissions('store:email_templates:read')
+  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
   async preview(@Body() dto: PreviewEmailTemplateDto) {
     return this.responseService.success(await this.library.preview(dto));
   }
 
   @Get()
-  @Permissions('store:email_templates:read')
+  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
   async findAll(@Query() query: QueryEmailTemplatesDto) {
     return this.responseService.success(await this.library.findAll(query));
   }
 
   @Get(':id')
-  @Permissions('store:email_templates:read')
+  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
   async findOne(@Param('id', ParseIntPipe) id: number) {
     return this.responseService.success(await this.library.findOne(id));
   }
 
   @Post()
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   async create(@Body() dto: CreateEmailTemplateDto) {
     return this.responseService.success(
       await this.library.create(dto),
@@ -69,7 +70,7 @@ export class EmailTemplateLibraryController {
   }
 
   @Patch(':id')
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   async update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateEmailTemplateDto,
@@ -81,7 +82,7 @@ export class EmailTemplateLibraryController {
   }
 
   @Post(':id/test-send')
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   async testSend(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: TestSendEmailTemplateDto,
@@ -94,7 +95,7 @@ export class EmailTemplateLibraryController {
   }
 
   @Post(':id/duplicate')
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   async duplicate(@Param('id', ParseIntPipe) id: number) {
     return this.responseService.success(
       await this.library.duplicate(id),
@@ -103,7 +104,7 @@ export class EmailTemplateLibraryController {
   }
 
   @Delete(':id')
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   async remove(@Param('id', ParseIntPipe) id: number) {
     await this.library.remove(id);
     return this.responseService.success(null, 'Plantilla eliminada');

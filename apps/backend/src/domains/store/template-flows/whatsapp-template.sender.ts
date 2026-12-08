@@ -79,9 +79,12 @@ export class WhatsappTemplateSender implements TemplateSender {
         components: true,
         variable_bindings: true,
         header_media: true,
+        is_active: true,
       },
     });
     if (!template) return fail('template_not_found');
+    // QUI-1199 (D8): switched off in Plantillas.
+    if (template.is_active === false) return fail('template_inactive');
     const media = (template.header_media ?? null) as HeaderMedia | null;
     if (
       template.status !== 'APPROVED' ||

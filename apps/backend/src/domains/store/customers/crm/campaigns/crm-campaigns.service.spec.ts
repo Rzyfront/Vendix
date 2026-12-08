@@ -289,6 +289,21 @@ describe('CrmCampaignsService', () => {
       expect(ok.template_verified).toBe(true);
     });
 
+    // QUI-1199 (D8): the dispatcher would not send a switched-off template, so
+    // the campaign is refused up front with the reason; an active one is as before.
+    it('QUI-1199 · refuses a template switched off in Plantillas and accepts it once active', async () => {
+      const body = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const template = { name: 'promo', language: 'es', variables: ['{first_name}'] };
+      const off = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components: body, is_active: false }] });
+      await expect(
+        errorCode(asStore(() => off.service.estimate({ segment_id: 4, channel: 'whatsapp', template }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+
+      const on = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components: body, is_active: true }] });
+      const ok = await asStore(() => on.service.estimate({ segment_id: 4, channel: 'whatsapp', template }));
+      expect(ok.template_verified).toBe(true);
+    });
+
     it.each([
       ['a header variable', [{ type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}' }]],
       ['a dynamic link', [{ type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://x.co/{{1}}' }] }]],

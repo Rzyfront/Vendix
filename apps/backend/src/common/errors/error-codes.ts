@@ -28,6 +28,13 @@ export const ErrorCodes = {
   TEMPLATE_ASSIGNMENT_INVALID: { code: 'TEMPLATE_ASSIGNMENT_INVALID', httpStatus: 400, devMessage: 'La asignación de plantilla no es válida.' },
   // QUI-1199 · Catálogo único de variables de plantillas (impresión, correo, WhatsApp).
   TEMPLATE_VARIABLE_INVALID_001: { code: 'TEMPLATE_VARIABLE_INVALID_001', httpStatus: 422, devMessage: 'La plantilla usa variables que no existen. Revisa details.issues.' },
+  // QUI-1199 P5 · Configuración → Plantillas (uso, versiones, fábrica).
+  TEMPLATE_NOT_FOUND_001: { code: 'TEMPLATE_NOT_FOUND_001', httpStatus: 404, devMessage: 'No se encontró la plantilla.' },
+  TEMPLATE_IN_USE_001: { code: 'TEMPLATE_IN_USE_001', httpStatus: 409, devMessage: 'La plantilla está en uso y no se puede eliminar. Revisa details.uses.' },
+  TEMPLATE_VERSION_NOT_FOUND_001: { code: 'TEMPLATE_VERSION_NOT_FOUND_001', httpStatus: 404, devMessage: 'No se encontró esa versión de la plantilla.' },
+  TEMPLATE_FACTORY_UNAVAILABLE_001: { code: 'TEMPLATE_FACTORY_UNAVAILABLE_001', httpStatus: 409, devMessage: 'Esta plantilla todavía no tiene una versión original para restaurar.' },
+  TEMPLATE_ACTION_UNSUPPORTED_001: { code: 'TEMPLATE_ACTION_UNSUPPORTED_001', httpStatus: 400, devMessage: 'Esta acción no aplica a este tipo de plantilla.' },
+  PRINT_TEMPLATE_NOT_EDITABLE_001: { code: 'PRINT_TEMPLATE_NOT_EDITABLE_001', httpStatus: 403, devMessage: 'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.' },
   CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID: { code: 'CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID', httpStatus: 400, devMessage: 'La plantilla de correo elegida no existe o está inactiva.' },
 
 

@@ -8,6 +8,9 @@ import { MessagingService } from '../../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { sanitizeUploadFileName } from '../../../data-collection/utils/file-name.util';
 import { resolveCrmViewer } from '../shared/crm-access';
+import { TemplateVersionsService } from '../../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../../templates/core/templates-usage.service';
+import type { TemplateSaveOptions } from '../../../templates/core/templates.types';
 import {
   SaveWhatsappTemplateDto,
   WhatsappTemplatesQueryDto,
@@ -56,6 +59,7 @@ const TEMPLATE_SELECT = {
   header_media: true,
   rejection_reason: true,
   meta_template_id: true,
+  is_active: true,
   submitted_at: true,
   synced_at: true,
   created_at: true,
@@ -65,6 +69,12 @@ const TEMPLATE_SELECT = {
 type TemplateRecord = Prisma.crm_message_templatesGetPayload<{
   select: typeof TEMPLATE_SELECT;
 }>;
+
+/** Content of a WhatsApp template, as its versions store it (QUI-1199 D9). */
+export interface WhatsappTemplateSnapshot {
+  design: WaTemplateDesign;
+  variable_bindings: WaTemplateBindings;
+}
 
 /** Fields a draft save must get right; the rest is checked on submit. */
 const DRAFT_FIELDS = ['name', 'language', 'category', 'format', 'body.variables'];
@@ -124,6 +134,8 @@ export class WhatsappTemplatesService {
     private readonly graph: WhatsappTemplatesGraphClient,
     private readonly s3: S3Service,
     private readonly s3Path: S3PathHelper,
+    private readonly versions: TemplateVersionsService,
+    private readonly usage: TemplatesUsageService,
   ) {}
 
   async list(query: WhatsappTemplatesQueryDto) {
@@ -172,10 +184,16 @@ export class WhatsappTemplatesService {
       },
       select: TEMPLATE_SELECT,
     });
+    await this.versions.record({
+      channel: 'whatsapp',
+      ref: String(row.id),
+      after: this.snapshotOf(row),
+      label: 'Creada',
+    });
     return this.present(row);
   }
 
-  async update(id: number, dto: SaveWhatsappTemplateDto) {
+  async update(id: number, dto: SaveWhatsappTemplateDto, options: TemplateSaveOptions = {}) {
     const current = await this.findOrFail(id);
     this.assertEditable(current);
     const design = this.normalizeDesign(dto.design);
@@ -216,6 +234,14 @@ export class WhatsappTemplatesService {
       },
       select: TEMPLATE_SELECT,
     });
+    await this.versions.record({
+      channel: 'whatsapp',
+      ref: String(row.id),
+      before: this.snapshotOf(current),
+      after: this.snapshotOf(row),
+      source: options.source,
+      label: options.label,
+    });
     return this.present(row);
   }
 
@@ -251,7 +277,33 @@ export class WhatsappTemplatesService {
       },
       select: TEMPLATE_SELECT,
     });
+    await this.versions.record({
+      channel: 'whatsapp',
+      ref: String(row.id),
+      after: this.snapshotOf(row),
+      label: 'Duplicada',
+    });
     return this.present(row);
+  }
+
+  /**
+   * QUI-1199 (D8): an inactive template is not resolved by assignments nor
+   * campaigns. Any status can be switched (it is a Vendix flag, Meta does not
+   * see it); it never changes the content, so it is not a version.
+   */
+  async setActive(id: number, isActive: boolean) {
+    await this.findOrFail(id);
+    const row = await this.prisma.crm_message_templates.update({
+      where: { id },
+      data: { is_active: isActive },
+      select: TEMPLATE_SELECT,
+    });
+    return this.present(row);
+  }
+
+  /** Content as its versions store it; `restore` sends it back to `update`. */
+  async snapshot(id: number): Promise<WhatsappTemplateSnapshot> {
+    return this.snapshotOf(await this.findOrFail(id));
   }
 
   async submit(id: number) {
@@ -515,11 +567,22 @@ export class WhatsappTemplatesService {
         'Solo se pueden eliminar borradores que nunca se enviaron a Meta.',
       );
     }
+    // QUI-1199 (D7): never leave a flow or a campaign pointing at nothing.
+    const uses = await this.usage.whatsappUses([current]);
+    this.usage.assertNotInUse(uses.get(current.id));
     await this.prisma.crm_message_templates.delete({ where: { id } });
     return { id };
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /** Design (with its stored files, never signed URLs) and bindings. */
+  private snapshotOf(row: TemplateRecord): WhatsappTemplateSnapshot {
+    return {
+      design: this.withStoredMedia(fromWaTemplateComponents(row, row.components), row.header_media),
+      variable_bindings: normalizeWaTemplateBindings(row.variable_bindings),
+    };
+  }
 
   private async findOrFail(id: number): Promise<TemplateRecord> {
     const row = await this.prisma.crm_message_templates.findFirst({

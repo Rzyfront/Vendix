@@ -538,7 +538,14 @@ export class PrintGatewayService {
       where: {
         id: templateId,
         format_type: formatType,
-        OR: [{ is_system: true }, { organization_id: store.organization_id }],
+        // QUI-1199 (D5): a store template is only assignable by its store.
+        OR: [
+          { is_system: true },
+          {
+            organization_id: store.organization_id,
+            OR: [{ store_id: null }, { store_id: storeId }],
+          },
+        ],
       },
       select: { definition: true },
     });
