@@ -42,7 +42,7 @@ import { withFlowSamples } from './notification-flow-state';
           <iframe
             title="Vista previa del correo"
             sandbox=""
-            class="h-[520px] w-full rounded-[10px] border border-border bg-white"
+            class="h-96 w-full rounded-md border border-border bg-white"
             [srcdoc]="document()"
           ></iframe>
         </div>

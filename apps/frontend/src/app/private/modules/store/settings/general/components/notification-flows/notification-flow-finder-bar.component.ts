@@ -38,7 +38,7 @@ import { NotificationFlowAudience, NotificationFlowModule } from './notification
     <div class="flex flex-col gap-2">
       <div class="flex w-full items-center gap-2">
         <app-inputsearch
-          class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:max-w-md md:shadow-none"
+          class="flex-1 rounded-md shadow-sm md:max-w-md md:shadow-none"
           size="sm"
           placeholder="Buscar aviso: cancelación, proveedor, mesa..."
           ariaLabel="Buscar aviso por nombre, descripción o palabra clave"
@@ -47,7 +47,7 @@ import { NotificationFlowAudience, NotificationFlowModule } from './notification
           (searchChange)="setSearch($event)"
         />
         <app-options-dropdown
-          class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
+          class="rounded-md shadow-sm md:shadow-none"
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"
           title="Filtros"
