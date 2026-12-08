@@ -3,7 +3,9 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { EcommerceReservationsController } from './ecommerce-reservations.controller';
 import {
   GUEST_BOOKING_BUSY_MESSAGE,
+  GUEST_BOOKING_LOCK_ATTEMPTS,
   GUEST_BOOKING_LOCK_KEY,
+  GUEST_BOOKING_MAX_IN_FLIGHT,
   GuestBookingService,
 } from './guest-booking.service';
 
@@ -23,8 +25,11 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
   let reservations: { create: jest.Mock; hold: jest.Mock };
   let controller: EcommerceReservationsController;
   let settings: Record<string, unknown>;
-  let advisoryLocks: Map<string, Promise<void>>;
-  let lockTransactions: Array<{ $executeRaw: jest.Mock }>;
+  let heldLocks: Set<string>;
+  let lockTransactions: Array<{ $queryRaw: jest.Mock }>;
+  /** Lock transactions (pool connections) open right now, and the peak. */
+  let openTransactions: { now: number; peak: number };
+  let guestBooking: GuestBookingService;
 
   const rawBooking = {
     id: 70,
@@ -49,30 +54,34 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       bookings: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      // Like Postgres: `pg_advisory_xact_lock` waits for the holder's transaction to end.
+      // Like Postgres: `pg_try_advisory_xact_lock` answers at once (true/false) and
+      // the lock is released when the transaction that took it ends.
       $transaction: jest.fn(async (run: (tx: any) => Promise<unknown>) => {
         let release = () => {};
         const tx = {
-          $executeRaw: jest.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
-            if (!sql.join('?').includes('pg_advisory_xact_lock')) return 0;
+          $queryRaw: jest.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+            if (!sql.join('?').includes('pg_try_advisory_xact_lock')) return [];
             const key = values.join(':');
-            const previous = advisoryLocks.get(key) ?? Promise.resolve();
-            const held = new Promise<void>((resolve) => (release = resolve));
-            advisoryLocks.set(key, previous.then(() => held));
-            await previous;
-            return 1;
+            if (heldLocks.has(key)) return [{ locked: false }];
+            heldLocks.add(key);
+            release = () => heldLocks.delete(key);
+            return [{ locked: true }];
           }),
         };
         lockTransactions.push(tx);
+        openTransactions.now += 1;
+        openTransactions.peak = Math.max(openTransactions.peak, openTransactions.now);
         try {
           return await run(tx);
         } finally {
+          openTransactions.now -= 1;
           release();
         }
       }),
     };
-    advisoryLocks = new Map();
+    heldLocks = new Set();
     lockTransactions = [];
+    openTransactions = { now: 0, peak: 0 };
     customers = {
       resolveGuestCustomerForCheckout: jest
         .fn()
@@ -101,7 +110,7 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
         };
       }),
     };
-    const guestBooking = new GuestBookingService(globalPrisma, customers as any);
+    guestBooking = new GuestBookingService(globalPrisma, customers as any);
     controller = new EcommerceReservationsController(
       { prisma: {} } as any,
       reservations as any,
@@ -410,10 +419,11 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
       await controller.createBooking({ store_id: 5 }, guestDto());
 
       expect(lockTransactions).toHaveLength(1);
-      const [sql, ...values] = lockTransactions[0].$executeRaw.mock.calls.find((call: any[]) =>
-        (call[0] as string[]).join('?').includes('pg_advisory_xact_lock'),
+      const [sql, ...values] = lockTransactions[0].$queryRaw.mock.calls.find((call: any[]) =>
+        (call[0] as string[]).join('?').includes('pg_try_advisory_xact_lock'),
       )!;
-      expect((sql as string[]).join('?')).toContain('pg_advisory_xact_lock');
+      // Non-blocking: a busy lock never parks the request on a pool connection.
+      expect((sql as string[]).join('?')).toContain('pg_try_advisory_xact_lock');
       expect(values).toEqual([GUEST_BOOKING_LOCK_KEY, 5]);
     });
 
@@ -426,28 +436,88 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
       expect(globalPrisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it('si el lock no se obtiene a tiempo: 409 SERVICE_BOOKING_CONCURRENCY_001 sin reservar ni crear invitado', async () => {
-      globalPrisma.$transaction.mockImplementationOnce(async (run: (tx: any) => Promise<unknown>) =>
-        run({
-          $executeRaw: jest.fn(async (sql: TemplateStringsArray) => {
-            if (sql.join('?').includes('pg_advisory_xact_lock')) {
-              throw Object.assign(new Error('canceling statement due to lock timeout'), {
-                code: 'P2010',
-                meta: { code: '55P03' },
-              });
-            }
-            return 0;
-          }),
-        }),
-      );
+    it('si el lock sigue ocupado tras todos los intentos: 409 SERVICE_BOOKING_CONCURRENCY_001 sin reservar ni crear invitado', async () => {
+      heldLocks.add(`${GUEST_BOOKING_LOCK_KEY}:5`);
+      const waits: number[] = [];
+      jest.spyOn(guestBooking as any, 'pause').mockImplementation(async (ms: unknown) => {
+        // While waiting between attempts no lock transaction stays open.
+        expect(openTransactions.now).toBe(0);
+        waits.push(ms as number);
+      });
 
       const refused: any = await controller.createBooking({ store_id: 5 }, guestDto()).catch((e) => e);
       expect(refused).toMatchObject({ errorCode: 'SERVICE_BOOKING_CONCURRENCY_001', status: 409 });
       // The lock is per store, not per slot: the visitor is told to retry, not to pick another time.
       expect(refused.getResponse().message).toBe(GUEST_BOOKING_BUSY_MESSAGE);
       expect(refused.getResponse().message).not.toMatch(/horario/);
+      expect(globalPrisma.$transaction).toHaveBeenCalledTimes(GUEST_BOOKING_LOCK_ATTEMPTS);
+      expect(waits).toHaveLength(GUEST_BOOKING_LOCK_ATTEMPTS - 1);
+      // Bounded total wait (a few seconds), never the old 10 s per request.
+      expect(waits.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(6_000);
       expect(reservations.create).not.toHaveBeenCalled();
       expect(customers.resolveGuestCustomerForCheckout).not.toHaveBeenCalled();
+    });
+
+    it('muchos invitados nuevos a la vez en una tienda: la cola está acotada y nadie espera con una conexión tomada', async () => {
+      reservations.create = racingBooking();
+      jest.spyOn(guestBooking as any, 'pause').mockImplementation(() => new Promise((r) => setTimeout(r, 5)));
+      const total = GUEST_BOOKING_MAX_IN_FLIGHT + 6;
+      const requests = Array.from({ length: total }, (_, i) =>
+        guestDto({
+          start_time: `${String(8 + i).padStart(2, '0')}:00`,
+          guest: { name: `Invitado ${i}`, email: `inv${i}@mail.com`, phone: '300 000 0000' },
+        }),
+      );
+
+      const results = await Promise.allSettled(requests.map((dto) => controller.createBooking({ store_id: 5 }, dto)));
+
+      const busy = results.filter(
+        (r) => r.status === 'rejected' && (r.reason as any).errorCode === 'SERVICE_BOOKING_CONCURRENCY_001',
+      );
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(GUEST_BOOKING_MAX_IN_FLIGHT);
+      expect(busy).toHaveLength(total - GUEST_BOOKING_MAX_IN_FLIGHT);
+      expect(customers.resolveGuestCustomerForCheckout).toHaveBeenCalledTimes(GUEST_BOOKING_MAX_IN_FLIGHT);
+      // The refused guests never asked for a connection; at most the holder plus the
+      // waiters' instant attempts hold one at the same time.
+      expect(openTransactions.peak).toBeLessThanOrEqual(GUEST_BOOKING_MAX_IN_FLIGHT);
+
+      // The queue is released: the next guest books normally.
+      await expect(controller.createBooking({ store_id: 5 }, guestDto({ start_time: '20:00' }))).resolves.toBeDefined();
+    });
+
+    it('la cola es por tienda: otra tienda no recibe el 409 de una tienda llena', async () => {
+      let release!: () => void;
+      const blocked = new Promise<void>((resolve) => (release = resolve));
+      reservations.create = jest.fn(async (dto: any, options?: any) => {
+        dto.customer_id = await options.createCustomer();
+        await blocked;
+        return rawBooking;
+      });
+      // Waiters stay queued until the holder finishes.
+      jest.spyOn(guestBooking as any, 'pause').mockImplementation(() => blocked);
+      const full = Array.from({ length: GUEST_BOOKING_MAX_IN_FLIGHT }, () =>
+        controller.createBooking({ store_id: 5 }, guestDto()),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 5));
+
+      await expect(controller.createBooking({ store_id: 5 }, guestDto())).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_CONCURRENCY_001',
+      });
+      // The store is read synchronously when the lock is requested.
+      (RequestContextService.getContext as jest.Mock).mockReturnValueOnce({ store_id: 6 });
+      await expect(guestBooking.withNewGuestLock(async () => 'otra tienda')).resolves.toBe('otra tienda');
+
+      release();
+      const settled = await Promise.allSettled(full);
+      expect(settled.every((r) => r.status === 'fulfilled')).toBe(true);
+    });
+
+    it('un error que solo menciona "lock timeout" sin ser del lock no se disfraza de 409', async () => {
+      globalPrisma.$transaction.mockRejectedValueOnce(
+        Object.assign(new Error('canceling statement due to lock timeout'), { code: 'P2010' }),
+      );
+
+      await expect(controller.createBooking({ store_id: 5 }, guestDto())).rejects.toThrow('lock timeout');
     });
 
     it('sin conexión libre para abrir el lock a tiempo (P2028): el mismo 409, sin reservar ni crear invitado', async () => {
@@ -473,7 +543,7 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
 
     it('si la reserva ya quedó escrita y el cierre del lock falla, devuelve la reserva', async () => {
       globalPrisma.$transaction.mockImplementationOnce(async (run: (tx: any) => Promise<unknown>) => {
-        await run({ $executeRaw: jest.fn().mockResolvedValue(1) });
+        await run({ $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]) });
         throw new Error('Transaction already closed');
       });
 
