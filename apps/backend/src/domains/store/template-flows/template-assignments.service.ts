@@ -100,14 +100,13 @@ export class TemplateAssignmentsService {
     if (!scopeRef || scopeRef.length > 100 || !isValidScopeRef(input.scope, scopeRef)) {
       throw new VendixHttpException(ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID);
     }
-    const current = await db.template_assignments.findFirst({
-      where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
-    });
+    // `tx` comes from the unscoped base client: the store is always named
+    // explicitly, so a save never reads or touches another store's row.
+    const key = { store_id: storeId, scope: input.scope, scope_ref: scopeRef, channel: input.channel };
+    const current = await db.template_assignments.findFirst({ where: key });
 
     if (input.template_id === null) {
-      if (current) {
-        await db.template_assignments.delete({ where: { id: current.id } });
-      }
+      if (current) await db.template_assignments.deleteMany({ where: key });
       return null;
     }
 
@@ -116,7 +115,7 @@ export class TemplateAssignmentsService {
 
     const update = (id: number) =>
       db.template_assignments.update({
-        where: { id },
+        where: { id, store_id: storeId },
         data: { template_id: input.template_id!, enabled, updated_at: new Date() },
       });
     if (current) return update(current.id);
@@ -135,9 +134,7 @@ export class TemplateAssignmentsService {
       // Two saves at once (double click): the unique index keeps one row and
       // the loser updates it instead of answering 500.
       if (tx || (error as { code?: string })?.code !== 'P2002') throw error;
-      const winner = await this.prisma.template_assignments.findFirst({
-        where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
-      });
+      const winner = await this.prisma.template_assignments.findFirst({ where: key });
       if (!winner) throw error;
       return update(winner.id);
     }

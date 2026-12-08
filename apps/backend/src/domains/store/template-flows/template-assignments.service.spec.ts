@@ -18,6 +18,7 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 1, ...data })),
         update: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 1, ...data })),
         delete: jest.fn().mockResolvedValue({}),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
     globalPrisma = {
@@ -73,11 +74,13 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
     storePrisma.template_assignments.findFirst.mockResolvedValue({ id: 4, enabled: true });
     await service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'email', template_id: 9 });
     expect(storePrisma.template_assignments.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 4 }, data: expect.objectContaining({ enabled: true }) }),
+      expect.objectContaining({ where: { id: 4, store_id: 2 }, data: expect.objectContaining({ enabled: true }) }),
     );
 
     await service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'email', template_id: null });
-    expect(storePrisma.template_assignments.delete).toHaveBeenCalledWith({ where: { id: 4 } });
+    expect(storePrisma.template_assignments.deleteMany).toHaveBeenCalledWith({
+      where: { store_id: 2, scope: 'order_event', scope_ref: 'paid', channel: 'email' },
+    });
   });
 
   it.each([
@@ -109,7 +112,7 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
       .mockResolvedValueOnce({ id: 7, enabled: false });
     await service.upsert({ scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true });
     expect(storePrisma.template_assignments.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 7 }, data: expect.objectContaining({ enabled: true }) }),
+      expect.objectContaining({ where: { id: 7, store_id: 2 }, data: expect.objectContaining({ enabled: true }) }),
     );
   });
 
@@ -132,6 +135,87 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
     expect(tx.template_assignments.create).toHaveBeenCalledTimes(1);
     expect(storePrisma.template_assignments.create).not.toHaveBeenCalled();
     expect(storePrisma.template_assignments.update).not.toHaveBeenCalled();
+  });
+
+  // QUI-1196 r2 H1: the transaction client carries no store scope, so every
+  // lookup and write must name the store itself.
+  describe('inside an unscoped transaction', () => {
+    const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =>
+      Object.entries(where).every(([k, v]) => row[k] === v);
+    const unscopedTx = (rows: Record<string, unknown>[]) => ({
+      template_assignments: {
+        findFirst: jest.fn(({ where }) => Promise.resolve(rows.find((r) => matches(r, where)) ?? null)),
+        create: jest.fn(({ data }) => {
+          const row = { id: rows.length + 100, ...data };
+          rows.push(row);
+          return Promise.resolve(row);
+        }),
+        update: jest.fn(({ where, data }) => {
+          const row = rows.find((r) => matches(r, where));
+          if (!row) return Promise.reject({ code: 'P2025' });
+          Object.assign(row, data);
+          return Promise.resolve(row);
+        }),
+        deleteMany: jest.fn(({ where }) => {
+          const before = rows.length;
+          for (let i = rows.length - 1; i >= 0; i--) if (matches(rows[i], where)) rows.splice(i, 1);
+          return Promise.resolve({ count: before - rows.length });
+        }),
+        delete: jest.fn(({ where }) => {
+          const i = rows.findIndex((r) => matches(r, where));
+          if (i < 0) return Promise.reject({ code: 'P2025' });
+          return Promise.resolve(rows.splice(i, 1)[0]);
+        }),
+      },
+    });
+    const otherStore = () => ({
+      id: 1,
+      store_id: 5,
+      scope: 'order_event',
+      scope_ref: 'created',
+      channel: 'email',
+      template_id: 77,
+      enabled: true,
+    });
+
+    it('«Notificación por defecto» never deletes the assignment of another store', async () => {
+      const rows: Record<string, unknown>[] = [otherStore()];
+      const tx = unscopedTx(rows);
+      await service.upsert(
+        { scope: 'order_event', scope_ref: 'created', channel: 'email', template_id: null },
+        tx as never,
+      );
+      expect(rows).toEqual([otherStore()]);
+    });
+
+    it('choosing a template creates the row of this store and leaves the other store as it was', async () => {
+      const rows: Record<string, unknown>[] = [otherStore()];
+      const tx = unscopedTx(rows);
+      const saved = await service.upsert(
+        { scope: 'order_event', scope_ref: 'created', channel: 'email', template_id: 9, enabled: true },
+        tx as never,
+      );
+      expect(rows[0]).toEqual(otherStore());
+      expect(saved).toEqual(expect.objectContaining({ store_id: 2, template_id: 9, enabled: true }));
+      expect(rows).toHaveLength(2);
+    });
+
+    it('updates and removes only the row of this store', async () => {
+      const own = { ...otherStore(), id: 2, store_id: 2, template_id: 8, enabled: false };
+      const rows: Record<string, unknown>[] = [otherStore(), own];
+      const tx = unscopedTx(rows);
+      const saved = await service.upsert(
+        { scope: 'order_event', scope_ref: 'created', channel: 'email', template_id: 9 },
+        tx as never,
+      );
+      expect(saved).toEqual(expect.objectContaining({ id: 2, store_id: 2, template_id: 9 }));
+      expect(rows[0]).toEqual(otherStore());
+      await service.upsert(
+        { scope: 'order_event', scope_ref: 'created', channel: 'email', template_id: null },
+        tx as never,
+      );
+      expect(rows).toEqual([otherStore()]);
+    });
   });
 
   it('rejects an empty scope_ref', async () => {

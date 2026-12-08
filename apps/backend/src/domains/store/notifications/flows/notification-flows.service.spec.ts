@@ -85,7 +85,10 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       },
       roles: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    // The interactive transaction hands the same scoped delegates to the callback.
+    // The real interactive transaction hands the UNSCOPED base client: every
+    // write inside it names `store_id` itself (asserted below) and the
+    // template assignment is covered with an unscoped `tx` in
+    // `template-assignments.service.spec.ts` (QUI-1196 r2 H1).
     tx = storePrisma;
     Object.assign(storePrisma, {
       $transaction: jest.fn(async (fn: (client: unknown) => unknown) => fn(tx)),
