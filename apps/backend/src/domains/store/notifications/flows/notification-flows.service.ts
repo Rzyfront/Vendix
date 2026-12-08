@@ -549,30 +549,64 @@ export class NotificationFlowsService {
     store_id: number,
     flow: NotificationFlowDefinition,
   ): Promise<OverrideChanges> {
-    const binding = flow.audience === 'customer' ? notificationFlowTemplateScope(flow) : null;
-    if (!flow.channels.whatsapp || !binding) return {};
-    const [assignment, override] = await Promise.all([
-      this.currentAssignment(binding, 'whatsapp'),
-      this.prisma.store_notification_flows.findFirst({
-        where: { flow_key: flow.key },
-        select: { whatsapp_enabled: true, needs_attention: true },
+    return (await this.attentionChecker(store_id, [flow]))(flow);
+  }
+
+  /**
+   * Reads once what «Requiere atención» needs for these flows (their WhatsApp
+   * assignments and rows, the number, the templates) and answers per flow
+   * from memory: a group action does not query per flow (r5 H10).
+   */
+  private async attentionChecker(
+    store_id: number,
+    flows: readonly NotificationFlowDefinition[],
+  ): Promise<(flow: NotificationFlowDefinition) => OverrideChanges> {
+    const bound = flows.flatMap((flow) => {
+      const binding = flow.audience === 'customer' ? notificationFlowTemplateScope(flow) : null;
+      return flow.channels.whatsapp && binding ? [{ flow, binding }] : [];
+    });
+    if (!bound.length) return () => ({});
+    const [assignments, overrides, channel] = await Promise.all([
+      this.prisma.template_assignments.findMany({
+        where: {
+          channel: 'whatsapp',
+          OR: bound.map(({ binding }) => ({ scope: binding.scope, scope_ref: binding.scope_ref })),
+        },
+        select: { scope: true, scope_ref: true, template_id: true, enabled: true },
       }),
-    ]);
-    if (!assignment?.enabled || override?.whatsapp_enabled === false || override?.needs_attention) return {};
-    const [channel, template] = await Promise.all([
+      this.prisma.store_notification_flows.findMany({
+        where: { flow_key: { in: bound.map(({ flow }) => flow.key) } },
+        select: { flow_key: true, whatsapp_enabled: true, needs_attention: true },
+      }),
       this.prisma.social_channels.findFirst({
         where: connectedWhatsappChannelWhere(store_id),
         select: { id: true },
       }),
-      this.prisma.crm_message_templates.findFirst({
-        where: { id: assignment.template_id },
-        select: { status: true, components: true, variable_bindings: true },
-      }),
     ]);
-    const problem = waFlowProblem(flow, !!channel, template, override?.whatsapp_enabled === true);
-    return problem
-      ? { needs_attention: true, attention_reason: problem, attention_since: new Date() }
-      : {};
+    const assignmentOf = new Map(assignments.map((row) => [`${row.scope}:${row.scope_ref}`, row]));
+    const overrideOf = new Map(overrides.map((row) => [row.flow_key, row]));
+    const template_ids = [...new Set(assignments.filter((row) => row.enabled).map((row) => row.template_id))];
+    const templates = template_ids.length
+      ? await this.prisma.crm_message_templates.findMany({
+          where: { id: { in: template_ids } },
+          select: { id: true, status: true, components: true, variable_bindings: true },
+        })
+      : [];
+    const templateOf = new Map(templates.map((row) => [row.id, row]));
+    const bindingOf = new Map(bound.map(({ flow, binding }) => [flow.key, binding]));
+
+    return (flow) => {
+      const binding = bindingOf.get(flow.key);
+      if (!binding) return {};
+      const assignment = assignmentOf.get(`${binding.scope}:${binding.scope_ref}`);
+      const override = overrideOf.get(flow.key);
+      if (!assignment?.enabled || override?.whatsapp_enabled === false || override?.needs_attention) return {};
+      const template = templateOf.get(assignment.template_id) ?? null;
+      const problem = waFlowProblem(flow, !!channel, template, override?.whatsapp_enabled === true);
+      return problem
+        ? { needs_attention: true, attention_reason: problem, attention_since: new Date() }
+        : {};
+    };
   }
 
   async bulk(dto: BulkUpdateNotificationFlowsDto): Promise<NotificationFlowsBulkResult> {
@@ -592,16 +626,21 @@ export class NotificationFlowsService {
     const settings: SettingWrites = {};
     const pending: { flow_key: string; changes: OverrideChanges }[] = [];
     const only = dto.flow_keys ? new Set(dto.flow_keys) : null;
-    for (const flow of NOTIFICATION_FLOWS) {
-      if (flow.audience !== dto.audience || flow.module !== dto.module) continue;
-      // The screen sends the flows it shows: hidden modules keep their config (r4 H6).
-      if (only && !only.has(flow.key)) continue;
+    const group = NOTIFICATION_FLOWS.filter(
+      (flow) =>
+        flow.audience === dto.audience &&
+        flow.module === dto.module &&
+        // The screen sends the flows it shows: hidden modules keep their config (r4 H6).
+        (!only || only.has(flow.key)),
+    );
+    const attention = patch.enabled ? await this.attentionChecker(store_id, group) : () => ({});
+    for (const flow of group) {
       const changes: OverrideChanges = {};
       const writes: SettingWrites = {};
       // A group action never switches off what a single change could not.
       if (patch.enabled !== undefined && (patch.enabled || !flow.lock)) {
         this.applyEnabled(flow, patch.enabled, changes, writes, false);
-        if (patch.enabled) Object.assign(changes, await this.attentionOnEnable(store_id, flow));
+        if (patch.enabled) Object.assign(changes, attention(flow));
       }
       if (patch.in_app !== undefined && flow.channels.in_app && (patch.in_app || !flow.lock)) {
         changes.in_app = patch.in_app;

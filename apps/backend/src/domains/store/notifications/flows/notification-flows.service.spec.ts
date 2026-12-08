@@ -622,6 +622,27 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       describe('al encender el aviso', () => {
         const upserted = () => storePrisma.store_notification_flows.upsert.mock.calls[0]?.[0]?.create;
 
+        // r5 H10: the check reads assignments, rows and templates in one query
+        // each (findMany); these cases keep describing them with findFirst.
+        beforeEach(() => {
+          const rowsOf = storePrisma.store_notification_flows.findMany.getMockImplementation();
+          storePrisma.template_assignments.findMany.mockImplementation(async (args: any) => {
+            if (!args?.where?.OR) return [];
+            const row = await storePrisma.template_assignments.findFirst();
+            return row ? [{ ...scope(), ...row }] : [];
+          });
+          storePrisma.crm_message_templates.findMany.mockImplementation(async (args: any) => {
+            if (!args?.where?.id?.in) return [];
+            const row = await storePrisma.crm_message_templates.findFirst();
+            return row ? [{ ...row, id: 30 }] : [];
+          });
+          storePrisma.store_notification_flows.findMany.mockImplementation(async (args: any) => {
+            if (!args?.where?.flow_key?.in) return rowsOf?.(args);
+            const row = await storePrisma.store_notification_flows.findFirst();
+            return row ? [{ flow_key: WA_FLOW.key, ...row }] : [];
+          });
+        });
+
         it('con la plantilla ya no aprobada queda en «Requiere atención» con ese motivo', async () => {
           storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
           storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status: 'REJECTED' });
@@ -681,6 +702,17 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
               args.where.store_id_flow_key.flow_key === WA_FLOW.key,
           );
           expect(call?.[0].create).toMatchObject({ needs_attention: true, attention_reason: 'template_not_approved' });
+        });
+
+        it('la acción por grupo lee una vez para todo el grupo, no por aviso (r5 H10)', async () => {
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          await service.bulk({ audience: 'customer', module: WA_FLOW.module, patch: { enabled: true } });
+          const attentionReads = storePrisma.template_assignments.findMany.mock.calls.filter(
+            ([args]: [{ where?: { OR?: unknown } }]) => args?.where?.OR,
+          );
+          expect(attentionReads).toHaveLength(1);
+          expect(storePrisma.social_channels.findFirst).toHaveBeenCalledTimes(1);
+          expect(storePrisma.crm_message_templates.findFirst).toHaveBeenCalledTimes(1);
         });
       });
 
