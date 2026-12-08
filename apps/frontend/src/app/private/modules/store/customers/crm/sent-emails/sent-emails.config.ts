@@ -17,6 +17,9 @@ import {
 
 export const SENT_EMAILS_PAGE_SIZE = 25;
 
+/** Deepest page the API accepts (`MAX_EMAIL_PAGE` in `crm-emails.dto.ts`, r8 H3). */
+export const SENT_EMAILS_MAX_PAGE = 1000;
+
 /** Rows one export may hold (`MAX_EXPORT_ROWS` of the API, r6 H13). */
 export const SENT_EMAILS_EXPORT_MAX = 10_000;
 

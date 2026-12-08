@@ -70,6 +70,7 @@ import { CrmInboxFiltersState } from '../inbox/crm-inbox-filters.state';
 import {
   SENT_EMAILS_EXPORT_MAX,
   SENT_EMAILS_FILTERS,
+  SENT_EMAILS_MAX_PAGE,
   SENT_EMAILS_PAGE_SIZE,
   SENT_EMAILS_STATS_ERROR_TEXT,
   buildSentEmailsCardConfig,
@@ -79,7 +80,7 @@ import {
   sentEmailsOpenedHint,
 } from './sent-emails.config';
 
-export { SENT_EMAILS_EXPORT_MAX };
+export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
 
 /**
  * Clientes → Bandeja → «Correos enviados» (QUI-1198, plan S11): every email
@@ -303,6 +304,15 @@ export { SENT_EMAILS_EXPORT_MAX };
               (pageChange)="onPage($event)"
             ></app-pagination>
           }
+          @if (pagesCapped()) {
+            <p
+              class="mt-2 text-center text-xs text-text-secondary"
+              role="note"
+              data-testid="sent-emails-pages-cap"
+            >
+              Se muestran hasta las primeras 1.000 páginas. Usa los filtros o el rango de fechas para ver correos anteriores.
+            </p>
+          }
         }
       </div>
     </app-card>
@@ -368,6 +378,8 @@ export class SentEmailsComponent {
   protected readonly total = signal(0);
   protected readonly page = signal(1);
   protected readonly totalPages = signal(1);
+  /** True when the store has more pages than the API accepts (`SENT_EMAILS_MAX_PAGE`, r8 H3). */
+  protected readonly pagesCapped = signal(false);
   protected readonly loading = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly stats = signal<CrmEmailStats | null>(null);
@@ -557,7 +569,8 @@ export class SentEmailsComponent {
   }
 
   protected onPage(page: number): void {
-    this.page.set(page);
+    const clamped = Math.min(Math.max(Math.trunc(page), 1), SENT_EMAILS_MAX_PAGE);
+    this.page.set(clamped);
     void this.loadList();
   }
 
@@ -603,10 +616,12 @@ export class SentEmailsComponent {
       if (seq !== this.listSeq) return;
       this.emails.set(result.data);
       this.total.set(result.total);
-      this.totalPages.set(Math.max(result.totalPages, 1));
+      this.pagesCapped.set(result.totalPages > SENT_EMAILS_MAX_PAGE);
+      this.totalPages.set(Math.min(Math.max(result.totalPages, 1), SENT_EMAILS_MAX_PAGE));
     } catch (error) {
       if (seq !== this.listSeq) return;
       this.emails.set([]);
+      this.pagesCapped.set(false);
       this.error.set(parseApiError(error).userMessage);
     } finally {
       if (seq === this.listSeq) this.loading.set(false);

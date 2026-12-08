@@ -13,7 +13,11 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { CrmEmailsService } from '../inbox/crm-emails.service';
 import { CustomersService } from '../../services/customers.service';
 import { CrmEmailListItem, CrmEmailStats, CrmEmailsPage } from '../inbox/crm-inbox.interface';
-import { SENT_EMAILS_EXPORT_MAX, SentEmailsComponent } from './sent-emails.component';
+import {
+  SENT_EMAILS_EXPORT_MAX,
+  SENT_EMAILS_MAX_PAGE,
+  SentEmailsComponent,
+} from './sent-emails.component';
 
 /** QUI-1198 r2 H7: «Correos enviados» empty, error and export states. */
 describe('SentEmailsComponent', () => {
@@ -367,5 +371,31 @@ describe('SentEmailsComponent', () => {
     });
     await settle(fixture);
     expect(cards(host)[3].smallText).toBe('No se mide en este origen');
+  });
+
+  it('r8 H3: caps pagination at 1000 pages, explains how to narrow filters and never asks past page 1000', async () => {
+    const { fixture, host, emails } = await setup(
+      of({ data: [item], total: 37_500, page: 1, totalPages: 1500 }),
+    );
+    const pagination = host.querySelector('app-pagination') as HTMLElement & {
+      totalPages: number;
+    };
+    expect(pagination.totalPages).toBe(SENT_EMAILS_MAX_PAGE);
+    const cap = host.querySelector('[data-testid="sent-emails-pages-cap"]') as HTMLElement;
+    expect(cap).not.toBeNull();
+    expect(cap.textContent).toContain('1.000');
+
+    actions(fixture).onPage(1500);
+    await settle(fixture);
+    expect(emails.list.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ page: SENT_EMAILS_MAX_PAGE }),
+    );
+  });
+
+  it('r8 H3: within 1000 pages no page cap notice is shown', async () => {
+    const { host } = await setup(
+      of({ data: [item], total: 500, page: 1, totalPages: 20 }),
+    );
+    expect(host.querySelector('[data-testid="sent-emails-pages-cap"]')).toBeNull();
   });
 });
