@@ -3,6 +3,10 @@
  * índice CONCURRENTLY de la Bandeja quedó INVALID por una construcción
  * interrumpida: el reintento con IF NOT EXISTS lo saltaría en silencio.
  */
+// A module (not a global script): its `gate` must not clash with the other
+// gate spec's top-level constant.
+export {};
+
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const gate = require('../../../prisma/assert-schema-columns.js') as {
   findInvalidIndexes: (
