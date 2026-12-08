@@ -20,6 +20,10 @@ import { PaymentNoticeRawService } from './services/payment-notice-raw.service';
 import { PaymentAssistantSettingsService } from './services/payment-assistant-settings.service';
 import { PaymentCenterController } from './controllers/payment-center.controller';
 import { PaymentCenterActionsController } from './controllers/payment-center-actions.controller';
+import { PaymentCenterRevertController } from './controllers/payment-center-revert.controller';
+import { PaymentValidationRevertService } from './services/payment-validation-revert.service';
+import { PaymentCenterLookupController } from './controllers/payment-center-lookup.controller';
+import { PaymentCenterLookupService } from './services/payment-center-lookup.service';
 
 /**
  * QUI-1197 — módulo Pagos + asistente de validación de pagos.
@@ -33,7 +37,12 @@ import { PaymentCenterActionsController } from './controllers/payment-center-act
  */
 @Module({
   imports: [PrismaModule, ResponseModule, S3Module, OrderFlowModule, PaymentRequestsModule],
-  controllers: [PaymentCenterController, PaymentCenterActionsController],
+  controllers: [
+    PaymentCenterController,
+    PaymentCenterActionsController,
+    PaymentCenterRevertController,
+    PaymentCenterLookupController,
+  ],
   providers: [
     EncryptionService,
     EmailSignatureVerifierService,
@@ -41,6 +50,8 @@ import { PaymentCenterActionsController } from './controllers/payment-center-act
     { provide: PAYMENT_NOTICE_RECEIVER, useExisting: PaymentNoticeReceiverService },
     PaymentMatchingService,
     PaymentValidationActionsService,
+    PaymentValidationRevertService,
+    PaymentCenterLookupService,
     PaymentCenterQueryService,
     PaymentNoticesQueryService,
     PaymentNoticeRawService,
