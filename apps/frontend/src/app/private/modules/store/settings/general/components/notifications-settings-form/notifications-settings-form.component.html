@@ -129,15 +129,16 @@
     <!-- Sonido de notificaciones -->
     <div>
       <h4 class="section-kicker">
-        <app-icon name="zap" [size]="13"></app-icon>
+        <app-icon name="volume-2" [size]="13"></app-icon>
         <span>Sonido de notificaciones</span>
-        <app-badge variant="info" size="xs" badgeStyle="outline">
-          Sólo para tu usuario
+        <app-badge variant="warning" size="xs" badgeStyle="outline">
+          Para toda la tienda
         </app-badge>
       </h4>
       <p class="section-hint">
-        Reproduce un sonido cuando llega una notificación mientras tienes la app
-        abierta. Útil en el mostrador; molesto en una oficina compartida.
+        Suena cuando llega un aviso mientras la app está abierta. El sonido por
+        defecto es el de los avisos que no tienen uno propio; cada aviso puede
+        elegir el suyo en Configuración, Notificaciones.
       </p>
 
       <div class="space-y-4">
@@ -152,7 +153,7 @@
           <div class="flex gap-2 items-end">
             <div class="flex-1">
               <app-selector
-                label="Sonido seleccionado"
+                label="Sonido por defecto"
                 placeholder="— Sin sonido —"
                 size="md"
                 [options]="soundOptions()"
@@ -211,147 +212,13 @@
         </app-badge>
       </h4>
       <p class="section-hint">
-        A diferencia de lo anterior, esto define la política de
-        <strong>la tienda entera</strong> y se aplica al presionar
-        <strong>Guardar</strong>: qué canales externos quedan habilitados y a qué
-        dirección o número van dirigidas las alertas.
+        Esto define la política de <strong>la tienda entera</strong> y se aplica
+        al presionar <strong>Guardar</strong>.
       </p>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <app-setting-toggle [formControl]="emailEnabledControl" label="Correos de avisos al personal"
-          description="Si lo apagas, nadie de la tienda recibe avisos por correo aunque los haya encendido en Mis notificaciones."
+          description="Si lo apagas, nadie de la tienda recibe avisos por correo, aunque el aviso o la persona lo tengan encendido."
           (changed)="onFieldChange()"></app-setting-toggle>
-        <app-setting-toggle [formControl]="smsEnabledControl" label="Notificaciones por SMS"
-          description="Habilita el mensaje de texto como canal y muestra los campos de teléfono de destino."
-          (changed)="onFieldChange()"></app-setting-toggle>
-      </div>
-    </div>
-
-    <!-- Alert Subscriptions -->
-    <div>
-      <h4 class="section-kicker">
-        <app-icon name="alert-circle" [size]="13"></app-icon>
-        <span>Alertas de Eventos</span>
-        <app-badge variant="warning" size="xs" badgeStyle="outline">
-          Para toda la tienda
-        </app-badge>
-      </h4>
-      <p class="section-hint">
-        Define a dónde se dirigen las alertas operativas de la tienda. Los campos
-        de destino aparecen sólo cuando el canal correspondiente está habilitado
-        arriba.
-      </p>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <!-- Stock Alerts -->
-        <div class="space-y-3">
-          <app-setting-toggle [formControl]="lowStockAlertsControl" label="Stock Bajo"
-            description="Avisa cuando un producto cae por debajo del mínimo definido en Inventario."
-            (changed)="onFieldChange()"></app-setting-toggle>
-          @if (lowStockAlertsControl.value) {
-          <div class="space-y-3 animate-slideDown pl-3 border-l-2 border-orange-100 ml-1">
-            @if (emailEnabledControl.value) {
-            <app-input [formControl]="lowStockAlertsEmailControl" type="email" label="Email de Alerta"
-              placeholder="alerts@store.com" (inputChange)="onFieldChange()" size="sm"></app-input>
-            }
-            @if (smsEnabledControl.value) {
-            <app-input [formControl]="lowStockAlertsPhoneControl" type="tel" label="Teléfono de Alerta"
-              placeholder="+57..." (inputChange)="onFieldChange()" size="sm"></app-input>
-            }
-            @if (!emailEnabledControl.value && !smsEnabledControl.value) {
-            <p class="field-hint">
-              Habilita Email o SMS en «Canales de la tienda» para indicar a dónde
-              enviar esta alerta.
-            </p>
-            }
-          </div>
-          }
-        </div>
-        <!-- Order Alerts -->
-        <div class="space-y-3">
-          <app-setting-toggle [formControl]="newOrderAlertsControl" label="Nuevos Pedidos"
-            description="Avisa cada vez que entra una venta nueva, del POS o de la tienda pública."
-            (changed)="onFieldChange()"></app-setting-toggle>
-          @if (newOrderAlertsControl.value) {
-          <div class="space-y-3 animate-slideDown pl-3 border-l-2 border-blue-100 ml-1">
-            @if (emailEnabledControl.value) {
-            <app-input [formControl]="newOrderAlertsEmailControl" type="email" label="Email de Notificación"
-              placeholder="orders@store.com" (inputChange)="onFieldChange()" size="sm"></app-input>
-            }
-            @if (smsEnabledControl.value) {
-            <app-input [formControl]="newOrderAlertsPhoneControl" type="tel" label="Teléfono de Notificación"
-              placeholder="+57..." (inputChange)="onFieldChange()" size="sm"></app-input>
-            }
-            @if (!emailEnabledControl.value && !smsEnabledControl.value) {
-            <p class="field-hint">
-              Habilita Email o SMS en «Canales de la tienda» para indicar a dónde
-              enviar esta alerta.
-            </p>
-            }
-          </div>
-          }
-        </div>
-      </div>
-      <p class="field-hint mt-3">
-        El teléfono admite dígitos, espacios, paréntesis, guiones y el signo
-        <strong>+</strong>. Incluye el indicativo del país (por ejemplo
-        <strong>+57</strong>) para que el número quede completo.
-      </p>
-    </div>
-
-    <!-- Vencimientos de Cuentas por Pagar -->
-    <div>
-      <h4 class="section-kicker">
-        <app-icon name="calendar-clock" [size]="13"></app-icon>
-        <span>Vencimientos de Cuentas por Pagar</span>
-        <app-badge variant="warning" size="xs" badgeStyle="outline">
-          Para toda la tienda
-        </app-badge>
-      </h4>
-      <p class="section-hint">
-        Con cuántos días de anticipación se avisa que una cuota a un proveedor
-        está por vencer. El aviso de la cuota <strong>ya vencida</strong> se
-        sigue enviando siempre, sin importar este valor.
-      </p>
-      <div class="max-w-sm">
-        <app-input
-          [formControl]="apDueSoonDaysControl"
-          type="number"
-          label="Aviso de vencimiento CxP (días antes)"
-          [min]="0"
-          [max]="30"
-          helperText="Anticipación del aviso de pago a proveedor por vencer"
-          (inputChange)="onFieldChange()"
-        ></app-input>
-      </div>
-    </div>
-
-    <!-- Tareas del CRM -->
-    <div>
-      <h4 class="section-kicker">
-        <app-icon name="calendar-clock" [size]="13"></app-icon>
-        <span>Tareas del CRM</span>
-        <app-badge variant="warning" size="xs" badgeStyle="outline">
-          Para toda la tienda
-        </app-badge>
-      </h4>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <app-input
-          [formControl]="taskDueSoonMinutesControl"
-          type="number"
-          label="Aviso de tarea por vencer"
-          [min]="5"
-          [max]="1440"
-          helperText="Minutos antes del vencimiento en que se avisa al responsable y a los apoyos"
-          (inputChange)="onFieldChange()"
-        ></app-input>
-        <app-input
-          [formControl]="dailyDigestHourControl"
-          type="number"
-          label="Hora del resumen diario de tareas"
-          [min]="0"
-          [max]="23"
-          helperText="Hora de la tienda (0-23) en que sale el correo con las tareas que vencen ese día"
-          (inputChange)="onFieldChange()"
-        ></app-input>
       </div>
     </div>
   </div>

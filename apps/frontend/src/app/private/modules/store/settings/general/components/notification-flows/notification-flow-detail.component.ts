@@ -1,0 +1,340 @@
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+
+import {
+  AlertBannerComponent,
+  BadgeComponent,
+  ButtonComponent,
+  IconComponent,
+  InputComponent,
+  MultiSelectorComponent,
+  SelectorComponent,
+  ToggleComponent,
+} from '../../../../../../../shared/components/index';
+import { SelectorOption } from '../../../../../../../shared/components/selector/selector.component';
+import { MultiSelectorOption } from '../../../../../../../shared/components/multi-selector/multi-selector.component';
+import { StoreUserMultiSelectComponent } from '../../../../../../../shared/components/store-user-multi-select/store-user-multi-select.component';
+import { NotificationSoundCatalogItem } from '../../../../../../../core/services/notification-sounds-catalog.service';
+import { NotificationSoundPlayerService } from '../../../../../../../core/services/notification-sound-player.service';
+import {
+  WA_TEMPLATE_STATUS_LABEL,
+  normalizeWaTemplateBindings,
+  waTemplateBindingTokens,
+} from '../../../../../../../shared/constants/whatsapp-templates';
+import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
+import { NotificationFlowEmailPreviewComponent } from './notification-flow-email-preview.component';
+import {
+  FLOW_SOUND_DEFAULT,
+  FLOW_SOUND_NONE,
+  NotificationFlow,
+  NotificationFlowPatch,
+  NotificationFlowTestChannel,
+} from './notification-flows.interface';
+
+export interface FlowTemplateOption {
+  id: number;
+  name: string;
+}
+
+export interface FlowRoleOption {
+  id: number;
+  name: string;
+}
+
+/** «Notificación por defecto de Vendix» in the email template selector. */
+const DEFAULT_EMAIL = 0;
+/** «Sin plantilla» in the WhatsApp template selector. */
+const NO_TEMPLATE = 0;
+
+const ATTENTION_TEXT: Record<string, string> = {
+  whatsapp_disconnected: 'Se desconectó el número de WhatsApp de la tienda.',
+  template_not_approved: 'La plantilla de WhatsApp dejó de estar aprobada.',
+  template_missing_variables: 'La plantilla de WhatsApp tiene variables sin asignar.',
+};
+
+/**
+ * QUI-1196 · Detailed configuration of one flow (ticket §2 and §4): bell,
+ * sound, email with its template, recipients, params, WhatsApp and test.
+ * Every change goes up as a `patch`; the parent saves it and gives back the
+ * flow as the server left it.
+ */
+@Component({
+  selector: 'app-notification-flow-detail',
+  standalone: true,
+  imports: [
+    FormsModule,
+    RouterLink,
+    AlertBannerComponent,
+    BadgeComponent,
+    ButtonComponent,
+    IconComponent,
+    InputComponent,
+    MultiSelectorComponent,
+    SelectorComponent,
+    ToggleComponent,
+    StoreUserMultiSelectComponent,
+    NotificationFlowEmailPreviewComponent,
+  ],
+  templateUrl: './notification-flow-detail.component.html',
+})
+export class NotificationFlowDetailComponent {
+  private readonly soundPlayer = inject(NotificationSoundPlayerService);
+
+  readonly flow = input.required<NotificationFlow>();
+  readonly busy = input(false);
+  readonly whatsappConnected = input(false);
+  readonly sounds = input<NotificationSoundCatalogItem[]>([]);
+  readonly defaultSoundId = input<string | null>(null);
+  readonly soundVolume = input(70);
+  readonly soundsMuted = input(false);
+  readonly emailTemplates = input<FlowTemplateOption[]>([]);
+  readonly whatsappTemplates = input<WaTemplateRow[]>([]);
+  readonly roles = input<FlowRoleOption[]>([]);
+
+  readonly patch = output<NotificationFlowPatch>();
+  readonly test = output<NotificationFlowTestChannel>();
+
+  readonly previewOpen = signal(false);
+
+  // ── Drafts saved with their own button (several clicks make one change) ──
+  readonly roleDraft = signal<number[]>([]);
+  readonly userDraft = signal<number[]>([]);
+  readonly paramDraft = signal<Record<string, number>>({});
+
+  constructor() {
+    // Every new version of the flow from the server resets the drafts.
+    effect(() => {
+      const flow = this.flow();
+      this.roleDraft.set([...(flow.recipients?.role_ids ?? [])]);
+      this.userDraft.set([...(flow.recipients?.user_ids ?? [])]);
+      this.paramDraft.set(Object.fromEntries(flow.params.map((p) => [p.key, p.value])));
+    });
+  }
+
+  readonly isAdmin = computed(() => this.flow().audience === 'admin');
+  readonly locked = computed(() => this.flow().lock !== null);
+  readonly takesSound = computed(() => this.isAdmin() && this.flow().channels.in_app);
+  /** Customer notices with a lock always go out by email (S1.13). */
+  readonly emailLocked = computed(() => this.locked() && !this.isAdmin());
+
+  // ── Sound ──
+  readonly soundOptions = computed<SelectorOption[]>(() => {
+    const fallback = this.sounds().find((s) => s.id === this.defaultSoundId());
+    return [
+      {
+        value: FLOW_SOUND_DEFAULT,
+        label: fallback
+          ? `Sonido por defecto (${fallback.name})`
+          : 'Sonido por defecto (la tienda no tiene sonido)',
+      },
+      { value: FLOW_SOUND_NONE, label: 'Sin sonido' },
+      ...this.sounds().map((s) => ({ value: s.id, label: s.name })),
+    ];
+  });
+
+  /** Catalog sound that would play, or `null` when the notice is silent. */
+  readonly effectiveSound = computed<NotificationSoundCatalogItem | null>(() => {
+    const sound = this.flow().sound;
+    if (sound === FLOW_SOUND_NONE) return null;
+    const id = sound === FLOW_SOUND_DEFAULT ? this.defaultSoundId() : sound;
+    return this.sounds().find((s) => s.id === id) ?? null;
+  });
+
+  // ── Email ──
+  readonly emailTemplateValue = computed<number>(() => {
+    const template = this.flow().email_template;
+    return template?.enabled ? template.template_id : DEFAULT_EMAIL;
+  });
+
+  readonly emailTemplateOptions = computed<SelectorOption[]>(() => [
+    { value: DEFAULT_EMAIL, label: 'Notificación por defecto de Vendix' },
+    ...this.emailTemplates().map((t) => ({ value: t.id, label: t.name })),
+  ]);
+
+  /** Variables every template of this notice must use, with their label. */
+  readonly requiredVariables = computed(() => {
+    const flow = this.flow();
+    return flow.required_tokens.map(
+      (token) => flow.variables.find((v) => v.token === token) ?? { token, label: token, sample: '' },
+    );
+  });
+
+  readonly canTestEmail = computed(() => {
+    const flow = this.flow();
+    if (!flow.channels.email || !flow.templates) return false;
+    // A customer default email is built by each module with real data: only a template can be tested.
+    return this.isAdmin() || this.emailTemplateValue() !== DEFAULT_EMAIL;
+  });
+
+  // ── Recipients ──
+  readonly roleOptions = computed<MultiSelectorOption[]>(() =>
+    this.roles().map((role) => ({ value: role.id, label: role.name })),
+  );
+
+  readonly recipientsDirty = computed(() => {
+    const saved = this.flow().recipients;
+    return (
+      !sameIds(this.roleDraft(), saved?.role_ids ?? []) ||
+      !sameIds(this.userDraft(), saved?.user_ids ?? [])
+    );
+  });
+
+  readonly recipientsText = computed(() => {
+    const flow = this.flow();
+    if (flow.delivery === 'broadcast') {
+      return 'Sin elegir roles ni personas, lo recibe todo el personal de la tienda, como hasta hoy.';
+    }
+    return 'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). No se cambia aquí.';
+  });
+
+  // ── Params ──
+  readonly paramErrors = computed<Record<string, string>>(() => {
+    const errors: Record<string, string> = {};
+    for (const param of this.flow().params) {
+      const value = this.paramDraft()[param.key];
+      if (!Number.isInteger(value) || value < param.min || value > param.max) {
+        errors[param.key] = `Debe ser un número entero entre ${param.min} y ${param.max}.`;
+      }
+    }
+    return errors;
+  });
+
+  readonly paramsDirty = computed(() =>
+    this.flow().params.some((p) => this.paramDraft()[p.key] !== p.value),
+  );
+
+  readonly paramsValid = computed(() => Object.keys(this.paramErrors()).length === 0);
+
+  // ── WhatsApp ──
+  readonly usableWhatsappTemplates = computed(() =>
+    this.whatsappTemplates().filter((t) => t.status === 'APPROVED' && !t.send_blocker),
+  );
+
+  /** Pending, rejected or not sendable: shown apart, disabled, with their state. */
+  readonly unusableWhatsappTemplates = computed(() =>
+    this.whatsappTemplates()
+      .filter((t) => t.status !== 'APPROVED' || !!t.send_blocker)
+      .map((t) => ({
+        id: t.id,
+        name: `${t.name} (${t.language})`,
+        state: t.status === 'APPROVED' ? 'No se puede enviar' : WA_TEMPLATE_STATUS_LABEL[t.status],
+        detail: t.send_blocker ?? t.rejection_reason,
+      })),
+  );
+
+  readonly whatsappTemplateId = computed(() => this.flow().whatsapp_template?.template_id ?? null);
+
+  readonly whatsappOptions = computed<SelectorOption[]>(() => {
+    const current = this.unusableWhatsappTemplates().find((t) => t.id === this.whatsappTemplateId());
+    return [
+      { value: NO_TEMPLATE, label: 'Sin plantilla' },
+      ...this.usableWhatsappTemplates().map((t) => ({
+        value: t.id,
+        label: `${t.name} (${t.language})`,
+      })),
+      // The saved template stopped being usable: it stays visible, disabled, with its state.
+      ...(current
+        ? [{ value: current.id, label: `${current.name} · ${current.state}`, disabled: true }]
+        : []),
+    ];
+  });
+
+  /** Data of the notice that fills each variable of the chosen template. */
+  readonly whatsappVariables = computed(() => {
+    const template = this.whatsappTemplates().find((t) => t.id === this.whatsappTemplateId());
+    if (!template) return [];
+    const flow = this.flow();
+    return waTemplateBindingTokens(normalizeWaTemplateBindings(template.variable_bindings)).map(
+      (token) => {
+        const variable = flow.variables.find((v) => v.token === token);
+        return { token, label: variable?.label ?? token, available: !!variable };
+      },
+    );
+  });
+
+  readonly attentionText = computed(() => {
+    const reason = this.flow().attention_reason;
+    return (reason && ATTENTION_TEXT[reason]) || 'WhatsApp dejó de cumplir los requisitos para enviar.';
+  });
+
+  /** How a variable is written in a template: `{{account.reset_url}}`. */
+  tokenText(token: string): string {
+    return `{{${token}}}`;
+  }
+
+  // ── Actions ──
+  setInApp(value: boolean): void {
+    this.patch.emit({ in_app: value });
+  }
+
+  setSound(value: string | number | null): void {
+    if (typeof value === 'string' && value !== this.flow().sound) this.patch.emit({ sound: value });
+  }
+
+  listen(): void {
+    const sound = this.effectiveSound();
+    if (sound) this.soundPlayer.preview(sound.url, this.soundVolume());
+  }
+
+  setEmail(value: boolean): void {
+    this.patch.emit({ email_enabled: value });
+  }
+
+  setEmailTemplate(value: string | number | null): void {
+    const id = Number(value ?? DEFAULT_EMAIL);
+    if (id === this.emailTemplateValue()) return;
+    this.patch.emit({ email_template_id: id === DEFAULT_EMAIL ? null : id });
+  }
+
+  setRoles(value: (string | number)[]): void {
+    this.roleDraft.set(value.map(Number));
+  }
+
+  setUsers(value: number[] | null): void {
+    this.userDraft.set(value ?? []);
+  }
+
+  saveRecipients(): void {
+    const role_ids = this.roleDraft();
+    const user_ids = this.userDraft();
+    this.patch.emit({
+      recipients: role_ids.length || user_ids.length ? { role_ids, user_ids } : null,
+    });
+  }
+
+  resetRecipients(): void {
+    this.patch.emit({ recipients: null });
+  }
+
+  setParam(key: string, value: unknown): void {
+    const number = value === '' || value === null ? Number.NaN : Number(value);
+    this.paramDraft.update((draft) => ({ ...draft, [key]: number }));
+  }
+
+  saveParams(): void {
+    if (!this.paramsValid()) return;
+    const changed = Object.fromEntries(
+      this.flow()
+        .params.filter((p) => this.paramDraft()[p.key] !== p.value)
+        .map((p) => [p.key, this.paramDraft()[p.key]]),
+    );
+    this.patch.emit({ params: changed });
+  }
+
+  setWhatsapp(value: boolean): void {
+    this.patch.emit({ whatsapp_enabled: value });
+  }
+
+  setWhatsappTemplate(value: string | number | null): void {
+    const id = Number(value ?? NO_TEMPLATE) || null;
+    if (id === this.whatsappTemplateId()) return;
+    this.patch.emit({ whatsapp_template_id: id });
+  }
+}
+
+function sameIds(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  const set = new Set(b);
+  return a.every((id) => set.has(id));
+}

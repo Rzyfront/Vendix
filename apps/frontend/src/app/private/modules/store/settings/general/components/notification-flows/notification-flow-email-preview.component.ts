@@ -1,0 +1,90 @@
+import { Component, DestroyRef, OnInit, computed, inject, input, model, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { DomSanitizer } from '@angular/platform-browser';
+import { map, switchMap } from 'rxjs';
+
+import { IconComponent, ModalComponent } from '../../../../../../../shared/components/index';
+import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
+import { EmailTemplatePreview } from '../../../../marketing/email-templates/email-templates.interface';
+
+/**
+ * QUI-1196 · Preview of the store template chosen for a notice, rendered by
+ * the template library with sample data (same preview as Marketing). The
+ * parent mounts it only while open, so it loads once when created.
+ */
+@Component({
+  selector: 'app-notification-flow-email-preview',
+  standalone: true,
+  imports: [IconComponent, ModalComponent],
+  template: `
+    <app-modal
+      [(isOpen)]="isOpen"
+      title="Vista previa del correo"
+      subtitle="Con datos de ejemplo"
+      size="lg"
+    >
+      @if (loading()) {
+        <div class="flex h-64 items-center justify-center text-text-secondary">
+          <app-icon name="loader-2" [size]="22" [spin]="true" />
+        </div>
+      } @else if (error()) {
+        <p class="text-sm text-error">{{ error() }}</p>
+      } @else if (preview(); as rendered) {
+        <div class="flex flex-col gap-2">
+          <p class="text-sm text-text-secondary">
+            <span class="font-medium text-text-primary">Asunto:</span>
+            {{ rendered.subject || 'Sin asunto' }}
+          </p>
+          <iframe
+            title="Vista previa del correo"
+            sandbox=""
+            class="h-[520px] w-full rounded-[10px] border border-border bg-white"
+            [srcdoc]="document()"
+          ></iframe>
+        </div>
+      }
+    </app-modal>
+  `,
+})
+export class NotificationFlowEmailPreviewComponent implements OnInit {
+  private readonly templates = inject(EmailTemplatesService);
+  private readonly sanitizer = inject(DomSanitizer);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly isOpen = model(false);
+  readonly templateId = input.required<number>();
+
+  readonly loading = signal(false);
+  readonly error = signal<string | null>(null);
+  readonly preview = signal<EmailTemplatePreview | null>(null);
+
+  /** The rendered HTML runs in a sandboxed iframe without scripts. */
+  readonly document = computed(() =>
+    this.sanitizer.bypassSecurityTrustHtml(this.preview()?.body_html ?? ''),
+  );
+
+  ngOnInit(): void {
+    this.loading.set(true);
+    this.error.set(null);
+    this.templates
+      .get(this.templateId())
+      .pipe(
+        switchMap((res) =>
+          this.templates.preview({ subject: res.data.subject, body_html: res.data.body_html }),
+        ),
+        map((res) => res.data),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (preview) => {
+          this.preview.set(preview);
+          this.loading.set(false);
+        },
+        error: (error) => {
+          this.error.set(parseApiError(error).userMessage);
+          this.loading.set(false);
+        },
+      });
+  }
+}

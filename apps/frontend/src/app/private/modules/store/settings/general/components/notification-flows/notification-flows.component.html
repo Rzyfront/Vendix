@@ -1,0 +1,256 @@
+<div class="flex flex-col gap-3">
+  <app-notification-flow-finder-bar
+    [(criteria)]="criteria"
+    [(showInactive)]="showInactiveModules"
+    [audience]="audience()"
+    [modules]="moduleOptions()"
+    [attentionCount]="attentionCount()"
+    [resultCount]="resultCount()"
+    [totalCount]="screenFlows().length"
+    (expandAll)="expandAll()"
+    (collapseAll)="collapseAll()"
+  />
+
+  @if (loading()) {
+    <div class="flex h-40 items-center justify-center text-text-secondary" aria-live="polite">
+      <app-icon name="loader-2" [size]="22" [spin]="true" />
+      <span class="sr-only">Cargando avisos</span>
+    </div>
+  } @else if (loadError()) {
+    <app-empty-state
+      mode="error"
+      icon="alert-triangle"
+      title="No se pudieron cargar los avisos"
+      [description]="loadError()"
+      [showActionButton]="false"
+      [showRefreshButton]="true"
+      (refreshClick)="load()"
+    />
+  } @else if (groups().length === 0) {
+    @if (hasCriteria()) {
+      <app-empty-state
+        mode="filtered"
+        icon="search"
+        title="Sin resultados"
+        description="Ningún aviso coincide con la búsqueda o los filtros."
+        [showActionButton]="false"
+        [showClearFilters]="true"
+        (clearFiltersClick)="criteria.set({})"
+      />
+    } @else {
+      <app-empty-state
+        icon="bell-off"
+        title="No hay avisos para los módulos activos"
+        description="Enciende «Mostrar también módulos no activos» para verlos."
+        [showActionButton]="false"
+      />
+    }
+  }
+
+  @if (!loading() && !loadError()) {
+    @for (group of groups(); track group.key) {
+      <section class="rounded-xl border border-border" [attr.aria-label]="group.label">
+        <!-- Group header -->
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-xl bg-[var(--color-surface-secondary)] px-3 py-2.5 text-left md:px-4"
+          [attr.aria-expanded]="isGroupOpen(group.key)"
+          [attr.aria-controls]="'flow-group-' + audience() + '-' + group.key"
+          (click)="toggleGroup(group.key)"
+        >
+          <app-icon
+            [name]="isGroupOpen(group.key) ? 'chevron-down' : 'chevron-right'"
+            [size]="14"
+            class="text-text-secondary"
+          />
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+            {{ group.label }}
+          </h3>
+          <span class="text-xs text-text-secondary">· {{ counter(group) }}</span>
+          @if (group.inactive) {
+            <app-badge variant="neutral" size="xs" badgeStyle="outline">Módulo no activo</app-badge>
+          }
+        </button>
+
+        @if (isGroupOpen(group.key)) {
+          <div [id]="'flow-group-' + audience() + '-' + group.key">
+            <!-- Group actions -->
+            @if (!group.inactive) {
+              <div class="flex flex-wrap items-end gap-2 border-b border-border px-3 py-2 md:px-4">
+                <div class="w-full sm:w-64">
+                  <app-selector
+                    size="sm"
+                    placeholder="Acción para todo el grupo"
+                    [options]="bulkActionOptions()"
+                    [value]="bulkDraft(group.key).action || null"
+                    [disabled]="busyGroup() === group.key"
+                    (valueChange)="setBulkAction(group.key, $event)"
+                  />
+                </div>
+                @if (bulkDraft(group.key).action === 'sound') {
+                  <div class="w-full sm:w-56">
+                    <app-selector
+                      size="sm"
+                      [options]="bulkSoundOptions()"
+                      [value]="bulkDraft(group.key).sound"
+                      (valueChange)="setBulkSound(group.key, $event)"
+                    />
+                  </div>
+                }
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  [disabled]="!bulkDraft(group.key).action || busyGroup() === group.key"
+                  [loading]="busyGroup() === group.key"
+                  (clicked)="askBulk(group)"
+                >
+                  Aplicar
+                </app-button>
+              </div>
+            }
+
+            <!-- Flows -->
+            <ul class="divide-y divide-border">
+              @for (flow of group.flows; track flow.key) {
+                @let active = isFlowActiveInStore(flow);
+                <li [class.opacity-60]="!active">
+                  <div class="flex items-start gap-3 px-3 py-3 md:px-4">
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 items-start gap-2 text-left disabled:cursor-default"
+                      [disabled]="!active"
+                      [attr.aria-expanded]="active ? isFlowOpen(flow.key) : null"
+                      [attr.aria-controls]="active ? 'flow-detail-' + flow.key : null"
+                      (click)="toggleFlow(flow)"
+                    >
+                      <app-icon
+                        [name]="isFlowOpen(flow.key) ? 'chevron-down' : 'chevron-right'"
+                        [size]="14"
+                        class="mt-0.5 shrink-0 text-text-secondary"
+                      />
+                      <span class="flex min-w-0 flex-col gap-0.5">
+                        <span class="text-sm font-medium text-text-primary">
+                          @for (part of highlight(flow.name); track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                        </span>
+                        <span class="text-xs text-text-secondary">
+                          @for (part of highlight(flow.description); track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                        </span>
+                      </span>
+                    </button>
+
+                    <!-- Short indicators -->
+                    <div class="flex shrink-0 items-center gap-1.5 pt-0.5">
+                      @if (flow.needs_attention) {
+                        <app-tooltip content="WhatsApp dejó de enviarse: revisa la plantilla o la conexión" position="top" color="warning">
+                          <app-badge variant="warning" size="xs">
+                            <app-icon name="alert-triangle" [size]="11" />
+                            Requiere atención
+                          </app-badge>
+                        </app-tooltip>
+                      }
+                      @if (flow.channels.in_app) {
+                        <app-tooltip
+                          [content]="inAppTooltip(flow)"
+                          position="top"
+                          color="default"
+                        >
+                          <span
+                            class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+                            [class]="channelOn(flow, 'in_app') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
+                            [attr.aria-label]="inAppTooltip(flow)"
+                            role="img"
+                          >
+                            <app-icon [name]="channelOn(flow, 'in_app') && audience() === 'admin' && silent(flow) ? 'bell-off' : 'bell'" [size]="13" />
+                          </span>
+                        </app-tooltip>
+                      }
+                      @if (flow.channels.email) {
+                        <app-tooltip
+                          [content]="channelOn(flow, 'email') ? (flow.email_template?.enabled ? 'Correo con plantilla de la tienda' : 'Correo por defecto') : 'Correo apagado'"
+                          position="top"
+                          color="default"
+                        >
+                          <span
+                            class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+                            [class]="channelOn(flow, 'email') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
+                            [attr.aria-label]="channelOn(flow, 'email') ? 'Correo activo' : 'Correo apagado'"
+                            role="img"
+                          >
+                            <app-icon name="mail" [size]="13" />
+                          </span>
+                        </app-tooltip>
+                      }
+                      @if (flow.channels.whatsapp) {
+                        <app-tooltip
+                          [content]="channelOn(flow, 'whatsapp') ? 'WhatsApp activo' : 'WhatsApp apagado'"
+                          position="top"
+                          color="default"
+                        >
+                          <span
+                            class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+                            [class]="channelOn(flow, 'whatsapp') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
+                            [attr.aria-label]="channelOn(flow, 'whatsapp') ? 'WhatsApp activo' : 'WhatsApp apagado'"
+                            role="img"
+                          >
+                            <app-icon name="message-circle" [size]="13" />
+                          </span>
+                        </app-tooltip>
+                      }
+                      @if (flow.lock) {
+                        <app-tooltip [content]="flow.lock.reason" position="left" color="default">
+                          <span
+                            class="inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary"
+                            role="img"
+                            [attr.aria-label]="'No se puede apagar: ' + flow.lock.reason"
+                          >
+                            <app-icon name="lock" [size]="13" />
+                          </span>
+                        </app-tooltip>
+                      }
+                      <app-toggle
+                        [checked]="flow.enabled"
+                        [disabled]="!active || !!flow.lock || isBusy(flow.key)"
+                        [ariaLabel]="(flow.enabled ? 'Desactivar ' : 'Activar ') + flow.name"
+                        (changed)="setEnabled(flow, $event)"
+                      />
+                    </div>
+                  </div>
+
+                  @if (active && isFlowOpen(flow.key)) {
+                    <div [id]="'flow-detail-' + flow.key">
+                      <app-notification-flow-detail
+                        [flow]="flow"
+                        [busy]="isBusy(flow.key)"
+                        [whatsappConnected]="view()?.whatsapp_connected ?? false"
+                        [sounds]="sounds()"
+                        [defaultSoundId]="defaultSoundId()"
+                        [soundVolume]="soundVolume()"
+                        [soundsMuted]="soundsMuted()"
+                        [emailTemplates]="emailTemplates()"
+                        [whatsappTemplates]="whatsappTemplates()"
+                        [roles]="roles()"
+                        (patch)="save(flow, $event)"
+                        (test)="sendTest(flow, $event)"
+                      />
+                    </div>
+                  }
+                </li>
+              }
+            </ul>
+          </div>
+        }
+      </section>
+    }
+  }
+</div>
+
+@if (pendingBulk(); as pending) {
+  <app-confirmation-modal
+    title="Aplicar a todo el grupo"
+    [message]="pending.message"
+    confirmText="Aplicar"
+    [isOpen]="true"
+    (isOpenChange)="!$event && pendingBulk.set(null)"
+    (confirm)="applyBulk(pending)"
+  />
+}

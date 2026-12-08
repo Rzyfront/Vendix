@@ -1,0 +1,147 @@
+/**
+ * QUI-1196 · Contract of `store/notification-flows` (backend
+ * `NotificationFlowsService`). The catalog lives only in the backend: the
+ * screen receives it with the effective values of the store.
+ */
+
+export type NotificationFlowAudience = 'admin' | 'customer';
+
+/** `broadcast` = the whole staff (recipients editable); `targeted` = the person of the event. */
+export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only';
+
+export type NotificationFlowRecipients = 'all_staff' | 'flow_owner' | 'customer';
+
+export interface NotificationFlowChannels {
+  in_app: boolean;
+  email: boolean;
+  whatsapp: boolean;
+}
+
+export interface NotificationFlowLock {
+  kind: 'critical' | 'mandatory';
+  reason: string;
+}
+
+export interface NotificationFlowVariable {
+  token: string;
+  label: string;
+  sample: string;
+}
+
+export interface NotificationFlowParam {
+  key: string;
+  label: string;
+  type: 'int' | 'hour';
+  min: number;
+  max: number;
+  default: number;
+  unit?: string;
+  value: number;
+  /** Store setting (`<section>.<field>`) that holds the value. */
+  setting: string;
+}
+
+export interface NotificationFlowTemplate {
+  template_id: number;
+  /** Off = the assignment is kept but the default message goes out. */
+  enabled: boolean;
+}
+
+export interface NotificationFlowRecipientsOverride {
+  role_ids: number[];
+  user_ids: number[];
+}
+
+export type NotificationFlowAttentionReason =
+  | 'whatsapp_disconnected'
+  | 'template_not_approved'
+  | 'template_missing_variables';
+
+export interface NotificationFlow {
+  key: string;
+  audience: NotificationFlowAudience;
+  module: string;
+  name: string;
+  description: string;
+  keywords: string[];
+  channels: NotificationFlowChannels;
+  delivery: NotificationFlowDelivery;
+  default_recipients: NotificationFlowRecipients;
+  lock: NotificationFlowLock | null;
+  /** `panel_ui` keys that make it visible (any of them active); empty = always. */
+  module_keys: string[];
+  /** The store may pick its own email (and WhatsApp) template. */
+  templates: boolean;
+  variables: NotificationFlowVariable[];
+  /** Variables every template of the flow must use. */
+  required_tokens: string[];
+  params: NotificationFlowParam[];
+  /** Store setting that holds the master switch; `null` = the flow row. */
+  enabled_setting: string | null;
+  enabled: boolean;
+  in_app: boolean;
+  /** `default` (store sound), `none` or a catalog sound id. */
+  sound: string;
+  email_enabled: boolean;
+  email_template: NotificationFlowTemplate | null;
+  whatsapp_enabled: boolean;
+  whatsapp_template: NotificationFlowTemplate | null;
+  /** Only broadcast flows; `null` = today's recipients. */
+  recipients: NotificationFlowRecipientsOverride | null;
+  needs_attention: boolean;
+  attention_reason: NotificationFlowAttentionReason | string | null;
+  attention_since: string | null;
+}
+
+export interface NotificationFlowModule {
+  key: string;
+  label: string;
+  module_keys: string[];
+}
+
+export interface NotificationFlowsView {
+  audience: NotificationFlowAudience;
+  modules: NotificationFlowModule[];
+  flows: NotificationFlow[];
+  whatsapp_connected: boolean;
+  /** Sound of `default`; `null` = the store has no sound (silent). */
+  default_sound_id: string | null;
+}
+
+/** Body of `PATCH /store/notification-flows/:key`: only what changes. */
+export interface NotificationFlowPatch {
+  enabled?: boolean;
+  in_app?: boolean;
+  sound?: string;
+  email_enabled?: boolean;
+  email_template_id?: number | null;
+  whatsapp_enabled?: boolean;
+  whatsapp_template_id?: number | null;
+  recipients?: NotificationFlowRecipientsOverride | null;
+  params?: Record<string, number>;
+}
+
+/** What a group action may change. */
+export type NotificationFlowBulkPatch = Pick<
+  NotificationFlowPatch,
+  'enabled' | 'in_app' | 'sound' | 'email_enabled'
+>;
+
+export interface NotificationFlowsBulkResult {
+  updated: string[];
+  skipped: string[];
+}
+
+export type NotificationFlowTestChannel = 'email' | 'whatsapp';
+
+export interface NotificationFlowTestResult {
+  channel: NotificationFlowTestChannel;
+  status: 'sent' | 'failed' | 'no_address' | 'store_disabled';
+  /** Masked address it went to. */
+  to: string | null;
+  reason?: string;
+}
+
+/** Sound value of «Sonido por defecto» and «Sin sonido». */
+export const FLOW_SOUND_DEFAULT = 'default';
+export const FLOW_SOUND_NONE = 'none';

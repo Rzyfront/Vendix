@@ -18,7 +18,6 @@ import {
   FormControl,
   Validators,
 } from '@angular/forms';
-import { InputComponent } from '../../../../../../../shared/components/input/input.component';
 import { SettingToggleComponent } from '../../../../../../../shared/components/setting-toggle/setting-toggle.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
@@ -39,6 +38,7 @@ import {
   NotificationSoundsCatalogService,
   NotificationSoundCatalogItem,
 } from '../../../../../../../core/services/notification-sounds-catalog.service';
+import { NotificationSoundPlayerService } from '../../../../../../../core/services/notification-sound-player.service';
 
 export interface NotificationsSettings {
   email_enabled: boolean;
@@ -133,13 +133,18 @@ const SUBSCRIPTION_META: Readonly<Record<string, SubscriptionMeta>> = {
   },
 };
 
+/**
+ * QUI-1196 · «Preferencias generales» de Notificaciones: lo que aplica a todos
+ * los avisos (sonido por defecto, silencio y volumen, correo al personal) y
+ * las preferencias personales de quien mira la pantalla. Lo propio de cada
+ * aviso (stock bajo, días de anticipación, tareas) vive en su flujo.
+ */
 @Component({
   selector: 'app-notifications-settings-form',
   standalone: true,
   imports: [
     ReactiveFormsModule,
     FormsModule,
-    InputComponent,
     SettingToggleComponent,
     IconComponent,
     ButtonComponent,
@@ -160,6 +165,7 @@ export class NotificationsSettingsForm implements OnInit {
   private notificationsApi = inject(NotificationsApiService);
   pushService = inject(PushSubscriptionService);
   private catalogService = inject(NotificationSoundsCatalogService);
+  private soundPlayer = inject(NotificationSoundPlayerService);
 
   protected catalog = toSignal(this.catalogService.getCatalog(), {
     initialValue: [] as NotificationSoundCatalogItem[],
@@ -168,8 +174,6 @@ export class NotificationsSettingsForm implements OnInit {
   protected soundOptions = computed<SelectorOption[]>(() =>
     this.catalog().map((sound) => ({ value: sound.id, label: sound.name })),
   );
-
-  private previewAudio: HTMLAudioElement | null = null;
 
   constructor() {
     effect(() => {
@@ -181,7 +185,7 @@ export class NotificationsSettingsForm implements OnInit {
       }
     });
 
-    this.destroyRef.onDestroy(() => this.stopPreview());
+    this.destroyRef.onDestroy(() => this.soundPlayer.stopPreview());
   }
 
   /**
@@ -244,78 +248,24 @@ export class NotificationsSettingsForm implements OnInit {
     return { text: 'Requiere permisos del navegador', variant: 'warning' };
   });
 
+  /**
+   * Solo los campos de esta pantalla. El resto de la sección (los que edita
+   * cada aviso y los que ya no se muestran, como SMS) viaja intacto en
+   * `onFieldChange`: el guardado reemplaza la sección entera.
+   */
   form: FormGroup = new FormGroup({
     email_enabled: new FormControl(true),
-    sms_enabled: new FormControl(false),
-    low_stock_alerts: new FormControl(true),
-    new_order_alerts: new FormControl(true),
-    low_stock_alerts_email: new FormControl(null),
-    new_order_alerts_email: new FormControl(null),
-    low_stock_alerts_phone: new FormControl(null, [
-      Validators.pattern(/^[\d+#*\s()-]*$/),
-    ]),
-    new_order_alerts_phone: new FormControl(null, [
-      Validators.pattern(/^[\d+#*\s()-]*$/),
-    ]),
     sound_muted: new FormControl(false),
     sound_id: new FormControl<string | null>(null),
     sound_volume: new FormControl<number>(70, [
       Validators.min(0),
       Validators.max(100),
     ]),
-    ap_due_soon_days: new FormControl<number>(1, [
-      Validators.min(0),
-      Validators.max(30),
-    ]),
-    task_due_soon_minutes: new FormControl<number>(60, [
-      Validators.min(5),
-      Validators.max(1440),
-    ]),
-    daily_digest_hour: new FormControl<number>(7, [
-      Validators.min(0),
-      Validators.max(23),
-    ]),
   });
 
   // Typed getters for FormControls
   get emailEnabledControl(): FormControl<boolean> {
     return this.form.get('email_enabled') as FormControl<boolean>;
-  }
-
-  get smsEnabledControl(): FormControl<boolean> {
-    return this.form.get('sms_enabled') as FormControl<boolean>;
-  }
-
-  get lowStockAlertsControl(): FormControl<boolean> {
-    return this.form.get('low_stock_alerts') as FormControl<boolean>;
-  }
-
-  get newOrderAlertsControl(): FormControl<boolean> {
-    return this.form.get('new_order_alerts') as FormControl<boolean>;
-  }
-
-  get lowStockAlertsEmailControl(): FormControl<string | null> {
-    return this.form.get('low_stock_alerts_email') as FormControl<
-      string | null
-    >;
-  }
-
-  get newOrderAlertsEmailControl(): FormControl<string | null> {
-    return this.form.get('new_order_alerts_email') as FormControl<
-      string | null
-    >;
-  }
-
-  get lowStockAlertsPhoneControl(): FormControl<string | null> {
-    return this.form.get('low_stock_alerts_phone') as FormControl<
-      string | null
-    >;
-  }
-
-  get newOrderAlertsPhoneControl(): FormControl<string | null> {
-    return this.form.get('new_order_alerts_phone') as FormControl<
-      string | null
-    >;
   }
 
   get soundMutedControl(): FormControl<boolean> {
@@ -330,18 +280,6 @@ export class NotificationsSettingsForm implements OnInit {
     return this.form.get('sound_volume') as FormControl<number>;
   }
 
-  get apDueSoonDaysControl(): FormControl<number> {
-    return this.form.get('ap_due_soon_days') as FormControl<number>;
-  }
-
-  get taskDueSoonMinutesControl(): FormControl<number> {
-    return this.form.get('task_due_soon_minutes') as FormControl<number>;
-  }
-
-  get dailyDigestHourControl(): FormControl<number> {
-    return this.form.get('daily_digest_hour') as FormControl<number>;
-  }
-
   get isSoundMuted(): boolean {
     return this.form.get('sound_muted')?.value ?? false;
   }
@@ -354,24 +292,7 @@ export class NotificationsSettingsForm implements OnInit {
 
     const sound = this.catalog().find((s) => s.id === soundId);
     if (!sound) return;
-
-    this.stopPreview();
-    this.previewAudio = new Audio(sound.url);
-    this.previewAudio.volume = Math.max(0, Math.min(1, volume / 100));
-    this.previewAudio.play().catch(() => {
-      // Autoplay blocked — first user interaction unlocks; ignore silently
-    });
-
-    // Auto-stop preview at 1.5s for safety
-    setTimeout(() => this.stopPreview(), 1500);
-  }
-
-  stopPreview(): void {
-    if (this.previewAudio) {
-      this.previewAudio.pause();
-      this.previewAudio.currentTime = 0;
-      this.previewAudio = null;
-    }
+    this.soundPlayer.preview(sound.url, volume);
   }
 
   ngOnInit() {
@@ -393,7 +314,8 @@ export class NotificationsSettingsForm implements OnInit {
     this.syncSoundIdDisabledState();
     this.soundMuted.set(this.isSoundMuted);
     if (this.form.valid) {
-      this.settingsChange.emit(this.form.value);
+      // `getRawValue` keeps `sound_id` while it is disabled by the mute switch.
+      this.settingsChange.emit({ ...this.settings(), ...this.form.getRawValue() });
     }
   }
 
@@ -409,14 +331,6 @@ export class NotificationsSettingsForm implements OnInit {
     } else {
       this.soundIdControl.enable({ emitEvent: false });
     }
-  }
-
-  get isEmailEnabled(): boolean {
-    return this.form.get('email_enabled')?.value ?? false;
-  }
-
-  get isSmsEnabled(): boolean {
-    return this.form.get('sms_enabled')?.value ?? false;
   }
 
   readonly subscriptionTypes = computed(() =>

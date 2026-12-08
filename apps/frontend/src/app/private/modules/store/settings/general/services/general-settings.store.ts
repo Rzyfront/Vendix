@@ -434,6 +434,27 @@ export class GeneralSettingsStore {
       });
   }
 
+  /**
+   * QUI-1196 · Un aviso de Notificaciones guardó por su cuenta un ajuste
+   * (`<sección>.<campo>`, p. ej. `notifications.ap_due_soon_days`). Se copia
+   * en la sección local sin marcarla pendiente: así «Guardar Cambios», que
+   * reenvía la sección entera, no lo devuelve a su valor anterior. Lo que
+   * la persona tenga sin guardar en el resto de la sección se conserva.
+   */
+  syncPersistedSetting(path: string, value: unknown): void {
+    const [section, field, ...rest] = path.split('.');
+    if (!section || !field || rest.length) return;
+    const key = section as keyof StoreSettings;
+    this.settings.update((s) => ({
+      ...s,
+      [key]: { ...((s[key] as Record<string, unknown> | undefined) ?? {}), [field]: value },
+    }));
+    if (this.confirmedSections.has(key)) {
+      const confirmed = this.confirmedSections.get(key) as Record<string, unknown> | undefined;
+      this.confirmedSections.set(key, { ...(confirmed ?? {}), [field]: value });
+    }
+  }
+
   /** Último valor de cada sección autoguardada que el servidor aceptó. */
   private readonly confirmedSections = new Map<keyof StoreSettings, unknown>();
 
