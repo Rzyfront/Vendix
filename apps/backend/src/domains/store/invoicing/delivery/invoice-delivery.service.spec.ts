@@ -92,6 +92,7 @@ describe('InvoiceDeliveryService', () => {
           invoice_delivery_events: { create: deliveryEventsCreate },
           dian_configurations: { findFirst: dianEnvFindFirst },
           users: { count: staffCount },
+          organizations: { count: jest.fn().mockResolvedValue(0) },
         };
       }),
       ...overrides.prisma,

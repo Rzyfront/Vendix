@@ -340,7 +340,7 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       const plain = build({ capture: jest.fn().mockResolvedValue(undefined) });
       await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
       await plain.service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from);
-      expect(resolve).toHaveBeenCalledWith(7);
+      expect(resolve).toHaveBeenCalledWith(7, 'a@x.co');
       expect(provider.sendEmail.mock.calls[0]).toEqual(plain.provider.sendEmail.mock.calls[0]);
       expect(provider.sendEmail.mock.calls[0][4]).toBe(from);
     });
@@ -398,13 +398,54 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
         prisma as any,
         { get: jest.fn((key: string, fallback?: string) => env[key] ?? fallback) } as any,
       );
-      const { service, provider } = buildWithReplyTo(jest.fn((id: number) => replyTo.resolve(id)));
+      const { service, provider } = buildWithReplyTo(
+        jest.fn((id: number, to: string) => replyTo.resolve(id, to)),
+      );
       const sending = service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
       // The provider is called in the same tick: nothing was awaited before it.
       expect(provider.sendEmail).toHaveBeenCalledTimes(1);
       expect(provider.sendEmail.mock.calls[0][4]).toBe(from);
       await expect(sending).resolves.toEqual(SENT);
       expect(prisma.store_settings.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it('r7 H1: with the setting on, a copy to the store staff keeps its current from; the customer gets the inbox mailbox', async () => {
+      const env: Record<string, string> = {
+        EMAIL_RECEPTION_ENABLED: 'true',
+        EMAIL_RECEPTION_ENVIRONMENT: 'production',
+        EMAIL_RECEPTION_DOMAIN: 'recepcion.vendix.online',
+      };
+      const prisma = {
+        store_settings: {
+          findUnique: jest.fn().mockResolvedValue({ settings: { crm: { email_replies_to_inbox: true } } }),
+        },
+        users: { findMany: jest.fn().mockResolvedValue([{ email: 'asesor@tienda.co' }]) },
+        organizations: { findFirst: jest.fn().mockResolvedValue({ email: 'info@tienda.co' }) },
+        crm_email_mailboxes: {
+          findUnique: jest.fn().mockResolvedValue({
+            local_part: 'bandeja-00112233445566778899aabbccddeeff',
+            domain: 'recepcion.vendix.online',
+          }),
+          create: jest.fn(),
+        },
+      };
+      const replyTo = new OutboundEmailReplyToService(
+        prisma as any,
+        { get: jest.fn((key: string, fallback?: string) => env[key] ?? fallback) } as any,
+      );
+      replyTo.resolve(7, 'cliente@x.co');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const { service, provider } = buildWithReplyTo(
+        jest.fn((id: number, to: string) => replyTo.resolve(id, to)),
+      );
+      await service.sendEmailWithAttachments('Asesor@Tienda.co', 'S', '<p>h</p>', attachments, 't', from, {
+        outbound_log: ctx,
+      });
+      await service.sendEmail('info@tienda.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
+      await service.sendEmail('cliente@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
+      expect(provider.sendEmailWithAttachments.mock.calls[0][5]).toBe(from);
+      expect(provider.sendEmail.mock.calls[0][4]).toBe(from);
+      expect(provider.sendEmail.mock.calls[1][4]).toEqual({ name: 'Tienda', email: MAILBOX });
     });
 
     it('emails that are not registered (no context or outbound_log: null) never ask for a Reply-To', async () => {

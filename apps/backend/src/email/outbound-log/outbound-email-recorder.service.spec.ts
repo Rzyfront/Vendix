@@ -28,6 +28,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
   function prismaMock() {
     return {
       users: { findFirst: jest.fn().mockResolvedValue(null), count: jest.fn().mockResolvedValue(0) },
+      organizations: { count: jest.fn().mockResolvedValue(0) },
       crm_conversations: {
         upsert: jest.fn().mockResolvedValue({ id: 11, customer_id: null }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),

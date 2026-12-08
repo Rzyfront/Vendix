@@ -35,6 +35,12 @@ function build(
         ).length,
       ),
     },
+    // r7 H7: the organization mailbox (`info@`) is internal too.
+    organizations: {
+      count: jest.fn(async ({ where }: { where: { email: { equals: string } } }) =>
+        where.email.equals === 'info@tienda.co' ? 1 : 0,
+      ),
+    },
   };
   const prisma = {
     withoutScope: () => base,
@@ -243,6 +249,11 @@ describe('WorkflowConnectorsActions', () => {
       expect(k.base.users.count).toHaveBeenCalledWith({
         where: expect.objectContaining({ organization_id: ORG_ID, email: 'cliente@b.co' }),
       });
+      // r7 H7: the organization mailbox and a Vendix reception mailbox are internal too.
+      await expect(log.exclude_recipient('INFO@tienda.co')).resolves.toBe(true);
+      await expect(
+        log.exclude_recipient('flujos-0123456789abcdef0123456789abcdef@recepcion.vendix.online'),
+      ).resolves.toBe(true);
       // r3 H10: a suspended or inactive employee is still staff, never a customer.
       expect(k.base.users.count.mock.calls[0][0].where).not.toHaveProperty('state');
     });

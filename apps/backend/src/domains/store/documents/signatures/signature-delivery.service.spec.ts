@@ -6,7 +6,10 @@ import { SignatureDeliveryService } from './signature-delivery.service';
 /** QUI-1198 r3 H4: a signer of the store's own team never lands in the inbox. */
 describe('SignatureDeliveryService inbox context', () => {
   function build() {
-    const base = { users: { count: jest.fn().mockResolvedValue(1) } };
+    const base = {
+      users: { count: jest.fn().mockResolvedValue(1) },
+      organizations: { count: jest.fn().mockResolvedValue(0) },
+    };
     const prisma = { withoutScope: () => base };
     const email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
     const service = new SignatureDeliveryService(prisma as never, email as never, {} as never);

@@ -7,8 +7,15 @@ import {
   emailReceptionEnabled,
   generateCrmReplyLocalPart,
 } from './crm-reply-mailbox';
+import { parseRecipientAddresses } from './outbound-email-address';
+import { isInternalAddress, loadStoreInternalAddresses } from './outbound-email-staff';
 
-/** A store's answer (mailbox or "keep the Reply-To") is fresh this long. */
+/**
+ * A store's answer (mailbox or "keep the Reply-To") is fresh this long: every
+ * process (API replicas and the worker) sees a change of
+ * `crm.email_replies_to_inbox`, or a new staff member, within this time.
+ * Accepted delay (r7 N5, D121): the settings modal says so.
+ */
 export const REPLY_TO_CACHE_TTL_MS = 60_000;
 /** After a lookup failure the store keeps its Reply-To this long before retrying. */
 export const REPLY_TO_ERROR_TTL_MS = 15_000;
@@ -22,6 +29,12 @@ export const REPLY_TO_ERROR_TTL_MS = 15_000;
  * and the store turned on `crm.email_replies_to_inbox`. With the environment
  * off it answers `null` without any I/O, so the send is the same as before.
  *
+ * r7 H1: never for an internal recipient. The same background lookup loads
+ * the store's internal addresses (staff of its organization, the
+ * organization's mailbox, Vendix reception mailboxes); a send with any of
+ * them among its recipients keeps its current Reply-To, so the team never
+ * answers into the customer inbox.
+ *
  * Golden rule: the send never waits for this. `resolve` is synchronous and
  * only reads an in-memory cache; a missing or stale entry starts one lookup
  * in the background. Until a store's first lookup finishes (once per process)
@@ -32,8 +45,8 @@ export const REPLY_TO_ERROR_TTL_MS = 15_000;
 @Injectable()
 export class OutboundEmailReplyToService {
   private readonly logger = new Logger(OutboundEmailReplyToService.name);
-  private readonly cache = new Map<number, { address: string | null; expires: number }>();
-  private readonly pending = new Map<number, Promise<string | null>>();
+  private readonly cache = new Map<number, ReplyToEntry & { expires: number }>();
+  private readonly pending = new Map<number, Promise<ReplyToEntry>>();
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -41,16 +54,22 @@ export class OutboundEmailReplyToService {
   ) {}
 
   /**
-   * Inbox mailbox address for the store, or `null` to keep the current
-   * Reply-To. Never does I/O on the caller's path and never throws.
+   * Inbox mailbox address for an email of the store to `to`, or `null` to
+   * keep the current Reply-To. Never does I/O on the caller's path and never
+   * throws.
    */
-  resolve(storeId: number): string | null {
+  resolve(storeId: number, to: string): string | null {
     try {
       if (!emailReceptionEnabled(this.config)) return null;
       if (!Number.isInteger(storeId) || storeId <= 0) return null;
       const cached = this.cache.get(storeId);
       if (!cached || cached.expires <= Date.now()) void this.lookupOnce(storeId);
-      return cached?.address ?? null;
+      if (!cached?.address) return null;
+      const recipients = parseRecipientAddresses(to);
+      if (!recipients.length) return null;
+      return recipients.some((address) => isInternalAddress(address, cached.internal))
+        ? null
+        : cached.address;
     } catch (error) {
       this.logger.error(`Reply-To lookup failed (store ${storeId}): ${errorMessage(error)}`);
       return null;
@@ -58,35 +77,44 @@ export class OutboundEmailReplyToService {
   }
 
   /** One background lookup per store at a time; it never rejects. */
-  private lookupOnce(storeId: number): Promise<string | null> {
+  private lookupOnce(storeId: number): Promise<ReplyToEntry> {
     const running = this.pending.get(storeId);
     if (running) return running;
     const lookup = this.lookup(storeId)
-      .then((address) => {
-        this.cache.set(storeId, { address, expires: Date.now() + REPLY_TO_CACHE_TTL_MS });
-        return address;
+      .then((entry) => {
+        this.cache.set(storeId, { ...entry, expires: Date.now() + REPLY_TO_CACHE_TTL_MS });
+        return entry;
       })
       .catch((error) => {
         this.logger.error(`Reply-To lookup failed (store ${storeId}): ${errorMessage(error)}`);
-        this.cache.set(storeId, { address: null, expires: Date.now() + REPLY_TO_ERROR_TTL_MS });
-        return null;
+        this.cache.set(storeId, { ...KEEP_REPLY_TO, expires: Date.now() + REPLY_TO_ERROR_TTL_MS });
+        return KEEP_REPLY_TO;
       })
       .finally(() => this.pending.delete(storeId));
     this.pending.set(storeId, lookup);
     return lookup;
   }
 
-  private async lookup(storeId: number): Promise<string | null> {
+  private async lookup(storeId: number): Promise<ReplyToEntry> {
     const domain = crmReplyReceptionDomain(this.config);
-    if (!domain) return null;
+    if (!domain) return KEEP_REPLY_TO;
     const row = await this.prisma.store_settings.findUnique({
       where: { store_id: storeId },
       select: { settings: true },
     });
-    if (!repliesToInbox(row?.settings)) return null;
+    if (!repliesToInbox(row?.settings)) return KEEP_REPLY_TO;
+    const internal = await loadStoreInternalAddresses(this.prisma, storeId);
+    if (!internal) {
+      this.logger.warn(
+        `Store ${storeId}: too many staff addresses to tell them apart; its emails keep their Reply-To.`,
+      );
+      return KEEP_REPLY_TO;
+    }
     const box = await this.mailboxOf(storeId, domain);
     // A mailbox of another reception domain (environment moved) receives nothing here.
-    return box.domain === domain ? `${box.local_part}@${box.domain}` : null;
+    return box.domain === domain
+      ? { address: `${box.local_part}@${box.domain}`, internal }
+      : KEEP_REPLY_TO;
   }
 
   /** The mailbox is created the first time a store with the setting on sends. */
@@ -121,6 +149,14 @@ export class OutboundEmailReplyToService {
     }
   }
 }
+
+/** Mailbox of the store (or `null`) and the internal addresses that never get it. */
+interface ReplyToEntry {
+  address: string | null;
+  internal: ReadonlySet<string>;
+}
+
+const KEEP_REPLY_TO: ReplyToEntry = { address: null, internal: new Set() };
 
 /** Only an explicit `true` in `settings.crm.email_replies_to_inbox` turns it on. */
 function repliesToInbox(settings: unknown): boolean {

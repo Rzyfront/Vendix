@@ -243,7 +243,7 @@ export class EmailService implements OnModuleInit {
     const snapshot = this.takeSnapshot(context, { to, subject, html, text });
     let result: EmailResult;
     try {
-      const sender = context ? this.inboxReplySender(context, from) : from;
+      const sender = context ? this.inboxReplySender(context, to, from) : from;
       result = await this.provider.sendEmail(to, subject, html, text, sender);
 
       if (result.success) {
@@ -283,7 +283,7 @@ export class EmailService implements OnModuleInit {
     });
     let result: EmailResult;
     try {
-      const sender = context ? this.inboxReplySender(context, from) : from;
+      const sender = context ? this.inboxReplySender(context, to, from) : from;
       result = await this.provider.sendEmailWithAttachments(
         to,
         subject,
@@ -448,17 +448,20 @@ export class EmailService implements OnModuleInit {
    * QUI-1198 P6: a store that turned on `crm.email_replies_to_inbox` (and only
    * with email reception on in the environment) gets its customers' replies
    * in the inbox: the registered email keeps its visible name and its Reply-To
-   * becomes the store's inbox mailbox. Otherwise, or if the lookup fails or
-   * takes too long, the provider receives the very same `from`.
+   * becomes the store's inbox mailbox. Otherwise, if any recipient is
+   * internal (the store's team, r7 H1), or if the lookup fails or has not
+   * finished yet, the provider receives the very same `from`.
+   *
+   * Synchronous on purpose (golden rule): the send never waits for the Reply-To.
    */
-  /** Synchronous on purpose (golden rule): the send never waits for the Reply-To. */
   private inboxReplySender(
     context: OutboundEmailLogContext,
+    to: string,
     from: { name: string; email: string } | undefined,
   ): { name: string; email: string } | undefined {
     if (!this.outboundReplyTo) return from;
     try {
-      const mailbox = this.outboundReplyTo.resolve(context.store_id);
+      const mailbox = this.outboundReplyTo.resolve(context.store_id, to);
       if (!mailbox) return from;
       return { name: from?.name ?? this.config.fromName, email: mailbox };
     } catch (error) {
