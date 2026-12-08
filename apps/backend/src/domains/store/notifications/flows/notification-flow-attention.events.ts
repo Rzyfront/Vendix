@@ -5,9 +5,10 @@
  * when the store WhatsApp number disconnects, and when a send finds either
  * of both. `NotificationFlowAttentionListener` marks the affected flows as
  * «Requiere atención» and tells the store administrators once per flow and
- * reason. Email keeps going out. Only a template that WAS approved and stops
- * being approved degrades a flow: a template still in review (or never
- * approved) is skipped silently at send time, as before (D70).
+ * reason. Email keeps going out. A template still in Meta review (`PENDING`,
+ * `IN_APPEAL`) is skipped silently at send time, as before (D70); any other
+ * state that is not `APPROVED` (rejected, paused, disabled, draft) degrades
+ * the flow, because a person has to fix or replace the template.
  */
 export const NOTIFICATION_FLOW_WHATSAPP_DEGRADED = 'notification_flows.whatsapp_degraded';
 
