@@ -3,10 +3,10 @@
  * belong to the guest's own stream. Their staff side is a governed notice of
  * its own (`table_request_bill`, `table_payment_pending`,
  * `table_payment_confirmed`), so the bell never shows nor plays them.
+ * `item_added` and `guest_count_changed` have no governed staff notice and
+ * keep reaching the bell as before the module (r4 H1, D85).
  */
 export const DINER_TABLE_ECHO_TYPES: ReadonlySet<string> = new Set([
-  'item_added',
-  'guest_count_changed',
   'bill.requested',
   'payment.pending',
   'payment.confirmed',

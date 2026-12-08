@@ -3,13 +3,17 @@ import { isBellNotificationEvent } from './notification-bell-event';
 describe('isBellNotificationEvent (QUI-1196, staff bell)', () => {
   it('ignores the diner table echoes even when they carry id, title and body', () => {
     for (const type of [
-      'item_added',
-      'guest_count_changed',
       'bill.requested',
       'payment.pending',
       'payment.confirmed',
     ]) {
       expect(isBellNotificationEvent({ id: 9, type, title: 'Mesa 4', body: 'Eco' })).toBe(false);
+    }
+  });
+
+  it('keeps showing and ringing the item and guest count table notices, as before the module (r4 H1)', () => {
+    for (const type of ['item_added', 'guest_count_changed']) {
+      expect(isBellNotificationEvent({ id: 9, type, title: 'Mesa 4', body: 'Aviso' })).toBe(true);
     }
   });
 

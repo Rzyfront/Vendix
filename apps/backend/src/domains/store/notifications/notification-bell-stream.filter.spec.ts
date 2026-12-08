@@ -2,14 +2,19 @@ import { isStaffBellEvent } from './notification-bell-stream.filter';
 
 describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
   it.each([
-    'item_added',
-    'guest_count_changed',
     'bill.requested',
     'payment.pending',
     'payment.confirmed',
   ])('drops the diner table echo %s so it never rings nor shows in the bell', (type) => {
     expect(isStaffBellEvent({ id: 1, type, title: 't', body: 'b' })).toBe(false);
   });
+
+  it.each(['item_added', 'guest_count_changed'])(
+    'keeps the %s table notice on the staff bell, as before the module (r4 H1)',
+    (type) => {
+      expect(isStaffBellEvent({ id: 1, type, title: 'Mesa 4', body: 'b' })).toBe(true);
+    },
+  );
 
   it('keeps dropping the membership-access and order.* telemetry', () => {
     expect(isStaffBellEvent({ type: 'membership-access' })).toBe(false);
