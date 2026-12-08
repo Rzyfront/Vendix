@@ -58,6 +58,9 @@ export const NESTED_EACH_MESSAGE =
 export const NESTED_IF_MESSAGE =
   'No se puede poner un bloque {{#if}} dentro de otro {{#if}}: al imprimir no se anidan. Usa condiciones separadas, una después de otra.';
 
+export const IF_ROW_COUNTER_MESSAGE = (key: string) =>
+  `«${key}» no se puede usar como condición de {{#if}}: solo sirve para imprimir el número de la fila, como {{${key}}}.`;
+
 export function unknownVariableMessage(channel: TemplateVariableChannel, key: string): string {
   return `La variable «${key}» no existe para ${CHANNEL_NOUN[channel]}.`;
 }
@@ -248,7 +251,13 @@ export function findInvalidPrintVariables(
         issues.push(issue(field, text, at, match[0], NESTED_IF_MESSAGE));
       }
       blocks.push({ kind: 'if', at, tag: match[0] });
-      check(condition[1], at);
+      // r5 NIT · the compiler's `{{#if}}` reads data paths only; `@index` and
+      // `@number` print as text but are not conditions (it would print the tag).
+      if (condition[1].startsWith('@')) {
+        issues.push(issue(field, text, at, condition[1], IF_ROW_COUNTER_MESSAGE(condition[1])));
+      } else {
+        check(condition[1], at);
+      }
       continue;
     }
     const helper = HELPER.exec(body);

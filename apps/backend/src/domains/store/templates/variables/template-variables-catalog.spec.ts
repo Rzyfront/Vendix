@@ -126,6 +126,11 @@ describe('Validación de variables de impresión', () => {
     ]);
   });
 
+  it('r5 NIT · {{#if @index}} se rechaza (el compilador lo imprimiría literal); {{@index}} como texto sigue valiendo', () => {
+    expect(invalid('{{#each items}}{{#if @index}}x{{/if}}{{/each}}').map((i) => i.key)).toEqual(['@index']);
+    expect(invalid('{{#each items}}{{@index}} {{product_name}}{{/each}}')).toEqual([]);
+  });
+
   it('H27 · un {{#if}} dentro de un {{#each}}, un {{#each}} dentro de un {{#if}} y bloques seguidos sí valen', () => {
     expect(invalid('{{#each items}}{{#if product_name}}{{product_name}}{{/if}}{{/each}}')).toEqual([]);
     expect(invalid('{{#if store.name}}{{#each items}}{{product_name}}{{/each}}{{/if}}')).toEqual([]);
