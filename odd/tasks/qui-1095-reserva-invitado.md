@@ -49,7 +49,7 @@ Pasos en pantalla:
 
 ## Tasks
 
-- [x] T1 · S2, S4, S5 · inline · lock por tienda para invitados nuevos en `GuestBookingService` + uso en `createBooking`/`holdBooking` · `6ab887f40`, `86a13c1d4` · RED 4/27 fallando (el perdedor creaba un 2.º invitado) → GREEN 29/29.
+- [x] T1 · S2, S4, S5 · inline · lock por tienda para invitados nuevos en `GuestBookingService` + uso en `createBooking`/`holdBooking` · `6ab887f40`, `1d5f5f71d` · RED 4/27 fallando (el perdedor creaba un 2.º invitado) → GREEN 29/29.
 - [x] T2 · S3 · inline · `booking.component.ts`: limpiar `errorMessage` al cambiar fecha/profesional/horario · `0bea7a329` · RED 2/32 → GREEN 32/32.
 - [x] T3 · S1-S5 · inline · verificación final (ver L4).
 
