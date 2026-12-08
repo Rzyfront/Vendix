@@ -1556,7 +1556,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La plantilla está en uso y no se puede eliminar. Cambia o apaga sus usos, o desactívala.',
   TEMPLATE_VERSION_NOT_FOUND_001: 'No encontramos esa versión de la plantilla.',
   TEMPLATE_FACTORY_UNAVAILABLE_001:
-    'Esta plantilla todavía no tiene una versión original para restaurar.',
+    'Esta plantilla todavía no se ha editado: lo que ves ya es su versión original.',
+  TEMPLATE_VERSION_CAPTURE_001:
+    'No pudimos guardar el historial, así que no se aplicó el cambio. Intenta de nuevo.',
   TEMPLATE_ACTION_UNSUPPORTED_001: 'Esta acción no aplica a este tipo de plantilla.',
   TEMPLATE_DESIGN_INVALID_001: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.',
   PRINT_TEMPLATE_NOT_EDITABLE_001:
