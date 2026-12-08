@@ -83,6 +83,8 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
   let shippingTax: { taxRowsForCategory: jest.Mock };
 
   beforeEach(() => {
+    // QUI-1192 r1: the cancel/no-show «already served» guard has its own tests (service-sessions.delivery.spec.ts).
+    jest.spyOn(ServiceSessionsService.prototype as any, 'assertNothingServedBeforeVoid').mockResolvedValue(undefined);
     stockLevelManager = {
       reserveStock: jest.fn(),
       getDefaultLocationForProduct: jest.fn().mockResolvedValue(7),
@@ -1644,6 +1646,8 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
   const balance = (received: number, applied = 0) => ({ received, applied, refunded: 0, released: 0, balance: received - applied });
 
   beforeEach(() => {
+    // QUI-1192 r1: the cancel/no-show «already served» guard has its own tests (service-sessions.delivery.spec.ts).
+    jest.spyOn(ServiceSessionsService.prototype as any, 'assertNothingServedBeforeVoid').mockResolvedValue(undefined);
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 9, roles: ['admin'], permissions: [] } as any);
     deposits = {
       balanceOf: jest.fn().mockResolvedValue(balance(0)),
@@ -3902,6 +3906,8 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
   let deposits: any;
 
   beforeEach(() => {
+    // QUI-1192 r1: the cancel/no-show «already served» guard has its own tests (service-sessions.delivery.spec.ts).
+    jest.spyOn(ServiceSessionsService.prototype as any, 'assertNothingServedBeforeVoid').mockResolvedValue(undefined);
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 9 } as any);
     tx = { service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
     deposits = {

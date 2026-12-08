@@ -1,4 +1,5 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../../../../shared/components';
@@ -100,12 +101,27 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
   });
 
   it('S1.2: un rechazo del backend se muestra y no cambia la atención', () => {
-    api.deliverItem.and.returnValue(throwError(() => 'El plato todavía no está listo'));
+    // The real shape: the service returns Angular's raw HttpErrorResponse, never a technical toast.
+    const backendMessage = 'El plato Hamburguesa todavía no está listo en cocina.';
+    api.deliverItem.and.returnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 409,
+            statusText: 'Conflict',
+            url: 'https://vendix.com/api/store/service-sessions/1/items/7/deliver',
+            error: { success: false, error_code: 'ORDER_ITEM_NOT_DELIVERABLE', message: backendMessage },
+          }),
+      ),
+    );
     const emitted: unknown[] = [];
     fixture.componentInstance.sessionChanged.subscribe((value) => emitted.push(value));
     const el = render([line()]);
     (q(el, 'deliver-7') as HTMLElement).querySelector('button')!.click();
-    expect(toast.error).toHaveBeenCalledWith('El plato todavía no está listo');
+    const shown = toast.error.calls.mostRecent().args[0] as string;
+    expect(shown).not.toContain('Http failure response');
+    expect(shown).not.toContain('409');
+    expect(shown).toBe(backendMessage);
     expect(emitted).toEqual([]);
     expect(fixture.componentInstance.deliveringItemId()).toBeNull();
   });

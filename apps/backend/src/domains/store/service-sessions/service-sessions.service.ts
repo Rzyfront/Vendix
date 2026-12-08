@@ -1337,6 +1337,34 @@ export class ServiceSessionsService {
     return rentalOrderBalance(rental).owedCents;
   }
 
+  /**
+   * QUI-1192: cancelling or marking no-show voids the account, but a line already sent to the kitchen or handed
+   * to the customer is a fact (a live KDS ticket, stock already consumed). Same rule as removing a line: the
+   * attention is charged and closed instead. Checked before any deposit move and again under the order lock.
+   */
+  private async assertNothingServedBeforeVoid(client: Prisma.TransactionClient | StorePrismaService, orderId: number | null | undefined) {
+    if (!orderId) return;
+    const served = await client.order_items.findFirst({
+      where: {
+        order_id: orderId,
+        cancelled_at: null,
+        service_line_kind: null,
+        OR: [
+          { delivered_at: { not: null } },
+          { inventory_consumed_at_fire: true },
+          { kitchen_ticket_items: { some: { status: { not: 'cancelled' } } } },
+        ],
+      },
+      select: { product_name: true, delivered_at: true },
+    });
+    if (served) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_006,
+        `${served.product_name} ya se ${served.delivered_at ? 'entregó al cliente' : 'envió a cocina'}: cobra la cuenta y finaliza la atención en lugar de cancelarla.`,
+      );
+    }
+  }
+
   private async runTransition(id: number, dto: ServiceSessionTransitionDto, allowPendingBalance: boolean) {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
@@ -1347,6 +1375,7 @@ export class ServiceSessionsService {
       : dto.action === 'resume' ? existing.status === 'paused'
       : terminal && ACTIVE_SESSION_STATUSES.includes(existing.status);
     if (!allowed) throw new VendixHttpException(ErrorCodes.STATION_006);
+    if (dto.action === 'cancel' || dto.action === 'no_show') await this.assertNothingServedBeforeVoid(this.prisma, existing.order_id);
     // Paquete estaciones (cierre): a deposit paid on the account that the account fully uses needs no decision:
     // closing recognizes it (same settlement, nothing to return). A leftover still asks to «Liquidar».
     if (dto.action === 'close' && existing.deposit && !existing.deposit.settled_at && toCents(existing.deposit.balance) > 0) {
@@ -1453,6 +1482,7 @@ export class ServiceSessionsService {
         if (dto.action !== 'close' && existing.order_id) {
           const order = await lockOrderLifecycle(tx, existing.order_id, storeId);
           if (order.state === 'draft') {
+            await this.assertNothingServedBeforeVoid(tx, existing.order_id);
             await this.stockLevelManager.releaseReservationsByReference('order', existing.order_id, 'cancelled', tx);
             // QUI-1166: the booking order the session took keeps the rental and what was paid for it, like the
             // separate rental order did (the refund/credit flows own that money): only what the session added is
@@ -2866,11 +2896,23 @@ export class ServiceSessionsService {
       throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} fue cancelado; no se puede entregar.`);
     }
     await this.orderFlow.deliverOrderItem(session.order_id!, itemId);
-    if (!item.delivered_at) {
-      await this.prisma.$transaction((tx) =>
-        this.writeProgress(tx, storeId, sessionId, 'item_delivered', userId ?? null, `Se entregó ${Number(item.quantity)}x ${item.product_name}`, { order_item_id: itemId }),
-      );
-      this.emit(storeId, sessionId, 'item_delivered', { order_id: session.order_id, item_id: itemId });
+    // One timeline entry per delivered line: decided under the order lock from the events already written, so two
+    // simultaneous «Entregar» never log twice and a retry after a failed entry still logs it. Best-effort: the
+    // delivery already happened, a failed log never turns it into an error for the operator.
+    try {
+      const logged = await this.prisma.$transaction(async (tx) => {
+        await lockOrderLifecycle(tx, session.order_id!, storeId);
+        const existingEvent = await tx.service_progress_events.findFirst({
+          where: { store_id: storeId, session_id: sessionId, event_type: 'item_delivered', metadata: { path: ['order_item_id'], equals: itemId } },
+          select: { id: true },
+        });
+        if (existingEvent) return false;
+        await this.writeProgress(tx, storeId, sessionId, 'item_delivered', userId ?? null, `Se entregó ${Number(item.quantity)}x ${item.product_name}`, { order_item_id: itemId });
+        return true;
+      });
+      if (logged) this.emit(storeId, sessionId, 'item_delivered', { order_id: session.order_id, item_id: itemId });
+    } catch (error) {
+      this.logger.error(`Item ${itemId} of session ${sessionId} was delivered but its timeline entry failed: ${(error as Error).message}`);
     }
     return this.findOne(sessionId);
   }
@@ -3283,6 +3325,7 @@ export class ServiceSessionsService {
     const { storeId, userId } = this.requireContext();
     const session = await this.findOne(sessionId);
     if (!ACTIVE_SESSION_STATUSES.includes(session.status)) throw new VendixHttpException(ErrorCodes.STATION_006);
+    await this.assertNothingServedBeforeVoid(this.prisma, session.order_id);
     const held = await this.deposits.balanceOf({ sessionId, bookingId: session.booking_id ?? null });
     const heldCents = session.settled_at ? 0 : toCents(held.balance);
     if (heldCents > 0) {

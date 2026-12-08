@@ -16,14 +16,21 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
   let prisma: any;
   let orderFlow: { deliverOrderItem: jest.Mock };
   let progress: jest.Mock;
+  let loggedEvent: jest.Mock;
   const resolver = resolveLineDestinations as jest.Mock;
 
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 9, roles: ['admin'], permissions: [] } as any);
     orderFlow = { deliverOrderItem: jest.fn().mockResolvedValue({ id: 200 }) };
     progress = jest.fn().mockResolvedValue({});
+    loggedEvent = jest.fn().mockResolvedValue(null);
     prisma = {
-      $transaction: jest.fn((fn: any) => fn({ service_progress_events: { create: progress } })),
+      $transaction: jest.fn((fn: any) =>
+        fn({
+          $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
+          service_progress_events: { create: progress, findFirst: loggedEvent },
+        }),
+      ),
       service_sessions: { findFirst: jest.fn() },
       order_items: { findFirst: jest.fn() },
     };
@@ -100,9 +107,39 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
     it('una segunda entrega no duplica el registro (la primera es la que ocurrió)', async () => {
       prisma.service_sessions.findFirst.mockResolvedValue(activeSession);
       prisma.order_items.findFirst.mockResolvedValue({ ...line, delivered_at: new Date() });
+      loggedEvent.mockResolvedValue({ id: 55 });
       await service.deliverItem(30, 7);
       expect(orderFlow.deliverOrderItem).toHaveBeenCalledWith(200, 7);
+      // Decided under the order lock from the entries already written, not from a read taken before delivering.
+      expect(loggedEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ session_id: 30, event_type: 'item_delivered', metadata: { path: ['order_item_id'], equals: 7 } }) }),
+      );
       expect(progress).not.toHaveBeenCalled();
+      expect((service as any).emit).not.toHaveBeenCalled();
+    });
+
+    it('dos «Entregar» simultáneos: el que llega segundo ve el registro del primero y no duplica', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(activeSession);
+      // Both read the line before delivering (delivered_at null); only the log under the lock decides.
+      prisma.order_items.findFirst.mockResolvedValue(line);
+      loggedEvent.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 55 });
+      await Promise.all([service.deliverItem(30, 7), service.deliverItem(30, 7)]);
+      expect(progress).toHaveBeenCalledTimes(1);
+      expect((service as any).emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el registro falla, la entrega igual se confirma y un reintento lo escribe', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(activeSession);
+      prisma.order_items.findFirst.mockResolvedValue(line);
+      progress.mockRejectedValueOnce(new Error('db down'));
+      const logSpy = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+      await expect(service.deliverItem(30, 7)).resolves.toEqual({ id: 30, order: { id: 200 } });
+      expect(logSpy).toHaveBeenCalled();
+      // Retry: the line is already delivered, but no entry exists yet → it is logged now.
+      prisma.order_items.findFirst.mockResolvedValue({ ...line, delivered_at: new Date() });
+      await service.deliverItem(30, 7);
+      expect(progress).toHaveBeenCalledTimes(2);
+      expect((service as any).emit).toHaveBeenCalledTimes(1);
     });
 
     it('propaga el rechazo del seam (plato aún no listo en cocina) sin registrar nada', async () => {
@@ -173,6 +210,56 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
       await expect(service.removeItem(30, 7)).resolves.toMatchObject({ deleted: true, itemId: 7 });
       expect(tx.order_items.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+    });
+  });
+
+  describe('cancelar o no-show con algo ya servido (QUI-1192, revisión r1)', () => {
+    const served = (row: Record<string, unknown> | null) => {
+      prisma.order_items.findFirst.mockResolvedValue(row);
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: null });
+    };
+
+    it.each([
+      ['cancel', { product_name: 'Hamburguesa', delivered_at: null }, 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención en lugar de cancelarla.'],
+      ['no_show', { product_name: 'Gaseosa', delivered_at: new Date() }, 'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención en lugar de cancelarla.'],
+    ])('%s se rechaza si hay un ítem enviado o entregado', async (action, row, message) => {
+      served(row);
+      await expect((service as any).runTransition(30, { action }, false)).rejects.toMatchObject({
+        message,
+        response: expect.objectContaining({ error_code: 'STATION_006' }),
+      });
+      expect(prisma.order_items.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            order_id: 200,
+            cancelled_at: null,
+            service_line_kind: null,
+            OR: [
+              { delivered_at: { not: null } },
+              { inventory_consumed_at_fire: true },
+              { kitchen_ticket_items: { some: { status: { not: 'cancelled' } } } },
+            ],
+          }),
+        }),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('«Cancelar atención» lo rechaza antes de mover el anticipo', async () => {
+      served({ product_name: 'Hamburguesa', delivered_at: null });
+      const balanceOf = jest.fn();
+      (service as any).deposits = { balanceOf };
+      await expect(service.cancelSession(30, { request_id: 'r1', deposit_action: 'refund' } as any)).rejects.toMatchObject({
+        message: 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención en lugar de cancelarla.',
+        response: expect.objectContaining({ error_code: 'STATION_006' }),
+      });
+      expect(balanceOf).not.toHaveBeenCalled();
+    });
+
+    it('sin nada servido la verificación no bloquea', async () => {
+      prisma.order_items.findFirst.mockResolvedValue(null);
+      await expect((service as any).assertNothingServedBeforeVoid(prisma, 200)).resolves.toBeUndefined();
+      await expect((service as any).assertNothingServedBeforeVoid(prisma, null)).resolves.toBeUndefined();
     });
   });
 });

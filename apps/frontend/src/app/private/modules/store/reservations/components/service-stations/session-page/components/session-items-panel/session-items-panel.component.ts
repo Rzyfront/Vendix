@@ -39,6 +39,7 @@ import {
   deliverHintFor,
   lineServicePhase,
   latestKitchenStatus,
+  lineRequiresKitchen,
   resolveKitchenStatus,
 } from '../../../../../../restaurant-ops/kds/utils/order-item-service-state.util';
 import type {
@@ -220,12 +221,16 @@ export class SessionItemsPanelComponent {
 
   // ---------- Line state (shared rules) ----------
 
-  /** A prepared dish routed to the KDS, only where the store has the kitchen flow. */
+  /** Same kitchen rule as the backend `canDeliverItem` (shared util): a prepared dish routed to the KDS. */
   needsKitchen(item: StationServiceLine): boolean {
-    if (!this.kitchenEnabled()) return false;
-    if (item.products?.product_type !== 'prepared') return false;
-    if (item.skip_kds) return false;
-    return item.fulfillment_destination !== 'stock' && item.fulfillment_destination !== 'production';
+    return lineRequiresKitchen({
+      isRestaurant: this.kitchenEnabled(),
+      item_type: item.item_type,
+      product_type: item.products?.product_type,
+      skip_kds: item.skip_kds,
+      fulfillment_destination: item.fulfillment_destination,
+      latestKitchenStatus: this.liveKitchenState().get(item.id) ?? latestKitchenStatus(item),
+    });
   }
 
   kitchenStatus(item: StationServiceLine): KitchenTicketItemRefStatus | null {

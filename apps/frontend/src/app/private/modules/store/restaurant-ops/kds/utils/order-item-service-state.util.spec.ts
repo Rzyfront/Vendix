@@ -2,6 +2,7 @@ import {
   canDeliverLine,
   deliverHintFor,
   latestKitchenStatus,
+  lineRequiresKitchen,
   lineServicePhase,
   resolveKitchenStatus,
 } from './order-item-service-state.util';
@@ -55,6 +56,19 @@ describe('order-item-service-state.util', () => {
     expect(lineServicePhase({ ...facts, kitchenStatus: 'cancelled' })).toBe('cancelled');
     expect(lineServicePhase({ ...facts, delivered: true, kitchenStatus: 'ready' })).toBe('delivered');
     expect(lineServicePhase({ ...facts, needsKitchen: false, kitchenStatus: null })).toBe('to_deliver');
+  });
+
+  it('lineRequiresKitchen mirrors the backend canDeliverItem kitchen axis', () => {
+    const base = { isRestaurant: true, product_type: 'prepared', skip_kds: false, fulfillment_destination: null };
+    expect(lineRequiresKitchen(base)).toBe(true);
+    expect(lineRequiresKitchen({ ...base, product_type: 'simple', item_type: 'prepared' })).toBe(true);
+    expect(lineRequiresKitchen({ ...base, isRestaurant: false })).toBe(false);
+    expect(lineRequiresKitchen({ ...base, skip_kds: true })).toBe(false);
+    expect(lineRequiresKitchen({ ...base, fulfillment_destination: 'stock' })).toBe(false);
+    expect(lineRequiresKitchen({ ...base, fulfillment_destination: 'production' })).toBe(false);
+    expect(lineRequiresKitchen({ ...base, product_type: 'simple' })).toBe(false);
+    // A line already on the KDS goes through the kitchen whatever its product says.
+    expect(lineRequiresKitchen({ ...base, isRestaurant: false, product_type: 'simple', latestKitchenStatus: 'pending' })).toBe(true);
   });
 
   it('deliverHintFor keeps the table wording', () => {

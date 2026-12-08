@@ -39,6 +39,38 @@ export function resolveKitchenStatus(
   return live.get(line.id) ?? latestKitchenStatus(line);
 }
 
+export interface KitchenRouteFacts {
+  /** The store runs the kitchen flow (restaurant industry). */
+  isRestaurant: boolean;
+  item_type?: string | null;
+  product_type?: string | null;
+  skip_kds?: boolean | null;
+  fulfillment_destination?: string | null;
+  /** Latest KDS row status; a fired line always goes through the kitchen. */
+  latestKitchenStatus?: KitchenTicketItemRefStatus | null;
+}
+
+/**
+ * Mirror of the `requiresKitchen` axis of the backend `canDeliverItem`
+ * (`order-action-policy.util.ts`): a line already on the KDS goes through the
+ * kitchen; otherwise only a prepared dish of a restaurant store that the QUI-999
+ * matrix did not route to stock or production.
+ */
+export function lineRequiresKitchen(facts: KitchenRouteFacts): boolean {
+  if (facts.latestKitchenStatus != null) return true;
+  if (!facts.isRestaurant) return false;
+  const destination = facts.fulfillment_destination ?? null;
+  const notKdsManaged =
+    destination === 'stock' ||
+    destination === 'production' ||
+    (destination == null && facts.skip_kds === true);
+  if (notKdsManaged) return false;
+  return (
+    facts.item_type === 'prepared' ||
+    (facts.product_type === 'prepared' && !facts.skip_kds)
+  );
+}
+
 export interface DeliverableFacts {
   delivered: boolean;
   cancelled: boolean;
