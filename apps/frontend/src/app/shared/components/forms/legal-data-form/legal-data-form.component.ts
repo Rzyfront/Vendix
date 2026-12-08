@@ -480,49 +480,49 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
             reference pair is not repeated there.
           -->
           @if (!sectioned()) {
-          <div>
-            <div
-              class="flex items-center gap-1.5 text-sm font-medium text-text-primary mb-2"
-            >
-              <span>Referencia geográfica (api-colombia)</span>
-              <app-tooltip
-                content="Selector auxiliar para confirmar departamento/municipio antes de capturar el código DANE."
-                position="bottom"
-                size="sm"
+            <div>
+              <div
+                class="flex items-center gap-1.5 text-sm font-medium text-text-primary mb-2"
               >
-                <span
-                  class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
-                  tabindex="0"
-                  role="img"
-                  aria-label="Más información"
+                <span>Referencia geográfica (api-colombia)</span>
+                <app-tooltip
+                  content="Selector auxiliar para confirmar departamento/municipio antes de capturar el código DANE."
+                  position="bottom"
+                  size="sm"
                 >
-                  <app-icon name="help-circle" [size]="12"></app-icon>
-                </span>
-              </app-tooltip>
+                  <span
+                    class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                    tabindex="0"
+                    role="img"
+                    aria-label="Más información"
+                  >
+                    <app-icon name="help-circle" [size]="12"></app-icon>
+                  </span>
+                </app-tooltip>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <app-selector
+                  [options]="departmentOptions()"
+                  [value]="referenceDepartment()"
+                  [disabled]="disabled()"
+                  [placeholder]="
+                    loadingDepartments() ? 'Cargando...' : 'Departamento'
+                  "
+                  (valueChange)="onReferenceDepartmentChange($event)"
+                ></app-selector>
+                <app-selector
+                  [options]="cityOptions()"
+                  [value]="referenceCity()"
+                  [disabled]="disabled()"
+                  [placeholder]="cityPlaceholder()"
+                  (valueChange)="onReferenceCityChange($event)"
+                ></app-selector>
+              </div>
+              <p class="text-[11px] text-text-secondary mt-2">
+                La api-colombia devuelve IDs no-DANE; usa los selectores como
+                referencia y captura el código DANE manualmente arriba.
+              </p>
             </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <app-selector
-                [options]="departmentOptions()"
-                [value]="referenceDepartment()"
-                [disabled]="disabled()"
-                [placeholder]="
-                  loadingDepartments() ? 'Cargando...' : 'Departamento'
-                "
-                (valueChange)="onReferenceDepartmentChange($event)"
-              ></app-selector>
-              <app-selector
-                [options]="cityOptions()"
-                [value]="referenceCity()"
-                [disabled]="disabled()"
-                [placeholder]="cityPlaceholder()"
-                (valueChange)="onReferenceCityChange($event)"
-              ></app-selector>
-            </div>
-            <p class="text-[11px] text-text-secondary mt-2">
-              La api-colombia devuelve IDs no-DANE; usa los selectores como
-              referencia y captura el código DANE manualmente arriba.
-            </p>
-          </div>
           }
         </fieldset>
       }
