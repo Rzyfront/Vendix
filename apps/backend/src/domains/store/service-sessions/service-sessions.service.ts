@@ -2905,13 +2905,6 @@ export class ServiceSessionsService {
   }
 
   /**
-   * Amount of the non-system `service_budgets` cap of a «recargar» session, or `null` when no cap must be written.
-   * Walk-in: what the ledger received. Booking session: the consumption cap is enforced by the `addItems` check
-   * (`depositFiguresNow`), so the budget row must never block charging the account: it is written only when that
-   * gate is active and covers everything the account legitimately owes (booked cost of the account + deposits
-   * received + payments above the booked cost). QUI-1189 r6 P1-1.
-   */
-  /**
    * QUI-1189: a booking session in «recargar» mode raises its deposit cap to what the account legitimately owes
    * now (booked cost + deposits + excess payments) before charging, so a payment registered on the account after
    * the last deposit never leaves «Cobrar» blocked by a stale cap. Raise only; never creates a cap.
@@ -2938,6 +2931,13 @@ export class ServiceSessionsService {
     });
   }
 
+  /**
+   * Amount of the non-system `service_budgets` cap of a «recargar» session, or `null` when no cap must be written.
+   * Walk-in: what the ledger received. Booking session: the consumption cap is enforced by the `addItems` check
+   * (`depositFiguresNow`), so the budget row must never block charging the account: it is written only when that
+   * gate is active and covers everything the account legitimately owes (booked cost of the account + deposits
+   * received + payments above the booked cost). QUI-1189 r6 P1-1.
+   */
   private async depositBudgetCentsInTx(
     tx: Pick<Prisma.TransactionClient, 'orders' | 'payments' | 'order_items' | 'service_sessions'>,
     storeId: number,
