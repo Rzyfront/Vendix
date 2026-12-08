@@ -60,7 +60,9 @@ type StatusTarget = 'delivered' | 'bounced' | 'failed' | 'read';
  * configuration set) moves a sent or delivered email to `read`, the same
  * state the campaign pixel sets; it never touches a bounced or failed one.
  * A Delivery that arrives after the open keeps `read` and only fills the
- * missing `delivered_at` (r7 H11).
+ * missing `delivered_at` (r7 H11). A permanent bounce reported after the
+ * Delivery (asynchronous bounce) moves `delivered` to `bounced` (r9 H3);
+ * a transient one does not, and neither touches a `read` email.
  */
 export const EMAIL_STATUS_PREDECESSORS: Record<StatusTarget, crm_message_status_enum[]> = {
   delivered: ['queued', 'sending', 'sent'],
@@ -209,6 +211,11 @@ export class OutboundEmailStatusService {
                           status: 'bounced',
                           status_reason_code: { in: [...TRANSIENT_BOUNCE_REASON_CODES] },
                         },
+                        // r9 H3: SES may report a hard bounce after the
+                        // Delivery (asynchronous bounce from the receiving
+                        // server). It is a failure the advisor must see. A
+                        // read email stays read: the customer opened it.
+                        { status: 'delivered' },
                       ],
                     }
                   : {

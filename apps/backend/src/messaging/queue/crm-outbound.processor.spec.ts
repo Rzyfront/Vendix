@@ -101,6 +101,30 @@ describe('CrmOutboundProcessor', () => {
     expect(events.publish).not.toHaveBeenCalled();
   });
 
+  it('r9 H4: an early delivery event keeps its status; the row still gains the provider id and send date', async () => {
+    const { processor, prisma, events } = setup();
+    prisma.crm_messages.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await processor.process(job());
+
+    const backfill = prisma.crm_messages.updateMany.mock.calls[2][0];
+    expect(backfill.where).toEqual({
+      id: 77,
+      status: { in: ['delivered', 'bounced', 'read'] },
+      sent_at: null,
+    });
+    expect(backfill.data).toEqual({
+      provider: 'meta_cloud',
+      provider_message_id: 'wamid.1',
+      sent_at: expect.any(Date),
+    });
+    expect(backfill.data).not.toHaveProperty('status');
+    expect(events.publish).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);

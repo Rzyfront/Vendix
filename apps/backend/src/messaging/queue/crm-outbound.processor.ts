@@ -161,7 +161,26 @@ export class CrmOutboundProcessor extends WorkerHost {
           status_reason_code: null,
         },
       });
-      if (sent.count > 0) await this.notify(message, 'sent');
+      if (sent.count > 0) {
+        await this.notify(message, 'sent');
+        return;
+      }
+      // r9 H4: a provider event (matched by the RFC Message-ID the email
+      // capture stored) may move the row past `sending` before this update.
+      // The status it reached stays; the row still gains the provider id and
+      // the send date it would otherwise lose.
+      await this.prisma.crm_messages.updateMany({
+        where: {
+          id: messageId,
+          status: { in: ['delivered', 'bounced', 'read'] },
+          sent_at: null,
+        },
+        data: {
+          provider: result.provider,
+          provider_message_id: result.provider_message_id ?? null,
+          sent_at: new Date(),
+        },
+      });
       return;
     }
 

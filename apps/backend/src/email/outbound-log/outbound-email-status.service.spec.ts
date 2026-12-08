@@ -98,6 +98,7 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
               in: ['bounce_mailbox_full', 'bounce_too_large', 'bounce_content_rejected', 'bounce_temporary'],
             },
           },
+          { status: 'delivered' },
         ],
       },
       data: {
@@ -200,6 +201,22 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
       id: 21,
       status: { in: ['queued', 'sending', 'sent'] },
     });
+  });
+
+  it('r9 H3 · a hard bounce reported after the Delivery moves a delivered email to bounced, never a read one', async () => {
+    const { service, tx } = build();
+    await service.apply(event({ type: 'bounced', reason_code: 'bounce_no_email' }));
+    const where = tx.crm_messages.updateMany.mock.calls[0][0].where;
+    expect(where.OR).toContainEqual({ status: 'delivered' });
+    expect(JSON.stringify(where)).not.toContain('"read"');
+  });
+
+  it('r9 H3 · a soft bounce after the Delivery keeps the email delivered', async () => {
+    const { service, tx } = build([row()], 0);
+    await expect(
+      service.apply(event({ type: 'bounced', reason_code: 'bounce_mailbox_full' })),
+    ).resolves.toEqual(['unchanged']);
+    expect(JSON.stringify(tx.crm_messages.updateMany.mock.calls[0][0].where)).not.toContain('delivered');
   });
 
   it('r6 H1 · an open moves a sent or delivered email to read with read_at, keeping its reason fields', async () => {
