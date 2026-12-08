@@ -566,11 +566,35 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
       title: 'T',
       body: 'B',
       data,
+      // The flow already resolved travels along: read once per notice (r6 H10).
+      flow: expect.objectContaining({ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [9, 11] } }),
     });
     expect(create).not.toHaveBeenCalled();
     expect(sse.push).not.toHaveBeenCalled();
     expect(push.sendToStore).not.toHaveBeenCalled();
     expect(result).toBe(bell);
+  });
+
+  it('un flujo ya resuelto por quien llama no se vuelve a leer (r6 H10)', async () => {
+    const { service, notify } = buildService();
+    const flow = {
+      flow_key: 'new_order',
+      audience: 'admin',
+      locked: false,
+      enabled: true,
+      in_app: true,
+      email_enabled: false,
+      hub_email: false,
+      whatsapp_enabled: false,
+      needs_attention: false,
+      whatsapp_switch: null,
+      sound_id: null,
+      recipients: { role_ids: [], user_ids: [9] },
+    } as const;
+    const resolve = jest.spyOn(NotificationFlowPolicyService.prototype, 'resolveEmission');
+    await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {}, { flow: flow as never });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [9], flow }));
   });
 
   // QUI-1196 r1 H2: sin fila de campana, la clave estable del emisor es lo que

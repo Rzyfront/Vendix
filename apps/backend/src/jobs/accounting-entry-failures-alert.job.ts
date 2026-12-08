@@ -246,6 +246,7 @@ export class AccountingEntryFailuresAlertJob {
             title,
             body,
             data,
+            { flow },
           );
           if (delivered) sent++;
           continue;

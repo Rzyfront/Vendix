@@ -326,6 +326,26 @@ describe('NotificationDispatcher.notify', () => {
       });
     });
 
+    it('con el flujo ya resuelto por quien llama no lo vuelve a leer (r6 H10)', async () => {
+      const { dispatcher, resolveEmission, sse } = build();
+      const flow = {
+        flow_key: 'crm_task_assigned',
+        enabled: true,
+        in_app: true,
+        email_enabled: false,
+        hub_email: false,
+        sound_id: 'chime',
+        recipients: null,
+      };
+      await dispatcher.notify({ ...input(), flow: flow as never });
+      expect(resolveEmission).not.toHaveBeenCalled();
+      expect(sse.pushToUser).toHaveBeenCalledWith(
+        STORE_ID,
+        1,
+        expect.objectContaining({ sound: { id: 'chime' } }),
+      );
+    });
+
     it('flujo apagado: nada para nadie y ni siquiera clasifica (S1.5)', async () => {
       const { dispatcher, classify, notificationsCreate, sse, push, deliveriesCreateMany } = build({
         flow: { enabled: false, in_app: false, email_enabled: false },

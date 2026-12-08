@@ -11,7 +11,10 @@ import {
 } from './notification-recipients.service';
 import { NotificationEmailService } from './notification-email.service';
 import { getNotificationCatalogEntry } from './notification-catalog';
-import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
+import {
+  EffectiveNotificationFlow,
+  NotificationFlowPolicyService,
+} from './flows/notification-flow-policy.service';
 
 export interface NotifyInput {
   store_id: number;
@@ -32,6 +35,11 @@ export interface NotifyInput {
    * personal activo de la tienda.
    */
   allow_store_customers?: boolean;
+  /**
+   * Internal: the flow the caller already resolved for this same emission,
+   * so it is not read twice (QUI-1196 r6 H10). Omitted, it is resolved here.
+   */
+  flow?: EffectiveNotificationFlow;
 }
 
 /** Qué pasó con el correo de un destinatario. */
@@ -140,7 +148,8 @@ export class NotificationDispatcher {
     const type = String(input.type);
     const user_ids = [...new Set(input.user_ids)];
     try {
-      const flow = await this.flow_policy.resolveEmission(input.store_id, type, input.data);
+      const flow =
+        input.flow ?? (await this.flow_policy.resolveEmission(input.store_id, type, input.data));
       if (!flow.enabled) {
         return user_ids.map((user_id) => ({
           user_id,

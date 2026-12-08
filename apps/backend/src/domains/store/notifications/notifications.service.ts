@@ -14,7 +14,10 @@ import {
   resolveEffectiveChannels,
 } from './notification-catalog';
 import { NotificationRecipientsService } from './notification-recipients.service';
-import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
+import {
+  EffectiveNotificationFlow,
+  NotificationFlowPolicyService,
+} from './flows/notification-flow-policy.service';
 import { NotificationQueryDto, UpdateSubscriptionDto } from './dto';
 
 /**
@@ -71,6 +74,9 @@ export class NotificationsService {
    * `options.dedupe_key`: stable key of a notice that must not repeat (a job
    * that dedupes by the bell row). With the bell off there is no row, so the
    * key keeps the e-mail to one per person across runs (QUI-1196 r1 H2).
+   *
+   * `options.flow`: the flow the caller already resolved for this emission
+   * (a job that checks it first), so it is not read again (r6 H10).
    */
   async createAndBroadcast(
     store_id: number,
@@ -78,10 +84,10 @@ export class NotificationsService {
     title: string,
     body: string,
     data?: any,
-    options: { dedupe_key?: string } = {},
+    options: { dedupe_key?: string; flow?: EffectiveNotificationFlow } = {},
   ) {
     try {
-      const flow = await this.flow_policy.resolveEmission(store_id, String(type), data);
+      const flow = options.flow ?? (await this.flow_policy.resolveEmission(store_id, String(type), data));
       // The tables floor plan reads these from the store stream: they are
       // operational state, so they reach it whatever the flow says (r2 H5).
       if (FLOOR_PLAN_SIGNAL_TYPES.has(String(type)) && !(flow.in_app && !flow.recipients)) {
@@ -102,6 +108,7 @@ export class NotificationsService {
           data,
           flow.recipients,
           options.dedupe_key,
+          flow,
         );
         if (chosen.delivered) return chosen.notification;
         // Nobody holds the chosen roles any more (or the people left the
@@ -206,10 +213,11 @@ export class NotificationsService {
     body: string,
     data: any,
     chosen: { role_ids: number[]; user_ids: number[] },
-    dedupe_key?: string,
+    dedupe_key: string | undefined,
+    flow: EffectiveNotificationFlow,
   ) {
     const by_role = await this.recipients.userIdsByRoles(store_id, chosen.role_ids);
-    return this.notifyPeople(store_id, [...by_role, ...chosen.user_ids], type, title, body, data, dedupe_key);
+    return this.notifyPeople(store_id, [...by_role, ...chosen.user_ids], type, title, body, data, dedupe_key, flow);
   }
 
   private async notifyPeople(
@@ -220,6 +228,7 @@ export class NotificationsService {
     body: string,
     data: any,
     dedupe_key?: string,
+    flow?: EffectiveNotificationFlow,
   ): Promise<{ delivered: boolean; notification: notifications | null }> {
     if (!user_ids.length) return { delivered: false, notification: null };
     const results = await this.dispatcher.notify({
@@ -230,6 +239,7 @@ export class NotificationsService {
       body,
       data,
       ...(dedupe_key ? { dedupe_key } : {}),
+      ...(flow ? { flow } : {}),
     });
     return {
       delivered: results.some((r) => r.status === 'delivered'),
