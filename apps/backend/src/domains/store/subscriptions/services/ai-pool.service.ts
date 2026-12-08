@@ -11,6 +11,7 @@ import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { SubscriptionResolverService } from './subscription-resolver.service';
 import { AiTopupService } from './ai-topup.service';
+import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 import {
   AI_POOL_DEFAULT_TIER,
   AI_POOL_TIER_MONTHLY_TOKENS,
@@ -133,6 +134,7 @@ export class AiPoolService {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly events: EventEmitter2,
     @Optional() private readonly topups?: AiTopupService,
+    @Optional() private readonly flowPolicy?: NotificationFlowPolicyService,
   ) {}
 
   /** Limits + window anchor in force for the store. */
@@ -333,6 +335,9 @@ export class AiPoolService {
       const threshold =
         ratio >= 1 ? 100 : ratio >= BALANCE_NOTICE_WARNING_RATIO ? 80 : 0;
       if (threshold === 0) return;
+      // The notice starts off: while the store keeps it off the mark is not
+      // spent, so a store that turns it on later this month still gets it.
+      if (this.flowPolicy && !(await this.flowPolicy.resolveFlow(storeId, 'ai_balance_low')).enabled) return;
       const key = `ai:pool:alert:${storeId}:month:${monthEndsAt.getTime()}:${threshold}`;
       const ttl =
         Math.max(Math.ceil((monthEndsAt.getTime() - now.getTime()) / 1000), 0) +
