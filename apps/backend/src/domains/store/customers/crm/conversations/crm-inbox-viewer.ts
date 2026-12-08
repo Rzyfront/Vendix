@@ -5,9 +5,13 @@ import {
   ErrorCodes,
   VendixHttpException,
 } from '../../../../../common/errors';
+import { CRM_SEE_ALL_PERMISSION } from '../shared/crm-access';
 
-/** Seeing every conversation of the store comes with being able to assign them. */
-export const CRM_INBOX_SEE_ALL_PERMISSION = 'store:crm_inbox:assign';
+/**
+ * Seeing every conversation of the store comes with being able to assign them
+ * (r7 N9: the same constant as the rest of the CRM, not a copy).
+ */
+export const CRM_INBOX_SEE_ALL_PERMISSION = CRM_SEE_ALL_PERMISSION;
 export const CRM_INBOX_READ_PERMISSION = 'store:crm_inbox:read';
 
 export interface InboxViewer {

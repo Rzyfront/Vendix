@@ -665,6 +665,8 @@ export class InvoiceDeliveryService {
     // the customer's own addresses (the account's or the one on the invoice).
     // A copy to an accountant or a relative is resolved by its address
     // (`customer_id: null`); one to the store's team is never recorded.
+    // r7 N11: cannot throw before the send: `recipient` is a valid, trimmed
+    // address (checked in step 2) and empty addresses are skipped.
     const customer_email = invoice.customer?.email;
     const owns_recipient =
       invoice.customer_id != null &&
