@@ -970,10 +970,17 @@ export class PosPaymentService {
       const multiPayments = (
         paymentRequest as { payments?: PosPaymentLeg[] }
       ).payments;
+      // S5/S7 — abono with shipping (home reservation deposit): same rule as
+      // `processSaleWithPayment`, legs even with one, plus the flag.
+      const isPartialPayment =
+        (paymentRequest as { is_partial_payment?: boolean }).is_partial_payment === true &&
+        Array.isArray(multiPayments) &&
+        multiPayments.length >= 1;
       const hasMultiPayments =
-        Array.isArray(multiPayments) && multiPayments.length >= 2;
+        Array.isArray(multiPayments) && (multiPayments.length >= 2 || isPartialPayment);
       if (hasMultiPayments) {
         sale_data['payments'] = multiPayments;
+        if (isPartialPayment) sale_data['is_partial_payment'] = true;
       } else {
         sale_data['store_payment_method_id'] = parseInt(
           paymentRequest.paymentMethod.id,

@@ -51,6 +51,33 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(Object.prototype.hasOwnProperty.call(post.calls.mostRecent().args[1], 'order_id')).toBeFalse();
   });
 
+  describe('home reservation deposit (abono with shipping)', () => {
+    const method = { id: '7', name: 'Efectivo', type: 'cash' } as unknown as PaymentMethod;
+    const leg = { store_payment_method_id: 7, amount: 300 } as any;
+    const request = (extra: Record<string, unknown>): PaymentRequest =>
+      ({ orderId: 'ORDER_1', amount: 1500, paymentMethod: method, cashReceived: 300, ...extra } as unknown as PaymentRequest);
+
+    it('sends one leg plus is_partial_payment for a partial deposit', async () => {
+      await firstValueFrom(service.processShippingSale(
+        cart(null), shipping, request({ payments: [leg], is_partial_payment: true }), 'current_user',
+      ));
+      const body = post.calls.mostRecent().args[1];
+      expect(body.is_partial_payment).toBeTrue();
+      expect(body.payments).toEqual([leg]);
+      expect(Object.prototype.hasOwnProperty.call(body, 'store_payment_method_id')).toBeFalse();
+    });
+
+    it('keeps the scalar payload for a full single-method sale', async () => {
+      await firstValueFrom(service.processShippingSale(
+        cart(null), shipping, request({}), 'current_user',
+      ));
+      const body = post.calls.mostRecent().args[1];
+      expect(body.store_payment_method_id).toBe(7);
+      expect(Object.prototype.hasOwnProperty.call(body, 'is_partial_payment')).toBeFalse();
+      expect(Object.prototype.hasOwnProperty.call(body, 'payments')).toBeFalse();
+    });
+  });
+
   it('uses the shell editing id when the cart has not hydrated its link yet', async () => {
     await firstValueFrom(service.processShippingSale(
       cart(null), shipping, null, 'current_user', undefined, 57,

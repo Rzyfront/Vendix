@@ -159,6 +159,17 @@ export interface PosReservationContext {
  * `selectedMethodType`, `isProcessing`) para el footer y dispara el cobro vía
  * `triggerSubmit()`.
  */
+/**
+ * An edited or adopted order is never charged as an abono, reservation
+ * included: the backend partial plan does not cover adopted orders.
+ */
+export function isAdoptedOrEditedOrder(
+  editingOrderId: unknown,
+  linkedOrderId: unknown,
+): boolean {
+  return editingOrderId != null || linkedOrderId != null;
+}
+
 @Component({
   selector: 'app-pos-payment-step',
   standalone: true,
@@ -675,11 +686,13 @@ export class PosPaymentStepComponent implements OnInit {
    * cart always allows a deposit below the total.
    */
   readonly partialAllowed = computed<boolean>(() => {
-    if (this.reservationContext()) return true;
     const cart = this.cartState();
-    if (!cart || !this.autoExecute()) return false;
+    if (!cart) return false;
+    const adopted = isAdoptedOrEditedOrder(this.editingOrderId(), cart.linkedOrderId);
+    if (adopted) return false;
+    if (this.reservationContext()) return true;
+    if (!this.autoExecute()) return false;
     if (this.checkoutIntent() === 'delivery') return false;
-    if (this.editingOrderId() != null || cart.linkedOrderId != null) return false;
     if (this.tableId() != null || this.sessionId() != null) return false;
     if ((Number(cart.summary?.withholdingAmount ?? 0) || 0) > 0) return false;
     if (

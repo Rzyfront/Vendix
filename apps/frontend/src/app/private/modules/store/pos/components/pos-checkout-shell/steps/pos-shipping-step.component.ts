@@ -1342,7 +1342,11 @@ export class PosShippingStepComponent {
       // ningún tramo aquí puede ser ON_DELIVERY. Con 2+ tramos se adjunta
       // `payments[]`; `processShippingSale` decide si lo envía en vez del
       // escalar (mismo patrón que `processSaleWithPayment`).
-      if (paymentSubmit.legs && paymentSubmit.legs.length >= 2) {
+      // S5/S7 — a home reservation deposit (abono) travels as legs plus
+      // `is_partial_payment`, even with one leg, like the counter sale.
+      const isPartial = paymentSubmit.partial === true && !!paymentSubmit.legs?.length;
+      if (isPartial) paymentRequest.is_partial_payment = true;
+      if (paymentSubmit.legs && (paymentSubmit.legs.length >= 2 || isPartial)) {
         (paymentRequest as PaymentRequest & { payments?: PosPaymentLeg[] }).payments =
           toPosPaymentLegs(paymentSubmit.legs);
         if (paymentSubmit.legs.some((leg) => leg.methodType === 'wallet')) {

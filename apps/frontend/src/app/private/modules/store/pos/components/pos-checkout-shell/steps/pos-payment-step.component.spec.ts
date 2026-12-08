@@ -1,6 +1,6 @@
 import { of } from 'rxjs';
 import { signal } from '@angular/core';
-import { PosPaymentStepComponent } from './pos-payment-step.component';
+import { PosPaymentStepComponent, isAdoptedOrEditedOrder } from './pos-payment-step.component';
 
 describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque en «Cobrar»)', () => {
   const makeStep = (canSubmit: boolean) => {
@@ -176,6 +176,18 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     expect(step.partialDialogOpen()).toBeFalse();
     expect(charge).toHaveBeenCalledTimes(1);
     expect('is_partial_payment' in charge.calls.mostRecent().args[1]).toBeFalse();
+  });
+});
+
+describe('isAdoptedOrEditedOrder (abono guard)', () => {
+  it('blocks an abono for an edited or adopted order, even with a reservation', () => {
+    expect(isAdoptedOrEditedOrder(57, null)).toBeTrue();
+    expect(isAdoptedOrEditedOrder(null, 41)).toBeTrue();
+  });
+
+  it('allows a fresh cart', () => {
+    expect(isAdoptedOrEditedOrder(null, null)).toBeFalse();
+    expect(isAdoptedOrEditedOrder(undefined, undefined)).toBeFalse();
   });
 });
 
