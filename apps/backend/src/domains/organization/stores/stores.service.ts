@@ -5,8 +5,14 @@ import {
   ConflictException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  type StoreSettingsUpdatedEvent,
+} from '@common/constants/store-settings-events';
 import type { Cache } from 'cache-manager';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import {
@@ -60,6 +66,8 @@ export class StoresService {
     private readonly staffProvisioning: StaffProvisioningService,
     private readonly pwaCache: PwaCacheService,
     @Inject(CACHE_MANAGER) private readonly cache: Cache,
+    // Optional: without the event bus (unit tests) the save is the same.
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   // ... (lines 27-465 remain unchanged, I will use MultiReplace to target specific blocks)
@@ -530,6 +538,11 @@ export class StoresService {
     if (storeData.logo_url !== undefined || storeData.name !== undefined) {
       await this.pwaCache.invalidateStore(id);
     }
+    if (settings || storeData.industries?.length) {
+      this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+        store_id: id,
+      } satisfies StoreSettingsUpdatedEvent);
+    }
 
     return updated;
   }
@@ -587,11 +600,17 @@ export class StoresService {
     settingsDto: UpdateStoreSettingsDto,
   ) {
     await this.findOne(storeId);
-    return this.prisma.store_settings.upsert({
+    const saved = await this.prisma.store_settings.upsert({
       where: { store_id: storeId },
       update: { settings: settingsDto.settings, updated_at: new Date() },
       create: { store_id: storeId, settings: settingsDto.settings },
     });
+    // The notice flows cache the default sound and the switches bound to
+    // these settings: drop that copy now, not after its TTL (QUI-1196 r3 H17).
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+      store_id: storeId,
+    } satisfies StoreSettingsUpdatedEvent);
+    return saved;
   }
 
   async getStoreSettings(storeId: number) {

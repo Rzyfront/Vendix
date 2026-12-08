@@ -22,6 +22,10 @@ export async function acquireNotificationTestSlot(
     return ok === 'OK';
   } catch (error) {
     logger.warn(`Test cooldown falls back to memory: ${(error as Error)?.message}`);
+    // Expired entries are dropped, so the fallback never grows without bound (r3 H17).
+    for (const [stored, at] of memory) {
+      if (now - at >= NOTIFICATION_TEST_COOLDOWN_MS) memory.delete(stored);
+    }
     const last = memory.get(key);
     if (last !== undefined && now - last < NOTIFICATION_TEST_COOLDOWN_MS) return false;
     memory.set(key, now);
