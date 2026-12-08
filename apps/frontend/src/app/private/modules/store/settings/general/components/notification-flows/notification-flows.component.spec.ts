@@ -143,6 +143,31 @@ describe('NotificationFlowsComponent', () => {
     return { fixture, component: fixture.componentInstance };
   }
 
+  it('highlights the search in the name and description, and the keywords when they explain the match', () => {
+    const flow = makeFlow({ key: 'new_order', name: 'Nueva venta', description: 'Cuando entra una venta.', keywords: ['venta', 'pedido'] });
+    const { fixture, component } = setup(makeView([flow]));
+    const shownMarks = () =>
+      Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('mark')).map((mark) => mark.textContent);
+
+    component.criteria.set({ search: 'venta' });
+    fixture.detectChanges();
+    const marks = component.searchMarks().get('new_order')!;
+    expect(marks.name.filter((part) => part.hit).map((part) => part.text)).toEqual(['venta']);
+    expect(marks.description.filter((part) => part.hit).map((part) => part.text)).toEqual(['venta']);
+    expect(marks.keywords).toEqual([]);
+    expect(shownMarks()).toEqual(['venta', 'venta']);
+
+    // Only a keyword explains the match: it is shown highlighted.
+    component.criteria.set({ search: 'pedido' });
+    fixture.detectChanges();
+    expect(component.searchMarks().get('new_order')!.keywords.map((hit) => hit.keyword)).toEqual(['pedido']);
+    expect(shownMarks()).toEqual(['pedido']);
+
+    component.criteria.set({});
+    fixture.detectChanges();
+    expect(shownMarks()).toEqual([]);
+  });
+
   it('while «Guardar Cambios» of the page is saving, flow writes and group actions wait', () => {
     const flow = makeFlow({ key: 'new_order', module: 'sales' });
     const { component } = setup(makeView([flow]));

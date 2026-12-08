@@ -126,6 +126,7 @@
             <!-- Flows -->
             <ul class="divide-y divide-border">
               @for (flow of group.flows; track flow.key) {
+                @let marks = searchMarks().get(flow.key)!;
                 @let active = isFlowActiveInStore(flow);
                 <li [class.opacity-60]="!active">
                   <div class="flex items-start gap-3 px-3 py-3 md:px-4">
@@ -144,22 +145,20 @@
                       />
                       <span class="flex min-w-0 flex-col gap-0.5">
                         <span class="text-sm font-medium text-text-primary">
-                          @for (part of highlight(flow.name); track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                          @for (part of marks.name; track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
                         </span>
                         <span class="text-xs text-text-secondary">
-                          @for (part of highlight(flow.description); track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                          @for (part of marks.description; track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
                         </span>
-                        @if (keywordHits(flow); as hits) {
-                          @if (hits.length) {
-                            <span class="flex flex-wrap items-center gap-1 text-xs text-text-secondary">
-                              <span>Coincide con:</span>
-                              @for (keyword of hits; track keyword) {
-                                <span class="rounded-full border border-border px-2 py-0.5">
-                                  @for (part of highlight(keyword); track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
-                                </span>
-                              }
-                            </span>
-                          }
+                        @if (marks.keywords.length) {
+                          <span class="flex flex-wrap items-center gap-1 text-xs text-text-secondary">
+                            <span>Coincide con:</span>
+                            @for (hit of marks.keywords; track hit.keyword) {
+                              <span class="rounded-full border border-border px-2 py-0.5">
+                                @for (part of hit.parts; track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                              </span>
+                            }
+                          </span>
                         }
                       </span>
                     </button>

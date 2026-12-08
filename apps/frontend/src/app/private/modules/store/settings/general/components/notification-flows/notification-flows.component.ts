@@ -119,6 +119,13 @@ const TEST_STATUS_TEXT: Record<NotificationFlowTestResult['status'], string> = {
  * group actions, and one row per flow that opens its configuration. Every
  * change is saved at once through `store/notification-flows`.
  */
+/** Highlighted name, description and matching keywords of a shown flow. */
+interface FlowSearchMarks {
+  name: HighlightPart[];
+  description: HighlightPart[];
+  keywords: { keyword: string; parts: HighlightPart[] }[];
+}
+
 @Component({
   selector: 'app-notification-flows',
   standalone: true,
@@ -454,14 +461,28 @@ export class NotificationFlowsComponent implements OnInit {
     return (this.view()?.flows ?? []).some((f) => f.module === module && this.busyFlows().has(f.key));
   }
 
-  /** Each word of the search is highlighted apart, as the finder matches them. */
-  highlight(text: string): HighlightPart[] {
-    return highlightTokenParts(text, this.criteria().search ?? '');
-  }
-
-  keywordHits(flow: NotificationFlow): string[] {
-    return flowKeywordHits(flow, this.criteria().search);
-  }
+  /**
+   * Search marks of every shown flow, worked out once per search or list
+   * change instead of on every render of a row. Each word of the search is
+   * highlighted apart, as the finder matches them.
+   */
+  readonly searchMarks = computed<ReadonlyMap<string, FlowSearchMarks>>(() => {
+    const search = this.criteria().search ?? '';
+    const marks = new Map<string, FlowSearchMarks>();
+    for (const group of this.groups()) {
+      for (const flow of group.flows) {
+        marks.set(flow.key, {
+          name: highlightTokenParts(flow.name, search),
+          description: highlightTokenParts(flow.description, search),
+          keywords: flowKeywordHits(flow, search).map((keyword) => ({
+            keyword,
+            parts: highlightTokenParts(keyword, search),
+          })),
+        });
+      }
+    }
+    return marks;
+  });
 
   channelOn(flow: NotificationFlow, channel: 'in_app' | 'email' | 'whatsapp'): boolean {
     return flowChannelActive(flow, channel, this.whatsappConnected());
