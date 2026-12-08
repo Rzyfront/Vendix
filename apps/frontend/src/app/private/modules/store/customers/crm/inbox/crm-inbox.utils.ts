@@ -1,12 +1,16 @@
 import type { BadgeVariant } from '../../../../../../shared/components';
+import type { FilterValues } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CrmChannel,
   CrmConversation,
   CrmConversationsQuery,
   CrmConversationStatus,
+  CrmEmailOrigin,
+  CrmEmailStatusFilter,
   CrmMessage,
   CrmMessageStatus,
   CrmPerson,
+  InboxAdvancedFilters,
   InboxFilter,
 } from './crm-inbox.interface';
 
@@ -31,12 +35,141 @@ export const MESSAGE_STATUS_META: Record<
   { label: string; icon: string }
 > = {
   queued: { label: 'En cola', icon: 'clock' },
+  sending: { label: 'En cola', icon: 'clock' },
   sent: { label: 'Enviado', icon: 'check' },
   delivered: { label: 'Entregado', icon: 'check-check' },
   read: { label: 'Leído', icon: 'check-check' },
+  bounced: { label: 'Rebotado', icon: 'alert-triangle' },
   failed: { label: 'No se entregó', icon: 'circle-alert' },
   received: { label: 'Recibido', icon: 'check' },
 };
+
+// ─── QUI-1198 · Emails ─────────────────────────────────────────────────────
+
+export const EMAIL_ORIGIN_META: Record<
+  CrmEmailOrigin,
+  { label: string; icon: string }
+> = {
+  notification: { label: 'Notificación', icon: 'bell' },
+  direct: { label: 'Mensaje directo', icon: 'user' },
+  campaign: { label: 'Campaña', icon: 'megaphone' },
+  flow: { label: 'Flujo', icon: 'zap' },
+  resend: { label: 'Reenvío', icon: 'repeat' },
+};
+
+export type EmailStatusTone = 'neutral' | 'info' | 'success' | 'error';
+
+/** Delivery state of an email: «Leído» reads «Abierto» for emails. */
+export const EMAIL_STATUS_META: Record<
+  CrmMessageStatus,
+  { label: string; icon: string; tone: EmailStatusTone }
+> = {
+  queued: { label: 'En cola', icon: 'clock', tone: 'neutral' },
+  sending: { label: 'En cola', icon: 'clock', tone: 'neutral' },
+  sent: { label: 'Enviado', icon: 'check', tone: 'info' },
+  delivered: { label: 'Entregado', icon: 'check-check', tone: 'success' },
+  read: { label: 'Abierto', icon: 'eye', tone: 'success' },
+  bounced: { label: 'Rebotado', icon: 'alert-triangle', tone: 'error' },
+  failed: { label: 'Fallido', icon: 'alert-triangle', tone: 'error' },
+  received: { label: 'Recibido', icon: 'mail', tone: 'neutral' },
+};
+
+/** Classes of the status chip by tone (theme tokens only). */
+export const EMAIL_STATUS_TONE_CLASS: Record<EmailStatusTone, string> = {
+  neutral: 'border-[var(--color-border)] text-[var(--color-text-secondary)]',
+  info: 'border-primary/25 text-primary',
+  success: 'border-success/25 text-success',
+  error: 'border-error/25 text-error',
+};
+
+export function emailStatusMeta(status: CrmMessageStatus): {
+  label: string;
+  icon: string;
+  tone: EmailStatusTone;
+} {
+  return EMAIL_STATUS_META[status] ?? { label: status, icon: 'clock', tone: 'neutral' };
+}
+
+/** «Campaña · Black Friday», «Notificación»; empty when the origin is unknown. */
+export function emailOriginLabel(
+  origin: CrmEmailOrigin | null | undefined,
+  name?: string | null,
+): string {
+  if (!origin) return '';
+  const label = EMAIL_ORIGIN_META[origin]?.label ?? origin;
+  const detail = name?.trim();
+  return detail ? `${label} · ${detail}` : label;
+}
+
+export function isFailedEmail(status: CrmMessageStatus): boolean {
+  return status === 'failed' || status === 'bounced';
+}
+
+/** Events of the email history (`crm_message_events.event_type`). */
+const EMAIL_EVENT_LABELS: Record<string, string> = {
+  queued: 'En cola',
+  sent: 'Enviado',
+  delivered: 'Entregado',
+  bounced: 'Rebotado',
+  failed: 'Falló el envío',
+  complained: 'Marcado como correo no deseado',
+  opened: 'Abierto',
+  resent: 'Reenviado',
+};
+
+export function emailEventLabel(type: string): string {
+  return EMAIL_EVENT_LABELS[type] ?? type;
+}
+
+/** Why «Reenviar» is unavailable, in plain language. */
+export const RESEND_BLOCK_TEXT: Record<string, string> = {
+  protected:
+    'Este correo tiene información privada (códigos o enlaces de acceso): no se guarda su contenido ni se puede reenviar.',
+  content_unavailable:
+    'El contenido de este correo no quedó guardado, así que no se puede reenviar.',
+  attachment_unavailable:
+    'Uno de los adjuntos no quedó guardado, así que no se puede reenviar.',
+  invalid_address: 'La dirección de este correo no es válida para reenviarlo.',
+};
+
+export const EMAIL_ORIGIN_OPTIONS: { label: string; value: CrmEmailOrigin }[] = (
+  Object.keys(EMAIL_ORIGIN_META) as CrmEmailOrigin[]
+).map((origin) => ({ label: EMAIL_ORIGIN_META[origin].label, value: origin }));
+
+export const EMAIL_STATUS_FILTER_OPTIONS: {
+  label: string;
+  value: CrmEmailStatusFilter;
+}[] = [
+  { label: 'Fallidos o rebotados', value: 'failed_or_bounced' },
+  { label: 'En cola', value: 'queued' },
+  { label: 'Enviados', value: 'sent' },
+  { label: 'Entregados', value: 'delivered' },
+  { label: 'Abiertos', value: 'read' },
+  { label: 'Rebotados', value: 'bounced' },
+  { label: 'Fallidos', value: 'failed' },
+];
+
+/** 1.2 MB, 340 KB, 12 B; empty when unknown. */
+export function formatBytes(size: number | null | undefined): string {
+  if (size === null || size === undefined || !Number.isFinite(size) || size < 0) {
+    return '';
+  }
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1).replace('.0', '')} MB`;
+}
+
+/**
+ * Follows a signed download URL. The server signs it with
+ * `Content-Disposition: attachment`, so the browser downloads the file and
+ * stays on the page.
+ */
+export function followDownloadUrl(url: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.rel = 'noopener';
+  link.click();
+}
 
 export function personName(person: CrmPerson | null | undefined): string {
   if (!person) return '';
@@ -132,22 +265,99 @@ export function newClientRequestId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-/** List query for a tab and the search box; a blank search sends no `q`. */
+/**
+ * List query for a tab, the search box and the advanced filters; a blank
+ * search sends no `q` and unset filters send nothing. Email filters (origin,
+ * delivery, dates) only exist for emails, so they also pin the channel.
+ */
 export function inboxQuery(
   filter: InboxFilter,
   search: string,
+  advanced: InboxAdvancedFilters = {},
 ): CrmConversationsQuery {
   const q = search.trim() || undefined;
+  const query: CrmConversationsQuery = { ...tabQuery(filter), q };
+  const emailOnly = hasEmailFilters(advanced);
+  const channel = emailOnly ? 'email' : advanced.channel;
+  if (channel) query.channel = channel;
+  if (advanced.origin) query.origin = advanced.origin;
+  if (advanced.message_status) query.message_status = advanced.message_status;
+  if (advanced.date_from) query.date_from = advanced.date_from;
+  if (advanced.date_to) query.date_to = advanced.date_to;
+  return query;
+}
+
+function tabQuery(filter: InboxFilter): CrmConversationsQuery {
   switch (filter) {
     case 'unassigned':
-      return { assigned: 'unassigned', q };
+      return { assigned: 'unassigned' };
     case 'mine':
-      return { assigned: 'me', q };
+      return { assigned: 'me' };
     case 'open':
-      return { status: 'open', q };
+      return { status: 'open' };
     case 'closed':
-      return { status: 'closed', q };
+      return { status: 'closed' };
     default:
-      return { q };
+      return {};
   }
+}
+
+export function hasEmailFilters(advanced: InboxAdvancedFilters): boolean {
+  return Boolean(
+    advanced.origin ||
+      advanced.message_status ||
+      advanced.date_from ||
+      advanced.date_to,
+  );
+}
+
+export function countAdvancedFilters(advanced: InboxAdvancedFilters): number {
+  return [
+    advanced.channel,
+    advanced.origin,
+    advanced.message_status,
+    advanced.date_from || advanced.date_to,
+  ].filter(Boolean).length;
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function text(value: string | string[] | null | undefined): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function day(value: string | string[] | null | undefined): string | undefined {
+  const raw = text(value);
+  return raw && DAY.test(raw) ? raw : undefined;
+}
+
+/** Filter dropdown values → typed filters; unknown values are dropped. */
+export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
+  const channel = text(values['channel']);
+  const origin = text(values['origin']);
+  const status = text(values['message_status']);
+  const filters: InboxAdvancedFilters = {};
+  if (channel && Object.prototype.hasOwnProperty.call(CHANNEL_META, channel)) {
+    filters.channel = channel as CrmChannel;
+  }
+  if (origin && EMAIL_ORIGIN_OPTIONS.some((o) => o.value === origin)) {
+    filters.origin = origin as CrmEmailOrigin;
+  }
+  if (status && EMAIL_STATUS_FILTER_OPTIONS.some((o) => o.value === status)) {
+    filters.message_status = status as CrmEmailStatusFilter;
+  }
+  // A reversed range is read as the same days in order (the API rejects it).
+  const [from, to] = orderDays(day(values['date_from']), day(values['date_to']));
+  if (from) filters.date_from = from;
+  if (to) filters.date_to = to;
+  // Email filters only match emails: the dropdown shows the channel queried.
+  if (hasEmailFilters(filters)) filters.channel = 'email';
+  return filters;
+}
+
+function orderDays(
+  from: string | undefined,
+  to: string | undefined,
+): [string | undefined, string | undefined] {
+  return from && to && from > to ? [to, from] : [from, to];
 }

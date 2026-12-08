@@ -1,6 +1,12 @@
 import {
+  countAdvancedFilters,
   conversationTitle,
   dayLabel,
+  emailEventLabel,
+  emailOriginLabel,
+  emailStatusMeta,
+  formatBytes,
+  isFailedEmail,
   groupByDay,
   inboxQuery,
   initials,
@@ -8,6 +14,7 @@ import {
   mergeMessages,
   newClientRequestId,
   personName,
+  toAdvancedFilters,
 } from './crm-inbox.utils';
 import { CrmConversation, CrmMessage } from './crm-inbox.interface';
 
@@ -69,6 +76,137 @@ describe('crm-inbox.utils', () => {
     it('sends the trimmed search and drops a blank one', () => {
       expect(inboxQuery('mine', '  ana  ')).toEqual({ assigned: 'me', q: 'ana' });
       expect(inboxQuery('all', '   ')).toEqual({ q: undefined });
+    });
+
+    it('adds the channel and leaves unset advanced filters out', () => {
+      expect(inboxQuery('open', '', { channel: 'whatsapp' })).toEqual({
+        status: 'open',
+        channel: 'whatsapp',
+        q: undefined,
+      });
+      expect(inboxQuery('all', '', {})).toEqual({ q: undefined });
+    });
+
+    it('pins the email channel when an email filter is set', () => {
+      expect(
+        inboxQuery('mine', 'factura', {
+          channel: 'whatsapp',
+          origin: 'notification',
+          message_status: 'failed_or_bounced',
+          date_from: '2026-12-01',
+          date_to: '2026-12-08',
+        }),
+      ).toEqual({
+        assigned: 'me',
+        q: 'factura',
+        channel: 'email',
+        origin: 'notification',
+        message_status: 'failed_or_bounced',
+        date_from: '2026-12-01',
+        date_to: '2026-12-08',
+      });
+      expect(inboxQuery('all', '', { date_to: '2026-12-08' })).toEqual({
+        q: undefined,
+        channel: 'email',
+        date_to: '2026-12-08',
+      });
+    });
+  });
+
+  describe('email helpers', () => {
+    it('labels the origin with its campaign or flow name', () => {
+      expect(emailOriginLabel('campaign', 'Black Friday')).toBe('Campaña · Black Friday');
+      expect(emailOriginLabel('notification', null)).toBe('Notificación');
+      expect(emailOriginLabel('flow', '  ')).toBe('Flujo');
+      expect(emailOriginLabel(null, 'x')).toBe('');
+    });
+
+    it('reads delivery states in plain language, failures in the error tone', () => {
+      expect(emailStatusMeta('read').label).toBe('Abierto');
+      expect(emailStatusMeta('sending').label).toBe('En cola');
+      expect(emailStatusMeta('bounced')).toEqual({
+        label: 'Rebotado',
+        icon: 'alert-triangle',
+        tone: 'error',
+      });
+      expect(emailStatusMeta('failed').tone).toBe('error');
+      expect(isFailedEmail('bounced')).toBe(true);
+      expect(isFailedEmail('failed')).toBe(true);
+      expect(isFailedEmail('delivered')).toBe(false);
+    });
+
+    it('labels history events and keeps unknown ones as they come', () => {
+      expect(emailEventLabel('complained')).toBe('Marcado como correo no deseado');
+      expect(emailEventLabel('resent')).toBe('Reenviado');
+      expect(emailEventLabel('custom')).toBe('custom');
+    });
+
+    it('formats attachment sizes', () => {
+      expect(formatBytes(12)).toBe('12 B');
+      expect(formatBytes(340 * 1024)).toBe('340 KB');
+      expect(formatBytes(1024 * 1024)).toBe('1 MB');
+      expect(formatBytes(1.25 * 1024 * 1024)).toBe('1.3 MB');
+      expect(formatBytes(null)).toBe('');
+      expect(formatBytes(-1)).toBe('');
+    });
+
+    it('maps the filter dropdown to typed filters and drops unknown values', () => {
+      expect(
+        toAdvancedFilters({
+          channel: 'email',
+          origin: 'campaign',
+          message_status: 'failed_or_bounced',
+          date_from: '2026-12-01',
+          date_to: '2026-12-08',
+          date_preset: 'custom',
+        }),
+      ).toEqual({
+        channel: 'email',
+        origin: 'campaign',
+        message_status: 'failed_or_bounced',
+        date_from: '2026-12-01',
+        date_to: '2026-12-08',
+      });
+      expect(
+        toAdvancedFilters({
+          channel: 'constructor',
+          origin: 'spam',
+          message_status: ['failed'],
+          date_from: '01/12/2026',
+          date_to: null,
+        }),
+      ).toEqual({});
+    });
+
+    it('puts a reversed date range in order', () => {
+      expect(
+        toAdvancedFilters({ date_from: '2026-12-08', date_to: '2026-12-01' }),
+      ).toEqual({ channel: 'email', date_from: '2026-12-01', date_to: '2026-12-08' });
+    });
+
+    it('shows the email channel when an email filter is set, any other channel alone', () => {
+      expect(toAdvancedFilters({ channel: 'whatsapp', origin: 'flow' })).toEqual({
+        channel: 'email',
+        origin: 'flow',
+      });
+      expect(toAdvancedFilters({ message_status: 'bounced' })).toEqual({
+        channel: 'email',
+        message_status: 'bounced',
+      });
+      expect(toAdvancedFilters({ channel: 'whatsapp' })).toEqual({ channel: 'whatsapp' });
+      expect(toAdvancedFilters({})).toEqual({});
+    });
+
+    it('counts the active advanced filters (a date range counts once)', () => {
+      expect(countAdvancedFilters({})).toBe(0);
+      expect(
+        countAdvancedFilters({
+          channel: 'email',
+          origin: 'flow',
+          date_from: '2026-12-01',
+          date_to: '2026-12-02',
+        }),
+      ).toBe(3);
     });
   });
 

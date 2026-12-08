@@ -5,17 +5,32 @@ import {
   EmptyStateComponent,
   IconComponent,
   InputsearchComponent,
+  OptionsDropdownComponent,
   ScrollableTabsComponent,
 } from '../../../../../../../shared/components';
 import type { ScrollableTab } from '../../../../../../../shared/components';
-import { CrmConversation, InboxFilter } from '../crm-inbox.interface';
+import type {
+  FilterConfig,
+  FilterValues,
+} from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import {
+  CrmChannel,
+  CrmConversation,
+  InboxAdvancedFilters,
+  InboxFilter,
+} from '../crm-inbox.interface';
 import {
   CHANNEL_META,
   CONVERSATION_STATUS_META,
+  EMAIL_ORIGIN_OPTIONS,
+  EMAIL_STATUS_FILTER_OPTIONS,
   conversationTitle,
+  countAdvancedFilters,
+  hasEmailFilters,
   initials,
   listTimeLabel,
   personName,
+  toAdvancedFilters,
 } from '../crm-inbox.utils';
 
 export type { InboxFilter };
@@ -28,6 +43,44 @@ const FILTER_TABS: ScrollableTab[] = [
   { id: 'closed', label: 'Cerradas' },
 ];
 
+/** Origin, delivery and dates only apply to emails (QUI-1198). */
+const ADVANCED_FILTERS: FilterConfig[] = [
+  {
+    key: 'channel',
+    label: 'Canal',
+    type: 'select',
+    placeholder: 'Todos',
+    options: (Object.keys(CHANNEL_META) as CrmChannel[]).map((channel) => ({
+      label: CHANNEL_META[channel].label,
+      value: channel,
+    })),
+  },
+  {
+    key: 'origin',
+    label: 'Origen del correo',
+    type: 'select',
+    placeholder: 'Todos',
+    options: EMAIL_ORIGIN_OPTIONS,
+    helpText: 'Solo correos.',
+  },
+  {
+    key: 'message_status',
+    label: 'Estado de entrega',
+    type: 'select',
+    placeholder: 'Todos',
+    options: EMAIL_STATUS_FILTER_OPTIONS,
+    helpText: 'Solo correos.',
+  },
+  {
+    key: 'date',
+    label: 'Fecha del correo',
+    type: 'date-range',
+    startKey: 'date_from',
+    endKey: 'date_to',
+    helpText: 'Solo correos.',
+  },
+];
+
 /** Left pane of the inbox: filters, search and the conversation rows. */
 @Component({
   selector: 'app-crm-conversation-list',
@@ -38,18 +91,50 @@ const FILTER_TABS: ScrollableTab[] = [
     EmptyStateComponent,
     IconComponent,
     InputsearchComponent,
+    OptionsDropdownComponent,
     ScrollableTabsComponent,
   ],
   template: `
     <div class="flex h-full min-h-0 flex-col">
       <div class="flex flex-col gap-3 border-b border-[var(--color-border)] p-3">
-        <app-inputsearch
-          placeholder="Buscar por nombre o teléfono"
-          ariaLabel="Buscar conversaciones"
-          [debounceTime]="350"
-          [ngModel]="searchText()"
-          (searchChange)="search.emit($event)"
-        ></app-inputsearch>
+        <div class="flex items-center gap-2">
+          <app-inputsearch
+            class="min-w-0 flex-1"
+            placeholder="Buscar por nombre, teléfono, correo o asunto"
+            ariaLabel="Buscar conversaciones"
+            [debounceTime]="350"
+            [ngModel]="searchText()"
+            (searchChange)="search.emit($event)"
+          ></app-inputsearch>
+          <app-options-dropdown
+            title="Filtrar conversaciones"
+            triggerLabel="Filtros"
+            triggerIcon="filter"
+            [filters]="advancedFilters"
+            [filterValues]="filterValues()"
+            [panelFit]="true"
+            (filterChange)="advancedChange.emit(toFilters($event))"
+            (clearAllFilters)="advancedChange.emit({})"
+          ></app-options-dropdown>
+        </div>
+        @if (activeAdvanced() > 0) {
+          <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-secondary)]">
+            <span>
+              {{ activeAdvanced() === 1 ? '1 filtro activo' : activeAdvanced() + ' filtros activos' }}
+              @if (emailOnly()) {
+                · solo correos
+              }
+            </span>
+            <button
+              type="button"
+              class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 font-semibold text-primary hover:bg-primary/5"
+              (click)="advancedChange.emit({})"
+            >
+              <app-icon name="x" [size]="12"></app-icon>
+              Limpiar
+            </button>
+          </div>
+        }
         <app-scrollable-tabs
           [tabs]="tabs()"
           [activeTab]="filter()"
@@ -186,6 +271,9 @@ export class ConversationListComponent {
   /** Users without `crm_inbox:assign` only see their own: hide "Sin asignar". */
   readonly canSeeAll = input(true);
   readonly filter = model<InboxFilter>('all');
+  /** Channel, origin, delivery and date filters (QUI-1198). */
+  readonly advanced = input<InboxAdvancedFilters>({});
+  readonly advancedChange = output<InboxAdvancedFilters>();
 
   readonly selected = output<number>();
   readonly search = output<string>();
@@ -194,6 +282,23 @@ export class ConversationListComponent {
   readonly clearFilters = output<void>();
 
   protected readonly skeletonRows = [1, 2, 3, 4, 5];
+  protected readonly advancedFilters = ADVANCED_FILTERS;
+  protected readonly toFilters = toAdvancedFilters;
+
+  protected readonly filterValues = computed<FilterValues>(() => {
+    const a = this.advanced();
+    return {
+      channel: a.channel ?? null,
+      origin: a.origin ?? null,
+      message_status: a.message_status ?? null,
+      date_from: a.date_from ?? null,
+      date_to: a.date_to ?? null,
+    };
+  });
+  protected readonly activeAdvanced = computed(() =>
+    countAdvancedFilters(this.advanced()),
+  );
+  protected readonly emailOnly = computed(() => hasEmailFilters(this.advanced()));
 
   protected readonly tabs = computed(() =>
     this.canSeeAll()
@@ -202,7 +307,10 @@ export class ConversationListComponent {
   );
 
   protected readonly hasFilters = computed(
-    () => this.filter() !== 'all' || this.searchText().trim() !== '',
+    () =>
+      this.filter() !== 'all' ||
+      this.searchText().trim() !== '' ||
+      this.activeAdvanced() > 0,
   );
 
   protected readonly emptyTitle = computed(() =>
@@ -211,7 +319,7 @@ export class ConversationListComponent {
 
   protected readonly emptyDescription = computed(() =>
     this.hasFilters()
-      ? 'Ninguna conversación coincide con el filtro o la búsqueda.'
+      ? 'Ninguna conversación coincide con los filtros o la búsqueda.'
       : this.canSeeAll()
         ? 'Cuando un cliente te escriba por WhatsApp, SMS o correo, la conversación aparecerá aquí.'
         : 'Aquí verás las conversaciones que te asignen.',

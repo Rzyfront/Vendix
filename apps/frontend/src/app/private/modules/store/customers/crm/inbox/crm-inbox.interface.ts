@@ -6,11 +6,31 @@ export type CrmMessageDirection = 'inbound' | 'outbound';
 export type CrmMessageChannel = CrmChannel | 'internal_note';
 export type CrmMessageStatus =
   | 'queued'
+  | 'sending'
   | 'sent'
   | 'delivered'
   | 'read'
+  | 'bounced'
   | 'failed'
   | 'received';
+
+/** Who originated an email of the store (QUI-1198). */
+export type CrmEmailOrigin =
+  | 'notification'
+  | 'direct'
+  | 'campaign'
+  | 'flow'
+  | 'resend';
+
+/** Delivery filter; `failed_or_bounced` groups both failures. */
+export type CrmEmailStatusFilter =
+  | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'bounced'
+  | 'failed'
+  | 'failed_or_bounced';
 
 export interface CrmPerson {
   id: number;
@@ -60,6 +80,16 @@ export interface CrmMessageMedia {
   error: string | null;
 }
 
+/** Attachment metadata of an email (the file is downloaded by signed URL). */
+export interface CrmEmailAttachment {
+  id: number;
+  filename: string;
+  content_type: string | null;
+  size_bytes: number | null;
+  /** Inline image of the HTML (`cid:`), shown inside the preview. */
+  inline: boolean;
+}
+
 export interface CrmMessage {
   id: number;
   conversation_id: number;
@@ -80,6 +110,88 @@ export interface CrmMessage {
   failed_at: string | null;
   /** Set when the API returned the first send of a repeated `client_request_id`. */
   duplicate?: boolean;
+  // QUI-1198 · Email data (null or absent for other channels).
+  subject?: string | null;
+  from_address?: string | null;
+  origin?: CrmEmailOrigin | null;
+  origin_name?: string | null;
+  template_key?: string | null;
+  is_automatic?: boolean;
+  content_protected?: boolean;
+  status_reason?: string | null;
+  has_attachments?: boolean;
+  attachments?: CrmEmailAttachment[];
+  resent_from_message_id?: number | null;
+  bounced_at?: string | null;
+}
+
+/** Why an email cannot be sent again (detail of `/crm/emails/:id`). */
+export type CrmEmailResendBlockReason =
+  | 'protected'
+  | 'content_unavailable'
+  | 'attachment_unavailable'
+  | 'invalid_address';
+
+export interface CrmEmailEvent {
+  id: number;
+  event_type: string;
+  reason_code: string | null;
+  reason_text: string | null;
+  occurred_at: string;
+}
+
+export interface CrmEmailDetailAttachment extends CrmEmailAttachment {
+  available: boolean;
+}
+
+/** `GET /store/customers/crm/emails/:messageId`. */
+export interface CrmEmailDetail {
+  id: number;
+  conversation_id: number;
+  conversation: {
+    id: number;
+    contact_address: string;
+    customer: CrmPerson | null;
+  };
+  to_address: string;
+  subject: string | null;
+  status: CrmMessageStatus;
+  status_reason_code: string | null;
+  status_reason: string | null;
+  origin: CrmEmailOrigin | null;
+  origin_key: string | null;
+  origin_name: string | null;
+  template_key: string | null;
+  is_automatic: boolean;
+  sent_by: CrmPerson | null;
+  business_ref: { type: string; id: number } | null;
+  content_protected: boolean;
+  preview_available: boolean;
+  created_at: string;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  failed_at: string | null;
+  bounced_at: string | null;
+  attachments: CrmEmailDetailAttachment[];
+  events: CrmEmailEvent[];
+  can_resend: boolean;
+  resend_blocked_reason: CrmEmailResendBlockReason | null;
+  resent_from: { id: number; created_at: string } | null;
+}
+
+export interface CrmEmailAttachmentUrl {
+  url: string;
+  filename: string;
+  content_type: string | null;
+  expires_in: number;
+}
+
+export interface CrmEmailResendResult {
+  resent: boolean;
+  to_address: string;
+  resent_from_message_id: number;
+  conversation_id: number;
 }
 
 export interface CrmMessagesPage {
@@ -98,11 +210,26 @@ export interface CrmConversationsPage {
 /** Tabs of the inbox list. */
 export type InboxFilter = 'all' | 'unassigned' | 'mine' | 'open' | 'closed';
 
+/** Channel, origin, delivery and date filters of the inbox list. */
+export interface InboxAdvancedFilters {
+  channel?: CrmChannel;
+  origin?: CrmEmailOrigin;
+  message_status?: CrmEmailStatusFilter;
+  date_from?: string;
+  date_to?: string;
+}
+
 export interface CrmConversationsQuery {
   status?: CrmConversationStatus;
   channel?: CrmChannel;
   assigned?: 'me' | 'unassigned' | number;
   q?: string;
+  /** QUI-1198 · Email filters: they apply together to one outbound email. */
+  origin?: CrmEmailOrigin;
+  message_status?: CrmEmailStatusFilter;
+  /** Days `YYYY-MM-DD` of the store's timezone. */
+  date_from?: string;
+  date_to?: string;
   page?: number;
   limit?: number;
 }
