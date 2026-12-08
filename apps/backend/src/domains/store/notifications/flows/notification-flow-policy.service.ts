@@ -223,16 +223,24 @@ export function readSettingsPath(settings: unknown, path: string): unknown {
   return current;
 }
 
+/** A number of the parameter type (whole unless `decimal`) within the catalog range. */
+export function isNotificationFlowParamValue(param: NotificationFlowParam, value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    (param.type === 'decimal' ? Number.isFinite(value) : Number.isInteger(value)) &&
+    value >= param.min &&
+    value <= param.max
+  );
+}
+
 /**
- * Value of a flow parameter for a store: the integer in its bound setting
- * when it is within the catalog range, otherwise the catalog default. The
- * screen shows and the emitter uses this same value.
+ * Value of a flow parameter for a store: its bound setting when it is a
+ * valid value, otherwise the catalog default. The screen shows and the
+ * emitter uses this same value.
  */
 export function notificationFlowParamValue(settings: unknown, param: NotificationFlowParam): number {
   const value = readSettingsPath(settings, param.binding);
-  return typeof value === 'number' && Number.isInteger(value) && value >= param.min && value <= param.max
-    ? value
-    : param.default;
+  return isNotificationFlowParamValue(param, value) ? value : param.default;
 }
 
 /** Default sound and `enabled_binding` values of a store, from its `store_settings.settings`. */

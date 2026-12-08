@@ -41,6 +41,7 @@ import {
   NotificationFlowPolicyService,
   computeEffectiveNotificationFlow,
   configuredNotificationFlowChannels,
+  isNotificationFlowParamValue,
   notificationFlowSettingsSnapshot,
   notificationFlowParamValue,
   parseNotificationFlowRecipients,
@@ -630,13 +631,7 @@ export class NotificationFlowsService {
     const writes: SettingWrites = {};
     for (const [key, value] of Object.entries(params)) {
       const param = flow.params.find((p) => p.key === key);
-      if (
-        !param ||
-        typeof value !== 'number' ||
-        !Number.isInteger(value) ||
-        value < param.min ||
-        value > param.max
-      ) {
+      if (!param || !isNotificationFlowParamValue(param, value)) {
         throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_PARAM_INVALID, undefined, { param: key });
       }
       writes[param.binding] = value;

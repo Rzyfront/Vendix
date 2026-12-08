@@ -99,7 +99,8 @@ export interface NotificationFlowLock {
 export interface NotificationFlowParam {
   key: string;
   label: string;
-  type: 'int' | 'hour';
+  /** `int` and `hour` take whole numbers; `decimal` takes any number (quantities). */
+  type: 'int' | 'hour' | 'decimal';
   min: number;
   max: number;
   default: number;

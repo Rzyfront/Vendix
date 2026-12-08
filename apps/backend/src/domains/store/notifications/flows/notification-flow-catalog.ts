@@ -367,11 +367,29 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   }),
 
   // ── Inventario ────────────────────────────────────────────────────────────
-  admin('low_stock', 'inventory', 'Stock bajo', 'Cuando un producto baja del mínimo que definiste en Inventario.', {
-    keywords: ['stock', 'existencias', 'agotado', 'mínimo', 'inventario'],
-    enabled_binding: { path: 'notifications.low_stock_alerts', missing_value: true },
-    user_preference: { group: 'inventory', kind: 'broadcast' },
-  }),
+  admin(
+    'low_stock',
+    'inventory',
+    'Stock bajo',
+    'Cuando un producto baja de su punto de reorden o stock mínimo; si no tiene, del umbral por defecto de la tienda, el mismo que usa Inventario.',
+    {
+      keywords: ['stock', 'existencias', 'agotado', 'mínimo', 'inventario', 'umbral'],
+      enabled_binding: { path: 'notifications.low_stock_alerts', missing_value: true },
+      params: [
+        {
+          key: 'low_stock_threshold',
+          label: 'Umbral por defecto para productos sin punto de reorden ni stock mínimo',
+          type: 'decimal',
+          min: 0,
+          max: 1_000_000,
+          default: 10,
+          unit: 'unidades',
+          binding: 'inventory.low_stock_threshold',
+        },
+      ],
+      user_preference: { group: 'inventory', kind: 'broadcast' },
+    },
+  ),
 
   // ── Compras y proveedores ─────────────────────────────────────────────────
   admin(

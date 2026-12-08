@@ -192,6 +192,23 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect((await membershipDays())?.value).toBe(12);
     });
 
+    it('shows the low stock threshold the store already uses, decimals included (§2.6)', async () => {
+      const threshold = async () =>
+        (await service.list('admin')).flows
+          .find((f) => f.key === LOW_STOCK.key)
+          ?.params.find((p) => p.key === 'low_stock_threshold');
+
+      storePrisma.store_settings.findFirst.mockResolvedValue({ settings: { inventory: {} } });
+      expect(await threshold()).toEqual(
+        expect.objectContaining({ value: 10, type: 'decimal', min: 0, setting: 'inventory.low_stock_threshold' }),
+      );
+
+      storePrisma.store_settings.findFirst.mockResolvedValue({
+        settings: { inventory: { low_stock_threshold: 2.5 } },
+      });
+      expect((await threshold())?.value).toBe(2.5);
+    });
+
     it('shows WhatsApp of a customer flow on only with its template on and no attention', async () => {
       const scope = notificationFlowTemplateScope(WA_FLOW)!;
       storePrisma.template_assignments.findMany.mockResolvedValue([
@@ -313,6 +330,27 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
             settings: expect.objectContaining({
               notifications: expect.objectContaining({ membership_expiring_days: 10 }),
             }),
+          }),
+        }),
+      );
+    });
+
+    it('low stock threshold: decimals within range, written to inventory keeping its other keys (§2.6)', async () => {
+      storePrisma.store_settings.findUnique.mockResolvedValue({
+        settings: { inventory: { low_stock_threshold: 10, track_inventory: true } },
+      });
+      for (const value of [-1, 1_000_001, Number.NaN]) {
+        await expect(
+          service.update(LOW_STOCK.key, { params: { low_stock_threshold: value } }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_PARAM_INVALID'));
+      }
+      expect(storePrisma.store_settings.upsert).not.toHaveBeenCalled();
+
+      await service.update(LOW_STOCK.key, { params: { low_stock_threshold: 2.5 } });
+      expect(storePrisma.store_settings.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            settings: { inventory: { low_stock_threshold: 2.5, track_inventory: true } },
           }),
         }),
       );

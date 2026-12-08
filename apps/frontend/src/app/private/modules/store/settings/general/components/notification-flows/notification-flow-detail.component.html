@@ -289,7 +289,7 @@
             [label]="param.unit ? param.label + ' (' + param.unit + ')' : param.label"
             [min]="param.min"
             [max]="param.max"
-            [step]="1"
+            [step]="param.type === 'decimal' ? 'any' : 1"
             [ngModel]="paramDraft()[param.key]"
             [error]="paramErrors()[param.key]"
             [helperText]="'Entre ' + param.min + ' y ' + param.max + '.'"

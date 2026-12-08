@@ -93,7 +93,7 @@ export class UpdateNotificationFlowDto {
   @Type(() => NotificationFlowRecipientsDto)
   recipients?: NotificationFlowRecipientsDto | null;
 
-  /** `{ <param key>: <integer> }`, checked against the flow catalog. */
+  /** `{ <param key>: <number> }`, checked against the type and range of the flow catalog. */
   @IsOptional()
   @IsObject()
   params?: Record<string, number>;

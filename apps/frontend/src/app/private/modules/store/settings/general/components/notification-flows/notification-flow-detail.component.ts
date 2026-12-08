@@ -24,6 +24,7 @@ import {
 } from '../../../../../../../shared/constants/whatsapp-templates';
 import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
 import { NotificationFlowEmailPreviewComponent } from './notification-flow-email-preview.component';
+import { notificationFlowParamError } from './notification-flow-params';
 import {
   FLOW_SOUND_DEFAULT,
   FLOW_SOUND_NONE,
@@ -192,10 +193,8 @@ export class NotificationFlowDetailComponent {
   readonly paramErrors = computed<Record<string, string>>(() => {
     const errors: Record<string, string> = {};
     for (const param of this.flow().params) {
-      const value = this.paramDraft()[param.key];
-      if (!Number.isInteger(value) || value < param.min || value > param.max) {
-        errors[param.key] = `Debe ser un número entero entre ${param.min} y ${param.max}.`;
-      }
+      const error = notificationFlowParamError(param, this.paramDraft()[param.key]);
+      if (error) errors[param.key] = error;
     }
     return errors;
   });
