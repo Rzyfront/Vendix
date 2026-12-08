@@ -362,6 +362,18 @@ export class MetaWhatsappEmbeddedSignupService {
     if (registration.status === 'registered' && existing.status !== 'connected') {
       this.announceReconnected(this.requireStoreId());
     }
+    // A failed retry that takes a connected number offline is a disconnection
+    // for the customer flows (r5 H8), like `disconnectWhatsapp`.
+    if (
+      registration.status !== 'registered' &&
+      existing.status === 'connected' &&
+      failedStatus === 'error'
+    ) {
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id: this.requireStoreId(),
+        reason: 'whatsapp_disconnected',
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
 
     return this.getWhatsappChannel();
   }

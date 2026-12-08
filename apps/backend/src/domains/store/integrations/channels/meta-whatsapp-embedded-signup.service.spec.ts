@@ -462,6 +462,33 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
       expect(data.metadata.registration.status).toBe('failed');
     });
 
+    it('a connected channel whose second registration retry fails goes offline and its flows are told (r5 H8)', async () => {
+      const updateMany = jest.fn();
+      const base = createService();
+      const channel = channelWith(base.encryption, {
+        status: 'connected',
+        metadata: {
+          // The first retry failed and kept it connected (legacy channel).
+          registration: { status: 'failed', pin_encrypted: base.encryption.encrypt('123456') },
+        },
+      });
+      const { service, eventEmitter } = createService({
+        updateMany,
+        findFirst: jest.fn().mockResolvedValue(channel),
+      });
+      mockGraph({
+        '/phone-1/register': { status: 400, body: { error: { code: 133016, message: 'limit' } } },
+      });
+
+      await run(() => service.retryWhatsappRegistration());
+
+      expect(updateMany.mock.calls[0][0].data.status).toBe('error');
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: expect.any(Number),
+        reason: 'whatsapp_disconnected',
+      });
+    });
+
     it('keeps status error when a previously failed registration fails again', async () => {
       const updateMany = jest.fn();
       const base = createService();
