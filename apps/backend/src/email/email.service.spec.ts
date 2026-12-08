@@ -1,0 +1,288 @@
+// The shared node_modules of the worktrees may lack nodemailer; providers are
+// replaced by a mock below, so a virtual module is enough.
+jest.mock('nodemailer', () => ({ createTransport: jest.fn() }), { virtual: true });
+
+import { EmailService } from './email.service';
+import type {
+  EmailProvider,
+  EmailResult,
+  OutboundEmailLogContext,
+} from './interfaces/email.interface';
+import { OutboundEmailContext } from './outbound-log/outbound-email-context';
+import {
+  OutboundEmailRecorderService,
+  OutboundEmailSnapshot,
+  outboundProviderColumn,
+} from './outbound-log/outbound-email-recorder.service';
+
+/**
+ * QUI-1198 golden rule: recording an email in the store inbox never stops,
+ * delays nor changes the send. Every case checks the provider got the same
+ * arguments as without recording and the caller got the same result.
+ */
+describe('EmailService — outbound email log (QUI-1198)', () => {
+  const SENT: EmailResult = {
+    success: true,
+    messageId: '<abc@vendix.online>',
+    providerMessageId: 'ses-1',
+  };
+  const ctx: OutboundEmailLogContext = {
+    store_id: 7,
+    origin: 'notification',
+    origin_key: 'order_created',
+  };
+  const from = { name: 'Tienda', email: 'tienda@x.co' };
+  const attachments = [
+    { filename: 'f.zip', content: Buffer.from('zip'), contentType: 'application/zip' },
+  ];
+
+  function providerMock(): jest.Mocked<EmailProvider> {
+    return {
+      sendEmail: jest.fn().mockResolvedValue({ ...SENT }),
+      sendEmailWithAttachments: jest.fn().mockResolvedValue({ ...SENT }),
+      sendVerificationEmail: jest.fn().mockResolvedValue({ ...SENT }),
+      sendPasswordResetEmail: jest.fn().mockResolvedValue({ ...SENT }),
+      sendWelcomeEmail: jest.fn().mockResolvedValue({ ...SENT }),
+      sendOnboardingEmail: jest.fn().mockResolvedValue({ ...SENT }),
+      sendInvitationEmail: jest.fn().mockResolvedValue({ ...SENT }),
+    };
+  }
+
+  function build(recorder?: Partial<OutboundEmailRecorderService>) {
+    const config = { get: jest.fn().mockReturnValue(undefined) } as any;
+    const service = new EmailService(
+      config,
+      recorder as OutboundEmailRecorderService | undefined,
+    );
+    const provider = providerMock();
+    (service as any).provider = provider;
+    return { service, provider };
+  }
+
+  /** A recorder backed by a real OutboundEmailRecorderService over failing deps. */
+  function realRecorder(prisma: any, s3?: any) {
+    return new OutboundEmailRecorderService(prisma, s3);
+  }
+
+  const failingRecorders: Array<[string, () => Partial<OutboundEmailRecorderService>]> = [
+    [
+      'throws synchronously',
+      () => ({
+        capture: jest.fn(() => {
+          throw new Error('boom');
+        }) as any,
+      }),
+    ],
+    ['rejects', () => ({ capture: jest.fn().mockRejectedValue(new Error('down')) })],
+    ['never resolves', () => ({ capture: jest.fn(() => new Promise<void>(() => undefined)) })],
+    [
+      'has its database down',
+      () =>
+        realRecorder({
+          users: { findFirst: jest.fn().mockRejectedValue(new Error('db down')) },
+          crm_conversations: { upsert: jest.fn().mockRejectedValue(new Error('db down')) },
+          crm_messages: { create: jest.fn().mockRejectedValue(new Error('db down')) },
+        }),
+    ],
+    [
+      'has S3 down',
+      () =>
+        realRecorder(
+          {
+            users: { findFirst: jest.fn().mockResolvedValue(null) },
+            crm_conversations: {
+              upsert: jest.fn().mockResolvedValue({ id: 1, customer_id: null }),
+              updateMany: jest.fn(),
+            },
+            crm_messages: {
+              create: jest.fn().mockResolvedValue({ id: 2 }),
+              update: jest.fn().mockResolvedValue({}),
+            },
+            crm_message_events: { create: jest.fn().mockResolvedValue({}) },
+            crm_message_attachments: { createMany: jest.fn().mockResolvedValue({}) },
+          },
+          { uploadFile: jest.fn().mockRejectedValue(new Error('s3 down')) },
+        ),
+    ],
+  ];
+
+  describe.each(failingRecorders)('when the recorder %s', (_label, makeRecorder) => {
+    it('sendEmail calls the provider once with the same arguments and returns its result', async () => {
+      const { service, provider } = build(makeRecorder());
+      const result = await service.sendEmail('c@x.co', 'Asunto', '<p>Hola</p>', 'Hola', from, {
+        outbound_log: ctx,
+      });
+      expect(provider.sendEmail).toHaveBeenCalledTimes(1);
+      expect(provider.sendEmail).toHaveBeenCalledWith('c@x.co', 'Asunto', '<p>Hola</p>', 'Hola', from);
+      expect(result).toEqual(SENT);
+    });
+
+    it('sendEmailWithAttachments calls the provider once with the same arguments and returns its result', async () => {
+      const { service, provider } = build(makeRecorder());
+      const result = await service.sendEmailWithAttachments(
+        'c@x.co',
+        'Factura',
+        '<p>F</p>',
+        attachments,
+        'F',
+        from,
+        { outbound_log: ctx },
+      );
+      expect(provider.sendEmailWithAttachments).toHaveBeenCalledTimes(1);
+      expect(provider.sendEmailWithAttachments).toHaveBeenCalledWith(
+        'c@x.co',
+        'Factura',
+        '<p>F</p>',
+        attachments,
+        'F',
+        from,
+      );
+      expect(result).toEqual(SENT);
+    });
+  });
+
+  it('does not wait for a recorder that hangs', async () => {
+    const { service } = build({ capture: jest.fn(() => new Promise<void>(() => undefined)) });
+    const started = Date.now();
+    await service.sendEmail('c@x.co', 's', '<p/>', undefined, undefined, { outbound_log: ctx });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('survives a context that cannot be serialized (circular)', async () => {
+    const circular: any = { ...ctx };
+    circular.self = circular;
+    const capture = jest.fn().mockResolvedValue(undefined);
+    const { service, provider } = build({ capture });
+    const result = await service.sendEmail('c@x.co', 's', '<p/>', undefined, undefined, {
+      outbound_log: circular,
+    });
+    expect(provider.sendEmail).toHaveBeenCalledWith('c@x.co', 's', '<p/>', undefined, undefined);
+    expect(result).toEqual(SENT);
+  });
+
+  it('sends exactly the same provider arguments with and without outbound_log (differential)', async () => {
+    const a = build({ capture: jest.fn().mockResolvedValue(undefined) });
+    const b = build({ capture: jest.fn().mockResolvedValue(undefined) });
+    await a.service.sendEmail('c@x.co', 's', '<p/>', 't', from);
+    await b.service.sendEmail('c@x.co', 's', '<p/>', 't', from, { outbound_log: ctx });
+    expect(b.provider.sendEmail.mock.calls).toEqual(a.provider.sendEmail.mock.calls);
+
+    await a.service.sendEmailWithAttachments('c@x.co', 's', '<p/>', attachments, 't', from);
+    await b.service.sendEmailWithAttachments('c@x.co', 's', '<p/>', attachments, 't', from, {
+      outbound_log: ctx,
+    });
+    expect(b.provider.sendEmailWithAttachments.mock.calls).toEqual(
+      a.provider.sendEmailWithAttachments.mock.calls,
+    );
+  });
+
+  it('without context does not call the recorder (internal emails stay out)', async () => {
+    const capture = jest.fn();
+    const { service } = build({ capture });
+    await service.sendEmail('staff@x.co', 's', '<p/>');
+    await service.sendEmailWithAttachments('staff@x.co', 's', '<p/>', attachments);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('captures a snapshot with the sent content and the provider result', async () => {
+    const capture = jest.fn().mockResolvedValue(undefined);
+    const { service } = build({ capture });
+    await service.sendEmailWithAttachments('c@x.co', 'Factura', '<p>F</p>', attachments, 'F', from, {
+      outbound_log: ctx,
+    });
+    const [snapshot, result] = capture.mock.calls[0] as [OutboundEmailSnapshot, EmailResult];
+    expect(snapshot).toMatchObject({
+      context: ctx,
+      provider: outboundProviderColumn(service.getProviderName()),
+      to: 'c@x.co',
+      subject: 'Factura',
+      html: '<p>F</p>',
+      text: 'F',
+    });
+    expect(snapshot.attachments).toEqual([
+      { filename: 'f.zip', contentType: 'application/zip', cid: undefined, content: attachments[0].content },
+    ]);
+    expect(result).toEqual(SENT);
+  });
+
+  it('records a failed send too (provider throws), returning the same failure as before', async () => {
+    const capture = jest.fn().mockResolvedValue(undefined);
+    const { service, provider } = build({ capture });
+    provider.sendEmail.mockRejectedValue(new Error('smtp down'));
+    const result = await service.sendEmail('c@x.co', 's', '<p/>', undefined, undefined, {
+      outbound_log: ctx,
+    });
+    expect(result).toEqual({ success: false, error: 'smtp down' });
+    expect(capture.mock.calls[0][1]).toEqual({ success: false, error: 'smtp down' });
+  });
+
+  it('uses the implicit OutboundEmailContext; the explicit one wins', async () => {
+    const capture = jest.fn().mockResolvedValue(undefined);
+    const { service } = build({ capture });
+    await OutboundEmailContext.run(ctx, () => service.sendEmail('c@x.co', 's', '<p/>'));
+    expect(capture.mock.calls[0][0].context).toEqual(ctx);
+
+    const explicit: OutboundEmailLogContext = { ...ctx, origin: 'flow', origin_key: 'workflow_email' };
+    await OutboundEmailContext.run(ctx, () =>
+      service.sendEmail('c@x.co', 's', '<p/>', undefined, undefined, { outbound_log: explicit }),
+    );
+    expect(capture.mock.calls[1][0].context).toEqual(explicit);
+  });
+
+  it('a sender transaction that rolls back does not affect the record (the recorder gets no client)', async () => {
+    const capture = jest.fn().mockResolvedValue(undefined);
+    const { service } = build({ capture });
+    const tx = { crm_messages: { create: jest.fn() } };
+    await expect(
+      (async () => {
+        await service.sendEmail('c@x.co', 's', '<p/>', undefined, undefined, { outbound_log: ctx });
+        throw new Error('rollback');
+      })(),
+    ).rejects.toThrow('rollback');
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture.mock.calls[0]).toHaveLength(2);
+    expect(tx.crm_messages.create).not.toHaveBeenCalled();
+  });
+
+  describe('helpers rendered inside the provider', () => {
+    it('welcome: the provider never sees outbound_log; the rendered HTML is recorded', async () => {
+      const capture = jest.fn().mockResolvedValue(undefined);
+      const { service, provider } = build({ capture });
+      const options = { userType: 'customer' as const, storeName: 'Tienda', outbound_log: { ...ctx, origin_key: 'account_welcome' } };
+      await service.sendWelcomeEmail('c@x.co', 'Ana', options);
+      expect(provider.sendWelcomeEmail).toHaveBeenCalledWith('c@x.co', 'Ana', {
+        userType: 'customer',
+        storeName: 'Tienda',
+      });
+      const snapshot = capture.mock.calls[0][0] as OutboundEmailSnapshot;
+      expect(snapshot.context.origin_key).toBe('account_welcome');
+      expect(snapshot.html.length).toBeGreaterThan(0);
+    });
+
+    it('welcome without outbound_log passes the very same options object', async () => {
+      const capture = jest.fn();
+      const { service, provider } = build({ capture });
+      const options = { userType: 'staff' as const };
+      await service.sendWelcomeEmail('s@x.co', 'Ana', options);
+      expect(provider.sendWelcomeEmail.mock.calls[0][2]).toBe(options);
+      expect(capture).not.toHaveBeenCalled();
+    });
+
+    it('password reset is recorded as protected content, without its HTML', async () => {
+      const capture = jest.fn().mockResolvedValue(undefined);
+      const { service, provider } = build({ capture });
+      await service.sendPasswordResetEmail('c@x.co', 'secret-token', 'Ana', {
+        storeName: 'Tienda',
+        outbound_log: { ...ctx, origin_key: 'account_password_reset' },
+      });
+      expect(provider.sendPasswordResetEmail).toHaveBeenCalledWith('c@x.co', 'secret-token', 'Ana', {
+        storeName: 'Tienda',
+      });
+      const snapshot = capture.mock.calls[0][0] as OutboundEmailSnapshot;
+      expect(snapshot.context.protected_content).toBe(true);
+      expect(snapshot.html).toBe('');
+      expect(snapshot.text).toBeUndefined();
+      expect(JSON.stringify(snapshot)).not.toContain('secret-token');
+    });
+  });
+});

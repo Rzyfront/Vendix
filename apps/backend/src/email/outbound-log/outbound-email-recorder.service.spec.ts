@@ -1,0 +1,384 @@
+import { gunzipSync } from 'zlib';
+import { Prisma } from '@prisma/client';
+import {
+  MAX_STORED_ATTACHMENTS_BYTES,
+  OutboundEmailRecorderService,
+  OutboundEmailSnapshot,
+  PROTECTED_CONTENT_BODY,
+  outboundProviderColumn,
+  summarize,
+} from './outbound-email-recorder.service';
+import type { EmailResult } from '../interfaces/email.interface';
+
+describe('OutboundEmailRecorderService (QUI-1198)', () => {
+  const SENT: EmailResult = {
+    success: true,
+    messageId: '<rfc-1@vendix.online>',
+    providerMessageId: 'ses-1',
+  };
+
+  function prismaMock() {
+    return {
+      users: { findFirst: jest.fn().mockResolvedValue(null) },
+      crm_conversations: {
+        upsert: jest.fn().mockResolvedValue({ id: 11, customer_id: null }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      crm_messages: {
+        create: jest.fn().mockResolvedValue({ id: 21 }),
+        update: jest.fn().mockResolvedValue({}),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      crm_message_events: { create: jest.fn().mockResolvedValue({}) },
+      crm_message_attachments: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    };
+  }
+
+  function s3Mock() {
+    return { uploadFile: jest.fn((_buf: Buffer, key: string) => Promise.resolve(key)) };
+  }
+
+  function snapshot(overrides: Partial<OutboundEmailSnapshot> = {}): OutboundEmailSnapshot {
+    return {
+      context: { store_id: 7, origin: 'notification', origin_key: 'order_created' },
+      provider: 'ses_email',
+      to: 'Cliente@X.co',
+      subject: 'Tu pedido',
+      html: '<html><style>p{}</style><body><p>Hola &amp; gracias</p></body></html>',
+      text: undefined,
+      attachments: [],
+      ...overrides,
+    };
+  }
+
+  function build(prisma = prismaMock(), s3: any = s3Mock()) {
+    return { recorder: new OutboundEmailRecorderService(prisma as any, s3), prisma, s3 };
+  }
+
+  it('without store_id touches nothing', async () => {
+    const { recorder, prisma, s3 } = build();
+    await recorder.capture(snapshot({ context: { origin: 'notification', origin_key: 'x' } as any }), SENT);
+    for (const model of Object.values(prisma)) {
+      for (const fn of Object.values(model)) expect(fn).not.toHaveBeenCalled();
+    }
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('creates a closed conversation by normalized address and never reopens an existing one', async () => {
+    const { recorder, prisma } = build();
+    await recorder.capture(snapshot(), SENT);
+    const arg = prisma.crm_conversations.upsert.mock.calls[0][0];
+    expect(arg.where.store_id_channel_contact_address).toEqual({
+      store_id: 7,
+      channel: 'email',
+      contact_address: 'cliente@x.co',
+    });
+    expect(arg.create).toMatchObject({ status: 'closed', channel: 'email', customer_id: null });
+    expect(Object.keys(arg.update)).toEqual(['last_message_at']);
+  });
+
+  it('resolves the customer among THIS store customers only', async () => {
+    const prisma = prismaMock();
+    prisma.users.findFirst.mockResolvedValue({ id: 99 });
+    const { recorder } = build(prisma);
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.users.findFirst.mock.calls[0][0].where).toEqual({
+      email: { equals: 'cliente@x.co', mode: 'insensitive' },
+      store_users: { some: { store_id: 7 } },
+      user_roles: { some: { roles: { name: 'customer' } } },
+    });
+    expect(prisma.crm_conversations.upsert.mock.calls[0][0].create.customer_id).toBe(99);
+    // The conversation had no customer: it is linked, never reassigned.
+    expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+      where: { id: 11, customer_id: null },
+      data: { customer_id: 99 },
+    });
+  });
+
+  it('uses the customer from the context without a lookup', async () => {
+    const { recorder, prisma } = build();
+    await recorder.capture(
+      snapshot({ context: { store_id: 7, origin: 'notification', origin_key: 'x', customer_id: 5 } }),
+      SENT,
+    );
+    expect(prisma.users.findFirst).not.toHaveBeenCalled();
+    expect(prisma.crm_conversations.upsert.mock.calls[0][0].create.customer_id).toBe(5);
+  });
+
+  it('records the message with origin, automatic badge, status, ids and a text summary', async () => {
+    const { recorder, prisma } = build();
+    await recorder.capture(
+      snapshot({
+        context: {
+          store_id: 7,
+          origin: 'notification',
+          origin_key: 'invoice_delivery',
+          template_key: 'invoice',
+          email_template_id: 3,
+          business_ref: { type: 'invoice', id: 44 },
+        },
+      }),
+      SENT,
+    );
+    const data = prisma.crm_messages.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({
+      store_id: 7,
+      conversation_id: 11,
+      direction: 'outbound',
+      channel: 'email',
+      status: 'sent',
+      subject: 'Tu pedido',
+      body: 'Hola & gracias',
+      provider: 'ses_email',
+      provider_message_id: 'ses-1',
+      provider_message_id_alt: '<rfc-1@vendix.online>',
+      origin: 'notification',
+      origin_key: 'invoice_delivery',
+      template_key: 'invoice',
+      email_template_id: 3,
+      is_automatic: true,
+      to_address: 'Cliente@X.co',
+      content_protected: false,
+      business_ref_type: 'invoice',
+      business_ref_id: 44,
+      error_code: null,
+    });
+    expect(data.sent_at).toBeInstanceOf(Date);
+    expect(prisma.crm_message_events.create.mock.calls[0][0].data).toMatchObject({
+      store_id: 7,
+      message_id: 21,
+      event_type: 'sent',
+      provider: 'ses_email',
+    });
+  });
+
+  it('a direct message is not automatic', async () => {
+    const { recorder, prisma } = build();
+    await recorder.capture(
+      snapshot({ context: { store_id: 7, origin: 'direct', origin_key: 'quotation', sent_by_user_id: 4 } }),
+      SENT,
+    );
+    expect(prisma.crm_messages.create.mock.calls[0][0].data).toMatchObject({
+      is_automatic: false,
+      sent_by_user_id: 4,
+    });
+  });
+
+  it('a failed send is recorded as failed with a plain-language reason', async () => {
+    const { recorder, prisma } = build();
+    await recorder.capture(snapshot(), { success: false, error: 'smtp 554' });
+    const data = prisma.crm_messages.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({
+      status: 'failed',
+      status_reason_code: 'provider_error',
+      error_code: 'provider_error',
+      error_message: 'No se pudo enviar: el proveedor de correo no respondió.',
+      sent_at: null,
+    });
+    expect(data.failed_at).toBeInstanceOf(Date);
+    expect(prisma.crm_message_events.create.mock.calls[0][0].data.event_type).toBe('failed');
+  });
+
+  it('an invalid address is reported as such', async () => {
+    const { recorder, prisma } = build();
+    await recorder.capture(snapshot({ to: 'no-es-correo' }), { success: false, error: 'bad' });
+    expect(prisma.crm_messages.create.mock.calls[0][0].data.status_reason_code).toBe('invalid_address');
+  });
+
+  it('stores the HTML gzip under the store prefix and marks it stored', async () => {
+    const { recorder, prisma, s3 } = build();
+    await recorder.capture(snapshot(), SENT);
+    const [buffer, key, type] = s3.uploadFile.mock.calls[0];
+    expect(key).toMatch(/^stores\/7\/outbound-email\/\d{4}\/\d{2}\/21\/body\.html\.gz$/);
+    expect(type).toBe('application/gzip');
+    expect(gunzipSync(buffer).toString('utf8')).toBe(snapshot().html);
+    expect(prisma.crm_messages.update).toHaveBeenCalledWith({
+      where: { id: 21 },
+      data: { html_s3_key: key, storage_status: 'stored' },
+    });
+  });
+
+  it('copies attachments to S3 with their metadata', async () => {
+    const { recorder, prisma, s3 } = build();
+    await recorder.capture(
+      snapshot({
+        attachments: [
+          { filename: 'factura FE-1.zip', contentType: 'application/zip', content: Buffer.from('zip') },
+          { filename: 'logo.png', contentType: 'image/png', cid: 'logo', content: Buffer.from('png') },
+        ],
+      }),
+      SENT,
+    );
+    expect(s3.uploadFile.mock.calls[1][1]).toMatch(/\/21\/att-1-factura_FE-1\.zip$/);
+    const rows = prisma.crm_message_attachments.createMany.mock.calls[0][0].data;
+    expect(rows).toEqual([
+      expect.objectContaining({ store_id: 7, message_id: 21, filename: 'factura FE-1.zip', size_bytes: 3, content_id: null, s3_key: expect.stringMatching(/att-1-/) }),
+      expect.objectContaining({ filename: 'logo.png', content_id: 'logo', s3_key: expect.stringMatching(/att-2-logo\.png$/) }),
+    ]);
+  });
+
+  it('attachments above the cap keep only their metadata', async () => {
+    const { recorder, prisma, s3 } = build();
+    await recorder.capture(
+      snapshot({
+        attachments: [
+          { filename: 'big.zip', contentType: 'application/zip', content: Buffer.alloc(MAX_STORED_ATTACHMENTS_BYTES + 1) },
+        ],
+      }),
+      SENT,
+    );
+    expect(s3.uploadFile).toHaveBeenCalledTimes(1); // only the HTML
+    expect(prisma.crm_message_attachments.createMany.mock.calls[0][0].data[0].s3_key).toBeNull();
+  });
+
+  it('S3 down: the message stays recorded with storage_status failed', async () => {
+    const s3 = { uploadFile: jest.fn().mockRejectedValue(new Error('s3 down')) };
+    const { recorder, prisma } = build(prismaMock(), s3);
+    await expect(recorder.capture(snapshot(), SENT)).resolves.toBeUndefined();
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+    expect(prisma.crm_messages.update).toHaveBeenCalledWith({
+      where: { id: 21 },
+      data: { html_s3_key: null, storage_status: 'failed' },
+    });
+  });
+
+  it('protected content: no HTML nor attachment bytes stored, body replaced', async () => {
+    const { recorder, prisma, s3 } = build();
+    await recorder.capture(
+      snapshot({
+        context: { store_id: 7, origin: 'notification', origin_key: 'signature_otp', protected_content: true },
+        html: '<p>Tu código es 123456</p>',
+        attachments: [{ filename: 'qr.png', contentType: 'image/png', content: Buffer.from('qr') }],
+      }),
+      SENT,
+    );
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+    const data = prisma.crm_messages.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ body: PROTECTED_CONTENT_BODY, content_protected: true, storage_status: 'protected' });
+    expect(JSON.stringify(data)).not.toContain('123456');
+    expect(prisma.crm_message_attachments.createMany.mock.calls[0][0].data[0].s3_key).toBeNull();
+    expect(prisma.crm_messages.update).not.toHaveBeenCalled();
+  });
+
+  it('database down: capture resolves and nothing is thrown', async () => {
+    const prisma = prismaMock();
+    prisma.crm_conversations.upsert.mockRejectedValue(new Error('db down'));
+    const { recorder, s3 } = build(prisma);
+    await expect(recorder.capture(snapshot(), SENT)).resolves.toBeUndefined();
+    expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('retries the conversation once after an insert race (P2002)', async () => {
+    const prisma = prismaMock();
+    prisma.crm_conversations.upsert
+      .mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('unique', { code: 'P2002', clientVersion: 'x' }),
+      )
+      .mockResolvedValueOnce({ id: 12, customer_id: null });
+    const { recorder } = build(prisma);
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.crm_conversations.upsert).toHaveBeenCalledTimes(2);
+    expect(prisma.crm_messages.create.mock.calls[0][0].data.conversation_id).toBe(12);
+  });
+
+  it('several recipients: one message each, the SES id only on the first', async () => {
+    const prisma = prismaMock();
+    prisma.crm_messages.create.mockResolvedValueOnce({ id: 21 }).mockResolvedValueOnce({ id: 22 });
+    const { recorder } = build(prisma);
+    await recorder.capture(snapshot({ to: 'a@x.co, B <b@x.co>' }), SENT);
+    const calls = prisma.crm_messages.create.mock.calls.map((c) => c[0].data);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].provider_message_id).toBe('ses-1');
+    expect(calls[1].provider_message_id).toBeNull();
+    expect(prisma.crm_conversations.upsert.mock.calls[1][0].create.contact_address).toBe('b@x.co');
+  });
+
+  describe('CRM messages (direct and campaigns) are linked, never duplicated', () => {
+    const crmSnapshot = () =>
+      snapshot({
+        context: { store_id: 7, origin: 'campaign', origin_key: 'crm_campaign', origin_name: 'Black Friday', crm_message_id: 50 },
+      });
+
+    it('completes the existing row of the store and stores its HTML', async () => {
+      const prisma = prismaMock();
+      prisma.crm_messages.findFirst.mockResolvedValue({ id: 50, html_s3_key: null, _count: { attachments: 0 } });
+      const { recorder, s3 } = build(prisma);
+      await recorder.capture(crmSnapshot(), SENT);
+      expect(prisma.crm_messages.findFirst.mock.calls[0][0].where).toEqual({
+        id: 50,
+        store_id: 7,
+        channel: 'email',
+        direction: 'outbound',
+      });
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(prisma.crm_conversations.upsert).not.toHaveBeenCalled();
+      const update = prisma.crm_messages.update.mock.calls[0][0];
+      expect(update.where).toEqual({ id: 50 });
+      expect(update.data).toMatchObject({
+        origin: 'campaign',
+        origin_name: 'Black Friday',
+        is_automatic: false,
+        provider_message_id_alt: '<rfc-1@vendix.online>',
+      });
+      expect(update.data).not.toHaveProperty('status');
+      expect(s3.uploadFile.mock.calls[0][1]).toMatch(/\/50\/body\.html\.gz$/);
+    });
+
+    it('a message of another store is not touched', async () => {
+      const { recorder, prisma, s3 } = build();
+      await recorder.capture(crmSnapshot(), SENT);
+      expect(prisma.crm_messages.update).not.toHaveBeenCalled();
+      expect(prisma.crm_message_events.create).not.toHaveBeenCalled();
+      expect(s3.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it('a worker retry does not upload the content twice', async () => {
+      const prisma = prismaMock();
+      prisma.crm_messages.findFirst.mockResolvedValue({ id: 50, html_s3_key: 'k', _count: { attachments: 0 } });
+      const { recorder, s3 } = build(prisma);
+      await recorder.capture(crmSnapshot(), SENT);
+      expect(s3.uploadFile).not.toHaveBeenCalled();
+    });
+  });
+
+  it('a resend links the original only if it belongs to the store', async () => {
+    const prisma = prismaMock();
+    prisma.crm_messages.findFirst.mockResolvedValue({ id: 8 });
+    const { recorder } = build(prisma);
+    await recorder.capture(
+      snapshot({
+        context: { store_id: 7, origin: 'resend', origin_key: 'invoice_delivery', resent_from_message_id: 8, sent_by_user_id: 3 },
+      }),
+      SENT,
+    );
+    expect(prisma.crm_messages.create.mock.calls[0][0].data.resent_from_message_id).toBe(8);
+    expect(prisma.crm_messages.findFirst.mock.calls[0][0].where).toEqual({ id: 8, store_id: 7 });
+    expect(prisma.crm_message_events.create.mock.calls[1][0].data).toMatchObject({
+      message_id: 8,
+      event_type: 'resent',
+    });
+  });
+
+  it('gives up after the timeout without rejecting', async () => {
+    jest.useFakeTimers();
+    try {
+      const prisma = prismaMock();
+      prisma.users.findFirst.mockReturnValue(new Promise(() => undefined));
+      const { recorder } = build(prisma);
+      const pending = recorder.capture(snapshot(), SENT);
+      jest.advanceTimersByTime(10_001);
+      await expect(pending).resolves.toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('helpers: provider column and summary', () => {
+    expect(outboundProviderColumn('ses')).toBe('ses_email');
+    expect(outboundProviderColumn('smtp')).toBe('ses_email');
+    expect(outboundProviderColumn('console')).toBe('console_email');
+    expect(summarize('  texto   plano ', '<p>x</p>')).toBe('texto plano');
+    expect(summarize(undefined, `<p>${'a'.repeat(600)}</p>`)).toHaveLength(500);
+  });
+});

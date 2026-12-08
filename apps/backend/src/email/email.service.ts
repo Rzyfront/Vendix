@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DomainConfigService } from '../common/config/domain.config';
 import {
@@ -6,8 +6,20 @@ import {
   EmailResult,
   EmailConfig,
   EmailAttachment,
+  EmailSendOptions,
+  OutboundEmailLogContext,
 } from './interfaces/email.interface';
-import { PasswordResetEmailOptions } from './interfaces/branding.interface';
+import {
+  PasswordResetEmailOptions,
+  WelcomeEmailOptions,
+} from './interfaces/branding.interface';
+import { EmailTemplates } from './templates/email-templates';
+import { OutboundEmailContext } from './outbound-log/outbound-email-context';
+import {
+  OutboundEmailRecorderService,
+  OutboundEmailSnapshot,
+  outboundProviderColumn,
+} from './outbound-log/outbound-email-recorder.service';
 import { ResendProvider } from './providers/resend.provider';
 import { SesProvider } from './providers/ses.provider';
 import { SendGridProvider } from './providers/sendgrid.provider';
@@ -20,7 +32,11 @@ export class EmailService implements OnModuleInit {
   private config: EmailConfig;
   private initialized = false;
 
-  constructor(private configService: ConfigService) {
+  constructor(
+    private configService: ConfigService,
+    @Optional()
+    private readonly outboundRecorder?: OutboundEmailRecorderService,
+  ) {
     // Initial configuration - may be overridden after secrets are loaded
     this.initializeConfig();
     this.initializeProvider();
@@ -206,15 +222,27 @@ export class EmailService implements OnModuleInit {
   }
 
   // Métodos principales del servicio
+  /**
+   * `options.outbound_log` (or an active `OutboundEmailContext`) records the
+   * email in the store inbox (QUI-1198). The provider receives exactly the
+   * same arguments either way, and the record never delays nor changes the
+   * returned result.
+   */
   async sendEmail(
     to: string,
     subject: string,
     html: string,
     text?: string,
     from?: { name: string; email: string },
+    options?: EmailSendOptions,
   ): Promise<EmailResult> {
+    const snapshot = this.takeSnapshot(
+      this.resolveOutboundLog(options?.outbound_log),
+      { to, subject, html, text },
+    );
+    let result: EmailResult;
     try {
-      const result = await this.provider.sendEmail(to, subject, html, text, from);
+      result = await this.provider.sendEmail(to, subject, html, text, from);
 
       if (result.success) {
         this.logger.log(
@@ -223,15 +251,15 @@ export class EmailService implements OnModuleInit {
       } else {
         this.logger.error(`Failed to send email to ${to}: ${result.error}`);
       }
-
-      return result;
     } catch (error) {
       this.logger.error('Email service error:', error);
-      return {
+      result = {
         success: false,
         error: error.message || 'Unknown email service error',
       };
     }
+    this.recordOutbound(snapshot, result);
+    return result;
   }
 
   async sendEmailWithAttachments(
@@ -241,9 +269,15 @@ export class EmailService implements OnModuleInit {
     attachments: EmailAttachment[],
     text?: string,
     from?: { name: string; email: string },
+    options?: EmailSendOptions,
   ): Promise<EmailResult> {
+    const snapshot = this.takeSnapshot(
+      this.resolveOutboundLog(options?.outbound_log),
+      { to, subject, html, text, attachments },
+    );
+    let result: EmailResult;
     try {
-      const result = await this.provider.sendEmailWithAttachments(
+      result = await this.provider.sendEmailWithAttachments(
         to,
         subject,
         html,
@@ -261,15 +295,15 @@ export class EmailService implements OnModuleInit {
           `Failed to send email with attachments to ${to}: ${result.error}`,
         );
       }
-
-      return result;
     } catch (error) {
       this.logger.error('Email service error (with attachments):', error);
-      return {
+      result = {
         success: false,
         error: error.message || 'Unknown email service error',
       };
     }
+    this.recordOutbound(snapshot, result);
+    return result;
   }
 
   async sendVerificationEmail(
@@ -294,16 +328,64 @@ export class EmailService implements OnModuleInit {
     options?: PasswordResetEmailOptions,
   ): Promise<EmailResult> {
     this.logger.log(`Sending password reset email to ${to}`);
-    return this.provider.sendPasswordResetEmail(to, token, username, options);
+    const outboundLog = this.resolveOutboundLog(options?.outbound_log);
+    const result = await this.provider.sendPasswordResetEmail(
+      to,
+      token,
+      username,
+      withoutOutboundLog(options),
+    );
+    if (outboundLog) {
+      // The reset link is an access token: only the send is recorded.
+      this.recordRendered({ ...outboundLog, protected_content: true }, to, result, () =>
+        EmailTemplates.getPasswordResetTemplate({
+          username,
+          email: to,
+          token,
+          resetUrl: options?.resetUrl,
+          branding: options?.branding,
+          storeName: options?.storeName,
+          vlink: options?.organizationSlug,
+          companyName: 'Vendix',
+          supportEmail: this.config.fromEmail,
+          year: new Date().getFullYear(),
+        }),
+      );
+    }
+    return result;
   }
 
   async sendWelcomeEmail(
     to: string,
     username: string,
-    options?: any,
+    options?: WelcomeEmailOptions,
   ): Promise<EmailResult> {
     this.logger.log(`Sending welcome email to ${to}`);
-    return this.provider.sendWelcomeEmail(to, username, options);
+    const outboundLog = this.resolveOutboundLog(options?.outbound_log);
+    const result = await this.provider.sendWelcomeEmail(
+      to,
+      username,
+      withoutOutboundLog(options),
+    );
+    if (outboundLog) {
+      // Same template data the providers render, so the stored HTML is the
+      // one the customer received.
+      this.recordRendered(outboundLog, to, result, () =>
+        EmailTemplates.getWelcomeTemplate({
+          username,
+          email: to,
+          companyName: options?.organizationName || 'Vendix',
+          storeName: options?.storeName,
+          organizationName: options?.organizationName,
+          branding: options?.branding,
+          userType: options?.userType || 'owner',
+          vlink: options?.organizationSlug,
+          supportEmail: this.config.fromEmail,
+          year: new Date().getFullYear(),
+        }),
+      );
+    }
+    return result;
   }
 
   async sendOnboardingEmail(
@@ -330,6 +412,97 @@ export class EmailService implements OnModuleInit {
       organizationSlug,
       app,
     );
+  }
+
+  // ---- Registro en la Bandeja (QUI-1198) ----------------------------------
+
+  /** Explicit context wins over the implicit one; never throws. */
+  private resolveOutboundLog(
+    explicit: OutboundEmailLogContext | undefined,
+  ): OutboundEmailLogContext | undefined {
+    if (!this.outboundRecorder) return undefined;
+    try {
+      return explicit ?? OutboundEmailContext.current();
+    } catch (error) {
+      this.logger.error(`Outbound email context unavailable: ${describeError(error)}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * In-memory copy of the send, taken before the provider call so a caller
+   * that mutates its arguments afterwards cannot change what is recorded.
+   * Buffers are referenced, not copied.
+   */
+  private takeSnapshot(
+    context: OutboundEmailLogContext | undefined,
+    email: {
+      to: string;
+      subject: string;
+      html: string;
+      text?: string;
+      attachments?: EmailAttachment[];
+    },
+  ): OutboundEmailSnapshot | null {
+    if (!context) return null;
+    try {
+      return {
+        context: { ...context },
+        provider: outboundProviderColumn(this.config.provider),
+        to: email.to,
+        subject: email.subject,
+        html: email.html,
+        text: email.text,
+        attachments: (email.attachments ?? []).map((a) => ({
+          filename: a.filename,
+          contentType: a.contentType,
+          cid: a.cid,
+          content: a.content,
+        })),
+      };
+    } catch (error) {
+      this.logger.error(`Outbound email snapshot failed: ${describeError(error)}`);
+      return null;
+    }
+  }
+
+  /** Fire and forget: the sender never waits for nor sees the record. */
+  private recordOutbound(
+    snapshot: OutboundEmailSnapshot | null,
+    result: EmailResult,
+  ): void {
+    if (!snapshot || !this.outboundRecorder) return;
+    try {
+      void Promise.resolve(this.outboundRecorder.capture(snapshot, { ...result })).catch(
+        (error) =>
+          this.logger.error(`Outbound email record failed: ${describeError(error)}`),
+      );
+    } catch (error) {
+      this.logger.error(`Outbound email record failed: ${describeError(error)}`);
+    }
+  }
+
+  /** Helpers that render their template inside the provider: render again after the send. */
+  private recordRendered(
+    context: OutboundEmailLogContext,
+    to: string,
+    result: EmailResult,
+    render: () => { subject: string; html: string; text?: string },
+  ): void {
+    try {
+      const template = render();
+      this.recordOutbound(
+        this.takeSnapshot(context, {
+          to,
+          subject: template.subject,
+          html: context.protected_content ? '' : template.html,
+          text: context.protected_content ? undefined : template.text,
+        }),
+        result,
+      );
+    } catch (error) {
+      this.logger.error(`Outbound email record failed: ${describeError(error)}`);
+    }
   }
 
   // Métodos de utilidad
@@ -376,4 +549,17 @@ export class EmailService implements OnModuleInit {
       };
     }
   }
+}
+
+/** Providers never see the inbox context: same options as before QUI-1198. */
+function withoutOutboundLog<T extends { outbound_log?: OutboundEmailLogContext }>(
+  options: T | undefined,
+): T | undefined {
+  if (!options || !('outbound_log' in options)) return options;
+  const { outbound_log: _omitted, ...rest } = options;
+  return rest as T;
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

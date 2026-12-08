@@ -94,6 +94,7 @@ export class SesProvider implements EmailProvider {
       return {
         success: true,
         messageId: info.messageId,
+        ...sesMessageIdField(info.response),
       };
     } catch (error) {
       this.logger.error(
@@ -144,6 +145,7 @@ export class SesProvider implements EmailProvider {
       return {
         success: true,
         messageId: info.messageId,
+        ...sesMessageIdField(info.response),
       };
     } catch (error) {
       this.logger.error('SES send error (with attachments):', error);
@@ -257,4 +259,19 @@ export class SesProvider implements EmailProvider {
     const template = EmailTemplates.getInvitationTemplate(templateData);
     return this.sendEmail(to, template.subject, template.html, template.text);
   }
+}
+
+/**
+ * QUI-1198: SES over SMTP answers `250 Ok <ses-message-id>`; delivery events
+ * reference that id, not the RFC `Message-ID` nodemailer generates.
+ */
+export function extractSesMessageId(response: unknown): string | undefined {
+  if (typeof response !== 'string') return undefined;
+  const match = response.match(/^250\s+Ok\s+(\S+)/i);
+  return match ? match[1] : undefined;
+}
+
+function sesMessageIdField(response: unknown): { providerMessageId?: string } {
+  const id = extractSesMessageId(response);
+  return id ? { providerMessageId: id } : {};
 }

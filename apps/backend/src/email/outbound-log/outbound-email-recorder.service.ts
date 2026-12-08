@@ -1,0 +1,498 @@
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { promisify } from 'util';
+import { gzip } from 'zlib';
+import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { S3Service } from '../../common/services/s3.service';
+import type {
+  EmailResult,
+  OutboundEmailLogContext,
+} from '../interfaces/email.interface';
+import {
+  CONTACT_ADDRESS_MAX_LENGTH,
+  isValidEmailAddress,
+  maskEmail,
+  parseRecipientAddresses,
+} from './outbound-email-address';
+import { resolveOutboundEmailConversation } from './outbound-email-conversation';
+import { DeliveryReasonCode, deliveryReasonText } from './delivery-reason';
+
+const gzipAsync = promisify(gzip);
+
+/** The recorder gives up after this; nobody awaits it, so nothing blocks. */
+export const CAPTURE_TIMEOUT_MS = 10_000;
+/** Attachments above this total keep only their metadata. */
+export const MAX_STORED_ATTACHMENTS_BYTES = 10 * 1024 * 1024;
+/** Plain-text summary kept in `crm_messages.body` (list and search). */
+export const BODY_SUMMARY_MAX_LENGTH = 500;
+export const PROTECTED_CONTENT_BODY =
+  'Contenido protegido: este correo contiene un código o enlace de acceso.';
+
+const SUBJECT_MAX_LENGTH = 200;
+const TO_ADDRESS_MAX_LENGTH = 254;
+const PROVIDER_MESSAGE_ID_MAX_LENGTH = 160;
+const PROVIDER_MESSAGE_ID_ALT_MAX_LENGTH = 255;
+
+/** In-memory copy of a send, taken before the provider call. */
+export interface OutboundEmailSnapshot {
+  context: OutboundEmailLogContext;
+  /** `crm_messages.provider` value (`ses_email`, `resend_email`...). */
+  provider: string;
+  to: string;
+  subject: string;
+  html: string;
+  text?: string;
+  attachments: OutboundEmailAttachmentSnapshot[];
+}
+
+export interface OutboundEmailAttachmentSnapshot {
+  filename: string;
+  contentType: string;
+  cid?: string;
+  content: Buffer;
+}
+
+/** Maps the configured email provider to the `crm_messages.provider` column. */
+export function outboundProviderColumn(provider: string): string {
+  switch (provider) {
+    case 'ses':
+    case 'smtp':
+      return 'ses_email';
+    case 'resend':
+      return 'resend_email';
+    case 'sendgrid':
+      return 'sendgrid_email';
+    default:
+      return 'console_email';
+  }
+}
+
+/**
+ * QUI-1198: records every email sent to a store customer in the store inbox
+ * (`crm_conversations` / `crm_messages`), with its rendered HTML and
+ * attachments copied to S3.
+ *
+ * Golden rule: recording never stops nor changes a send. `EmailService`
+ * calls `capture` after the provider answered and never awaits it; `capture`
+ * never rejects, uses its own unscoped client (never the sender's
+ * transaction) and gives up after {@link CAPTURE_TIMEOUT_MS}.
+ */
+@Injectable()
+export class OutboundEmailRecorderService {
+  private readonly logger = new Logger(OutboundEmailRecorderService.name);
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    @Optional() private readonly s3?: S3Service,
+  ) {}
+
+  async capture(
+    snapshot: OutboundEmailSnapshot,
+    result: EmailResult,
+  ): Promise<void> {
+    const context = snapshot?.context;
+    if (!context || !Number.isInteger(context.store_id) || context.store_id <= 0) {
+      return;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('outbound email capture timed out')),
+          CAPTURE_TIMEOUT_MS,
+        );
+        timer.unref?.();
+      });
+      await Promise.race([this.record(snapshot, result ?? { success: false }, deadline), timeout]);
+    } catch (error) {
+      this.logFailure('capture', context, snapshot.to, error);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async record(
+    snapshot: OutboundEmailSnapshot,
+    result: EmailResult,
+    deadline: number,
+  ): Promise<void> {
+    const { context } = snapshot;
+    if (context.crm_message_id) {
+      await this.linkCrmMessage(snapshot, result, deadline);
+      return;
+    }
+    const addresses = parseRecipientAddresses(snapshot.to);
+    for (const [index, address] of addresses.entries()) {
+      if (address.length > CONTACT_ADDRESS_MAX_LENGTH) {
+        this.logger.warn(
+          `Outbound email not recorded: address too long (store ${context.store_id}, ${context.origin_key})`,
+        );
+        continue;
+      }
+      try {
+        // One SES message id covers every recipient of the same send; the
+        // unique (provider, provider_message_id) keeps it on the first one.
+        await this.recordForAddress(snapshot, result, address, index === 0, deadline);
+      } catch (error) {
+        this.logFailure('message', context, address, error);
+      }
+    }
+  }
+
+  private async recordForAddress(
+    snapshot: OutboundEmailSnapshot,
+    result: EmailResult,
+    address: string,
+    ownsProviderMessageId: boolean,
+    deadline: number,
+  ): Promise<void> {
+    const { context } = snapshot;
+    const now = new Date();
+    const customerId =
+      context.customer_id ?? (await this.findCustomerId(context.store_id, address));
+    assertInTime(deadline);
+
+    const conversation = await resolveOutboundEmailConversation(this.prisma, {
+      store_id: context.store_id,
+      address,
+      customer_id: customerId,
+      at: now,
+    });
+    assertInTime(deadline);
+
+    const reason = result.success ? null : failureReason(address);
+    const isProtected = context.protected_content === true;
+    const message = await this.prisma.crm_messages.create({
+      data: {
+        store_id: context.store_id,
+        conversation_id: conversation.id,
+        direction: 'outbound',
+        channel: 'email',
+        status: result.success ? 'sent' : 'failed',
+        body: isProtected
+          ? PROTECTED_CONTENT_BODY
+          : summarize(snapshot.text, snapshot.html),
+        subject: truncate(snapshot.subject, SUBJECT_MAX_LENGTH),
+        provider: snapshot.provider,
+        provider_message_id: ownsProviderMessageId
+          ? truncate(result.providerMessageId, PROVIDER_MESSAGE_ID_MAX_LENGTH)
+          : null,
+        provider_message_id_alt: truncate(
+          result.messageId,
+          PROVIDER_MESSAGE_ID_ALT_MAX_LENGTH,
+        ),
+        error_code: reason,
+        error_message: reason ? deliveryReasonText(reason) : null,
+        status_reason_code: reason,
+        sent_by_user_id: context.sent_by_user_id ?? null,
+        sent_at: result.success ? now : null,
+        failed_at: result.success ? null : now,
+        ...originColumns(context),
+        to_address: truncate(snapshot.to, TO_ADDRESS_MAX_LENGTH),
+        content_protected: isProtected,
+        storage_status: isProtected ? 'protected' : null,
+        business_ref_type: context.business_ref?.type ?? null,
+        business_ref_id: context.business_ref?.id ?? null,
+        resent_from_message_id: context.resent_from_message_id ?? null,
+      },
+      select: { id: true },
+    });
+
+    await this.recordSendEvent(snapshot, result, message.id, reason, now);
+    if (context.resent_from_message_id) {
+      await this.recordResentEvent(snapshot, context.resent_from_message_id, now);
+    }
+    assertInTime(deadline);
+    await this.storeContent(snapshot, message.id, now, isProtected);
+  }
+
+  /**
+   * CRM direct messages and campaigns already have their row: the worker
+   * owns `status` / `sent_at` / `failed_at`. The capture only completes the
+   * origin, the stored HTML, the RFC Message-ID and the event.
+   */
+  private async linkCrmMessage(
+    snapshot: OutboundEmailSnapshot,
+    result: EmailResult,
+    deadline: number,
+  ): Promise<void> {
+    const { context } = snapshot;
+    const existing = await this.prisma.crm_messages.findFirst({
+      where: {
+        id: context.crm_message_id,
+        store_id: context.store_id,
+        channel: 'email',
+        direction: 'outbound',
+      },
+      select: { id: true, html_s3_key: true, _count: { select: { attachments: true } } },
+    });
+    if (!existing) {
+      this.logger.warn(
+        `Outbound email capture: CRM message ${context.crm_message_id} not found in store ${context.store_id}`,
+      );
+      return;
+    }
+    const isProtected = context.protected_content === true;
+    const now = new Date();
+    const reason = result.success ? null : failureReason(parseRecipientAddresses(snapshot.to)[0] ?? '');
+    await this.prisma.crm_messages.update({
+      where: { id: existing.id },
+      data: {
+        ...originColumns(context),
+        to_address: truncate(snapshot.to, TO_ADDRESS_MAX_LENGTH),
+        content_protected: isProtected,
+        ...(isProtected ? { storage_status: 'protected' } : {}),
+        ...(result.messageId
+          ? {
+              provider_message_id_alt: truncate(
+                result.messageId,
+                PROVIDER_MESSAGE_ID_ALT_MAX_LENGTH,
+              ),
+            }
+          : {}),
+        ...(reason ? { status_reason_code: reason } : {}),
+      },
+    });
+    await this.recordSendEvent(snapshot, result, existing.id, reason, now);
+    assertInTime(deadline);
+    // A worker retry sends the same message again: store its content once.
+    if (!existing.html_s3_key && existing._count.attachments === 0) {
+      await this.storeContent(snapshot, existing.id, now, isProtected);
+    }
+  }
+
+  /** Customer of THIS store with that email (staff never matches). */
+  private async findCustomerId(storeId: number, address: string): Promise<number | null> {
+    try {
+      const user = await this.prisma.users.findFirst({
+        where: {
+          email: { equals: address, mode: 'insensitive' },
+          store_users: { some: { store_id: storeId } },
+          user_roles: { some: { roles: { name: 'customer' } } },
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      });
+      return user?.id ?? null;
+    } catch (error) {
+      this.logger.warn(
+        `Outbound email capture: customer lookup failed (store ${storeId}, ${maskEmail(address)}): ${errorMessage(error)}`,
+      );
+      return null;
+    }
+  }
+
+  private async recordSendEvent(
+    snapshot: OutboundEmailSnapshot,
+    result: EmailResult,
+    messageId: number,
+    reason: DeliveryReasonCode | null,
+    at: Date,
+  ): Promise<void> {
+    try {
+      await this.prisma.crm_message_events.create({
+        data: {
+          store_id: snapshot.context.store_id,
+          message_id: messageId,
+          event_type: result.success ? 'sent' : 'failed',
+          provider: snapshot.provider,
+          reason_code: reason,
+          reason_text: reason ? deliveryReasonText(reason) : null,
+          occurred_at: at,
+        },
+      });
+    } catch (error) {
+      this.logFailure('event', snapshot.context, snapshot.to, error);
+    }
+  }
+
+  /** Marks the original message as resent; only if it belongs to the store. */
+  private async recordResentEvent(
+    snapshot: OutboundEmailSnapshot,
+    originalId: number,
+    at: Date,
+  ): Promise<void> {
+    try {
+      const original = await this.prisma.crm_messages.findFirst({
+        where: { id: originalId, store_id: snapshot.context.store_id },
+        select: { id: true },
+      });
+      if (!original) return;
+      await this.prisma.crm_message_events.create({
+        data: {
+          store_id: snapshot.context.store_id,
+          message_id: original.id,
+          event_type: 'resent',
+          provider: snapshot.provider,
+          occurred_at: at,
+        },
+      });
+    } catch (error) {
+      this.logFailure('resent event', snapshot.context, snapshot.to, error);
+    }
+  }
+
+  /**
+   * HTML (gzip) and attachments to S3, so the store sees the email exactly
+   * as the customer received it. Protected content keeps only attachment
+   * metadata. Any upload failure leaves `storage_status = 'failed'`.
+   */
+  private async storeContent(
+    snapshot: OutboundEmailSnapshot,
+    messageId: number,
+    at: Date,
+    isProtected: boolean,
+  ): Promise<void> {
+    const storeId = snapshot.context.store_id;
+    const base = `stores/${storeId}/outbound-email/${at.getUTCFullYear()}/${String(
+      at.getUTCMonth() + 1,
+    ).padStart(2, '0')}/${messageId}`;
+    let failed = false;
+    let htmlKey: string | null = null;
+
+    if (!isProtected) {
+      try {
+        if (!this.s3) throw new Error('S3 storage not available');
+        const html = snapshot.html || textAsHtml(snapshot.text ?? '');
+        const compressed = await gzipAsync(Buffer.from(html, 'utf8'));
+        htmlKey = await this.s3.uploadFile(compressed, `${base}/body.html.gz`, 'application/gzip');
+      } catch (error) {
+        failed = true;
+        this.logFailure('html upload', snapshot.context, snapshot.to, error);
+      }
+    }
+
+    const attachments = snapshot.attachments ?? [];
+    const totalBytes = attachments.reduce((sum, a) => sum + byteLength(a.content), 0);
+    const storeAttachments = !isProtected && totalBytes <= MAX_STORED_ATTACHMENTS_BYTES;
+    const rows: Array<{
+      store_id: number;
+      message_id: number;
+      filename: string;
+      content_type: string;
+      size_bytes: number;
+      content_id: string | null;
+      s3_key: string | null;
+    }> = [];
+    for (const [index, attachment] of attachments.entries()) {
+      let key: string | null = null;
+      if (storeAttachments) {
+        try {
+          if (!this.s3) throw new Error('S3 storage not available');
+          key = await this.s3.uploadFile(
+            attachment.content,
+            `${base}/att-${index + 1}-${safeFilename(attachment.filename)}`,
+            attachment.contentType || 'application/octet-stream',
+          );
+        } catch (error) {
+          failed = true;
+          this.logFailure('attachment upload', snapshot.context, snapshot.to, error);
+        }
+      }
+      rows.push({
+        store_id: storeId,
+        message_id: messageId,
+        filename: truncate(attachment.filename, 255) || `adjunto-${index + 1}`,
+        content_type: truncate(attachment.contentType, 120) || 'application/octet-stream',
+        size_bytes: byteLength(attachment.content),
+        content_id: truncate(attachment.cid, 160),
+        s3_key: key,
+      });
+    }
+
+    try {
+      if (rows.length) {
+        await this.prisma.crm_message_attachments.createMany({ data: rows });
+      }
+      if (!isProtected) {
+        await this.prisma.crm_messages.update({
+          where: { id: messageId },
+          data: { html_s3_key: htmlKey, storage_status: failed ? 'failed' : 'stored' },
+        });
+      }
+    } catch (error) {
+      this.logFailure('storage metadata', snapshot.context, snapshot.to, error);
+    }
+  }
+
+  private logFailure(
+    step: string,
+    context: OutboundEmailLogContext,
+    to: string,
+    error: unknown,
+  ): void {
+    this.logger.error(
+      `Outbound email ${step} not recorded (store ${context?.store_id}, ${context?.origin_key}, ${maskEmail(
+        parseRecipientAddresses(to ?? '')[0] ?? '',
+      )}): ${errorMessage(error)}`,
+    );
+  }
+}
+
+function originColumns(context: OutboundEmailLogContext) {
+  return {
+    origin: context.origin,
+    origin_key: truncate(context.origin_key, 80),
+    origin_name: truncate(context.origin_name, 160),
+    template_key: truncate(context.template_key, 120),
+    email_template_id: context.email_template_id ?? null,
+    // System outbound (not written by a staff member): «Automático» badge.
+    is_automatic: context.origin === 'notification' || context.origin === 'flow',
+  };
+}
+
+function failureReason(address: string): DeliveryReasonCode {
+  return isValidEmailAddress(address) ? 'provider_error' : 'invalid_address';
+}
+
+function assertInTime(deadline: number): void {
+  if (Date.now() > deadline) throw new Error('outbound email capture timed out');
+}
+
+function truncate(value: string | null | undefined, max: number): string | null {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  return value.length > max ? value.slice(0, max) : value;
+}
+
+function byteLength(content: Buffer | undefined): number {
+  return Buffer.isBuffer(content) ? content.length : 0;
+}
+
+/** Plain-text summary from the text part, or from the HTML without markup. */
+export function summarize(text: string | undefined, html: string): string | null {
+  const source =
+    text && text.trim()
+      ? text
+      : (html ?? '')
+          .replace(/<(style|script|head)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/&amp;/gi, '&')
+          .replace(/&lt;/gi, '<')
+          .replace(/&gt;/gi, '>')
+          .replace(/&quot;/gi, '"')
+          .replace(/&#39;/gi, "'");
+  const collapsed = source.replace(/\s+/g, ' ').trim();
+  return truncate(collapsed, BODY_SUMMARY_MAX_LENGTH);
+}
+
+function textAsHtml(text: string): string {
+  const escaped = text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return `<pre style="white-space:pre-wrap;font-family:inherit">${escaped}</pre>`;
+}
+
+function safeFilename(filename: string): string {
+  const cleaned = (filename || 'adjunto')
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9._-]+/g, '_')
+    .replace(/^[._]+/, '')
+    .slice(0, 120);
+  return cleaned || 'adjunto';
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

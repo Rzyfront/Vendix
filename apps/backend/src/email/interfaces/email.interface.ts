@@ -65,7 +65,61 @@ export interface EmailProvider {
 export interface EmailResult {
   success: boolean;
   messageId?: string;
+  /**
+   * Id the provider assigned to the message (SES: the id in the SMTP reply
+   * `250 Ok <id>`). Delivery events reference it. `messageId` keeps the RFC
+   * `Message-ID` header as before.
+   */
+  providerMessageId?: string;
   error?: string;
+}
+
+/** QUI-1198: who originated an outbound email recorded in the store inbox. */
+export type OutboundEmailOrigin =
+  | 'notification'
+  | 'direct'
+  | 'campaign'
+  | 'flow'
+  | 'resend';
+
+export type OutboundEmailBusinessRefType =
+  | 'order'
+  | 'invoice'
+  | 'quotation'
+  | 'booking'
+  | 'document'
+  | 'pqr'
+  | 'credit'
+  | 'workflow_instance';
+
+/**
+ * QUI-1198: context that makes an email sent to a store customer land in the
+ * store inbox. Without `store_id` nothing is recorded: internal emails (staff,
+ * Vendix to the store) simply never carry it.
+ */
+export interface OutboundEmailLogContext {
+  store_id: number;
+  origin: OutboundEmailOrigin;
+  /** Stable key of the sender (e.g. `order_created`, `invoice_delivery`). */
+  origin_key: string;
+  /** Visible name of the campaign or flow. */
+  origin_name?: string;
+  template_key?: string;
+  email_template_id?: number;
+  /** Known customer; otherwise it is resolved by address among the store customers. */
+  customer_id?: number;
+  business_ref?: { type: OutboundEmailBusinessRefType; id: number };
+  /** Staff member who triggered it (direct message, manual reminder, resend). */
+  sent_by_user_id?: number;
+  /** The inbox message already exists (CRM worker): link it, never duplicate it. */
+  crm_message_id?: number;
+  resent_from_message_id?: number;
+  /** OTP, PIN, token or credential: the send is recorded, the content is not. */
+  protected_content?: boolean;
+}
+
+export interface EmailSendOptions {
+  outbound_log?: OutboundEmailLogContext;
 }
 
 export interface EmailConfig {
