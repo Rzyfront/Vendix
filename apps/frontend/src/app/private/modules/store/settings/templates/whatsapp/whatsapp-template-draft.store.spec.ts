@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { Router } from '@angular/router';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -164,6 +164,27 @@ describe('WhatsappTemplateDraftStore (QUI-1199 H14)', () => {
     expect(api.submit).toHaveBeenCalledWith(7);
     expect(store.template()?.status).toBe('PENDING');
     expect(store.readOnly()).toBeTrue();
+  });
+
+  it('r6 H2 · lo que se escribe mientras se guarda sigue sin guardar y el aviso al salir se mantiene', async () => {
+    setup();
+    store.routeId = '7';
+    await store.load();
+    const reply = new Subject<WaTemplateRow>();
+    api.update.and.returnValue(reply);
+    store.setBodyText('Hola {{1}}, enviado');
+    const saving = store.saveDraft();
+    // Guardar first waits for the variable check (next render); then the PUT leaves.
+    for (let waited = 0; waited < 3000 && !api.update.calls.count(); waited += 20) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(api.update).toHaveBeenCalledTimes(1);
+    store.setBodyText('Hola {{1}}, escrito durante el guardado');
+    reply.next({ ...row(), design: api.update.calls.mostRecent().args[1].design });
+    reply.complete();
+    expect(await saving).toBeTrue();
+    expect(api.update.calls.mostRecent().args[1].design.body?.text).toBe('Hola {{1}}, enviado');
+    expect(store.dirty()).toBeTrue();
   });
 
   it('a failed save keeps the draft, writes the reason and leaves it dirty', async () => {

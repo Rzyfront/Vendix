@@ -598,7 +598,11 @@ export class WhatsappTemplateDraftStore {
   private async persist(options: TemplateSaveRequestOptions = {}): Promise<WaTemplateRow> {
     this.saveError.set(null);
     this.serverIssues.set([]);
-    const payload = { design: this.savedDesign(), variable_bindings: this.bindingsPayload() };
+    // What travels is what becomes «saved»: a change typed while the request is
+    // in flight stays dirty (guard and `beforeunload` still warn, r6 H2).
+    const bindings = this.bindingsPayload();
+    const sent = this.snapshot();
+    const payload = { design: this.savedDesign(), variable_bindings: bindings };
     const id = this.template()?.id ?? null;
     // A manual save sends nothing extra; «Aplicar» of Vex tags the version as `vex` (D109).
     // A new template is created with its starting content as the first version (H8).
@@ -608,8 +612,8 @@ export class WhatsappTemplateDraftStore {
         )
       : await firstValueFrom(this.api.create(payload));
     this.template.set(row);
-    this.savedSnapshot.set(this.snapshot());
-    this.savedBindings.set(this.bindingsPayload());
+    this.savedSnapshot.set(sent);
+    this.savedBindings.set(bindings);
     // `whatsapp/new` and `whatsapp/:id` are one route: the editor is reused (no
     // recreation, the Vex conversation stays) while the URL, the title and the
     // breadcrumb move to the saved template (D100, H18).
