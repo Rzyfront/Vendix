@@ -55,8 +55,8 @@ function build(opts: {
       findMany: jest.fn(async ({ where }: { where: any }) =>
         [...rows.values()].filter(
           (row) =>
-            row.needs_attention &&
-            row.attention_reason === where.attention_reason &&
+            (where.attention_reason === undefined ||
+              (row.needs_attention && row.attention_reason === where.attention_reason)) &&
             (!where.flow_key || where.flow_key.in.includes(row.flow_key)),
         ),
       ),
@@ -176,6 +176,8 @@ describe('NotificationFlowAttentionListener', () => {
           whatsapp_enabled: null,
         },
       ],
+      connected: false,
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 1 }],
     });
     await listener.handle({ store_id: STORE, reason: 'whatsapp_disconnected', flow_keys: ['order_created'] });
     expect(rows.get('order_created')?.attention_reason).toBe('whatsapp_disconnected');
@@ -215,6 +217,11 @@ describe('NotificationFlowAttentionListener', () => {
       rows: [
         { flow_key: 'order_paid', needs_attention: false, attention_reason: null, whatsapp_enabled: false },
       ],
+      connected: false,
+      assignments: [
+        { scope: 'order_event', scope_ref: 'created', template_id: 1 },
+        { scope: 'order_event', scope_ref: 'paid', template_id: 2 },
+      ],
     });
     await listener.handle({
       store_id: STORE,
@@ -231,7 +238,11 @@ describe('NotificationFlowAttentionListener', () => {
   });
 
   it('variables sin datos: marca el flujo con su motivo', async () => {
-    const { listener, notifications, rows } = build();
+    const { listener, notifications, rows } = build({
+      rows: [{ flow_key: 'order_created', needs_attention: false, attention_reason: null, whatsapp_enabled: true }],
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 1 }],
+      templates: [{ id: 1, ...APPROVED, variable_bindings: { header: '', body: [''], buttons: [] } }],
+    });
     await listener.handle({
       store_id: STORE,
       reason: 'template_variables_unassigned',
@@ -261,17 +272,60 @@ describe('NotificationFlowAttentionListener', () => {
   });
 
   it('dos avisos a la vez sobre un flujo nuevo: solo uno lo anuncia (índice único)', async () => {
-    const { listener, notifications } = build({ createError: { code: 'P2002' } });
+    const { listener, notifications } = build({
+      createError: { code: 'P2002' },
+      connected: false,
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 1 }],
+    });
     await listener.handle({ store_id: STORE, reason: 'whatsapp_disconnected', flow_keys: ['order_created'] });
     expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
   });
 
   it('nunca lanza: un fallo de base queda en el log', async () => {
-    const { listener, prisma } = build();
+    const { listener, prisma } = build({
+      connected: false,
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 1 }],
+    });
     prisma.store_notification_flows.updateMany.mockRejectedValueOnce(new Error('db down'));
     await expect(
       listener.handle({ store_id: STORE, reason: 'whatsapp_disconnected', flow_keys: ['order_created'] }),
     ).resolves.toBeUndefined();
+    expect(prisma.store_notification_flows.updateMany).toHaveBeenCalled();
+    expect(Logger.prototype.error).toHaveBeenCalled();
+  });
+
+  // Degraded and restored are async events: the restore may be handled first.
+  it('orden invertido: si la plantilla ya volvió a estar aprobada no marca ni avisa', async () => {
+    const { listener, policy, notifications, rows } = build({
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 21 }],
+      templates: [{ id: 21, ...APPROVED }],
+    });
+    await listener.restore({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+    await listener.handle({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+    expect(rows.get('order_created')).toBeUndefined();
+    expect(policy.invalidate).not.toHaveBeenCalled();
+    expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
+  });
+
+  it('orden invertido: si el número ya se reconectó no marca por desconexión', async () => {
+    const { listener, notifications, rows } = build({
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 21 }],
+      templates: [{ id: 21, ...APPROVED }],
+    });
+    await listener.handle({ store_id: STORE, reason: 'whatsapp_disconnected', flow_keys: ['order_created'] });
+    expect(rows.get('order_created')).toBeUndefined();
+    expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
+  });
+
+  it('marca con la causa que hay ahora, no con la del evento', async () => {
+    const { listener, notifications, rows } = build({
+      connected: false,
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 21 }],
+      templates: [{ id: 21, ...APPROVED, status: 'PAUSED' }],
+    });
+    await listener.handle({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+    expect(rows.get('order_created')?.attention_reason).toBe('whatsapp_disconnected');
+    expect(notifications.createForStoreAdmins.mock.calls[0][4].reason).toBe('whatsapp_disconnected');
   });
 
   // QUI-1196 (D70): the cause goes away → WhatsApp comes back on its

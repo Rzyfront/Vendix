@@ -59,13 +59,31 @@ export class NotificationFlowAttentionListener {
     if (!event?.store_id) return;
     try {
       const candidates = await this.affectedFlows(event);
-      const marked: string[] = [];
+      if (!candidates.length) return;
+      // Degraded and restored events are async and may arrive in any order:
+      // the flow is marked only for a problem that is still there now, under
+      // the cause read now (a template approved again in between, or a number
+      // that reconnected, leaves nothing to mark).
+      const saved: AttentionRow[] = await this.prisma.store_notification_flows.findMany({
+        where: { store_id: event.store_id, flow_key: { in: candidates } },
+        select: { flow_key: true, whatsapp_enabled: true },
+      });
+      const switches = new Map(saved.map((row) => [row.flow_key, row.whatsapp_enabled]));
+      const current = await this.currentProblems(
+        event.store_id,
+        candidates.map((flow_key) => ({ flow_key, whatsapp_enabled: switches.get(flow_key) ?? null })),
+      );
+      const marked = new Map<NotificationFlowAttentionReason, string[]>();
       for (const flow_key of candidates) {
-        if (await this.markAttention(event.store_id, flow_key, event.reason)) marked.push(flow_key);
+        const problem = current.get(flow_key) ?? null;
+        if (!problem) continue;
+        if (await this.markAttention(event.store_id, flow_key, problem)) {
+          marked.set(problem, [...(marked.get(problem) ?? []), flow_key]);
+        }
       }
-      if (!marked.length) return;
+      if (!marked.size) return;
       await this.policy.invalidate(event.store_id);
-      await this.notify(event.store_id, event.reason, marked);
+      for (const [reason, flow_keys] of marked) await this.notify(event.store_id, reason, flow_keys);
     } catch (error) {
       this.logger.error(
         `Attention of store ${event.store_id} (${event.reason}) not recorded: ${(error as Error)?.message ?? error}`,
