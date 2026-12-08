@@ -46,10 +46,12 @@ export class NotificationsService {
    * since this method is called from event listeners that may run
    * in ecommerce/customer contexts (not store-admin context).
    *
-   * QUI-1196: the store flow decides first (S6.2). Flow off or its bell off =
-   * nothing is created. When the store chose recipients (roles or people),
-   * the notice goes to them through the dispatcher instead of the whole
-   * store. Without configuration the notice goes out exactly as before.
+   * QUI-1196: the store flow decides first (S6.2). Flow off = nothing. Bell
+   * off = no row, SSE nor push. When the store chose recipients (roles or
+   * people), the notice goes to them through the dispatcher instead of the
+   * whole store. When the store turned the flow email on, the dispatcher
+   * queues it for the recipients (S6.4). Without configuration the notice
+   * goes out exactly as before.
    */
   async createAndBroadcast(
     store_id: number,
@@ -60,7 +62,7 @@ export class NotificationsService {
   ) {
     try {
       const flow = await this.flow_policy.resolveEmission(store_id, String(type), data);
-      if (!flow.in_app) return null;
+      if (!flow.in_app && !flow.hub_email) return null;
       if (flow.recipients) {
         return await this.sendToChosenRecipients(
           store_id,
@@ -72,30 +74,20 @@ export class NotificationsService {
         );
       }
 
-      const notification = await this.global_prisma.notifications.create({
-        data: {
+      const notification = flow.in_app
+        ? await this.broadcastToBell(store_id, type, title, body, data)
+        : null;
+      if (flow.hub_email) {
+        await this.dispatcher.queueBroadcastEmail({
           store_id,
-          type: type as notification_type_enum,
+          type,
           title,
           body,
           data,
-        },
-      });
-
-      this.sse_service.push(store_id, {
-        id: notification.id,
-        type: notification.type,
-        title: notification.title,
-        body: notification.body,
-        data: notification.data,
-        created_at: notification.created_at.toISOString(),
-      });
-
-      // Fire-and-forget web push — non-blocking, non-throwing
-      this.push_service
-        .sendToStore(store_id, type, title, body, data)
-        .catch(() => {});
-
+          flow_key: flow.flow_key,
+          notification,
+        });
+      }
       return notification;
     } catch (error) {
       // Log but don't throw - notifications should never break the main flow
@@ -104,6 +96,41 @@ export class NotificationsService {
       );
       return null;
     }
+  }
+
+  /** Bell row for the whole store + SSE to its subject + web push. */
+  private async broadcastToBell(
+    store_id: number,
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data: any,
+  ) {
+    const notification = await this.global_prisma.notifications.create({
+      data: {
+        store_id,
+        type: type as notification_type_enum,
+        title,
+        body,
+        data,
+      },
+    });
+
+    this.sse_service.push(store_id, {
+      id: notification.id,
+      type: notification.type,
+      title: notification.title,
+      body: notification.body,
+      data: notification.data,
+      created_at: notification.created_at.toISOString(),
+    });
+
+    // Fire-and-forget web push — non-blocking, non-throwing
+    this.push_service
+      .sendToStore(store_id, type, title, body, data)
+      .catch(() => {});
+
+    return notification;
   }
 
   /**

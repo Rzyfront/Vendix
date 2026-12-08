@@ -17,9 +17,10 @@ import type { NotificationFlowUserPreference } from './flows/notification-flow.t
  * todos los tipos; cada persona lo enciende.
  *
  * `channels` dice qué canal puede controlar la persona para ese tipo. El
- * correo solo existe para avisos personales que pasan por
- * `NotificationDispatcher` (hoy, tareas CRM): los avisos a toda la tienda
- * (`createAndBroadcast`) no envían correo, así que no ofrecen ese interruptor.
+ * interruptor de Correo solo existe para avisos personales que pasan por
+ * `NotificationDispatcher` (tareas CRM, rutas). Los demás avisos no lo
+ * ofrecen: su correo lo decide la tienda en el flujo (QUI-1196, apagado por
+ * defecto) y le llega a sus destinatarios del personal.
  *
  * Fuera del catálogo a propósito (D3): `reminder_due` y `workflow_task` tienen
  * su propio correo (`user-reminder-due.job.ts`, `workflow-email.service.ts`);

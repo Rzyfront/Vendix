@@ -138,3 +138,23 @@ describe('NotificationRecipientsService.userIdsByRoles (QUI-1196)', () => {
     expect(userRolesFindMany).not.toHaveBeenCalled();
   });
 });
+
+describe('NotificationRecipientsService.staffUserIds (QUI-1196)', () => {
+  it('busca solo vínculos de ESA tienda con algún rol que no sea cliente, sin repetidos', async () => {
+    const storeUsersFindMany = jest
+      .fn()
+      .mockResolvedValue([{ user_id: 4 }, { user_id: 4 }, { user_id: 9 }]);
+    const service = new NotificationRecipientsService({
+      store_users: { findMany: storeUsersFindMany },
+    } as any);
+
+    expect(await service.staffUserIds(STORE_ID)).toEqual([4, 9]);
+    expect(storeUsersFindMany).toHaveBeenCalledWith({
+      where: {
+        store_id: STORE_ID,
+        user: { user_roles: { some: { roles: { name: { not: 'customer' } } } } },
+      },
+      select: { user_id: true },
+    });
+  });
+});

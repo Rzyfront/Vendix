@@ -63,6 +63,23 @@ export interface NotificationDeliveryPayload {
   title: string;
   body: string;
   url: string | null;
+  /**
+   * Flujo del aviso (QUI-1196): al enviar se vuelve a consultar su correo y
+   * su plantilla. `null` en filas encoladas antes del módulo de flujos.
+   */
+  flow_key: string | null;
+}
+
+/** Correo de un aviso difundido a toda la tienda (sin destinatarios elegidos). */
+export interface QueueBroadcastEmailInput {
+  store_id: number;
+  type: notification_type_enum | string;
+  title: string;
+  body: string;
+  data?: Record<string, unknown> | null;
+  flow_key: string | null;
+  /** Fila de la campana, si el flujo la tiene encendida. */
+  notification: notifications | null;
 }
 
 /**
@@ -142,13 +159,20 @@ export class NotificationDispatcher {
         [...eligible.keys()],
         type,
       );
-      const emailCapable = getNotificationCatalogEntry(type)?.channels.email ?? false;
+      // Tipo con interruptor de Correo por persona (tareas, rutas): tienda Y
+      // persona. Sin ese interruptor (avisos difundidos, dirigidos de mesa o
+      // reparto) el correo existe solo si la tienda lo encendió en el flujo, y
+      // entonces le llega a cada destinatario del personal (QUI-1196, S6.4).
+      const personalEmail = getNotificationCatalogEntry(type)?.channels.email ?? false;
+      const emailCapable = personalEmail || flow.hub_email;
+      const wantsEmail = (user_id: number) =>
+        personalEmail ? prefs.get(user_id)?.email ?? false : flow.hub_email;
       // Correo del flujo apagado por la tienda = igual que el maestro apagado.
-      const storeEmail = flow.email_enabled
+      const storeEmail = flow.hub_email
         ? await this.storeEmailEnabled(
             input.store_id,
             emailCapable && [...eligible.values()].some(
-              (r) => r.kind === 'staff' && prefs.get(r.user_id)?.email,
+              (r) => r.kind === 'staff' && wantsEmail(r.user_id),
             ),
           )
         : false;
@@ -156,10 +180,10 @@ export class NotificationDispatcher {
       const delivered: NotifyRecipientResult[] = [];
       for (const recipient of eligible.values()) {
         delivered.push(
-          await this.deliverTo(input, type, recipient, {
+          await this.deliverTo(input, type, flow.flow_key, recipient, {
             in_app: flow.in_app,
             push: prefs.get(recipient.user_id)?.push ?? true,
-            email: prefs.get(recipient.user_id)?.email ?? false,
+            email: wantsEmail(recipient.user_id),
             emailCapable,
             storeEmail,
           }),
@@ -178,6 +202,49 @@ export class NotificationDispatcher {
         push: false,
         email: null,
       }));
+    }
+  }
+
+  /**
+   * Correo de un aviso difundido cuyo flujo tiene el correo encendido y sin
+   * destinatarios elegidos (QUI-1196, S6.2): una fila en
+   * `notification_deliveries` por cada persona del personal activo de la
+   * tienda con correo, si el maestro de tienda no lo apagó. Los difundidos no
+   * tienen interruptor de Correo por persona: decide la tienda. Devuelve
+   * cuántas filas nuevas se encolaron. Nunca lanza.
+   */
+  async queueBroadcastEmail(input: QueueBroadcastEmailInput): Promise<number> {
+    const type = String(input.type);
+    try {
+      const staff = await this.recipients.classify(
+        input.store_id,
+        await this.recipients.staffUserIds(input.store_id),
+      );
+      const targets = [...staff.values()].filter((r) => r.kind === 'staff' && r.email);
+      if (targets.length === 0) return 0;
+      if (!(await this.storeEmailEnabled(input.store_id, true))) return 0;
+
+      const dedupe_key = input.notification
+        ? `notification:${input.notification.id}`
+        : `notice:${randomUUID()}`;
+      const { count } = await this.global_prisma.notification_deliveries.createMany({
+        data: targets.map((recipient) => ({
+          store_id: input.store_id,
+          notification_id: input.notification?.id ?? null,
+          user_id: recipient.user_id,
+          channel: 'email' as const,
+          type: type as notification_type_enum,
+          dedupe_key,
+          payload: deliveryPayload(input, input.flow_key) as unknown as Prisma.InputJsonValue,
+        })),
+        skipDuplicates: true,
+      });
+      return count;
+    } catch (error) {
+      this.logger.error(
+        `[${type}] broadcast e-mail not queued for store ${input.store_id}: ${(error as Error)?.message}`,
+      );
+      return 0;
     }
   }
 
@@ -202,6 +269,7 @@ export class NotificationDispatcher {
   private async deliverTo(
     input: NotifyInput,
     type: string,
+    flow_key: string | null,
     recipient: NotificationRecipient,
     channels: {
       in_app: boolean;
@@ -217,7 +285,7 @@ export class NotificationDispatcher {
       if (!channels.in_app) {
         // Campana del flujo apagada: ni fila, ni SSE, ni push; el correo sigue
         // su propia regla.
-        const email = await this.queueEmail(input, type, recipient, null, channels);
+        const email = await this.queueEmail(input, type, flow_key, recipient, null, channels);
         return { user_id, status: 'delivered', notification: null, push: false, email };
       }
 
@@ -247,7 +315,7 @@ export class NotificationDispatcher {
           .catch(() => {});
       }
 
-      const email = await this.queueEmail(input, type, recipient, notification, channels);
+      const email = await this.queueEmail(input, type, flow_key, recipient, notification, channels);
       return {
         user_id,
         status: 'delivered',
@@ -273,6 +341,7 @@ export class NotificationDispatcher {
   private async queueEmail(
     input: NotifyInput,
     type: string,
+    flow_key: string | null,
     recipient: NotificationRecipient,
     notification: notifications | null,
     channels: { email: boolean; emailCapable: boolean; storeEmail: boolean | null },
@@ -282,11 +351,7 @@ export class NotificationDispatcher {
     if (!recipient.email) return 'no_email';
     if (channels.storeEmail === false) return 'store_disabled';
 
-    const payload: NotificationDeliveryPayload = {
-      title: input.title,
-      body: input.body,
-      url: extractUrl(input.data),
-    };
+    const payload = deliveryPayload(input, flow_key);
     try {
       const { count } = await this.global_prisma.notification_deliveries.createMany({
         data: [
@@ -313,6 +378,13 @@ export class NotificationDispatcher {
       return 'failed';
     }
   }
+}
+
+function deliveryPayload(
+  input: { title: string; body: string; data?: Record<string, unknown> | null },
+  flow_key: string | null,
+): NotificationDeliveryPayload {
+  return { title: input.title, body: input.body, url: extractUrl(input.data), flow_key };
 }
 
 /** Ruta del aviso: `data.url` (CRM, bitácora, Flujos) o `data.route` (reparto). */

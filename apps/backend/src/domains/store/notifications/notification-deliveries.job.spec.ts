@@ -12,6 +12,7 @@ import {
 import { NotificationRecipient } from './notification-recipients.service';
 
 const NOW = new Date('2026-12-28T10:00:00Z');
+const QUEUED_AT = new Date('2026-12-28T09:59:00Z');
 const STORE_ID = 10;
 
 function row(overrides: Partial<ClaimedDelivery> = {}): ClaimedDelivery {
@@ -20,8 +21,14 @@ function row(overrides: Partial<ClaimedDelivery> = {}): ClaimedDelivery {
     store_id: STORE_ID,
     user_id: 5,
     type: 'crm_task_assigned' as ClaimedDelivery['type'],
-    payload: { title: 'Tarea asignada', body: 'Llamar a Ana', url: '/admin/customers/tasks' },
+    payload: {
+      title: 'Tarea asignada',
+      body: 'Llamar a Ana',
+      url: '/admin/customers/tasks',
+      flow_key: 'crm_task_assigned',
+    },
     attempts: 1,
+    created_at: QUEUED_AT,
     ...overrides,
   };
 }
@@ -33,6 +40,8 @@ function build(opts: {
   storeEmail?: boolean;
   send?: jest.Mock;
   buried?: number;
+  /** Correo del flujo en la tienda (default: encendido, como hoy). */
+  hubEmail?: boolean;
 } = {}) {
   const updateMany = jest.fn().mockImplementation(({ where }) =>
     Promise.resolve({ count: where.attempts ? opts.buried ?? 0 : 1 }),
@@ -54,14 +63,20 @@ function build(opts: {
     .mockResolvedValue(new Map([[5, { push: true, email: opts.emailPref ?? true }]]));
   const send = opts.send ?? jest.fn().mockResolvedValue({ success: true });
   const isStoreEmailEnabled = jest.fn().mockResolvedValue(opts.storeEmail ?? true);
+  const flowFor = (flow_key: string | null) => ({ flow_key, hub_email: opts.hubEmail ?? true });
+  const resolveFlow = jest.fn().mockImplementation((_s, key: string) => Promise.resolve(flowFor(key)));
+  const resolveEmission = jest
+    .fn()
+    .mockImplementation((_s, type: string) => Promise.resolve(flowFor(type)));
 
   const job = new NotificationDeliveriesJob(
     prisma,
     { classify } as any,
     { resolveForUsers } as any,
     { send, isStoreEmailEnabled } as any,
+    { resolveFlow, resolveEmission } as any,
   );
-  return { job, updateMany, queryRaw, classify, send };
+  return { job, updateMany, queryRaw, classify, send, resolveForUsers, resolveFlow, resolveEmission };
 }
 
 /** La escritura de cierre de la fila (excluye el entierro de abandonadas). */
@@ -82,6 +97,8 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       title: 'Tarea asignada',
       body: 'Llamar a Ana',
       url: '/admin/customers/tasks',
+      flow_key: 'crm_task_assigned',
+      created_at: QUEUED_AT,
     });
     expect(finishCall(updateMany)).toEqual({
       where: { id: 1, status: 'pending' },
@@ -125,7 +142,9 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
     ['ya no es personal activo de la tienda', { recipient: null }, 'Recipient is no longer active staff of the store'],
     ['sin correo', { recipient: { user_id: 5, kind: 'staff', email: null, first_name: 'Ana' } }, 'Recipient has no e-mail'],
     ['apagó Correo', { emailPref: false }, 'E-mail preference is off'],
+    // El maestro `notifications.email_enabled` sigue mandando sobre el flujo.
     ['maestro de tienda apagado', { storeEmail: false }, 'Store e-mail notifications are disabled'],
+    ['la tienda apagó el correo del flujo', { hubEmail: false }, 'Flow e-mail is off in the store'],
   ] as const)('%s: skipped sin enviar', async (_label, opts, reason) => {
     const { job, send, updateMany } = build(opts as Parameters<typeof build>[0]);
     const summary = await job.dispatchBatch(20, NOW);
@@ -136,6 +155,42 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       data: { status: 'skipped', error: reason },
     });
     expect(summary.skipped).toBe(1);
+  });
+
+  it('consulta el flujo guardado en la fila, no solo el tipo', async () => {
+    const { job, resolveFlow, resolveEmission } = build();
+    await job.dispatchBatch(20, NOW);
+    expect(resolveFlow).toHaveBeenCalledWith(STORE_ID, 'crm_task_assigned');
+    expect(resolveEmission).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['encolada antes del módulo de flujos', { title: 'Tarea', body: 'x', url: null }],
+    ['flujo que ya no existe en el catálogo', { title: 'Tarea', body: 'x', url: null, flow_key: 'old_flow' }],
+  ])('fila %s: resuelve el flujo por su tipo', async (_label, payload) => {
+    const { job, resolveFlow, resolveEmission, send } = build({ rows: [row({ payload })] });
+    await job.dispatchBatch(20, NOW);
+    expect(resolveFlow).not.toHaveBeenCalled();
+    expect(resolveEmission).toHaveBeenCalledWith(STORE_ID, 'crm_task_assigned');
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ flow_key: 'crm_task_assigned' }));
+  });
+
+  it('aviso difundido (sin interruptor de Correo por persona): decide la tienda, no la preferencia', async () => {
+    const { job, send, resolveForUsers } = build({
+      emailPref: false,
+      rows: [
+        row({
+          type: 'new_order' as ClaimedDelivery['type'],
+          payload: { title: 'Nueva orden', body: '#ORD-1', url: '/admin/orders/sales', flow_key: 'new_order' },
+        }),
+      ],
+    });
+    const summary = await job.dispatchBatch(20, NOW);
+    expect(resolveForUsers).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Nueva orden', flow_key: 'new_order' }),
+    );
+    expect(summary.sent).toBe(1);
   });
 
   it('entierra como failed las filas abandonadas en su último intento', async () => {

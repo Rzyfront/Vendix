@@ -41,6 +41,7 @@ function build(opts: {
   const classify = jest
     .fn()
     .mockResolvedValue(new Map(recipientList.map((r) => [r.user_id, r])));
+  const staffUserIds = jest.fn().mockResolvedValue(recipientList.map((r) => r.user_id));
   const resolveForUsers = jest.fn().mockImplementation((_s, ids: number[]) =>
     Promise.resolve(
       new Map(
@@ -62,6 +63,7 @@ function build(opts: {
     enabled: true,
     in_app: true,
     email_enabled: true,
+    hub_email: true,
     sound_id: null,
     recipients: null,
     ...opts.flow,
@@ -72,7 +74,7 @@ function build(opts: {
     sse,
     push,
     { resolveForUsers } as any,
-    { classify } as any,
+    { classify, staffUserIds } as any,
     { isStoreEmailEnabled } as any,
     { resolveEmission } as any,
   );
@@ -83,6 +85,7 @@ function build(opts: {
     sse,
     push,
     classify,
+    staffUserIds,
     resolveForUsers,
     isStoreEmailEnabled,
     resolveEmission,
@@ -151,7 +154,12 @@ describe('NotificationDispatcher.notify', () => {
           channel: 'email',
           type: 'crm_task_assigned',
           dedupe_key: 'crm_task:7:assigned',
-          payload: { title: 'Tarea asignada', body: 'Llamar a Ana', url: '/admin/customers/tasks' },
+          payload: {
+            title: 'Tarea asignada',
+            body: 'Llamar a Ana',
+            url: '/admin/customers/tasks',
+            flow_key: 'crm_task_assigned',
+          },
         },
       ],
       skipDuplicates: true,
@@ -207,9 +215,36 @@ describe('NotificationDispatcher.notify', () => {
     expect(result.email).toBe('no_email');
   });
 
-  it('tipo sin canal de correo (difusión) nunca encola', async () => {
-    const { dispatcher, deliveriesCreateMany } = build({ prefs: { 1: { push: true, email: true } } });
+  it('tipo sin interruptor de Correo por persona y correo del flujo apagado (default): nunca encola', async () => {
+    const { dispatcher, deliveriesCreateMany, isStoreEmailEnabled } = build({
+      prefs: { 1: { push: true, email: true } },
+      flow: { flow_key: 'new_order', email_enabled: false, hub_email: false },
+    });
     const [result] = await dispatcher.notify(input({ type: 'new_order' }));
+    expect(deliveriesCreateMany).not.toHaveBeenCalled();
+    expect(isStoreEmailEnabled).not.toHaveBeenCalled();
+    expect(result.email).toBe('not_supported');
+  });
+
+  it('tipo sin interruptor por persona con el correo del flujo encendido: decide la tienda (S1.3)', async () => {
+    const { dispatcher, deliveriesCreateMany } = build({
+      recipients: [staff(1), staff(2)],
+      prefs: { 1: { push: true, email: false }, 2: { push: true, email: false } },
+      flow: { flow_key: 'new_order' },
+    });
+    const results = await dispatcher.notify(input({ type: 'new_order', user_ids: [1, 2] }));
+    expect(results.map((r) => r.email)).toEqual(['queued', 'queued']);
+    const rows = deliveriesCreateMany.mock.calls.map((call) => call[0].data[0]);
+    expect(rows.map((r) => r.user_id)).toEqual([1, 2]);
+    expect(rows[0].payload).toMatchObject({ flow_key: 'new_order', title: 'Tarea asignada' });
+  });
+
+  it('flujo cuyo emisor envía su propio correo (hub_email falso): el despachador no lo duplica', async () => {
+    const { dispatcher, deliveriesCreateMany } = build({
+      prefs: { 1: { push: true, email: true } },
+      flow: { flow_key: 'reminder_due', email_enabled: true, hub_email: false },
+    });
+    const [result] = await dispatcher.notify(input({ type: 'reminder_due' }));
     expect(deliveriesCreateMany).not.toHaveBeenCalled();
     expect(result.email).toBe('not_supported');
   });
@@ -317,7 +352,7 @@ describe('NotificationDispatcher.notify', () => {
 
     it('correo del flujo apagado por la tienda: no encola aunque la persona lo pida', async () => {
       const { dispatcher, deliveriesCreateMany, isStoreEmailEnabled, notificationsCreate } = build({
-        flow: { email_enabled: false },
+        flow: { email_enabled: false, hub_email: false },
         prefs: { 1: { push: true, email: true } },
       });
       const [result] = await dispatcher.notify(input());
@@ -335,5 +370,79 @@ describe('NotificationDispatcher.notify', () => {
       expect(deliveriesCreateMany).not.toHaveBeenCalled();
       expect(result.email).toBe('off');
     });
+  });
+});
+
+describe('NotificationDispatcher.queueBroadcastEmail', () => {
+  const broadcast = {
+    store_id: STORE_ID,
+    type: 'new_order',
+    title: 'Nueva orden',
+    body: 'Orden #ORD-1 por $ 10.000',
+    data: { url: '/admin/orders/sales' },
+    flow_key: 'new_order',
+  };
+
+  it('encola una fila por persona del personal activo con correo, ligada a la campana', async () => {
+    const { dispatcher, deliveriesCreateMany, classify, staffUserIds } = build({
+      recipients: [staff(1), staff(2, null), { user_id: 3, kind: 'customer', email: 'c@x.co', first_name: 'C' }],
+      createManyCount: 1,
+    });
+    const notification = { id: 55 } as any;
+    const count = await dispatcher.queueBroadcastEmail({ ...broadcast, notification });
+
+    expect(staffUserIds).toHaveBeenCalledWith(STORE_ID);
+    expect(classify).toHaveBeenCalledWith(STORE_ID, [1, 2, 3]);
+    expect(deliveriesCreateMany).toHaveBeenCalledWith({
+      data: [
+        {
+          store_id: STORE_ID,
+          notification_id: 55,
+          user_id: 1,
+          channel: 'email',
+          type: 'new_order',
+          dedupe_key: 'notification:55',
+          payload: {
+            title: 'Nueva orden',
+            body: 'Orden #ORD-1 por $ 10.000',
+            url: '/admin/orders/sales',
+            flow_key: 'new_order',
+          },
+        },
+      ],
+      skipDuplicates: true,
+    });
+    expect(count).toBe(1);
+  });
+
+  it('campana apagada: clave de aviso única sin fila de campana', async () => {
+    const { dispatcher, deliveriesCreateMany } = build({ recipients: [staff(1), staff(2)] });
+    await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null });
+    const rows = deliveriesCreateMany.mock.calls[0][0].data;
+    expect(rows).toHaveLength(2);
+    expect(rows[0].notification_id).toBeNull();
+    expect(rows[0].dedupe_key).toMatch(/^notice:[0-9a-f-]{36}$/);
+    expect(rows[1].dedupe_key).toBe(rows[0].dedupe_key);
+  });
+
+  it('maestro de correo de la tienda apagado: no encola nada', async () => {
+    const { dispatcher, deliveriesCreateMany } = build({ storeEmail: false });
+    expect(await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null })).toBe(0);
+    expect(deliveriesCreateMany).not.toHaveBeenCalled();
+  });
+
+  it('sin personal con correo: ni siquiera lee el maestro', async () => {
+    const { dispatcher, isStoreEmailEnabled, deliveriesCreateMany } = build({
+      recipients: [staff(1, null)],
+    });
+    expect(await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null })).toBe(0);
+    expect(isStoreEmailEnabled).not.toHaveBeenCalled();
+    expect(deliveriesCreateMany).not.toHaveBeenCalled();
+  });
+
+  it('nunca lanza: un error de base de datos devuelve 0', async () => {
+    const { dispatcher, deliveriesCreateMany } = build();
+    deliveriesCreateMany.mockRejectedValueOnce(new Error('db down'));
+    expect(await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null })).toBe(0);
   });
 });

@@ -5,6 +5,7 @@ import type {
   NotificationFlowChannels,
   NotificationFlowDefinition,
   NotificationFlowDelivery,
+  NotificationFlowEmailSender,
   NotificationFlowEnabledBinding,
   NotificationFlowLock,
   NotificationFlowMatch,
@@ -95,6 +96,8 @@ interface AdminFlowOptions {
   delivery?: NotificationFlowDelivery;
   /** Personal notices that already send email today keep it allowed (D7). */
   email_default?: boolean;
+  /** Default: `hub`. `emitter` when the emitter already sends its own email. */
+  email_sender?: NotificationFlowEmailSender;
   lock?: NotificationFlowLock;
   params?: readonly NotificationFlowParam[];
   enabled_binding?: NotificationFlowEnabledBinding;
@@ -121,6 +124,7 @@ function admin(
     match: options.match ?? [{ type: key as notification_type_enum }],
     channels: { in_app, email: true, whatsapp: false },
     delivery,
+    email_sender: options.email_sender ?? 'hub',
     default_recipients: delivery === 'broadcast' ? 'all_staff' : 'flow_owner',
     lock: options.lock ?? null,
     params: options.params ?? [],
@@ -172,6 +176,7 @@ function customer(
     match: options.match ?? [],
     channels,
     delivery: 'targeted',
+    email_sender: 'emitter',
     default_recipients: 'customer',
     lock: options.lock ?? null,
     params: options.params ?? [],
@@ -619,6 +624,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     keywords: ['recordatorio', 'personal', 'alarma'],
     delivery: 'targeted',
     email_default: true,
+    email_sender: 'emitter',
     module_keys: [],
   }),
   admin(
@@ -631,6 +637,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
       match: [{ type: 'workflow_task' }],
       delivery: 'targeted',
       email_default: true,
+      email_sender: 'emitter',
       module_keys: ['flows'],
     },
   ),
@@ -693,7 +700,12 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'fiscal',
     'Cambio de alcance fiscal',
     'Cuando la organización cambia quién responde ante la DIAN (la tienda o la organización). También envía un correo a los administradores de la organización.',
-    { keywords: ['fiscal', 'nit', 'organización', 'alcance'], email_default: true, module_keys: [] },
+    {
+      keywords: ['fiscal', 'nit', 'organización', 'alcance'],
+      email_default: true,
+      email_sender: 'emitter',
+      module_keys: [],
+    },
   ),
 
   // ── Caja ──────────────────────────────────────────────────────────────────
@@ -702,7 +714,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'cash',
     'Cierre ciego de caja',
     'Cuando se cierra una caja en modo ciego, un correo a los dueños con lo contado y lo esperado.',
-    { keywords: ['caja', 'cierre', 'ciego', 'arqueo', 'descuadre'], match: [], delivery: 'email_only', email_default: true },
+    {
+      keywords: ['caja', 'cierre', 'ciego', 'arqueo', 'descuadre'],
+      match: [],
+      delivery: 'email_only',
+      email_default: true,
+      email_sender: 'emitter',
+    },
   ),
 
   // ── Contabilidad ──────────────────────────────────────────────────────────

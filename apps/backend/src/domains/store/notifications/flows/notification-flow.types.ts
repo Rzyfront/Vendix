@@ -76,6 +76,16 @@ export interface NotificationFlowChannels {
  */
 export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only';
 
+/**
+ * Who sends the email of the flow:
+ * - `hub`: the notifications hub queues it in `notification_deliveries` and
+ *   `NotificationDeliveriesJob` sends it (default notice or store template).
+ * - `emitter`: the emitter sends its own email to its own recipients
+ *   (personal reminder, Flujos step, fiscal scope change, blind cash close,
+ *   every customer flow); the hub never queues it, so it is never sent twice.
+ */
+export type NotificationFlowEmailSender = 'hub' | 'emitter';
+
 /** Who receives the flow when the store did not choose recipients. */
 export type NotificationFlowRecipients = 'all_staff' | 'flow_owner' | 'customer';
 
@@ -152,6 +162,7 @@ export interface NotificationFlowDefinition {
   match: readonly NotificationFlowMatch[];
   channels: NotificationFlowChannels;
   delivery: NotificationFlowDelivery;
+  email_sender: NotificationFlowEmailSender;
   default_recipients: NotificationFlowRecipients;
   lock: NotificationFlowLock | null;
   params: readonly NotificationFlowParam[];

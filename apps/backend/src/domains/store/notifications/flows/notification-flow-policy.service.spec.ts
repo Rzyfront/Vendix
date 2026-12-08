@@ -87,11 +87,24 @@ describe('NotificationFlowPolicyService', () => {
           enabled: true,
           in_app: true,
           email_enabled: flow.defaults.email,
+          hub_email: flow.defaults.email && flow.email_sender === 'hub',
           sound_id: SOUND,
           recipients: null,
         });
       },
     );
+
+    it('el hub solo encola por defecto el correo de los tipos que ya lo enviaban por persona', async () => {
+      const { service } = build();
+      const hubEmailToday: string[] = [];
+      for (const flow of NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin')) {
+        if ((await service.resolveFlow(STORE_ID, flow.key)).hub_email) hubEmailToday.push(flow.key);
+      }
+      const personalEmailFlows = NOTIFICATION_FLOWS.filter(
+        (f) => f.user_preference && f.user_preference.kind !== 'broadcast',
+      ).map((f) => f.key);
+      expect(hubEmailToday.sort()).toEqual(personalEmailFlows.sort());
+    });
 
     it('los difundidos a toda la tienda no mandan correo; los personales que ya lo mandan, sí', () => {
       for (const flow of NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin')) {
@@ -168,9 +181,30 @@ describe('NotificationFlowPolicyService', () => {
       expect((await off.service.resolveEmission(STORE_ID, 'crm_task_digest')).in_app).toBe(false);
     });
 
-    it('correo encendido en un difundido', async () => {
+    it('correo encendido en un difundido: lo encola el hub', async () => {
       const { service } = build({ rows: [{ flow_key: 'new_order', email_enabled: true }] });
-      expect((await service.resolveEmission(STORE_ID, 'new_order')).email_enabled).toBe(true);
+      expect(await service.resolveEmission(STORE_ID, 'new_order')).toMatchObject({
+        email_enabled: true,
+        hub_email: true,
+      });
+    });
+
+    it.each(['reminder_due', 'workflow_step_notice', 'fiscal_scope_changed', 'cash_blind_close_email'])(
+      '%s envía su propio correo: permitido, pero el hub nunca lo encola',
+      async (flow_key) => {
+        const { service } = build({ rows: [{ flow_key, email_enabled: true }] });
+        expect(await service.resolveFlow(STORE_ID, flow_key)).toMatchObject({
+          email_enabled: true,
+          hub_email: false,
+        });
+      },
+    );
+
+    it('flujo apagado: tampoco correo por el hub', async () => {
+      const { service } = build({
+        rows: [{ flow_key: 'new_order', enabled: false, email_enabled: true }],
+      });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).hub_email).toBe(false);
     });
 
     it.each([
@@ -259,6 +293,7 @@ describe('NotificationFlowPolicyService', () => {
         enabled: true,
         in_app: true,
         email_enabled: false,
+        hub_email: false,
         sound_id: SOUND,
         recipients: null,
       });

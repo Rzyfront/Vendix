@@ -329,17 +329,18 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     const sse = { push: jest.fn() } as any;
     const push = { sendToStore: jest.fn().mockResolvedValue(undefined) } as any;
     const notify = jest.fn().mockResolvedValue([]);
+    const queueBroadcastEmail = jest.fn().mockResolvedValue(1);
     const userIdsByRoles = jest.fn().mockResolvedValue([]);
     const service = new NotificationsService(
       {} as any,
       globalPrisma,
       sse,
       push,
-      { notify } as any,
+      { notify, queueBroadcastEmail } as any,
       policy,
       { userIdsByRoles } as any,
     );
-    return { service, create, sse, push, notify, userIdsByRoles };
+    return { service, create, sse, push, notify, queueBroadcastEmail, userIdsByRoles };
   }
 
   beforeEach(() => {
@@ -363,9 +364,9 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
   ];
 
   it.each(REPRESENTATIVE)(
-    'sin configuración, %s sale idéntico a hoy: fila, SSE a la tienda y push',
+    'sin configuración, %s sale idéntico a hoy: fila, SSE a la tienda y push, sin correo',
     async (type, data) => {
-      const { service, create, sse, push, notify } = buildService();
+      const { service, create, sse, push, notify, queueBroadcastEmail } = buildService();
       const result = await service.createAndBroadcast(STORE_ID, type, 'Título', 'Cuerpo', data);
 
       expect(create).toHaveBeenCalledWith({
@@ -381,9 +382,62 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
       });
       expect(push.sendToStore).toHaveBeenCalledWith(STORE_ID, type, 'Título', 'Cuerpo', data);
       expect(notify).not.toHaveBeenCalled();
+      expect(queueBroadcastEmail).not.toHaveBeenCalled();
       expect(result).toMatchObject({ id: 501 });
     },
   );
+
+  it('correo del flujo encendido: campana como hoy y correo encolado para el personal (S1.3)', async () => {
+    const { service, create, sse, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'new_order', email_enabled: true }],
+    });
+    const data = { order_id: 1 };
+    const result = await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', data);
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(sse.push).toHaveBeenCalledTimes(1);
+    expect(queueBroadcastEmail).toHaveBeenCalledWith({
+      store_id: STORE_ID,
+      type: 'new_order',
+      title: 'T',
+      body: 'B',
+      data,
+      flow_key: 'new_order',
+      notification: result,
+    });
+    expect(result).toMatchObject({ id: 501 });
+  });
+
+  it('campana apagada con correo encendido: sin fila ni SSE ni push, pero sale el correo', async () => {
+    const { service, create, sse, push, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'new_order', in_app: false, email_enabled: true }],
+    });
+    expect(await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {})).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(sse.push).not.toHaveBeenCalled();
+    expect(push.sendToStore).not.toHaveBeenCalled();
+    expect(queueBroadcastEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ flow_key: 'new_order', notification: null }),
+    );
+  });
+
+  it('flujo apagado con correo encendido: ni campana ni correo (S1.5)', async () => {
+    const { service, create, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'new_order', enabled: false, email_enabled: true }],
+    });
+    expect(await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {})).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(queueBroadcastEmail).not.toHaveBeenCalled();
+  });
+
+  it('flujo cuyo emisor envía su propio correo: el hub no lo encola aunque esté encendido', async () => {
+    const { service, create, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'fiscal_scope_changed', email_enabled: true }],
+    });
+    await service.createAndBroadcast(STORE_ID, 'fiscal_scope_changed', 'T', 'B', {});
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(queueBroadcastEmail).not.toHaveBeenCalled();
+  });
 
   it('flujo apagado: ni fila, ni SSE, ni push (S1.5)', async () => {
     const { service, create, sse, push } = buildService({

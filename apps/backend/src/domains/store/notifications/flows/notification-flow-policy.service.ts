@@ -60,6 +60,11 @@ export interface EffectiveNotificationFlow {
   in_app: boolean;
   /** The store allows the email of this flow (personal preferences still apply). */
   email_enabled: boolean;
+  /**
+   * The hub queues this email (`email_enabled` and the flow has no emitter
+   * that sends its own email). False for emissions outside the catalog.
+   */
+  hub_email: boolean;
   /** Effective sound id, `null` = silent. */
   sound_id: string | null;
   /** Only flows delivered to the whole store; `null` = today's recipients. */
@@ -126,6 +131,7 @@ export function computeEffectiveNotificationFlow(
     enabled,
     in_app,
     email_enabled,
+    hub_email: email_enabled && flow.email_sender === 'hub',
     sound_id: in_app ? resolveSound(override?.sound ?? null, settings.sound_id) : null,
     recipients:
       flow.delivery === 'broadcast' ? parseRecipients(override?.recipients) : null,
@@ -141,6 +147,7 @@ function uncataloguedFlow(settings: NotificationFlowSettingsSnapshot): Effective
     enabled: true,
     in_app: true,
     email_enabled: false,
+    hub_email: false,
     sound_id: settings.sound_id,
     recipients: null,
   };

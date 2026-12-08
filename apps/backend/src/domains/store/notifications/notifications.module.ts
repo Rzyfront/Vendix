@@ -24,6 +24,7 @@ import { S3Module } from '../../../common/services/s3.module';
 import { AppointmentQueueModule } from '../reservations/appointment-queue/appointment-queue.module';
 import { SseBusModule } from '../../../common/sse-bus/sse-bus.module';
 import { NotificationFlowsModule } from './flows/notification-flows.module';
+import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 // La entrega PRIMARIA de facturas (`@OnEvent('invoice.pdf.generated')` en
 // `notifications-events.listener.ts`) delega en `InvoiceDeliveryService` para
 // armar el `.zip` con `AttachedDocument` que exige el Anexo Técnico 1.9 §9.1,
@@ -47,6 +48,8 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     SseBusModule,
     // QUI-1196: configuración por flujo que consulta cada emisión.
     NotificationFlowsModule,
+    // QUI-1196: plantilla de correo que la tienda asigna a un flujo (S6.4).
+    TemplateFlowsModule,
     forwardRef(() => AppointmentQueueModule),
   ],
   controllers: [NotificationsController, NotificationSoundsCatalogController],

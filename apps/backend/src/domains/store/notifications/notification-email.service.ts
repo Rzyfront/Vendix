@@ -1,9 +1,15 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { EmailService } from '../../../email/email.service';
 import { EmailBrandingService } from '../../../email/services/email-branding.service';
 import { EmailResult } from '../../../email/interfaces/email.interface';
 import { buildNotificationEmail } from '../../../email/templates/notification-email.template';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { resolveTimezoneCascade } from '../../../common/utils/store-timezone.util';
+import { TemplateAssignmentsService } from '../template-flows/template-assignments.service';
+import { EmailTemplateSender } from '../template-flows/email-template.sender';
+
+/** `template_assignments.scope` of the template a store picks for a flow. */
+export const NOTIFICATION_FLOW_TEMPLATE_SCOPE = 'notification_flow' as const;
 
 /** Lo que una entrega de correo necesita para armarse (fila de `notification_deliveries`). */
 export interface NotificationEmailDelivery {
@@ -14,19 +20,32 @@ export interface NotificationEmailDelivery {
   body: string;
   /** Ruta del panel admin (`/admin/...`); cualquier otra cosa se ignora. */
   url: string | null;
+  /**
+   * Flujo del aviso: si la tienda le asignó una plantilla de correo, se usa.
+   * Sin flujo (prueba de preferencias, filas antiguas): correo por defecto.
+   */
+  flow_key?: string | null;
+  /** Cuándo se generó el aviso (`notification.date` de la plantilla); default: ahora. */
+  created_at?: Date;
 }
 
 /**
- * Correo de los avisos personales: maestro de tienda, enlace al dominio admin
- * de ESA tienda y plantilla con su branding. Sin contexto de request: la
- * tienda va siempre explícita.
+ * Correo de los avisos al personal: maestro de tienda, enlace al dominio admin
+ * de ESA tienda y, si la tienda eligió una plantilla de correo para el flujo
+ * (QUI-1196, S6.4: `template_assignments` con scope `notification_flow`),
+ * esa plantilla con las variables del aviso; si no, el correo por defecto con
+ * su branding. Sin contexto de request: la tienda va siempre explícita.
  */
 @Injectable()
 export class NotificationEmailService {
+  private readonly logger = new Logger(NotificationEmailService.name);
+
   constructor(
     private readonly global_prisma: GlobalPrismaService,
     private readonly email: EmailService,
     private readonly branding: EmailBrandingService,
+    private readonly template_assignments: TemplateAssignmentsService,
+    private readonly template_sender: EmailTemplateSender,
   ) {}
 
   /**
@@ -69,10 +88,18 @@ export class NotificationEmailService {
       this.branding.getStoreBranding(delivery.store_id),
       this.global_prisma.stores.findUnique({
         where: { id: delivery.store_id },
-        select: { name: true },
+        select: { name: true, timezone: true },
       }),
       this.buildActionUrl(delivery.store_id, delivery.url),
     ]);
+
+    const templated = await this.sendWithStoreTemplate(
+      delivery,
+      actionUrl,
+      resolveTimezoneCascade(store?.timezone),
+    );
+    if (templated) return templated;
+
     const message = buildNotificationEmail({
       firstName: delivery.first_name,
       storeName: store?.name ?? branding.store_name ?? branding.company_name ?? null,
@@ -84,4 +111,68 @@ export class NotificationEmailService {
     });
     return this.email.sendEmail(delivery.to, message.subject, message.html, message.text);
   }
+
+  /**
+   * Plantilla de la tienda asignada al flujo, renderizada con las variables
+   * del aviso (`notification.*`) y las de la tienda (`store.*`). `null` = no
+   * hay plantilla usable (sin asignación, apagada, borrada, inactiva o que no
+   * se pudo renderizar): el llamador manda el correo por defecto, así un aviso
+   * nunca se pierde por su plantilla. Un error del proveedor sí se devuelve,
+   * para que la cola reintente.
+   */
+  private async sendWithStoreTemplate(
+    delivery: NotificationEmailDelivery,
+    actionUrl: string | null,
+    timezone: string,
+  ): Promise<EmailResult | null> {
+    if (!delivery.flow_key) return null;
+    const assignment = await this.template_assignments.resolve(
+      delivery.store_id,
+      NOTIFICATION_FLOW_TEMPLATE_SCOPE,
+      delivery.flow_key,
+      'email',
+    );
+    if (!assignment) return null;
+
+    const rendered = await this.template_sender.render({
+      storeId: delivery.store_id,
+      channel: 'email',
+      templateId: assignment.template_id,
+      recipient: { email: delivery.to, name: delivery.first_name },
+      source: `${NOTIFICATION_FLOW_TEMPLATE_SCOPE}:${delivery.flow_key}`,
+      context: {
+        extra: {
+          notification: {
+            title: delivery.title,
+            body: delivery.body,
+            url: actionUrl ?? '',
+            date: formatNoticeDate(delivery.created_at ?? new Date(), timezone),
+          },
+        },
+      },
+    });
+    if (!rendered.ok) {
+      this.logger.warn(
+        `Template ${assignment.template_id} of flow ${delivery.flow_key} (store ${delivery.store_id}) not usable: ${rendered.reason}; default e-mail sent`,
+      );
+      return null;
+    }
+    return this.email.sendEmail(
+      delivery.to,
+      rendered.subject,
+      rendered.html,
+      rendered.text,
+      rendered.from,
+    );
+  }
+}
+
+/** `6 de diciembre de 2026`, in the store timezone (same format as `extra.current_date`). */
+function formatNoticeDate(value: Date, timezone: string): string {
+  return new Intl.DateTimeFormat('es-CO', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: timezone,
+  }).format(value);
 }

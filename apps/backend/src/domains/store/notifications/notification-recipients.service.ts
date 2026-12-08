@@ -68,6 +68,23 @@ export class NotificationRecipientsService {
     ];
   }
 
+  /**
+   * Users linked to the store holding some role other than `customer`:
+   * candidates for a notice to the whole staff (customers are filtered in the
+   * query, a store may have thousands). `classify` still keeps only the
+   * active staff whose role applies to this store.
+   */
+  async staffUserIds(store_id: number): Promise<number[]> {
+    const links = await this.global_prisma.store_users.findMany({
+      where: {
+        store_id,
+        user: { user_roles: { some: { roles: { name: { not: CUSTOMER_ROLE_NAME } } } } },
+      },
+      select: { user_id: true },
+    });
+    return [...new Set(links.map((link) => link.user_id))];
+  }
+
   async classify(
     store_id: number,
     user_ids: number[],

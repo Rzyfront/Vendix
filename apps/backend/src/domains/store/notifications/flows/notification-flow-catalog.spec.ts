@@ -214,6 +214,15 @@ describe('notification flow catalog', () => {
       }
     });
 
+    it('emitters that send their own email are marked, so the hub never sends it twice', () => {
+      expect(
+        adminFlows.filter((f) => f.email_sender === 'emitter').map((f) => f.key).sort(),
+      ).toEqual(['cash_blind_close_email', 'fiscal_scope_changed', 'reminder_due', 'workflow_step_notice']);
+      for (const flow of customerFlows) {
+        expect([flow.key, flow.email_sender]).toEqual([flow.key, 'emitter']);
+      }
+    });
+
     it('email-only flows are exactly the daily digest and the blind cash close', () => {
       expect(adminFlows.filter((f) => f.delivery === 'email_only').map((f) => f.key).sort()).toEqual(
         ['cash_blind_close_email', 'crm_task_digest'],
