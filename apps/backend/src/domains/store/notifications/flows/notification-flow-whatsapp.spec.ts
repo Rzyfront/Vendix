@@ -2,6 +2,7 @@ import { getNotificationFlow } from './notification-flow-catalog';
 import {
   connectedWhatsappChannelWhere,
   waFlowProblem,
+  waTemplateNumberConnected,
   waTemplateBindingsWithSlots,
   waTemplateFlowVariablesComplete,
   waTemplateUnassignedVariables,
@@ -142,5 +143,23 @@ describe('waFlowProblem', () => {
 
   it('un dato que el flujo no tiene cuenta como sin asignar', () => {
     expect(waTemplateFlowVariablesComplete(ORDER, template('APPROVED', []).components, { body: ['stay.room_number'] })).toBe(false);
+  });
+
+  describe('r11 H8: the number of the template', () => {
+    const own = { ...template('APPROVED', ['customer.first_name']), social_channel_id: 2 };
+
+    it('a template of a connected number is ready', () => {
+      expect(waFlowProblem(ORDER, new Set([2]), own, true)).toBeNull();
+    });
+
+    it('a template of a number the store no longer has connected counts as disconnected', () => {
+      expect(waFlowProblem(ORDER, new Set([5]), own, true)).toBe('whatsapp_disconnected');
+      expect(waFlowProblem(ORDER, new Set<number>(), own, true)).toBe('whatsapp_disconnected');
+    });
+
+    it('a plain yes/no keeps working as before', () => {
+      expect(waTemplateNumberConnected(true, own)).toBe(true);
+      expect(waTemplateNumberConnected(false, own)).toBe(false);
+    });
   });
 });

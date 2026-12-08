@@ -91,7 +91,14 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),
       },
-      social_channels: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
+      social_channels: {
+        findFirst: jest.fn().mockResolvedValue({ id: 1 }),
+        // Group checks read every connected number: same answer as `findFirst`.
+        findMany: jest.fn(async (args: unknown) => {
+          const one = await storePrisma.social_channels.findFirst(args);
+          return one ? [one] : [];
+        }),
+      },
       crm_message_templates: {
         findFirst: jest.fn().mockResolvedValue({ id: 30, ...APPROVED_WA }),
         findMany: jest.fn().mockResolvedValue([]),
@@ -786,6 +793,42 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
             attention_since: null,
           }),
           }),
+        );
+      });
+
+      it('r11 H7: checks the number and the template again inside the write, with both rows locked', async () => {
+        await service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true });
+        const locks = storePrisma.$queryRaw.mock.calls.map(([sql]: [string[]]) => sql.join('?'));
+        expect(locks).toEqual(
+          expect.arrayContaining([
+            "SELECT 1 FROM social_channels WHERE store_id = ? AND channel_type = 'whatsapp' FOR UPDATE",
+            'SELECT 1 FROM crm_message_templates WHERE id = ? AND store_id = ? FOR UPDATE',
+          ]),
+        );
+        expect(storePrisma.crm_message_templates.findFirst).toHaveBeenCalledTimes(2);
+      });
+
+      it('r11 H7: a template Meta paused between the check and the write keeps «Requiere atención» (nothing is written)', async () => {
+        storePrisma.crm_message_templates.findFirst
+          .mockResolvedValueOnce({ id: 30, ...APPROVED_WA })
+          .mockResolvedValueOnce({ id: 30, ...APPROVED_WA, status: 'PAUSED' });
+        await expect(
+          service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED'));
+        expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
+        expect(policy.invalidate).not.toHaveBeenCalled();
+      });
+
+      it('r11 H8: a template of a number the store no longer has connected cannot be turned on', async () => {
+        storePrisma.crm_message_templates.findFirst.mockResolvedValue({ id: 30, ...APPROVED_WA, social_channel_id: 2 });
+        storePrisma.social_channels.findFirst.mockImplementation(async ({ where }: { where: { id?: number } }) =>
+          where.id === undefined || where.id === 1 ? { id: 1 } : null,
+        );
+        await expect(
+          service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED'));
+        expect(storePrisma.social_channels.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({ where: expect.objectContaining({ store_id: STORE, id: 2, status: 'connected' }) }),
         );
       });
 

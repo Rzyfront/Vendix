@@ -170,8 +170,8 @@ export class NotificationFlowAttentionListener {
     store_id: number,
     rows: AttentionRow[],
   ): Promise<Map<string, NotificationFlowAttentionReason | null>> {
-    const [channel, assignments] = await Promise.all([
-      this.prisma.social_channels.findFirst({
+    const [channels, assignments] = await Promise.all([
+      this.prisma.social_channels.findMany({
         where: connectedWhatsappChannelWhere(store_id),
         select: { id: true },
       }),
@@ -185,10 +185,12 @@ export class NotificationFlowAttentionListener {
     const templates = ids.length
       ? await this.prisma.crm_message_templates.findMany({
           where: { store_id, id: { in: ids } },
-          select: { id: true, status: true, components: true, variable_bindings: true },
+          select: { id: true, status: true, components: true, variable_bindings: true, social_channel_id: true },
         })
       : [];
     const byId = new Map(templates.map((template) => [template.id, template]));
+    // A template of a number that is no longer connected cannot go out.
+    const connected = new Set<number>(channels.map((channel: { id: number }) => channel.id));
 
     const problems = new Map<string, NotificationFlowAttentionReason | null>();
     for (const row of rows) {
@@ -209,7 +211,7 @@ export class NotificationFlowAttentionListener {
       problems.set(
         row.flow_key,
         template_ids
-          .map((id) => waFlowProblem(flow, !!channel, byId.get(id) ?? null, check_variables))
+          .map((id) => waFlowProblem(flow, connected, byId.get(id) ?? null, check_variables))
           .find((problem) => problem !== null) ?? null,
       );
     }

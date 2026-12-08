@@ -32,12 +32,21 @@ function build(opts: {
   disabledFlows?: string[];
   createError?: { code: string };
   connected?: boolean;
-  templates?: Array<{ id: number; status: string; components: unknown; variable_bindings: unknown }>;
+  /** Ids of the connected numbers (default `[1]`). */
+  channelIds?: number[];
+  templates?: Array<{
+    id: number;
+    status: string;
+    components: unknown;
+    variable_bindings: unknown;
+    social_channel_id?: number;
+  }>;
 } = {}) {
   const rows = new Map<string, Row>((opts.rows ?? []).map((row) => [row.flow_key, { ...row }]));
   const prisma = {
     social_channels: {
       findFirst: jest.fn(async () => (opts.connected === false ? null : { id: 1 })),
+      findMany: jest.fn(async () => (opts.connected === false ? [] : (opts.channelIds ?? [1]).map((id) => ({ id })))),
     },
     crm_message_templates: {
       findMany: jest.fn(async ({ where }: { where: { id: { in: number[] } } }) =>
@@ -148,6 +157,27 @@ describe('NotificationFlowAttentionListener', () => {
         route: NOTIFICATION_FLOWS_ROUTE,
       },
     );
+  });
+
+  it('r11 H8: una plantilla aprobada de un número que ya no está conectado marca el flujo como desconectado', async () => {
+    const { listener, rows } = build({
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 21 }],
+      channelIds: [1],
+      templates: [
+        {
+          id: 21,
+          status: 'APPROVED',
+          components: [{ type: 'BODY', text: 'Hola' }],
+          variable_bindings: null,
+          social_channel_id: 2,
+        },
+      ],
+    });
+    await listener.handle({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+    expect(rows.get('order_created')).toMatchObject({
+      needs_attention: true,
+      attention_reason: 'whatsapp_disconnected',
+    });
   });
 
   it('el mismo flujo y motivo no vuelve a avisar (deduplicado)', async () => {

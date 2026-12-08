@@ -351,6 +351,9 @@ export function defaultEmailSampleBody(flow: NotificationFlowDefinition): string
  * setting are written to that setting (D3). After a change the gate cache of
  * the store is dropped.
  */
+/** Reads of the WhatsApp checks: the scoped client, or a transaction that locked the rows. */
+type WhatsappReadClient = Pick<Prisma.TransactionClient, 'social_channels' | 'crm_message_templates'>;
+
 @Injectable()
 export class NotificationFlowsService {
   private readonly logger = new Logger(NotificationFlowsService.name);
@@ -451,6 +454,7 @@ export class NotificationFlowsService {
 
     // Everything was validated: write it all or nothing (template, setting, row).
     await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      if (whatsapp?.enabled) await this.recheckWhatsappLocked(tx, store_id, flow, whatsapp.template_id);
       if (binding && dto.email_template_id !== undefined) {
         await this.assignments.upsert(
           {
@@ -723,7 +727,7 @@ export class NotificationFlowsService {
       return flow.channels.whatsapp && binding ? [{ flow, binding }] : [];
     });
     if (!bound.length) return () => ({});
-    const [assignments, overrides, channel] = await Promise.all([
+    const [assignments, overrides, channels] = await Promise.all([
       this.prisma.template_assignments.findMany({
         where: {
           channel: 'whatsapp',
@@ -735,11 +739,12 @@ export class NotificationFlowsService {
         where: { flow_key: { in: bound.map(({ flow }) => flow.key) } },
         select: { flow_key: true, whatsapp_enabled: true, needs_attention: true },
       }),
-      this.prisma.social_channels.findFirst({
+      this.prisma.social_channels.findMany({
         where: connectedWhatsappChannelWhere(store_id),
         select: { id: true },
       }),
     ]);
+    const connected = new Set<number>((channels as Array<{ id: number }>).map((channel) => channel.id));
     type AssignmentRow = { scope: string; scope_ref: string; template_id: number; enabled: boolean };
     type OverrideRow = { flow_key: string; whatsapp_enabled: boolean | null; needs_attention: boolean };
     type TemplateRow = WaFlowTemplateState & { id: number };
@@ -753,7 +758,7 @@ export class NotificationFlowsService {
     const templates = template_ids.length
       ? await this.prisma.crm_message_templates.findMany({
           where: { id: { in: template_ids } },
-          select: { id: true, status: true, components: true, variable_bindings: true },
+          select: { id: true, status: true, components: true, variable_bindings: true, social_channel_id: true },
         })
       : [];
     const templateOf = new Map<number, TemplateRow>((templates as TemplateRow[]).map((row) => [row.id, row]));
@@ -766,7 +771,7 @@ export class NotificationFlowsService {
       const override = overrideOf.get(flow.key);
       if (!assignment?.enabled || override?.whatsapp_enabled === false || override?.needs_attention) return {};
       const template = templateOf.get(assignment.template_id) ?? null;
-      const problem = waFlowProblem(flow, !!channel, template, override?.whatsapp_enabled === true);
+      const problem = waFlowProblem(flow, connected, template, override?.whatsapp_enabled === true);
       return problem
         ? { needs_attention: true, attention_reason: problem, attention_since: new Date() }
         : {};
@@ -1240,8 +1245,27 @@ export class NotificationFlowsService {
     return { template_id, enabled };
   }
 
-  private async assertWhatsappConnected(store_id: number): Promise<void> {
-    const channel = await this.prisma.social_channels.findFirst({
+  /**
+   * Turning WhatsApp on clears «Requiere atención». The checks above ran
+   * outside the transaction: a Meta webhook or a disconnection in between
+   * could have marked the flow, and this write would hide it. The number and
+   * the template are locked (their updates wait for this write) and checked
+   * again, so the flag is only cleared while WhatsApp is really ready.
+   */
+  private async recheckWhatsappLocked(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    flow: NotificationFlowDefinition,
+    template_id: number | null,
+  ): Promise<void> {
+    await tx.$queryRaw`SELECT 1 FROM social_channels WHERE store_id = ${store_id} AND channel_type = 'whatsapp' FOR UPDATE`;
+    if (template_id === null) return this.assertWhatsappConnected(store_id, tx);
+    await tx.$queryRaw`SELECT 1 FROM crm_message_templates WHERE id = ${template_id} AND store_id = ${store_id} FOR UPDATE`;
+    await this.assertWhatsappReady(store_id, flow, template_id, tx);
+  }
+
+  private async assertWhatsappConnected(store_id: number, db: WhatsappReadClient = this.prisma): Promise<void> {
+    const channel = await db.social_channels.findFirst({
       where: connectedWhatsappChannelWhere(store_id),
       select: { id: true },
     });
@@ -1261,17 +1285,26 @@ export class NotificationFlowsService {
     store_id: number,
     flow: NotificationFlowDefinition,
     template_id: number,
+    db: WhatsappReadClient = this.prisma,
   ): Promise<void> {
-    const [channel, template] = await Promise.all([
-      this.prisma.social_channels.findFirst({
-        where: connectedWhatsappChannelWhere(store_id),
-        select: { id: true },
-      }),
-      this.prisma.crm_message_templates.findFirst({
-        where: { id: template_id },
-        select: { status: true, components: true, variable_bindings: true, header_media: true },
-      }),
-    ]);
+    const template = await db.crm_message_templates.findFirst({
+      where: { id: template_id, store_id },
+      select: {
+        status: true,
+        components: true,
+        variable_bindings: true,
+        header_media: true,
+        social_channel_id: true,
+      },
+    });
+    // Meta approves a template per number: its own number must be the connected one.
+    const channel = await db.social_channels.findFirst({
+      where: {
+        ...connectedWhatsappChannelWhere(store_id),
+        ...(template ? { id: template.social_channel_id } : {}),
+      },
+      select: { id: true },
+    });
     if (!channel) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED);
     if (!template) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
     if (

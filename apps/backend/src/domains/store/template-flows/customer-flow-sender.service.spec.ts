@@ -27,9 +27,11 @@ function build(opts: {
   emailSent?: boolean;
   whatsappAssignment?: { store_id: number; template_id: number } | null;
   channelConnected?: boolean;
+  /** Id of the connected number (default 1); a query for another id finds nothing. */
+  connectedChannelId?: number;
   templateStatus?: string | null;
   /** Components and bindings of the WhatsApp template (default: none read). */
-  templateShape?: { components: unknown; variable_bindings: unknown };
+  templateShape?: { components: unknown; variable_bindings: unknown; social_channel_id?: number };
   settings?: Record<string, unknown>;
 } = {}) {
   const prisma = {
@@ -63,7 +65,11 @@ function build(opts: {
       }),
     },
     social_channels: {
-      findFirst: jest.fn(async () => (opts.channelConnected === false ? null : { id: 1 })),
+      findFirst: jest.fn(async (args?: { where?: { id?: number } }) => {
+        if (opts.channelConnected === false) return null;
+        const id = opts.connectedChannelId ?? 1;
+        return args?.where?.id === undefined || args.where.id === id ? { id } : null;
+      }),
     },
     crm_message_templates: {
       findFirst: jest.fn(async () =>
@@ -480,6 +486,22 @@ describe('CustomerFlowSenderService', () => {
       expect(result.send_default_email).toBe(true);
       expect(result.whatsapp).toMatchObject({ sent: false, reason: 'whatsapp_disconnected' });
       expect(dispatch.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('r11 H8: plantilla de otro número (la tienda conectó uno distinto): no sale WhatsApp y el correo sigue', async () => {
+      const { sender, dispatch, events } = build({
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+        connectedChannelId: 1,
+        templateShape: { components: [], variable_bindings: null, social_channel_id: 2 },
+      });
+      const result = await send(sender, 'customer_updated');
+      expect(result.send_default_email).toBe(true);
+      expect(result.whatsapp).toMatchObject({ sent: false, reason: 'whatsapp_disconnected' });
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith(
+        'notification_flows.whatsapp_degraded',
+        expect.objectContaining({ store_id: STORE, reason: 'whatsapp_disconnected' }),
+      );
     });
 
     it('número desconectado sin que llegara el evento: pide atención sin plantillas', async () => {

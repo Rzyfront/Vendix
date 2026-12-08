@@ -296,16 +296,18 @@ export class CustomerFlowSenderService {
     flow: NotificationFlowDefinition,
     effective: EffectiveNotificationFlow,
   ): Promise<{ problem: NotificationFlowAttentionReason | null; announce: boolean }> {
-    const [channel, template] = await Promise.all([
-      this.prisma.social_channels.findFirst({
-        where: connectedWhatsappChannelWhere(store_id),
-        select: { id: true },
-      }),
-      this.prisma.crm_message_templates.findFirst({
-        where: { id: template_id, store_id },
-        select: { status: true, components: true, variable_bindings: true },
-      }),
-    ]);
+    const template = await this.prisma.crm_message_templates.findFirst({
+      where: { id: template_id, store_id },
+      select: { status: true, components: true, variable_bindings: true, social_channel_id: true },
+    });
+    // Meta approves a template per number: only its own number, connected, sends it.
+    const channel = await this.prisma.social_channels.findFirst({
+      where: {
+        ...connectedWhatsappChannelWhere(store_id),
+        ...(template ? { id: template.social_channel_id } : {}),
+      },
+      select: { id: true },
+    });
     // Product templates take the variables their product sheet assigned, not the flow's.
     const check_variables = flow.template_source === 'flow' && effective.whatsapp_switch === true;
     const problem = waFlowProblem(flow, !!channel, template, check_variables);

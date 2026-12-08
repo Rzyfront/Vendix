@@ -157,6 +157,23 @@ export interface WaFlowTemplateState {
   status: string | null;
   components: unknown;
   variable_bindings: unknown;
+  /** Number the template belongs to (Meta approves it per number). */
+  social_channel_id?: number;
+}
+
+/**
+ * Whether the number of the template is connected. `connected` is either a
+ * plain yes/no or the ids of the connected WhatsApp numbers of the store: a
+ * template of a number the store no longer has connected (it connected
+ * another one) cannot go out, Meta only knows it on its own number.
+ */
+export function waTemplateNumberConnected(
+  connected: boolean | ReadonlySet<number>,
+  template: Pick<WaFlowTemplateState, 'social_channel_id'> | null,
+): boolean {
+  if (typeof connected === 'boolean') return connected;
+  if (!connected.size) return false;
+  return template?.social_channel_id === undefined || connected.has(template.social_channel_id);
 }
 
 /**
@@ -185,11 +202,11 @@ export function waTemplateFlowVariablesComplete(
  */
 export function waFlowProblem(
   flow: NotificationFlowDefinition,
-  connected: boolean,
+  connected: boolean | ReadonlySet<number>,
   template: WaFlowTemplateState | null,
   check_variables: boolean,
 ): NotificationFlowAttentionReason | null {
-  if (!connected) return 'whatsapp_disconnected';
+  if (!waTemplateNumberConnected(connected, template)) return 'whatsapp_disconnected';
   if (!template || template.status !== 'APPROVED') return 'template_not_approved';
   if (check_variables && !waTemplateFlowVariablesComplete(flow, template.components, template.variable_bindings)) {
     return 'template_variables_unassigned';
