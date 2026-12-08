@@ -59,7 +59,7 @@ describe('LodgingGuestMessagesJob', () => {
       getLink: jest.fn(async () => ({ url: 'https://roku.example/pre-registro/tok' })),
       hasGuestDomain: jest.fn(async () => true),
     };
-    const stayReview = { linkFor: jest.fn(async () => 'https://roku.example/calificar-estadia/tok') };
+    const stayReview = { linkFor: jest.fn(async (): Promise<string | null> => 'https://roku.example/calificar-estadia/tok') };
     const runner = { runInStoreContext: jest.fn(async (_id: number, fn: () => Promise<number>) => fn()) };
     const templates = { dispatchAutomaticEmail: jest.fn(async () => opts.templated === true) };
     const job = new LodgingGuestMessagesJob(
@@ -143,8 +143,34 @@ describe('LodgingGuestMessagesJob', () => {
     });
     await job.run(IN_WINDOW);
     expect((email.sendEmail.mock.calls[0] as unknown[])[5]).toEqual({
-      outbound_log: { store_id: 5, origin: 'notification', origin_key: 'lodging_guest_pre_arrival' },
+      // r8 H2: the body carries the check-in link with the guest token.
+      outbound_log: {
+        store_id: 5,
+        origin: 'notification',
+        origin_key: 'lodging_guest_pre_arrival',
+        protected_content: true,
+      },
     });
+  });
+
+  it('r8 H2: el agradecimiento con el enlace de calificación no guarda el cuerpo; sin enlace sí', async () => {
+    const withLink = build({ byStatus: { checked_out: [reservation()] } });
+    await withLink.job.run(IN_WINDOW);
+    expect((withLink.email.sendEmail.mock.calls[0] as unknown[])[5]).toEqual({
+      outbound_log: expect.objectContaining({
+        origin_key: 'lodging_guest_post_stay',
+        protected_content: true,
+      }),
+    });
+
+    const withoutLink = build({ byStatus: { checked_out: [reservation()] } });
+    withoutLink.stayReview.linkFor.mockResolvedValue(null);
+    await withoutLink.job.run(IN_WINDOW);
+    const options = (withoutLink.email.sendEmail.mock.calls[0] as unknown[])[5] as {
+      outbound_log: Record<string, unknown>;
+    };
+    expect(options.outbound_log.origin_key).toBe('lodging_guest_post_stay');
+    expect(options.outbound_log).not.toHaveProperty('protected_content');
   });
 
   it('las horas del recordatorio se configuran por tienda', async () => {
@@ -347,6 +373,7 @@ describe('LodgingGuestMessagesJob', () => {
           origin_key: 'lodging_guest_pre_arrival',
           customer_id: 3,
           sent_by_user_id: 42,
+          protected_content: true,
         };
         // The template sender reads this context (buildTemplateOutboundLog).
         expect(templateContext).toEqual(expected);

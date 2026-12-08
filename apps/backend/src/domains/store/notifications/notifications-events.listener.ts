@@ -1635,6 +1635,9 @@ export class NotificationsEventsListener {
                 origin: 'notification',
                 origin_key: 'data_collection_form',
                 customer_id: event.customer_id,
+                // r8 H2: the form link carries its access token; the body
+                // is not stored so inbox users cannot open the form.
+                protected_content: true,
                 ...(event.booking_id
                   ? { business_ref: { type: 'booking' as const, id: event.booking_id } }
                   : {}),

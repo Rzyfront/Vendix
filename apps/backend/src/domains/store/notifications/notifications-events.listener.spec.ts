@@ -992,3 +992,49 @@ describe('NotificationsEventsListener — pago rechazado (QUI-1197)', () => {
     await expect(listener.handlePaymentRejected(event)).resolves.toBeUndefined();
   });
 });
+
+describe('NotificationsEventsListener.handleSubmissionCreated — preconsulta (QUI-1198 r8 H2)', () => {
+  it('records the email in the inbox without its body: the form link carries the access token', async () => {
+    const globalPrisma = {
+      users: {
+        findUnique: jest.fn().mockResolvedValue({ email: 'cliente@example.com', first_name: 'Ana', last_name: '' }),
+      },
+      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Clínica Sol' }) },
+      domain_settings: { findFirst: jest.fn().mockResolvedValue({ hostname: 'sol.example.com' }) },
+    } as any;
+    const emailService = { sendEmail: jest.fn().mockResolvedValue({ success: true }) } as any;
+    const listener = new NotificationsEventsListener(
+      { createAndBroadcast: jest.fn().mockResolvedValue({}) } as any,
+      globalPrisma,
+      emailService,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+    jest.spyOn(listener as any, 'resolveFromForAction').mockResolvedValue(null);
+
+    await listener.handleSubmissionCreated({
+      store_id: 4,
+      submission_id: 9,
+      token: 'tok-secreto',
+      booking_id: 12,
+      customer_id: 33,
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+    const [to, , html, , , options] = emailService.sendEmail.mock.calls[0];
+    expect(to).toBe('cliente@example.com');
+    expect(html).toContain('https://sol.example.com/preconsulta/tok-secreto');
+    expect(options).toEqual({
+      outbound_log: {
+        store_id: 4,
+        origin: 'notification',
+        origin_key: 'data_collection_form',
+        customer_id: 33,
+        protected_content: true,
+        business_ref: { type: 'booking', id: 12 },
+      },
+    });
+  });
+});

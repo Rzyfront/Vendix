@@ -327,6 +327,9 @@ export class LodgingGuestMessagesJob {
         origin_key: `lodging_guest_${key}`,
         ...(reservation.customer_id ? { customer_id: reservation.customer_id } : {}),
         ...(sentBy ? { sent_by_user_id: sentBy } : {}),
+        // r8 H2: the check-in and rating links carry the guest token; anyone
+        // with inbox access could use them, so the body is not stored.
+        ...(precheckin_url || review_url ? { protected_content: true } : {}),
       };
       const templated = await OutboundEmailContext.run(outboundLog, () => this.templates?.dispatchAutomaticEmail({
         storeId: store_id,
