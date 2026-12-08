@@ -58,6 +58,8 @@ export const AI_POOL_EXHAUSTED_CODE = 'AI_POOL_001';
 export interface VexDesignAiBalance {
   /** Percent used of the most consumed window (5 h, week or month). */
   percent: number;
+  /** Percent still available of that window; what the header shows (the ticket says «saldo disponible»). */
+  remaining: number;
   level: 'ok' | 'warning' | 'paused';
   /** The plan is full and a paid top-up keeps the AI on. */
   onTopup: boolean;
@@ -243,27 +245,27 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
           [attr.data-level]="balance.level"
         >
           <app-icon name="gauge" [size]="12" />
-          <span class="shrink-0">Cupo de IA</span>
+          <span class="shrink-0">Saldo de IA</span>
           @if (balance.onTopup) {
             <span class="truncate font-medium text-[var(--color-text-primary)]">Usando tu recarga</span>
           } @else {
             <div
               class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--color-border)]"
               role="progressbar"
-              aria-label="Cupo de IA usado"
+              aria-label="Saldo de IA disponible"
               aria-valuemin="0"
               aria-valuemax="100"
-              [attr.aria-valuenow]="balance.percent"
+              [attr.aria-valuenow]="balance.remaining"
             >
               <div
                 class="h-full rounded-full transition-all"
                 [class.bg-[var(--color-primary)]]="balance.level === 'ok'"
                 [class.bg-[var(--color-warning)]]="balance.level === 'warning'"
                 [class.bg-[var(--color-error)]]="balance.level === 'paused'"
-                [style.width.%]="balance.percent"
+                [style.width.%]="balance.remaining"
               ></div>
             </div>
-            <span class="shrink-0 tabular-nums">{{ balance.percent }} % usado</span>
+            <span class="shrink-0 tabular-nums">{{ balance.remaining }} % disponible</span>
           }
         </div>
       }
@@ -774,8 +776,10 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     const pool = this.aiPool();
     if (!pool?.tier || !pool.windows.length) return null;
     const top = pool.windows.reduce((max, w) => (w.percent > max.percent ? w : max));
+    const percent = Math.min(100, Math.max(0, Math.round(top.percent)));
     return {
-      percent: Math.min(100, Math.max(0, Math.round(top.percent))),
+      percent,
+      remaining: 100 - percent,
       level: pool.level,
       onTopup: pool.source === 'topup',
     };

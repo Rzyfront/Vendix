@@ -1,4 +1,9 @@
-import { EMAIL_BASE_TEMPLATES } from './email-base-templates';
+import {
+  DEFAULT_EMAIL_BRAND_COLOR,
+  EMAIL_BASE_TEMPLATES,
+  buildEmailBaseTemplates,
+  normalizeEmailColor,
+} from './email-base-templates';
 
 // Their variables are validated against the backend catalog, the single source,
 // by `apps/backend/.../email-template-library/email-starter-templates.spec.ts`.
@@ -45,5 +50,49 @@ describe('EMAIL_BASE_TEMPLATES (QUI-1131)', () => {
     expect(booking.mjml).toContain('{{booking.location}}');
     expect(booking.mjml).toContain('href="{{booking.manage_url}}"');
     expect(order.mjml).toContain('{{order.total}}');
+  });
+
+  describe('store branding (QUI-1199 r1 H9, D94)', () => {
+    const promo = (brand?: Parameters<typeof buildEmailBaseTemplates>[0]) =>
+      buildEmailBaseTemplates(brand).find((t) => t.id === 'promotion')!.mjml;
+
+    it('without branding keeps the fallback green and no custom font', () => {
+      expect(promo()).toContain(`background-color="${DEFAULT_EMAIL_BRAND_COLOR}"`);
+      expect(promo()).not.toContain('font-family=');
+      expect(EMAIL_BASE_TEMPLATES.map((t) => t.mjml)).toEqual(buildEmailBaseTemplates().map((t) => t.mjml));
+    });
+
+    it('buttons, prices and the coupon take the primary color of the store', () => {
+      const mjml = promo({ color: '#7C3AED' });
+      expect(mjml).toContain('<mj-button href="{{promotion.url}}" background-color="#7c3aed"');
+      expect(mjml).toContain('color="#7c3aed" background-color="#f2ebfd"');
+      expect(mjml).not.toContain(DEFAULT_EMAIL_BRAND_COLOR);
+      const newsletter = buildEmailBaseTemplates({ color: '#7C3AED' }).find((t) => t.id === 'newsletter')!.mjml;
+      expect(newsletter).not.toContain(DEFAULT_EMAIL_BRAND_COLOR);
+      expect(newsletter.match(/#7c3aed/g)!.length).toBeGreaterThanOrEqual(5);
+    });
+
+    it('a light primary color gets dark button text so it stays readable', () => {
+      expect(promo({ color: '#7ED7A5' })).toContain('background-color="#7ed7a5" color="#111827"');
+      expect(promo({ color: '#1e8e4e' })).toContain('background-color="#1e8e4e" color="#ffffff"');
+    });
+
+    it('ignores a color that is not a hex value', () => {
+      expect(promo({ color: 'red" onload="x' })).toContain(DEFAULT_EMAIL_BRAND_COLOR);
+      expect(normalizeEmailColor('#ABC')).toBe('#aabbcc');
+      expect(normalizeEmailColor('blue')).toBeNull();
+    });
+
+    it('puts the store font on every text and button with email-safe fallbacks', () => {
+      for (const template of buildEmailBaseTemplates({ fontFamily: "'Open Sans', sans-serif" })) {
+        const tags = template.mjml.match(/<mj-(?:text|button)\s[^>]*>/g)!;
+        expect(tags.length).toBeGreaterThan(0);
+        for (const tag of tags) expect(tag).toContain('font-family="Open Sans, Arial, Helvetica, sans-serif"');
+      }
+    });
+
+    it('does not inject an unsafe font name', () => {
+      expect(promo({ fontFamily: 'Evil"><script>' })).not.toContain('font-family=');
+    });
   });
 });

@@ -1017,14 +1017,17 @@ describe('VexDesignChatPanelComponent · saldo de IA y vista previa (QUI-1199 P1
     fixture.detectChanges();
   }
 
-  it('muestra el cupo de IA de la tienda en la cabecera (la ventana más usada)', async () => {
+  it('muestra el saldo de IA disponible de la tienda en la cabecera (la ventana más usada)', async () => {
     await setup();
 
     expect(usage).toHaveBeenCalled();
     const balance = byTestId('vex-design-ai-balance')!;
-    expect(balance.textContent).toContain('Cupo de IA');
-    expect(balance.textContent).toContain('42 % usado');
-    expect(balance.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('42');
+    expect(balance.textContent).toContain('Saldo de IA');
+    expect(balance.textContent).toContain('58 % disponible');
+    expect(balance.textContent).not.toContain('usado');
+    const bar = balance.querySelector('[role="progressbar"]')!;
+    expect(bar.getAttribute('aria-valuenow')).toBe('58');
+    expect(bar.getAttribute('aria-label')).toBe('Saldo de IA disponible');
   });
 
   it('un plan sin IA no muestra medidor y el panel sigue funcionando', async () => {

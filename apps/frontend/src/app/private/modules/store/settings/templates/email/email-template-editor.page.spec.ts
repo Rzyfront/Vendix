@@ -1,7 +1,9 @@
+import { Location } from '@angular/common';
 import { Component, afterNextRender, forwardRef, input, output } from '@angular/core';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
 import { BehaviorSubject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -20,6 +22,7 @@ import { EMAIL_BASE_TEMPLATES } from '../../../marketing/email-templates/utils/e
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
+import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.component';
 import { TemplateVariableTargetRegistry } from '../shared/template-variable-target';
 import { TemplateVariablesService } from '../shared/template-variables.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
@@ -48,6 +51,7 @@ import { EmailTemplateEditorPage } from './email-template-editor.page';
 class FakeDesignerComponent {
   static last: FakeDesignerComponent | null = null;
   readonly mjml = input('');
+  readonly readOnly = input(false);
   readonly changed = output<EmailDesignerChange>();
   readonly compiled = output<EmailDesignerChange>();
   readonly inserted: string[] = [];
@@ -118,6 +122,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   let permissions: string[];
   let vexEnabled: boolean;
   let requireFeature: jasmine.Spy;
+  let location: jasmine.SpyObj<Location>;
+  let branding: Record<string, unknown> | null;
 
   // Protected members are read through this view, as the old editor spec did.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -165,6 +171,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     dialog.confirm.and.resolveTo(true);
+    location = jasmine.createSpyObj<Location>('Location', ['replaceState']);
     requireFeature = jasmine.createSpy('requireFeature').and.returnValue(true);
     validate = jasmine.createSpy('validate').and.returnValue(of({ valid: true, issues: [] }));
 
@@ -184,7 +191,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
           provide: TemplateVariablesService,
           useValue: { validate, catalog: () => of({ channel: 'email', groups: [] }) },
         },
-        { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled } },
+        { provide: Location, useValue: location },
+        { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled, branding: () => branding } },
         { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: AuthFacade,
@@ -212,6 +220,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   beforeEach(() => {
     permissions = ['store:templates:read', 'store:templates:manage'];
     vexEnabled = true;
+    branding = null;
   });
 
   afterEach(() => fixture?.destroy());
@@ -275,16 +284,16 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
 
   it('con un cliente real la vista previa y la prueba usan sus datos; si no es de la tienda lo avisa', async () => {
     await setup();
-    page().sampleData.set({ kind: 'customer', customer: { id: 31, name: 'Laura' } });
+    page().sampleData.set({ kind: 'real', customer: { id: 31, name: 'Laura' }, order: null });
     await afterDebounce();
     expect(service.preview.calls.mostRecent().args[0].customer_id).toBe(31);
 
     page().onAction('test');
     await settle();
     expect(service.update).not.toHaveBeenCalled();
-    expect(service.testSend).toHaveBeenCalledWith(5, 31);
+    expect(service.testSend).toHaveBeenCalledWith(5, { customer_id: 31 });
 
-    page().sampleData.set({ kind: 'customer', customer: { id: 404, name: 'Otro' } });
+    page().sampleData.set({ kind: 'real', customer: { id: 404, name: 'Otro' }, order: null });
     await afterDebounce();
     expect(byTestId('customer-not-found')?.textContent).toContain(
       'No encontramos a este cliente en tu tienda; se muestran datos de ejemplo.',
@@ -316,7 +325,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     await settle();
     await settle();
     expect(service.update).toHaveBeenCalled();
-    expect(service.testSend).toHaveBeenCalledWith(5, undefined);
+    expect(service.testSend).toHaveBeenCalledWith(5, {});
     expect(toast.success).toHaveBeenCalledWith('Te enviamos la prueba a yo@tienda.co');
   });
 
@@ -352,7 +361,150 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(service.create).toHaveBeenCalledWith(
       jasmine.objectContaining({ name: 'Promo', preheader: '', design_json: { mjml: promo.mjml } }),
     );
-    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/email/9', { replaceUrl: true });
+    expect(location.replaceState).toHaveBeenCalledWith('/admin/settings/templates/email/9');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('H23 (D100): el primer guardado pone la URL con el id sin recrear el diseñador ni la conversación con Vex', async () => {
+    await setup({});
+    byTestId('base-promotion')!.click();
+    await settle();
+    await settle();
+    page().onSidePanel('vex');
+    await settle();
+    const designer = FakeDesignerComponent.last;
+    const vexPanel = root().querySelector('app-vex-design-chat-panel');
+    expect(vexPanel).not.toBeNull();
+    expect(page().vexKind()).toBe('new');
+
+    page().onName('Promo');
+    await afterDebounce();
+    await page().save();
+    await settle();
+
+    expect(page().templateId()).toBe(9);
+    expect(location.replaceState).toHaveBeenCalledWith('/admin/settings/templates/email/9');
+    expect(FakeDesignerComponent.last).toBe(designer);
+    expect(root().querySelector('app-vex-design-chat-panel')).toBe(vexPanel);
+    expect(page().vexKind()).toBe('new');
+
+    // The id it already has is not a navigation to follow.
+    params.next(convertToParamMap({ id: '9' }));
+    await settle();
+    expect(service.get).not.toHaveBeenCalled();
+    expect(page().hasUnsavedChanges()).toBeFalse();
+  });
+
+  it('H22: Guardar no se bloquea mientras se revisan las variables; guardar espera el resultado', async () => {
+    await setup();
+    await afterDebounce();
+    page().onPreheader('Hola {{customer.first_name}}');
+    fixture.detectChanges();
+    expect(page().validation.status()).toBe('checking');
+    expect(page().canSave()).toBeTrue();
+    const saving = page().save();
+    expect(service.update).not.toHaveBeenCalled();
+    await afterDebounce();
+    await saving;
+    expect(service.update).toHaveBeenCalled();
+  });
+
+  it('H22: si la revisión encuentra variables inválidas, guardar no envía nada y lo dice', async () => {
+    await setup();
+    await afterDebounce();
+    validate.and.returnValue(
+      of({ valid: false, issues: [{ key: 'cliente.nombre', field: 'preheader', index: 0, line: 1, column: 1, message: 'x' }] }),
+    );
+    page().onPreheader('{{cliente.nombre}}');
+    fixture.detectChanges();
+    const saved = await page().save();
+    expect(saved).toBeFalse();
+    expect(service.update).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith('Corrige la variable que no existe antes de guardar.');
+    expect(page().saving()).toBeFalse();
+  });
+
+  it('H7/H20: el marco recibe las variables inválidas y si hay una propuesta de Vex pendiente', async () => {
+    await setup();
+    const layout = () =>
+      fixture.debugElement.query(By.directive(TemplateEditorLayoutComponent)).componentInstance as TemplateEditorLayoutComponent;
+    expect(layout().variableIssues()).toEqual([]);
+    expect(layout().vexProposalPending()).toBeFalse();
+
+    const issue = { key: 'cliente.nombre', field: 'preheader', index: 0, line: 1, column: 1, message: 'x' };
+    validate.and.returnValue(of({ valid: false, issues: [issue] }));
+    page().onPreheader('{{cliente.nombre}}');
+    page().onVexPreview({ document: { subject: 'Nuevo', mjml: '<mjml>vex</mjml>' }, summary: 'Colores', touchedBlockId: null });
+    await afterDebounce();
+    expect(layout().variableIssues()).toEqual([issue]);
+    expect(layout().vexProposalPending()).toBeTrue();
+  });
+
+  it('H5: sin permiso el diseñador es de solo lectura y nada marca «Sin guardar»', async () => {
+    permissions = ['store:templates:read'];
+    await setup();
+    expect(FakeDesignerComponent.last?.readOnly()).toBeTrue();
+    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>x</p>', projectData: {} });
+    page().onName('Otro');
+    page().onSubject('Otro');
+    page().onPreheader('Otro');
+    expect(page().hasUnsavedChanges()).toBeFalse();
+    expect(page().name()).toBe('Navidad');
+    expect(page().html()).not.toContain('<p>x</p>');
+    expect(await page().save()).toBeFalse();
+    expect(service.update).not.toHaveBeenCalled();
+  });
+
+  it('H5: con permiso el diseñador se puede editar', async () => {
+    await setup();
+    expect(FakeDesignerComponent.last?.readOnly()).toBeFalse();
+    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>x</p>', projectData: {} });
+    expect(page().hasUnsavedChanges()).toBeTrue();
+  });
+
+  it('H9 (D94): la galería usa el color y la tipografía de la tienda, y el verde fijo solo sin configuración', async () => {
+    branding = { primary_color: '#7C3AED', font_primary: 'Poppins' };
+    await setup({});
+    byTestId('base-promotion')!.click();
+    await settle();
+    expect(page().mjml()).toContain('background-color="#7c3aed"');
+    expect(page().mjml()).toContain('font-family="Poppins, Arial, Helvetica, sans-serif"');
+    expect(page().mjml()).not.toContain('#1e8e4e');
+    fixture.destroy();
+    TestBed.resetTestingModule();
+
+    branding = null;
+    await setup({});
+    byTestId('base-promotion')!.click();
+    await settle();
+    expect(page().mjml()).toContain('#1e8e4e');
+    expect(page().mjml()).not.toContain('font-family=');
+  });
+
+  it('H8: con una orden real la vista previa y la prueba la usan; si no es de la tienda lo avisa', async () => {
+    await setup();
+    page().sampleData.set({
+      kind: 'real',
+      customer: { id: 31, name: 'Laura' },
+      order: { id: 905, label: 'Orden 905 · Laura' },
+    });
+    await afterDebounce();
+    expect(service.preview.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ customer_id: 31, order_id: 905 }),
+    );
+
+    page().onAction('test');
+    await settle();
+    expect(service.testSend).toHaveBeenCalledWith(5, { customer_id: 31, order_id: 905 });
+
+    service.preview.and.returnValue(
+      of({ success: true, data: { subject: 's', preheader: '', body_html: '<p>ok</p>', order_found: false } }),
+    );
+    page().sampleData.set({ kind: 'real', customer: null, order: { id: 404, label: 'Orden 404' } });
+    await afterDebounce();
+    expect(byTestId('order-not-found')?.textContent).toContain(
+      'No encontramos esta orden en tu tienda; se muestran datos de ejemplo.',
+    );
   });
 
   it('una variable inexistente deshabilita Guardar con el motivo', async () => {
@@ -485,8 +637,10 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     });
   });
 
-  it('«Más» ofrece historial, punto de partida, duplicar y restaurar de fábrica; duplicar abre la copia', async () => {
+  it('«Más» ofrece historial, punto de partida, duplicar y volver a la primera versión; duplicar abre la copia', async () => {
     await setup();
+    const factory = page().menuActions().find((action: { id: string }) => action.id === 'factory');
+    expect(factory.label).toBe('Volver a la primera versión');
     expect(page().menuActions().map((action: { id: string }) => action.id)).toEqual([
       'history',
       'gallery',

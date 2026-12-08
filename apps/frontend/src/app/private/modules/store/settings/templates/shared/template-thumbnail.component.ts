@@ -33,10 +33,14 @@ export interface TemplateThumbnailContent {
 
 /**
  * QUI-1199 (S5) · Rendered HTML of the card thumbnails, once per key for the
- * session, with at most two renders in flight. The key must change when the
+ * session (the last {@link THUMBNAIL_CACHE_LIMIT} used, least recently used
+ * first out), with at most two renders in flight. The key must change when the
  * template changes (the pages use `ref` + `updated_at`). A failed render is
  * forgotten, so the next time the card shows it tries again.
  */
+/** Rendered thumbnails kept in memory; the oldest unused ones go first. */
+export const THUMBNAIL_CACHE_LIMIT = 50;
+
 @Injectable({ providedIn: 'root' })
 export class TemplateThumbnailsService {
   private readonly cache = new Map<string, Promise<TemplateThumbnailContent>>();
@@ -45,9 +49,19 @@ export class TemplateThumbnailsService {
 
   get(key: string, render: () => Promise<TemplateThumbnailContent>): Promise<TemplateThumbnailContent> {
     const cached = this.cache.get(key);
-    if (cached) return cached;
+    if (cached) {
+      // Most recently used goes last: a Map iterates in insertion order.
+      this.cache.delete(key);
+      this.cache.set(key, cached);
+      return cached;
+    }
     const content = this.schedule(render);
     this.cache.set(key, content);
+    while (this.cache.size > THUMBNAIL_CACHE_LIMIT) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
     content.catch(() => {
       if (this.cache.get(key) === content) this.cache.delete(key);
     });

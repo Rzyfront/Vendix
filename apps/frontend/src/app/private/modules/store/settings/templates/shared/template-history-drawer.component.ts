@@ -46,7 +46,7 @@ function isPrintFormat(channel: TemplatesChannel, ref: string): boolean {
 
 /**
  * QUI-1199 (S6, D9, D46) · «Historial» of an editor: every version with who
- * and when, «Restaurar» on the older ones and «Restaurar de fábrica». Both
+ * and when, «Restaurar» on the older ones and «Restaurar de fábrica» (print) or «Volver a la primera versión» (email, WhatsApp). Both
  * ask first and go through the facade, which saves through the channel (it
  * validates again) and keeps what the template had as one more version, so
  * nothing is lost. Opens as a modal (full screen on a phone).
@@ -78,7 +78,7 @@ function isPrintFormat(channel: TemplatesChannel, ref: string): boolean {
             (clicked)="restoreFactory()"
           >
             <app-icon slot="icon" name="factory" [size]="14" />
-            Restaurar de fábrica
+            {{ factoryLabel() }}
           </app-button>
         </div>
 
@@ -169,6 +169,8 @@ export class TemplateHistoryDrawerComponent {
   protected readonly loading = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly versions = signal<TemplateVersionSummary[]>([]);
+  /** The history answered at least once for the current template. */
+  private readonly loaded = signal(false);
   protected readonly busyVersion = signal<number | null>(null);
   protected readonly busyFactory = signal(false);
   protected readonly busy = computed(() => this.busyVersion() !== null || this.busyFactory());
@@ -179,10 +181,15 @@ export class TemplateHistoryDrawerComponent {
     () => this.printFormat() || (!this.loading() && this.versions().length > 0),
   );
 
+  /** A print format has a factory design; an email or WhatsApp template goes back to its first version. */
+  protected readonly factoryLabel = computed(() =>
+    this.printFormat() ? 'Restaurar de fábrica' : 'Volver a la primera versión',
+  );
+
   protected readonly factoryNote = computed(() =>
     this.printFormat()
       ? 'Restaurar de fábrica vuelve al formato estándar de Vendix. Lo que tienes ahora queda en el historial.'
-      : 'Restaurar de fábrica vuelve a la primera versión de la plantilla. Lo que tienes ahora queda en el historial.',
+      : 'Volver a la primera versión deja la plantilla como la primera que se guardó. Lo que tienes ahora queda en el historial.',
   );
 
   protected readonly factoryDisabledReason = computed(() => {
@@ -205,10 +212,14 @@ export class TemplateHistoryDrawerComponent {
     const channel = this.channel();
     const ref = this.templateRef();
     this.loading.set(true);
+    this.loaded.set(false);
     this.error.set(null);
     try {
       const versions = await firstValueFrom(this.api.versions(channel, ref));
-      if (this.isCurrent(channel, ref)) this.versions.set(versions);
+      if (this.isCurrent(channel, ref)) {
+        this.versions.set(versions);
+        this.loaded.set(true);
+      }
     } catch (error) {
       if (this.isCurrent(channel, ref)) this.error.set(parseApiError(error).userMessage);
     } finally {
@@ -247,11 +258,28 @@ export class TemplateHistoryDrawerComponent {
     }
   }
 
+  /**
+   * Also called from the editor's «Más» menu with the history closed: it
+   * loads the versions first and stops, with a notice, when there is nothing
+   * to go back to (the same rule that disables the button of the history).
+   */
   async restoreFactory(): Promise<void> {
+    if (!this.canManage()) {
+      this.toast.warning('No tienes permiso para cambiar esta plantilla.');
+      return;
+    }
+    if (!this.printFormat() && !this.loaded()) await this.load();
+    if (!this.factoryAvailable()) {
+      this.toast.info(
+        this.error() ? 'No pudimos revisar el historial. Inténtalo de nuevo.' : this.factoryDisabledReason(),
+      );
+      return;
+    }
+    const label = this.factoryLabel();
     const confirmed = await this.dialog.confirm({
-      title: 'Restaurar de fábrica',
+      title: label,
       message: this.withDirtyNote(this.factoryNote()),
-      confirmText: 'Restaurar de fábrica',
+      confirmText: label,
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
     });

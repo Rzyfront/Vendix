@@ -60,9 +60,10 @@ export interface TemplateCardAction {
 
           @if (menuActions().length) {
             <app-dropdown #menu align="right">
-              <span dropdown-trigger class="inline-flex items-center" [attr.aria-label]="'Más acciones de ' + title()">
-                <app-icon name="more-horizontal" [size]="16" />
-                <span class="sr-only">Más acciones</span>
+              <!-- The trigger is the dropdown's real <button>: its name comes from this text. -->
+              <span dropdown-trigger class="inline-flex items-center">
+                <app-icon name="more-horizontal" [size]="16" aria-hidden="true" />
+                <span class="sr-only">Más acciones de {{ title() }}</span>
               </span>
               @for (action of menuActions(); track action.id) {
                 <button

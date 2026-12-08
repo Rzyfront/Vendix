@@ -19,14 +19,14 @@ describe('TemplateHistoryDrawerComponent (QUI-1199 P8)', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let restored: TemplateHistoryRestored[];
 
-  async function setup(options: { channel?: 'print' | 'email'; ref?: string; versions?: unknown; dirty?: boolean } = {}) {
+  async function setup(options: { channel?: 'print' | 'email'; ref?: string; versions?: unknown; dirty?: boolean; open?: boolean } = {}) {
     api = jasmine.createSpyObj<TemplatesApiService>('TemplatesApiService', ['versions', 'restoreVersion', 'restoreFactory']);
     api.versions.and.returnValue((options.versions ?? of(VERSIONS)) as never);
     api.restoreVersion.and.returnValue(of({}) as never);
     api.restoreFactory.and.returnValue(of({}) as never);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     dialog.confirm.and.resolveTo(true);
-    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
 
     await TestBed.configureTestingModule({
       imports: [TemplateHistoryDrawerComponent],
@@ -44,7 +44,7 @@ describe('TemplateHistoryDrawerComponent (QUI-1199 P8)', () => {
     fixture.componentRef.setInput('dirty', options.dirty ?? false);
     restored = [];
     fixture.componentInstance.restored.subscribe((event) => restored.push(event));
-    fixture.componentInstance.isOpen.set(true);
+    fixture.componentInstance.isOpen.set(options.open ?? true);
     await settle();
   }
 
@@ -126,7 +126,43 @@ describe('TemplateHistoryDrawerComponent (QUI-1199 P8)', () => {
   it('disables factory for an email template without versions', async () => {
     await setup({ channel: 'email', ref: '5', versions: of([]) });
     expect(factoryButton().disabled).toBeTrue();
-    expect(body().textContent).toContain('vuelve a la primera versión de la plantilla');
+    expect(factoryButton().textContent).toContain('Volver a la primera versión');
+    expect(factoryButton().textContent).not.toContain('Restaurar de fábrica');
+    expect(body().textContent).toContain('deja la plantilla como la primera que se guardó');
+  });
+
+  it('print keeps «Restaurar de fábrica» in the button', async () => {
+    await setup();
+    expect(factoryButton().textContent).toContain('Restaurar de fábrica');
+  });
+
+  it('H26: the «Más» menu path loads the history and stops with a notice when there is nothing to go back to', async () => {
+    await setup({ channel: 'email', ref: '5', versions: of([]), open: false });
+    expect(api.versions).not.toHaveBeenCalled();
+    await fixture.componentInstance.restoreFactory();
+    expect(api.versions).toHaveBeenCalledWith('email', '5');
+
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(api.restoreFactory).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith('Esta plantilla aún no tiene versiones a las cuales volver.');
+  });
+
+  it('H26: the «Más» menu path restores to the first version with the history closed', async () => {
+    await setup({ channel: 'email', ref: '5', open: false });
+    await fixture.componentInstance.restoreFactory();
+
+    expect(api.versions).toHaveBeenCalledWith('email', '5');
+    expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Volver a la primera versión');
+    expect(api.restoreFactory).toHaveBeenCalledWith('email', '5');
+    expect(restored).toEqual([{ kind: 'factory' }]);
+  });
+
+  it('H26: a role that cannot manage never reaches the confirmation', async () => {
+    await setup({ channel: 'email', ref: '5' });
+    fixture.componentRef.setInput('canManage', false);
+    await fixture.componentInstance.restoreFactory();
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalled();
   });
 
   it('shows the 422 of a version that no longer validates and keeps the history', async () => {

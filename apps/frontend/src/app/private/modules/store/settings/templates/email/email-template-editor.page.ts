@@ -8,6 +8,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { Location } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DomSanitizer } from '@angular/platform-browser';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -29,8 +30,8 @@ import type {
 } from '../../../marketing/email-templates/email-templates.interface';
 import { EmailTemplatesService } from '../../../marketing/email-templates/email-templates.service';
 import {
-  EMAIL_BASE_TEMPLATES,
-  EmailBaseTemplate,
+  buildEmailBaseTemplates,
+  type EmailBaseTemplate,
 } from '../../../marketing/email-templates/utils/email-base-templates';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -62,6 +63,7 @@ import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawe
 import {
   DEMO_SAMPLE_DATA,
   sampleCustomerId,
+  sampleOrderId,
   TemplateSampleDataPickerComponent,
   type TemplateSampleData,
 } from '../shared/template-sample-data-picker.component';
@@ -140,6 +142,8 @@ const INPUT_CLASS =
       [saving]="saving()"
       [canSave]="canSave()"
       [saveBlockedReason]="saveBlockedReason()"
+      [variableIssues]="validation.issues()"
+      [vexProposalPending]="!!vex.proposal()"
       [loading]="loading()"
       [error]="error()"
       [actions]="headerActions()"
@@ -238,7 +242,7 @@ const INPUT_CLASS =
               }
             </div>
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              @for (base of baseTemplates; track base.id) {
+              @for (base of baseTemplates(); track base.id) {
                 <button
                   type="button"
                   class="flex flex-col items-start gap-2 rounded-xl border border-border bg-surface p-4 text-left transition hover:border-primary hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
@@ -289,6 +293,7 @@ const INPUT_CLASS =
               >
                 <app-email-designer
                   [mjml]="initialMjml()"
+                  [readOnly]="!canEdit()"
                   (changed)="onDesignChanged($event)"
                   (compiled)="onDesignCompiled($event)"
                 />
@@ -400,6 +405,11 @@ const INPUT_CLASS =
             No encontramos a este cliente en tu tienda; se muestran datos de ejemplo.
           </p>
         }
+        @if (orderNotFound()) {
+          <p class="text-xs text-warning" data-testid="order-not-found">
+            No encontramos esta orden en tu tienda; se muestran datos de ejemplo.
+          </p>
+        }
       </div>
 
       <div templateEditorSide class="h-full">
@@ -457,12 +467,12 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   private readonly registry = inject(TemplateVariableTargetRegistry);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly paywall = inject(PlanPaywallService);
+  private readonly location = inject(Location);
 
   private readonly designer = viewChild(EmailDesignerComponent);
   private readonly history = viewChild(TemplateHistoryDrawerComponent);
 
   protected readonly backRoute = BACK_ROUTE;
-  protected readonly baseTemplates = EMAIL_BASE_TEMPLATES;
   protected readonly fieldLabels = FIELD_LABELS;
   protected readonly inputClass = INPUT_CLASS;
   protected readonly preheaderMax = EMAIL_PREHEADER_MAX_LENGTH;
@@ -473,6 +483,20 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   ];
 
   protected readonly canManage = injectCanManageTemplates('email');
+  /**
+   * Whether this template can be changed at all. Email templates of the store
+   * have no system or read-only flag in the API, so it is the manage
+   * permission; the designer, the fields and the dirty state all follow it.
+   */
+  protected readonly canEdit = computed(() => this.canManage());
+  /** The gallery bases in the colors and font of the store's appearance settings (D94). */
+  protected readonly baseTemplates = computed(() => {
+    const branding = this.settingsFacade.branding();
+    return buildEmailBaseTemplates({
+      color: branding?.['primary_color'] as string | undefined,
+      fontFamily: (branding?.['font_primary'] ?? branding?.['fonts']?.primary) as string | undefined,
+    });
+  });
 
   protected readonly templateId = signal<number | null>(null);
   protected readonly name = signal('');
@@ -589,7 +613,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       actions.push(
         { id: 'gallery', label: 'Cambiar el punto de partida', icon: 'layout-template' },
         { id: 'duplicate', label: 'Duplicar', icon: 'copy' },
-        { id: 'factory', label: 'Restaurar de fábrica', icon: 'factory', danger: true },
+        { id: 'factory', label: 'Volver a la primera versión', icon: 'rotate-ccw', danger: true },
       );
     }
     return actions;
@@ -600,7 +624,10 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     this.sanitizer.bypassSecurityTrustHtml(this.preview()?.body_html ?? ''),
   );
   protected readonly customerNotFound = computed(
-    () => this.sampleData().kind === 'customer' && this.preview()?.customer_found === false,
+    () => sampleCustomerId(this.sampleData()) !== null && this.preview()?.customer_found === false,
+  );
+  protected readonly orderNotFound = computed(
+    () => sampleOrderId(this.sampleData()) !== null && this.preview()?.order_found === false,
   );
 
   /** The preview shows a pending Vex proposal before the person decides (D14). */
@@ -610,8 +637,12 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   });
   protected readonly vexPanel = viewChild(VexDesignChatPanelComponent);
   protected readonly vexChat = inject(EmailTemplateDesignChatService);
-  /** Thread scope: the template id, `new` before the first save. */
-  protected readonly vexKind = computed(() => emailTemplateDesignKind(this.templateId()));
+  /**
+   * Thread scope: the id of the template that was opened, `new` for a new one.
+   * The first save does NOT change it, so the panel and its conversation
+   * survive (D100); the backend keeps that thread under `new`.
+   */
+  protected readonly vexKind = signal(emailTemplateDesignKind(null));
   /** «Aplicar» saves a version only once the template exists (D84). */
   protected readonly vexApplyHint = computed(() =>
     this.templateId()
@@ -631,11 +662,13 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   private readonly previewRequest = computed(() => {
     if (this.loading() || this.error() || !this.html().trim()) return null;
     const customerId = sampleCustomerId(this.sampleData());
+    const orderId = sampleOrderId(this.sampleData());
     return {
       subject: this.subject(),
       preheader: this.preheader(),
       body_html: this.html(),
       ...(customerId ? { customer_id: customerId } : {}),
+      ...(orderId ? { order_id: orderId } : {}),
     };
   });
 
@@ -662,9 +695,13 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       onCleanup(() => clearTimeout(timer));
     });
     inject(DestroyRef).onDestroy(() => this.registry.release(this.designerTarget));
-    // «Duplicar» opens the copy on the same route: reload on every id.
+    // «Duplicar» opens the copy on the same route: reload on every other id.
+    // The id the editor already has (the first save writes it to the URL) is
+    // not a navigation to follow: reloading would recreate the designer.
     this.route.paramMap.pipe(takeUntilDestroyed()).subscribe((params) => {
-      this.routeId = params.get('id');
+      const id = params.get('id');
+      if (id !== null && id === this.routeId) return;
+      this.routeId = id;
       void this.load();
     });
   }
@@ -679,6 +716,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     this.loading.set(true);
     this.error.set(null);
     if (id === null) {
+      this.vexKind.set(emailTemplateDesignKind(null));
       this.galleryOpen.set(true);
       this.loading.set(false);
       return;
@@ -691,6 +729,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     try {
       const { data } = await firstValueFrom(this.service.get(id));
       this.templateId.set(data.id);
+      this.vexKind.set(emailTemplateDesignKind(data.id));
       this.name.set(data.name);
       this.subject.set(data.subject);
       this.preheader.set(data.preheader ?? '');
@@ -716,28 +755,33 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   }
 
   protected onName(value: string): void {
+    if (!this.canEdit()) return;
     this.name.set(value);
     this.dirty.set(true);
   }
 
   protected onSubject(value: string): void {
+    if (!this.canEdit()) return;
     this.subject.set(value);
     this.dirty.set(true);
   }
 
   protected onPreheader(value: string): void {
+    if (!this.canEdit()) return;
     this.preheader.set(value);
     this.dirty.set(true);
   }
 
   /** Only editable for templates created with HTML. */
   protected onCode(value: string): void {
-    if (this.hasDesign() || !this.canManage()) return;
+    if (this.hasDesign() || !this.canEdit()) return;
     this.html.set(value);
     this.dirty.set(true);
   }
 
   protected onDesignChanged(change: EmailDesignerChange): void {
+    // Read only: the designer never emits, and nothing here may mark «Sin guardar».
+    if (!this.canEdit()) return;
     this.mjml.set(change.mjml);
     this.html.set(change.html);
     this.dirty.set(true);
@@ -754,6 +798,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   }
 
   protected async pickBase(base: EmailBaseTemplate): Promise<void> {
+    if (!this.canEdit()) return;
     if (this.html().trim()) {
       const replace = await this.dialog.confirm({
         title: 'Cambiar el punto de partida',
@@ -850,7 +895,17 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   }
 
   async save(options: TemplateSaveRequestOptions = {}): Promise<boolean> {
-    if (!this.canSave() || this.saving()) return false;
+    if (!this.canManage() || this.saving()) return false;
+    this.saving.set(true);
+    // The variable check does not block Guardar while it runs (it would flicker on every
+    // keystroke): the save waits for its answer and decides then.
+    await this.validation.settled();
+    if (!this.canSave()) {
+      this.saving.set(false);
+      const reason = this.saveBlockedReason();
+      if (reason) this.toast.warning(reason);
+      return false;
+    }
     const payload: EmailTemplatePayload = {
       name: this.name().trim(),
       subject: this.subject().trim(),
@@ -858,7 +913,6 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       body_html: this.html(),
       ...(this.hasDesign() ? { design_json: { mjml: this.mjml() } } : {}),
     };
-    this.saving.set(true);
     try {
       const id = this.templateId();
       const response = await firstValueFrom(
@@ -867,8 +921,11 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.dirty.set(false);
       this.toast.success('Plantilla guardada.');
       if (!id && response.data) {
+        // The first save gives the template its address without a navigation: the
+        // designer and the Vex conversation stay as they are (D100).
         this.templateId.set(response.data.id);
-        void this.router.navigateByUrl(templatesUrl('email', response.data.id), { replaceUrl: true });
+        this.routeId = String(response.data.id);
+        this.location.replaceState(templatesUrl('email', response.data.id));
       }
       return true;
     } catch (error) {
@@ -887,8 +944,13 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     if (!id) return;
     this.testing.set(true);
     try {
+      const customerId = sampleCustomerId(this.sampleData());
+      const orderId = sampleOrderId(this.sampleData());
       const response = await firstValueFrom(
-        this.service.testSend(id, sampleCustomerId(this.sampleData()) ?? undefined),
+        this.service.testSend(id, {
+          ...(customerId ? { customer_id: customerId } : {}),
+          ...(orderId ? { order_id: orderId } : {}),
+        }),
       );
       this.toast.success(`Te enviamos la prueba a ${response.data.sent_to}`);
     } catch (error) {
@@ -919,6 +981,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     preheader: string;
     body_html: string;
     customer_id?: number;
+    order_id?: number;
   }): Promise<void> {
     const seq = ++this.previewSeq;
     this.previewLoading.set(true);

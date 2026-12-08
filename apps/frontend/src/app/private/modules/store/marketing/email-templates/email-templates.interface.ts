@@ -48,6 +48,8 @@ export interface EmailTemplatePreview {
   preheader?: string;
   /** Only with `customer_id`: `false` when the customer is not of the store. */
   customer_found?: boolean;
+  /** Only with `order_id`: `false` when the order is not of the store. */
+  order_found?: boolean;
 }
 
 export interface EmailTemplatePreviewRequest {
@@ -55,6 +57,14 @@ export interface EmailTemplatePreviewRequest {
   body_html: string;
   preheader?: string;
   customer_id?: number;
+  /** QUI-1199 D93 · An order of the store: its data and products fill the order variables. */
+  order_id?: number;
+}
+
+/** QUI-1199 D93 · Optional real data of the test send. */
+export interface EmailTemplateTestSendRequest {
+  customer_id?: number;
+  order_id?: number;
 }
 
 export interface EmailTemplateTestSendResult {

@@ -4,20 +4,28 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { CustomerSelectComponent } from '../../../../../../shared/components/customer-select/customer-select.component';
 import { PrintSamplePickerComponent } from '../../print-formats/components/print-sample-picker/print-sample-picker.component';
+import { of } from 'rxjs';
+import { StoreOrdersService } from '../../../orders/services/store-orders.service';
+import { TemplateOrderSelectComponent } from './template-order-select.component';
 import {
   DEMO_SAMPLE_DATA,
   TemplateSampleDataPickerComponent,
   sampleCustomerId,
   sampleDocumentId,
+  sampleOrderId,
 } from './template-sample-data-picker.component';
 
 describe('TemplateSampleDataPickerComponent (QUI-1199 P8)', () => {
   let fixture: ComponentFixture<TemplateSampleDataPickerComponent>;
 
-  async function setup(channel: 'print' | 'email') {
+  async function setup(channel: 'print' | 'email' | 'whatsapp') {
     await TestBed.configureTestingModule({
       imports: [TemplateSampleDataPickerComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: StoreOrdersService, useValue: { getOrders: () => of({ data: [], pagination: {} }) } },
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(TemplateSampleDataPickerComponent);
     fixture.componentRef.setInput('channel', channel);
@@ -57,29 +65,78 @@ describe('TemplateSampleDataPickerComponent (QUI-1199 P8)', () => {
     expect(fixture.debugElement.query(By.directive(CustomerSelectComponent))).toBeNull();
     expect(root().textContent).toContain('Vista previa con datos de ejemplo');
 
-    (root().querySelector('[data-testid="template-sample-customer"] button') as HTMLButtonElement).click();
+    (root().querySelector('[data-testid="template-sample-real"] button') as HTMLButtonElement).click();
     await settle();
     const select = fixture.debugElement.query(By.directive(CustomerSelectComponent))
       .componentInstance as CustomerSelectComponent;
-    expect(value()).toEqual(DEMO_SAMPLE_DATA);
+    expect(value()).toEqual({ kind: 'real', customer: null, order: null });
+    expect(root().textContent).toContain('Elige un cliente, una orden o ambos');
 
     select.selected.set({ id: 31, name: 'Ana Ruiz' });
     await settle();
     expect(sampleCustomerId(value())).toBe(31);
+    expect(sampleOrderId(value())).toBeNull();
     expect(root().textContent).toContain('datos reales de este cliente');
 
     (root().querySelector('[data-testid="template-sample-demo"] button') as HTMLButtonElement).click();
     await settle();
     expect(value()).toEqual(DEMO_SAMPLE_DATA);
     expect(fixture.debugElement.query(By.directive(CustomerSelectComponent))).toBeNull();
+    expect(fixture.debugElement.query(By.directive(TemplateOrderSelectComponent))).toBeNull();
   });
 
-  it('email: opens on the customer the editor already had', async () => {
+  it('H8: email and WhatsApp pick an order too; the customer and the order travel together', async () => {
+    for (const channel of ['email', 'whatsapp'] as const) {
+      TestBed.resetTestingModule();
+      await setup(channel);
+      (root().querySelector('[data-testid="template-sample-real"] button') as HTMLButtonElement).click();
+      await settle();
+      const orderSelect = fixture.debugElement.query(By.directive(TemplateOrderSelectComponent))
+        .componentInstance as TemplateOrderSelectComponent;
+
+      orderSelect.selected.set({ id: 905, label: 'Orden 905 · Ana Ruiz' });
+      await settle();
+      expect(sampleOrderId(value())).toBe(905);
+      expect(sampleCustomerId(value())).toBeNull();
+      expect(root().textContent).toContain('datos reales de esta orden');
+
+      const select = fixture.debugElement.query(By.directive(CustomerSelectComponent))
+        .componentInstance as CustomerSelectComponent;
+      select.selected.set({ id: 31, name: 'Ana Ruiz' });
+      await settle();
+      expect(value()).toEqual({
+        kind: 'real',
+        customer: { id: 31, name: 'Ana Ruiz' },
+        order: { id: 905, label: 'Orden 905 · Ana Ruiz' },
+      });
+      expect(root().textContent).toContain('de este cliente y de esta orden');
+
+      orderSelect.selected.set(null);
+      await settle();
+      expect(sampleOrderId(value())).toBeNull();
+      expect(sampleCustomerId(value())).toBe(31);
+    }
+  });
+
+  it('print: never offers customer or order', async () => {
+    await setup('print');
+    expect(fixture.debugElement.query(By.directive(CustomerSelectComponent))).toBeNull();
+    expect(fixture.debugElement.query(By.directive(TemplateOrderSelectComponent))).toBeNull();
+    expect(sampleCustomerId({ kind: 'document', id: 4 })).toBeNull();
+    expect(sampleOrderId({ kind: 'document', id: 4 })).toBeNull();
+  });
+
+  it('email: opens on the customer and order the editor already had', async () => {
     await setup('email');
-    fixture.componentInstance.value.set({ kind: 'customer', customer: { id: 7, name: 'Luis' } });
+    fixture.componentInstance.value.set({
+      kind: 'real',
+      customer: { id: 7, name: 'Luis' },
+      order: { id: 12, label: 'Orden 12 · Luis' },
+    });
     await settle();
     const select = fixture.debugElement.query(By.directive(CustomerSelectComponent))
       .componentInstance as CustomerSelectComponent;
     expect(select.selected()?.id).toBe(7);
+    expect(root().querySelector('[data-testid="template-order-selected"]')?.textContent).toContain('Orden 12');
   });
 });

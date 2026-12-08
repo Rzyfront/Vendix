@@ -282,8 +282,19 @@ const PANELS = [
         @if (!ready()) {
           <span class="ml-2 text-xs text-text-secondary">Cargando el diseñador...</span>
         }
+        @if (readOnly()) {
+          <span class="ml-auto text-xs text-text-secondary" data-testid="email-designer-read-only">
+            Solo lectura: el diseño no se puede cambiar.
+          </span>
+        }
       </div>
-      <div #host class="vx-email-designer min-h-0 flex-1"></div>
+      <!-- Read only: inert takes the whole editor (blocks, canvas, toolbars) out of reach. -->
+      <div
+        #host
+        class="vx-email-designer min-h-0 flex-1"
+        [attr.inert]="readOnly() ? '' : null"
+        [attr.aria-readonly]="readOnly() ? 'true' : null"
+      ></div>
     </div>
   `,
 })
@@ -295,6 +306,8 @@ export class EmailDesignerComponent {
   readonly mjml = input<string>('');
   /** Optional GrapesJS project JSON; the MJML is the source of truth. */
   readonly projectData = input<object | null>(null);
+  /** No edits: nothing can be dragged or typed and `changed` never fires (no permission, or a template that is not editable). */
+  readonly readOnly = input<boolean>(false);
 
   /** Emitted ~400 ms after the user stops editing. */
   readonly changed = output<EmailDesignerChange>();
@@ -324,7 +337,7 @@ export class EmailDesignerComponent {
   /** Inserts `{{token}}` at the caret of the text being edited or, without it, in a new text block. */
   insertText(token: string): void {
     const editor = this.editor;
-    if (!editor) return;
+    if (!editor || this.readOnly()) return;
     const doc = editor.Canvas.getDocument();
     const active = doc?.activeElement as HTMLElement | null;
     if (doc && active?.isContentEditable) {
@@ -437,7 +450,7 @@ export class EmailDesignerComponent {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (this.destroyed || !this.editor) return;
+      if (this.destroyed || !this.editor || this.readOnly()) return;
       const mjml = this.getMjml();
       if (mjml === this.lastMjml) return;
       this.lastMjml = mjml;
