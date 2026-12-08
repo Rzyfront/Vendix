@@ -465,6 +465,17 @@ describe('Email send sites audit (QUI-1198)', () => {
     });
   });
 
+  it('r4 H2: only the template sender reads the implicit OutboundEmailContext (EmailService never does)', () => {
+    const readers = walk(SRC)
+      .filter((path) => /OutboundEmailContext\.current\(/.test(readFileSync(path, 'utf8')))
+      .map((path) => relative(SRC, path).split(sep).join('/'))
+      .sort();
+    expect(readers).toEqual(['domains/store/template-flows/email-template.sender.ts']);
+    expect(readFileSync(join(SRC, 'email/email.service.ts'), 'utf8')).not.toMatch(
+      /OutboundEmailContext\.(current|run)\(|outbound-email-context/,
+    );
+  });
+
   it('no other file talks to an email SDK directly (every email goes through EmailService)', () => {
     const direct = walk(SRC)
       .filter((path) =>

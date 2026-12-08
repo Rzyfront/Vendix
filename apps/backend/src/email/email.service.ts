@@ -14,7 +14,6 @@ import {
   WelcomeEmailOptions,
 } from './interfaces/branding.interface';
 import { EmailTemplates } from './templates/email-templates';
-import { OutboundEmailContext } from './outbound-log/outbound-email-context';
 import {
   OutboundEmailRecorderService,
   OutboundEmailSnapshot,
@@ -227,10 +226,10 @@ export class EmailService implements OnModuleInit {
 
   // Métodos principales del servicio
   /**
-   * `options.outbound_log` (or an active `OutboundEmailContext`) records the
-   * email in the store inbox (QUI-1198). The provider receives exactly the
-   * same arguments either way, and the record never delays nor changes the
-   * returned result.
+   * `options.outbound_log` records the email in the store inbox (QUI-1198);
+   * an active `OutboundEmailContext` alone does not (r4 H2). The provider
+   * receives exactly the same arguments either way, and the record never
+   * delays nor changes the returned result.
    */
   async sendEmail(
     to: string,
@@ -424,17 +423,18 @@ export class EmailService implements OnModuleInit {
 
   // ---- Registro en la Bandeja (QUI-1198) ----------------------------------
 
-  /** Explicit context wins over the implicit one; never throws. */
+  /**
+   * Only an explicit `outbound_log` records the email (r4 H2). The implicit
+   * `OutboundEmailContext` is never read here: an internal send (staff
+   * notice, password reset, invitation) that happens to run inside a
+   * wrapping `run` must not land in a customer's conversation. Senders that
+   * opt in read the implicit context themselves (`buildTemplateOutboundLog`).
+   */
   private resolveOutboundLog(
     explicit: OutboundEmailLogContext | null | undefined,
   ): OutboundEmailLogContext | undefined {
-    if (!this.outboundRecorder || explicit === null) return undefined;
-    try {
-      return explicit ?? OutboundEmailContext.current();
-    } catch (error) {
-      this.logger.error(`Outbound email context unavailable: ${describeError(error)}`);
-      return undefined;
-    }
+    if (!this.outboundRecorder || !explicit) return undefined;
+    return explicit;
   }
 
   /**

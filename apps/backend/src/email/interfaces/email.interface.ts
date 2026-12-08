@@ -134,9 +134,9 @@ export interface OutboundEmailLogContext {
 
 export interface EmailSendOptions {
   /**
-   * Inbox context of the send. `null` marks an internal email (e.g. a flow
-   * copy to the store staff): never recorded, even inside an implicit
-   * `OutboundEmailContext`.
+   * Inbox context of the send: only this records the email (an implicit
+   * `OutboundEmailContext` alone never does, r4 H2). `null` or absent marks
+   * an internal email (e.g. a flow copy to the store staff): never recorded.
    */
   outbound_log?: OutboundEmailLogContext | null;
 }

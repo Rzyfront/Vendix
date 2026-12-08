@@ -230,17 +230,25 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
     expect(capture.mock.calls[0][1]).toEqual({ success: false, error: 'smtp down' });
   });
 
-  it('uses the implicit OutboundEmailContext; the explicit one wins', async () => {
+  it('r4 H2: an implicit OutboundEmailContext alone never records (internal sends inside a run stay out); the explicit one does', async () => {
     const capture = jest.fn().mockResolvedValue(undefined);
-    const { service } = build({ capture });
-    await OutboundEmailContext.run(ctx, () => service.sendEmail('c@x.co', 's', '<p/>'));
-    expect(capture.mock.calls[0][0].context).toEqual(ctx);
+    const { service, provider } = build({ capture });
+    const result = await OutboundEmailContext.run(ctx, async () => {
+      // e.g. a staff notice or a staff password reset fired inside a customer `run`.
+      const plain = await service.sendEmail('equipo@x.co', 's', '<p/>');
+      await service.sendEmailWithAttachments('equipo@x.co', 's', '<p/>', []);
+      return plain;
+    });
+    expect(capture).not.toHaveBeenCalled();
+    expect(provider.sendEmail).toHaveBeenCalledWith('equipo@x.co', 's', '<p/>', undefined, undefined);
+    expect(result).toEqual(SENT);
 
     const explicit: OutboundEmailLogContext = { ...ctx, origin: 'flow', origin_key: 'workflow_email' };
     await OutboundEmailContext.run(ctx, () =>
       service.sendEmail('c@x.co', 's', '<p/>', undefined, undefined, { outbound_log: explicit }),
     );
-    expect(capture.mock.calls[1][0].context).toEqual(explicit);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture.mock.calls[0][0].context).toEqual(explicit);
   });
 
   it('outbound_log: null marks an internal email: never recorded, even inside an implicit context', async () => {
