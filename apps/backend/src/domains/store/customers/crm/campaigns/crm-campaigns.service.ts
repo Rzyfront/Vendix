@@ -37,6 +37,7 @@ import {
   LaunchCrmCampaignDto,
 } from './dto/crm-campaigns.dto';
 import type { ResolvedSegment } from '../segments/crm-segment-query.service';
+import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
 
 /** Largest audience one campaign may have (`CRM_CAMPAIGN_MAX_RECIPIENTS`). */
 export const DEFAULT_CAMPAIGN_MAX_RECIPIENTS = 5000;
@@ -132,26 +133,10 @@ const CAMPAIGN_SELECT = {
 
 type CampaignRow = Prisma.crm_campaignsGetPayload<{ select: typeof CAMPAIGN_SELECT }>;
 
-interface CampaignTemplateCandidate {
-  id: number;
-  status: string;
-  category: string;
-  is_active: boolean | null;
-}
-
 /** A candidate with what the campaign validation reads from it. */
 interface CampaignTemplateRow extends CampaignTemplateCandidate {
   components: unknown;
   header_media: unknown;
-}
-
-/**
- * QUI-1199 (H28): the template a campaign sends when several share its name and
- * language: approved marketing ones only, an active one before a switched-off one.
- */
-function pickCampaignTemplate<T extends CampaignTemplateCandidate>(rows: T[]): T | null {
-  const eligible = rows.filter((row) => row.status === 'APPROVED' && row.category === 'MARKETING');
-  return eligible.find((row) => row.is_active !== false) ?? eligible[0] ?? null;
 }
 
 /**

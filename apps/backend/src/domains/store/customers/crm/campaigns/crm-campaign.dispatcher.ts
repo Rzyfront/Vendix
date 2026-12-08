@@ -31,6 +31,7 @@ import {
   CrmCampaignsService,
 } from './crm-campaigns.service';
 import { CrmUnsubscribeService } from './crm-unsubscribe.service';
+import { pickCampaignTemplate } from './campaign-template-pick';
 
 /** Messages per second one store's campaign hands to the outbound queue. */
 export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
@@ -558,7 +559,14 @@ export class CrmCampaignDispatcher {
         campaign.store_id,
         recipients.map((recipient) => recipient.customer_id),
       );
-      const segmentId = campaign.segment_ids?.[0] ?? campaign.segment_id ?? null;
+      // H8: with several segments the recipient's own segment is unknown here, so
+      // `customer.segment` keeps its fallback instead of naming the first one to all.
+      const segmentIds = campaign.segment_ids?.length
+        ? campaign.segment_ids
+        : campaign.segment_id
+          ? [campaign.segment_id]
+          : [];
+      const segmentId = segmentIds.length === 1 ? segmentIds[0] : null;
       const segment = segmentId
         ? await this.prisma.crm_segments.findFirst({
             where: { id: segmentId, store_id: campaign.store_id },
@@ -620,15 +628,20 @@ export class CrmCampaignDispatcher {
       });
       if (!row) return 'template_unavailable';
     } else {
-      const named = await this.prisma.crm_message_templates.findFirst({
+      // H29: the same pick the campaign validation makes (approved marketing, active
+      // first). Without a marketing candidate the oldest approved one keeps sending
+      // exactly as before (golden rule).
+      const candidates = await this.prisma.crm_message_templates.findMany({
         where: {
           store_id: storeId,
           name: content.template_name as string,
           language: content.template_language as string,
           status: 'APPROVED',
         },
-        select: { ...select, is_active: true },
+        orderBy: { id: 'asc' },
+        select: { ...select, id: true, status: true, category: true, is_active: true },
       });
+      const named = pickCampaignTemplate(candidates) ?? candidates[0] ?? null;
       if (!named) return null;
       // QUI-1199 (D8): the owner switched the template off in Plantillas.
       if (named.is_active === false) return 'template_unavailable';

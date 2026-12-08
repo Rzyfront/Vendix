@@ -84,6 +84,8 @@ function setup(options: {
     },
     crm_message_templates: {
       findFirst: jest.fn().mockResolvedValue(options.template ?? null),
+      // H29: the by-name lookup lists candidates and picks like the campaign validation.
+      findMany: jest.fn().mockResolvedValue(options.template ? [options.template] : []),
     },
     crm_segments: {
       findFirst: jest.fn().mockResolvedValue(null),
@@ -300,6 +302,15 @@ describe('CrmCampaignDispatcher', () => {
       expect(sent[1]).toEqual(['Luis', 'tu documento', 'tu saldo', 'tu correo', 'Frecuentes']);
     });
 
+    it('H8 · con varios segmentos no manda el nombre del primero a todos: queda el respaldo', async () => {
+      const wa = setup({ row: { ...waCampaign(), segment_ids: [4, 5] }, recipients: [eligible[0]] });
+      wa.tokens.customerTokens.mockResolvedValue(new Map([[1, { 'customer.email': 'ana@x.co' }]]));
+      wa.prisma.crm_segments.findFirst.mockResolvedValue({ name: 'Frecuentes' });
+      await wa.dispatcher.dispatch(30, NOW);
+      expect(wa.prisma.crm_segments.findFirst).not.toHaveBeenCalled();
+      expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables[4]).toBe('nuestros clientes');
+    });
+
     it('si los datos del cliente no se pueden leer, envía con los respaldos de antes', async () => {
       const wa = setup({ row: waCampaign(), recipients: [eligible[0]] });
       wa.tokens.customerTokens.mockRejectedValue(new Error('db down'));
@@ -393,9 +404,29 @@ describe('CrmCampaignDispatcher', () => {
       const wa = setup({ row: waCampaign(), recipients: [eligible[0]], template });
       expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
       expect(wa.assignments.resolve).not.toHaveBeenCalled();
-      expect(wa.prisma.crm_message_templates.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { store_id: 1, name: 'promo', language: 'es', status: 'APPROVED' } }),
+      expect(wa.prisma.crm_message_templates.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { store_id: 1, name: 'promo', language: 'es', status: 'APPROVED' },
+          orderBy: { id: 'asc' },
+        }),
       );
+    });
+
+    it('H29 · sin asignación y con varias candidatas: usa la de marketing activa, no la primera por nombre', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0]], template });
+      wa.prisma.crm_message_templates.findMany.mockResolvedValue([
+        { ...template, id: 1, status: 'APPROVED', category: 'MARKETING', is_active: false },
+        { ...template, id: 2, status: 'APPROVED', category: 'MARKETING', is_active: true },
+      ]);
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+    });
+
+    it('H29 · sin candidata de marketing la aprobada de siempre sigue enviando', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0]], template });
+      wa.prisma.crm_message_templates.findMany.mockResolvedValue([
+        { ...template, id: 1, status: 'APPROVED', category: 'UTILITY', is_active: true },
+      ]);
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
     });
 
     // QUI-1199 (D8) · regla de oro: an active template (every existing one)
