@@ -1502,6 +1502,25 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       expect(((await service.findOne(21)) as any).kitchen_enabled).toBe(false);
     });
 
+    it('D9: expone por qué la estación no puede cancelar (lo servido) leyendo las líneas que ya cargó, sin consultas extra', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: 200, booking_id: null, status: 'open', opened_at: start });
+      const line = { id: 1, product_name: 'Gaseosa', cancelled_at: null, service_line_kind: null, delivered_at: new Date(), inventory_consumed_at_fire: false, kitchen_ticket_items: [], payments: [] };
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [line], payments: [] });
+      jest.spyOn(service as any, 'buildDepositSummary').mockResolvedValue(null);
+      jest.spyOn(service as any, 'buildChargeSummary').mockResolvedValue(null);
+      const result: any = await service.findOne(21);
+      expect(result.void_blocked_reason).toBe('Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.');
+      expect(prisma.order_items.findFirst).not.toHaveBeenCalled();
+      expect(prisma.production_orders.findFirst).not.toHaveBeenCalled();
+      expect(prisma.orders.findFirst).toHaveBeenCalledTimes(1);
+
+      // The same line cancelled from the order (or the whole account cancelled) no longer blocks the station.
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [{ ...line, cancelled_at: new Date() }], payments: [] });
+      expect(((await service.findOne(21)) as any).void_blocked_reason).toBeNull();
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'cancelled', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [line], payments: [] });
+      expect(((await service.findOne(21)) as any).void_blocked_reason).toBeNull();
+    });
+
     it('expone opened_at, planned_end_at y la próxima reserva de la misma estación (sin la propia)', async () => {
       prisma.service_allocations.findFirst.mockResolvedValue({
         id: 6,
@@ -3936,7 +3955,11 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
       $transaction: jest.fn().mockImplementation((fn: (client: unknown) => unknown) => fn(tx)),
     };
     jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, status: 'open', order_id: 88, booking_id: null, settled_at: null });
-    jest.spyOn(service, 'runTransition').mockResolvedValue({ updated: { id: 77, status: 'cancelled' }, balancePending: 0 });
+    // D9 (review r7): the deposit decision runs inside the void transaction (`settleDepositInTx`).
+    jest.spyOn(service, 'runTransition').mockImplementation(async (_id: unknown, _dto: unknown, _pending: unknown, settleDepositInTx?: (client: unknown) => Promise<void>) => {
+      if (settleDepositInTx) await settleDepositInTx(tx);
+      return { updated: { id: 77, status: 'cancelled' }, balancePending: 0 };
+    });
     jest.spyOn(service, 'assertCashGate').mockResolvedValue(undefined);
   });
 
@@ -3951,7 +3974,7 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
     await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'credit' })).resolves.toEqual({ id: 77, status: 'cancelled' });
     expect(deposits.releaseInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ customer_id: 5, session_id: 77, request_id: 'cancel-0001:release' }));
     expect(tx.service_sessions.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77, store_id: 1, settled_at: null } }));
-    expect(service.runTransition).toHaveBeenCalledWith(77, expect.objectContaining({ action: 'cancel' }), false);
+    expect(service.runTransition).toHaveBeenCalledWith(77, expect.objectContaining({ action: 'cancel' }), false, expect.any(Function));
   });
 
   it('refund devuelve el anticipo por el medio elegido (con caja) y cancela', async () => {
@@ -3961,20 +3984,22 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
     expect(deposits.announceRefunded).toHaveBeenCalledWith({ id: 1 });
   });
 
-  it('retain factura lo retenido como «Gastos de reserva» y luego cancela', async () => {
-    const retain = jest.spyOn(service, 'retainDepositOnCancel').mockResolvedValue(undefined);
+  it('retain factura lo retenido como «Gastos de reserva» dentro de la anulación y lo factura después', async () => {
+    service.settings = { getStoreCurrency: jest.fn().mockResolvedValue('COP') };
+    const retained = { orderId: 500, paymentsReceived: [] };
+    const retain = jest.spyOn(service, 'retainDepositInTx').mockResolvedValue(retained);
+    const after = jest.spyOn(service, 'afterDepositRetained').mockResolvedValue(undefined);
     await service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain', retain_amount: 100000 });
-    expect(retain).toHaveBeenCalledWith(1, 77, expect.objectContaining({ customer_id: 5 }), 30_000_000, expect.objectContaining({ retain_amount: 100000 }), 88);
-    expect(retain.mock.invocationCallOrder[0]).toBeLessThan(service.runTransition.mock.invocationCallOrder[0]);
+    expect(retain).toHaveBeenCalledWith(tx, 1, 77, expect.objectContaining({ customer_id: 5 }), 30_000_000, 10_000_000, 'COP', 'cancel-0001');
+    expect(after).toHaveBeenCalledWith(77, retained, 'COP', 9);
   });
 
-  it('P3-2: un «Retener» concurrente que choca con SVC-<id>-G responde como un reintento (no 500)', async () => {
+  it('P3-2: un «Retener» concurrente que choca con SVC-<id>-G responde que la atención ya no está activa (no 500)', async () => {
     service.settings = { getStoreCurrency: jest.fn().mockResolvedValue('COP') };
-    service.prisma.$transaction = jest.fn().mockRejectedValue(Object.assign(new Error('Unique constraint'), { code: 'P2002' }));
-    const emit = jest.spyOn(service, 'emitDepositPaymentReceived').mockResolvedValue(undefined);
-    const move = { store_id: 1, customer_id: 5, booking_id: null, session_id: 77, user_id: 9 };
-    await expect(service.retainDepositOnCancel(1, 77, move, 30_000_000, { request_id: 'cancel-0001' })).resolves.toBeUndefined();
-    expect(emit).not.toHaveBeenCalled();
+    service.runTransition.mockRejectedValue(Object.assign(new Error('Unique constraint'), { code: 'P2002' }));
+    const after = jest.spyOn(service, 'afterDepositRetained').mockResolvedValue(undefined);
+    await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain' })).rejects.toMatchObject({ errorCode: 'STATION_006' });
+    expect(after).not.toHaveBeenCalled();
   });
 
   it('sin anticipo retenido cancela directo (no pide decisión)', async () => {

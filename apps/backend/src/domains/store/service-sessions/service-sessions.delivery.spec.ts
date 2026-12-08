@@ -283,8 +283,9 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       expect(balanceOf).not.toHaveBeenCalled();
     });
 
-    it('«Cancelar atención» con anticipo: si algo se sirvió entre la lectura y el movimiento, el anticipo no se mueve (revisión r6)', async () => {
-      // First check (outside) sees nothing; the re-check under the order lock, inside the money transaction, sees the dish.
+    it('«Cancelar atención» con anticipo: si algo se sirvió entre la lectura y el movimiento, ni el anticipo se mueve ni la atención se anula (revisiones r6-r7)', async () => {
+      // First check (outside) sees nothing; the re-check under the order lock, inside the ONE transaction that moves
+      // the money and voids the attention, sees the dish: nothing of the two happens.
       prisma.order_items.findFirst.mockResolvedValue(null);
       (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: null, booking_id: null, settled_at: null });
       const releaseInTx = jest.fn();
@@ -306,7 +307,34 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       expect(tx.$queryRaw).toHaveBeenCalled();
       expect(releaseInTx).not.toHaveBeenCalled();
       expect(tx.service_sessions.updateMany).not.toHaveBeenCalled();
-      expect(transition).not.toHaveBeenCalled();
+      expect(transition).toHaveBeenCalledWith(30, expect.objectContaining({ action: 'cancel' }), false, expect.any(Function));
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('«Cancelar atención» con anticipo y nada servido: el anticipo se mueve y la atención se anula en la misma transacción (revisión r7)', async () => {
+      prisma.order_items.findFirst.mockResolvedValue(null);
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: { settled_at: null, balance: 50000 }, booking_id: null, settled_at: null });
+      const releaseInTx = jest.fn();
+      (service as any).deposits = { balanceOf: jest.fn().mockResolvedValue({ balance: 50000 }), releaseInTx, announceRefunded: jest.fn() };
+      jest.spyOn(service as any, 'depositCustomerOf').mockResolvedValue(77);
+      jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+      const tx: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
+        orders: { findFirst: jest.fn().mockResolvedValue({ state: 'draft' }), updateMany: jest.fn() },
+        order_items: { findFirst: jest.fn().mockResolvedValue(null) },
+        production_orders: { findFirst: jest.fn().mockResolvedValue(null) },
+        service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        service_allocations: { updateMany: jest.fn() },
+        service_session_tokens: { updateMany: jest.fn() },
+      };
+      (service as any).stockLevelManager = { releaseReservationsByReference: jest.fn() };
+      jest.spyOn(service as any, 'isPaidBookingOrder').mockResolvedValue(false);
+      prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      await expect(service.cancelSession(30, { request_id: 'r1-credit', deposit_action: 'credit' } as any)).resolves.toMatchObject({ status: 'cancelled' });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(releaseInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ customer_id: 77, session_id: 30 }));
+      expect(tx.service_sessions.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'cancelled' }) }));
+      expect(releaseInTx.mock.invocationCallOrder[0]).toBeLessThan(tx.service_sessions.updateMany.mock.invocationCallOrder[1]);
     });
 
     it('bajo el lock: si algo se envió a cocina entre la lectura y la cancelación, no se anula la cuenta', async () => {

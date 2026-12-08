@@ -80,7 +80,20 @@ import { ALLOCATION_OF_OCCUPYING_BOOKING, BOOKING_ORDER_NOT_CANCELLED } from '..
 const ACTIVE_ALLOCATIONS = ACTIVE_ALLOCATION_STATES;
 const ACTIVE_SESSION_STATUSES = ACTIVE_SERVICE_SESSION_STATUSES;
 /** D9: progress texts of an attention whose account was cancelled from Órdenes. */
-export const ORDER_CANCELLED_TEXT = 'La cuenta se canceló desde la orden.';
+export /** What the «nothing served» rule reads of an account line (in memory, from `findOne`). */
+type ServedLineCandidate = {
+  product_name: string;
+  cancelled_at: Date | null;
+  service_line_kind: string | null;
+  delivered_at: Date | null;
+  inventory_consumed_at_fire: boolean | null;
+  kitchen_ticket_items?: unknown[] | null;
+};
+
+/** The retained part of a cancelled attention's deposit, invoiced after the commit. */
+type RetainedDeposit = { orderId: number; paymentsReceived: ServiceDepositPaymentReceived[] };
+
+const ORDER_CANCELLED_TEXT = 'La cuenta se canceló desde la orden.';
 export const ORDER_CANCELLED_DEPOSIT_CREDIT_TEXT = 'La cuenta se canceló desde la orden; el anticipo quedó como saldo a favor del cliente.';
 export const ORDER_CANCELLED_DEPOSIT_PENDING_TEXT = 'La cuenta se canceló desde la orden; identifica al cliente y decide el anticipo con «Cancelar atención».';
 /** Rental-order states that can still be cancelled with the session (nothing shipped, nothing finished). */
@@ -1344,11 +1357,12 @@ export class ServiceSessionsService {
     const detail = await this.findOne(session.id);
     if (detail.deposit && !detail.deposit.settled_at && toCents(detail.deposit.balance) > 0) {
       if (await this.depositCustomerOf(storeId, session.id, orderId)) {
-        await this.cancelSession(session.id, {
+        const cancel: CancelServiceSessionDto = {
           request_id: `order-cancelled-${orderId}`,
           deposit_action: 'credit',
           public_text: ORDER_CANCELLED_DEPOSIT_CREDIT_TEXT,
-        } as CancelServiceSessionDto);
+        };
+        await this.cancelSession(session.id, cancel);
         return session.id;
       }
       await this.prisma.$transaction((tx) =>
@@ -1357,7 +1371,8 @@ export class ServiceSessionsService {
       this.emit(storeId, session.id, 'order_cancelled', { order_id: orderId, deposit_pending: true });
       return null;
     }
-    await this.runTransition(session.id, { action: 'cancel', public_text: ORDER_CANCELLED_TEXT } as ServiceSessionTransitionDto, false);
+    const transition: ServiceSessionTransitionDto = { action: 'cancel', public_text: ORDER_CANCELLED_TEXT };
+    await this.runTransition(session.id, transition, false);
     return session.id;
   }
 
@@ -1429,31 +1444,37 @@ export class ServiceSessionsService {
   /**
    * Why the station cannot cancel / mark no-show this account (the rule of `assertNothingServedBeforeVoid`), or
    * null. `findOne` returns it as `void_blocked_reason` so the attention page shows the backend's own reason
-   * instead of re-implementing the rule. `knownState` skips re-reading the account when the caller already has it.
+   * instead of re-implementing the rule. `loaded` (the account `findOne` already read: state and lines with their
+   * KDS rows) avoids re-reading them; the same predicate runs in memory.
    */
   private async servedVoidBlockReason(
     client: Prisma.TransactionClient | StorePrismaService,
     orderId: number | null | undefined,
-    knownState?: string | null,
+    loaded?: { state: string; order_items: ServedLineCandidate[] },
   ): Promise<string | null> {
     if (!orderId) return null;
-    const state = knownState !== undefined
-      ? knownState
-      : (await client.orders.findFirst({ where: { id: orderId }, select: { state: true } }))?.state;
+    const state = loaded ? loaded.state : (await client.orders.findFirst({ where: { id: orderId }, select: { state: true } }))?.state;
     if (state === 'cancelled') return null;
-    const served = await client.order_items.findFirst({
-      where: {
-        order_id: orderId,
-        cancelled_at: null,
-        service_line_kind: null,
-        OR: [
-          { delivered_at: { not: null } },
-          { inventory_consumed_at_fire: true },
-          { kitchen_ticket_items: { some: {} } },
-        ],
-      },
-      select: { product_name: true, delivered_at: true },
-    });
+    const served = loaded
+      ? (loaded.order_items.find(
+          (line) =>
+            !line.cancelled_at &&
+            !line.service_line_kind &&
+            (!!line.delivered_at || !!line.inventory_consumed_at_fire || (line.kitchen_ticket_items?.length ?? 0) > 0),
+        ) ?? null)
+      : await client.order_items.findFirst({
+          where: {
+            order_id: orderId,
+            cancelled_at: null,
+            service_line_kind: null,
+            OR: [
+              { delivered_at: { not: null } },
+              { inventory_consumed_at_fire: true },
+              { kitchen_ticket_items: { some: {} } },
+            ],
+          },
+          select: { product_name: true, delivered_at: true },
+        });
     if (served) {
       return `${served.product_name} ya se ${served.delivered_at ? 'entregó al cliente' : 'envió a cocina'}: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.`;
     }
@@ -1469,7 +1490,16 @@ export class ServiceSessionsService {
     return null;
   }
 
-  private async runTransition(id: number, dto: ServiceSessionTransitionDto, allowPendingBalance: boolean) {
+  /**
+   * `settleDepositInTx` («Cancelar atención» with a held deposit) moves the money inside the void transaction,
+   * after the order lock and the «nothing served» re-check, so both commit or neither does.
+   */
+  private async runTransition(
+    id: number,
+    dto: ServiceSessionTransitionDto,
+    allowPendingBalance: boolean,
+    settleDepositInTx?: (tx: Prisma.TransactionClient) => Promise<void>,
+  ) {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
     let existing = await this.findOne(id);
@@ -1499,7 +1529,7 @@ export class ServiceSessionsService {
     }
     // P3-1: cancelling or marking no-show with a deposit still held goes through «Cancelar atención», which decides
     // the deposit first (refund, credit or retain); the plain transition would leave the money undecided.
-    if ((dto.action === 'cancel' || dto.action === 'no_show') && existing.deposit && !existing.deposit.settled_at && toCents(existing.deposit.balance) > 0) {
+    if (!settleDepositInTx && (dto.action === 'cancel' || dto.action === 'no_show') && existing.deposit && !existing.deposit.settled_at && toCents(existing.deposit.balance) > 0) {
       throw new VendixHttpException(
         ErrorCodes.SERVICE_DEPOSIT_010,
         'La atención tiene un anticipo sin decidir: usa «Cancelar atención» para devolverlo, dejarlo como saldo a favor o retenerlo.',
@@ -1526,6 +1556,10 @@ export class ServiceSessionsService {
     let voidedOrderId: number | null = null;
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (settleDepositInTx) {
+        await this.lockAndAssertNothingServed(tx, storeId, existing.order_id);
+        await settleDepositInTx(tx);
+      }
       // Regla de negocio: la estación no se libera hasta cobrar la cuenta.
       // Cerrar con saldo pendiente se rechaza (409); el cobro vive en la orden.
       if (dto.action === 'close' && (existing.order_id || rentalOrderId)) {
@@ -2454,7 +2488,7 @@ export class ServiceSessionsService {
       kitchen_enabled: storeIsRestaurant(store?.industries),
       // D9: why «Cancelar atención» / no-show is refused (something served), from the same rule the API applies.
       void_blocked_reason: ACTIVE_SESSION_STATUSES.includes(session.status)
-        ? await this.servedVoidBlockReason(this.prisma, session.order_id, order ? order.state : undefined)
+        ? await this.servedVoidBlockReason(this.prisma, session.order_id, order ?? undefined)
         : null,
     };
   }
@@ -3473,6 +3507,12 @@ export class ServiceSessionsService {
     await this.assertNothingServedBeforeVoid(this.prisma, session.order_id);
     const held = await this.deposits.balanceOf({ sessionId, bookingId: session.booking_id ?? null });
     const heldCents = session.settled_at ? 0 : toCents(held.balance);
+    // D9 (review r7): the deposit moves in the SAME transaction that voids the attention, after the order lock and
+    // the «nothing served» re-check: a line sent to the kitchen meanwhile rolls back both, never money without void.
+    let settleDepositInTx: ((tx: Prisma.TransactionClient) => Promise<void>) | undefined;
+    let refundEvent: ServiceDepositRefundedEvent | null = null;
+    let retained: RetainedDeposit | null = null;
+    let currency: string | null = null;
     if (heldCents > 0) {
       if (!dto.deposit_action) {
         throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_010, 'Decide qué pasa con el anticipo antes de cancelar.');
@@ -3481,12 +3521,16 @@ export class ServiceSessionsService {
       if (!customerId) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002, 'Identifica al cliente para mover el anticipo.');
       const move = { store_id: storeId, customer_id: customerId, booking_id: session.booking_id ?? null, session_id: sessionId, user_id: userId ?? null };
       if (dto.deposit_action === 'retain') {
-        await this.retainDepositOnCancel(storeId, sessionId, move, heldCents, dto, session.order_id ?? null);
+        const retainCents = Math.min(heldCents, dto.retain_amount != null ? toCents(dto.retain_amount) : heldCents);
+        if (retainCents <= 0) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_004);
+        const storeCurrency = await this.settings.getStoreCurrency();
+        currency = storeCurrency;
+        settleDepositInTx = async (tx) => {
+          retained = await this.retainDepositInTx(tx, storeId, sessionId, move, heldCents, retainCents, storeCurrency, dto.request_id);
+        };
       } else {
         if (dto.deposit_action === 'refund') await this.assertCashGate(userId);
-        let refundEvent: ServiceDepositRefundedEvent | null = null;
-        await this.prisma.$transaction(async (tx) => {
-          await this.lockAndAssertNothingServed(tx, storeId, session.order_id);
+        settleDepositInTx = async (tx) => {
           if (dto.deposit_action === 'refund') {
             const refunded = await this.deposits.refundInTx(tx, {
               ...move,
@@ -3499,11 +3543,17 @@ export class ServiceSessionsService {
             await this.deposits.releaseInTx(tx, { ...move, request_id: `${dto.request_id}:release` });
           }
           await tx.service_sessions.updateMany({ where: { id: sessionId, store_id: storeId, settled_at: null }, data: { settled_at: new Date(), updated_at: new Date() } });
-        });
-        this.deposits.announceRefunded(refundEvent);
+        };
       }
     }
-    const { updated } = await this.runTransition(sessionId, { action: 'cancel', public_text: dto.public_text } as ServiceSessionTransitionDto, false);
+    const transition: ServiceSessionTransitionDto = { action: 'cancel', public_text: dto.public_text };
+    const { updated } = await this.runTransition(sessionId, transition, false, settleDepositInTx).catch((error: unknown) => {
+      // A concurrent «Retener» created SVC-<id>-G first (unique order number): that request cancels the attention.
+      if (dto.deposit_action === 'retain' && this.isUniqueConflict(error)) throw new VendixHttpException(ErrorCodes.STATION_006);
+      throw error;
+    });
+    if (settleDepositInTx && dto.deposit_action === 'refund') this.deposits.announceRefunded(refundEvent);
+    if (retained && currency) await this.afterDepositRetained(sessionId, retained, currency, userId ?? null);
     return updated;
   }
 
@@ -3523,90 +3573,85 @@ export class ServiceSessionsService {
    * "Gastos de reserva" line (tax of the station fee, always inclusive), paid by the deposit and invoiced like the
    * reservation fee order. What is not retained stays as the customer's credit.
    */
-  private async retainDepositOnCancel(
+  private async retainDepositInTx(
+    tx: Prisma.TransactionClient,
     storeId: number,
     sessionId: number,
     move: { store_id: number; customer_id: number; booking_id: number | null; session_id: number; user_id: number | null },
     heldCents: number,
-    dto: CancelServiceSessionDto,
-    orderId: number | null,
-  ) {
-    const retainCents = Math.min(heldCents, dto.retain_amount != null ? toCents(dto.retain_amount) : heldCents);
-    if (retainCents <= 0) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_004);
-    const currency = await this.settings.getStoreCurrency();
-    const outcome = await this.prisma.$transaction(async (tx) => {
-      await this.lockAndAssertNothingServed(tx, storeId, orderId);
-      const now = new Date();
-      const orderNumber = `SVC-${sessionId}-G`;
-      const existing = await tx.orders.findFirst({ where: { store_id: storeId, order_number: orderNumber }, select: { id: true } });
-      if (existing) return null; // a retry: the retention already happened
-      const station = await tx.service_sessions.findFirst({
-        where: { id: sessionId, store_id: storeId },
-        select: { station: { select: { reservation_fee_tax_category_id: true } } },
-      });
-      const order = await tx.orders.create({
-        data: {
-          store_id: storeId,
-          created_by_user_id: move.user_id,
-          customer_id: move.customer_id,
-          order_number: orderNumber,
-          state: 'finished',
-          channel: 'pos',
-          delivery_type: 'direct_delivery',
-          currency,
-          subtotal_amount: 0,
-          tax_amount: 0,
-          shipping_cost: 0,
-          discount_amount: 0,
-          grand_total: 0,
-          total_paid: 0,
-          remaining_balance: 0,
-          updated_at: now,
-        },
-        select: { id: true },
-      });
-      const rows = await this.shippingTax.taxRowsForCategory(tx, {
-        tax_category_id: station?.station?.reservation_fee_tax_category_id ?? null,
-        tax_is_inclusive: true,
-        store_id: storeId,
-      });
-      await tx.order_items.create({
-        data: {
-          order_id: order.id,
-          product_id: null,
-          product_name: RESERVATION_FEE_LINE_NAME,
-          quantity: 1,
-          item_type: 'service',
-          service_line_kind: RESERVATION_FEE_LINE_KIND,
-          updated_at: now,
-          ...buildSessionTaxedLine(centsToAmount(retainCents), 1, rows),
-        },
-      });
-      await writeSessionOrderTotals(tx, order.id, now);
-      const applied = await this.deposits.applyToOrderInTx(tx, {
-        store_id: storeId,
-        order_id: order.id,
-        booking_id: move.booking_id,
-        session_id: sessionId,
-        user_id: move.user_id,
-        strict: true,
-      });
-      if (retainCents < heldCents) {
-        await this.deposits.releaseInTx(tx, { ...move, request_id: `${dto.request_id}:release` });
-      }
-      await tx.service_sessions.updateMany({ where: { id: sessionId, store_id: storeId, settled_at: null }, data: { settled_at: now, updated_at: now } });
-      return { orderId: order.id, paymentsReceived: applied.payments_received };
-    }).catch((error: unknown) => {
-      // A concurrent «Retener» created SVC-<id>-G first (unique order number): same as a retry, the money moved once.
-      if (this.isUniqueConflict(error)) return null;
-      throw error;
+    retainCents: number,
+    currency: string,
+    requestId: string,
+  ): Promise<RetainedDeposit | null> {
+    const now = new Date();
+    const orderNumber = `SVC-${sessionId}-G`;
+    const existing = await tx.orders.findFirst({ where: { store_id: storeId, order_number: orderNumber }, select: { id: true } });
+    if (existing) return null; // a retry: the retention already happened
+    const station = await tx.service_sessions.findFirst({
+      where: { id: sessionId, store_id: storeId },
+      select: { station: { select: { reservation_fee_tax_category_id: true } } },
     });
-    if (!outcome) return;
-    await this.emitDepositPaymentReceived(outcome.orderId, outcome.paymentsReceived, currency, move.user_id);
+    const order = await tx.orders.create({
+      data: {
+        store_id: storeId,
+        created_by_user_id: move.user_id,
+        customer_id: move.customer_id,
+        order_number: orderNumber,
+        state: 'finished',
+        channel: 'pos',
+        delivery_type: 'direct_delivery',
+        currency,
+        subtotal_amount: 0,
+        tax_amount: 0,
+        shipping_cost: 0,
+        discount_amount: 0,
+        grand_total: 0,
+        total_paid: 0,
+        remaining_balance: 0,
+        updated_at: now,
+      },
+      select: { id: true },
+    });
+    const rows = await this.shippingTax.taxRowsForCategory(tx, {
+      tax_category_id: station?.station?.reservation_fee_tax_category_id ?? null,
+      tax_is_inclusive: true,
+      store_id: storeId,
+    });
+    await tx.order_items.create({
+      data: {
+        order_id: order.id,
+        product_id: null,
+        product_name: RESERVATION_FEE_LINE_NAME,
+        quantity: 1,
+        item_type: 'service',
+        service_line_kind: RESERVATION_FEE_LINE_KIND,
+        updated_at: now,
+        ...buildSessionTaxedLine(centsToAmount(retainCents), 1, rows),
+      },
+    });
+    await writeSessionOrderTotals(tx, order.id, now);
+    const applied = await this.deposits.applyToOrderInTx(tx, {
+      store_id: storeId,
+      order_id: order.id,
+      booking_id: move.booking_id,
+      session_id: sessionId,
+      user_id: move.user_id,
+      strict: true,
+    });
+    if (retainCents < heldCents) {
+      await this.deposits.releaseInTx(tx, { ...move, request_id: `${requestId}:release` });
+    }
+    await tx.service_sessions.updateMany({ where: { id: sessionId, store_id: storeId, settled_at: null }, data: { settled_at: now, updated_at: now } });
+    return { orderId: order.id, paymentsReceived: applied.payments_received };
+  }
+
+  /** Post-commit of a retained deposit: payment-received events and the invoice of `SVC-<id>-G` (best-effort). */
+  private async afterDepositRetained(sessionId: number, retained: RetainedDeposit, currency: string, userId: number | null) {
+    await this.emitDepositPaymentReceived(retained.orderId, retained.paymentsReceived, currency, userId);
     try {
-      await this.orderFlow.invoicePaidReservationFeeOrder(outcome.orderId);
+      await this.orderFlow.invoicePaidReservationFeeOrder(retained.orderId);
     } catch (error) {
-      this.logger.error(`Invoicing the retained deposit order ${outcome.orderId} of session ${sessionId} failed: ${(error as Error).message}`);
+      this.logger.error(`Invoicing the retained deposit order ${retained.orderId} of session ${sessionId} failed: ${(error as Error).message}`);
     }
   }
 
