@@ -924,6 +924,36 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
     expect(payload.booking_ids).toEqual([55]);
   });
 
+  // QUI-1193: the deposit collected for a free service travels inside its `booking`.
+  it('a consumable station line sends the collected deposit in items[].booking.deposit', async () => {
+    const deposit = { amount: 20000, method: 'cash', store_payment_method_id: 4, bank_account_id: 8, request_id: 'req-1' };
+    await firstValueFrom(service.processSaleWithPayment(
+      cart([
+        serviceLine('a', 968, true, {
+          ...stationSchedule,
+          station_charge: { mode: 'consumable', min_amount: 20000 },
+          deposit,
+        }),
+      ]),
+      request,
+      'current_user',
+    ));
+    const booking = post.calls.mostRecent().args[1].items[0].booking;
+    expect(booking.deposit).toEqual(deposit);
+    expect(booking.station_id).toBe(3);
+    expect(booking.station_charge).toBeUndefined();
+  });
+
+  it('a station that asks no deposit sends no `deposit` (S2.4)', async () => {
+    await firstValueFrom(service.processSaleWithPayment(
+      cart([serviceLine('a', 968, true, stationSchedule)]),
+      request,
+      'current_user',
+    ));
+    const booking = post.calls.mostRecent().args[1].items[0].booking;
+    expect(Object.prototype.hasOwnProperty.call(booking, 'deposit')).toBeFalse();
+  });
+
   it('a line whose booking is already saved sends no new `booking`', async () => {
     await firstValueFrom(service.processSaleWithPayment(
       cart([serviceLine('a', 968, true, { ...stationSchedule, booking_id: 41 })]),

@@ -61,23 +61,16 @@
 </section>
 
 <!-- Recharge -->
-<app-modal [(isOpen)]="showRecharge" title="Recargar anticipo" subtitle="El dinero entra al anticipo de esta atención" size="sm">
-  <div class="space-y-3">
-    <app-input label="Monto de la recarga" [currency]="true" [ngModel]="rechargeAmount()" (ngModelChange)="rechargeAmount.set($event === '' || $event == null ? null : +$event)" />
-    <app-selector
-      label="Medio de pago"
-      [options]="methodOptions()"
-      [ngModel]="rechargeMethodId()"
-      (ngModelChange)="rechargeMethodId.set(+$event || null)"
-      [helpText]="loadingMethods() ? 'Cargando medios de pago…' : ''"
-      placeholder="Selecciona el medio"
-    />
-  </div>
-  <div slot="footer" class="flex items-center justify-end gap-2.5">
-    <app-button variant="secondary" (clicked)="showRecharge.set(false)">Cancelar</app-button>
-    <app-button variant="primary" [loading]="recharging()" (clicked)="submitRecharge()">Recargar</app-button>
-  </div>
-</app-modal>
+<app-deposit-payment-modal
+  [(open)]="showRecharge"
+  title="Recargar anticipo"
+  subtitle="El dinero entra al anticipo de esta atención"
+  [amount]="rechargeSuggested()"
+  [isProcessing]="recharging()"
+  submitLabel="Recargar anticipo"
+  (confirmed)="submitRecharge($event)"
+  (closed)="rechargeClosed.emit()"
+/>
 
 <!-- Settlement -->
 <app-modal [(isOpen)]="showSettle" title="Liquidar anticipo" subtitle="Así queda la cuenta al aplicar el anticipo" size="md">

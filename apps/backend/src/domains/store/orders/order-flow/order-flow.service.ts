@@ -1,4 +1,6 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
+import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance } from './utils/deposit-advance-guard.util';
+import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
@@ -4428,6 +4430,15 @@ export class OrderFlowService {
     // Cheap read-side guards before taking the lifecycle lock; re-checked
     // again inside the transaction against the freshly-locked row. Same
     // pair for every cancelable state (`canCancelPayment` mirrors it).
+    // QUI-1194: a live deposit advance is released from its booking or attention, never voided as a payment.
+    // Runs BEFORE the generic reversal check (which also flags advances) so the specific message is the one shown.
+    await assertNoLiveDepositAdvanceOf(
+      this.prisma,
+      orderId,
+      undefined,
+      (order.payments ?? []) as Array<{ id: number; state?: string | null; transaction_id?: string | null }>,
+      { includeRecognized: true },
+    );
     if (hasNonDirectSettledPayment(order.payments)) {
       throw new VendixHttpException(
         ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
@@ -5048,6 +5059,11 @@ export class OrderFlowService {
       hasPendingKitchen,
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
+      // Only the refund predicate reads it: resolved for the refundable states alone.
+      hasLiveDepositAdvance:
+        state === 'delivered' || state === 'finished'
+          ? await hasLiveDepositAdvance(this.prisma, orderId, order.payments ?? [])
+          : undefined,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 
@@ -8138,32 +8154,13 @@ export class OrderFlowService {
    */
   /**
    * Paquete estaciones (P2-1): the consumable deposit of a booking or an attention is a payment of its order
-   * (`RSV-<id>-ADVANCE-n` / `SVC-<id>-ADVANCE-n`, no payment method). While it is not recognized it still
-   * belongs to the deposit ledger: cancelling the order from Órdenes would turn it into an "unknown method"
-   * refund and the deposit could be returned twice. Those orders are cancelled from the booking or the
+   * (`RSV-<id>-ADVANCE-n` / `SVC-<id>-ADVANCE-n`; QUI-1194: they carry the deposit's payment method and bank
+   * account). While it is not recognized it still belongs to the deposit ledger: cancelling or refunding the
+   * order from Órdenes would return that money through the method of the payment and again from the deposit. Those orders are cancelled from the booking or the
    * attention, where the deposit decision is taken. Only the Órdenes endpoint calls this guard.
    */
   async assertNoLiveDepositAdvance(orderId: number): Promise<void> {
-    const advances = await this.prisma.payments.findMany({
-      where: { order_id: orderId, state: 'succeeded', transaction_id: { contains: '-ADVANCE-' } },
-      select: { id: true, transaction_id: true },
-    });
-    const ids = advances
-      .filter((payment) => /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(payment.transaction_id ?? ''))
-      .map((payment) => payment.id);
-    if (ids.length === 0) return;
-    const recognized = await this.prisma.service_deposits.findMany({
-      where: { payment_id: { in: ids }, kind: 'applied' },
-      select: { payment_id: true },
-    });
-    const done = new Set(recognized.map((row) => row.payment_id));
-    const live = ids.filter((id) => !done.has(id));
-    if (live.length === 0) return;
-    throw new VendixHttpException(
-      ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
-      'La orden tiene el anticipo de una reserva o de una atención: cancélala desde la reserva (Agenda) o desde la atención (Estaciones) para decidir qué pasa con el anticipo.',
-      { payment_ids: live },
-    );
+    await assertNoLiveDepositAdvanceOf(this.prisma, orderId);
   }
 
   async cancelOrder(
@@ -8293,6 +8290,7 @@ export class OrderFlowService {
         .filter(
           (payment) =>
             payment.state === 'succeeded' &&
+            !isDepositAdvancePayment(payment.transaction_id) &&
             (CASH_METHOD_ENUM_VALUES as readonly string[]).includes(
               payment.store_payment_method?.system_payment_method?.type ?? '',
             ),
@@ -9065,15 +9063,18 @@ export class OrderFlowService {
       return null;
     }
 
-    const cashPayments = await client.payments.findMany({
+    let cashPayments = await client.payments.findMany({
       where: {
         id: { in: succeededIds },
         store_payment_method: {
           system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
         },
       },
-      select: { id: true, amount: true, withheld_amount: true },
+      select: { id: true, amount: true, withheld_amount: true, transaction_id: true },
     });
+    // QUI-1194: a deposit advance carries the deposit's method but its money lives in the deposit ledger (the desk
+    // cash movement has no order/payment id): it is never an in-drawer cash leg, exactly as before it had a method.
+    cashPayments = cashPayments.filter((p) => !isDepositAdvancePayment(p.transaction_id));
     if (cashPayments.length === 0) {
       return null;
     }
@@ -9130,26 +9131,44 @@ export class OrderFlowService {
     const rows = await tx.payments.findMany({
       where: {
         id: { in: receivedIds },
-        NOT: {
-          store_payment_method: {
-            system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
+        OR: [
+          {
+            NOT: {
+              store_payment_method: {
+                system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
+              },
+            },
           },
-        },
+          // QUI-1194: deposit advances are non-cash legs whatever method they carry.
+          { transaction_id: { contains: '-ADVANCE-' } },
+        ],
       },
       select: {
         id: true,
         amount: true,
         withheld_amount: true,
+        transaction_id: true,
         store_payment_method: {
           select: { system_payment_method: { select: { type: true } } },
         },
       },
     });
-    return rows.map((row) => ({
+    return rows
+      .filter(
+        (row) =>
+          isDepositAdvancePayment(row.transaction_id) ||
+          !(CASH_METHOD_ENUM_VALUES as readonly string[]).includes(
+            row.store_payment_method?.system_payment_method?.type ?? '',
+          ),
+      )
+      .map((row) => ({
       payment_id: row.id,
       amount: new Prisma.Decimal(row.amount as any),
       withheld_amount: paymentWithheldDecimal(row),
-      method_type: row.store_payment_method?.system_payment_method?.type ?? null,
+      // A deposit advance reads as method-less (as before it carried the deposit's method).
+      method_type: isDepositAdvancePayment(row.transaction_id)
+        ? null
+        : (row.store_payment_method?.system_payment_method?.type ?? null),
     }));
   }
 

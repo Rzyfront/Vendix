@@ -82,4 +82,14 @@ export class RentalQuoteQueryDto {
   @ValidateIf((o: RentalQuoteQueryDto) => !o.start_at)
   @Matches(/^\d{2}:\d{2}/, { message: 'start_time debe tener el formato HH:mm' })
   start_time?: string;
+
+  /**
+   * QUI-1193: gross of the sale line that books the station (unit price × quantity). When sent, `charge` is
+   * computed on it, the same base the POS sale validates (`assertCartStationCharge`), instead of the slot rate.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'line_amount debe ser un monto válido' })
+  @Min(0)
+  line_amount?: number;
 }

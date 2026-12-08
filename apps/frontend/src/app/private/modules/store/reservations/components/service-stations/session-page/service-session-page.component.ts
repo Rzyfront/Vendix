@@ -1,6 +1,6 @@
 import { DecimalPipe, NgClass } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
-import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -830,7 +830,63 @@ export class ServiceSessionPageComponent {
     this.addPriceEdited.set(true);
   }
 
-  addItem(): void {
+  /** Backend code of an item refused because the consumption exceeds the received deposit. */
+  private static readonly DEPOSIT_EXHAUSTED_CODE = 'SERVICE_DEPOSIT_007';
+
+  private readonly depositPanel = viewChild(DepositPanelComponent);
+  /** What to retry, once, after the cashier recharges the deposit that refused it. */
+  private retryAfterRecharge: (() => void) | null = null;
+
+  private isDepositExhausted(error: unknown): boolean {
+    const wrapped = error as { errorCode?: string | null; cause?: unknown } | null;
+    const code = wrapped?.errorCode ?? parseApiError(wrapped?.cause ?? error).errorCode;
+    return code === ServiceSessionPageComponent.DEPOSIT_EXHAUSTED_CODE;
+  }
+
+  /** `details.shortfall_amount` of SERVICE_DEPOSIT_007 (number or decimal string); null when absent or invalid. */
+  private reportedShortfall(error: unknown): number | null {
+    const wrapped = error as { cause?: unknown } | null;
+    const details = parseApiError(wrapped?.cause ?? error).details as { shortfall_amount?: unknown } | null;
+    const raw = details?.shortfall_amount;
+    if (raw == null || (typeof raw === 'string' && !raw.trim())) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : null;
+  }
+
+  /**
+   * SERVICE_DEPOSIT_007: instead of a bare toast, explains why and opens the recharge modal
+   * with the shortfall; `retry` runs once after the recharge is saved. Returns false when the
+   * panel is not on screen (no deposit block), so the caller shows the plain error.
+   */
+  private promptRecharge(error: unknown, itemTotal: number | null, retry: () => void): boolean {
+    const panel = this.depositPanel();
+    if (!panel) return false;
+    const available = Math.max(0, Number(this.session()?.deposit?.remaining_for_consumption) || 0);
+    const computed = itemTotal != null ? Math.round((itemTotal - available) * 100) / 100 : 0;
+    // The backend knows the exact shortfall (it also covers what is already consumed): prefer it.
+    const reported = this.reportedShortfall(error);
+    const shortfall = reported ?? computed;
+    this.retryAfterRecharge = retry;
+    this.toast.warning(
+      `${this.errorText(error, 'El consumo supera el anticipo recibido.')} Recarga el anticipo y el ítem se agregará de nuevo.`,
+    );
+    panel.openRecharge(shortfall > 0 ? shortfall : null);
+    return true;
+  }
+
+  /** The recharge was saved: resume the item that was refused, once. */
+  onDepositRecharged(): void {
+    const retry = this.retryAfterRecharge;
+    this.retryAfterRecharge = null;
+    retry?.();
+  }
+
+  /** The recharge dialog closed without saving: forget the pending item. */
+  onRechargeClosed(): void {
+    this.retryAfterRecharge = null;
+  }
+
+  addItem(retrying = false): void {
     const current = this.session();
     const productId = this.addProductId();
     if (!current || !productId) return;
@@ -840,28 +896,62 @@ export class ServiceSessionPageComponent {
     }
     const quantity = Math.max(1, Number(this.addQuantity() || 1));
     const price = this.addPriceEdited() && this.addUnitPrice() != null ? Number(this.addUnitPrice()) : undefined;
-    this.addingItem.set(true);
-    this.api
-      .addItem(current.id, {
+    this.sendAddItem(
+      current.id,
+      {
         product_id: productId,
         product_variant_id: this.addVariantId() ?? undefined,
         quantity,
         unit_price: price,
-      })
+      },
+      price ?? this.addUnitPrice() ?? 0,
+      retrying,
+    );
+  }
+
+  /**
+   * Sends one captured payload. The recharge retry resends exactly this payload, never the form as
+   * it is when the modal closes: the cashier may have changed it meanwhile (that form is then left
+   * untouched on success).
+   */
+  private sendAddItem(
+    sessionId: number,
+    payload: { product_id: number; product_variant_id?: number; quantity: number; unit_price?: number },
+    unitForShortfall: number,
+    retrying: boolean,
+  ): void {
+    const formMatches = () =>
+      this.addProductId() === payload.product_id &&
+      (this.addVariantId() ?? undefined) === payload.product_variant_id &&
+      Math.max(1, Number(this.addQuantity() || 1)) === payload.quantity;
+    this.addingItem.set(true);
+    this.api
+      .addItem(sessionId, payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.addingItem.set(false);
-          this.addProductId.set(null);
-          this.addVariantId.set(null);
-          this.addQuantity.set(1);
-          this.addUnitPrice.set(null);
-          this.addPriceEdited.set(false);
+          if (!retrying || formMatches()) {
+            this.addProductId.set(null);
+            this.addVariantId.set(null);
+            this.addQuantity.set(1);
+            this.addUnitPrice.set(null);
+            this.addPriceEdited.set(false);
+          }
           this.toast.success('Ítem agregado a la cuenta de la estación.');
           this.refreshSession();
         },
         error: (error: unknown) => {
           this.addingItem.set(false);
+          if (!retrying && this.isDepositExhausted(error)) {
+            const snapshot = { ...payload };
+            if (
+              this.promptRecharge(error, unitForShortfall * payload.quantity, () =>
+                this.sendAddItem(sessionId, snapshot, unitForShortfall, true),
+              )
+            )
+              return;
+          }
           this.toast.error(this.errorText(error, 'No fue posible agregar el ítem a la cuenta.'));
         },
       });
@@ -872,7 +962,7 @@ export class ServiceSessionPageComponent {
    * all-or-nothing call (same endpoint the walk-in uses). Catalog price; the note
    * of each line travels with it. The modal stays open on error so nothing is lost.
    */
-  onModalAddItems(items: TableSessionAddItem[]): void {
+  onModalAddItems(items: TableSessionAddItem[], retrying = false): void {
     const current = this.session();
     if (!current || !items.length || this.addingItem()) return;
     this.addingItem.set(true);
@@ -896,6 +986,10 @@ export class ServiceSessionPageComponent {
         },
         error: (error: unknown) => {
           this.addingItem.set(false);
+          if (!retrying && this.isDepositExhausted(error)) {
+            // The products modal stays open; the retry sends the same lines once the deposit is recharged.
+            if (this.promptRecharge(error, null, () => this.onModalAddItems(items, true))) return;
+          }
           this.toast.error(this.errorText(error, 'No fue posible agregar los ítems a la cuenta.'));
         },
       });

@@ -626,6 +626,15 @@
   margin-right: auto;
 }
 
+.station-note {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
 // Touch target ≥44px alto
 .btn-footer {
   display: inline-flex;

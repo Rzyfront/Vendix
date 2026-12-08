@@ -1075,7 +1075,36 @@
                 <button type="button" role="radio" class="deposit-mode" [class.active]="depositMode() === 'link'" [attr.aria-checked]="depositMode() === 'link'" (click)="depositMode.set('link')">Enviar enlace</button>
               </div>
             }
-            @if (depositMode() !== 'none') {
+            @if (depositMode() === 'desk') {
+              @if (depositMinimum() > 0) {
+                <p class="deposit-panel-hint">Mínimo de la estación: {{ depositMinimum() | currency }}.</p>
+              }
+              @if (depositPayment(); as paid) {
+                <div class="deposit-panel-hint" data-testid="deposit-registered">
+                  <app-icon name="check-circle" [size]="14"></app-icon>
+                  Anticipo de {{ paid.amount | currency }} · {{ depositMethodLabel(paid.method) }}
+                </div>
+                <app-button variant="outline" size="sm" (clicked)="openDepositModal()">
+                  <app-icon slot="icon" name="edit" [size]="14"></app-icon>
+                  Editar anticipo
+                </app-button>
+              } @else {
+                <app-button variant="outline" size="sm" (clicked)="openDepositModal()">
+                  <app-icon slot="icon" name="wallet" [size]="14"></app-icon>
+                  Registrar anticipo
+                </app-button>
+              }
+              <app-deposit-payment-modal
+                [(open)]="depositModalOpen"
+                title="Registrar anticipo"
+                [subtitle]="selectedStation()?.name ?? null"
+                [amount]="depositPayment()?.amount ?? depositMinimum()"
+                [minimum]="depositMinimum() > 0 ? depositMinimum() : null"
+                [customer]="selectedCustomer()?.id ? { id: selectedCustomer().id } : null"
+                submitLabel="Registrar anticipo"
+                (confirmed)="onDepositRegistered($event)"
+              />
+            } @else if (depositMode() === 'link') {
               <app-input
                 label="Monto del anticipo"
                 [currency]="true"
@@ -1086,18 +1115,9 @@
               @if (depositMinimum() > 0) {
                 <p class="deposit-panel-hint">Mínimo de la estación: {{ depositMinimum() | currency }}.</p>
               }
-              @if (depositMode() === 'desk') {
-                <app-selector
-                  label="Medio de pago"
-                  [ngModel]="depositMethod()"
-                  (ngModelChange)="depositMethod.set($event)"
-                  [options]="depositMethodOptions"
-                ></app-selector>
-              } @else {
-                <p class="deposit-panel-hint">
-                  Se aparta la estación mientras el cliente paga ({{ selectedStation()?.hold_minutes ?? 30 }} min). Al crear la reserva recibes el enlace.
-                </p>
-              }
+              <p class="deposit-panel-hint">
+                Se aparta la estación mientras el cliente paga ({{ selectedStation()?.hold_minutes ?? 30 }} min). Al crear la reserva recibes el enlace.
+              </p>
             }
           </div>
         }

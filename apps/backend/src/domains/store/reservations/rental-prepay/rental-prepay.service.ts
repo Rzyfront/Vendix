@@ -163,6 +163,8 @@ export interface ReceivedChargeLeg {
   cents: number;
   methodType: string | null;
   storePaymentMethodId: number | null;
+  /** Bank account the payment was collected into (transfers); replayed into the deposit ledger on cancel. */
+  bankAccountId?: number | null;
 }
 const ORDER_SETTLED_MESSAGE = 'La orden de esta reserva ya está pagada: no hay saldo por cobrar.';
 
@@ -680,6 +682,7 @@ export class RentalPrepayService {
             paid_at: true,
             transaction_id: true,
             store_payment_method_id: true,
+            bank_account_id: true,
             store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
           },
         },
@@ -698,6 +701,7 @@ export class RentalPrepayService {
         cents: toCents(payment.amount),
         methodType: payment.store_payment_method?.system_payment_method?.type ?? null,
         storePaymentMethodId: payment.store_payment_method_id ?? null,
+        bankAccountId: payment.bank_account_id ?? null,
       }))
       .filter((leg) => leg.cents > 0);
     const receivedCents = legs.reduce((sum, leg) => sum + leg.cents, 0);

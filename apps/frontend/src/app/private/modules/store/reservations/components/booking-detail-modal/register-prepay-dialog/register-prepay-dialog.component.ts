@@ -23,6 +23,8 @@ import {
   storePaymentMethodRows,
   toDepositMethodChoices,
 } from '../../service-stations/open-session-deposit/deposit-payment-methods.util';
+import { DepositPaymentModalComponent } from '../../service-stations/deposit-payment-modal/deposit-payment-modal.component';
+import type { DepositPaymentInput } from '../../service-stations/service-stations.service';
 import { BookingDeposit, BookingPrepay, RegisterPrepayPaymentInput } from '../../../interfaces/reservation.interface';
 
 /** Methods that are not money received at the desk (the backend answers STATION_BOOKING_016 for them). */
@@ -41,8 +43,22 @@ const NOT_AT_THE_DESK = ['wompi', 'wallet', 'cash_on_delivery'];
   selector: 'app-register-prepay-dialog',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule, ModalComponent, ButtonComponent, IconComponent, InputComponent, SelectorComponent, CurrencyPipe],
+  imports: [FormsModule, DepositPaymentModalComponent, ModalComponent, ButtonComponent, IconComponent, InputComponent, SelectorComponent, CurrencyPipe],
   template: `
+    @if (isDeposit()) {
+      <!-- QUI-1195: the consumable deposit is collected with the shared payment modal (method + bank account). -->
+      <app-deposit-payment-modal
+        [open]="isOpen()"
+        title="Registrar anticipo"
+        [subtitle]="'Reserva #' + bookingNumber()"
+        [amount]="remaining()"
+        [minimum]="remaining() > 0 ? remaining() : null"
+        [isProcessing]="submitting()"
+        submitLabel="Registrar anticipo"
+        (confirmed)="submitDeposit($event)"
+        (closed)="closed.emit()"
+      />
+    } @else {
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="$event ? null : closed.emit()"
@@ -109,6 +125,7 @@ const NOT_AT_THE_DESK = ['wompi', 'wallet', 'cash_on_delivery'];
         </app-button>
       </div>
     </app-modal>
+    }
   `,
 })
 export class RegisterPrepayDialogComponent {
@@ -214,30 +231,30 @@ export class RegisterPrepayDialogComponent {
     this.accountId.set(null);
   }
 
+  /** «Registrar anticipo»: the shared modal already validated the method, the account and the minimum. */
+  submitDeposit(payment: DepositPaymentInput): void {
+    const id = this.bookingId();
+    if (id == null || this.submitting()) return;
+    this.submitting.set(true);
+    this.reservationsService
+      .registerBookingDeposit(id, payment)
+      .pipe(finalize(() => this.submitting.set(false)), takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toastService.success('Anticipo registrado');
+          this.done.emit();
+        },
+        // The modal stays open with the same request_id: retrying never registers it twice.
+        error: (err) => this.toastService.error(extractApiErrorMessage(err) || 'No fue posible registrar el anticipo.'),
+      });
+  }
+
   submit(): void {
     const id = this.bookingId();
     const methodId = this.methodId();
     if (id == null || methodId == null || !this.canSubmit()) return;
     this.submitting.set(true);
     this.errorMessage.set(null);
-    if (this.isDeposit()) {
-      this.reservationsService
-        .registerBookingDeposit(id, {
-          amount: Number(this.amount()),
-          store_payment_method_id: methodId,
-          ...(this.selectedChoice()?.type ? { method: this.selectedChoice()!.type } : {}),
-          request_id: this.requestId,
-        })
-        .pipe(finalize(() => this.submitting.set(false)), takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: () => {
-            this.toastService.success('Anticipo registrado');
-            this.done.emit();
-          },
-          error: (err) => this.errorMessage.set(extractApiErrorMessage(err) || 'No fue posible registrar el anticipo.'),
-        });
-      return;
-    }
     const body: RegisterPrepayPaymentInput = {
       store_payment_method_id: methodId,
       amount: Number(this.amount()),

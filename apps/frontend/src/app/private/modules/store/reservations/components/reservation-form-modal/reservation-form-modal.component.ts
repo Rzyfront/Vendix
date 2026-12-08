@@ -29,6 +29,9 @@ import {
 } from '../../../../../../shared/utils/booking-price-edit.util';
 import { SeriesBase, SeriesFormComponent, seriesSummary } from './series-form/series-form.component';
 import { BookingSeriesResult } from '../../services/reservations.service';
+import { DepositPaymentModalComponent } from '../service-stations/deposit-payment-modal/deposit-payment-modal.component';
+import type { DepositPaymentInput } from '../service-stations/service-stations.service';
+import { depositMethodLabel } from '../service-stations/open-session-deposit/deposit-payment-methods.util';
 import { AvailabilitySlot, Booking, BookingDepositInput, CreateBookingDto, RegisterPrepayPaymentInput } from '../../interfaces/reservation.interface';
 import { ServiceStationsService, ServiceStation, StationBookingCharge, StationRentalQuote } from '../service-stations/service-stations.service';
 import { CalendarDayViewComponent, FreeSlot } from '../calendar/calendar-day-view/calendar-day-view.component';
@@ -95,6 +98,7 @@ const occupiesAgenda = (b: Booking): boolean =>
     ToggleComponent,
     InputComponent,
     SelectorComponent,
+    DepositPaymentModalComponent,
     CalendarDayViewComponent,
     SeriesFormComponent,
     DecimalPipe,
@@ -208,12 +212,10 @@ export class ReservationFormModalComponent {
   });
   readonly depositMode = signal<'none' | 'desk' | 'link'>('none');
   readonly depositAmount = signal(0);
-  readonly depositMethod = signal<'cash' | 'bank_transfer' | 'card'>('cash');
-  readonly depositMethodOptions = [
-    { value: 'cash', label: 'Efectivo' },
-    { value: 'bank_transfer', label: 'Transferencia' },
-    { value: 'card', label: 'Tarjeta' },
-  ];
+  /** Deposit received now («Cobrar ahora»), registered with the shared payment modal; null until the cashier does it. */
+  readonly depositPayment = signal<DepositPaymentInput | null>(null);
+  readonly depositModalOpen = signal(false);
+  protected readonly depositMethodLabel = depositMethodLabel;
   private depositRequestId = '';
 
   // "Cobro para reservar" of the chosen station: "Cobrar ahora" creates the booking, then registers the payment.
@@ -689,9 +691,20 @@ export class ReservationFormModalComponent {
     // QUI-1166: with a rental price the deposit is the rental minimum («Cobro para reservar»), not this panel.
     if (this.rentalCharge()) return false;
     if (!this.requiresStation() || this.depositMode() === 'none') return this.depositPolicy() === 'required';
-    const amount = this.depositAmount();
+    // «Cobrar ahora»: what was registered in the payment modal; «Enviar enlace»: the typed amount.
+    const amount = this.depositMode() === 'desk' ? (this.depositPayment()?.amount ?? 0) : this.depositAmount();
     return !(amount > 0) || amount < this.depositMinimum();
   });
+
+  openDepositModal(): void {
+    this.depositModalOpen.set(true);
+  }
+
+  onDepositRegistered(payment: DepositPaymentInput): void {
+    this.depositPayment.set(payment);
+    this.depositAmount.set(payment.amount);
+    this.depositModalOpen.set(false);
+  }
 
   private readonly stationDepositDefaults = effect(() => {
     const station = this.selectedStation();
@@ -699,6 +712,8 @@ export class ReservationFormModalComponent {
       const policy = station?.deposit_policy ?? 'none';
       this.depositAmount.set(Number(station?.deposit_amount ?? 0));
       this.depositMode.set(policy === 'required' ? 'link' : 'none');
+      // A deposit registered for another station (method, account, amount) never carries over.
+      this.depositPayment.set(null);
     });
   });
 
@@ -1149,7 +1164,8 @@ export class ReservationFormModalComponent {
     this.prepayAmount.set(null);
     this.depositMode.set('none');
     this.depositAmount.set(0);
-    this.depositMethod.set('cash');
+    this.depositPayment.set(null);
+    this.depositModalOpen.set(false);
     this.chargeNow.set(false);
     this.prepayAccountId.set(null);
     this.depositRequestId = crypto.randomUUID();
@@ -2127,12 +2143,21 @@ export class ReservationFormModalComponent {
     }
 
     if (this.requiresStation() && this.depositMode() !== 'none' && !this.rentalCharge()) {
-      const deposit: BookingDepositInput = {
-        amount: this.depositAmount(),
-        mode: this.depositMode() as 'desk' | 'link',
-        request_id: this.depositRequestId || (this.depositRequestId = crypto.randomUUID()),
-        ...(this.depositMode() === 'desk' ? { method: this.depositMethod() } : {}),
-      };
+      const payment = this.depositMode() === 'desk' ? this.depositPayment() : null;
+      const deposit: BookingDepositInput = payment
+        ? {
+            amount: payment.amount,
+            mode: 'desk',
+            method: payment.method,
+            ...(payment.store_payment_method_id != null ? { store_payment_method_id: payment.store_payment_method_id } : {}),
+            ...(payment.bank_account_id != null ? { bank_account_id: payment.bank_account_id } : {}),
+            request_id: payment.request_id,
+          }
+        : {
+            amount: this.depositAmount(),
+            mode: this.depositMode() as 'desk' | 'link',
+            request_id: this.depositRequestId || (this.depositRequestId = crypto.randomUUID()),
+          };
       dto.deposit = deposit;
     }
 

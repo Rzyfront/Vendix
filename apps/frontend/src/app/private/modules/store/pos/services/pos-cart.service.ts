@@ -2,6 +2,7 @@ import { providerDisplayName } from '../../../../../shared/utils/provider-displa
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
+import { linesMissingStationCharge, stationLineAmount } from '../utils/pos-station-deposit.util';
 import {
   catchError,
   delay,
@@ -523,6 +524,7 @@ export class PosCartService {
     return of(request).pipe(
       map((req) => this.processUpdateCartItem(req)),
       tap((newState) => this.cartState.set(newState)),
+      tap(() => this.requoteStationLine(request.itemId)),
     );
   }
 
@@ -634,7 +636,7 @@ export class PosCartService {
         return this.replaceAdoptedOrderItems(
           adoptedId,
           this.processUpdateCartItemPrice(request).items,
-        );
+        ).pipe(tap(() => this.requoteStationLine(request.itemId)));
       } catch (error) {
         return throwError(() => error);
       }
@@ -642,6 +644,7 @@ export class PosCartService {
     return of(request).pipe(
       map((req) => this.processUpdateCartItemPrice(req)),
       tap((newState) => this.cartState.set(newState)),
+      tap(() => this.requoteStationLine(request.itemId)),
     );
   }
 
@@ -1523,24 +1526,147 @@ export class PosCartService {
       );
     }
 
-    const booking = toLineBooking(request.block);
-    if (request.line) {
-      return defer(() => this.addToCart({ ...request.line!, booking })).pipe(
-        map((state) => ({ state, bookingId: 0 })),
-      );
-    }
-    const adoptedId = this.cartState().linkedOrderId;
-    if (adoptedId != null && request.replacesItemId) {
-      const items = this.cartState().items.map((item) =>
-        item.id === request.replacesItemId ? { ...item, booking } : item,
-      );
-      return this.replaceAdoptedOrderItems(adoptedId, items).pipe(
-        map((state) => ({ state, bookingId: 0 })),
-      );
-    }
-    return this.setLineBooking(request.replacesItemId, booking).pipe(
-      map((state) => ({ state, bookingId: 0 })),
+    // QUI-1193: a new station schedule carries what the station asks to reserve it.
+    return this.withStationCharge(request, toLineBooking(request.block)).pipe(
+      switchMap((booking) => {
+        if (request.line) {
+          const knownIds = new Set(this.cartState().items.map((item) => item.id));
+          return defer(() => this.addToCart({ ...request.line!, booking })).pipe(
+            tap((state) =>
+              state.items.filter((item) => !knownIds.has(item.id)).forEach((item) => this.requoteStationLine(item.id)),
+            ),
+            map((state) => ({ state, bookingId: 0 })),
+          );
+        }
+        const adoptedId = this.cartState().linkedOrderId;
+        if (adoptedId != null && request.replacesItemId) {
+          const items = this.cartState().items.map((item) =>
+            item.id === request.replacesItemId ? { ...item, booking } : item,
+          );
+          return this.replaceAdoptedOrderItems(adoptedId, items).pipe(
+            map((state) => ({ state, bookingId: 0 })),
+          );
+        }
+        return this.setLineBooking(request.replacesItemId, booking).pipe(
+          map((state) => ({ state, bookingId: 0 })),
+        );
+      }),
     );
+  }
+
+  /**
+   * Re-reads the station deposit quote of the new station schedules that have none (the first
+   * read failed). Emits how many lines still have no quote after the retry.
+   */
+  refreshMissingStationCharges(): Observable<number> {
+    return defer(() => {
+      const missing = linesMissingStationCharge(this.cartState());
+      if (missing.length === 0) return of(0);
+      return forkJoin(
+        missing.map((item) =>
+          this.stationBookings
+            .stationCharge({
+              stationId: Number(item.booking?.station_id ?? 0),
+              productId: Number(item.product?.id ?? 0),
+              variantId: item.variant_id != null ? Number(item.variant_id) : null,
+              date: item.booking?.date ?? '',
+              startTime: item.booking?.start_time ?? '',
+              lineAmount: stationLineAmount(item),
+            })
+            .pipe(map((charge) => ({ id: item.id, charge }))),
+        ),
+      ).pipe(
+        map((results) => {
+          const found = new Map(
+            results.filter((r) => !!r.charge).map((r) => [r.id, r.charge!] as const),
+          );
+          if (found.size > 0) {
+            const current = this.cartState();
+            this.cartState.set({
+              ...current,
+              items: current.items.map((item) =>
+                found.has(item.id) && item.booking
+                  ? { ...item, booking: { ...item.booking, station_charge: found.get(item.id)! } }
+                  : item,
+              ),
+              updatedAt: new Date(),
+            });
+          }
+          return missing.length - found.size;
+        }),
+      );
+    });
+  }
+
+  /** Last quote request per line: only the latest one may write `station_charge` (last change wins). */
+  private stationQuoteSeq = new Map<string, number>();
+
+  /**
+   * The deposit rule depends on the line amount (final unit price x quantity), so a quantity or
+   * price change re-reads the station quote of a new station schedule. The answer is written only
+   * if it is the latest request of the line and quantity and price did not change meanwhile.
+   * No quote (`null`) clears the stored one: the server rule answers at payment.
+   */
+  private requoteStationLine(itemId: string): void {
+    const item = this.cartState().items.find((line) => line.id === itemId);
+    const booking = item?.booking;
+    if (!item || !booking || !(Number(booking.station_id ?? 0) > 0) || Number(booking.booking_id ?? 0) > 0) {
+      return;
+    }
+    const seq = (this.stationQuoteSeq.get(itemId) ?? 0) + 1;
+    this.stationQuoteSeq.set(itemId, seq);
+    const { quantity, finalPrice } = item;
+    this.stationBookings
+      .stationCharge({
+        stationId: Number(booking.station_id),
+        productId: Number(item.product?.id ?? 0),
+        variantId: item.variant_id != null ? Number(item.variant_id) : null,
+        date: booking.date ?? '',
+        startTime: booking.start_time ?? '',
+        lineAmount: stationLineAmount(item),
+      })
+      .subscribe((charge) => {
+        if (this.stationQuoteSeq.get(itemId) !== seq) return;
+        const current = this.cartState();
+        const line = current.items.find((l) => l.id === itemId);
+        if (!line?.booking || line.quantity !== quantity || line.finalPrice !== finalPrice) return;
+        const { station_charge: _old, ...rest } = line.booking;
+        this.cartState.set({
+          ...current,
+          items: current.items.map((l) =>
+            l.id === itemId ? { ...l, booking: charge ? { ...rest, station_charge: charge } : rest } : l,
+          ),
+          updatedAt: new Date(),
+        });
+      });
+  }
+
+  /** The booking with the station deposit quote (`station_charge`); untouched without a station. */
+  private withStationCharge(
+    request: { block: Record<string, any>; line?: AddToCartRequest; replacesItemId?: string },
+    booking: CartItemBooking,
+  ): Observable<CartItemBooking> {
+    const stationId = Number(booking.station_id ?? 0);
+    if (!(stationId > 0)) return of(booking);
+    const target = request.replacesItemId
+      ? this.cartState().items.find((item) => item.id === request.replacesItemId)
+      : undefined;
+    const productId = Number(
+      request.line?.product?.id ?? target?.product?.id ?? request.block['product_id'] ?? 0,
+    );
+    const variantId =
+      request.line?.variant?.id ?? target?.variant_id ?? request.block['product_variant_id'] ?? null;
+    return this.stationBookings
+      .stationCharge({
+        stationId,
+        productId,
+        variantId: variantId != null ? Number(variantId) : null,
+        date: booking.date,
+        startTime: booking.start_time,
+        // A new line has no price yet (the cart resolves it on add): it is re-quoted right after.
+        lineAmount: target ? stationLineAmount(target) : null,
+      })
+      .pipe(map((charge) => (charge ? { ...booking, station_charge: charge } : booking)));
   }
 
   /**

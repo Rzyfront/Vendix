@@ -36,4 +36,12 @@ describe('station money DTOs — payment method and bounds', () => {
     expect(await errorsOf(RentalQuoteQueryDto, { product_id: 1, start_at: '2026-11-08T22:00:00-05:00' })).toEqual([]);
     expect(await errorsOf(RentalQuoteQueryDto, { product_id: 1, start_at: 'mañana' })).toContain('start_at');
   });
+
+  it('the rental quote accepts the POS line amount (QUI-1193) and rejects a negative or non-numeric one', async () => {
+    const base = { product_id: 1, date: '2026-12-08', start_time: '09:00' };
+    expect(await errorsOf(RentalQuoteQueryDto, { ...base, line_amount: '45000' })).toEqual([]);
+    expect(await errorsOf(RentalQuoteQueryDto, { ...base, line_amount: '0' })).toEqual([]);
+    expect(await errorsOf(RentalQuoteQueryDto, { ...base, line_amount: '-1' })).toContain('line_amount');
+    expect(await errorsOf(RentalQuoteQueryDto, { ...base, line_amount: 'abc' })).toContain('line_amount');
+  });
 });

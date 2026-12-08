@@ -10,6 +10,12 @@ import { MovementsService, SERVICE_DEPOSIT_MOVEMENT_SOURCE } from '../cash-regis
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import {
+  bankAccountAvailableInStoreWhere,
+  collectBankTransferAccountIds,
+  hasLegacyBankTransferAccount,
+  isBankAccountAvailableInStore,
+} from '@common/helpers/bank-account-availability.helper';
 import type {
   PaymentReceivedEventOrder,
   PaymentReceivedEventPaymentInput,
@@ -19,16 +25,17 @@ import {
   centsToAmount,
   depositBalance,
   toCents,
+  DEPOSIT_NOT_IN_PERSON_METHODS,
+  NOT_IN_PERSON_DEPOSIT_MESSAGE,
   ServiceDepositRow,
   ServiceDepositTotals,
 } from './utils/service-deposit-math';
 
 type Tx = Prisma.TransactionClient;
 
-/** Payment of a consumable deposit registered on an order (`SVC-<session>-ADVANCE-n` / `RSV-<booking>-ADVANCE-n`). */
-export function isDepositAdvancePayment(transaction_id: string | null | undefined): boolean {
-  return !!transaction_id && /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(transaction_id);
-}
+import { isDepositAdvancePayment } from './deposit-advance-payment.util';
+import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
+export { isDepositAdvancePayment };
 
 /** Orders that can still hold the deposit as a payment of the account (open, not billed nor cancelled). */
 const ACCOUNT_ORDER_STATES: string[] = ['draft', 'created', 'pending_payment', 'processing'];
@@ -44,6 +51,8 @@ export interface ServiceDepositReceivedEvent {
   booking_id: number | null;
   session_id: number | null;
   user_id: number | null;
+  /** QUI-1159/1195: destination bank account of a transfer deposit (received only); additive. */
+  bank_account_id?: number | null;
 }
 
 /** Payload of `service_deposit.refunded` (booked DR 2805, CR cash/bank). */
@@ -71,6 +80,24 @@ export interface ReceiveDepositInput {
   /** Canonical method type: cash, bank_transfer, card, wompi... */
   method: string;
   store_payment_method_id?: number | null;
+  /**
+   * QUI-1195: destination account of a transfer. Validated like a POS payment (exists, active, belongs to the
+   * store); required when `method` is `bank_transfer` and the store has accounts, unless the caller replays
+   * money that was already received elsewhere (`skip_bank_account_check`).
+   */
+  bank_account_id?: number | null;
+  /** Internal replays (a cancelled prepay returning to the ledger) have no account to choose. */
+  skip_bank_account_check?: boolean;
+  /**
+   * D3: the deposit is collected in person. Checked against the RESOLVED method type (the one of
+   * `store_payment_method_id`, not the raw `method`): a gateway, link or cash-on-delivery method is rejected.
+   */
+  in_person_only?: boolean;
+  /**
+   * Default true: a deposit of a target with an open order becomes a payment of it. False keeps it as ledger
+   * only (a booking born in a POS sale: the sale must not be paid with the station deposit).
+   */
+  attach_to_order?: boolean;
   request_id: string;
   user_id: number | null;
 }
@@ -115,6 +142,8 @@ export interface RefundDepositInput extends MoveDepositInput {
   /** How the money leaves: cash, bank_transfer, card... */
   method: string;
   store_payment_method_id?: number | null;
+  /** Transfer refunds: bank the money leaves from. Default: the account of the newest transfer deposit of the target. */
+  bank_account_id?: number | null;
 }
 
 export interface DepositBalance {
@@ -219,8 +248,9 @@ export class ServiceDepositsService {
   /** One completed `received` row and its wallet credit. Idempotent by `request_id`. */
   async receiveInTx(
     tx: Tx,
-    input: ReceiveDepositInput,
+    rawInput: ReceiveDepositInput,
   ): Promise<{ created: boolean; deposit: { id: number }; event: ServiceDepositReceivedEvent | null }> {
+    let input = rawInput;
     const duplicate = await tx.service_deposits.findFirst({
       where: { store_id: input.store_id, request_id: input.request_id },
       select: { id: true, booking_id: true, session_id: true },
@@ -234,6 +264,12 @@ export class ServiceDepositsService {
     this.assertTarget(input);
     const cents = this.assertAmount(input.amount);
     const amount = centsToAmount(cents);
+    // The store payment method is the source of truth: `method` becomes its canonical type (a client may omit it).
+    input = { ...input, method: await this.resolveStorePaymentMethodTypeInTx(tx, input) };
+    if (input.in_person_only && DEPOSIT_NOT_IN_PERSON_METHODS.includes(input.method)) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_014, NOT_IN_PERSON_DEPOSIT_MESSAGE);
+    }
+    const bank_account_id = await this.resolveBankAccountInTx(tx, input);
     // Paquete estaciones (cierre): a new deposit is a payment of the account from the moment it is received.
     if (await this.onOrderModeOf(tx, input.store_id, input)) {
       const deposit = await tx.service_deposits.create({
@@ -247,6 +283,7 @@ export class ServiceDepositsService {
           amount,
           method: input.method,
           store_payment_method_id: input.store_payment_method_id ?? null,
+          bank_account_id,
           request_id: input.request_id,
           created_by_user_id: input.user_id,
           on_order: true,
@@ -260,11 +297,11 @@ export class ServiceDepositsService {
         deposit_id: deposit.id,
         reference: this.describe('Anticipo', input),
       });
-      await this.attachToTargetOrderInTx(tx, input.store_id, input, input.user_id);
+      if (input.attach_to_order !== false) await this.attachToTargetOrderInTx(tx, input.store_id, input, input.user_id);
       return {
         created: true,
         deposit,
-        event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id),
+        event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id, bank_account_id),
       };
     }
     const wallet = await this.wallets.getOrCreateWallet(customer_id);
@@ -286,6 +323,7 @@ export class ServiceDepositsService {
         amount,
         method: input.method,
         store_payment_method_id: input.store_payment_method_id ?? null,
+        bank_account_id,
         wallet_transaction_id: credit.transaction.id,
         request_id: input.request_id,
         created_by_user_id: input.user_id,
@@ -302,7 +340,7 @@ export class ServiceDepositsService {
     return {
       created: true,
       deposit,
-      event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id),
+      event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id, bank_account_id),
     };
   }
 
@@ -607,6 +645,7 @@ export class ServiceDepositsService {
     this.assertTarget(input);
     const held = await this.balanceOfIn(tx, input.store_id, input);
     const cents = this.movableCents(input, held);
+    const refund_bank_account_id = await this.refundBankAccountInTx(tx, input);
     if (await this.hasOnOrderRows(tx, input.store_id, input)) {
       // The money leaves the account it was paying: only the part still on an order is taken off it.
       await this.freeOnOrderCentsInTx(tx, input.store_id, input, cents, toCents(held.balance));
@@ -622,6 +661,7 @@ export class ServiceDepositsService {
           amount,
           method: input.method,
           store_payment_method_id: input.store_payment_method_id ?? null,
+          bank_account_id: refund_bank_account_id,
           request_id: input.request_id,
           created_by_user_id: input.user_id,
           on_order: true,
@@ -639,7 +679,7 @@ export class ServiceDepositsService {
         created: true,
         deposit,
         amount,
-        event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id),
+        event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id, refund_bank_account_id),
       };
     }
     const wallet = await tx.wallets.findFirst({
@@ -670,6 +710,7 @@ export class ServiceDepositsService {
         method: input.method,
         store_payment_method_id: input.store_payment_method_id ?? null,
         wallet_transaction_id: debit.transaction.id,
+        bank_account_id: refund_bank_account_id,
         request_id: input.request_id,
         created_by_user_id: input.user_id,
       },
@@ -686,7 +727,7 @@ export class ServiceDepositsService {
       created: true,
       deposit,
       amount,
-      event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id),
+      event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id, refund_bank_account_id),
     };
   }
 
@@ -830,16 +871,108 @@ export class ServiceDepositsService {
   /** Order that holds the deposit of a target: the session's account, else the booking's order, while open. */
   private async targetOrderIdInTx(tx: Tx, store_id: number, target: { booking_id?: number | null; session_id?: number | null }): Promise<number | null> {
     let order_id: number | null = null;
+    let onSaleLine = false;
     if (target.session_id != null) {
       const session = await tx.service_sessions.findFirst({ where: { id: target.session_id, store_id }, select: { order_id: true } });
       order_id = session?.order_id ?? null;
     } else if (target.booking_id != null) {
-      const booking = await tx.bookings.findFirst({ where: { id: target.booking_id, store_id }, select: { order_id: true } });
+      const booking = await tx.bookings.findFirst({ where: { id: target.booking_id, store_id }, select: { order_id: true, cart_item_id: true } });
       order_id = booking?.order_id ?? null;
+      onSaleLine = isOrderLineCartItemId(booking?.cart_item_id);
     }
     if (order_id == null) return null;
+    // A booking scheduled on a sale line (`cart-<line>`: POS sale or order editor, with or without a cash register)
+    // hangs from the SALE order. A consumable deposit is the customer's credit for the attention, never a payment
+    // of that sale (it would show the sale paid twice): it stays in the ledger and becomes a payment of the
+    // attention's account when the station session opens (`moveToOrderInTx`).
+    if (onSaleLine) return null;
     const order = await tx.orders.findFirst({ where: { id: order_id, store_id }, select: { state: true } });
-    return order && ACCOUNT_ORDER_STATES.includes(order.state) ? order_id : null;
+    if (!order || !ACCOUNT_ORDER_STATES.includes(order.state)) return null;
+    return order_id;
+  }
+
+  /**
+   * The store payment method chosen for a deposit is the source of truth of its `method`: it must belong to the
+   * store and be enabled, and its system type becomes the canonical method (copied onto the order payment, cash
+   * movement and ledger row). Without a store method id (or on an internal replay of money already received,
+   * `skip_bank_account_check`) `method` stays as sent.
+   */
+  private async resolveStorePaymentMethodTypeInTx(
+    tx: Tx,
+    input: {
+      store_id: number;
+      method: string;
+      store_payment_method_id?: number | null;
+      skip_bank_account_check?: boolean;
+      in_person_only?: boolean;
+    },
+  ): Promise<string> {
+    if (input.store_payment_method_id == null || input.skip_bank_account_check) return input.method;
+    const found = await tx.store_payment_methods.findFirst({
+      where: { id: input.store_payment_method_id, store_id: input.store_id, state: 'enabled' },
+      select: { system_payment_method: { select: { type: true, processing_mode: true } } },
+    });
+    const type = found?.system_payment_method?.type;
+    if (!found || !type) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_DEPOSIT_014,
+        'El método de pago elegido no corresponde a esta tienda o está deshabilitado. Vuelve a elegirlo.',
+      );
+    }
+    // D3: a method settled on delivery never seats a desk deposit, whatever its type (same rule as the POS).
+    if (input.in_person_only && found.system_payment_method?.processing_mode === 'ON_DELIVERY') {
+      throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_014, NOT_IN_PERSON_DEPOSIT_MESSAGE);
+    }
+    return type;
+  }
+
+  /**
+   * QUI-1195: the destination account of a transfer deposit. Same rule as the POS payment
+   * (`PaymentGatewayService.resolveAndValidateBankAccount`: exists, active, same organization, available in the
+   * store, via the shared availability helper; that service cannot be injected here without a module cycle).
+   * Any other method stores no account.
+   */
+  private async resolveBankAccountInTx(
+    tx: Tx,
+    input: {
+      store_id: number;
+      method: string;
+      bank_account_id?: number | null;
+      store_payment_method_id?: number | null;
+      skip_bank_account_check?: boolean;
+    },
+  ): Promise<number | null> {
+    if (input.method !== 'bank_transfer') return null;
+    const store = await tx.stores.findUnique({ where: { id: input.store_id }, select: { organization_id: true } });
+    if (!store) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_013);
+    // Replay of money already received: the original account is kept as is (it may have been deactivated since).
+    if (input.skip_bank_account_check && input.bank_account_id != null) return input.bank_account_id;
+    if (input.bank_account_id == null) {
+      if (input.skip_bank_account_check || input.store_payment_method_id == null) return null;
+      // D4, same rule as the POS collector and the credit initial payment: the account is required only when the
+      // chosen transfer method lists real accounts (`custom_config.accounts` with an id) that are usable in the
+      // store. A legacy entry without id (or no list) cannot be picked in the modal: the deposit goes without one.
+      const method = await tx.store_payment_methods.findFirst({
+        where: { id: input.store_payment_method_id, store_id: input.store_id },
+        select: { custom_config: true },
+      });
+      if (hasLegacyBankTransferAccount(method?.custom_config)) return null;
+      const ids = collectBankTransferAccountIds(method?.custom_config);
+      if (ids.length === 0) return null;
+      const available = await tx.bank_accounts.count({
+        where: { id: { in: ids }, status: 'active', ...bankAccountAvailableInStoreWhere(input.store_id, store.organization_id) },
+      });
+      if (available > 0) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_012);
+      return null;
+    }
+    const account = await tx.bank_accounts.findFirst({
+      where: { id: input.bank_account_id },
+      include: { store_assignments: { select: { store_id: true } } },
+    });
+    if (!account || account.status !== 'active' || !isBankAccountAvailableInStore(account, input.store_id, store.organization_id)) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_013);
+    }
+    return account.id;
   }
 
   /** The deposit not on any order yet goes to the target's open order (nothing when it has none). */
@@ -865,7 +998,76 @@ export class ServiceDepositsService {
     if (free > 0) await this.createAdvanceInTx(tx, input, free);
   }
 
-  /** A succeeded payment of the deposit on the order (no tender, no cash movement: the deposit already moved it). */
+  /**
+   * QUI-1194: how the money about to be paid on the order came in. The newest received deposits are the free
+   * ones, so each chunk takes the method and bank account of its deposit (order, pre-bill and reports show them).
+   * Returned oldest first (the order of the payments to create).
+   */
+  private async advanceTendersInTx(
+    tx: Tx,
+    store_id: number,
+    target: { booking_id?: number | null; session_id?: number | null },
+    cents: number,
+  ): Promise<Array<{ cents: number; store_payment_method_id: number | null; bank_account_id: number | null }>> {
+    const rows = await tx.service_deposits.findMany({
+      where: this.targetWhere(store_id, target, { kind: { in: ['received', 'refunded', 'released', 'applied'] }, status: 'completed', on_order: true }),
+      select: { id: true, kind: true, amount: true, store_payment_method_id: true, bank_account_id: true },
+    });
+    // Invariant: the payments of the deposit on the order are created oldest deposit first and everything that
+    // leaves the order (`detachInTx`: refund, release) takes the NEWEST payment first, so the free money is always
+    // the newest deposits. What already left (refunded, released) is netted from the newest received deposits; a
+    // refund first takes the deposits paid with the method it returned through (the refund row carries it).
+    const pools = rows
+      .filter((row) => row.kind === 'received')
+      .sort((a, b) => a.id - b.id)
+      .map((row) => ({ ...row, left: toCents(row.amount) }));
+    for (const out of rows.filter((row) => row.kind === 'refunded' || row.kind === 'released').sort((a, b) => a.id - b.id)) {
+      let owed = toCents(out.amount);
+      const sameMethod = out.kind === 'refunded' && out.store_payment_method_id != null ? out.store_payment_method_id : null;
+      for (const pass of sameMethod != null ? [true, false] : [false]) {
+        for (const pool of [...pools].reverse()) {
+          if (owed <= 0) break;
+          if (pass && pool.store_payment_method_id !== sameMethod) continue;
+          const take = Math.min(pool.left, owed);
+          pool.left -= take;
+          owed -= take;
+        }
+      }
+    }
+    // Recognized money (`applied` rows of payments that stay on the order) and live advances are the money that
+    // still pays the order: its payments are the OLDEST ones, never removed by `detachInTx`, so they hold the
+    // oldest deposits and the free part is the newest.
+    const recognized = rows.filter((row) => row.kind === 'applied').reduce((sum, row) => sum + toCents(row.amount), 0);
+    let onOrders = recognized + (await this.liveAdvancesInTx(tx, store_id, target)).reduce((sum, row) => sum + row.cents, 0);
+    for (const pool of pools) {
+      const take = Math.min(pool.left, onOrders);
+      pool.left -= take;
+      onOrders -= take;
+    }
+    const received = pools.filter((pool) => pool.left > 0).map((pool) => ({ ...pool, amount: centsToAmount(pool.left) }));
+    const chunks: Array<{ cents: number; store_payment_method_id: number | null; bank_account_id: number | null }> = [];
+    let left = cents;
+    for (const row of [...received].sort((a, b) => b.id - a.id)) {
+      if (left <= 0) break;
+      const take = Math.min(toCents(row.amount), left);
+      if (take <= 0) continue;
+      const last = chunks[chunks.length - 1];
+      const spm = row.store_payment_method_id ?? null;
+      const bank = row.bank_account_id ?? null;
+      if (last && last.store_payment_method_id === spm && last.bank_account_id === bank) last.cents += take;
+      else chunks.push({ cents: take, store_payment_method_id: spm, bank_account_id: bank });
+      left -= take;
+    }
+    if (left > 0) chunks.push({ cents: left, store_payment_method_id: null, bank_account_id: null });
+    // Payments are created oldest deposit first, so `detachInTx` (newest payment first) takes the newest deposit
+    // off the order first and what stays carries the method of the deposits still held.
+    return chunks.reverse();
+  }
+
+  /**
+   * Succeeded payments of the deposit on the order, one per payment tender (no cash movement: the deposit
+   * already moved it). They carry the deposit's payment method and bank account.
+   */
   private async createAdvanceInTx(
     tx: Tx,
     input: { store_id: number; booking_id?: number | null; session_id?: number | null; order_id: number; user_id: number | null },
@@ -877,43 +1079,56 @@ export class ServiceDepositsService {
     if (!locked.length) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
     const order = await tx.orders.findUnique({ where: { id: input.order_id }, select: { customer_id: true, currency: true } });
     const prefix = this.advancePrefixes(input)[0];
-    const used = await tx.payments.count({ where: { transaction_id: { startsWith: prefix } } });
-    const now = new Date();
-    const amount = centsToAmount(cents);
-    const payment = await tx.payments.create({
-      data: {
-        order_id: input.order_id,
-        customer_id: order?.customer_id ?? null,
-        amount,
-        currency: order?.currency ?? 'COP',
-        state: 'succeeded',
-        paid_at: now,
-        transaction_id: `${prefix}${used + 1}`,
-        gateway_response: {
-          service_deposit: {
-            booking_id: input.booking_id ?? null,
-            session_id: input.session_id ?? null,
-            created_by_user_id: input.user_id,
-            accounting: 'customer_advance',
-            source: 'advance',
+    let used = await tx.payments.count({ where: { transaction_id: { startsWith: prefix } } });
+    const tenders = await this.advanceTendersInTx(tx, input.store_id, input, cents);
+    let payment: { id: number } = { id: 0 };
+    for (const tender of tenders) {
+      const now = new Date();
+      const amount = centsToAmount(tender.cents);
+      used += 1;
+      payment = await tx.payments.create({
+        data: {
+          order_id: input.order_id,
+          customer_id: order?.customer_id ?? null,
+          amount,
+          currency: order?.currency ?? 'COP',
+          state: 'succeeded',
+          paid_at: now,
+          transaction_id: `${prefix}${used}`,
+          store_payment_method_id: tender.store_payment_method_id,
+          bank_account_id: tender.bank_account_id,
+          gateway_response: {
+            service_deposit: {
+              booking_id: input.booking_id ?? null,
+              session_id: input.session_id ?? null,
+              created_by_user_id: input.user_id,
+              accounting: 'customer_advance',
+              source: 'advance',
+            },
           },
+          updated_at: now,
         },
-        updated_at: now,
-      },
-      select: { id: true },
-    });
-    await this.syncOrderPaidInTx(tx, input.order_id);
-    await this.orderHistory.record(tx, {
-      orderId: input.order_id,
-      storeId: input.store_id,
-      type: 'payment_registered',
-      paymentId: payment.id,
-      amount,
-    });
+        select: { id: true },
+      });
+      await this.syncOrderPaidInTx(tx, input.order_id);
+      await this.orderHistory.record(tx, {
+        orderId: input.order_id,
+        storeId: input.store_id,
+        type: 'payment_registered',
+        paymentId: payment.id,
+        amount,
+      });
+    }
     return payment;
   }
 
-  /** Takes `cents` of the deposit off its orders, newest payment first. Returns what was taken. */
+  /**
+   * Takes `cents` of the deposit off its orders, newest payment first. Returns what was taken.
+   * Advance payments may carry a transfer method + bank account, but bank reconciliation never matches payments
+   * to bank movements: `reconciliation-matching` works on bank transactions and journal lines, and the only
+   * payment matcher (`DigitalPaymentMatcherService`) is restricted to wompi/nequi/pse and is not wired to any
+   * request. Reducing or cancelling an advance here therefore cannot orphan a reconciliation match.
+   */
   private async detachInTx(tx: Tx, advances: Array<{ id: number; order_id: number; cents: number }>, cents: number): Promise<number> {
     let left = cents;
     const touched = new Set<number>();
@@ -1090,6 +1305,27 @@ export class ServiceDepositsService {
     return toBalance(depositBalance(rows as ServiceDepositRow[]));
   }
 
+  /**
+   * Transfer refunds leave from the bank the money came in through: the caller's account, else the account of the
+   * newest completed transfer deposit of the target (refunds consume the newest deposits). Null when none.
+   */
+  private async refundBankAccountInTx(
+    tx: Tx,
+    input: { store_id: number; method: string; bank_account_id?: number | null; booking_id?: number | null; session_id?: number | null },
+  ): Promise<number | null> {
+    if (input.method !== 'bank_transfer') return null;
+    // A caller-chosen account passes the same validation as a receipt (active, same organization, in the store).
+    if (input.bank_account_id != null) {
+      return this.resolveBankAccountInTx(tx, { store_id: input.store_id, method: input.method, bank_account_id: input.bank_account_id });
+    }
+    const rows = await tx.service_deposits.findMany({
+      where: this.targetWhere(input.store_id, input, { kind: 'received', status: 'completed', method: 'bank_transfer' }),
+      select: { id: true, bank_account_id: true },
+    });
+    const newest = rows.filter((row) => row.bank_account_id != null).sort((a, b) => b.id - a.id)[0];
+    return newest?.bank_account_id ?? null;
+  }
+
   private targetWhere(
     store_id: number,
     target: { booking_id?: number | null; session_id?: number | null },
@@ -1145,6 +1381,7 @@ export class ServiceDepositsService {
     customer_id: number,
     target: { booking_id?: number | null; session_id?: number | null },
     user_id: number | null,
+    bank_account_id?: number | null,
   ): ServiceDepositReceivedEvent {
     return {
       store_id,
@@ -1155,6 +1392,7 @@ export class ServiceDepositsService {
       booking_id: target.booking_id ?? null,
       session_id: target.session_id ?? null,
       user_id,
+      ...(bank_account_id != null && { bank_account_id }),
     };
   }
 

@@ -1,4 +1,6 @@
 import { TestBed } from '@angular/core/testing';
+import { firstValueFrom, of, throwError } from 'rxjs';
+import { ServiceStationsService } from '../../reservations/components/service-stations/service-stations.service';
 import { provideHttpClient } from '@angular/common/http';
 import {
   HttpTestingController,
@@ -129,6 +131,7 @@ describe('PosStationBookingService (QUI-1089)', () => {
   const api = environment.apiUrl;
   let service: PosStationBookingService;
   let http: HttpTestingController;
+  let stationsApi: jasmine.SpyObj<ServiceStationsService>;
 
   const block = {
     product_id: 968,
@@ -140,14 +143,67 @@ describe('PosStationBookingService (QUI-1089)', () => {
   };
 
   beforeEach(() => {
+    stationsApi = jasmine.createSpyObj<ServiceStationsService>('ServiceStationsService', ['getRentalQuote']);
     TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: ServiceStationsService, useValue: stationsApi },
+      ],
     });
     service = TestBed.inject(PosStationBookingService);
     http = TestBed.inject(HttpTestingController);
   });
 
   afterEach(() => http.verify());
+
+  // QUI-1193: the deposit the station asks for a schedule comes from the same quote the agenda uses.
+  describe('stationCharge', () => {
+    const query = { stationId: 3, productId: 968, variantId: null, date: '2026-12-02', startTime: '09:00' };
+    const quoted = (mode: 'none' | 'rental' | 'consumable', min: number) =>
+      stationsApi.getRentalQuote.and.returnValue(of({ amount: 0, charge: { mode, min_amount: min, max_amount: null } }));
+
+    it('returns the consumable minimum of a free service, asking with the schedule', async () => {
+      quoted('consumable', 20000);
+      expect(await firstValueFrom(service.stationCharge(query))).toEqual({ mode: 'consumable', min_amount: 20000 });
+      expect(stationsApi.getRentalQuote).toHaveBeenCalledWith(3, {
+        product_id: 968,
+        variant_id: null,
+        date: '2026-12-02',
+        start_time: '09:00',
+      });
+    });
+
+    it('sends the gross of the sale line as line_amount when given', async () => {
+      quoted('rental', 15000);
+      await firstValueFrom(service.stationCharge({ ...query, lineAmount: 45000 }));
+      expect(stationsApi.getRentalQuote).toHaveBeenCalledWith(
+        3,
+        jasmine.objectContaining({ line_amount: 45000 }),
+      );
+    });
+
+    it('returns the rental minimum of a priced service', async () => {
+      quoted('rental', 15000);
+      expect(await firstValueFrom(service.stationCharge(query))).toEqual({ mode: 'rental', min_amount: 15000 });
+    });
+
+    it('returns null when the station asks nothing (S2.4)', async () => {
+      quoted('none', 0);
+      expect(await firstValueFrom(service.stationCharge(query))).toBeNull();
+    });
+
+    it('returns null when the quote cannot be read, so the sale keeps its backend rule', async () => {
+      stationsApi.getRentalQuote.and.returnValue(throwError(() => new Error('boom')));
+      expect(await firstValueFrom(service.stationCharge(query))).toBeNull();
+    });
+
+    it('does not ask without a station or a start time', async () => {
+      expect(await firstValueFrom(service.stationCharge({ ...query, stationId: 0 }))).toBeNull();
+      expect(await firstValueFrom(service.stationCharge({ ...query, startTime: '' }))).toBeNull();
+      expect(stationsApi.getRentalQuote).not.toHaveBeenCalled();
+    });
+  });
 
   it('sends the new specialist and station when rescheduling an existing booking', () => {
     service.rescheduleBooking({ ...block, booking_id: 41, provider_id: 9 }).subscribe();
@@ -246,6 +302,22 @@ describe('newBookingBlock (QUI-1089)', () => {
         line({ booking_id: 41, date: '2026-12-02', start_time: '09:00', end_time: '09:30' }),
       ),
     ).toBeUndefined();
+  });
+
+  it('QUI-1193: carries the collected station deposit, never the quote', () => {
+    const deposit = { amount: 20000, method: 'cash', store_payment_method_id: 2, request_id: 'req-9' };
+    const block = newBookingBlock(
+      line({
+        station_id: 3,
+        date: '2026-12-02',
+        start_time: '09:00',
+        end_time: '09:30',
+        station_charge: { mode: 'consumable', min_amount: 20000 },
+        deposit,
+      }),
+    );
+    expect(block?.['deposit']).toEqual(deposit);
+    expect('station_charge' in (block ?? {})).toBeFalse();
   });
 });
 
