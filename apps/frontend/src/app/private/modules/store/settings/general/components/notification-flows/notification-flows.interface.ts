@@ -6,8 +6,12 @@
 
 export type NotificationFlowAudience = 'admin' | 'customer';
 
-/** `broadcast` = the whole staff (recipients editable); `targeted` = the person of the event. */
-export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only';
+/**
+ * `broadcast` = the whole staff (recipients editable); `targeted` = the person of
+ * the event (recipients are extra copies); `email_only` = only the email;
+ * `live` = open staff panels, nothing stored.
+ */
+export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only' | 'live';
 
 export type NotificationFlowRecipients = 'all_staff' | 'store_admins' | 'flow_owner' | 'customer';
 
@@ -73,7 +77,7 @@ export interface NotificationFlow {
   module_keys: string[];
   /** The store may pick its own email (and WhatsApp) template. */
   templates: boolean;
-  /** `product`: each product sheet picks its templates; here only the switches (r5 H1). */
+  /** `product`: each product sheet picks its templates; here only the switches. */
   template_source: 'flow' | 'product';
   /** Why its email is not configurable here (Vendix mails the organization, mandatory content). */
   email_note: string | null;
@@ -95,7 +99,7 @@ export interface NotificationFlow {
   whatsapp_template: NotificationFlowTemplate | null;
   /** Variables of its WhatsApp template and the data in each; `null` = no template. */
   whatsapp_variables: NotificationFlowWhatsappVariable[] | null;
-  /** Only broadcast flows; `null` = today's recipients. */
+  /** Broadcast flows (who receives) and targeted ones (extra copies); `null` = today's recipients. */
   recipients: NotificationFlowRecipientsOverride | null;
   needs_attention: boolean;
   attention_reason: NotificationFlowAttentionReason | string | null;
@@ -159,7 +163,10 @@ export interface NotificationFlowPatch {
 export type NotificationFlowBulkPatch = Pick<
   NotificationFlowPatch,
   'enabled' | 'in_app' | 'sound' | 'email_enabled'
->;
+> & {
+  /** Only `false` is accepted: a group action never switches WhatsApp on. */
+  whatsapp_enabled?: false;
+};
 
 export interface NotificationFlowsBulkResult {
   updated: string[];

@@ -76,12 +76,15 @@ export function whatsappEnableBlocker(
   flow: NotificationFlow,
   usableTemplateIds: ReadonlySet<number>,
   templatesLoaded = true,
+  templatesLoading = false,
 ): string | null {
-  // Each product picks its own template: only the connection matters here (r5 H1).
+  // Each product picks its own template: only the connection matters here.
   if (flow.template_source === 'product') return null;
   const templateId = flow.whatsapp_template?.template_id ?? null;
   if (templateId === null) return 'Elige una plantilla aprobada para activar WhatsApp.';
-  // Without the list nothing can be said about the template (r3 H13).
+  // While the list is on its way nothing can be said about the template either.
+  if (templatesLoading) return 'Cargando plantillas…';
+  // Without the list nothing can be said about the template.
   if (!templatesLoaded) return 'No se pudieron cargar las plantillas de WhatsApp. Reintenta para activarlo.';
   if (!usableTemplateIds.has(templateId)) {
     return 'La plantilla no está aprobada o Vendix no puede enviarla. Elige otra.';
@@ -105,7 +108,7 @@ export function whatsappEnableBlocker(
 /**
  * Why «Guardar variables» is not allowed with the current choice, or `null`.
  * While WhatsApp of the notice is on, every variable needs data of the
- * notice: «No se puede guardar con variables sin asignar» (r3 H2). With
+ * notice: «No se puede guardar con variables sin asignar». With
  * WhatsApp off a partial assignment can be saved and finished later.
  */
 export function whatsappVariablesSaveBlocker(
@@ -123,7 +126,7 @@ export function whatsappVariablesSaveBlocker(
 /**
  * The screen after reading every flow again (a group action): the flows
  * still being saved keep what the screen shows, so an older read never
- * overwrites a change on its way (r3 H12). Their own save answer replaces them.
+ * overwrites a change on its way. Their own save answer replaces them.
  */
 export function mergeReloadedFlows(
   current: NotificationFlowsView | null,
@@ -153,7 +156,7 @@ export function boundSettingWrites(flow: NotificationFlow): BoundSettingWrite[] 
 }
 
 /**
- * A list read applied to the screen (r6 H1): the flows to show and the bound
+ * A list read applied to the screen: the flows to show and the bound
  * settings to copy to the page. Flows saving or saved after the read started
  * (`keep`) keep what the screen shows and copy nothing.
  */
@@ -170,7 +173,7 @@ export function applyReloadedFlows(
 
 /**
  * Flows whose save finished AFTER a list read started: that read may carry
- * their old values, so it must not be applied to them (r5 H3). `savedAt`
+ * their old values, so it must not be applied to them. `savedAt`
  * maps a flow key to the tick at which its save answer arrived; ticks and
  * read starts share one monotonic counter.
  */
@@ -201,6 +204,7 @@ export type NotificationFlowBulkActionKey =
   | 'in_app_off'
   | 'email_on'
   | 'email_off'
+  | 'whatsapp_off'
   | 'sound';
 
 /** What a group action sends (S1.12). */
@@ -221,6 +225,8 @@ export function notificationFlowBulkPatch(
       return { email_enabled: true };
     case 'email_off':
       return { email_enabled: false };
+    case 'whatsapp_off':
+      return { whatsapp_enabled: false };
     case 'sound':
       return { sound };
   }
@@ -230,7 +236,7 @@ const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '
 
 /**
  * The template with the sample of each variable of the notice in place of
- * `{{token}}` (r2 H16), so the preview shows data of this notice. `html`
+ * `{{token}}`, so the preview shows data of this notice. `html`
  * escapes the samples for the body. Tokens the notice does not have stay for
  * the library preview to fill.
  */
@@ -248,7 +254,7 @@ export function withFlowSamples(
 }
 
 /**
- * What a locked flow still lets change, after its lock reason (r4 H3): a
+ * What a locked flow still lets change, after its lock reason: a
  * staff flow names its sound and its email only when it has them; a customer
  * flow offers its template only when it takes one.
  */
@@ -263,7 +269,7 @@ export function lockedFlowHint(
 }
 
 /**
- * Flows a group action changes (r4 H6): those of the group whose module is
+ * Flows a group action changes: those of the group whose module is
  * active in the store. Flows of modules not active stay as they are (their
  * row is disabled and could not be switched back), counted for the message.
  */
@@ -275,4 +281,84 @@ export function bulkFlowScope(
   const group = flows.filter((flow) => flow.module === module);
   const flow_keys = group.filter(isFlowActiveInStore).map((flow) => flow.key);
   return { flow_keys, inactive: group.length - flow_keys.length };
+}
+
+/** Where a template list stands: on its way, failed to load, or in memory. */
+export type TemplateListState = 'loading' | 'failed' | 'loaded';
+
+export function templateListState(loaded: boolean, failed: boolean): TemplateListState {
+  if (loaded) return 'loaded';
+  return failed ? 'failed' : 'loading';
+}
+
+/** Label of the template a flow has saved when the list does not hold it as active. */
+export function savedTemplateLabel(name: string | undefined, list: TemplateListState): string {
+  if (name) return `${name} (inactiva)`;
+  if (list === 'loading') return 'Cargando plantillas…';
+  return list === 'failed'
+    ? 'Plantilla guardada (no se pudo cargar la lista)'
+    : 'Plantilla guardada (ya no existe)';
+}
+
+/**
+ * The staff can pick roles and people for the notice: every broadcast notice
+ * (who receives it) and every targeted one (who also gets a copy), unless locked.
+ */
+export function flowCanChooseRecipients(
+  flow: Pick<NotificationFlow, 'audience' | 'delivery' | 'lock'>,
+): boolean {
+  return (
+    flow.audience === 'admin' && !flow.lock && (flow.delivery === 'broadcast' || flow.delivery === 'targeted')
+  );
+}
+
+/** Label of the button that clears the chosen recipients. */
+export function flowRecipientsResetLabel(flow: Pick<NotificationFlow, 'delivery'>): string {
+  return flow.delivery === 'targeted' ? 'Quitar las copias' : 'Volver a todo el personal';
+}
+
+/** The sentence under «Quién lo recibe» for an administrative flow. */
+export function flowRecipientsText(
+  flow: Pick<NotificationFlow, 'channels' | 'delivery' | 'lock' | 'default_recipients'>,
+): string {
+  if (!flow.channels.in_app && !flow.channels.email) {
+    // Vendix mails the organization itself.
+    return 'Vendix lo envía al correo de la cuenta de la organización.';
+  }
+  if (flow.delivery === 'email_only') {
+    return 'Con el correo encendido, le llega a todo el personal de la tienda con correo.';
+  }
+  if (flow.delivery === 'live') {
+    return 'Aparece en los paneles del personal abiertos en ese momento; no se guarda ni se puede limitar a algunos roles o personas.';
+  }
+  if (flow.delivery === 'broadcast' && flow.lock) {
+    // A locked notice keeps reaching everyone.
+    return 'Lo recibe todo el personal de la tienda. Es un aviso con candado: no se puede limitar a algunos roles o personas.';
+  }
+  if (flow.delivery === 'broadcast') {
+    return 'Sin elegir roles ni personas, lo recibe todo el personal de la tienda, como hasta hoy.';
+  }
+  if (flow.default_recipients === 'store_admins') {
+    return 'Les llega a los dueños y administradores de la tienda. No se cambia aquí.';
+  }
+  if (flow.lock) {
+    return 'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). No se cambia aquí.';
+  }
+  // A targeted notice belongs to one person: others only get a copy.
+  return 'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). Además, puedes enviar una copia a estos roles o personas:';
+}
+
+/**
+ * Why «Guardar Cambios» of the page must wait, or `null`: a flow list that may
+ * be old, or flow saves still on their way (the page would send an old value
+ * of a setting the flow keeps).
+ */
+export function pageSaveBlocker(flowsStale: boolean, flowSavesInFlight: number): string | null {
+  if (flowsStale) {
+    return 'Vuelve a cargar los avisos de Notificaciones antes de guardar: lo que se ve puede estar desactualizado.';
+  }
+  if (flowSavesInFlight > 0) {
+    return 'Espera a que termine de guardarse el aviso que acabas de cambiar y vuelve a pulsar «Guardar Cambios».';
+  }
+  return null;
 }

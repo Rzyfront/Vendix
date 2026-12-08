@@ -3,7 +3,7 @@
  * Pure functions: the catalog of one audience fits in memory, so everything
  * runs on the client while the person types.
  */
-import { normalizeText } from '../../../../../../../shared/utils/highlight-parts';
+import { normalizeText, searchTokens } from '../../../../../../../shared/utils/highlight-parts';
 import { NotificationFlow, NotificationFlowModule } from './notification-flows.interface';
 
 export type FlowChannelFilter = 'in_app' | 'email' | 'whatsapp';
@@ -41,32 +41,39 @@ export function hasFlowCriteria(criteria: FlowCriteria): boolean {
   );
 }
 
-/** Name, description or keywords contain the search, without accents («cancel», «proveedor»). */
+/**
+ * Every word of the search is in the name, the description or the keywords
+ * (each word in any of them), without accents: «cancel», «cuota proveedor».
+ */
 export function flowMatchesSearch(flow: NotificationFlow, search: string | undefined): boolean {
-  const term = normalizeText(search);
-  if (!term) return true;
-  return [flow.name, flow.description, ...flow.keywords].some((text) =>
-    normalizeText(text).includes(term),
-  );
+  const tokens = searchTokens(search);
+  if (!tokens.length) return true;
+  const haystack = normalizeText([flow.name, flow.description, ...flow.keywords].join(' '));
+  return tokens.every((token) => haystack.includes(token));
 }
 
 /**
- * Keywords that matched the search when neither the name nor the description
- * did: the row shows them highlighted so the person sees why it appeared.
+ * Keywords that matched a word of the search when the name and the description
+ * together did not cover every word: the row shows them highlighted so the
+ * person sees why it appeared.
  */
 export function flowKeywordHits(
   flow: Pick<NotificationFlow, 'name' | 'description' | 'keywords'>,
   search: string | undefined,
 ): string[] {
-  const term = normalizeText(search);
-  if (!term) return [];
-  if ([flow.name, flow.description].some((text) => normalizeText(text).includes(term))) return [];
-  return flow.keywords.filter((keyword) => normalizeText(keyword).includes(term));
+  const tokens = searchTokens(search);
+  if (!tokens.length) return [];
+  const visible = normalizeText(`${flow.name} ${flow.description}`);
+  if (tokens.every((token) => visible.includes(token))) return [];
+  return flow.keywords.filter((keyword) => {
+    const text = normalizeText(keyword);
+    return tokens.some((token) => text.includes(token));
+  });
 }
 
 /**
  * The channel goes out today: the flow is on and that channel too. WhatsApp
- * also needs the store's connection (r5 H13); `whatsappConnected` defaults to
+ * also needs the store's connection; `whatsappConnected` defaults to
  * true so callers that do not know it keep the flow-only reading.
  */
 export function flowChannelActive(

@@ -2,7 +2,7 @@
 export const NOTIFICATION_SOUND_THROTTLE_MS = 30_000;
 
 /**
- * Anti-spam per sound (QUI-1196 r2 H12): a burst of the SAME sound rings once
+ * Anti-spam per sound (QUI-1196): a burst of the SAME sound rings once
  * every 30 s, as before, but a notice with another sound (another flow) is
  * not silenced by it. Notices inside the window are not queued.
  */

@@ -387,7 +387,7 @@ export class NotificationsSettingsForm implements OnInit {
       .updateSubscription({ type, in_app: nextValue })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        // The switch goes back to what the server kept and says why (r6 H16).
+        // The switch goes back to what the server kept and says why.
         error: (error) => {
           this.subscriptions.update((current) => ({ ...current, [type]: !nextValue }));
           this.toast.error(parseApiError(error).userMessage);

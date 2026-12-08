@@ -13,10 +13,10 @@ import { withFlowSamples } from './notification-flow-state';
 
 /**
  * QUI-1196 · Preview of the store template chosen for a notice: the samples
- * of the notice variables first (r2 H16), then the template library fills the
+ * of the notice variables first, then the template library fills the
  * rest with its sample data (same preview as Marketing). With `templateId`
  * 0 (the default option) it shows the email Vendix sends by default for the
- * notice, rendered by the server with sample data (r5 H9). The parent mounts
+ * notice, rendered by the server with sample data. The parent mounts
  * it only while open, so it loads once when created.
  */
 @Component({

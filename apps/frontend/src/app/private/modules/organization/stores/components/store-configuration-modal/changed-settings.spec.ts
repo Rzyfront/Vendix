@@ -1,6 +1,6 @@
 import { changedSettingKeys } from './changed-settings';
 
-describe('changedSettingKeys (QUI-1196 r6 H3)', () => {
+describe('changedSettingKeys (QUI-1196)', () => {
   it('manda solo las claves que cambiaron dentro de la sección', () => {
     const read = { notifications: { low_stock_alerts: true, sound_id: 'chime' } };
     const current = { notifications: { low_stock_alerts: true, sound_id: 'bell' } };

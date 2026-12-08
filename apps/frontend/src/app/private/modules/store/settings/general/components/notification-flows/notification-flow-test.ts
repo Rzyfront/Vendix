@@ -1,6 +1,6 @@
 /**
  * QUI-1196 · «Enviar prueba» of the e-mail (ticket §4.4). Pure function: every
- * notice with e-mail can be tested (r4 H2); the detail tells when the test is
+ * notice with e-mail can be tested; the detail tells when the test is
  * a sample of the default e-mail instead of the e-mail itself.
  */
 import { NotificationFlow } from './notification-flows.interface';

@@ -48,7 +48,7 @@ export function parseNoticeSound(value: unknown): { id: string | null } | undefi
 }
 
 /**
- * What the `playSound$` effect runs for each live notice (r4 H13): picks the
+ * What the `playSound$` effect runs for each live notice: picks the
  * sound, finds it in the catalog and plays it at the store volume. Audio
  * never breaks the notice flow: any failure is swallowed.
  */

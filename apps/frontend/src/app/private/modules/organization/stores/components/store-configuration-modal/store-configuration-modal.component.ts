@@ -421,12 +421,12 @@ export class StoreConfigurationModalComponent
   /**
    * Sections changed in this modal: only those are sent, so a setting a
    * notice flow saved meanwhile (`notifications.low_stock_alerts`) is not
-   * reverted by a copy read before (QUI-1196 r5 H12).
+   * reverted by a copy read before (QUI-1196).
    */
   private readonly dirtySections = new Set<keyof StoreSettings>();
   /**
    * Settings as last read or saved: inside a changed section only the keys
-   * that differ from it are sent (r6 H3).
+   * that differ from it are sent.
    */
   private readSettings: StoreSettings = {} as StoreSettings;
   readonly lastSaved = signal<Date | null>(null);

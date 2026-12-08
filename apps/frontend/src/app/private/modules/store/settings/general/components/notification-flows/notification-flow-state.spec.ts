@@ -2,6 +2,12 @@ import {
   applyReloadedFlows,
   boundSettingWrites,
   bulkFlowScope,
+  flowCanChooseRecipients,
+  flowRecipientsResetLabel,
+  flowRecipientsText,
+  pageSaveBlocker,
+  savedTemplateLabel,
+  templateListState,
   flowsSavedSince,
   lockedFlowHint,
   mergeReloadedFlows,
@@ -140,7 +146,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
       expect(whatsappEnableBlocker(customer({ whatsapp_template: null }), usable)).toContain('Elige una plantilla');
     });
 
-    it('a flow whose templates each product picks only needs the connection (r5 H1)', () => {
+    it('a flow whose templates each product picks only needs the connection', () => {
       expect(
         whatsappEnableBlocker(customer({ template_source: 'product', whatsapp_template: null }), usable),
       ).toBeNull();
@@ -195,7 +201,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
     });
   });
 
-  // r3 H13: without the list nothing can be said about the template.
+  // without the list nothing can be said about the template.
   describe('whatsappEnableBlocker sin la lista de plantillas', () => {
     it('pide reintentar en vez de decir que no está aprobada', () => {
       const f = flow({ audience: 'customer', whatsapp_template: { template_id: 7, enabled: false } });
@@ -208,7 +214,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
     });
   });
 
-  // r3 H2: «No se puede guardar con variables sin asignar».
+  // «No se puede guardar con variables sin asignar».
   describe('whatsappVariablesSaveBlocker', () => {
     const slots = (...assigned: boolean[]) => assigned.map((a) => ({ assigned: a }));
 
@@ -224,7 +230,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
     });
   });
 
-  // r3 H12: a reload never overwrites a flow still being saved.
+  // a reload never overwrites a flow still being saved.
   describe('mergeReloadedFlows', () => {
     const view = (flows: NotificationFlow[]): NotificationFlowsView => ({
       audience: 'admin',
@@ -251,7 +257,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
     });
   });
 
-  // r5 H3: a read that started before a save finished never overwrites it.
+  // a read that started before a save finished never overwrites it.
   describe('flowsSavedSince / protectedFlowKeys', () => {
     it('only flows saved after the read started are protected', () => {
       const savedAt = new Map([
@@ -279,7 +285,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
     });
   });
 
-  // r6 H1/H2: every applied read copies the bound settings to the page.
+  // every applied read copies the bound settings to the page.
   describe('boundSettingWrites / applyReloadedFlows', () => {
     const view = (flows: NotificationFlow[]): NotificationFlowsView => ({
       audience: 'admin',
@@ -332,7 +338,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
   });
 });
 
-describe('lockedFlowHint (r4 H3)', () => {
+describe('lockedFlowHint', () => {
   const channels = (email: boolean) => ({ in_app: true, email, whatsapp: false });
 
   it('names only what a staff locked flow still lets change', () => {
@@ -353,7 +359,7 @@ describe('lockedFlowHint (r4 H3)', () => {
   });
 });
 
-describe('bulkFlowScope (r4 H6)', () => {
+describe('bulkFlowScope', () => {
   it('takes only the flows of the group whose module is active in the store', () => {
     const flows = [
       flow({ key: 'a', module: 'sales' }),
@@ -368,6 +374,98 @@ describe('bulkFlowScope (r4 H6)', () => {
     expect(bulkFlowScope([flow({ key: 'a', module: 'sales' })], 'other', () => true)).toEqual({
       flow_keys: [],
       inactive: 0,
+    });
+  });
+
+  describe('template lists while loading', () => {
+    it('tells loading from failed and loaded', () => {
+      expect(templateListState(false, false)).toBe('loading');
+      expect(templateListState(false, true)).toBe('failed');
+      expect(templateListState(true, false)).toBe('loaded');
+    });
+
+    it('does not call a saved template missing before the list arrives', () => {
+      expect(savedTemplateLabel(undefined, 'loading')).toBe('Cargando plantillas…');
+      expect(savedTemplateLabel(undefined, 'failed')).toBe('Plantilla guardada (no se pudo cargar la lista)');
+      expect(savedTemplateLabel(undefined, 'loaded')).toBe('Plantilla guardada (ya no existe)');
+      expect(savedTemplateLabel('Aviso', 'loaded')).toBe('Aviso (inactiva)');
+    });
+
+    it('does not compute a WhatsApp blocker from a list still loading', () => {
+      const f = flow({ audience: 'customer', whatsapp_template: { template_id: 7, enabled: false } });
+      expect(whatsappEnableBlocker(f, new Set(), true, true)).toBe('Cargando plantillas…');
+      // Without a template the answer does not depend on the list.
+      expect(whatsappEnableBlocker(flow({ audience: 'customer' }), new Set(), true, true)).toContain(
+        'Elige una plantilla',
+      );
+      // Products pick their own template: only the connection matters.
+      expect(
+        whatsappEnableBlocker(flow({ audience: 'customer', template_source: 'product' }), new Set(), true, true),
+      ).toBeNull();
+    });
+  });
+
+  describe('who receives a notice', () => {
+    it('live notices are not stored nor limited', () => {
+      const f = flow({ delivery: 'live', channels: { in_app: true, email: false, whatsapp: false } });
+      expect(flowRecipientsText(f)).toBe(
+        'Aparece en los paneles del personal abiertos en ese momento; no se guarda ni se puede limitar a algunos roles o personas.',
+      );
+      expect(flowCanChooseRecipients(f)).toBe(false);
+    });
+
+    it('targeted notices that are not locked take copies', () => {
+      const f = flow({ delivery: 'targeted', default_recipients: 'flow_owner' });
+      expect(flowRecipientsText(f)).toBe(
+        'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). Además, puedes enviar una copia a estos roles o personas:',
+      );
+      expect(flowCanChooseRecipients(f)).toBe(true);
+      expect(flowRecipientsResetLabel(f)).toBe('Quitar las copias');
+      expect(flowRecipientsResetLabel(flow({}))).toBe('Volver a todo el personal');
+    });
+
+    it('locked targeted notices keep today text', () => {
+      const f = flow({
+        delivery: 'targeted',
+        default_recipients: 'store_admins',
+        lock: { kind: 'critical', reason: 'x' },
+      });
+      expect(flowCanChooseRecipients(f)).toBe(false);
+      expect(flowRecipientsText(f)).toBe('Les llega a los dueños y administradores de la tienda. No se cambia aquí.');
+    });
+
+    it('broadcast keeps today text and selectors', () => {
+      expect(flowCanChooseRecipients(flow({}))).toBe(true);
+      expect(flowRecipientsText(flow({}))).toContain('Sin elegir roles ni personas');
+      expect(flowCanChooseRecipients(flow({ lock: { kind: 'critical', reason: 'x' } }))).toBe(false);
+      expect(flowRecipientsText(flow({ lock: { kind: 'critical', reason: 'x' } }))).toContain('con candado');
+    });
+
+    it('the email-only critical notice reaches the staff with an email', () => {
+      const f = flow({ delivery: 'email_only', channels: { in_app: false, email: true, whatsapp: false } });
+      expect(flowRecipientsText(f)).toBe('Con el correo encendido, le llega a todo el personal de la tienda con correo.');
+      expect(flowCanChooseRecipients(f)).toBe(false);
+    });
+
+    it('a notice with no bell and no email is mailed by Vendix to the organization', () => {
+      const f = flow({ channels: { in_app: false, email: false, whatsapp: false } });
+      expect(flowRecipientsText(f)).toBe('Vendix lo envía al correo de la cuenta de la organización.');
+    });
+  });
+
+  describe('Guardar Cambios while flows save', () => {
+    it('waits for stale lists and for saves in flight', () => {
+      expect(pageSaveBlocker(false, 0)).toBeNull();
+      expect(pageSaveBlocker(true, 0)).toContain('Vuelve a cargar los avisos');
+      expect(pageSaveBlocker(false, 2)).toBe(
+        'Espera a que termine de guardarse el aviso que acabas de cambiar y vuelve a pulsar «Guardar Cambios».',
+      );
+    });
+  });
+
+  describe('Apagar WhatsApp por grupo', () => {
+    it('sends only whatsapp_enabled false', () => {
+      expect(notificationFlowBulkPatch('whatsapp_off', 'default')).toEqual({ whatsapp_enabled: false });
     });
   });
 });

@@ -107,6 +107,9 @@
           />
         </div>
         @if (f.templates) {
+          @if (emailListState() === 'loading') {
+            <p class="text-xs text-text-secondary">Cargando plantillas…</p>
+          }
           <div class="flex items-end gap-2">
             <div class="min-w-0 flex-1">
               <app-selector
@@ -145,6 +148,12 @@
             <app-icon name="external-link" [size]="12" />
             Crear o editar plantillas de correo
           </a>
+          @if (f.email_note) {
+            <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+              <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+              <span>{{ f.email_note }}</span>
+            </p>
+          }
         } @else if (f.email_note) {
           <p class="flex items-start gap-1.5 text-xs text-text-secondary">
             <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
@@ -157,7 +166,7 @@
         }
       </section>
     } @else if (f.email_note) {
-      <!-- Correo que Vendix envía a la organización: no se configura por tienda (r4 H3). -->
+      <!-- Correo que Vendix envía a la organización: no se configura por tienda. -->
       <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
         <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
           <app-icon name="mail" [size]="14" class="text-text-secondary" />
@@ -212,6 +221,9 @@
               <span>La plantilla de WhatsApp se elige en la ficha de cada producto o servicio.</span>
             </p>
           } @else {
+            @if (whatsappListState() === 'loading') {
+              <p class="text-xs text-text-secondary">Cargando plantillas…</p>
+            }
             <app-selector
               label="Plantilla de WhatsApp"
               size="sm"
@@ -303,7 +315,7 @@
           Quién lo recibe
         </h4>
         <p class="text-xs text-text-secondary">{{ recipientsText() }}</p>
-        @if (f.delivery === 'broadcast' && !f.lock) {
+        @if (canChooseRecipients()) {
           <app-multi-selector
             label="Roles"
             size="sm"
@@ -327,7 +339,7 @@
             @if (f.recipients) {
               <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="resetRecipients()">
                 <app-icon name="rotate-ccw" [size]="14" slot="icon" />
-                Volver a todo el personal
+                {{ recipientsResetLabel() }}
               </app-button>
             }
             <app-button
@@ -397,7 +409,7 @@
           Probar correo
         </app-button>
       }
-      @if (f.channels.whatsapp && whatsappConnected()) {
+      @if (f.channels.whatsapp && whatsappConnected() && f.template_source !== 'product') {
         <app-button
           variant="outline"
           size="sm"
@@ -408,6 +420,12 @@
           <app-icon name="send" [size]="14" slot="icon" />
           Probar WhatsApp
         </app-button>
+      }
+      @if (f.channels.whatsapp && whatsappConnected() && f.template_source === 'product') {
+        <p class="flex w-full items-start gap-1.5 text-xs text-text-secondary">
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+          <span>La prueba de WhatsApp de este aviso se hace desde la ficha de cada producto, donde se asigna su plantilla.</span>
+        </p>
       }
       @if (emailTestHint(); as hint) {
         <p class="flex w-full items-start gap-1.5 text-xs text-text-secondary">

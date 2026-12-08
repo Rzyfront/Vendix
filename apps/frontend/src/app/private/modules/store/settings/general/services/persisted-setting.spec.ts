@@ -1,6 +1,6 @@
 import { persistedSettingPath, withPersistedSetting } from './persisted-setting';
 
-// QUI-1196 r3 H14: «Guardar Cambios» must not send back an old value the
+// QUI-1196: «Guardar Cambios» must not send back an old value the
 // notice flows screen already saved (D3).
 describe('persisted setting', () => {
   it('solo acepta <sección>.<campo>', () => {

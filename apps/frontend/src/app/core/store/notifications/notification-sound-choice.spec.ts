@@ -1,6 +1,6 @@
 import { catalogSoundFor, noticeSoundId, parseNoticeSound, playNoticeSound } from './notification-sound-choice';
 
-/** QUI-1196 r2 H11 · S1.4: the notice rings with its flow sound, or not at all. */
+/** QUI-1196 · S1.4: the notice rings with its flow sound, or not at all. */
 describe('notice sound choice', () => {
   const settings = { sound_muted: false, sound_id: 'store-bell' };
   const catalog = [
@@ -37,7 +37,7 @@ describe('notice sound choice', () => {
   });
 });
 
-// r3 H14: the sound of a live event, validated before it reaches the effect.
+// The sound of a live event, validated before it reaches the effect.
 describe('parseNoticeSound', () => {
   it('flujo sin sonido, sonido elegido y valores que no sirven', () => {
     expect(parseNoticeSound({ id: null })).toEqual({ id: null });
@@ -50,7 +50,7 @@ describe('parseNoticeSound', () => {
   });
 });
 
-/** QUI-1196 r4 H13 · what the `playSound$` effect runs for each live notice. */
+/** QUI-1196 · what the `playSound$` effect runs for each live notice. */
 describe('playNoticeSound', () => {
   const settings = { sound_muted: false, sound_id: 'store-bell', sound_volume: 55 };
   const catalog = [

@@ -123,7 +123,7 @@ describe('notification-flow-finder (QUI-1196 §6)', () => {
     ).toBe(true);
   });
 
-  it('does not count WhatsApp as active while the store is disconnected (r5 H13)', () => {
+  it('does not count WhatsApp as active while the store is disconnected', () => {
     const on = flow({ channels: { in_app: false, email: false, whatsapp: true }, whatsapp_enabled: true });
     expect(flowChannelActive(on, 'whatsapp', true)).toBe(true);
     expect(flowChannelActive(on, 'whatsapp', false)).toBe(false);
@@ -160,7 +160,7 @@ describe('notification-flow-finder (QUI-1196 §6)', () => {
     expect(all.find((g) => g.key === 'sales')?.inactive).toBe(false);
   });
 
-  // QUI-1196 r1 H8: a flow found only by a keyword shows which one matched.
+  // QUI-1196: a flow found only by a keyword shows which one matched.
   it('lists the keywords that matched when the name and description do not', () => {
     const delivery = flow({
       name: 'Pedido en camino',
@@ -172,5 +172,37 @@ describe('notification-flow-finder (QUI-1196 §6)', () => {
     expect(flowKeywordHits(delivery, 'camino')).toEqual([]);
     expect(flowKeywordHits(delivery, 'repart')).toEqual([]);
     expect(flowKeywordHits(delivery, '')).toEqual([]);
+  });
+
+  describe('search by words', () => {
+    const due = flow({
+      key: 'supplier_payment_due',
+      name: 'Cuota a proveedor por vencer',
+      description: 'Cuando una cuota de una cuenta por pagar está por vencer.',
+      keywords: ['cxp'],
+    });
+    const cancelled = flow({ key: 'order_cancelled', name: 'Orden cancelada', keywords: ['anulada'] });
+
+    it('finds a name with the words apart', () => {
+      expect(flowMatchesCriteria(due, { search: 'cuota proveedor' })).toBe(true);
+      expect(flowMatchesCriteria(due, { search: 'proveedor cuota' })).toBe(true);
+      expect(flowMatchesCriteria(cancelled, { search: 'cuota proveedor' })).toBe(false);
+    });
+
+    it('needs every word, each in any field', () => {
+      expect(flowMatchesCriteria(due, { search: 'proveedor cxp' })).toBe(true);
+      expect(flowMatchesCriteria(due, { search: 'proveedor anulada' })).toBe(false);
+      expect(flowMatchesCriteria(cancelled, { search: 'cancel anulada' })).toBe(true);
+    });
+
+    it('keeps the single-word examples of the ticket', () => {
+      expect(flowMatchesCriteria(cancelled, { search: 'cancel' })).toBe(true);
+      expect(flowMatchesCriteria(due, { search: 'proveedor' })).toBe(true);
+    });
+
+    it('shows keywords only when the words are not already in name and description', () => {
+      expect(flowKeywordHits(due, 'cuota cxp')).toEqual(['cxp']);
+      expect(flowKeywordHits(due, 'cuota proveedor')).toEqual([]);
+    });
   });
 });

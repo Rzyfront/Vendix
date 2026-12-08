@@ -1,6 +1,6 @@
 import { isModuleActiveForStore, storeLayerAllowsKey } from './menu-store-layer';
 
-// QUI-1196 r3 H14: «Módulos activos» of the notice flows reads the store,
+// QUI-1196: «Módulos activos» of the notice flows reads the store,
 // not the person's own panel.
 describe('menu store layer', () => {
   it('panel de la tienda: solo un false explícito lo apaga', () => {

@@ -23,7 +23,7 @@ export function storeLayerAllowsKey(key: string, input: StoreLayerInput): boolea
 
 /**
  * Whether the STORE has the module active: its panel ceiling and its
- * industry, leaving out the person's own panel (QUI-1196 r2 H9).
+ * industry, leaving out the person's own panel (QUI-1196).
  */
 export function isModuleActiveForStore(
   key: string,

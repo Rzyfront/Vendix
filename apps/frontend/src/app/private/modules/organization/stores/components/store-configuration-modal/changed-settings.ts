@@ -1,5 +1,5 @@
 /**
- * QUI-1196 r6 H3 · What the organization modal sends: inside each section it
+ * QUI-1196 · What the organization modal sends: inside each section it
  * changed, only the keys whose value differs from what it read. The server
  * merges by key, so a key another screen saved meanwhile (a notice flow's
  * `notifications.low_stock_alerts`) is never sent back with an old value.

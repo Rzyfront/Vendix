@@ -15,7 +15,7 @@ import {
   TooltipComponent,
 } from '../../../../../../../shared/components/index';
 import { SelectorOption } from '../../../../../../../shared/components/selector/selector.component';
-import { HighlightPart, highlightParts } from '../../../../../../../shared/utils/highlight-parts';
+import { HighlightPart, highlightTokenParts } from '../../../../../../../shared/utils/highlight-parts';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
 import { NotificationSoundsCatalogService } from '../../../../../../../core/services/notification-sounds-catalog.service';
@@ -82,6 +82,7 @@ const BULK_ACTIONS: readonly BulkAction[] = [
   { key: 'in_app_off', label: 'Apagar la campana en todos', audiences: ['admin'] },
   { key: 'email_on', label: 'Encender el correo en todos', audiences: ['admin', 'customer'] },
   { key: 'email_off', label: 'Apagar el correo en todos', audiences: ['admin', 'customer'] },
+  { key: 'whatsapp_off', label: 'Apagar WhatsApp en todos', audiences: ['customer'] },
   { key: 'sound', label: 'Poner el mismo sonido a todos', audiences: ['admin'] },
 ];
 
@@ -93,10 +94,10 @@ interface BulkDraft {
 interface PendingBulk {
   module: string;
   patch: NotificationFlowBulkPatch;
-  /** Flows of the group whose module is active (r4 H6). */
+  /** Flows of the group whose module is active. */
   flow_keys: string[];
   message: string;
-  /** Switching notices off is confirmed with the danger button (r6 H16). */
+  /** Switching notices off is confirmed with the danger button. */
   danger: boolean;
 }
 
@@ -150,13 +151,13 @@ export class NotificationFlowsComponent implements OnInit {
   readonly criteria = signal<FlowCriteria>({});
   readonly showInactiveModules = signal(false);
   private readonly openGroups = signal<ReadonlySet<string>>(new Set());
-  /** Groups folded while searching, for the search they were folded in (r2 H16). */
+  /** Groups folded while searching, for the search they were folded in. */
   private readonly foldedInSearch = signal<{ criteria: FlowCriteria; keys: ReadonlySet<string> }>({
     criteria: {},
     keys: new Set(),
   });
   private readonly testingFlows = signal<ReadonlySet<string>>(new Set());
-  /** The screen could not be read again after a change: what it shows may be old (r2 H8). */
+  /** The screen could not be read again after a change: what it shows may be old. */
   readonly stale = signal(false);
   private readonly openFlows = signal<ReadonlySet<string>>(new Set());
   private readonly busyFlows = signal<ReadonlySet<string>>(new Set());
@@ -171,8 +172,10 @@ export class NotificationFlowsComponent implements OnInit {
   readonly emailTemplates = signal<FlowTemplateOption[]>([]);
   readonly whatsappTemplates = signal<WaTemplateRow[]>([]);
   readonly roles = signal<FlowRoleOption[]>([]);
-  /** Lists that could not be read: the detail says so and offers to retry (r3 H13). */
+  /** Lists that could not be read: the detail says so and offers to retry. */
   private readonly failedChoices = signal<ReadonlySet<ChoiceList>>(new Set());
+  /** Lists already read once: until then the detail says «Cargando plantillas…». */
+  private readonly loadedChoices = signal<ReadonlySet<ChoiceList>>(new Set());
 
   // ── Preferencias generales (store settings being edited on this page) ──
   private readonly notificationSettings = computed(
@@ -180,7 +183,7 @@ export class NotificationFlowsComponent implements OnInit {
   );
   /**
    * Sound «Sonido por defecto» plays: the SAVED store sound, not a choice of
-   * Preferencias generales still unsaved (r2 H16).
+   * Preferencias generales still unsaved.
    */
   readonly defaultSoundId = computed(
     () => this.storeSettings.notifications()?.sound_id ?? this.view()?.default_sound_id ?? null,
@@ -189,7 +192,7 @@ export class NotificationFlowsComponent implements OnInit {
   readonly soundsMuted = computed(() => !!this.notificationSettings()?.sound_muted);
 
   // ── Visible flows ──
-  /** Module the store has active (store panel and industry; never the person's own panel, r2 H9). */
+  /** Module the store has active (store panel and industry; never the person's own panel). */
   private readonly isKeyActive = (key: string): boolean => this.menuFilter.isKeyActiveForStore(key);
 
   readonly isFlowActiveInStore = (flow: NotificationFlow): boolean =>
@@ -211,7 +214,7 @@ export class NotificationFlowsComponent implements OnInit {
     ),
   );
 
-  /** The store's WhatsApp line is connected: without it the channel never goes out (r5 H13). */
+  /** The store's WhatsApp line is connected: without it the channel never goes out. */
   readonly whatsappConnected = computed(() => this.view()?.whatsapp_connected ?? false);
 
   readonly hasCriteria = computed(() => hasFlowCriteria(this.criteria()));
@@ -237,7 +240,7 @@ export class NotificationFlowsComponent implements OnInit {
   readonly counter = flowGroupCounter;
 
   constructor() {
-    // «Guardar Cambios» of the page waits while this list may be old (r5 H3).
+    // «Guardar Cambios» of the page waits while this list may be old.
     effect(() => this.settingsStore.setFlowsStale(this.audience(), this.stale()));
     this.destroyRef.onDestroy(() => this.settingsStore.setFlowsStale(this.audience(), false));
   }
@@ -247,11 +250,11 @@ export class NotificationFlowsComponent implements OnInit {
     this.loadChoices();
   }
 
-  /** Order of the list reads: an older answer never replaces a newer one (r4 H15). */
+  /** Order of the list reads: an older answer never replaces a newer one. */
   private listRead = 0;
   /**
    * One monotonic counter for read starts and save answers: a read that
-   * started before a flow's save answer never overwrites that flow (r5 H3).
+   * started before a flow's save answer never overwrites that flow.
    */
   private clock = 0;
   private readonly savedAt = new Map<string, number>();
@@ -277,9 +280,9 @@ export class NotificationFlowsComponent implements OnInit {
       .subscribe({
         next: (view) => {
           if (read !== this.listRead) return;
-          // Flows still saving keep what the screen shows (r3 H12, r4 H15).
+          // Flows still saving keep what the screen shows.
           // The rest copy their bound settings to the page and only a read
-          // that answered clears «stale» (r6 H1).
+          // that answered clears «stale».
           const applied = applyReloadedFlows(
             this.view(),
             view,
@@ -297,7 +300,7 @@ export class NotificationFlowsComponent implements OnInit {
 
   /**
    * Lists the detail picks from. Inactive email templates come too, so a
-   * saved one shows as «(inactiva)» instead of an empty selector (r3 H13).
+   * saved one shows as «(inactiva)» instead of an empty selector.
    */
   private loadChoices(only?: ReadonlySet<ChoiceList>): void {
     const wanted = (list: ChoiceList) => !only || only.has(list);
@@ -330,6 +333,7 @@ export class NotificationFlowsComponent implements OnInit {
     source.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (rows) => {
         apply(rows);
+        this.loadedChoices.update((set) => withKey(set, list));
         this.failedChoices.update((set) => withoutKey(set, list));
       },
       error: () => this.failedChoices.update((set) => withKey(set, list)),
@@ -338,6 +342,10 @@ export class NotificationFlowsComponent implements OnInit {
 
   choiceFailed(list: ChoiceList): boolean {
     return this.failedChoices().has(list);
+  }
+
+  choiceLoaded(list: ChoiceList): boolean {
+    return this.loadedChoices().has(list);
   }
 
   /** «Reintentar» in the detail: reads again only the lists that failed. */
@@ -387,7 +395,7 @@ export class NotificationFlowsComponent implements OnInit {
     this.openFlows.update((set) => toggled(set, flow.key));
   }
 
-  /** Saving this flow, or a group action on its group is running (r2 H8). */
+  /** Saving this flow, or a group action on its group is running. */
   isBusy(flow: NotificationFlow): boolean {
     return this.busyFlows().has(flow.key) || this.busyGroup() === flow.module;
   }
@@ -401,8 +409,9 @@ export class NotificationFlowsComponent implements OnInit {
     return (this.view()?.flows ?? []).some((f) => f.module === module && this.busyFlows().has(f.key));
   }
 
+  /** Each word of the search is highlighted apart, as the finder matches them. */
   highlight(text: string): HighlightPart[] {
-    return highlightParts(text, this.criteria().search ?? '');
+    return highlightTokenParts(text, this.criteria().search ?? '');
   }
 
   keywordHits(flow: NotificationFlow): string[] {
@@ -421,7 +430,7 @@ export class NotificationFlowsComponent implements OnInit {
     return this.silent(flow) ? 'Campana, sin sonido' : 'Campana con sonido';
   }
 
-  /** One summary of the row's channel indicators for assistive technology (r5 H16). */
+  /** One summary of the row's channel indicators for assistive technology. */
   indicatorsSummary(flow: NotificationFlow): string {
     const parts: string[] = [];
     if (flow.channels.in_app) parts.push(this.inAppTooltip(flow));
@@ -445,7 +454,7 @@ export class NotificationFlowsComponent implements OnInit {
     this.persist(flow, optimisticFlow(flow, patch), this.api.update(flow.key, patch), 'Aviso actualizado');
   }
 
-  /** «Qué dato del aviso va en cada variable» of its WhatsApp template (r2 H6). */
+  /** «Qué dato del aviso va en cada variable» of its WhatsApp template. */
   assignWhatsappVariables(flow: NotificationFlow, patch: NotificationFlowWhatsappVariablesPatch): void {
     this.persist(flow, flow, this.api.assignWhatsappVariables(flow.key, patch), 'Variables de WhatsApp guardadas');
   }
@@ -453,9 +462,9 @@ export class NotificationFlowsComponent implements OnInit {
   /**
    * Shows `shown` at once and saves. The server answer replaces it; on error
    * the flow is read again from the server instead of restoring the copy
-   * taken before, which a group action may have made old (r2 H8). The row
+   * taken before, which a group action may have made old. The row
    * stays busy until that read ends, so a new change never races an old
-   * read (r3 H12).
+   * read.
    */
   private persist(
     flow: NotificationFlow,
@@ -465,10 +474,15 @@ export class NotificationFlowsComponent implements OnInit {
   ): void {
     if (this.isBusy(flow)) return;
     this.busyFlows.update((set) => withKey(set, flow.key));
-    const release = () => this.busyFlows.update((set) => withoutKey(set, flow.key));
+    // «Guardar Cambios» of the page waits until this save and its re-read end.
+    this.settingsStore.beginFlowSave();
+    const release = () => {
+      this.busyFlows.update((set) => withoutKey(set, flow.key));
+      this.settingsStore.endFlowSave();
+    };
     this.replaceFlow(shown);
     // A write is never cancelled by leaving the page: it finishes and syncs the
-    // page settings; only reads are cancelled on destroy (r5 H16).
+    // page settings; only reads are cancelled on destroy.
     request.subscribe({
       next: (saved) => {
         this.markSaved([saved.key]);
@@ -496,7 +510,7 @@ export class NotificationFlowsComponent implements OnInit {
         next: (view) => {
           const fresh = view.flows.find((f) => f.key === previous.key);
           this.replaceFlow(fresh ?? previous);
-          // The save may have landed although it answered an error (r6 H2).
+          // The save may have landed although it answered an error.
           if (fresh) this.syncBoundSettings(fresh);
         },
         error: () => {
@@ -579,7 +593,10 @@ export class NotificationFlowsComponent implements OnInit {
       module: group.key,
       patch: notificationFlowBulkPatch(action.key, draft.sound),
       flow_keys: scope.flow_keys,
-      danger: action.key === 'disable' || action.key === 'in_app_off' || action.key === 'email_off',
+      danger: action.key === 'disable' ||
+        action.key === 'in_app_off' ||
+        action.key === 'email_off' ||
+        action.key === 'whatsapp_off',
       message:
         `Se aplicará «${action.label}${sound ? `: ${sound}` : ''}» a los ${scope.flow_keys.length} avisos de ` +
         `«${group.label}», también a los que no se ven por la búsqueda o los filtros. ` +
@@ -592,6 +609,7 @@ export class NotificationFlowsComponent implements OnInit {
 
   applyBulk(pending: PendingBulk): void {
     this.busyGroup.set(pending.module);
+    this.settingsStore.beginFlowSave();
     this.api
       .bulk(this.audience(), pending.module, pending.patch, pending.flow_keys)
       .subscribe({
@@ -607,25 +625,31 @@ export class NotificationFlowsComponent implements OnInit {
         },
         error: (error) => {
           this.busyGroup.set(null);
+          this.settingsStore.endFlowSave();
           this.toast.error(parseApiError(error).userMessage);
         },
       });
   }
 
-  /** The group rows stay disabled until the screen shows what the server saved (r2 H8). */
+  /** The group rows stay disabled until the screen shows what the server saved. */
   private reloadAfterBulk(module: string, updated: ReadonlySet<string>): void {
     const read = ++this.listRead;
     const startedAt = ++this.clock;
     this.busyGroup.set(module);
     // Not cancelled on destroy: it copies the bound settings the page would
-    // otherwise send back with «Guardar Cambios» (r5 H3, H16).
+    // otherwise send back with «Guardar Cambios».
     this.api
       .list(this.audience())
-      .pipe(finalize(() => this.busyGroup.set(null)))
+      .pipe(
+        finalize(() => {
+          this.busyGroup.set(null);
+          this.settingsStore.endFlowSave();
+        }),
+      )
       .subscribe({
         next: (view) => {
           const keep = protectedFlowKeys(this.busyFlows(), this.savedAt, startedAt);
-          // Flows saving, or saved after this read started, keep what the screen shows (r3 H12, r5 H3).
+          // Flows saving, or saved after this read started, keep what the screen shows.
           // A read superseded by a newer one is not applied and does not clear «stale».
           if (read === this.listRead) {
             this.view.set(mergeReloadedFlows(this.view(), view, keep));
@@ -641,7 +665,7 @@ export class NotificationFlowsComponent implements OnInit {
 
   /**
    * «Volver a cargar» after a failed reload. «stale» stays until a read
-   * answers, so «Guardar Cambios» is not released by a read that fails (r6 H1).
+   * answers, so «Guardar Cambios» is not released by a read that fails.
    */
   reload(): void {
     this.load();

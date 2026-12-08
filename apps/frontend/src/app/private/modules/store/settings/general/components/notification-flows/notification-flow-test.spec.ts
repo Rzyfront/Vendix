@@ -1,6 +1,6 @@
 import { EMAIL_TEST_DEFAULT_SAMPLE_NOTE, emailTestNote } from './notification-flow-test';
 
-describe('emailTestNote (QUI-1196 r4 H2)', () => {
+describe('emailTestNote (QUI-1196)', () => {
   const channels = (email: boolean) => ({ in_app: true, email, whatsapp: false });
 
   it('tells that an e-mail built by its module is tested with its default sample', () => {

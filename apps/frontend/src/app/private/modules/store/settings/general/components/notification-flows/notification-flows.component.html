@@ -256,6 +256,8 @@
                         [roles]="roles()"
                         [emailTemplatesFailed]="choiceFailed('email')"
                         [whatsappTemplatesFailed]="choiceFailed('whatsapp')"
+                        [emailTemplatesLoaded]="choiceLoaded('email')"
+                        [whatsappTemplatesLoaded]="choiceLoaded('whatsapp')"
                         [rolesFailed]="choiceFailed('roles')"
                         (retryChoices)="retryChoices()"
                         (patch)="save(flow, $event)"

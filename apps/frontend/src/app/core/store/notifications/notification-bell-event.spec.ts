@@ -11,7 +11,7 @@ describe('isBellNotificationEvent (QUI-1196, staff bell)', () => {
     }
   });
 
-  it('keeps showing and ringing the item and guest count table notices, as before the module (r4 H1)', () => {
+  it('keeps showing and ringing the item and guest count table notices, as before the module', () => {
     for (const type of ['item_added', 'guest_count_changed']) {
       expect(isBellNotificationEvent({ id: 9, type, title: 'Mesa 4', body: 'Aviso' })).toBe(true);
     }
@@ -30,7 +30,7 @@ describe('isBellNotificationEvent (QUI-1196, staff bell)', () => {
     expect(isBellNotificationEvent({ id: 5, type: 'new_order' })).toBe(true);
   });
 
-  it('ignores the floor plan signal of a notice whose flow skips the bell (r2 H5)', () => {
+  it('ignores the floor plan signal of a notice whose flow skips the bell', () => {
     expect(isBellNotificationEvent({ id: 9, type: 'table_call_waiter', floor_signal: true })).toBe(false);
   });
 });

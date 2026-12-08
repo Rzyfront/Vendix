@@ -2,6 +2,7 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 import { persistedSettingPath, withPersistedSetting } from './persisted-setting';
+import { pageSaveBlocker } from '../components/notification-flows/notification-flow-state';
 
 import {
   StoreSettingsRequestOptions,
@@ -71,10 +72,25 @@ export class GeneralSettingsStore {
   /**
    * Notification flow lists (by audience) that could not be read again after a
    * change: the settings bound to a flow may be old here, so «Guardar Cambios»
-   * waits until the list is read again (QUI-1196 r5 H3).
+   * waits until the list is read again (QUI-1196).
    */
   private readonly staleFlowAudiences = signal<ReadonlySet<string>>(new Set());
   readonly flowsStale = computed(() => this.staleFlowAudiences().size > 0);
+  /**
+   * Notification flow saves (a flow or a group action) still on their way:
+   * «Guardar Cambios» waits so the `notifications` section never travels with
+   * a value the flow is about to change (QUI-1196).
+   */
+  private readonly flowSavesInFlightCount = signal(0);
+  readonly flowSavesInFlight = this.flowSavesInFlightCount.asReadonly();
+
+  beginFlowSave(): void {
+    this.flowSavesInFlightCount.update((n) => n + 1);
+  }
+
+  endFlowSave(): void {
+    this.flowSavesInFlightCount.update((n) => Math.max(0, n - 1));
+  }
   readonly lastSaved = signal<Date | null>(null);
 
   readonly storeAppUrl = signal<string | null>(null);
@@ -302,7 +318,8 @@ export class GeneralSettingsStore {
       disabled:
         (!this.hasUnsavedChanges() && !this.isSaving()) ||
         this.generalSlugStatus() !== 'valid' ||
-        this.flowsStale(),
+        this.flowsStale() ||
+        this.flowSavesInFlight() > 0,
     },
   ]);
 
@@ -443,7 +460,7 @@ export class GeneralSettingsStore {
       });
   }
 
-  /** A flows list (by audience) became stale or was read again (r5 H3). */
+  /** A flows list (by audience) became stale or was read again. */
   setFlowsStale(audience: string, stale: boolean): void {
     this.staleFlowAudiences.update((set) => {
       if (set.has(audience) === stale) return set;
@@ -571,10 +588,10 @@ export class GeneralSettingsStore {
   readonly slugResetRequest = signal(0);
 
   async saveAllSettings(): Promise<void> {
-    if (this.flowsStale()) {
-      this.toastService.error(
-        'Vuelve a cargar los avisos de Notificaciones antes de guardar: lo que se ve puede estar desactualizado.',
-      );
+    const flowBlocker = pageSaveBlocker(this.flowsStale(), this.flowSavesInFlight());
+    if (flowBlocker) {
+      // Nothing is lost: the page keeps its unsaved changes.
+      this.toastService.error(flowBlocker);
       return;
     }
     this.isSaving.set(true);

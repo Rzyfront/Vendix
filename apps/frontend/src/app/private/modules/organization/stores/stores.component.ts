@@ -1072,7 +1072,7 @@ openCreateStoreModal(): void {
   /**
    * The per-flow notices live in the store panel: switch there on request and
    * open Notificaciones. The modal closes only once the switch is confirmed,
-   * so cancelling leaves the person where they were (r6 H16).
+   * so cancelling leaves the person where they were.
    */
   openStoreNotifications(): void {
     const store = this.selectedStoreForSettings();

@@ -1,6 +1,6 @@
 import { NotificationSoundThrottle } from './notification-sound-throttle';
 
-/** QUI-1196 r2 H12: the 30 s anti-spam window is per sound, not global. */
+/** QUI-1196: the 30 s anti-spam window is per sound, not global. */
 describe('NotificationSoundThrottle', () => {
   it('a burst of the same sound rings once every 30 s, as before', () => {
     const throttle = new NotificationSoundThrottle(30_000);

@@ -1863,7 +1863,7 @@ export class MenuFilterService {
 
   /**
    * Whether the STORE has the module active: its panel ceiling and its
-   * industry, leaving out the person's own panel (QUI-1196 r2 H9). The
+   * industry, leaving out the person's own panel (QUI-1196). The
    * notice flows of a module the store uses stay listed even when the person
    * hid it from their own menu.
    */
