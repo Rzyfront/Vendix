@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList } from '@angular/cdk/drag-drop';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
 import { PrintFormatsFacade } from '../../services/print-formats.facade';
 import {
   catalogFieldsForSectionType,
@@ -18,7 +19,7 @@ import {
 @Component({
   selector: 'app-print-sections-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent, CdkDropList, CdkDrag, CdkDragHandle],
+  imports: [CommonModule, FormsModule, IconComponent, ToggleComponent, CdkDropList, CdkDrag, CdkDragHandle],
   template: `
     <div class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-border">
@@ -160,19 +161,14 @@ import {
                 <app-icon name="sliders" [size]="14"></app-icon>
               </button>
 
-              <!-- Toggle switch -->
-              <label class="relative inline-flex items-center cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  [checked]="section.enabled"
-                  [disabled]="readOnly()"
-                  [attr.aria-label]="'Mostrar el bloque ' + (section.title || sectionName(section.type))"
-                  [attr.data-testid]="'print-section-toggle-' + section.id"
-                  (change)="toggleSection(section.id, $event)"
-                  class="sr-only peer"
-                />
-                <div class="w-8 h-4 bg-slate-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-primary-600"></div>
-              </label>
+              <app-toggle
+                #sectionToggle
+                [checked]="section.enabled"
+                [disabled]="readOnly()"
+                [ariaLabel]="'Mostrar el bloque ' + (section.title || sectionName(section.type))"
+                [attr.data-testid]="'print-section-toggle-' + section.id"
+                (toggled)="toggleSection(section.id, $event, sectionToggle)"
+              />
             </div>
 
             <!-- Expanded Section Editor (Fields & Properties) -->
@@ -460,18 +456,16 @@ export class PrintSectionsEditorComponent {
     }
   }
 
-  toggleSection(sectionId: string, event: Event): void {
-    const input = event.target as HTMLInputElement;
-    const enabled = input.checked;
+  toggleSection(sectionId: string, enabled: boolean, toggle?: { isOn: { set(value: boolean): void } }): void {
     const applied = this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s) s.enabled = enabled;
       return def;
     });
     // A rejected change (the POS legend cannot be hidden) leaves the draft as it
-    // was: the checkbox must not keep showing what did not happen (r3 H3).
+    // was: the switch must not keep showing what did not happen (r3 H3).
     if (!applied) {
-      input.checked = this.sections().find((item) => item.id === sectionId)?.enabled ?? !enabled;
+      toggle?.isOn.set(this.sections().find((item) => item.id === sectionId)?.enabled ?? !enabled);
     }
   }
 

@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { DialogService } from '../../../../../../../../shared/components/dialog/dialog.service';
 import {
   PrintFormatDefinition,
   PrintTokenDefinition,
@@ -23,6 +24,7 @@ describe('PrintCustomTemplatePanelComponent (QUI-1199 E-P1/E-P4)', () => {
   let fixture: ComponentFixture<PrintCustomTemplatePanelComponent>;
   let component: PrintCustomTemplatePanelComponent;
   let emitted: PrintFormatDefinition[];
+  let confirm: jasmine.Spy;
 
   const tokens: PrintTokenDefinition[] = [
     { token: '{{store.name}}', path: 'store.name', description: 'Nombre de la tienda', example: 'Mi Tienda' },
@@ -43,7 +45,11 @@ describe('PrintCustomTemplatePanelComponent (QUI-1199 E-P1/E-P4)', () => {
   }
 
   beforeEach(async () => {
-    await TestBed.configureTestingModule({ imports: [PrintCustomTemplatePanelComponent] }).compileComponents();
+    confirm = jasmine.createSpy('confirm').and.resolveTo(true);
+    await TestBed.configureTestingModule({
+      imports: [PrintCustomTemplatePanelComponent],
+      providers: [{ provide: DialogService, useValue: { confirm } }],
+    }).compileComponents();
     fixture = TestBed.createComponent(PrintCustomTemplatePanelComponent);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('availableTokens', tokens);
@@ -106,5 +112,25 @@ describe('PrintCustomTemplatePanelComponent (QUI-1199 E-P1/E-P4)', () => {
     expect(findOpenTokenStart('{{store.name}} y {{doc', 22)).toBe(17);
     expect(findOpenTokenStart('{{store.name}} y ', 17)).toBeNull();
     expect(findOpenTokenStart('sin llaves', 10)).toBeNull();
+  });
+
+  // QUI-1199 r5 H26: «Volver a modo estructurado» borra lo escrito, así que confirma.
+  it('r5 H26: «Volver a modo estructurado» pide confirmación y solo borra si se acepta', async () => {
+    setTemplate('<p>mi plantilla</p>');
+    confirm.and.resolveTo(false);
+    await component.clearTemplate();
+    expect(confirm).toHaveBeenCalledWith(jasmine.objectContaining({ confirmVariant: 'danger' }));
+    expect(emitted).toEqual([]);
+
+    confirm.and.resolveTo(true);
+    await component.clearTemplate();
+    expect(emitted.at(-1)?.custom_template).toBe('');
+  });
+
+  it('r5 H26: el área de texto usa los colores del tema, sin colores fijos', () => {
+    setTemplate('<p>x</p>');
+    const classes = textarea().className;
+    expect(classes).not.toMatch(/slate-|emerald-|red-/);
+    expect(classes).toContain('bg-surface-secondary');
   });
 });

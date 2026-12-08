@@ -64,25 +64,27 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
 
   const root = () => fixture.nativeElement as HTMLElement;
   const byTestId = <T extends HTMLElement>(id: string) => root().querySelector(`[data-testid="${id}"]`) as T;
+  /** The switch is `app-toggle`: its real control is the inner button, `aria-pressed` tells the state. */
+  const sectionSwitch = (id: string) =>
+    byTestId<HTMLElement>(`print-section-toggle-${id}`).querySelector('button') as HTMLButtonElement;
   const section = (id: string) => draft()!.sections.find((item) => item.id === id)!;
 
   it('cada interruptor dice qué bloque muestra y refleja si está visible', () => {
-    const header = byTestId<HTMLInputElement>('print-section-toggle-header');
-    const qr = byTestId<HTMLInputElement>('print-section-toggle-qr');
+    const header = sectionSwitch('header');
+    const qr = sectionSwitch('qr');
     expect(header.getAttribute('aria-label')).toBe('Mostrar el bloque Encabezado');
     expect(qr.getAttribute('aria-label')).toBe('Mostrar el bloque Código QR Validación DIAN');
-    expect(header.checked).toBeTrue();
-    expect(qr.checked).toBeFalse();
+    expect(header.getAttribute('aria-pressed')).toBe('true');
+    expect(qr.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('ocultar y volver a mostrar un bloque cambia el borrador (y con él la vista previa)', async () => {
-    const toggle = byTestId<HTMLInputElement>('print-section-toggle-customer');
-    toggle.click();
+    sectionSwitch('customer').click();
     await settle();
     expect(section('customer').enabled).toBeFalse();
     expect(updates).toBe(1);
 
-    byTestId<HTMLInputElement>('print-section-toggle-qr').click();
+    sectionSwitch('qr').click();
     await settle();
     expect(section('qr').enabled).toBeTrue();
   });
@@ -126,14 +128,14 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
   // QUI-1199 r3 H3: a refused change must not leave the box showing what did not happen.
   it('ocultar la leyenda deja la casilla marcada y muestra el aviso', async () => {
     rejectNext = true;
-    const toggle = byTestId<HTMLInputElement>('print-section-toggle-customer');
-    expect(toggle.checked).toBeTrue();
+    const toggle = sectionSwitch('customer');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
 
     toggle.click();
     await settle();
 
     expect(section('customer').enabled).toBeTrue();
-    expect(toggle.checked).toBeTrue();
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('un dato cuyo cambio se rechazó también vuelve a quedar marcado', async () => {
@@ -181,7 +183,7 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
     });
 
     it('los controles quedan deshabilitados y el cuerpo del bloque abierto es un fieldset deshabilitado', () => {
-      expect(byTestId<HTMLInputElement>('print-section-toggle-customer').disabled).toBeTrue();
+      expect(sectionSwitch('customer').disabled).toBeTrue();
       const up = Array.from(root().querySelectorAll<HTMLButtonElement>('button[title="Subir sección"], button[title="Bajar sección"]'));
       expect(up.every((button) => button.disabled)).toBeTrue();
       expect(byTestId<HTMLFieldSetElement>('print-section-body-header').disabled).toBeTrue();
@@ -189,7 +191,7 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
 
     it('ningún cambio llega al borrador, ni siquiera llamando a los métodos', async () => {
       const editor = fixture.componentInstance;
-      editor.toggleSection('customer', { target: { checked: false } } as unknown as Event);
+      editor.toggleSection('customer', false);
       editor.updateSectionTitle('customer', 'Otro');
       editor.updateFieldAlign('header', 'f_name', 'center');
       editor.addField('header', 'f_doc_number');
