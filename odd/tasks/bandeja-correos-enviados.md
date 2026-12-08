@@ -322,6 +322,9 @@ S6.2 **Cómo llegan los eventos (mínimo de infraestructura):** proveedor en uso
 4. Permisos `sqs:ReceiveMessage` y `sqs:DeleteMessage` al rol del worker.
 5. Variables `EMAIL_EVENTS_ENABLED=true`, `EMAIL_EVENTS_SQS_QUEUE_URL`, `EMAIL_EVENTS_AWS_REGION` (y opcional `EMAIL_EVENTS_SNS_TOPIC_ARN`) en el worker.
 6. Prueba en staging: enviar un correo a `bounce@simulator.amazonses.com` y otro a `success@simulator.amazonses.com` desde una tienda; en la Bandeja se ven «Rebotado» con su motivo y «Entregado», y el filtro «Fallidos o rebotados» encuentra el primero.
+7. (r2 H5) La descripción del PR lleva este checklist bajo una **alerta de despliegue**, igual que las migraciones: sin los pasos 1-5, los rebotes reales no llegan y los correos quedan en «Enviado» (solo se ven los fallos al momento del envío). QUI-1198 no se cierra hasta el paso 6 en staging.
+8. (r2 H5) Ticket de infraestructura enlazado al PR (lo crea quien publica el PR; borrador): «Como responsable de la plataforma Vendix, quiero que SES publique los eventos de entrega de los correos salientes en la cola `vendix-email-events` para que la Bandeja de cada tienda muestre "Entregado" y "Rebotado" con su motivo. Pasos: 1-5 de este checklist. Aceptación: paso 6 en staging.»
+9. (r2) Migraciones nuevas de esta ronda: `20270304090300_crm_email_reply_sender_verified` (1 columna nula) y `20270304090310_users_email_index` (`CREATE INDEX CONCURRENTLY` sobre `users`; si queda INVALID por una interrupción, revisar según `vendix-prisma-migrations` Rule 8).
 S6.3 **Motivos en lenguaje simple** (`BE/email/outbound-log/delivery-reason.ts`, tabla con spec):
 
 | Evento SES | `reason_code` | Texto que ve la tienda |
@@ -534,6 +537,13 @@ Cada fase se cierra con sus specs corridos uno a uno con el cerrojo y `tsc --noE
 - D75 (r1 H10) Un `Delivery` posterior a un rebote temporal (`bounce_mailbox_full`, `bounce_too_large`, `bounce_content_rejected`, `bounce_temporary`) pasa el correo a «Entregado» y limpia el motivo; un rebote permanente sigue siendo terminal.
 - D76 (r1 H11) Un reenvío que el proveedor rechaza devuelve el cupo del asesor (`CrmEmailResendLimiter.release`, atómico en Redis y también en memoria; nunca lanza).
 - D77 (r1 H13, decisión explícita) Las conversaciones de correos automáticos nacen cerradas y sin asignar, como las de campañas; quien no tiene `store:crm_inbox:assign` (vendedor) solo ve las asignadas a él, así que no ve esos correos ni en la Bandeja ni en la ficha del cliente. Se mantiene: es la visibilidad vigente de la Bandeja y no se amplía el acceso de nadie sin decisión de producto.
+- D78 (r2 H1) Respuestas entrantes: se descartan con DMARC FAIL o sin SPF ni DKIM en PASS (los veredictos vienen del recibo de SES, solo para la ruta `bandeja-`). El resto se guarda con `crm_messages.sender_verified`: true solo con DMARC y spam en PASS y remitente igual al `contact_address` de la conversación; si no, la tarjeta dice «Remitente no verificado». Se conserva el mensaje (no se descarta) para no perder respuestas legítimas de dominios sin DMARC.
+- D79 (r2 H2) Los flujos registran sus copias con `customer_id: null`: el registro enlaza cada copia con el cliente de su propia dirección. La plantilla se sigue llenando con el cliente del nodo.
+- D80 (r2 H3) Los flujos no leen nada para la Bandeja antes del envío: el nombre del flujo (`resolve_origin_name`) y la exclusión del personal (`exclude_recipient`) los ejecuta el registro después del envío. Consecuencia aceptada: con el ajuste opt-in de respuestas encendido, una copia de flujo al personal también sale con el remitente del buzón (antes no, porque el contexto era nulo); el registro la sigue excluyendo.
+- D81 (r2 H6) Búsqueda del cliente por correo con igualdad exacta sobre la dirección normalizada (los correos de `users` se guardan en minúsculas) y nuevo índice `users_email_idx`. Elimina además los comodines `_`/`%` del ILIKE anterior.
+- D82 (r2 H4) Una captura que pasa los 10 s se da por fallida, pero conserva su cupo hasta que su consulta termina, con un tope duro de 60 s.
+- D83 (r2 H8) La copia del envío solo retiene los bytes de los adjuntos que se van a guardar (hasta 10 MB y sin contenido protegido).
+- D84 (r2 H11) La vista previa bloquea por CSP las imágenes, CSS y fuentes remotas hasta que el asesor pulsa «Mostrar imágenes»; las imágenes en línea firmadas siempre cargan.
 
 ## Log
 
@@ -550,3 +560,4 @@ Cada fase se cierra con sus specs corridos uno a uno con el cerrojo y `tsc --noE
 - L11 (2026-12-08) P10 hecha (`dd696b03a`): sección «Correos recibidos» en la ficha del cliente (D63, D64). Siguiente: P11.
 - L12 (2026-12-08) P11 hecha: verificador independiente sin blockers (veredicto CUMPLE en S1.1-S1.12 y en la matriz; UI en celular y recorrido en el vhost no verificables sin entorno); los 4 grep de S3 repetidos: 98 líneas en el grep 1 (96 base + 2 del reenvío, clasificado R), ningún envío a cliente sin contexto ni interno registrado; corrección menor del reenvío (D65). Feature cerrada.
 - L13 (2026-12-08) Corrección de la revisión ciega r1 (91/100): H1-H6 y H8-H12 corregidos con spec (D67-D76), H7 como checklist de despliegue en S6.2, H13 como decisión D77. Reporte en `FIX-r1.md` del encargo.
+- L14 (2026-12-08) Corrección de la revisión ciega r2 (88/100): H1-H4, H6-H8, H10 y H11 corregidos con spec (D78-D84); H9 confirmado como cuenta Vendix y fijado en el audit; H5 como pasos 7-9 del checklist de S6.2. Reporte en `FIX-r2.md` del encargo.
