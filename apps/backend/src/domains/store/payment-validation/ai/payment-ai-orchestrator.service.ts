@@ -31,8 +31,10 @@ import {
 } from '../payment-validation.types';
 import {
   EMPTY_REUSE,
+  ReuseReason,
   ReuseSummary,
   boundVerdict,
+  buildReuseSummary,
   classificationKey,
   compareReceipt,
   ledgerDedupId,
@@ -221,6 +223,7 @@ export class PaymentAiOrchestratorService {
     const imageReuse = await this.reuse.find(source, ctx.sha256, null, ctx.receiptKey);
     const unreadEnd = async (patch: Record<string, unknown>) => {
       const row = await this.finish(claim.row, { ...patch, result: { reuse: imageReuse } });
+      await this.propagateReuse(ctx, imageReuse);
       await this.auditStep(ctx.storeId, row, ctx.opts);
       if (imageReuse.reused) await this.notifyOnce(ctx, row.id, 'ya se usó en otro pago');
       return { row, reading: null, reuse: imageReuse };
@@ -275,6 +278,7 @@ export class PaymentAiOrchestratorService {
       });
     }
     await this.ledger(ctx.storeId, 'receipt_read', key, trace.tokens, ctx.parsed);
+    await this.propagateReuse(ctx, reuse);
     await this.auditStep(ctx.storeId, row, ctx.opts);
 
     const reasons: string[] = [];
@@ -780,6 +784,54 @@ export class PaymentAiOrchestratorService {
       );
     } catch {
       this.logger.warn(`PAYVAL_AI notification failed ref=${ctx.ref}`);
+    }
+  }
+
+  /**
+   * H3 r2: la reutilización se detecta al leer el pago que llega DESPUÉS. Para
+   * que el pago anterior también muestre la alerta roja, su última lectura
+   * terminada recibe la coincidencia inversa. Sin notificación nueva: el aviso
+   * ya salió una vez, con el pago que reutilizó el comprobante. Si el otro pago
+   * aún no tiene lectura, la suya encontrará esta huella al leerse.
+   */
+  private async propagateReuse(ctx: PaymentCtx, reuse: ReuseSummary): Promise<void> {
+    if (!reuse.reused) return;
+    const reasonsByRef = new Map<string, Set<ReuseReason>>();
+    for (const match of reuse.matches) {
+      const set = reasonsByRef.get(match.ref) ?? new Set();
+      set.add(match.reason);
+      reasonsByRef.set(match.ref, set);
+    }
+    for (const [otherRef, reasons] of reasonsByRef) {
+      try {
+        const other = parseValidatableRef(otherRef);
+        const row = (await this.prisma.payment_ai_analyses.findFirst({
+          where: {
+            store_id: ctx.storeId,
+            kind: 'receipt_read',
+            source_type: other.source_type,
+            source_id: other.source_id,
+            status: { in: ['done', 'failed', 'no_balance', 'skipped'] },
+          },
+          orderBy: { id: 'desc' },
+          select: { id: true, result: true },
+        })) as Pick<AnalysisRow, 'id' | 'result'> | null;
+        if (!row) continue;
+        const result = row.result && typeof row.result === 'object' ? (row.result as Record<string, unknown>) : {};
+        const current = (result.reuse as ReuseSummary | undefined) ?? EMPTY_REUSE;
+        const merged = [...current.matches];
+        for (const reason of reasons) {
+          if (!merged.some((m) => m.ref === ctx.ref && m.reason === reason)) merged.push({ ref: ctx.ref, reason });
+        }
+        if (merged.length === current.matches.length) continue;
+        await this.prisma.payment_ai_analyses.update({
+          where: { id: row.id },
+          data: { result: { ...result, reuse: buildReuseSummary(merged) } },
+        });
+      } catch {
+        // Solo ids: nunca el contenido de la lectura.
+        this.logger.warn(`PAYVAL_AI reuse propagation failed ref=${ctx.ref} other=${otherRef}`);
+      }
     }
   }
 

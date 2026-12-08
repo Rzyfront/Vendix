@@ -295,6 +295,32 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
 
+  it('H3 r2: dos pagos con el mismo archivo: el primero también queda marcado como reutilizado, sin otra notificación', async () => {
+    const t = build();
+    await t.service.analyzePayment('order_payment:9');
+    t.reuse.find.mockResolvedValue({ reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] });
+    await t.service.analyzePayment('order_payment:10');
+
+    const readOf = (id: number) => t.analyses.rows.find((r) => r.kind === 'receipt_read' && r.source_id === id);
+    expect(readOf(10).result.reuse).toMatchObject({ reused: true, matches: [{ ref: 'order_payment:9', reason: 'same_image' }] });
+    expect(readOf(9).result.reuse).toEqual({ reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:10', reason: 'same_image' }] });
+    // La lectura del primero conserva sus datos.
+    expect(readOf(9).result.amount).toBe(100000);
+    expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+
+    // Volver a leer el segundo no duplica la coincidencia inversa.
+    await t.service.analyzePayment('order_payment:10', { manual: true, nonce: 'ab12cd34' });
+    expect(readOf(9).result.reuse.matches).toHaveLength(1);
+  });
+
+  it('H3 r2: el otro pago sin lectura todavía no rompe nada (su lectura encontrará la huella)', async () => {
+    const t = build();
+    t.reuse.find.mockResolvedValue({ reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] });
+    const out = await t.service.analyzePayment('order_payment:10');
+    expect(out.status).toBe('done');
+    expect(t.analyses.rows.filter((r) => r.source_id === 9)).toHaveLength(0);
+  });
+
   it('ambos modelos de visión fallan: no leído, nada se bloquea ni se lanza, sin análisis', async () => {
     const t = build();
     t.vision.read.mockResolvedValue(failed('timeout'));
