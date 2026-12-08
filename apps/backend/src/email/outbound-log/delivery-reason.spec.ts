@@ -1,5 +1,6 @@
 import {
   DELIVERY_REASON_TEXT,
+  PERMANENT_BOUNCE_REASON_CODES,
   TRANSIENT_BOUNCE_REASON_CODES,
   deliveryReasonText,
   sesBounceReason,
@@ -52,6 +53,15 @@ describe('delivery reasons (QUI-1198 S6.3)', () => {
     );
     for (const permanent of ['bounce_permanent', 'bounce_no_email', 'bounce_suppressed'] as const) {
       expect(TRANSIENT_BOUNCE_REASON_CODES).not.toContain(permanent);
+    }
+  });
+
+  it('hard-bounce reasons, which block a resend from the inbox (r4 H1)', () => {
+    expect([...PERMANENT_BOUNCE_REASON_CODES].sort()).toEqual(
+      ['bounce_no_email', 'bounce_permanent', 'bounce_suppressed'],
+    );
+    for (const code of PERMANENT_BOUNCE_REASON_CODES) {
+      expect(TRANSIENT_BOUNCE_REASON_CODES).not.toContain(code);
     }
   });
 });
