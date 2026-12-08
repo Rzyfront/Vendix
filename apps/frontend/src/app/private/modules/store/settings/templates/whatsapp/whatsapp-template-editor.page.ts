@@ -53,11 +53,15 @@ import {
   type WaTemplateIssue,
   type WaTemplateStatus,
 } from '../../../../../../shared/constants/whatsapp-templates';
-import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
-import type {
-  VexDesignApplyEvent,
-  VexDesignDiscardEvent,
+import {
+  VexDesignChatPanelComponent,
+  type VexDesignApplyEvent,
+  type VexDesignChatCopy,
+  type VexDesignDiscardEvent,
+  type VexDesignPreviewEvent,
 } from '../../../apps/page-builder/vex-design-chat-panel.component';
+import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
+import { TemplateVexSession } from '../shared/template-vex-session';
 import type { WaTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
 import {
   CarouselCardFormat,
@@ -215,6 +219,7 @@ function bindingFieldLabel(field: string): string {
     TemplateEditorLayoutComponent,
     TemplateHistoryDrawerComponent,
     TemplateVariablesPanelComponent,
+    TemplateVexProposalBarComponent,
     VexDesignChatPanelComponent,
     WhatsappTemplateCarouselEditorComponent,
     WhatsappTemplatePreviewComponent,
@@ -238,6 +243,7 @@ function bindingFieldLabel(field: string): string {
       [sidePanels]="sidePanels()"
       [sidePanel]="sidePanel()"
       (sidePanelChange)="onSidePanel($event)"
+      [keepSideMounted]="vex.mounted()"
       [(mobileView)]="mobileView"
       (save)="saveDraft()"
       (actionClicked)="onAction($event)"
@@ -740,6 +746,15 @@ function bindingFieldLabel(field: string): string {
       </div>
 
       <div templateEditorPreview class="flex flex-col gap-2">
+        @if (vex.proposal(); as summary) {
+          <app-template-vex-proposal-bar
+            [summary]="summary"
+            [busy]="vexPanel()?.streaming() ?? false"
+            applyHint="Al aplicarla queda en tu borrador: guárdala y envíala a Meta para aprobarla."
+            (apply)="vexPanel()?.applyPendingProposal()"
+            (discard)="vexPanel()?.discardPendingProposal()"
+          />
+        }
         <span class="text-xs font-medium text-text-secondary">Vista previa</span>
         <p
           class="flex items-start gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-xs text-text-primary"
@@ -758,26 +773,27 @@ function bindingFieldLabel(field: string): string {
       </div>
 
       <div templateEditorSide class="h-full">
-        @switch (sidePanel()) {
-          @case ('variables') {
-            <app-template-variables-panel
-              channel="whatsapp"
-              [issues]="validation.issues()"
-              [fieldLabels]="fieldLabels()"
-              (selected)="onVariablePicked($event)"
-            />
-          }
-          @case ('vex') {
+        @if (sidePanel() === 'variables') {
+          <app-template-variables-panel
+            channel="whatsapp"
+            [issues]="validation.issues()"
+            [fieldLabels]="fieldLabels()"
+            (selected)="onVariablePicked($event)"
+          />
+        }
+        @if (vex.mounted() && canUseVex()) {
+          @if (vex.draft(); as draft) {
             @for (key of [vexKind()]; track key) {
-              <div class="h-[32rem] lg:h-[calc(100vh-14rem)]">
+              <div class="h-[32rem] lg:h-[calc(100vh-14rem)]" [class.hidden]="sidePanel() !== 'vex'">
                 <app-vex-design-chat-panel
                   [kind]="key"
-                  [draft]="vexDraft()"
-                  [open]="true"
+                  [draft]="draft"
+                  [open]="sidePanel() === 'vex'"
                   [transport]="vexChat"
-                  [copy]="vexCopy"
+                  [copy]="vexCopy()"
                   [allowPhotos]="false"
                   (close)="sidePanel.set(null)"
+                  (previewDraft)="onVexPreview($event)"
                   (applyDraft)="onVexApply($event)"
                   (discardDraft)="onVexDiscard($event)"
                 />
@@ -812,7 +828,7 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   private readonly history = viewChild(TemplateHistoryDrawerComponent);
 
   protected readonly vexChat = inject(WhatsappTemplateDesignChatService);
-  protected readonly vexCopy = WHATSAPP_TEMPLATE_DESIGN_CHAT_COPY;
+  protected readonly vexPanel = viewChild(VexDesignChatPanelComponent);
 
   protected readonly backRoute = BACK_ROUTE;
   protected readonly onlyApprovedNotice = WA_ONLY_APPROVED_NOTICE;
@@ -1148,10 +1164,18 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     ...(this.canUseVex() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
   ]);
   protected readonly vexKind = computed(() => whatsappTemplateDesignKind(this.template()?.id));
-  /** New object on every form change so the panel always sees the latest draft. */
-  protected readonly vexDraft = computed<WaTemplateDraftDocument>(() => ({
-    design: this.design(),
-    variable_bindings: this.bindingsPayload(),
+  /** The bubble shows a pending Vex proposal before the person decides (D14). */
+  protected readonly vex = new TemplateVexSession<WaTemplateDraftDocument>({
+    read: () => ({ design: this.design(), variable_bindings: this.bindingsPayload() }),
+    load: (document) => this.applyDocument(document),
+  });
+  /** S9: whatever Vex proposes goes through Meta's approval again before it can be sent. */
+  protected readonly vexCopy = computed<VexDesignChatCopy>(() => ({
+    ...WHATSAPP_TEMPLATE_DESIGN_CHAT_COPY,
+    notice:
+      this.template()?.status && this.template()?.status !== 'DRAFT'
+        ? 'Esta plantilla deberá pasar de nuevo por la aprobación de Meta.'
+        : 'Esta plantilla deberá pasar por la aprobación de Meta antes de usarse en envíos.',
   }));
 
   constructor() {
@@ -1348,16 +1372,24 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   }
 
   protected onSidePanel(id: string | null): void {
-    if (id === 'vex' && !this.paywall.requireFeature('vex_editor')) return;
+    if (id === 'vex') {
+      if (!this.paywall.requireFeature('vex_editor')) return;
+      this.vex.mount();
+    }
     this.sidePanel.set(id);
   }
 
+  protected onVexPreview(event: VexDesignPreviewEvent<WaTemplateDraftDocument> | null): void {
+    this.vex.preview(event);
+  }
+
+  /** «Aplicar» keeps the proposal as the local draft; Guardar and «Enviar a Meta» stay with the person (D14). */
   protected onVexApply(event: VexDesignApplyEvent<WaTemplateDraftDocument>): void {
-    this.applyDocument(event.document);
+    this.vex.apply(event);
   }
 
   protected onVexDiscard(event: VexDesignDiscardEvent<WaTemplateDraftDocument>): void {
-    this.applyDocument(event.document);
+    this.vex.discard(event);
   }
 
   protected addButton(): void {

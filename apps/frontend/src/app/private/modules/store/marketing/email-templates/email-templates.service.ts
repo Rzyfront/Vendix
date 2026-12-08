@@ -2,6 +2,10 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../environments/environment';
 import {
+  templateSaveParams,
+  type TemplateSaveRequestOptions,
+} from '../../../../../shared/constants/templates-module.constant';
+import {
   ApiResponse,
   EmailTemplateDetail,
   EmailTemplatePayload,
@@ -29,10 +33,12 @@ export class EmailTemplatesService {
     );
   }
 
-  update(id: number, payload: Partial<EmailTemplatePayload>) {
+  /** `versionSource: 'vex'` when «Aplicar» a Vex proposal saves it (QUI-1199 D14). */
+  update(id: number, payload: Partial<EmailTemplatePayload>, options: TemplateSaveRequestOptions = {}) {
     return this.http.patch<ApiResponse<EmailTemplateDetail>>(
       `${this.apiUrl}/${id}`,
       payload,
+      { params: templateSaveParams(options) },
     );
   }
 

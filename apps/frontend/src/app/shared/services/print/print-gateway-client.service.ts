@@ -4,6 +4,10 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { environment } from '../../../../environments/environment';
 import {
+  templateSaveParams,
+  type TemplateSaveRequestOptions,
+} from '../../constants/templates-module.constant';
+import {
   PrintFormatType,
   StorePrintFormatSummary,
   StorePrintFormatDetail,
@@ -46,11 +50,13 @@ export class PrintGatewayClientService {
       template_id?: number | null;
       overrides?: Record<string, any>;
     },
+    options: TemplateSaveRequestOptions = {},
   ): Observable<StorePrintFormatDetail> {
     return this.http
       .put<{ success: boolean; data: StorePrintFormatDetail }>(
         `${this.baseUrl}/${formatType}`,
         dto,
+        { params: templateSaveParams(options) },
       )
       .pipe(map((res) => res.data));
   }
@@ -200,9 +206,12 @@ export class PrintGatewayClientService {
   updateLibraryTemplate(
     templateId: number,
     dto: { name?: string; description?: string; definition?: PrintFormatDefinition },
+    options: TemplateSaveRequestOptions = {},
   ): Observable<PrintTemplate> {
     return this.http
-      .patch<{ success: boolean; data: PrintTemplate }>(`${this.baseUrl}/library/${templateId}`, dto)
+      .patch<{ success: boolean; data: PrintTemplate }>(`${this.baseUrl}/library/${templateId}`, dto, {
+        params: templateSaveParams(options),
+      })
       .pipe(map((res) => res.data));
   }
 

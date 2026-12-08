@@ -1,9 +1,13 @@
-import { HttpErrorResponse } from '@angular/common/http';
+import { Component, input, output } from '@angular/core';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
 import { BehaviorSubject, of, throwError } from 'rxjs';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import type {
   PrintFormatDefinition,
   PrintLibraryTemplateDetail,
@@ -12,6 +16,7 @@ import type {
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
+import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
 import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawer.component';
@@ -75,6 +80,21 @@ function libraryTemplate(overrides: Partial<PrintLibraryTemplateDetail> = {}): P
   };
 }
 
+/** The shared Vex panel (P13) is covered by its own spec; here it only has to mount. */
+@Component({ selector: 'app-vex-design-chat-panel', standalone: true, template: '' })
+class FakeVexPanelComponent {
+  readonly kind = input('');
+  readonly draft = input<unknown>(null);
+  readonly open = input(false);
+  readonly transport = input<unknown>(null);
+  readonly copy = input<unknown>(null);
+  readonly allowPhotos = input(true);
+  readonly close = output<void>();
+  readonly previewDraft = output<unknown>();
+  readonly applyDraft = output<unknown>();
+  readonly discardDraft = output<unknown>();
+}
+
 const PREVIEW = { html: '<html><body><p>cotización</p></body></html>', width_mm: 216, is_roll: false, definition: {} };
 
 describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
@@ -87,6 +107,8 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
   let navigate: jasmine.Spy;
   let params: BehaviorSubject<ParamMap>;
   let permissions: string[];
+  let vexEnabled: boolean;
+  let requireFeature: jasmine.Spy;
 
   async function setup(route: Record<string, string>): Promise<void> {
     params = new BehaviorSubject(convertToParamMap(route));
@@ -114,12 +136,16 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     printer = jasmine.createSpyObj<DocumentPrintService>('DocumentPrintService', ['printGatewayHtml']);
     printer.printGatewayHtml.and.resolveTo();
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
+    requireFeature = jasmine.createSpy('requireFeature').and.returnValue(true);
     validate = jasmine.createSpy('validate').and.returnValue(of({ valid: true, issues: [] }));
 
     await TestBed.configureTestingModule({
       imports: [PrintTemplateEditorPage],
       providers: [
         provideRouter([]),
+        // The Vex transport is created with the page; no request leaves in these tests.
+        provideHttpClient(),
+        provideHttpClientTesting(),
         { provide: ActivatedRoute, useValue: { paramMap: params.asObservable() } },
         { provide: PrintGatewayClientService, useValue: client },
         { provide: TemplatesApiService, useValue: api },
@@ -129,12 +155,19 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
           provide: TemplateVariablesService,
           useValue: { validate, catalog: () => of({ channel: 'print', groups: [] }) },
         },
+        { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled } },
+        { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: AuthFacade,
           useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
         },
       ],
-    }).compileComponents();
+    })
+      .overrideComponent(PrintTemplateEditorPage, {
+        remove: { imports: [VexDesignChatPanelComponent] },
+        add: { imports: [FakeVexPanelComponent] },
+      })
+      .compileComponents();
 
     navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
     fixture = TestBed.createComponent(PrintTemplateEditorPage);
@@ -185,6 +218,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
 
   beforeEach(() => {
     permissions = ['store:templates:read', 'store:templates:manage'];
+    vexEnabled = true;
   });
 
   afterEach(() => fixture?.destroy());
@@ -217,6 +251,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(client.updateFormat).toHaveBeenCalledWith(
       'quotation',
       jasmine.objectContaining({ overrides: jasmine.objectContaining({ styles: { font_size_base_pt: 11 } }) }),
+      {},
     );
     expect(page().hasUnsavedChanges()).toBeFalse();
     expect(text()).not.toContain('Sin guardar');
@@ -248,9 +283,11 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     button('Guardar').click();
     await settle();
 
-    expect(client.updateLibraryTemplate).toHaveBeenCalledWith(7, {
-      definition: jasmine.objectContaining({ styles: { font_size_base_pt: 11 } }),
-    });
+    expect(client.updateLibraryTemplate).toHaveBeenCalledWith(
+      7,
+      { definition: jasmine.objectContaining({ styles: { font_size_base_pt: 11 } }) },
+      {},
+    );
     expect(client.updateFormat).not.toHaveBeenCalled();
     expect(page().hasUnsavedChanges()).toBeFalse();
   });
@@ -397,5 +434,92 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     fixture.destroy();
     expect(facade().draftDefinition()).toBeNull();
     expect(facade().selectedFormatDetail()).toBeNull();
+  });
+
+  describe('Diseñar con Vex (QUI-1199 P13)', () => {
+    /** What Vex proposes: the same format with a bigger base font. */
+    const proposal = () => ({
+      document: { definition: { ...definition(), styles: { font_size_base_pt: 13 } } as PrintFormatDefinition },
+      summary: 'Letra más grande',
+      touchedBlockId: null,
+    });
+    const vexPage = () => fixture.componentInstance as unknown as {
+      sidePanels(): { id: string }[];
+      sidePanel(): string | null;
+      onSidePanel(id: string | null): void;
+      onVexPreview(event: ReturnType<typeof proposal> | null): void;
+      onVexApply(event: ReturnType<typeof proposal>): Promise<void>;
+    };
+
+    it('aparece con Vex activo y permiso; abrirlo pasa por el plan y monta el panel', async () => {
+      await setup({ formatType: 'quotation' });
+      expect(vexPage().sidePanels().map((panel) => panel.id)).toEqual(['variables', 'vex']);
+      requireFeature.and.returnValue(false);
+      vexPage().onSidePanel('vex');
+      expect(vexPage().sidePanel()).toBeNull();
+      requireFeature.and.returnValue(true);
+      vexPage().onSidePanel('vex');
+      await settle();
+      expect(requireFeature).toHaveBeenCalledWith('vex_editor');
+      expect(root().querySelector('app-vex-design-chat-panel')).not.toBeNull();
+    });
+
+    it('no se ofrece sin Vex activo ni en una plantilla de Vendix de solo lectura', async () => {
+      vexEnabled = false;
+      await setup({ formatType: 'quotation' });
+      expect(vexPage().sidePanels().map((panel) => panel.id)).toEqual(['variables']);
+
+      fixture.destroy();
+      TestBed.resetTestingModule();
+      vexEnabled = true;
+      await setup({ id: '7' });
+      client.getLibraryTemplate.and.returnValue(of(libraryTemplate({ is_system: true, store_id: null, editable: false })));
+      params.next(convertToParamMap({ id: '7' }));
+      await settle();
+      expect(vexPage().sidePanels().map((panel) => panel.id)).toEqual(['variables']);
+    });
+
+    it('la propuesta se ve primero en el papel con la barra Aplicar/Descartar, y Descartar deja todo como estaba', async () => {
+      await setup({ formatType: 'quotation' });
+      vexPage().onVexPreview(proposal());
+      await settle();
+      expect(facade().draftDefinition()?.styles).toEqual(jasmine.objectContaining({ font_size_base_pt: 13 }));
+      const bar = root().querySelector('[data-testid="template-vex-proposal-bar"]');
+      expect(bar?.textContent).toContain('Letra más grande');
+      expect(bar?.textContent).toContain('Al aplicarla se guarda como una versión nueva.');
+
+      vexPage().onVexPreview(null);
+      await settle();
+      expect(facade().draftDefinition()).toEqual(definition());
+      expect(page().hasUnsavedChanges()).toBeFalse();
+      expect(root().querySelector('[data-testid="template-vex-proposal-bar"]')).toBeNull();
+      expect(client.updateFormat).not.toHaveBeenCalled();
+    });
+
+    it('Aplicar espera la revisión de variables y guarda como versión de Vex', async () => {
+      await setup({ formatType: 'quotation' });
+      vexPage().onVexPreview(proposal());
+      await settle();
+      await vexPage().onVexApply(proposal());
+      await settle();
+      expect(client.updateFormat).toHaveBeenCalledWith(
+        'quotation',
+        jasmine.objectContaining({ overrides: jasmine.objectContaining({ styles: { font_size_base_pt: 13 } }) }),
+        { versionSource: 'vex' },
+      );
+    });
+
+    it('si la propuesta deja una variable que no existe, Aplicar no guarda y explica por qué', async () => {
+      await setup({ formatType: 'quotation' });
+      validate.and.returnValue(
+        of({ valid: false, issues: [{ field: 'sections', key: 'store.nombre', message: 'No existe.' }] }),
+      );
+      vexPage().onVexPreview(proposal());
+      await vexPage().onVexApply(proposal());
+      expect(client.updateFormat).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Propuesta aplicada, pero aún no se puede guardar: Corrige la variable que no existe antes de guardar.',
+      );
+    });
   });
 });

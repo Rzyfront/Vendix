@@ -155,17 +155,20 @@ export const TEMPLATE_EDITOR_SAVE_ACTION = 'save';
             <section [class]="previewClass()" aria-label="Vista previa" data-testid="template-editor-preview">
               <ng-content select="[templateEditorPreview]" />
             </section>
-            @if (activeSidePanel(); as panel) {
+            @if (activeSidePanel() || keepSideMounted()) {
               <aside
-                class="flex min-h-0 flex-col gap-2 rounded-2xl border border-border bg-surface p-3 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)]"
-                [attr.aria-label]="panel.label"
+                class="min-h-0 flex-col gap-2 rounded-2xl border border-border bg-surface p-3 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)]"
+                [class.flex]="!!activeSidePanel()"
+                [class.hidden]="!activeSidePanel()"
+                [attr.aria-label]="activeSidePanel()?.label ?? null"
+                [attr.aria-hidden]="activeSidePanel() ? null : 'true'"
                 data-testid="template-editor-side"
               >
                 <div class="flex items-center justify-end">
                   <app-button
                     size="sm"
                     variant="ghost"
-                    [ariaLabel]="'Cerrar ' + panel.label"
+                    [ariaLabel]="'Cerrar ' + (activeSidePanel()?.label ?? 'panel')"
                     data-testid="template-editor-side-close"
                     (clicked)="sidePanel.set(null)"
                   >
@@ -203,6 +206,12 @@ export class TemplateEditorLayoutComponent {
   /** «Más» menu: Historial, Restaurar de fábrica, Duplicar… */
   readonly menuActions = input<TemplateCardAction[]>([]);
   readonly sidePanels = input<TemplateEditorSidePanel[]>([]);
+  /**
+   * Keep the side slot in the page while every panel is closed (hidden), so a
+   * panel with state (the Vex chat) survives closing it or switching to
+   * Vista previa on a phone.
+   */
+  readonly keepSideMounted = input(false);
 
   /** Open side panel id, or null. */
   readonly sidePanel = model<string | null>(null);

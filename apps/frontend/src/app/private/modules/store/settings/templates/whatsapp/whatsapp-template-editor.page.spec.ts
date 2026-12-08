@@ -42,6 +42,7 @@ class FakeVexPanelComponent {
   readonly copy = input<unknown>(null);
   readonly allowPhotos = input(true);
   readonly close = output<void>();
+  readonly previewDraft = output<unknown>();
   readonly applyDraft = output<unknown>();
   readonly discardDraft = output<unknown>();
 }
@@ -422,6 +423,38 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       });
       expect(page().bodyText()).toBe('Hola {{1}}, gracias.');
       expect(page().dirty()).toBeTrue();
+      expect(api.update).not.toHaveBeenCalled();
+      expect(api.submit).not.toHaveBeenCalled();
+    });
+
+    it('la propuesta de Vex se ve primero en la vista previa; Descartar devuelve el borrador sin cambios (P13)', async () => {
+      permissions = ['store:social_sales:manage'];
+      vexEnabled = true;
+      await setup();
+      const before = page().bodyText();
+      page().onVexPreview({
+        document: {
+          design: { ...row().design, body: { text: 'Hola {{1}}, te esperamos.', examples: ['Ana'] } },
+          variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
+        },
+        summary: 'Texto más cálido',
+        touchedBlockId: null,
+      });
+      await settle();
+      expect(page().bodyText()).toBe('Hola {{1}}, te esperamos.');
+      const bar = root().querySelector('[data-testid="template-vex-proposal-bar"]');
+      expect(bar?.textContent).toContain('Texto más cálido');
+      expect(bar?.textContent).toContain('Al aplicarla queda en tu borrador: guárdala y envíala a Meta para aprobarla.');
+      expect(page().vexCopy().notice).toBe(
+        'Esta plantilla deberá pasar por la aprobación de Meta antes de usarse en envíos.',
+      );
+
+      page().onVexPreview(null);
+      await settle();
+      expect(page().bodyText()).toBe(before);
+      expect(page().dirty()).toBeFalse();
+      expect(root().querySelector('[data-testid="template-vex-proposal-bar"]')).toBeNull();
+      expect(api.update).not.toHaveBeenCalled();
     });
 
     it('una dirección inválida y un error de carga se muestran con Reintentar', async () => {

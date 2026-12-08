@@ -17,6 +17,7 @@ import {
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
 import { PrintAnnexValidatorService } from './print-annex-validator.service';
 import { preparePosSaleTicketDraft } from './section-field-catalog';
 import {
@@ -387,7 +388,8 @@ export class PrintFormatsFacade {
    * library template (`PATCH library/:id`, whole definition). Both leave a
    * version (D41) and validate again in the backend.
    */
-  async saveCurrentFormat(): Promise<boolean> {
+  /** `versionSource: 'vex'` when «Aplicar» a Vex proposal saves it (QUI-1199 D14). */
+  async saveCurrentFormat(options: TemplateSaveRequestOptions = {}): Promise<boolean> {
     const detail = this.selectedFormatDetail();
     const template = this.editingTemplate();
     const draft = this.draftDefinition();
@@ -403,18 +405,22 @@ export class PrintFormatsFacade {
     try {
       if (template) {
         const updated = await firstValueFrom(
-          this.client.updateLibraryTemplate(template.id, { definition: draft }),
+          this.client.updateLibraryTemplate(template.id, { definition: draft }, options),
         );
         this.editingTemplate.set({ ...template, ...updated, definition: draft });
         this.toast.success('Plantilla de impresión guardada.');
       } else if (detail) {
         const updated = await firstValueFrom(
-          this.client.updateFormat(detail.format_type, {
-            is_active: detail.is_active,
-            gateway_enabled: detail.gateway_enabled,
-            template_id: detail.template_id,
-            overrides: draft,
-          }),
+          this.client.updateFormat(
+            detail.format_type,
+            {
+              is_active: detail.is_active,
+              gateway_enabled: detail.gateway_enabled,
+              template_id: detail.template_id,
+              overrides: draft,
+            },
+            options,
+          ),
         );
         this.selectedFormatDetail.set(updated);
         this.toast.success('Formato de impresión guardado exitosamente.');

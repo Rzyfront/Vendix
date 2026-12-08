@@ -17,7 +17,9 @@ import type {
 } from '../../../marketing/email-templates/email-templates.interface';
 import { EmailTemplatesService } from '../../../marketing/email-templates/email-templates.service';
 import { EMAIL_BASE_TEMPLATES } from '../../../marketing/email-templates/utils/email-base-templates';
-import { VexEmailChatPanelComponent } from '../../../marketing/email-templates/vex/vex-email-chat-panel.component';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
 import { TemplateVariableTargetRegistry } from '../shared/template-variable-target';
 import { TemplateVariablesService } from '../shared/template-variables.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
@@ -66,14 +68,19 @@ class FakeDesignerComponent {
   refresh(): void {}
 }
 
-@Component({ selector: 'app-vex-email-chat-panel', standalone: true, template: '' })
+/** The shared Vex panel (P13) is covered by its own spec; here it only has to mount. */
+@Component({ selector: 'app-vex-design-chat-panel', standalone: true, template: '' })
 class FakeVexPanelComponent {
-  readonly templateId = input<number | 'new' | null>(null);
-  readonly draft = input<{ subject: string; mjml: string }>({ subject: '', mjml: '' });
+  readonly kind = input('');
+  readonly draft = input<unknown>(null);
   readonly open = input(false);
-  readonly applyDraft = output<{ subject: string; mjml: string; summary: string }>();
-  readonly discardDraft = output<{ subject: string; mjml: string }>();
+  readonly transport = input<unknown>(null);
+  readonly copy = input<unknown>(null);
+  readonly allowPhotos = input(true);
   readonly close = output<void>();
+  readonly previewDraft = output<unknown>();
+  readonly applyDraft = output<unknown>();
+  readonly discardDraft = output<unknown>();
 }
 
 const MJML = '<mjml><mj-body></mj-body></mjml>';
@@ -109,6 +116,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   let navigate: jasmine.Spy;
   let params: BehaviorSubject<ParamMap>;
   let permissions: string[];
+  let vexEnabled: boolean;
+  let requireFeature: jasmine.Spy;
 
   // Protected members are read through this view, as the old editor spec did.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -156,6 +165,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     dialog.confirm.and.resolveTo(true);
+    requireFeature = jasmine.createSpy('requireFeature').and.returnValue(true);
     validate = jasmine.createSpy('validate').and.returnValue(of({ valid: true, issues: [] }));
 
     await TestBed.configureTestingModule({
@@ -174,6 +184,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
           provide: TemplateVariablesService,
           useValue: { validate, catalog: () => of({ channel: 'email', groups: [] }) },
         },
+        { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled } },
+        { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: AuthFacade,
           useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
@@ -181,7 +193,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       ],
     })
       .overrideComponent(EmailTemplateEditorPage, {
-        remove: { imports: [VexEmailChatPanelComponent] },
+        remove: { imports: [VexDesignChatPanelComponent] },
         add: { imports: [FakeVexPanelComponent] },
       })
       .overrideComponent(EmailTemplateEditorPage, {
@@ -199,6 +211,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
 
   beforeEach(() => {
     permissions = ['store:templates:read', 'store:templates:manage'];
+    vexEnabled = true;
   });
 
   afterEach(() => fixture?.destroy());
@@ -290,7 +303,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       preheader: 'Solo hasta el domingo',
       body_html: '<p>nuevo</p>',
       design_json: { mjml: '<mjml>x</mjml>' },
-    });
+    }, {});
     expect(page().hasUnsavedChanges()).toBeFalse();
     expect(toast.success).toHaveBeenCalledWith('Plantilla guardada.');
   });
@@ -391,14 +404,85 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(page().subject()).toBe('Hola{{customer.first_name}}');
   });
 
-  it('Vex aplica y descarta sobre el diseñador y el asunto', async () => {
-    await setup();
-    page().onVexApply({ subject: 'Nuevo asunto', mjml: '<mjml>vex</mjml>', summary: 's' });
-    expect(FakeDesignerComponent.last?.loaded).toEqual(['<mjml>vex</mjml>']);
-    expect(page().subject()).toBe('Nuevo asunto');
-    page().onVexDiscard({ subject: 'Hola', mjml: '<mjml>previo</mjml>' });
-    expect(FakeDesignerComponent.last?.loaded).toEqual(['<mjml>vex</mjml>', '<mjml>previo</mjml>']);
-    expect(page().subject()).toBe('Hola');
+  describe('Diseñar con Vex (QUI-1199 P13)', () => {
+    const proposal = (subject: string, mjml: string) => ({
+      document: { subject, mjml },
+      summary: 'Colores de la marca',
+      touchedBlockId: null,
+    });
+
+    it('aparece con Vex activo y permiso; abrirlo pasa por el plan y monta el panel', async () => {
+      await setup();
+      expect(page().sidePanels().map((panel: { id: string }) => panel.id)).toEqual(['variables', 'vex']);
+      requireFeature.and.returnValue(false);
+      page().onSidePanel('vex');
+      expect(page().sidePanel()).toBeNull();
+      requireFeature.and.returnValue(true);
+      page().onSidePanel('vex');
+      await settle();
+      expect(requireFeature).toHaveBeenCalledWith('vex_editor');
+      expect(root().querySelector('app-vex-design-chat-panel')).not.toBeNull();
+    });
+
+    it('sin Vex activo en la tienda no se ofrece', async () => {
+      vexEnabled = false;
+      await setup();
+      expect(page().sidePanels().map((panel: { id: string }) => panel.id)).toEqual(['variables']);
+    });
+
+    it('la propuesta se ve primero en el diseñador con la barra Aplicar/Descartar, y Descartar deja todo como estaba', async () => {
+      await setup();
+      page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      await settle();
+      expect(FakeDesignerComponent.last?.loaded).toEqual(['<mjml>vex</mjml>']);
+      expect(page().subject()).toBe('Nuevo asunto');
+      expect(byTestId('template-vex-proposal-bar')?.textContent).toContain('Colores de la marca');
+      expect(byTestId('template-vex-proposal-hint')?.textContent).toContain(
+        'Al aplicarla se guarda como una versión nueva.',
+      );
+
+      page().onVexPreview(null);
+      await settle();
+      expect(FakeDesignerComponent.last?.loaded).toEqual(['<mjml>vex</mjml>', MJML]);
+      expect(page().subject()).toBe('Hola');
+      expect(page().dirty()).toBeFalse();
+      expect(byTestId('template-vex-proposal-bar')).toBeNull();
+      expect(service.update).not.toHaveBeenCalled();
+    });
+
+    it('Aplicar en una plantilla guardada la guarda como versión de Vex', async () => {
+      await setup();
+      page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      await page().onVexApply(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      await settle();
+      expect(service.update).toHaveBeenCalledWith(
+        5,
+        jasmine.objectContaining({ subject: 'Nuevo asunto' }),
+        { versionSource: 'vex' },
+      );
+      expect(page().vex.proposal()).toBeNull();
+    });
+
+    it('Aplicar en una plantilla nueva no guarda y pide guardarla', async () => {
+      await setup({});
+      byTestId('base-promotion')!.click();
+      await settle();
+      await settle();
+      expect(page().vexApplyHint()).not.toBe('Al aplicarla se guarda como una versión nueva.');
+      await page().onVexApply(proposal('Bienvenida', '<mjml>vex</mjml>'));
+      expect(service.update).not.toHaveBeenCalled();
+      expect(service.create).not.toHaveBeenCalled();
+      expect(toast.info).toHaveBeenCalledWith('Propuesta aplicada. Guarda la plantilla para conservarla.');
+    });
+
+    it('revertir un cambio aplicado devuelve el diseño anterior sin guardar', async () => {
+      await setup();
+      page().onVexDiscard({ document: { subject: 'Hola', mjml: '<mjml>previo</mjml>' }, touchedBlockId: null });
+      expect(FakeDesignerComponent.last?.loaded).toEqual(['<mjml>previo</mjml>']);
+      expect(page().subject()).toBe('Hola');
+      expect(page().dirty()).toBeTrue();
+      expect(service.update).not.toHaveBeenCalled();
+    });
   });
 
   it('«Más» ofrece historial, punto de partida, duplicar y restaurar de fábrica; duplicar abre la copia', async () => {

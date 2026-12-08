@@ -19,6 +19,15 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
 import { printTemplateEditorUrl, templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import {
+  VexDesignChatPanelComponent,
+  type VexDesignApplyEvent,
+  type VexDesignDiscardEvent,
+  type VexDesignPreviewEvent,
+} from '../../../apps/page-builder/vex-design-chat-panel.component';
+import type { PrintTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
 import type {
   CanvasRegion,
   PrintAnnexValidationRule,
@@ -56,7 +65,13 @@ import type { TemplateCardAction } from '../shared/template-card.component';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import { injectCanManageTemplates } from '../shared/templates-ui';
 import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
+import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
+import { TemplateVexSession } from '../shared/template-vex-session';
 import { PrintPaperPreviewComponent } from './print-paper-preview.component';
+import {
+  PRINT_TEMPLATE_DESIGN_CHAT_COPY,
+  PrintTemplateDesignChatService,
+} from './print-template-design-chat.service';
 
 type EditTab = 'blocks' | 'columns' | 'design';
 
@@ -72,7 +87,8 @@ const EDIT_TABS: ReadonlyArray<{ id: EditTab; label: string; icon: string }> = [
   { id: 'design', label: 'Diseño', icon: 'sliders' },
 ];
 
-const SIDE_PANELS: TemplateEditorSidePanel[] = [{ id: 'variables', label: 'Variables', icon: 'tags' }];
+const VARIABLES_PANEL: TemplateEditorSidePanel = { id: 'variables', label: 'Variables', icon: 'tags' };
+const VEX_PANEL: TemplateEditorSidePanel = { id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' };
 
 const BACK_ROUTE = templatesUrl('print');
 
@@ -86,6 +102,10 @@ const BACK_ROUTE = templatesUrl('print');
  * columns and properties). The paper is the backend render
  * (`PrintPaperPreviewComponent`), so «Prueba de impresión» and «Descargar
  * PDF» send that same HTML to the browser dialog (D13).
+ *
+ * «Diseñar con Vex» (S9, P13): the shared chat panel; a proposal shows first
+ * on the paper with «Aplicar» / «Descartar», and «Aplicar» saves it as a
+ * version whose source is Vex (D14).
  */
 @Component({
   selector: 'app-print-template-editor-page',
@@ -103,6 +123,8 @@ const BACK_ROUTE = templatesUrl('print');
     TemplateHistoryDrawerComponent,
     TemplateSampleDataPickerComponent,
     TemplateVariablesPanelComponent,
+    TemplateVexProposalBarComponent,
+    VexDesignChatPanelComponent,
   ],
   providers: [TemplateVariableTargetRegistry],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -121,8 +143,10 @@ const BACK_ROUTE = templatesUrl('print');
       [error]="error()"
       [actions]="headerActions()"
       [menuActions]="menuActions()"
-      [sidePanels]="sidePanels"
-      [(sidePanel)]="sidePanel"
+      [sidePanels]="sidePanels()"
+      [sidePanel]="sidePanel()"
+      (sidePanelChange)="onSidePanel($event)"
+      [keepSideMounted]="vex.mounted()"
       [(mobileView)]="mobileView"
       (save)="save()"
       (actionClicked)="onAction($event)"
@@ -232,11 +256,20 @@ const BACK_ROUTE = templatesUrl('print');
       </div>
 
       <div templateEditorPreview>
+        @if (vex.proposal(); as summary) {
+          <app-template-vex-proposal-bar
+            [summary]="summary"
+            [busy]="vexPanel()?.streaming() ?? false"
+            applyHint="Al aplicarla se guarda como una versión nueva."
+            (apply)="vexPanel()?.applyPendingProposal()"
+            (discard)="vexPanel()?.discardPendingProposal()"
+          />
+        }
         <app-print-paper-preview (blockSelected)="onBlockSelected()" />
       </div>
 
-      <div templateEditorSide>
-        @if (facade.editorFormatType(); as formatType) {
+      <div templateEditorSide class="h-full">
+        @if (sidePanel() === 'variables' && facade.editorFormatType(); as formatType) {
           <app-template-variables-panel
             channel="print"
             [formatType]="formatType"
@@ -244,6 +277,26 @@ const BACK_ROUTE = templatesUrl('print');
             [fieldLabels]="fieldLabels()"
             (issueSelected)="onIssueSelected($event)"
           />
+        }
+        @if (vex.mounted() && vexKind(); as kind) {
+          @if (vex.draft(); as draft) {
+            @for (key of [kind]; track key) {
+              <div class="h-[32rem] lg:h-[calc(100vh-14rem)]" [class.hidden]="sidePanel() !== 'vex'">
+                <app-vex-design-chat-panel
+                  [kind]="key"
+                  [draft]="draft"
+                  [open]="sidePanel() === 'vex'"
+                  [transport]="vexChat"
+                  [copy]="vexCopy"
+                  [allowPhotos]="false"
+                  (close)="sidePanel.set(null)"
+                  (previewDraft)="onVexPreview($event)"
+                  (applyDraft)="onVexApply($event)"
+                  (discardDraft)="onVexDiscard($event)"
+                />
+              </div>
+            }
+          }
         }
       </div>
     </app-template-editor-layout>
@@ -279,10 +332,13 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   private readonly variables = inject(TemplateVariablesService);
   private readonly printService = inject(DocumentPrintService);
   private readonly toast = inject(ToastService);
+  private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly paywall = inject(PlanPaywallService);
+  protected readonly vexChat = inject(PrintTemplateDesignChatService);
+  protected readonly vexCopy = PRINT_TEMPLATE_DESIGN_CHAT_COPY;
 
   protected readonly backRoute = BACK_ROUTE;
   protected readonly editTabs = EDIT_TABS;
-  protected readonly sidePanels = SIDE_PANELS;
 
   protected readonly canManage = injectCanManageTemplates('print');
 
@@ -295,6 +351,16 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   private readonly duplicating = signal(false);
 
   private readonly history = viewChild(TemplateHistoryDrawerComponent);
+  protected readonly vexPanel = viewChild(VexDesignChatPanelComponent);
+
+  /** The paper shows a pending Vex proposal before the person decides (D14). */
+  protected readonly vex = new TemplateVexSession<PrintTemplateDraftDocument>({
+    read: () => {
+      const definition = this.facade.draftDefinition();
+      return definition ? { definition } : null;
+    },
+    load: (document) => this.facade.updateDraftDefinition(() => document.definition),
+  });
 
   protected readonly target = toSignal(
     this.route.paramMap.pipe(map((params): EditorTarget => editorTarget(params.get('formatType'), params.get('id')))),
@@ -411,6 +477,16 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   protected readonly annex = computed(() => this.facade.annexValidation());
 
+  /** Vex designs only for whoever can save this template, with Vex on in the store (S9). */
+  protected readonly canUseVex = computed(() => this.settingsFacade.vexEnabled() && this.canEdit());
+
+  protected readonly sidePanels = computed<TemplateEditorSidePanel[]>(() =>
+    this.canUseVex() ? [VARIABLES_PANEL, VEX_PANEL] : [VARIABLES_PANEL],
+  );
+
+  /** Thread scope of the chat: the format type (a library template uses its format, D78). */
+  protected readonly vexKind = computed(() => this.facade.editorFormatType());
+
   private readonly regions = computed<CanvasRegion[]>(() => {
     const draft = this.facade.draftDefinition();
     return draft ? definitionToRegions(draft) : [];
@@ -521,6 +597,37 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
         return;
       }
     }
+  }
+
+  /** Opening «Diseñar con Vex» checks the plan switch first (paywall when it is off). */
+  protected onSidePanel(id: string | null): void {
+    if (id === 'vex') {
+      if (!this.paywall.requireFeature('vex_editor')) return;
+      this.vex.mount();
+    }
+    this.sidePanel.set(id);
+  }
+
+  protected onVexPreview(event: VexDesignPreviewEvent<PrintTemplateDraftDocument> | null): void {
+    this.vex.preview(event);
+  }
+
+  /** «Aplicar»: the paper keeps the proposal and it is saved as a Vex version (D14). */
+  protected async onVexApply(event: VexDesignApplyEvent<PrintTemplateDraftDocument>): Promise<void> {
+    this.vex.apply(event);
+    if (!this.canEdit()) return;
+    // The proposal changed the texts: wait for their variable check, as Guardar does.
+    await this.validation.settled();
+    if (!this.canSave()) {
+      this.toast.warning(`Propuesta aplicada, pero aún no se puede guardar: ${this.saveBlockedReason()}`);
+      return;
+    }
+    await this.facade.saveCurrentFormat({ versionSource: 'vex' });
+  }
+
+  /** An applied change reverted: the previous design goes back to the editor, unsaved. */
+  protected onVexDiscard(event: VexDesignDiscardEvent<PrintTemplateDraftDocument>): void {
+    this.vex.discard(event);
   }
 
   protected onSampleData(value: TemplateSampleData): void {

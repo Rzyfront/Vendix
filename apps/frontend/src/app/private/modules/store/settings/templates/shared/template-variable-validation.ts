@@ -1,6 +1,6 @@
 import { DestroyRef, computed, inject, signal, type Signal } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
-import { catchError, debounceTime, distinctUntilChanged, map, of, switchMap, tap } from 'rxjs';
+import { catchError, debounceTime, distinctUntilChanged, filter, firstValueFrom, map, of, switchMap, tap } from 'rxjs';
 import type {
   TemplateVariableIssue,
   TemplateVariableValidationRequest,
@@ -23,6 +23,8 @@ export interface TemplateVariableValidationState {
   blocksSave: Signal<boolean>;
   /** Why Guardar is disabled, ready for a tooltip; empty when it is not. */
   saveBlockedReason: Signal<string>;
+  /** Resolves with the status once the pending check (if any) answers. */
+  settled: () => Promise<TemplateVariableValidationStatus>;
 }
 
 export const TEMPLATE_VARIABLE_VALIDATION_DEBOUNCE_MS = 400;
@@ -75,6 +77,7 @@ export function injectTemplateVariableValidation(
       status.set(!result.ok ? 'unavailable' : result.issues.length ? 'invalid' : 'valid');
     });
   destroyRef.onDestroy(() => subscription.unsubscribe());
+  const status$ = toObservable(status);
 
   const blocksSave = computed(() => status() === 'checking' || status() === 'invalid');
   const saveBlockedReason = computed(() => {
@@ -91,5 +94,9 @@ export function injectTemplateVariableValidation(
     issues: issues.asReadonly(),
     blocksSave,
     saveBlockedReason,
+    settled: () =>
+      status() === 'checking'
+        ? firstValueFrom(status$.pipe(filter((value) => value !== 'checking')))
+        : Promise.resolve(status()),
   };
 }

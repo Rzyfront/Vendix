@@ -66,3 +66,16 @@ export const TEMPLATES_MANAGE_PERMISSIONS: Readonly<Record<TemplatesChannel, rea
 export const TEMPLATES_ANY_READ_PERMISSION: readonly string[] = [
   ...new Set(TEMPLATES_CHANNELS.flatMap((channel) => TEMPLATES_READ_PERMISSIONS[channel])),
 ];
+
+/**
+ * QUI-1199 (D14) · Origin of a template save. `vex`: «Aplicar» a Vex
+ * proposal, kept in the history as «Diseñada con Vex».
+ */
+export interface TemplateSaveRequestOptions {
+  versionSource?: 'vex';
+}
+
+/** Query of a template save (`?version_source=vex`); empty for a manual save. */
+export function templateSaveParams(options: TemplateSaveRequestOptions = {}): Record<string, string> {
+  return options.versionSource ? { version_source: options.versionSource } : {};
+}

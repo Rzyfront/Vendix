@@ -14,12 +14,19 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { Subscription, firstValueFrom } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
 
 import { VexiRealtimeService } from '../../../../../core/services/vexi-realtime.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { PLAN_CATALOG_ROUTE } from '../../../../../core/services/menu-filter.service';
+import {
+  SubscriptionAccessService,
+  type AiPoolStatusView,
+} from '../../../../../core/services/subscription-access.service';
+import { AiTopupModalComponent } from '../../subscription/components/ai-topup/ai-topup-modal.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { VexPanelPresenceService } from '../../../../../shared/components/vex-floating-avatar/vex-panel-presence.service';
@@ -43,6 +50,18 @@ import {
 
 /** Prefijo de los turnos de audio de este chat en el pipeline de voz compartido. */
 const DESIGN_TURN_PREFIX = 'vex-design-msg:';
+
+/** Code of the 429 the backend sends when the store's AI pool is exhausted. */
+export const AI_POOL_EXHAUSTED_CODE = 'AI_POOL_001';
+
+/** Compact reading of the store's AI pool for the panel header. */
+export interface VexDesignAiBalance {
+  /** Percent used of the most consumed window (5 h, week or month). */
+  percent: number;
+  level: 'ok' | 'warning' | 'paused';
+  /** The plan is full and a paid top-up keeps the AI on. */
+  onTopup: boolean;
+}
 
 /** QUI-1091: propuesta de logo de la tienda en línea (cambio sensible, se confirma aparte). */
 export interface VexDesignStoreLogoProposal {
@@ -92,6 +111,17 @@ export interface VexDesignDiscardEvent<T extends VexDesignDocument = AppPageDocu
 }
 
 /**
+ * QUI-1199 (S9, D14): the latest pending proposal, so the host shows it in its
+ * own preview before the person decides. `null` once it is applied,
+ * discarded or out of date.
+ */
+export interface VexDesignPreviewEvent<T extends VexDesignDocument = AppPageDocument> {
+  document: T;
+  summary: string;
+  touchedBlockId: string | null;
+}
+
+/**
  * Texts a host can swap so the same panel talks about something else than an
  * app page (QUI-1132: WhatsApp templates). Everything is optional: without it
  * the panel keeps the Apps copy.
@@ -104,6 +134,11 @@ export interface VexDesignChatCopy {
   placeholder?: string;
   /** Step label per tool name while Vex works. */
   toolLabels?: Readonly<Record<string, string>>;
+  /**
+   * Fixed note under the header: what «Aplicar» does in this editor (QUI-1199
+   * D14: saves a version) or a channel rule (WhatsApp: Meta approval again).
+   */
+  notice?: string;
 }
 
 const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
@@ -145,7 +180,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
 @Component({
   selector: 'app-vex-design-chat-panel',
   standalone: true,
-  imports: [IconComponent, ButtonComponent],
+  imports: [IconComponent, ButtonComponent, AiTopupModalComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(keydown.escape)': 'onEscape($event)',
@@ -200,6 +235,49 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
         </div>
       </header>
 
+      <!-- Cupo de IA de la tienda (el mismo pool de todas las funciones de IA) -->
+      @if (aiBalance(); as balance) {
+        <div
+          class="flex items-center gap-2 border-b border-[var(--color-border)] px-3 py-1.5 text-[11px] text-[var(--color-text-secondary)]"
+          data-testid="vex-design-ai-balance"
+          [attr.data-level]="balance.level"
+        >
+          <app-icon name="gauge" [size]="12" />
+          <span class="shrink-0">Cupo de IA</span>
+          @if (balance.onTopup) {
+            <span class="truncate font-medium text-[var(--color-text-primary)]">Usando tu recarga</span>
+          } @else {
+            <div
+              class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--color-border)]"
+              role="progressbar"
+              aria-label="Cupo de IA usado"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              [attr.aria-valuenow]="balance.percent"
+            >
+              <div
+                class="h-full rounded-full transition-all"
+                [class.bg-[var(--color-primary)]]="balance.level === 'ok'"
+                [class.bg-[var(--color-warning)]]="balance.level === 'warning'"
+                [class.bg-[var(--color-error)]]="balance.level === 'paused'"
+                [style.width.%]="balance.percent"
+              ></div>
+            </div>
+            <span class="shrink-0 tabular-nums">{{ balance.percent }} % usado</span>
+          }
+        </div>
+      }
+
+      @if (copy()?.notice; as notice) {
+        <p
+          class="flex items-start gap-1.5 border-b border-[var(--color-border)] px-3 py-2 text-[11px] text-[var(--color-text-secondary)]"
+          data-testid="vex-design-notice"
+        >
+          <app-icon name="info" [size]="12" class="mt-0.5 shrink-0" />
+          <span>{{ notice }}</span>
+        </p>
+      }
+
       <!-- Historial / estado vacío -->
       <div
         #messagesContainer
@@ -222,7 +300,8 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
               @for (suggestion of suggestions(); track suggestion) {
                 <button
                   type="button"
-                  class="block w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-left text-xs text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-primary)]"
+                  class="block w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-left text-xs text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                  [disabled]="composerLocked()"
                   (click)="sendPrompt(suggestion)"
                   data-testid="vex-design-suggestion"
                 >
@@ -413,6 +492,41 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
         }
       </div>
 
+      <!-- Sin saldo de IA: Vex se detiene, el editor manual sigue (QUI-1199 S9) -->
+      @if (noBalance(); as message) {
+        <div
+          class="mx-3 mb-2 rounded-lg border border-[var(--color-error)] bg-[var(--color-background)] p-2.5 text-xs text-[var(--color-text-primary)]"
+          role="alert"
+          data-testid="vex-design-no-balance"
+        >
+          <p class="flex items-start gap-1.5 font-semibold">
+            <app-icon name="alert-circle" [size]="14" class="mt-0.5 shrink-0 text-[var(--color-error)]" />
+            <span>{{ message }}</span>
+          </p>
+          <p class="mt-1 text-[var(--color-text-secondary)]">
+            Puedes seguir editando a mano mientras tanto.
+          </p>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <app-button variant="ai" size="sm" data-testid="vex-design-upgrade" (clicked)="upgradePlan()">
+              <app-icon slot="icon" name="arrow-up-circle" [size]="13" />
+              Mejorar plan
+            </app-button>
+            @if (canTopup()) {
+              <app-button variant="outline" size="sm" data-testid="vex-design-topup" (clicked)="topupOpen.set(true)">
+                <app-icon slot="icon" name="plus-circle" [size]="13" />
+                Recargar tokens
+              </app-button>
+            }
+            @if (lastPrompt()) {
+              <app-button variant="ghost" size="sm" data-testid="vex-design-no-balance-retry" (clicked)="retryWithoutBalance()">
+                <app-icon slot="icon" name="refresh-cw" [size]="13" />
+                Reintentar
+              </app-button>
+            }
+          </div>
+        </div>
+      }
+
       <!-- Barra de error -->
       @if (errorMessage(); as error) {
         <div
@@ -542,7 +656,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
             [attr.placeholder]="copy()?.placeholder ?? 'Ej: Pon la portada con la foto de la galería y fondo oscuro…'"
             class="min-h-[2.5rem] flex-1 resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1.5 text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-secondary)] focus:border-[var(--color-primary)] focus:outline-none"
             [value]="promptText()"
-            [disabled]="busy()"
+            [disabled]="composerLocked()"
             (input)="promptText.set($any($event.target).value)"
             (keydown)="onTextareaKeydown($event)"
             data-testid="vex-design-input"
@@ -582,7 +696,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
             type="submit"
             variant="ai"
             size="sm"
-            [disabled]="busy() || (!promptText().trim() && !photos().length)"
+            [disabled]="composerLocked() || (!promptText().trim() && !photos().length)"
             [loading]="streaming()"
             aria-label="Enviar a Vex"
             data-testid="vex-design-send"
@@ -592,6 +706,10 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
         </div>
       </form>
     </aside>
+
+    @if (topupOpen()) {
+      <app-ai-topup-modal [(isOpen)]="topupOpen" (purchased)="onTopupPurchased()" />
+    }
   `,
 })
 export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDocument> {
@@ -602,6 +720,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   private readonly injector = inject(Injector);
   private readonly vexPresence = inject(VexPanelPresenceService);
   readonly pipeline = inject(VexiVoicePipelineService);
+  private readonly router = inject(Router);
 
   /** Page kind for Apps; opaque for another transport (WhatsApp templates: `new` or the id). */
   readonly kind = input.required<DesignChatAppKind | (string & {})>();
@@ -617,6 +736,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   readonly close = output<void>();
   readonly applyDraft = output<VexDesignApplyEvent<T>>();
   readonly discardDraft = output<VexDesignDiscardEvent<T>>();
+  readonly previewDraft = output<VexDesignPreviewEvent<T> | null>();
 
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
   private readonly messagesContainer = viewChild<ElementRef<HTMLElement>>('messagesContainer');
@@ -641,6 +761,31 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
 
   /** El panel no admite otra acción mientras Vex responde o se suben fotos. */
   readonly busy = computed(() => this.streaming() || this.uploading());
+
+  // --- Cupo de IA (QUI-1199 S9, D15) ---
+  /** `ai_pool` of `GET store/subscriptions/usage`: the same pool every AI use spends. */
+  readonly aiPool = signal<AiPoolStatusView | null>(null);
+  /** Message of the «sin saldo» state; `null` while Vex can answer. */
+  readonly noBalance = signal<string | null>(null);
+  readonly topupOpen = signal(false);
+  private poolRequest = 0;
+
+  readonly aiBalance = computed<VexDesignAiBalance | null>(() => {
+    const pool = this.aiPool();
+    if (!pool?.tier || !pool.windows.length) return null;
+    const top = pool.windows.reduce((max, w) => (w.percent > max.percent ? w : max));
+    return {
+      percent: Math.min(100, Math.max(0, Math.round(top.percent))),
+      level: pool.level,
+      onTopup: pool.source === 'topup',
+    };
+  });
+
+  /** A plan with AI can buy a top-up (same rule as the pool meter). */
+  readonly canTopup = computed(() => (this.aiPool()?.windows ?? []).some((w) => w.tokens_cap > 0));
+
+  /** Without balance only the input to Vex stops; the editor keeps working. */
+  readonly composerLocked = computed(() => this.busy() || this.noBalance() !== null);
 
   // --- Voz (S6) ---
   /** Mismo consentimiento que el Vex principal: sin capacidad de voz no hay micrófono. */
@@ -710,6 +855,26 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     );
   }
 
+  /** The proposal the person can still apply: the latest pending one, on the same draft. */
+  readonly pendingProposalMessage = computed<VexDesignChatMessage | null>(() => {
+    const id = this.latestActiveProposalMessageId();
+    const msg = id ? (this.messages().find((m) => m.id === id) ?? null) : null;
+    return msg && this.canApplyProposal(msg) ? msg : null;
+  });
+  private lastPreviewDocument: VexDesignDocument | null = null;
+
+  /** «Aplicar» from the host's preview bar: the same as the proposal's own button. */
+  applyPendingProposal(): void {
+    const msg = this.pendingProposalMessage();
+    if (msg && !this.streaming()) this.applyProposal(msg.id);
+  }
+
+  /** «Descartar» from the host's preview bar. */
+  discardPendingProposal(): void {
+    const msg = this.pendingProposalMessage();
+    if (msg && !this.streaming()) this.discardProposal(msg.id);
+  }
+
   canDiscardProposal(msg: VexDesignChatMessage): boolean {
     const proposal = msg.proposal;
     if (!proposal || proposal.status === 'discarded') return false;
@@ -741,6 +906,33 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
       const err = this.pipeline.errorMessage();
       // Errores de otras superficies (Vex principal, Vexi) no se muestran aquí.
       if (err && untracked(() => this.voiceInUse)) this.voiceNotice.set(err);
+    });
+
+    // La propuesta pendiente viaja al editor para verse en su vista previa
+    // (también mientras Vex la va armando); `null` cuando ya no se puede aplicar.
+    effect(() => {
+      const msg = this.pendingProposalMessage();
+      const proposal = msg?.proposal ?? null;
+      const document = proposal?.document ?? null;
+      if (document === this.lastPreviewDocument) return;
+      this.lastPreviewDocument = document;
+      untracked(() =>
+        this.previewDraft.emit(
+          proposal
+            ? {
+                document: cloneDesignDocument(proposal.document) as T,
+                summary: proposal.summary,
+                touchedBlockId: proposal.touchedBlockId,
+              }
+            : null,
+        ),
+      );
+    });
+
+    // Al abrir el panel se lee el cupo de IA de la tienda.
+    effect(() => {
+      if (!this.open()) return;
+      untracked(() => void this.refreshAiPool());
     });
 
     // Mientras el panel está abierto, el botón flotante de Vex se oculta.
@@ -923,6 +1115,10 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
           }
           if (chunk.type === 'error') {
             const errText = chunk.error || 'Vex no pudo completar el cambio.';
+            if (chunk.code === AI_POOL_EXHAUSTED_CODE) {
+              this.finishWithoutBalance(assistantMsgId, errText);
+              return;
+            }
             this.finishWithError(assistantMsgId, errText);
             return;
           }
@@ -931,10 +1127,15 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
           }
         },
         error: (err) => {
+          const parsed = parseApiError(err);
           const message =
-            parseApiError(err).userMessage ||
+            parsed.userMessage ||
             (err instanceof Error ? err.message : null) ||
             'No se pudo comunicar con Vex.';
+          if (parsed.errorCode === AI_POOL_EXHAUSTED_CODE) {
+            this.finishWithoutBalance(assistantMsgId, message);
+            return;
+          }
           this.finishWithError(assistantMsgId, message);
         },
         complete: () => {
@@ -1263,6 +1464,8 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     this.streaming.set(false);
     this.activeStepLabel.set(null);
     this.activeSub = null;
+    // The turn spent from the pool: the header shows the new reading.
+    void this.refreshAiPool();
     this.updateMessage(messageId, (msg) => ({
       ...msg,
       streaming: false,
@@ -1291,6 +1494,65 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
       content: msg.content || message,
     }));
     this.liveStatus.set(`Error: ${message}`);
+  }
+
+  /**
+   * The AI pool is exhausted (429 `AI_POOL_001`): the turn ends without
+   * changes, the panel shows the «sin saldo» state with «Mejorar plan» and
+   * «Recargar tokens», and the editor stays usable.
+   */
+  private finishWithoutBalance(messageId: string, message: string): void {
+    this.cancelActiveStream();
+    this.streaming.set(false);
+    this.activeStepLabel.set(null);
+    this.errorMessage.set(null);
+    this.noBalance.set(message);
+    this.updateMessage(messageId, (msg) => ({
+      ...msg,
+      streaming: false,
+      content: msg.content || 'No hice cambios: tu tienda no tiene cupo de IA disponible ahora.',
+    }));
+    this.liveStatus.set(`Sin cupo de IA: ${message}`);
+    void this.refreshAiPool();
+  }
+
+  /** Reads the store's AI pool; a paused pool without top-up is the «sin saldo» state. */
+  async refreshAiPool(): Promise<void> {
+    const request = ++this.poolRequest;
+    let access: SubscriptionAccessService;
+    try {
+      access = this.injector.get(SubscriptionAccessService);
+    } catch {
+      // Without the subscription service (embedded tests) the panel just has no meter.
+      return;
+    }
+    const report = await access.getAiUsageReport();
+    if (request !== this.poolRequest) return;
+    const pool = report.ai_pool ?? null;
+    this.aiPool.set(pool);
+    // Only a pause sets the state here: a 429 from the backend wins over a
+    // reading that may lag, and «Recargar» or «Reintentar» lift it.
+    if (pool?.level === 'paused' && pool.source !== 'topup') {
+      this.noBalance.set(pool.paused_message || 'Tu tienda alcanzó el tope de IA de su plan.');
+    }
+  }
+
+  /** «Reintentar» after a pause: sends the last request again (the state returns if it is still exhausted). */
+  retryWithoutBalance(): void {
+    this.noBalance.set(null);
+    this.retryLast();
+  }
+
+  /** «Mejorar plan»: the plan catalog, like every other AI paywall. */
+  upgradePlan(): void {
+    void this.router.navigateByUrl(`${PLAN_CATALOG_ROUTE}?from=vex_editor`);
+  }
+
+  /** A top-up was credited: Vex can answer again. */
+  onTopupPurchased(): void {
+    this.noBalance.set(null);
+    this.liveStatus.set('Recarga lista. Ya puedes volver a pedirle cambios a Vex.');
+    void this.refreshAiPool();
   }
 
   private updateMessage(

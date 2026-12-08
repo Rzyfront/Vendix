@@ -119,6 +119,18 @@ describe('injectTemplateVariableValidation (QUI-1199 P8)', () => {
     expect(state().blocksSave()).toBeFalse();
   });
 
+  it('settled() waits for the pending check and answers right away when nothing is pending', async () => {
+    service.validate.and.returnValue(of({ valid: true, issues: [] }));
+    expect(await state().settled()).toBe('idle');
+
+    type('a');
+    const settled = state().settled();
+    jasmine.clock().tick(51);
+    TestBed.flushEffects();
+    expect(await settled).toBe('valid');
+    expect(await state().settled()).toBe('valid');
+  });
+
   it('goes back to idle and clears the issues when the request disappears', () => {
     service.validate.and.returnValue(of({ valid: false, issues: [ISSUE] }));
     type('a');

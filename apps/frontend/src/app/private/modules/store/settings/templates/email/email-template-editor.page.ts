@@ -32,11 +32,24 @@ import {
   EMAIL_BASE_TEMPLATES,
   EmailBaseTemplate,
 } from '../../../marketing/email-templates/utils/email-base-templates';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
-  VexEmailChatPanelComponent,
-  VexEmailProposal,
-} from '../../../marketing/email-templates/vex/vex-email-chat-panel.component';
-import type { EmailDraft } from '../../../marketing/email-templates/vex/vex-email-design.service';
+  VexDesignChatPanelComponent,
+  type VexDesignApplyEvent,
+  type VexDesignChatCopy,
+  type VexDesignDiscardEvent,
+  type VexDesignPreviewEvent,
+} from '../../../apps/page-builder/vex-design-chat-panel.component';
+import type { EmailTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
+import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
+import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
+import { TemplateVexSession, type TemplateVexLoadReason } from '../shared/template-vex-session';
+import {
+  EMAIL_TEMPLATE_DESIGN_CHAT_COPY,
+  EmailTemplateDesignChatService,
+  emailTemplateDesignKind,
+} from './email-template-design-chat.service';
 import type { TemplateCardAction } from '../shared/template-card.component';
 import {
   TemplateEditorLayoutComponent,
@@ -109,7 +122,8 @@ const INPUT_CLASS =
     TemplateSampleDataPickerComponent,
     TemplateVariableTargetDirective,
     TemplateVariablesPanelComponent,
-    VexEmailChatPanelComponent,
+    TemplateVexProposalBarComponent,
+    VexDesignChatPanelComponent,
   ],
   providers: [TemplateVariableTargetRegistry],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -129,7 +143,9 @@ const INPUT_CLASS =
       [actions]="headerActions()"
       [menuActions]="menuActions()"
       [sidePanels]="sidePanels()"
-      [(sidePanel)]="sidePanel"
+      [sidePanel]="sidePanel()"
+      (sidePanelChange)="onSidePanel($event)"
+      [keepSideMounted]="vex.mounted()"
       [(mobileView)]="mobileView"
       (save)="save()"
       (actionClicked)="onAction($event)"
@@ -315,6 +331,15 @@ const INPUT_CLASS =
       </div>
 
       <div templateEditorPreview class="flex flex-col gap-2">
+        @if (vex.proposal(); as summary) {
+          <app-template-vex-proposal-bar
+            [summary]="summary"
+            [busy]="vexPanel()?.streaming() ?? false"
+            [applyHint]="vexApplyHint()"
+            (apply)="vexPanel()?.applyPendingProposal()"
+            (discard)="vexPanel()?.discardPendingProposal()"
+          />
+        }
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-xs font-medium text-text-secondary">Vista previa</span>
           <div class="flex rounded-xl border border-border p-0.5" role="group" aria-label="Tamaño de la vista previa">
@@ -392,23 +417,31 @@ const INPUT_CLASS =
       </div>
 
       <div templateEditorSide class="h-full">
-        @switch (sidePanel()) {
-          @case ('variables') {
-            <app-template-variables-panel
-              channel="email"
-              [issues]="validation.issues()"
-              [fieldLabels]="fieldLabels"
-            />
-          }
-          @case ('vex') {
-            <app-vex-email-chat-panel
-              [templateId]="templateId() ?? 'new'"
-              [draft]="vexDraft()"
-              [open]="true"
-              (applyDraft)="onVexApply($event)"
-              (discardDraft)="onVexDiscard($event)"
-              (close)="sidePanel.set(null)"
-            />
+        @if (sidePanel() === 'variables') {
+          <app-template-variables-panel
+            channel="email"
+            [issues]="validation.issues()"
+            [fieldLabels]="fieldLabels"
+          />
+        }
+        @if (vex.mounted() && canUseVex()) {
+          @if (vex.draft(); as draft) {
+            @for (key of [vexKind()]; track key) {
+              <div class="h-[32rem] lg:h-[calc(100vh-14rem)]" [class.hidden]="sidePanel() !== 'vex'">
+                <app-vex-design-chat-panel
+                  [kind]="key"
+                  [draft]="draft"
+                  [open]="sidePanel() === 'vex'"
+                  [transport]="vexChat"
+                  [copy]="vexCopy()"
+                  [allowPhotos]="false"
+                  (close)="sidePanel.set(null)"
+                  (previewDraft)="onVexPreview($event)"
+                  (applyDraft)="onVexApply($event)"
+                  (discardDraft)="onVexDiscard($event)"
+                />
+              </div>
+            }
           }
         }
       </div>
@@ -436,6 +469,8 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   private readonly dialog = inject(DialogService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly registry = inject(TemplateVariableTargetRegistry);
+  private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly paywall = inject(PlanPaywallService);
 
   private readonly designer = viewChild(EmailDesignerComponent);
   private readonly history = viewChild(TemplateHistoryDrawerComponent);
@@ -497,9 +532,14 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     { id: 'code', label: 'Código HTML', icon: 'code' },
   ]);
 
+  /** Vex designs the visual design, for whoever can save it, with Vex on in the store (S9). */
+  protected readonly canUseVex = computed(
+    () => this.hasDesign() && this.canManage() && this.settingsFacade.vexEnabled(),
+  );
+
   protected readonly sidePanels = computed<TemplateEditorSidePanel[]>(() => [
     { id: 'variables', label: 'Variables', icon: 'tags' },
-    ...(this.hasDesign() && this.canManage() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
+    ...(this.canUseVex() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
   ]);
 
   protected readonly validation = injectTemplateVariableValidation(() =>
@@ -576,7 +616,30 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected readonly customerNotFound = computed(
     () => this.sampleData().kind === 'customer' && this.preview()?.customer_found === false,
   );
-  protected readonly vexDraft = computed<EmailDraft>(() => ({ subject: this.subject(), mjml: this.mjml() }));
+
+  /** The preview shows a pending Vex proposal before the person decides (D14). */
+  protected readonly vex = new TemplateVexSession<EmailTemplateDraftDocument>({
+    read: () => (this.hasDesign() ? { subject: this.subject(), mjml: this.mjml() } : null),
+    load: (document, reason) => this.loadVexDocument(document, reason),
+  });
+  protected readonly vexPanel = viewChild(VexDesignChatPanelComponent);
+  protected readonly vexChat = inject(EmailTemplateDesignChatService);
+  /** Thread scope: the template id, `new` before the first save. */
+  protected readonly vexKind = computed(() => emailTemplateDesignKind(this.templateId()));
+  /** «Aplicar» saves a version only once the template exists (D84). */
+  protected readonly vexApplyHint = computed(() =>
+    this.templateId()
+      ? 'Al aplicarla se guarda como una versión nueva.'
+      : 'Al aplicarla queda en el editor; guarda la plantilla para conservarla.',
+  );
+  protected readonly vexCopy = computed<VexDesignChatCopy>(() => ({
+    ...EMAIL_TEMPLATE_DESIGN_CHAT_COPY,
+    ...(this.templateId()
+      ? {}
+      : { notice: 'Al aplicar una propuesta queda en el editor; guarda la plantilla para conservarla.' }),
+  }));
+  /** «Sin guardar» from before the proposal on screen, put back when it is discarded. */
+  private dirtyBeforeVex = false;
 
   /** What the preview renders; null while there is nothing to show. */
   private readonly previewRequest = computed(() => {
@@ -729,16 +792,49 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     this.dirty.set(true);
   }
 
-  protected onVexApply(event: VexEmailProposal): void {
-    this.designer()?.setMjml(event.mjml);
-    this.subject.set(event.subject);
-    this.dirty.set(true);
+  /** Opening «Diseñar con Vex» checks the plan switch first (paywall when it is off). */
+  protected onSidePanel(id: string | null): void {
+    if (id === 'vex') {
+      if (!this.paywall.requireFeature('vex_editor')) return;
+      this.vex.mount();
+    }
+    this.sidePanel.set(id);
   }
 
-  protected onVexDiscard(draft: EmailDraft): void {
-    this.designer()?.setMjml(draft.mjml);
-    this.subject.set(draft.subject);
-    this.dirty.set(true);
+  protected onVexPreview(event: VexDesignPreviewEvent<EmailTemplateDraftDocument> | null): void {
+    if (event && !this.vex.previewing()) this.dirtyBeforeVex = this.dirty();
+    this.vex.preview(event);
+  }
+
+  /**
+   * «Aplicar»: the designer keeps the proposal and a saved template stores it
+   * as a Vex version (D14); a new one waits for its name and first save (D84).
+   */
+  protected async onVexApply(event: VexDesignApplyEvent<EmailTemplateDraftDocument>): Promise<void> {
+    this.vex.apply(event);
+    if (!this.templateId()) {
+      this.toast.info('Propuesta aplicada. Guarda la plantilla para conservarla.');
+      return;
+    }
+    // The proposal changed the texts: wait for their variable check, as Guardar does.
+    await this.validation.settled();
+    if (!this.canSave()) {
+      this.toast.warning(`Propuesta aplicada, pero aún no se puede guardar: ${this.saveBlockedReason()}`);
+      return;
+    }
+    await this.save({ versionSource: 'vex' });
+  }
+
+  /** An applied change reverted: the previous design goes back to the designer, unsaved. */
+  protected onVexDiscard(event: VexDesignDiscardEvent<EmailTemplateDraftDocument>): void {
+    this.vex.discard(event);
+  }
+
+  /** The designer compiles what Vex sends (`compiled`), so the preview and the save use it. */
+  private loadVexDocument(document: EmailTemplateDraftDocument, reason: TemplateVexLoadReason): void {
+    this.designer()?.setMjml(document.mjml);
+    this.subject.set(document.subject);
+    this.dirty.set(reason === 'restore' ? this.dirtyBeforeVex : true);
   }
 
   protected onAction(id: string): void {
@@ -767,7 +863,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     if (request) void this.loadPreview(request);
   }
 
-  async save(): Promise<boolean> {
+  async save(options: TemplateSaveRequestOptions = {}): Promise<boolean> {
     if (!this.canSave() || this.saving()) return false;
     const payload: EmailTemplatePayload = {
       name: this.name().trim(),
@@ -779,7 +875,9 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     this.saving.set(true);
     try {
       const id = this.templateId();
-      const response = await firstValueFrom(id ? this.service.update(id, payload) : this.service.create(payload));
+      const response = await firstValueFrom(
+        id ? this.service.update(id, payload, options) : this.service.create(payload),
+      );
       this.dirty.set(false);
       this.toast.success('Plantilla guardada.');
       if (!id && response.data) {

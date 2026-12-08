@@ -23,6 +23,7 @@ import {
       [menuActions]="[{ id: 'history', label: 'Historial', icon: 'history' }]"
       [sidePanels]="panels"
       [(sidePanel)]="sidePanel"
+      [keepSideMounted]="keepSide()"
       (save)="saves = saves + 1"
       (actionClicked)="actions.push($event)"
       (retry)="retries = retries + 1"
@@ -40,6 +41,7 @@ class HostComponent {
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
   readonly sidePanel = signal<string | null>(null);
+  readonly keepSide = signal(false);
   readonly panels: TemplateEditorSidePanel[] = [
     { id: 'variables', label: 'Variables', icon: 'code' },
     { id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' },
@@ -140,6 +142,24 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     await settle();
     expect(host().sidePanel()).toBeNull();
     expect(pane('side')).toBeNull();
+  });
+
+  it('keeps a started side panel (the Vex chat) mounted but hidden while closed (QUI-1199 P13)', async () => {
+    await setup();
+    host().keepSide.set(true);
+    host().sidePanel.set('vex');
+    await settle();
+    const side = pane('side')!;
+    expect(side.getAttribute('aria-label')).toBe('Diseñar con Vex');
+    expect(side.classList).toContain('flex');
+
+    host().sidePanel.set(null);
+    await settle();
+    expect(pane('side')).toBe(side);
+    expect(side.classList).toContain('hidden');
+    expect(side.getAttribute('aria-hidden')).toBe('true');
+    expect(side.textContent).toContain('Variables');
+    expect(pane('main')?.classList).not.toContain('hidden');
   });
 
   it('shows loading and error states in place of the body', async () => {
