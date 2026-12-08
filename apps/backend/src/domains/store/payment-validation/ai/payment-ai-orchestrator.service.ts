@@ -32,6 +32,7 @@ import {
 import {
   EMPTY_REUSE,
   ReuseSummary,
+  boundVerdict,
   classificationKey,
   compareReceipt,
   ledgerDedupId,
@@ -426,8 +427,16 @@ export class PaymentAiOrchestratorService {
       // motivo libre del modelo (que un comprobante podría dirigir) solo queda
       // guardado para auditoría, nunca se muestra.
       const modelReason = outcome.data.reason?.trim().slice(0, 200) || null;
+      // H2 r2: el veredicto que se guarda (y puntúa y se muestra) lo acotan las
+      // reglas; el crudo del modelo queda solo para auditoría.
+      const verdict = boundVerdict(outcome.data.verdict, {
+        rows: comparison.rows,
+        reuse,
+        scheduled: extras.scheduled,
+        edit_signals: extras.edit_signals,
+      });
       const explanation = rulesExplanation({
-        verdict: outcome.data.verdict,
+        verdict,
         rows: comparison.rows,
         reuse,
         scheduled: extras.scheduled,
@@ -436,10 +445,10 @@ export class PaymentAiOrchestratorService {
       row = await this.finish(claim.row, {
         status: 'done',
         engine_path: outcome.path,
-        verdict: outcome.data.verdict,
+        verdict,
         confidence: outcome.data.confidence,
         explanation,
-        result: { ...baseResult, model_reason: modelReason },
+        result: { ...baseResult, model_verdict: outcome.data.verdict, model_reason: modelReason },
         error_code: null,
         ...trace,
       });
@@ -460,7 +469,7 @@ export class PaymentAiOrchestratorService {
     await this.ledger(ctx.storeId, 'classification', key, trace.tokens, ctx.parsed);
     await this.auditStep(ctx.storeId, row, ctx.opts);
 
-    if (outcome.ok && outcome.data.verdict === 'FRAUD_SUSPECTED') {
+    if (outcome.ok && row.verdict === 'FRAUD_SUSPECTED') {
       // Una sola alerta por pago: si la lectura ya avisó (reutilizado/programado), no se repite.
       const readRow = await this.prisma.payment_ai_analyses.findFirst({
         where: { store_id: ctx.storeId, kind: 'receipt_read', receipt_sha256: ctx.sha256, source_type: ctx.parsed.source_type, source_id: ctx.parsed.source_id },

@@ -2,6 +2,7 @@ import { ReceiptReading } from '../payment-validation.types';
 import {
   EMPTY_REUSE,
   buildReuseSummary,
+  boundVerdict,
   buildScoreSignals,
   classificationKey,
   compareReceipt,
@@ -234,5 +235,38 @@ describe('parseLocalDateTime y reutilización', () => {
       { ref: 'order_payment:8', reason: 'same_reference_amount' },
     ]);
     expect(out).toMatchObject({ reused: true, reasons: ['same_image', 'same_reference_amount'] });
+  });
+});
+
+describe('boundVerdict (H2 r2): las reglas acotan el veredicto del modelo', () => {
+  const row = (field: string, match: 'match' | 'diff' | 'unknown') => ({ field, label: field, receipt: null, payment: null, notice: null, match });
+  const clean = { rows: [row('amount', 'match')], reuse: EMPTY_REUSE, scheduled: false, edit_signals: 0 };
+  const reused = { reused: true, reasons: ['same_image' as const], matches: [{ ref: 'order_payment:9', reason: 'same_image' as const }] };
+
+  it('sin nada en contra, el veredicto del modelo queda igual', () => {
+    for (const v of ['CONSISTENT', 'INCONSISTENT', 'FRAUD_SUSPECTED', 'INSUFFICIENT_DATA'] as const) {
+      expect(boundVerdict(v, clean)).toBe(v);
+    }
+  });
+
+  it('reutilizado → sospecha de fraude, diga lo que diga el modelo', () => {
+    for (const v of ['CONSISTENT', 'INCONSISTENT', 'INSUFFICIENT_DATA'] as const) {
+      expect(boundVerdict(v, { ...clean, reuse: reused })).toBe('FRAUD_SUSPECTED');
+    }
+  });
+
+  it('valor distinto → nunca consistente', () => {
+    expect(boundVerdict('CONSISTENT', { ...clean, rows: [row('amount', 'diff')] })).toBe('INCONSISTENT');
+    expect(boundVerdict('FRAUD_SUSPECTED', { ...clean, rows: [row('amount', 'diff')] })).toBe('FRAUD_SUSPECTED');
+  });
+
+  it('transferencia programada → nunca consistente', () => {
+    expect(boundVerdict('CONSISTENT', { ...clean, scheduled: true })).toBe('INCONSISTENT');
+  });
+
+  it('señales de edición → nunca consistente, sin volverlo fraude por sí solas', () => {
+    const out = boundVerdict('CONSISTENT', { ...clean, edit_signals: 2 });
+    expect(out).toBe('INSUFFICIENT_DATA');
+    expect(isFraudSignal(reading({ edit_signals: ['a', 'b'] }), out)).toBe(false);
   });
 });

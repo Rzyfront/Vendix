@@ -221,6 +221,20 @@ describe('PaymentAiQueryService.get', () => {
     expect((await t.service.get('order_payment:10')).analysis_status).toBe('done');
   });
 
+  it('H2 r2: «Consistente» sin aviso del banco se muestra como consistente solo con el pago', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      clsRow({ verdict: 'CONSISTENT', result: { comparison: [], notice_id: null } }),
+      readRow(),
+    ]);
+    expect((await t.service.get('order_payment:10')).verdict?.label).toBe('Consistente con el pago, sin aviso del banco');
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      clsRow({ verdict: 'CONSISTENT', result: { comparison: [], notice_id: 77 } }),
+      readRow(),
+    ]);
+    expect((await t.service.get('order_payment:10')).verdict?.label).toBe('Consistente');
+  });
+
   it('H5 r1: lectura fallida con el archivo ya usado en otro pago: la alerta de reutilizado se muestra', async () => {
     const t = build();
     t.prisma.payment_ai_analyses.findMany.mockResolvedValue([

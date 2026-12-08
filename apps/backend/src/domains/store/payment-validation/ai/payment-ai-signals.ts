@@ -236,6 +236,28 @@ export function compareReceipt(
   return { rows, coherent_with_notice };
 }
 
+/**
+ * Veredicto acotado por las reglas (H2 r2). El modelo lee datos que vienen del
+ * comprobante (texto que alguien pudo dirigirle): su veredicto nunca puede
+ * contradecir lo que las reglas ya saben.
+ * - Comprobante reutilizado → sospecha de fraude.
+ * - «Consistente» con el valor distinto o transferencia programada → inconsistente.
+ * - «Consistente» con señales de edición → datos insuficientes. No sube a
+ *   inconsistente: eso, junto con las señales, ya es señal de fraude (H4) y las
+ *   señales de edición solas, sin que el modelo las confirme, no lo son.
+ */
+export function boundVerdict(
+  model: AiVerdict,
+  rules: { rows: AiComparisonRow[]; reuse: ReuseSummary | null; scheduled: boolean; edit_signals: number },
+): AiVerdict {
+  if (rules.reuse?.reused) return 'FRAUD_SUSPECTED';
+  if (model !== 'CONSISTENT') return model;
+  const amountDiff = rules.rows.some((r) => r.field === 'amount' && r.match === 'diff');
+  if (amountDiff || rules.scheduled) return 'INCONSISTENT';
+  if (rules.edit_signals > 0) return 'INSUFFICIENT_DATA';
+  return model;
+}
+
 /** FRAUD_SUSPECTED, o señales de edición junto con INCONSISTENT (H4). */
 export function isFraudSignal(
   reading: Pick<ReceiptReading, 'edit_signals'> | null,

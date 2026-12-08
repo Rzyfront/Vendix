@@ -300,6 +300,12 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     expect(unsubscribed).toBeTrue();
   });
 
+  it('H2 r2: the verdict badge uses the API label («sin aviso del banco»)', () => {
+    const base = ai().verdict!;
+    const fixture = render(ai({ verdict: { ...base, label: 'Consistente con el pago, sin aviso del banco' } }));
+    expect(text(fixture)).toContain('Consistente con el pago, sin aviso del banco');
+  });
+
   it('declining the confirmation does not call the service', async () => {
     const fixture = render(ai());
     dialog.confirm.and.resolveTo(false);

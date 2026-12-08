@@ -310,9 +310,10 @@ export class ReceiptAiReadingComponent {
   readonly statusText = computed(() => PAYMENT_AI_STATUS_TEXT[this.data()?.status ?? 'disabled']);
   readonly statusVariant = computed(() => PAYMENT_AI_STATUS_VARIANTS[this.data()?.status ?? 'disabled']);
   readonly statusHint = computed(() => PAYMENT_AI_STATUS_HINT[this.data()?.status ?? 'disabled']);
+  /** The API label wins: «Consistente con el pago, sin aviso del banco» (H2 r2). */
   readonly verdictLabel = computed(() => {
-    const value = this.data()?.verdict?.value;
-    return value ? PAYMENT_AI_VERDICT_LABELS[value] : '';
+    const verdict = this.data()?.verdict;
+    return verdict ? verdict.label || PAYMENT_AI_VERDICT_LABELS[verdict.value] : '';
   });
   readonly verdictVariant = computed(() => PAYMENT_AI_VERDICT_VARIANTS[this.data()?.verdict?.value ?? 'INSUFFICIENT_DATA']);
   readonly confidence = computed(() => confidencePercent(this.data()?.verdict?.confidence));

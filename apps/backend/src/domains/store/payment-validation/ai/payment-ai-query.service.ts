@@ -55,6 +55,8 @@ const ROW_SELECT = {
 
 type Row = Prisma.payment_ai_analysesGetPayload<{ select: typeof ROW_SELECT }>;
 
+export const CONSISTENT_WITHOUT_NOTICE_LABEL = 'Consistente con el pago, sin aviso del banco';
+
 const EMPTY_VIEW = (enabled: boolean, status: PaymentAiUiStatus): PaymentAiView => ({
   enabled,
   status,
@@ -147,7 +149,7 @@ export class PaymentAiQueryService {
       const path = shownCls.engine_path;
       view.engine.classifier = path === 'primary' || path === 'fallback' || path === 'rules_only' ? path : null;
     }
-    const clsResult = (shownCls?.result ?? null) as { comparison?: AiComparisonRow[] } | null;
+    const clsResult = (shownCls?.result ?? null) as { comparison?: AiComparisonRow[]; notice_id?: number | null } | null;
     if (clsResult?.comparison?.length) {
       view.comparison = clsResult.comparison;
     } else if (reading) {
@@ -169,9 +171,11 @@ export class PaymentAiQueryService {
     }
     if (shownCls?.status === 'done' && shownCls.verdict && (shownCls.verdict as AiVerdict) in AI_VERDICT_LABELS) {
       const value = shownCls.verdict as AiVerdict;
+      // H2 r2: sin aviso del banco, «consistente» solo lo es con el pago registrado.
+      const withoutNotice = value === 'CONSISTENT' && clsResult?.notice_id == null;
       view.verdict = {
         value,
-        label: AI_VERDICT_LABELS[value],
+        label: withoutNotice ? CONSISTENT_WITHOUT_NOTICE_LABEL : AI_VERDICT_LABELS[value],
         confidence: Number(shownCls.confidence ?? 0),
         explanation: shownCls.explanation ?? '',
       };
