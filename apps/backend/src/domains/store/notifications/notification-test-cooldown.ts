@@ -70,7 +70,7 @@ export async function acquireDailyWhatsappTest(
   now: number,
 ): Promise<boolean> {
   const day = new Date(now).toISOString().slice(0, 10);
-  const key = `notification-flows:test-whatsapp:${store_id}:${day}`;
+  const key = dailyWhatsappTestKey(store_id, now);
   try {
     // INCR and EXPIRE go in one MULTI: a counter that never expires would
     // block the store's tests for good once it reaches the limit.
@@ -85,5 +85,34 @@ export async function acquireDailyWhatsappTest(
     const count = (memory.get(key) ?? 0) + 1;
     memory.set(key, count);
     return count <= WHATSAPP_TEST_DAILY_LIMIT;
+  }
+}
+
+function dailyWhatsappTestKey(store_id: number, now: number): string {
+  return `notification-flows:test-whatsapp:${store_id}:${new Date(now).toISOString().slice(0, 10)}`;
+}
+
+/**
+ * Gives back the WhatsApp test counted by {@link acquireDailyWhatsappTest}
+ * when nothing went out (a MARKETING template without opt-in, a header file
+ * that cannot be signed...): only a message that leaves uses the quota.
+ * Same day key as the count (`now` of the request). Never throws.
+ */
+export async function releaseDailyWhatsappTest(
+  redis: Redis,
+  memory: Map<string, number>,
+  logger: Logger,
+  store_id: number,
+  now: number,
+): Promise<void> {
+  const key = dailyWhatsappTestKey(store_id, now);
+  try {
+    const count = await redis.decr(key);
+    // Never below zero: a counter that expired meanwhile is simply dropped.
+    if (count < 0) await redis.del(key);
+  } catch (error) {
+    logger.warn(`WhatsApp test quota not released: ${(error as Error)?.message}`);
+    const count = memory.get(key);
+    if (count !== undefined) memory.set(key, Math.max(0, count - 1));
   }
 }

@@ -3,6 +3,7 @@ import {
   NOTIFICATION_TEST_COOLDOWN_MS,
   WHATSAPP_TEST_DAILY_LIMIT,
   acquireDailyWhatsappTest,
+  releaseDailyWhatsappTest,
   acquireNotificationTestSlot,
   releaseNotificationTestSlot,
 } from './notification-test-cooldown';
@@ -116,5 +117,28 @@ describe('acquireDailyWhatsappTest', () => {
     expect(await acquireDailyWhatsappTest(down, memory, logger, 7, DAY)).toBe(false);
     expect(await acquireDailyWhatsappTest(down, memory, logger, 7, DAY + 24 * 60 * 60 * 1000)).toBe(true);
     expect(memory.size).toBe(1);
+  });
+});
+
+describe('releaseDailyWhatsappTest', () => {
+  const logger = { warn: jest.fn() } as unknown as Logger;
+  const DAY = Date.UTC(2026, 11, 8, 15);
+  const KEY = 'notification-flows:test-whatsapp:7:2026-12-08';
+
+  it('descuenta la prueba en Redis y no deja el contador por debajo de cero', async () => {
+    const redis = { decr: jest.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(-1), del: jest.fn() };
+    await releaseDailyWhatsappTest(redis as never, new Map(), logger, 7, DAY);
+    expect(redis.decr).toHaveBeenCalledWith(KEY);
+    expect(redis.del).not.toHaveBeenCalled();
+    await releaseDailyWhatsappTest(redis as never, new Map(), logger, 7, DAY);
+    expect(redis.del).toHaveBeenCalledWith(KEY);
+  });
+
+  it('sin Redis descuenta en memoria, sin lanzar', async () => {
+    const redis = { decr: jest.fn().mockRejectedValue(new Error('redis down')), del: jest.fn() };
+    const memory = new Map([[KEY, 1]]);
+    await releaseDailyWhatsappTest(redis as never, memory, logger, 7, DAY);
+    await releaseDailyWhatsappTest(redis as never, memory, logger, 7, DAY);
+    expect(memory.get(KEY)).toBe(0);
   });
 });

@@ -27,6 +27,7 @@ import { NotificationRecipientsService } from '../notification-recipients.servic
 import { AuditAction, AuditService } from '../../../../common/audit/audit.service';
 import {
   acquireDailyWhatsappTest,
+  releaseDailyWhatsappTest,
   acquireNotificationTestSlot,
   releaseNotificationTestSlot,
 } from '../notification-test-cooldown';
@@ -929,6 +930,11 @@ export class NotificationFlowsService {
         // A test goes to the person asking (store staff): never to the inbox.
         outbound_log: false,
       });
+      // Nothing went out (e.g. a MARKETING template without the opt-in of that
+      // number): the test does not use the daily quota.
+      if (!sent.sent) {
+        await releaseDailyWhatsappTest(this.redis, this.whatsappTestsToday, this.logger, store_id, now);
+      }
       // The number is whatever the profile says: the audit log keeps who sent
       // a test, billed to the store (S8.7), with the number masked as the
       // screen shows it (personal data). Never throws.

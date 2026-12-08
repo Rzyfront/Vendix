@@ -67,7 +67,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
   let dispatch: { dispatch: jest.Mock };
   let recipients: { classify: jest.Mock };
   let email: { isStoreEmailEnabled: jest.Mock; send: jest.Mock; renderDefault: jest.Mock };
-  let redis: { set: jest.Mock; incr: jest.Mock; expire: jest.Mock; del: jest.Mock; multi: jest.Mock };
+  let redis: { set: jest.Mock; incr: jest.Mock; decr: jest.Mock; expire: jest.Mock; del: jest.Mock; multi: jest.Mock };
   let events: { emit: jest.Mock };
   let audit: { log: jest.Mock };
   let service: NotificationFlowsService;
@@ -141,6 +141,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
     redis = {
       set: jest.fn().mockResolvedValue('OK'),
       incr: jest.fn().mockResolvedValue(1),
+      decr: jest.fn().mockResolvedValue(0),
       expire: jest.fn(),
       del: jest.fn().mockResolvedValue(1),
       multi: jest.fn(() => {
@@ -1393,6 +1394,20 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         resource: 'notification_flow_whatsapp_test',
         newValues: { flow_key: WA_FLOW.key, template_id: 30, to: '***4567', sent: true },
       });
+    });
+
+    it('a WhatsApp test that does not go out gives its daily quota back', async () => {
+      dispatch.dispatch.mockResolvedValue({ sent: false, channel: 'whatsapp', reason: 'no_marketing_consent' });
+      const result = await service.test(WA_FLOW.key, { channel: 'whatsapp', template_id: 30 }, 1_000);
+      expect(result.status).toBe('failed');
+      expect(redis.decr).toHaveBeenCalledWith(`notification-flows:test-whatsapp:${STORE}:1970-01-01`);
+
+      // One that goes out keeps it.
+      redis.decr.mockClear();
+      redis.set.mockResolvedValue('OK');
+      dispatch.dispatch.mockResolvedValue({ sent: true, channel: 'whatsapp' });
+      await service.test(WA_FLOW.key, { channel: 'whatsapp', template_id: 30 }, 40_000);
+      expect(redis.decr).not.toHaveBeenCalled();
     });
 
     it('caps the WhatsApp tests of a store per day', async () => {
