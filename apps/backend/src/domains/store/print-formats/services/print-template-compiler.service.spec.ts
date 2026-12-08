@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { VendixHttpException } from 'src/common/errors';
+import { formatTicketLineAddOns } from '../providers/pos-sale-ticket.provider';
 
 describe('PrintTemplateCompilerService', () => {
   let service: PrintTemplateCompilerService;
@@ -225,6 +226,29 @@ describe('PrintTemplateCompilerService', () => {
       const template =
         '<div style="color:red"><a href="https://vendix.example/x?a=1&amp;b=2">link</a><img src="data:image/png;base64,iVBORw0KGgo=" alt="logo"><a href="mailto:a@b.co">m</a></div>';
       expect(compile(template)).toBe(template);
+    });
+  });
+
+  describe('r5 H12 · adiciones con los datos reales del provider', () => {
+    const addons = formatTicketLineAddOns([
+      { option_name: 'Papas', note: 'sin sal' },
+      { option_name: 'Queso', note: '' },
+    ]);
+
+    it('{{addons}} imprime los nombres con su nota, nunca [object Object]', () => {
+      const out = service.compile('{{#each items}}<i>{{addons}}</i>{{/each}}', { items: [{ addons }] }).compiled;
+      expect(out).toBe('<i>Papas — sin sal, Queso</i>');
+      expect(out).not.toContain('[object Object]');
+    });
+
+    it('sin adiciones queda vacío y {{#if}} sigue sirviendo', () => {
+      const none = formatTicketLineAddOns([]);
+      expect(service.compile('{{#each items}}[{{addons}}]{{/each}}', { items: [{ addons: none }] }).compiled).toBe('[]');
+      expect(service.compile('{{#if addons}}+{{/if}}', { addons }).compiled).toBe('+');
+    });
+
+    it('una lista de textos y un número se imprimen como antes', () => {
+      expect(service.compile('{{m}} {{n}}', { m: ['a', 'b'], n: 3 }).compiled).toBe('a,b 3');
     });
   });
 });

@@ -347,9 +347,25 @@ export class PrintTemplateCompilerService {
         return `<span class="vendix-token-pill" data-token="${tokenPath}">&#123;&#123; ${tokenPath} &#125;&#125;</span>`;
       }
       const val = this.resolvePath(data, tokenPath);
-      return this.escapeHtml(val);
+      return this.escapeHtml(this.listOfNamedAsText(val));
     });
 
     return res;
+  }
+
+  /**
+   * r5 H12 · a list of `{ name, note? }` (the `addons` of a ticket line) used
+   * as a plain `{{variable}}` prints its names, with the note after a dash,
+   * instead of `[object Object]`. Any other value is returned untouched, so
+   * what stores print today (scalars, lists of strings) does not change.
+   */
+  private listOfNamedAsText(value: unknown): unknown {
+    if (!Array.isArray(value) || value.length === 0) return value;
+    const isNamed = (item: unknown): item is { name: unknown; note?: unknown } =>
+      !!item && typeof item === 'object' && 'name' in item;
+    if (!value.every(isNamed)) return value;
+    return value
+      .map((item) => (item.note ? `${String(item.name)} — ${String(item.note)}` : String(item.name)))
+      .join(', ');
   }
 }
