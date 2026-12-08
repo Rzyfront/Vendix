@@ -2,7 +2,11 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma, crm_message_status_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { CrmInboxEventsService } from '../../messaging/events/crm-inbox-events.service';
-import { DeliveryReasonCode, deliveryReasonText } from './delivery-reason';
+import {
+  DeliveryReasonCode,
+  TRANSIENT_BOUNCE_REASON_CODES,
+  deliveryReasonText,
+} from './delivery-reason';
 import { maskEmail } from './outbound-email-address';
 
 /** Provider-neutral delivery event (QUI-1198 S6), built by each consumer. */
@@ -42,7 +46,10 @@ type StatusTarget = 'delivered' | 'bounced' | 'failed';
  * Forward-only lifecycle, like WhatsApp (`meta-whatsapp-inbound.service.ts`):
  * `queued < sending < sent < delivered < read`; `bounced` and `failed` are
  * terminal and only reachable before delivery, so a late Delivery never
- * overwrites a bounce. A complaint only adds an event.
+ * overwrites a permanent bounce. The one exception: a transient (soft)
+ * bounce ({@link TRANSIENT_BOUNCE_REASON_CODES}) followed by a Delivery
+ * means the server accepted it on a later attempt, so it becomes delivered.
+ * A complaint only adds an event.
  */
 export const EMAIL_STATUS_PREDECESSORS: Record<StatusTarget, crm_message_status_enum[]> = {
   delivered: ['queued', 'sending', 'sent'],
@@ -161,15 +168,28 @@ export class OutboundEmailStatusService {
           });
           if (!target) return false;
           const result = await tx.crm_messages.updateMany({
-            where: {
-              id: message.id,
-              status: { in: EMAIL_STATUS_PREDECESSORS[target] },
-            },
+            where:
+              target === 'delivered'
+                ? {
+                    id: message.id,
+                    OR: [
+                      { status: { in: EMAIL_STATUS_PREDECESSORS.delivered } },
+                      {
+                        status: 'bounced',
+                        status_reason_code: { in: [...TRANSIENT_BOUNCE_REASON_CODES] },
+                      },
+                    ],
+                  }
+                : {
+                    id: message.id,
+                    status: { in: EMAIL_STATUS_PREDECESSORS[target] },
+                  },
             data: {
               status: target,
               [STATUS_TIMESTAMP[target]]: event.occurred_at,
               ...(target === 'delivered'
-                ? {}
+                ? // Clears the reason of a soft bounce it overcame (null otherwise).
+                  { status_reason_code: null, error_code: null, error_message: null }
                 : {
                     status_reason_code: event.reason_code,
                     error_code: event.reason_code,

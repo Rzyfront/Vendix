@@ -107,18 +107,35 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
     });
   });
 
-  it('marks a delivery without touching the failure columns', async () => {
+  it('marks a delivery; also over a soft bounce it overcame, clearing that reason', async () => {
     const { service, tx } = build();
 
     await service.apply(event({ type: 'delivered', reason_code: null, raw: null }));
 
     expect(tx.crm_messages.updateMany).toHaveBeenCalledWith({
-      where: { id: 21, status: { in: ['queued', 'sending', 'sent'] } },
-      data: { status: 'delivered', delivered_at: AT },
+      where: {
+        id: 21,
+        OR: [
+          { status: { in: ['queued', 'sending', 'sent'] } },
+          {
+            status: 'bounced',
+            status_reason_code: {
+              in: ['bounce_mailbox_full', 'bounce_too_large', 'bounce_content_rejected', 'bounce_temporary'],
+            },
+          },
+        ],
+      },
+      data: {
+        status: 'delivered',
+        delivered_at: AT,
+        status_reason_code: null,
+        error_code: null,
+        error_message: null,
+      },
     });
   });
 
-  it('never lets a late delivery overwrite a bounce (forward-only lifecycle)', async () => {
+  it('never lets a late delivery overwrite a permanent bounce (forward-only lifecycle)', async () => {
     expect(EMAIL_STATUS_PREDECESSORS.delivered).not.toContain('bounced');
     expect(EMAIL_STATUS_PREDECESSORS.delivered).not.toContain('failed');
     expect(EMAIL_STATUS_PREDECESSORS.bounced).not.toContain('delivered');

@@ -1,5 +1,6 @@
 import {
   DELIVERY_REASON_TEXT,
+  TRANSIENT_BOUNCE_REASON_CODES,
   deliveryReasonText,
   sesBounceReason,
 } from './delivery-reason';
@@ -43,5 +44,14 @@ describe('delivery reasons (QUI-1198 S6.3)', () => {
   it('never resolves prototype keys as reasons', () => {
     expect(sesBounceReason('Permanent', 'constructor')).toBe('bounce_permanent');
     expect(sesBounceReason('Transient', '__proto__')).toBe('bounce_temporary');
+  });
+
+  it('only soft-bounce reasons can be overcome by a later delivery (r1 H10)', () => {
+    expect([...TRANSIENT_BOUNCE_REASON_CODES].sort()).toEqual(
+      ['bounce_content_rejected', 'bounce_mailbox_full', 'bounce_temporary', 'bounce_too_large'],
+    );
+    for (const permanent of ['bounce_permanent', 'bounce_no_email', 'bounce_suppressed'] as const) {
+      expect(TRANSIENT_BOUNCE_REASON_CODES).not.toContain(permanent);
+    }
   });
 });

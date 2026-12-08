@@ -41,6 +41,16 @@ const TRANSIENT_BOUNCE_REASONS: Record<string, DeliveryReasonCode> = {
 };
 
 /**
+ * Reasons of a transient (soft) bounce. The receiving server may still
+ * accept the email later, so a Delivery that arrives after one of these
+ * bounces moves the message to «Entregado» (QUI-1198 r1 H10).
+ */
+export const TRANSIENT_BOUNCE_REASON_CODES: readonly DeliveryReasonCode[] = [
+  ...new Set(Object.values(TRANSIENT_BOUNCE_REASONS)),
+  'bounce_temporary',
+];
+
+/**
  * Reason of an SES bounce (`bounce.bounceType` / `bounce.bounceSubType`).
  * Unknown permanent subtypes fall back to `bounce_permanent`; any other
  * bounce (transient or undetermined) to `bounce_temporary`.
