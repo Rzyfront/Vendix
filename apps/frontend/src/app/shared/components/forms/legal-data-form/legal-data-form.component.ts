@@ -324,11 +324,21 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         </div>
       }
 
+      <!--
+        Identidad fiscal (sectioned) shows ONE CIIU field: this one. It also
+        feeds ciiu_code (the column ICA reads), see getValue(). The wizards
+        keep both fields as before.
+      -->
       <app-input
         label="Código CIIU (Actividad económica)"
         formControlName="ciiu"
-        placeholder="Ej: 4711"
-        helperText="Clasificación Industrial Internacional Uniforme"
+        [placeholder]="sectioned() ? 'Ej: 4711 (Comercio al por menor)' : 'Ej: 4711'"
+        [maxlength]="sectioned() ? 10 : null"
+        [helperText]="
+          sectioned()
+            ? '4 dígitos; con él se calcula la tarifa de ICA.'
+            : 'Clasificación Industrial Internacional Uniforme'
+        "
       ></app-input>
 
       @if (sectioned()) {
@@ -413,8 +423,13 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
             Ubicación DIAN
           </legend>
           <p class="text-xs text-text-secondary -mt-1">
-            Códigos oficiales que viajan en tus documentos electrónicos y
-            determinan la tarifa de ICA.
+            @if (sectioned()) {
+              Código oficial de tu municipio: viaja en tus documentos
+              electrónicos y determina la tarifa de ICA.
+            } @else {
+              Códigos oficiales que viajan en tus documentos electrónicos y
+              determinan la tarifa de ICA.
+            }
           </p>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -428,17 +443,25 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 helperText="Código Divipola de 5 dígitos de tu municipio (ej. 11001 Bogotá)."
               ></app-input>
             </div>
-            <div>
-              <app-input
-                label="Código CIIU (DIAN)"
-                formControlName="ciiu_code"
-                placeholder="Ej: 4711 (Comercio al por menor)"
-                [maxlength]="10"
-                helperText="4 dígitos; con él se calcula la tarifa de ICA."
-              ></app-input>
-            </div>
+            @if (!sectioned()) {
+              <div>
+                <app-input
+                  label="Código CIIU (DIAN)"
+                  formControlName="ciiu_code"
+                  placeholder="Ej: 4711 (Comercio al por menor)"
+                  [maxlength]="10"
+                  helperText="4 dígitos; con él se calcula la tarifa de ICA."
+                ></app-input>
+              </div>
+            }
           </div>
 
+          <!--
+            Sectioned mode (Identidad fiscal): the department/city selectors
+            right above already write these same controls, so the auxiliary
+            reference pair is not repeated there.
+          -->
+          @if (!sectioned()) {
           <div>
             <div
               class="flex items-center gap-1.5 text-sm font-medium text-text-primary mb-2"
@@ -479,6 +502,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
               referencia y captura el código DANE manualmente arriba.
             </p>
           </div>
+          }
         </fieldset>
       }
 
@@ -1194,9 +1218,15 @@ export class LegalDataFormComponent implements OnInit {
       this.legacyMonthlyVatPeriodicity.set(
         (v.vat_periodicity as string | null | undefined) === 'monthly',
       );
+      // Sectioned mode shows one CIIU field: the dedicated ciiu_code (the one
+      // ICA reads) wins, falling back to the RUT ciiu so nothing is lost.
+      const unifiedCiiu = this.sectioned()
+        ? v.ciiu_code?.trim() || v.ciiu?.trim() || ''
+        : '';
       this.form.patchValue(
         {
           ...v,
+          ...(unifiedCiiu ? { ciiu: unifiedCiiu, ciiu_code: unifiedCiiu } : {}),
           ...(responsibilities ? { tax_responsibilities: responsibilities } : {}),
           tax_regime: patchedRegime,
           vat_periodicity: this.normalizeVatPeriodicity(v.vat_periodicity),
@@ -1328,6 +1358,8 @@ export class LegalDataFormComponent implements OnInit {
     const raw = this.form.getRawValue();
     return {
       ...raw,
+      // Sectioned mode edits a single CIIU: it is saved in both fields.
+      ...(this.sectioned() ? { ciiu_code: raw.ciiu } : {}),
       vat_periodicity: this.normalizeVatPeriodicity(raw.vat_periodicity),
     };
   }

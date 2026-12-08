@@ -392,4 +392,54 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       expect(component.vatConflict()).toBe(true);
     });
   });
+
+  describe('Código CIIU en modo por secciones (Identidad fiscal)', () => {
+    const ciiuInputs = () =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('app-input'),
+      ).filter((el) => /CIIU/.test(el.textContent ?? ''));
+
+    it('muestra un solo campo «Código CIIU», en «Actividad económica»', () => {
+      fixture.componentRef.setInput('sectioned', true);
+      fixture.detectChanges();
+      const inputs = ciiuInputs();
+      expect(inputs.length).toBe(1);
+      expect(inputs[0].getAttribute('formcontrolname')).toBe('ciiu');
+    });
+
+    it('prellena con el CIIU dedicado (ciiu_code) y guarda el mismo valor en ciiu y ciiu_code', () => {
+      fixture.componentRef.setInput('sectioned', true);
+      fixture.componentRef.setInput('initialValue', {
+        ciiu: '4711',
+        ciiu_code: '4719',
+      } as never);
+      fixture.detectChanges();
+      expect(component.form.controls.ciiu.value).toBe('4719');
+      expect(component.getValue().ciiu_code).toBe('4719');
+
+      component.form.controls.ciiu.setValue('5611');
+      expect(component.getValue().ciiu).toBe('5611');
+      expect(component.getValue().ciiu_code).toBe('5611');
+    });
+
+    it('si solo hay ciiu guardado, no se pierde: también viaja como ciiu_code', () => {
+      fixture.componentRef.setInput('sectioned', true);
+      fixture.componentRef.setInput('initialValue', { ciiu: '4711' } as never);
+      fixture.detectChanges();
+      expect(component.form.controls.ciiu.value).toBe('4711');
+      expect(component.getValue().ciiu_code).toBe('4711');
+    });
+
+    it('el asistente (modo compacto) conserva sus dos campos', () => {
+      fixture.detectChanges();
+      expect(ciiuInputs().length).toBe(2);
+      fixture.componentRef.setInput('initialValue', {
+        ciiu: '4711',
+        ciiu_code: '4719',
+      } as never);
+      fixture.detectChanges();
+      expect(component.getValue().ciiu).toBe('4711');
+      expect(component.getValue().ciiu_code).toBe('4719');
+    });
+  });
 });

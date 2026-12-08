@@ -487,6 +487,8 @@ export class FiscalIdentityPanelComponent {
       person_type: result.person_type,
       tax_regime: result.tax_regime,
       ciiu: result.ciiu,
+      // Identidad fiscal edits one CIIU: the scanned one replaces both.
+      ciiu_code: result.ciiu,
       fiscal_address: result.fiscal_address,
       country: result.country,
       department: result.department,

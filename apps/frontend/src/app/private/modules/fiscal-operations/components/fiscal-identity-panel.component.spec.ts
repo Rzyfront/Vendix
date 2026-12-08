@@ -440,6 +440,28 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(panel.dirty()).toBe(false);
   });
 
+  it('muestra un solo «Código CIIU» con lo guardado y al guardar lo envía en ciiu y ciiu_code', async () => {
+    configure('store', () =>
+      of({ success: true, data: { fiscal_data: { ...SAVED, ciiu: '4711', ciiu_code: '4719' } } }),
+    );
+    const { fixture, panel, el, form } = await mount();
+    const ciiuInputs = Array.from(el.querySelectorAll('app-input')).filter((i) =>
+      /CIIU/.test(i.textContent ?? ''),
+    );
+    expect(ciiuInputs.length).toBe(1);
+    expect(form!.form.controls.ciiu.value).toBe('4719');
+
+    form!.form.controls.ciiu.setValue('5611');
+    fixture.detectChanges();
+    panel.legalValid.set(true);
+    panel.save();
+    await fixture.whenStable();
+
+    const body = patchSpy.calls.mostRecent().args[1] as { ciiu: string; ciiu_code: string };
+    expect(body.ciiu).toBe('5611');
+    expect(body.ciiu_code).toBe('5611');
+  });
+
   it('sin identidad guardada muestra el estado vacío con «Escanear RUT»', async () => {
     configure('store', () => of({ success: true, data: { fiscal_data: null } }));
     const { el } = await mount();
