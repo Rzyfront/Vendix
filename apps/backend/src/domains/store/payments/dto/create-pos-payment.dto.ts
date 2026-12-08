@@ -347,6 +347,15 @@ export class PosInstallmentTermsDto {
   @IsInt()
   @Min(1)
   initial_payment_bank_account_id?: number;
+
+  /**
+   * Optional reference of the initial payment (transfer receipt, card
+   * approval). Stored like a leg reference, in `gateway_response.reference`.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  initial_payment_reference?: string;
 }
 
 export class CreatePosPaymentDto {

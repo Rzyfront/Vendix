@@ -2486,6 +2486,22 @@ describe('PaymentsService', () => {
         (sessionsService.getActiveSession as jest.Mock).mockResolvedValue({ id: 5 });
       });
 
+      it('stores the optional initial payment reference trimmed, and omits it when blank', async () => {
+        const withRef = buildDb('bank_transfer');
+        await run(
+          dtoFor('free', { initial_payment_bank_account_id: 12, initial_payment_reference: '  TRX-77 ' }),
+          withRef,
+        );
+        expect(withRef.payments.create.mock.calls[0][0].data.gateway_response.reference).toBe('TRX-77');
+
+        const blank = buildDb('bank_transfer');
+        await run(
+          dtoFor('free', { initial_payment_bank_account_id: 12, initial_payment_reference: '   ' }),
+          blank,
+        );
+        expect(blank.payments.create.mock.calls[0][0].data.gateway_response).not.toHaveProperty('reference');
+      });
+
       it('libre + transferencia con cuenta: registra el pago con la cuenta validada, baja el saldo y lo devuelve para el asiento', async () => {
         const db = buildDb('bank_transfer');
 

@@ -3527,6 +3527,9 @@ export class PaymentsService {
             bank_account_id: initial.bank_account_id,
             gateway_response: {
               payment_type: 'direct',
+              ...(terms.initial_payment_reference?.trim()
+                ? { reference: terms.initial_payment_reference.trim() }
+                : {}),
               metadata: { is_initial_credit_payment: true },
             },
           },
