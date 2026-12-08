@@ -1,0 +1,306 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { PaymentAssistantSettingsService } from './payment-assistant-settings.service';
+
+const STORE_ID = 7;
+const ORG_ID = 1;
+const USER_ID = 9;
+const DAY = 24 * 60 * 60 * 1000;
+
+describe('PaymentAssistantSettingsService', () => {
+  let service: PaymentAssistantSettingsService;
+  let settingsDb: { findFirst: jest.Mock; update: jest.Mock; upsert: jest.Mock };
+  let tx: any;
+  let db: any;
+  let encryption: { decrypt: jest.Mock };
+  let audit: { log: jest.Mock };
+  let config: Record<string, string>;
+
+  const run = <T>(fn: () => Promise<T>) =>
+    RequestContextService.run({ store_id: STORE_ID, organization_id: ORG_ID, user_id: USER_ID, is_super_admin: false, is_owner: true }, fn);
+
+  const row = (over: Record<string, unknown> = {}) => ({
+    id: 3,
+    store_id: STORE_ID,
+    enabled: true,
+    notices_email_enabled: true,
+    ai_enabled: false,
+    mode: 'indicator',
+    window_before_minutes: 10,
+    window_after_minutes: 4320,
+    pos_window_minutes: 15,
+    amount_tolerance_abs: '0',
+    amount_tolerance_pct: '0',
+    auto_threshold: 80,
+    auto_max_amount: '2000000',
+    mailbox_local_part: 'pagos-' + 'a'.repeat(32),
+    mailbox_domain: 'recepcion-stg.vendix.online',
+    mailbox_rotated_at: new Date('2027-03-01T00:00:00Z'),
+    authorized_forwarder_email: null,
+    last_notice_at: null,
+    gmail_code_encrypted: null,
+    gmail_code_expires_at: null,
+    destination_accounts: [],
+    ...over,
+  });
+
+  beforeEach(() => {
+    settingsDb = {
+      findFirst: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async ({ create }: any) => ({ id: 3, ...create })),
+    };
+    tx = {
+      payment_assistant_settings: { upsert: settingsDb.upsert },
+      payment_assistant_destination_accounts: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    db = {
+      payment_assistant_settings: settingsDb,
+      bank_accounts: { findMany: jest.fn().mockResolvedValue([]) },
+      bank_payment_notices: { findFirst: jest.fn().mockResolvedValue(null) },
+      $transaction: jest.fn((fn: any) => fn(tx)),
+    };
+    encryption = { decrypt: jest.fn().mockReturnValue('123456') };
+    audit = { log: jest.fn().mockResolvedValue(undefined) };
+    config = { EMAIL_RECEPTION_ENABLED: 'true', EMAIL_RECEPTION_ENVIRONMENT: 'staging' };
+    const configService = { get: jest.fn((key: string, def?: string) => config[key] ?? def) };
+    service = new PaymentAssistantSettingsService(db as any, encryption as any, audit as any, configService as any);
+  });
+
+  describe('get', () => {
+    it('sin fila devuelve los defaults del ticket, todo apagado, IA y modo automático no disponibles', async () => {
+      const out: any = await run(() => service.get());
+      expect(out).toMatchObject({
+        exists: false,
+        enabled: false,
+        notices_email_enabled: false,
+        mode: 'indicator',
+        window_before_minutes: 10,
+        window_after_minutes: 4320,
+        pos_window_minutes: 15,
+        amount_tolerance_abs: 0,
+        amount_tolerance_pct: 0,
+        destination_accounts: [],
+        mailbox: { address: null, rotated_at: null },
+        ai: { available: false, enabled: false },
+      });
+      expect(out.mode_options).toEqual([
+        { value: 'indicator', label: 'Solo indicador', available: true },
+        expect.objectContaining({ value: 'auto', available: false }),
+      ]);
+      expect(out.supported_banks).toEqual(expect.arrayContaining([{ key: 'bancolombia', name: 'Bancolombia', status: 'active' }]));
+      expect(JSON.stringify(out.supported_banks)).not.toContain('sender_domains');
+      expect(settingsDb.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: STORE_ID } }));
+    });
+
+    it('con fila expone buzón, cuentas (solo últimos 4) y nunca el código de Gmail', async () => {
+      settingsDb.findFirst.mockResolvedValue(
+        row({
+          gmail_code_encrypted: 'cipher',
+          destination_accounts: [{ bank_account_id: 2, bank_account: { id: 2, name: 'Ahorros', bank_name: 'Bancolombia', account_number: '12345678901234' } }],
+        }),
+      );
+      const out: any = await run(() => service.get());
+      expect(out.mailbox.address).toBe(`pagos-${'a'.repeat(32)}@recepcion-stg.vendix.online`);
+      expect(out.destination_accounts).toEqual([{ id: 2, name: 'Ahorros', bank_name: 'Bancolombia', last4: '1234' }]);
+      const json = JSON.stringify(out);
+      expect(json).not.toContain('12345678901234');
+      expect(json).not.toContain('cipher');
+    });
+  });
+
+  describe('update', () => {
+    it.each([
+      ['window_before_minutes', 24 * 60 + 1],
+      ['window_after_minutes', 30 * 24 * 60 + 1],
+      ['pos_window_minutes', -1],
+      ['amount_tolerance_abs', 100.01],
+      ['amount_tolerance_pct', 0.51],
+      ['auto_threshold', 49],
+      ['auto_threshold', 101],
+      ['auto_max_amount', -5],
+    ])('rechaza %s=%s fuera de rango con PAYVAL_SETTINGS_INVALID', async (field, value) => {
+      await expect(run(() => service.update({ [field]: value } as any))).rejects.toMatchObject({ errorCode: 'PAYVAL_SETTINGS_INVALID' });
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rechaza el modo automático y la IA con 409 sin guardar nada (D12)', async () => {
+      await expect(run(() => service.update({ mode: 'auto' }))).rejects.toMatchObject({ errorCode: 'PAYVAL_MODE_UNAVAILABLE' });
+      await expect(run(() => service.update({ ai_enabled: true }))).rejects.toMatchObject({ errorCode: 'PAYVAL_AI_UNAVAILABLE' });
+      expect(db.$transaction).not.toHaveBeenCalled();
+      expect(audit.log).not.toHaveBeenCalled();
+    });
+
+    it('rechaza cuentas inactivas o de otra tienda; la consulta pide propias, de la organización o asignadas', async () => {
+      db.bank_accounts.findMany.mockResolvedValue([{ id: 2 }]);
+      await expect(run(() => service.update({ destination_bank_account_ids: [2, 3] }))).rejects.toMatchObject({ errorCode: 'PAYVAL_BANK_ACCOUNT_INVALID' });
+      expect(db.bank_accounts.findMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: [2, 3] },
+          status: 'active',
+          OR: [
+            { store_id: STORE_ID },
+            { organization_id: ORG_ID, store_id: null, available_in_all_stores: true },
+            { store_assignments: { some: { store_id: STORE_ID } } },
+          ],
+        },
+        select: { id: true },
+      });
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('crea la fila, reemplaza cuentas en una transacción y audita sin secretos', async () => {
+      db.bank_accounts.findMany.mockResolvedValue([{ id: 2 }, { id: 3 }]);
+      await run(() =>
+        service.update({
+          enabled: true,
+          window_before_minutes: 5,
+          amount_tolerance_abs: 50,
+          authorized_forwarder_email: ' Contabilidad@Empresa.com ',
+          destination_bank_account_ids: [2, 3, 2],
+        }),
+      );
+      expect(db.$transaction).toHaveBeenCalledTimes(1);
+      const upsert = settingsDb.upsert.mock.calls[0][0];
+      expect(upsert.where).toEqual({ store_id: STORE_ID });
+      expect(upsert.create).toMatchObject({
+        store_id: STORE_ID,
+        enabled: true,
+        window_before_minutes: 5,
+        amount_tolerance_abs: 50,
+        authorized_forwarder_email: 'contabilidad@empresa.com',
+        updated_by_user_id: USER_ID,
+      });
+      expect(upsert.create).not.toHaveProperty('mailbox_local_part');
+      expect(tx.payment_assistant_destination_accounts.deleteMany).toHaveBeenCalledWith({ where: { store_id: STORE_ID, settings_id: 3 } });
+      expect(tx.payment_assistant_destination_accounts.createMany).toHaveBeenCalledWith({
+        data: [
+          { store_id: STORE_ID, settings_id: 3, bank_account_id: 2 },
+          { store_id: STORE_ID, settings_id: 3, bank_account_id: 3 },
+        ],
+      });
+      expect(audit.log).toHaveBeenCalledTimes(1);
+      const entry = audit.log.mock.calls[0][0];
+      expect(entry).toMatchObject({
+        userId: USER_ID,
+        storeId: STORE_ID,
+        organizationId: ORG_ID,
+        action: 'payment_assistant.settings_updated',
+        resource: 'payment_assistant_settings',
+        resourceId: 3,
+      });
+      expect(entry.oldValues).toMatchObject({ enabled: false, window_before_minutes: 10, destination_bank_account_ids: [] });
+      expect(entry.newValues).toMatchObject({ enabled: true, window_before_minutes: 5, destination_bank_account_ids: [2, 3] });
+      expect(JSON.stringify(entry)).not.toMatch(/gmail|cipher/i);
+    });
+
+    it('al activar el correo sin buzón genera pagos-<hex32> con el dominio de recepción', async () => {
+      await run(() => service.update({ notices_email_enabled: true }));
+      const create = settingsDb.upsert.mock.calls[0][0].create;
+      expect(create.mailbox_local_part).toMatch(/^pagos-[0-9a-f]{32}$/);
+      expect(create.mailbox_domain).toBe('recepcion-stg.vendix.online');
+      expect(create.mailbox_rotated_at).toBeInstanceOf(Date);
+      expect(audit.log.mock.calls[0][0].metadata).toEqual({ mailbox_generated: true });
+    });
+
+    it('con buzón existente no lo regenera', async () => {
+      settingsDb.findFirst.mockResolvedValue(row({ notices_email_enabled: false }));
+      await run(() => service.update({ notices_email_enabled: true }));
+      expect(settingsDb.upsert.mock.calls[0][0].update).not.toHaveProperty('mailbox_local_part');
+    });
+
+    it('409 PAYVAL_MAILBOX_UNAVAILABLE si la recepción de correo no está habilitada', async () => {
+      config.EMAIL_RECEPTION_ENABLED = 'false';
+      await expect(run(() => service.update({ notices_email_enabled: true }))).rejects.toMatchObject({ errorCode: 'PAYVAL_MAILBOX_UNAVAILABLE' });
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('sin cuentas en el cuerpo no toca las cuentas de destino', async () => {
+      settingsDb.findFirst.mockResolvedValue(row());
+      await run(() => service.update({ enabled: false }));
+      expect(tx.payment_assistant_destination_accounts.deleteMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('rotateMailbox', () => {
+    it('409 si todavía no hay buzón', async () => {
+      settingsDb.findFirst.mockResolvedValue(row({ mailbox_local_part: null }));
+      await expect(run(() => service.rotateMailbox())).rejects.toMatchObject({ errorCode: 'PAYVAL_MAILBOX_UNAVAILABLE' });
+      expect(settingsDb.update).not.toHaveBeenCalled();
+    });
+
+    it('genera otra dirección, limpia el código de Gmail y audita', async () => {
+      const old = row();
+      settingsDb.findFirst.mockResolvedValue(old);
+      const out = await run(() => service.rotateMailbox());
+      expect(out.address).toMatch(/^pagos-[0-9a-f]{32}@recepcion-stg\.vendix\.online$/);
+      expect(out.address).not.toContain(old.mailbox_local_part);
+      const update = settingsDb.update.mock.calls[0][0];
+      expect(update.where).toEqual({ store_id: STORE_ID });
+      expect(update.data).toMatchObject({
+        gmail_code_encrypted: null,
+        gmail_code_received_at: null,
+        gmail_code_expires_at: null,
+        updated_by_user_id: USER_ID,
+      });
+      expect(update.data.mailbox_local_part).toMatch(/^pagos-[0-9a-f]{32}$/);
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'payment_assistant.mailbox_rotated', storeId: STORE_ID, resourceId: 3 }),
+      );
+    });
+  });
+
+  describe('gmailCode', () => {
+    it('devuelve el código descifrado mientras no venza', async () => {
+      const expires = new Date(Date.now() + 60_000);
+      settingsDb.findFirst.mockResolvedValue({ gmail_code_encrypted: 'cipher', gmail_code_expires_at: expires });
+      const out = await run(() => service.gmailCode());
+      expect(out).toEqual({ available: true, code: '123456', expires_at: expires.toISOString() });
+      expect(encryption.decrypt).toHaveBeenCalledWith('cipher');
+    });
+
+    it('vencido o ausente: no disponible y sin descifrar', async () => {
+      settingsDb.findFirst.mockResolvedValue({ gmail_code_encrypted: 'cipher', gmail_code_expires_at: new Date(Date.now() - 1000) });
+      expect(await run(() => service.gmailCode())).toEqual({ available: false, code: null, expires_at: null });
+      settingsDb.findFirst.mockResolvedValue(null);
+      expect(await run(() => service.gmailCode())).toEqual({ available: false, code: null, expires_at: null });
+      expect(encryption.decrypt).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('status', () => {
+    it('disabled cuando el asistente o el correo están apagados (o no hay fila)', async () => {
+      expect(await run(() => service.status())).toEqual({ state: 'disabled' });
+      settingsDb.findFirst.mockResolvedValue({ enabled: true, notices_email_enabled: false, last_notice_at: null });
+      expect(await run(() => service.status())).toEqual({ state: 'disabled' });
+      settingsDb.findFirst.mockResolvedValue({ enabled: false, notices_email_enabled: true, last_notice_at: null });
+      expect(await run(() => service.status())).toEqual({ state: 'disabled' });
+    });
+
+    it('waiting_first_notice sin avisos todavía', async () => {
+      settingsDb.findFirst.mockResolvedValue({ enabled: true, notices_email_enabled: true, last_notice_at: null });
+      expect(await run(() => service.status())).toEqual({ state: 'waiting_first_notice' });
+    });
+
+    it('receiving con aviso en los últimos 7 días: incluye fecha y banco del último no descartado', async () => {
+      const last = new Date(Date.now() - 2 * DAY);
+      settingsDb.findFirst.mockResolvedValue({ enabled: true, notices_email_enabled: true, last_notice_at: last });
+      db.bank_payment_notices.findFirst.mockResolvedValue({ bank: 'bancolombia' });
+      expect(await run(() => service.status())).toEqual({ state: 'receiving', last_notice_at: last.toISOString(), last_bank: 'bancolombia' });
+      expect(db.bank_payment_notices.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { store_id: STORE_ID, status: { not: 'discarded' } } }),
+      );
+    });
+
+    it('stale desde 7 días sin avisos, con los días', async () => {
+      const last = new Date(Date.now() - 9 * DAY - 1000);
+      settingsDb.findFirst.mockResolvedValue({ enabled: true, notices_email_enabled: true, last_notice_at: last });
+      expect(await run(() => service.status())).toEqual({ state: 'stale', last_notice_at: last.toISOString(), days_without_notices: 9 });
+      const edge = new Date(Date.now() - 7 * DAY - 1000);
+      settingsDb.findFirst.mockResolvedValue({ enabled: true, notices_email_enabled: true, last_notice_at: edge });
+      expect(await run(() => service.status())).toMatchObject({ state: 'stale', days_without_notices: 7 });
+    });
+  });
+});
