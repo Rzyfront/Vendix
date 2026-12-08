@@ -1,4 +1,3 @@
-import * as nodemailer from 'nodemailer';
 import {
   SES_CONFIGURATION_SET_HEADER,
   SesProvider,
@@ -90,7 +89,7 @@ describe('SesProvider — configuration set opcional (QUI-1198 r10 H6)', () => {
     fromName: 'Vendix',
     smtp: { host: 'h', port: 587, secure: false, auth: { user: 'u', pass: 'p' } },
   };
-  const createTransport = nodemailer.createTransport as unknown as jest.Mock;
+  const createTransport = jest.requireMock<{ createTransport: jest.Mock }>('nodemailer').createTransport;
 
   beforeEach(() => createTransport.mockClear());
 
