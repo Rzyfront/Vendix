@@ -739,8 +739,10 @@ export class MembershipAccessService {
     customer: { id: number; first_name: string | null; last_name: string | null; email: string | null };
     credentialType: 'qr' | 'pin' | 'external_ref';
     credentialValue: string;
+    /** Operator who re-sends it by hand: «Mensaje directo», not automatic (r4 H3). */
+    sentByUserId?: number;
   }): Promise<{ sent: boolean; error?: string }> {
-    const { storeId, customer, credentialType, credentialValue } = args;
+    const { storeId, customer, credentialType, credentialValue, sentByUserId } = args;
     const to = customer.email?.trim();
     if (!to) {
       this.logger.warn(
@@ -760,9 +762,10 @@ export class MembershipAccessService {
     const outboundLog = (protectedContent: boolean): EmailSendOptions => ({
       outbound_log: {
         store_id: storeId,
-        origin: 'notification',
+        origin: sentByUserId ? 'direct' : 'notification',
         origin_key: 'membership_access_credentials',
         customer_id: customer.id,
+        ...(sentByUserId ? { sent_by_user_id: sentByUserId } : {}),
         ...(protectedContent ? { protected_content: true } : {}),
       },
     });
@@ -1081,6 +1084,7 @@ export class MembershipAccessService {
       customer,
       credentialType: credential.credential_type as 'qr' | 'pin' | 'external_ref',
       credentialValue: credential.credential_value,
+      sentByUserId: RequestContextService.getUserId(),
     });
     return { email_sent: result.sent, email_error: result.error ?? null };
   }

@@ -133,7 +133,8 @@ export class WorkflowTrackingLinksService {
         'La tienda no tiene un dominio público para generar el enlace.',
       );
     }
-    if (!(await this.sendEmail(input, issued.url))) {
+    // r4 H3: an admin re-sends it by hand → «Mensaje directo» with its sender.
+    if (!(await this.sendEmail(input, issued.url, RequestContextService.getUserId()))) {
       throw new VendixHttpException(
         ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE,
         'No se pudo enviar el correo. El enlace nuevo quedó creado; vuelve a intentarlo.',
@@ -142,7 +143,11 @@ export class WorkflowTrackingLinksService {
     return this.toRow(issued.link);
   }
 
-  private async sendEmail(input: CreateTrackingLinkInput, url: string): Promise<boolean> {
+  private async sendEmail(
+    input: CreateTrackingLinkInput,
+    url: string,
+    sentByUserId?: number,
+  ): Promise<boolean> {
     try {
       const greeting = input.contact_name ? `Hola ${escapeHtml(input.contact_name)},` : 'Hola,';
       const message = `Recibimos tu solicitud ${input.reference} (${input.flow_name}). Con este enlace puedes ver en qué va y enviar lo que falte.`;
@@ -153,10 +158,12 @@ export class WorkflowTrackingLinksService {
         `${message}\n\n${url}`,
         undefined,
         {
-          // QUI-1198: recorded as «Flujo»; the magic link is never stored.
+          // QUI-1198: recorded as «Flujo» (or «Mensaje directo» when an admin
+          // re-sends it); the magic link is never stored.
           outbound_log: {
             store_id: input.store_id,
-            origin: 'flow',
+            origin: sentByUserId ? 'direct' : 'flow',
+            ...(sentByUserId ? { sent_by_user_id: sentByUserId } : {}),
             origin_key: 'workflow_tracking_link',
             ...(input.flow_name ? { origin_name: input.flow_name } : {}),
             business_ref: { type: 'workflow_instance' as const, id: input.instance_id },
