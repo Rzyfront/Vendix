@@ -314,7 +314,6 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
             stationId: 7,
             userId: 42,
             attachToOrder: false,
-            inPersonOnly: true, // D3 is validated against the resolved method type by the deposit service
             deposit: expect.objectContaining({ mode: 'desk', amount: 300000, method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, request_id: 'pos-dep-0001' }),
           }),
         );
@@ -405,6 +404,14 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
         const error = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
         await expect(service.announceDeposits([{ deposit_id: 1 } as any, { deposit_id: 2 } as any])).resolves.toBeUndefined();
         expect(error).toHaveBeenCalledWith(expect.stringContaining('#1, #2'));
+      });
+
+      it('r10 P3-3: si ModuleRef lanza al no encontrar el servicio, también registra el error y no lanza', async () => {
+        const { service } = build();
+        (service as any).moduleRef = { get: jest.fn(() => { throw new Error('UnknownElementException'); }) };
+        const error = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+        await expect(service.announceDeposits([{ deposit_id: 3 } as any])).resolves.toBeUndefined();
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('#3'));
       });
     });
 

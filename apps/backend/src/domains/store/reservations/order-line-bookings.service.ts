@@ -609,7 +609,7 @@ export class OrderLineBookingsService {
     if (cartCharge.consumableDeposit) {
       // Loaded on demand: the deposit services import the order flow, which imports this file (import cycle).
       const { ReservationDepositsService } = await import('./reservation-deposits.service');
-      const deposits = this.moduleRef?.get(ReservationDepositsService, { strict: false });
+      const deposits = this.resolveOptional(ReservationDepositsService);
       if (!deposits) throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, 'No se pudo registrar el anticipo de la estación. Intenta de nuevo.', { stage: 'booking_validation' });
       const started = await deposits.startInTx(tx, {
         storeId,
@@ -626,7 +626,6 @@ export class OrderLineBookingsService {
         },
         userId: RequestContextService.getUserId() ?? null,
         attachToOrder: false,
-        inPersonOnly: true,
       });
       if (started?.event) input.depositEvents?.push(started.event);
     }
@@ -725,11 +724,20 @@ export class OrderLineBookingsService {
     return { quotedCents: rentalCents, consumableDeposit: null };
   }
 
+  /** A provider loaded through ModuleRef, or null when it cannot be resolved (`get` throws when it is unknown). */
+  private resolveOptional<T>(token: new (...args: never[]) => T): T | null {
+    try {
+      return this.moduleRef?.get(token, { strict: false }) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** QUI-1193: announces the deposits a POS sale received, after the sale committed. */
   async announceDeposits(events: ServiceDepositReceivedEvent[]): Promise<void> {
     if (events.length === 0) return;
     const { ServiceDepositsService } = await import('../service-deposits/service-deposits.service');
-    const deposits = this.moduleRef?.get(ServiceDepositsService, { strict: false });
+    const deposits = this.resolveOptional(ServiceDepositsService);
     if (!deposits) {
       // The sale already committed: never throw, but the 2805 entry of these deposits would be lost silently.
       this.logger.error(

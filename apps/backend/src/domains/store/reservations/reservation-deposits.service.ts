@@ -396,8 +396,6 @@ export class ReservationDepositsService {
       userId: number | null;
       /** False for a booking created by a POS sale: the deposit must not become a payment of that sale. */
       attachToOrder?: boolean;
-      /** D3: the deposit is collected in person; validated against the resolved store payment method type. */
-      inPersonOnly?: boolean;
     },
   ): Promise<{
     mode: 'desk' | 'link';

@@ -267,7 +267,7 @@ export class ServiceDepositsService {
     // The store payment method is the source of truth: `method` becomes its canonical type (a client may omit it).
     input = { ...input, method: await this.resolveStorePaymentMethodTypeInTx(tx, input) };
     if (input.in_person_only && DEPOSIT_NOT_IN_PERSON_METHODS.includes(input.method)) {
-      throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, NOT_IN_PERSON_DEPOSIT_MESSAGE, { stage: 'booking_validation' });
+      throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_014, NOT_IN_PERSON_DEPOSIT_MESSAGE);
     }
     const bank_account_id = await this.resolveBankAccountInTx(tx, input);
     // Paquete estaciones (cierre): a new deposit is a payment of the account from the moment it is received.
@@ -921,7 +921,7 @@ export class ServiceDepositsService {
     }
     // D3: a method settled on delivery never seats a desk deposit, whatever its type (same rule as the POS).
     if (input.in_person_only && found.system_payment_method?.processing_mode === 'ON_DELIVERY') {
-      throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, NOT_IN_PERSON_DEPOSIT_MESSAGE, { stage: 'booking_validation' });
+      throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_014, NOT_IN_PERSON_DEPOSIT_MESSAGE);
     }
     return type;
   }

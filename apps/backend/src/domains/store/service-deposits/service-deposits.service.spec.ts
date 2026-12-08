@@ -278,7 +278,7 @@ describe('ServiceDepositsService', () => {
       paymentMethods.push({ id: 8, store_id: 3, type: 'wompi' }, { id: 9, store_id: 3, type: 'cash_on_delivery' });
       for (const id of [8, 9]) {
         const error = await errorOf(receive(service, tx, { method: 'cash', store_payment_method_id: id, in_person_only: true, request_id: `dep-d3-${id}` }));
-        expect(error.errorCode).toBe('POS_BOOKING_INVALID');
+        expect(error.errorCode).toBe('SERVICE_DEPOSIT_014');
       }
       expect(rows).toHaveLength(0);
       // A cash store method (or no restriction) still receives.
@@ -289,7 +289,7 @@ describe('ServiceDepositsService', () => {
       const { service, tx, rows, paymentMethods } = build();
       paymentMethods.push({ id: 10, store_id: 3, type: 'cash', processing_mode: 'ON_DELIVERY' });
       const error = await errorOf(receive(service, tx, { method: 'cash', store_payment_method_id: 10, in_person_only: true, request_id: 'dep-d3-od' }));
-      expect(error.errorCode).toBe('POS_BOOKING_INVALID');
+      expect(error.errorCode).toBe('SERVICE_DEPOSIT_014');
       expect(rows).toHaveLength(0);
     });
 
