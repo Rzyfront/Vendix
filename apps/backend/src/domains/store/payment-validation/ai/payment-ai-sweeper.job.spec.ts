@@ -171,4 +171,35 @@ describe('PaymentAiSweeperJob (H7)', () => {
     release();
     await first;
   });
+
+  describe('lectura cortada (verificación independiente, B2)', () => {
+    const setupWith = (status: string, minutesAgo: number, manual = false) => {
+      const t = build();
+      t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+      withReceipts(t, [payment(10)]);
+      t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+        row('receipt_read', 10, { status, manual, updated_at: new Date(Date.now() - minutesAgo * 60_000) }),
+      ]);
+      return t;
+    };
+
+    it('una lectura `running` abandonada se re-encola con un jobId nuevo', async () => {
+      const t = setupWith('running', PAYMENT_AI_LIMITS.stale_claim_ms / 60_000 + 5);
+      await t.job.sweep();
+      expect(t.queue.enqueue).toHaveBeenCalledTimes(1);
+      expect(t.queue.enqueue.mock.calls[0][1]).toMatch(/^100\|pay\|order_payment\|10\|\d+\|none\|stale\|\d+$/);
+    });
+
+    it('una lectura `running` reciente no se re-encola', async () => {
+      const t = setupWith('running', 1);
+      await t.job.sweep();
+      expect(t.queue.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('una lectura manual abandonada no la retoma el barrido', async () => {
+      const t = setupWith('running', PAYMENT_AI_LIMITS.stale_claim_ms / 60_000 + 5, true);
+      await t.job.sweep();
+      expect(t.queue.enqueue).not.toHaveBeenCalled();
+    });
+  });
 });

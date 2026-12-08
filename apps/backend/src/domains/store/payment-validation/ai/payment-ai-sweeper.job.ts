@@ -102,9 +102,9 @@ export class PaymentAiSweeperJob {
             { source_type: 'payment_request', source_id: { in: withReceipt.filter((p) => p.source_type === 'payment_request').map((p) => p.source_id) } },
           ],
         },
-        select: { kind: true, source_type: true, source_id: true, notice_id: true, status: true, manual: true, created_at: true },
+        select: { kind: true, source_type: true, source_id: true, notice_id: true, status: true, manual: true, created_at: true, updated_at: true },
         orderBy: { id: 'asc' },
-      })) as Array<{ kind: string; source_type: string; source_id: number; notice_id: number | null; status: string; manual: boolean; created_at: Date }>;
+      })) as Array<{ kind: string; source_type: string; source_id: number; notice_id: number | null; status: string; manual: boolean; created_at: Date; updated_at: Date }>;
       const best = await this.matching.summarize(withReceipt);
 
       for (const payment of withReceipt) {
@@ -115,6 +115,14 @@ export class PaymentAiSweeperJob {
         const mine = rows.filter(
           (r) => r.source_type === payment.source_type && r.source_id === payment.source_id && r.created_at.getTime() >= uploaded,
         );
+        // Verificación independiente (B2): una fila `pending`/`running` que
+        // nadie tocó en `stale_claim_ms` quedó cortada (reinicio del worker). Se
+        // re-encola: el orquestador la retoma con la MISMA llave de cobro, así
+        // que no cobra dos veces.
+        const staleBefore = Date.now() - PAYMENT_AI_LIMITS.stale_claim_ms;
+        const stale = mine.filter(
+          (r) => !r.manual && (r.status === 'pending' || r.status === 'running') && new Date(r.updated_at).getTime() < staleBefore,
+        );
         const hasRead = mine.some((r) => r.kind === 'receipt_read');
         const readDone = mine.some((r) => r.kind === 'receipt_read' && r.status === 'done');
         const classified = mine.filter((r) => r.kind === 'classification');
@@ -124,8 +132,11 @@ export class PaymentAiSweeperJob {
           readDone &&
           autoClassified < PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt &&
           (classified.length === 0 || (target != null && !classified.some((r) => r.notice_id === target)));
-        if (hasRead && !needsClassification) continue;
-        const key = `pay:${payment.source_type}:${payment.source_id}:${uploaded}:${target ?? 'none'}`;
+        if (hasRead && !needsClassification && !stale.length) continue;
+        const staleMark = stale.length
+          ? `:stale:${Math.max(...stale.map((r) => new Date(r.updated_at).getTime()))}`
+          : '';
+        const key = `pay:${payment.source_type}:${payment.source_id}:${uploaded}:${target ?? 'none'}${staleMark}`;
         await this.queue.enqueue(
           { kind: 'payment', store_id: scope.store_id, organization_id: scope.organization_id, ref: payment.ref },
           jobIdFor(scope.store_id, key),

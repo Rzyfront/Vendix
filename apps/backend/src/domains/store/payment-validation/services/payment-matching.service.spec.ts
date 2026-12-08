@@ -661,4 +661,34 @@ describe('PaymentMatchingService con IA (QUI-1197 F4, H4, H10)', () => {
     expect(result.get('order_payment:10')).toMatchObject({ score: 100, ai_signals: ['comprobante coherente'] });
     expect(prisma.payment_ai_analyses.findMany).toHaveBeenCalledTimes(1);
   });
+
+  it('aviso leído por IA con la IA apagada: desde el aviso no hay candidatos (verificación, B1)', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...noticeRow(1, { parse_status: 'ai' }), use: null });
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10)]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1, { parse_status: 'ai' })]);
+    await expect(service.candidatesForNotice(1)).resolves.toEqual({ assistant_enabled: true, candidates: [] });
+  });
+
+  it('aviso leído por IA con la IA encendida: desde el aviso topa en review', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...noticeRow(1, { parse_status: 'ai' }), use: null });
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10)]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1, { parse_status: 'ai' })]);
+    withAi(prisma);
+    const { candidates } = await service.candidatesForNotice(1);
+    expect(candidates[0]).toMatchObject({ band: 'review', ai_read_notice: true });
+  });
+
+  it('comprobante nuevo después de la lectura: las señales del anterior no aplican (verificación, A2)', async () => {
+    const { prisma, service } = build();
+    const resubmitted = new Date('2026-12-02T10:00:00Z');
+    prisma.payments.findFirst.mockResolvedValue(orderPaymentRow(10, { receipt_uploaded_at: resubmitted }));
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10, { receipt_uploaded_at: resubmitted })]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+    withAi(prisma, [{ ...readRow(), created_at: new Date('2026-12-01T10:05:00Z') }]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0]).toMatchObject({ score: 90, band: 'verified' });
+    expect(candidates[0]).not.toHaveProperty('ai_signals');
+  });
 });

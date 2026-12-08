@@ -88,7 +88,7 @@ export interface NoticeParseResult {
 }
 
 /** Un `pending`/`running` más viejo que esto se considera abandonado y se retoma. */
-const STALE_CLAIM_MS = 10 * 60_000;
+const STALE_CLAIM_MS = PAYMENT_AI_LIMITS.stale_claim_ms;
 const NOTICE_TEXT_MAX_CHARS = 8000;
 
 type ClaimInput = {

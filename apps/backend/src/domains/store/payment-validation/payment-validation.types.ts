@@ -354,4 +354,6 @@ export const PAYMENT_AI_LIMITS = Object.freeze({
   job_attempts: 3,
   max_receipt_bytes: 10 * 1024 * 1024,
   max_receipt_pages: 2,
+  /** Una fila `pending`/`running` sin tocar por este tiempo quedó cortada y se retoma. */
+  stale_claim_ms: 10 * 60_000,
 });
