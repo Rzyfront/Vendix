@@ -298,8 +298,15 @@ export class EmailTemplateLibraryService {
           )
         : undefined;
 
-    // H18: the original is stored BEFORE the first overwrite.
-    await this.versions.captureOriginal('email', String(current.id), emailTemplateSnapshot(current));
+    // H18: the original is stored BEFORE the first overwrite. r4 H10 · only
+    // when the request carries content: the on/off switch never depends on
+    // writing a version.
+    const changesContent = (Object.keys(dto) as (keyof UpdateEmailTemplateDto)[]).some(
+      (key) => key !== 'is_active' && dto[key] !== undefined,
+    );
+    if (changesContent) {
+      await this.versions.captureOriginal('email', String(current.id), emailTemplateSnapshot(current));
+    }
     const row = await this.prisma.email_templates.update({
       where: { id: current.id },
       data: {

@@ -525,8 +525,12 @@ export class PrintFormatsService {
     }
 
     // H18: the original is stored BEFORE the first overwrite (a failure stops
-    // the save instead of losing what the format printed).
-    await this.versions.captureOriginal('print', formatType, printFormatSnapshot(existing));
+    // the save instead of losing what the format printed). r4 H10 · only when
+    // the request carries content: the on/off and gateway switches change
+    // nothing a version holds, so they never depend on writing one.
+    if (rawOverrides !== undefined || dto.template_id !== undefined) {
+      await this.versions.captureOriginal('print', formatType, printFormatSnapshot(existing));
+    }
 
     let result;
     if (existing) {

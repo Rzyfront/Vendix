@@ -177,6 +177,15 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       expect(prisma.email_templates.update).not.toHaveBeenCalled();
     });
 
+    it('r4 H10 · activar o desactivar no escribe la «Original»: el interruptor no depende de guardar una versión', async () => {
+      versions.captureOriginal.mockRejectedValue(new Error('lock_timeout'));
+
+      await service.update(7, { is_active: false });
+
+      expect(versions.captureOriginal).not.toHaveBeenCalled();
+      expect(prisma.email_templates.update).toHaveBeenCalledTimes(1);
+    });
+
     it('acepta variables del catálogo con texto alternativo', async () => {
       await service.create({
         name: 'Promo',

@@ -124,6 +124,23 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       });
     });
 
+    it('r4 H10 · los interruptores (activo, gateway) no escriben la «Original»; un cambio de contenido sí', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: null, overrides: null },
+      });
+      const service = await build(prisma);
+      const versions = (service as unknown as { versions: { captureOriginal: jest.Mock } }).versions;
+      versions.captureOriginal.mockRejectedValue(new Error('lock_timeout'));
+
+      await service.updateStoreFormat(10, 3, 'quotation', { is_active: false });
+      await service.activateGateway(10, 3, 'quotation');
+      expect(versions.captureOriginal).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(2);
+
+      await expect(service.updateStoreFormat(10, 3, 'quotation', { template_id: null })).rejects.toThrow('lock_timeout');
+      expect(versions.captureOriginal).toHaveBeenCalledTimes(1);
+    });
+
     it('updateStoreFormat con is_active:false se rechaza con PRINT_CONFIG_VALIDATION_001', async () => {
       const prisma = buildStorePrismaStub({
         configs: [],
