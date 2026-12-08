@@ -36,6 +36,8 @@ import { PLAN_PAX_LOCKED_MESSAGE, PLAN_PAX_MIN_MESSAGE, planLinePax } from '../u
 const stationBookingsStub = () => ({
   rescheduleBooking: jasmine.createSpy('rescheduleBooking').and.returnValue(of({ id: 41 })),
   quotePlan: jasmine.createSpy('quotePlan'),
+  // QUI-1193: a new station schedule asks the station deposit quote (none by default).
+  stationCharge: jasmine.createSpy('stationCharge').and.returnValue(of(null)),
 });
 
 /**
@@ -730,6 +732,34 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
             expect(line?.booking?.booking_id).toBeUndefined();
             expect(state.linkedOrderId).toBeNull();
             expectNoBackendCalls();
+            done();
+          });
+      });
+
+      // QUI-1193: the station deposit quote is stored on the line (never as a sale line).
+      it('estación con anticipo: la línea guarda lo que la estación pide para reservar', (done) => {
+        freeCart([cartLine('a', 1)]);
+        stationBookings.stationCharge.and.returnValue(of({ mode: 'consumable', min_amount: 20000 }));
+        service
+          .scheduleServiceLine({ block, line: lineRequest(968, true) })
+          .subscribe(({ state }) => {
+            const line = state.items.find((i) => i.product.id === '968');
+            expect(line?.booking?.station_charge).toEqual({ mode: 'consumable', min_amount: 20000 });
+            expect(stationBookings.stationCharge).toHaveBeenCalledWith(
+              jasmine.objectContaining({ stationId: 3, productId: 968, date: '2026-12-02', startTime: '09:00' }),
+            );
+            expect(state.items.length).toBe(2);
+            done();
+          });
+      });
+
+      it('estación sin anticipo: la línea queda sin cargo de estación', (done) => {
+        freeCart([cartLine('a', 1)]);
+        service
+          .scheduleServiceLine({ block, line: lineRequest(968, true) })
+          .subscribe(({ state }) => {
+            const line = state.items.find((i) => i.product.id === '968');
+            expect(line?.booking?.station_charge).toBeUndefined();
             done();
           });
       });

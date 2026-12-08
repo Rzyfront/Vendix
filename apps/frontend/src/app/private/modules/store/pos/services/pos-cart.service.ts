@@ -1523,24 +1523,54 @@ export class PosCartService {
       );
     }
 
-    const booking = toLineBooking(request.block);
-    if (request.line) {
-      return defer(() => this.addToCart({ ...request.line!, booking })).pipe(
-        map((state) => ({ state, bookingId: 0 })),
-      );
-    }
-    const adoptedId = this.cartState().linkedOrderId;
-    if (adoptedId != null && request.replacesItemId) {
-      const items = this.cartState().items.map((item) =>
-        item.id === request.replacesItemId ? { ...item, booking } : item,
-      );
-      return this.replaceAdoptedOrderItems(adoptedId, items).pipe(
-        map((state) => ({ state, bookingId: 0 })),
-      );
-    }
-    return this.setLineBooking(request.replacesItemId, booking).pipe(
-      map((state) => ({ state, bookingId: 0 })),
+    // QUI-1193: a new station schedule carries what the station asks to reserve it.
+    return this.withStationCharge(request, toLineBooking(request.block)).pipe(
+      switchMap((booking) => {
+        if (request.line) {
+          return defer(() => this.addToCart({ ...request.line!, booking })).pipe(
+            map((state) => ({ state, bookingId: 0 })),
+          );
+        }
+        const adoptedId = this.cartState().linkedOrderId;
+        if (adoptedId != null && request.replacesItemId) {
+          const items = this.cartState().items.map((item) =>
+            item.id === request.replacesItemId ? { ...item, booking } : item,
+          );
+          return this.replaceAdoptedOrderItems(adoptedId, items).pipe(
+            map((state) => ({ state, bookingId: 0 })),
+          );
+        }
+        return this.setLineBooking(request.replacesItemId, booking).pipe(
+          map((state) => ({ state, bookingId: 0 })),
+        );
+      }),
     );
+  }
+
+  /** The booking with the station deposit quote (`station_charge`); untouched without a station. */
+  private withStationCharge(
+    request: { block: Record<string, any>; line?: AddToCartRequest; replacesItemId?: string },
+    booking: CartItemBooking,
+  ): Observable<CartItemBooking> {
+    const stationId = Number(booking.station_id ?? 0);
+    if (!(stationId > 0)) return of(booking);
+    const target = request.replacesItemId
+      ? this.cartState().items.find((item) => item.id === request.replacesItemId)
+      : undefined;
+    const productId = Number(
+      request.line?.product?.id ?? target?.product?.id ?? request.block['product_id'] ?? 0,
+    );
+    const variantId =
+      request.line?.variant?.id ?? target?.variant_id ?? request.block['product_variant_id'] ?? null;
+    return this.stationBookings
+      .stationCharge({
+        stationId,
+        productId,
+        variantId: variantId != null ? Number(variantId) : null,
+        date: booking.date,
+        startTime: booking.start_time,
+      })
+      .pipe(map((charge) => (charge ? { ...booking, station_charge: charge } : booking)));
   }
 
   /**

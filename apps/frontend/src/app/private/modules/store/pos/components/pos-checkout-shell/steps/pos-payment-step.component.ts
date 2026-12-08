@@ -59,6 +59,18 @@ import { ERROR_MESSAGES } from '../../../../../../../core/utils/error-messages';
 import { PosSerialSelectionModalComponent } from '../../pos-serial-selection-modal/pos-serial-selection-modal.component';
 import { SerialNumbersService } from '../../../../serial-numbers/services/serial-numbers.service';
 import { PosRegisterConfigModalComponent } from '../../pos-register-config-modal.component';
+import { DepositPaymentModalComponent } from '../../../../reservations/components/service-stations/deposit-payment-modal/deposit-payment-modal.component';
+import type { DepositPaymentInput } from '../../../../reservations/components/service-stations/service-stations.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
+import {
+  STATION_DEPOSIT_CUSTOMER_MESSAGE,
+  consumableDepositLines,
+  rentalMinimumBlocker,
+  rentalMinimumTotal,
+  salePaidNow,
+  stationDepositSkippedMessage,
+  withStationDeposits,
+} from '../../../utils/pos-station-deposit.util';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
 import { resolveStockUnitsConsumed } from '../../../utils/line-units.util';
@@ -131,6 +143,7 @@ const MULTI_TENDER_ERROR_COPY: Record<string, string> = {
     PaymentCollectorComponent,
     PosSerialSelectionModalComponent,
     PosRegisterConfigModalComponent,
+    DepositPaymentModalComponent,
   ],
   templateUrl: './pos-payment-step.component.html',
   styleUrl: './pos-payment-step.component.scss',
@@ -309,6 +322,96 @@ export class PosPaymentStepComponent implements OnInit {
     return { route, immediateSerials, walletMultiInExistingOrder };
   }
 
+  // ── QUI-1193 · station deposit of a scheduled service ────────────────────
+  private readonly currencyFormat = inject(CurrencyFormatService);
+  /** Deposits already collected per cart line; kept (with their request_id) until the sale succeeds. */
+  private readonly stationDeposits = new Map<string, DepositPaymentInput>();
+  private pendingDepositSubmit: PaymentSubmit | null = null;
+  private depositJustConfirmed = false;
+  readonly depositModalOpen = signal(false);
+  readonly depositModalAmount = signal(0);
+  readonly depositModalSubtitle = signal<string | null>(null);
+  private depositModalLineId: string | null = null;
+  private depositModalMinimum = 0;
+
+  readonly depositModalCustomer = computed(() => {
+    const id = this.cartState()?.customer?.id;
+    return id != null ? { id } : null;
+  });
+
+  private formatMoney = (amount: number): string => this.currencyFormat.format(amount);
+
+  /**
+   * Station deposit gate of a new schedule sold now. Returns true when the sale must not continue
+   * yet: the payment would not settle the priced services' minimums (message), the free service's
+   * deposit needs a customer (message) or its deposit is being collected (modal). The sale is only
+   * submitted once every deposit is collected, so a reservation is never confirmed without it.
+   */
+  private gateStationDeposit(submit: PaymentSubmit): boolean {
+    const cart = this.cartState();
+    if (!cart || cart.linkedOrderId != null || this.editingOrderId() != null) return false;
+    const rentalMinimum = rentalMinimumTotal(cart);
+    if (rentalMinimum > 0) {
+      const blocker = rentalMinimumBlocker(rentalMinimum, salePaidNow(submit), this.formatMoney);
+      if (blocker) {
+        this.toastService.error(blocker);
+        return true;
+      }
+    }
+    const pending = consumableDepositLines(cart).filter(({ item }) => !this.stationDeposits.has(item.id));
+    if (pending.length === 0) return false;
+    if (!cart.customer?.id) {
+      this.toastService.info(STATION_DEPOSIT_CUSTOMER_MESSAGE);
+      this.requestCustomer.emit();
+      return true;
+    }
+    const { item, minimum } = pending[0];
+    const booking = item.booking;
+    this.pendingDepositSubmit = submit;
+    this.depositModalLineId = item.id;
+    this.depositModalMinimum = minimum;
+    this.depositModalAmount.set(minimum);
+    this.depositModalSubtitle.set(
+      [booking?.station_name, booking?.date ? `${booking.date} ${String(booking.start_time ?? '').slice(0, 5)}`.trim() : null]
+        .filter((part): part is string => !!part)
+        .join(' · ') || null,
+    );
+    this.depositJustConfirmed = false;
+    this.depositModalOpen.set(true);
+    return true;
+  }
+
+  /** The sale went through: the deposits it carried are registered with the reservation. */
+  private announceStationDeposits(): void {
+    if (this.stationDeposits.size === 0) return;
+    this.stationDeposits.clear();
+    this.toastService.success('Anticipo registrado');
+  }
+
+  onStationDepositConfirmed(deposit: DepositPaymentInput): void {
+    const lineId = this.depositModalLineId;
+    const submit = this.pendingDepositSubmit;
+    if (lineId == null || !submit) return;
+    this.stationDeposits.set(lineId, deposit);
+    this.depositJustConfirmed = true;
+    this.pendingDepositSubmit = null;
+    this.depositModalLineId = null;
+    this.depositModalOpen.set(false);
+    // Next line with a deposit to collect, or the sale itself.
+    this.onCollectorSubmit(submit);
+  }
+
+  onStationDepositClosed(): void {
+    if (this.depositJustConfirmed) {
+      this.depositJustConfirmed = false;
+      return;
+    }
+    if (!this.pendingDepositSubmit) return;
+    this.pendingDepositSubmit = null;
+    this.depositModalLineId = null;
+    this.toastService.warning(stationDepositSkippedMessage(this.depositModalMinimum, this.formatMoney));
+  }
+
   private collectSerialsBeforeCharge(submit: PaymentSubmit): boolean {
     if (!this.needsImmediateSerialCapture(submit)) return false;
     if (this.pendingSerialSubmit) return true;
@@ -386,7 +489,7 @@ export class PosPaymentStepComponent implements OnInit {
   }
 
   private cartWithConfirmedSerials(): CartState {
-    const cart = this.cartState()!;
+    const cart = withStationDeposits(this.cartState()!, this.stationDeposits);
     return {
       ...cart,
       items: cart.items.map((item) => {
@@ -961,6 +1064,9 @@ export class PosPaymentStepComponent implements OnInit {
       return;
     }
 
+    // QUI-1193: a station that asks a deposit to reserve it.
+    if (this.gateStationDeposit(submit)) return;
+
     // Credito plan creation.
     if (submit.mode === 'credito') {
       this.runCreditSale(submit.credit ?? null);
@@ -1154,6 +1260,7 @@ export class PosPaymentStepComponent implements OnInit {
             this.processing.set(false);
             this.walletMultiAttemptKey = null;
             this.walletMultiAttemptSignature = null;
+            this.announceStationDeposits();
             if (
               !editingId &&
               response.order?.payment_status === 'succeeded' &&
@@ -1301,7 +1408,7 @@ export class PosPaymentStepComponent implements OnInit {
     // transferencia) se registra en ambos. Antes «Libre» iba sin términos y
     // el abono se perdía.
     const request$ = this.paymentService.processCreditSaleWithTerms(
-      this.cartState()!,
+      withStationDeposits(this.cartState()!, this.stationDeposits),
       {
         num_installments: terms.numInstallments,
         frequency: terms.frequency,
@@ -1320,6 +1427,7 @@ export class PosPaymentStepComponent implements OnInit {
       next: (response) => {
         this.processing.set(false);
         if (response.success) {
+          this.announceStationDeposits();
           this.paymentCompleted.emit({
             success: true,
             order: response.order,

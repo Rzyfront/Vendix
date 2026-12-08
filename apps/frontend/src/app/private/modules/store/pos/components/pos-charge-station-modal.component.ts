@@ -37,11 +37,11 @@ import {
   ServiceStationsService,
 } from '../../reservations/components/service-stations/service-stations.service';
 import {
-  OpenSessionDepositComponent,
   OpenSessionDepositValue,
   openCustomerError,
   openDepositError,
-} from '../../reservations/components/service-stations/open-session-deposit/open-session-deposit.component';
+} from '../../reservations/components/service-stations/open-session-deposit/open-session-deposit.util';
+import { DepositPaymentModalComponent } from '../../reservations/components/service-stations/deposit-payment-modal/deposit-payment-modal.component';
 import {
   IntakeCustomerDefaults,
   SessionIntakeFormComponent,
@@ -91,7 +91,7 @@ export interface StationChargedEvent {
     FormsModule,
     SelectorComponent,
     CustomerSelectComponent,
-    OpenSessionDepositComponent,
+    DepositPaymentModalComponent,
     PosServiceSessionPickerComponent,
     SessionIntakeFormComponent,
   ],
@@ -179,13 +179,50 @@ export interface StationChargedEvent {
               [customerDefaults]="customerDefaults()"
             />
           }
-          <app-open-session-deposit
-            [station]="selectedStation()"
-            [customerIdentified]="!!customer()?.id"
-            [productId]="planId()"
-            [variantId]="variantId()"
-            [(value)]="deposit"
-            [(minimum)]="depositMinimum"
+          @if (depositPolicy() !== 'none') {
+            <section
+              class="p-3.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]/80 space-y-3"
+              aria-labelledby="pos-open-deposit-title"
+              data-testid="pos-open-deposit"
+            >
+              <div>
+                <h4 id="pos-open-deposit-title" class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+                  Anticipo {{ depositPolicy() === 'required' ? '(obligatorio)' : '(opcional)' }}
+                </h4>
+                <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">
+                  @if (depositSuggested() > 0) {
+                    Mínimo {{ depositSuggested() | currency }}; se descuenta de los consumos de la atención.
+                  } @else {
+                    Si el cliente deja un anticipo, se descuenta de sus consumos.
+                  }
+                </p>
+              </div>
+              @if (deposit(); as saved) {
+                <p class="text-sm font-semibold flex items-center gap-1.5" data-testid="pos-open-deposit-saved">
+                  <app-icon name="check-circle" [size]="16" class="text-[var(--color-success)]"></app-icon>
+                  Anticipo registrado: {{ saved.amount | currency }}
+                </p>
+              }
+              <app-button
+                variant="secondary"
+                size="sm"
+                [disabled]="!customer()?.id"
+                (clicked)="openDepositModal()"
+              >{{ deposit() ? 'Cambiar anticipo' : 'Registrar anticipo' }}</app-button>
+              @if (!customer()?.id) {
+                <p class="text-xs text-[var(--color-error)]">Identifica al cliente para recibir el anticipo.</p>
+              }
+            </section>
+          }
+          <app-deposit-payment-modal
+            [(open)]="depositModalOpen"
+            title="Anticipo de la estación"
+            [subtitle]="selectedStation()?.name ?? null"
+            [amount]="depositSuggested()"
+            [minimum]="depositMinimum()"
+            [customer]="customer()"
+            submitLabel="Registrar anticipo"
+            (confirmed)="onDepositConfirmed($event)"
           />
           @if (openBlockReason(); as reason) {
             <p class="text-xs text-[var(--color-error)]">{{ reason }}</p>
@@ -335,6 +372,7 @@ export class PosChargeStationModalComponent {
   readonly deposit = signal<OpenSessionDepositValue | null>(null);
   /** Minimum of the deposit quote for the chosen station and service. */
   readonly depositMinimum = signal<number | null>(null);
+  readonly depositModalOpen = signal(false);
   readonly providerId = signal<number | null>(null);
   /** Staff availability of the chosen station right now; null when unknown (the list stays as is). */
   readonly providerAvailability = signal<ProviderAvailability[] | null>(null);
@@ -393,6 +431,11 @@ export class PosChargeStationModalComponent {
         const price = v.price != null ? ` · ${this.currencyService.format(v.price)}` : '';
         return { value: v.id, label: `${v.name || duration}${v.name ? ` (${duration})` : ''}${price}` };
       }),
+  );
+  readonly depositPolicy = computed(() => this.selectedStation()?.deposit_policy ?? 'none');
+  /** Amount the deposit modal opens with: the quoted minimum, else the station's fixed amount. */
+  readonly depositSuggested = computed(
+    () => this.depositMinimum() ?? Number(this.selectedStation()?.deposit_amount ?? 0),
   );
   readonly customerHelp = computed(() =>
     (this.selectedStation()?.deposit_policy ?? 'none') !== 'none'
@@ -492,6 +535,25 @@ export class PosChargeStationModalComponent {
   );
 
   constructor() {
+    // A different station, service or variant is a new deposit attempt: quote its minimum again.
+    effect((onCleanup) => {
+      const station = this.selectedStation();
+      const productId = this.planId();
+      const variantId = this.variantId();
+      untracked(() => {
+        this.deposit.set(null);
+        this.depositMinimum.set(null);
+      });
+      if (!station || !station.deposit_policy || station.deposit_policy === 'none') return;
+      const sub = this.stationsApi.getDepositQuote(station.id, productId, variantId).subscribe({
+        next: (quote) => {
+          const minimum = Number(quote?.minimum_amount);
+          this.depositMinimum.set(Number.isFinite(minimum) ? minimum : null);
+        },
+        error: () => this.depositMinimum.set(null),
+      });
+      onCleanup(() => sub.unsubscribe());
+    });
     effect(() => {
       if (this.isOpen()) {
         untracked(() => {
@@ -504,6 +566,19 @@ export class PosChargeStationModalComponent {
         });
       }
     });
+  }
+
+  openDepositModal(): void {
+    if (!this.customer()?.id) {
+      this.toastService.warning('Identifica al cliente para recibir el anticipo.');
+      return;
+    }
+    this.depositModalOpen.set(true);
+  }
+
+  onDepositConfirmed(deposit: OpenSessionDepositValue): void {
+    this.deposit.set(deposit);
+    this.depositModalOpen.set(false);
   }
 
   setMode(mode: 'charge' | 'open'): void {

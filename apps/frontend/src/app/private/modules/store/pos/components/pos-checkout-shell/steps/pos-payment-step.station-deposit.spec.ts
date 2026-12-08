@@ -1,0 +1,164 @@
+import { of, throwError } from 'rxjs';
+import { signal } from '@angular/core';
+import { PosPaymentStepComponent } from './pos-payment-step.component';
+
+// QUI-1193 — a scheduled service on a station that asks a deposit to reserve.
+describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () => {
+  const freeLine = {
+    id: 'free-1',
+    product: { id: '968', name: 'Clase libre', requires_station: true },
+    quantity: 1,
+    booking: {
+      station_id: 3,
+      station_name: 'Rampa 1',
+      date: '2026-12-02',
+      start_time: '09:00',
+      end_time: '09:30',
+      station_charge: { mode: 'consumable', min_amount: 20000 },
+    },
+  };
+  const pricedLine = {
+    ...freeLine,
+    id: 'priced-1',
+    booking: { ...freeLine.booking, station_charge: { mode: 'rental', min_amount: 15000 } },
+  };
+  const deposit = { amount: 20000, method: 'cash', store_payment_method_id: 1, request_id: 'req-1' };
+  const cash = { mode: 'contado', method: { id: '1', type: 'cash' } } as any;
+  const originalRegister = localStorage.getItem('pos_register_id');
+
+  const makeStep = (items: object[], customer: object | null = { id: 9 }) => {
+    const charge = jasmine.createSpy('charge').and.returnValue(
+      of({ success: true, order: { id: 55, payment_status: 'succeeded' } }),
+    );
+    const toastService = {
+      error: jasmine.createSpy('error'),
+      info: jasmine.createSpy('info'),
+      warning: jasmine.createSpy('warning'),
+      success: jasmine.createSpy('success'),
+      show: jasmine.createSpy('show'),
+    };
+    const cart = { items, customer, summary: { total: 100 }, linkedOrderId: null };
+    const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartState: () => cart,
+      autoExecute: () => true,
+      checkoutIntent: () => 'pickup',
+      fulfillment: () => 'entrega',
+      tableId: () => null,
+      sessionId: () => null,
+      editingOrderId: () => null,
+      deliveryType: () => null,
+      takeawayOrder: () => false,
+      authFacade: { isRestaurant: () => false },
+      settingsFacade: { tipPolicy: () => ({ manualEnabled: false, suggested: null }) },
+      collectSerialsBeforeCharge: () => false,
+      serialChoices: new Map(),
+      isAlias: () => false,
+      isAnonymous: () => false,
+      isWithinBusinessHours: () => true,
+      cashRegisterEnabled: () => false,
+      autoCreateDefaultRegister: () => true,
+      processing: signal(false),
+      submittedWompiSubMethod: signal(null),
+      paymentService: { processSaleWithPayment: charge },
+      paymentCompleted: { emit: jasmine.createSpy('completed') },
+      requestCustomer: { emit: jasmine.createSpy('requestCustomer') },
+      toastService,
+      currencyFormat: { format: (n: number) => `$${n}` },
+      stationDeposits: new Map(),
+      pendingDepositSubmit: null,
+      depositJustConfirmed: false,
+      depositModalOpen: signal(false),
+      depositModalAmount: signal(0),
+      depositModalSubtitle: signal<string | null>(null),
+      depositModalLineId: null,
+      depositModalMinimum: 0,
+      formatMoney: (n: number) => `$${n}`,
+      destroyRef: { onDestroy: () => {} },
+    });
+    return { step, charge, toastService };
+  };
+
+  beforeEach(() => localStorage.setItem('pos_register_id', 'TEST-POS'));
+  afterAll(() => {
+    if (originalRegister === null) localStorage.removeItem('pos_register_id');
+    else localStorage.setItem('pos_register_id', originalRegister);
+  });
+
+  it('free service without a customer: asks to identify one and sends nothing', () => {
+    const { step, charge, toastService } = makeStep([freeLine], null);
+    step.onCollectorSubmit(cash);
+    expect(toastService.info).toHaveBeenCalledWith(jasmine.stringContaining('cliente identificado'));
+    expect(step.requestCustomer.emit).toHaveBeenCalled();
+    expect(step.depositModalOpen()).toBeFalse();
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it('free service with a customer: opens the deposit modal at the minimum and waits', () => {
+    const { step, charge } = makeStep([freeLine]);
+    step.onCollectorSubmit(cash);
+    expect(step.depositModalOpen()).toBeTrue();
+    expect(step.depositModalAmount()).toBe(20000);
+    expect(step.depositModalSubtitle()).toContain('Rampa 1');
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it('closing the modal without a deposit sends nothing and explains why', () => {
+    const { step, charge, toastService } = makeStep([freeLine]);
+    step.onCollectorSubmit(cash);
+    step.depositModalOpen.set(false);
+    step.onStationDepositClosed();
+    expect(charge).not.toHaveBeenCalled();
+    expect(toastService.warning).toHaveBeenCalledWith(jasmine.stringContaining('no se confirma sin el anticipo'));
+  });
+
+  it('a confirmed deposit continues the sale carrying it in booking.deposit and announces it', () => {
+    const { step, charge, toastService } = makeStep([freeLine]);
+    step.onCollectorSubmit(cash);
+    step.onStationDepositConfirmed(deposit);
+    // The modal also reports `closed` after the parent closes it: that is not a cancellation.
+    step.onStationDepositClosed();
+    expect(charge).toHaveBeenCalledTimes(1);
+    const sentCart = charge.calls.mostRecent().args[0];
+    expect(sentCart.items[0].booking.deposit).toEqual(deposit);
+    expect(toastService.warning).not.toHaveBeenCalled();
+    expect(toastService.success).toHaveBeenCalledWith('Anticipo registrado');
+    expect(step.stationDeposits.size).toBe(0);
+  });
+
+  it('a failed sale keeps the deposit (same request_id) so the retry does not ask again', () => {
+    const { step, charge } = makeStep([freeLine]);
+    charge.and.returnValue(throwError(() => new Error('boom')));
+    step.onCollectorSubmit(cash);
+    step.onStationDepositConfirmed(deposit);
+    expect(step.stationDeposits.get('free-1')).toEqual(deposit);
+    step.depositModalOpen.set(false);
+    step.processing.set(false);
+    step.onCollectorSubmit(cash);
+    expect(step.depositModalOpen()).toBeFalse();
+    expect(charge).toHaveBeenCalledTimes(2);
+    expect(charge.calls.mostRecent().args[0].items[0].booking.deposit.request_id).toBe('req-1');
+  });
+
+  it('priced service paid by gateway: blocks with the minimum needed', () => {
+    const { step, charge, toastService } = makeStep([pricedLine]);
+    step.onCollectorSubmit({ mode: 'contado', method: { id: '9', type: 'wompi' } } as any);
+    expect(toastService.error).toHaveBeenCalledWith(jasmine.stringContaining('$15000'));
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it('priced service paid in cash goes through without a separate deposit', () => {
+    const { step, charge } = makeStep([pricedLine]);
+    step.onCollectorSubmit(cash);
+    expect(step.depositModalOpen()).toBeFalse();
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(charge.calls.mostRecent().args[0].items[0].booking.deposit).toBeUndefined();
+  });
+
+  it('a station that asks nothing leaves the sale untouched', () => {
+    const plain = { ...freeLine, booking: { ...freeLine.booking, station_charge: undefined } };
+    const { step, charge } = makeStep([plain]);
+    step.onCollectorSubmit(cash);
+    expect(step.depositModalOpen()).toBeFalse();
+    expect(charge).toHaveBeenCalledTimes(1);
+  });
+});

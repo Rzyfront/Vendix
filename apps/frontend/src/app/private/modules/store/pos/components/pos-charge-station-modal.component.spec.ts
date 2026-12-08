@@ -1,4 +1,6 @@
-import { stationProviderOptions } from './pos-charge-station-modal.component';
+import { of } from 'rxjs';
+import { signal } from '@angular/core';
+import { PosChargeStationModalComponent, stationProviderOptions } from './pos-charge-station-modal.component';
 import type {
   ProviderAvailability,
   ServiceStation,
@@ -37,5 +39,65 @@ describe('stationProviderOptions (POS open station, responsible picker)', () => 
       { value: 11, label: 'Andrés Meza' },
       { value: 12, label: 'Laura Gil' },
     ]);
+  });
+});
+
+// QUI-1195 — the open payload carries the deposit collected with the reusable payment modal.
+describe('PosChargeStationModalComponent — anticipo al abrir una estación (QUI-1195)', () => {
+  const station = { id: 12, name: 'Cava Nova 11', deposit_policy: 'required', deposit_amount: 20000 };
+  const deposit = {
+    amount: 25000,
+    method: 'bank_transfer',
+    store_payment_method_id: 3,
+    bank_account_id: 8,
+    request_id: 'req-open-1',
+  };
+
+  const makeModal = (customer: { id: number; name: string } | null = { id: 5, name: 'Ana' }) => {
+    const openSession = jasmine.createSpy('openSession').and.returnValue(of({ id: 901 }));
+    const modal = Object.assign(Object.create(PosChargeStationModalComponent.prototype), {
+      selectedStation: () => station,
+      canOpen: () => true,
+      customer: signal(customer),
+      deposit: signal<unknown>(null),
+      depositModalOpen: signal(true),
+      planId: () => null,
+      variantId: () => null,
+      showProviderPicker: () => false,
+      providerId: () => null,
+      intakeForm: () => ({ entries: () => [] }),
+      submitting: signal(false),
+      integration: { openSession },
+      toastService: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error'), warning: jasmine.createSpy('warning') },
+      opened: { emit: jasmine.createSpy('opened') },
+      isOpenChange: { emit: jasmine.createSpy('isOpenChange') },
+      destroyRef: { onDestroy: () => {} },
+    });
+    return { modal, openSession };
+  };
+
+  it('sends the confirmed deposit, with its bank account, in the open payload', () => {
+    const { modal, openSession } = makeModal();
+    modal.onDepositConfirmed(deposit);
+    expect(modal.depositModalOpen()).toBeFalse();
+    modal.onOpen();
+    const payload = openSession.calls.mostRecent().args[0];
+    expect(payload.deposit).toEqual(deposit);
+    expect(payload.deposit.bank_account_id).toBe(8);
+    expect(payload.customer_id).toBe(5);
+  });
+
+  it('opens without deposit when none was registered', () => {
+    const { modal, openSession } = makeModal();
+    modal.onOpen();
+    expect('deposit' in openSession.calls.mostRecent().args[0]).toBeFalse();
+  });
+
+  it('asks to identify the customer before collecting the deposit', () => {
+    const { modal } = makeModal(null);
+    modal.depositModalOpen.set(false);
+    modal.openDepositModal();
+    expect(modal.depositModalOpen()).toBeFalse();
+    expect(modal.toastService.warning).toHaveBeenCalledWith('Identifica al cliente para recibir el anticipo.');
   });
 });
