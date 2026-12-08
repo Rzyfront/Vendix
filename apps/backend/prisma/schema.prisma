@@ -17377,7 +17377,10 @@ model crm_message_templates {
 /// QUI-1199 D9: version history of the templates of a store, one table for
 /// the three channels. A row is written on every save, Vex apply, restore and
 /// restore-to-factory; the first edit of an existing template captures its
-/// current content first as source `original`. Rows are never pruned.
+/// current content first as source `original`. The row is written right after
+/// the save, outside its transaction: a failed write is logged and the save is
+/// kept. Only the latest 50 versions are kept per template, plus its first one
+/// (the `original`, or the creation), which is never pruned (D110).
 /// `channel` and `source` are guarded by CHECK constraints in the migration
 /// `20270303090000_templates_unified`.
 model template_versions {
