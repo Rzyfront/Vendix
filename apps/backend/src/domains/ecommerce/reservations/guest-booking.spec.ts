@@ -445,6 +445,27 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
       expect(customers.resolveGuestCustomerForCheckout).not.toHaveBeenCalled();
     });
 
+    it('sin conexión libre para abrir el lock a tiempo (P2028): el mismo 409, sin reservar ni crear invitado', async () => {
+      globalPrisma.$transaction.mockRejectedValueOnce(
+        Object.assign(new Error('Unable to start a transaction in the given time.'), { code: 'P2028' }),
+      );
+
+      await expect(controller.holdBooking({}, guestDto())).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_CONCURRENCY_001',
+      });
+      expect(reservations.hold).not.toHaveBeenCalled();
+      expect(customers.resolveGuestCustomerForCheckout).not.toHaveBeenCalled();
+    });
+
+    it('un error de la reserva dentro del lock se propaga tal cual (no se disfraza de 409 de concurrencia)', async () => {
+      reservations.create.mockRejectedValueOnce(new ConflictException('El horario solicitado no está disponible. Elige otra hora.'));
+
+      await expect(controller.createBooking({ store_id: 5 }, guestDto())).rejects.toThrow(
+        'El horario solicitado no está disponible. Elige otra hora.',
+      );
+      expect(customers.resolveGuestCustomerForCheckout).not.toHaveBeenCalled();
+    });
+
     it('si la reserva ya quedó escrita y el cierre del lock falla, devuelve la reserva', async () => {
       globalPrisma.$transaction.mockImplementationOnce(async (run: (tx: any) => Promise<unknown>) => {
         await run({ $executeRaw: jest.fn().mockResolvedValue(1) });

@@ -92,7 +92,7 @@ export class GuestBookingService {
    * The booking writes on its own connections and completes before this
    * transaction ends, so the lock covers it (same pattern as the payroll run).
    *
-   * - The wait is bounded (`lock_timeout`): past it, 409
+   * - The wait is bounded (`lock_timeout`, and `maxWait` for a connection): past it, 409
    *   `SERVICE_BOOKING_CONCURRENCY_001` and nothing is written.
    * - Once `run` succeeded its booking is committed: a failure closing this
    *   transaction (e.g. its timeout) does not turn it into an error.
@@ -117,7 +117,7 @@ export class GuestBookingService {
       );
     } catch (err) {
       if (finished) return result as T;
-      if (!locked && isLockTimeout(err)) {
+      if (!locked && isLockUnavailable(err)) {
         throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_CONCURRENCY_001);
       }
       throw err;
@@ -168,8 +168,16 @@ export class GuestBookingService {
   }
 }
 
-/** Postgres `lock_not_available` (55P03): the advisory lock was not obtained in time. */
-function isLockTimeout(err: unknown): boolean {
+/**
+ * The lock was not obtained in time: Postgres `lock_not_available` (55P03) or
+ * Prisma could not open the lock transaction (P2028). Nothing was written yet.
+ */
+function isLockUnavailable(err: unknown): boolean {
   const e = err as { code?: string; meta?: { code?: string }; message?: string } | null;
-  return e?.meta?.code === '55P03' || e?.code === '55P03' || /lock timeout/i.test(e?.message ?? '');
+  return (
+    e?.meta?.code === '55P03' ||
+    e?.code === '55P03' ||
+    e?.code === 'P2028' ||
+    /lock timeout/i.test(e?.message ?? '')
+  );
 }
