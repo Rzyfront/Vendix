@@ -1,0 +1,144 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
+import { AiExtractionService } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
+import { DocumentPagesService } from '../../../../../common/ai-ingest/documents/document-pages.service';
+import { pagesMessageContent } from '../../../../../common/ai-ingest/documents/page-content';
+import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
+import { AiPoolService } from '../../../subscriptions/services/ai-pool.service';
+import {
+  AiCallTrace,
+  PAYMENT_AI_APP_KEYS,
+  PAYMENT_AI_LIMITS,
+  PaymentAiOutcome,
+  ReceiptFile,
+  ReceiptReading,
+  ReceiptVisionPort,
+} from '../../payment-validation.types';
+import {
+  AppModels,
+  PAYMENT_RECEIPT_VISION_SCHEMA,
+  classifyAiError,
+  normalizeReceiptReading,
+  successPath,
+  traceFromResponse,
+} from './payment-ai.schemas';
+
+const SUPPORTED_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/heic',
+]);
+
+const INSTRUCTION =
+  'Read this customer bank-transfer receipt. Its pages follow, each one as text extracted from the PDF or as an image. Return ONLY the JSON object per the schema in your system prompt.';
+
+/** Carga los modelos primario y de respaldo de una app (para `engine_path`). */
+export async function loadAppModels(prisma: GlobalPrismaService, appKey: string): Promise<AppModels> {
+  try {
+    const app = await prisma.ai_engine_applications.findUnique({
+      where: { key: appKey },
+      include: { config: true, fallback_config: true },
+    });
+    return {
+      primary: app?.config?.model_id ?? null,
+      fallback: app?.fallback_config?.model_id ?? null,
+    };
+  } catch {
+    return { primary: null, fallback: null };
+  }
+}
+
+/**
+ * Lector de comprobantes con visión (H1, H4). Primario → respaldo lo hace
+ * `AIEngineService.run`; aquí se audita cuál sirvió y se cobra con llave
+ * estable. Nunca registra el contenido del comprobante.
+ */
+@Injectable()
+export class ReceiptVisionAdapter implements ReceiptVisionPort {
+  private readonly logger = new Logger(ReceiptVisionAdapter.name);
+
+  constructor(
+    private readonly aiEngine: AIEngineService,
+    private readonly extraction: AiExtractionService,
+    private readonly pages: DocumentPagesService,
+    private readonly aiPool: AiPoolService,
+    private readonly prisma: GlobalPrismaService,
+  ) {}
+
+  async read(input: {
+    store_id: number;
+    file: ReceiptFile;
+    dedup_id: string;
+  }): Promise<PaymentAiOutcome<ReceiptReading>> {
+    const { store_id, file, dedup_id } = input;
+    const calls: AiCallTrace[] = [];
+    const failed = (error_code: string): PaymentAiOutcome<ReceiptReading> => ({
+      ok: false,
+      reason: 'failed',
+      error_code,
+      calls,
+    });
+
+    const decision = await this.aiPool.check(store_id);
+    if (!decision.allowed) {
+      return { ok: false, reason: 'no_balance', error_code: 'AI_POOL_001', calls };
+    }
+
+    try {
+      await this.aiEngine.assertVisionModelLinked(PAYMENT_AI_APP_KEYS.receipt_vision);
+    } catch {
+      return failed('not_configured');
+    }
+
+    if (
+      !file?.buffer ||
+      file.size > PAYMENT_AI_LIMITS.max_receipt_bytes ||
+      !SUPPORTED_MIMES.has((file.mimetype ?? '').toLowerCase())
+    ) {
+      return failed('unsupported_file');
+    }
+
+    let content;
+    try {
+      const prepared = await this.pages.prepareForAi(
+        {
+          buffer: file.buffer,
+          mimetype: file.mimetype,
+          size: file.size,
+          originalname: file.originalname,
+        },
+        {
+          maxPages: PAYMENT_AI_LIMITS.max_receipt_pages,
+          maxBytes: PAYMENT_AI_LIMITS.max_receipt_bytes,
+          splitTallImages: false,
+        },
+      );
+      if (!prepared.pages.length) return failed('unreadable');
+      content = pagesMessageContent(INSTRUCTION, prepared.pages);
+    } catch {
+      return failed('unreadable');
+    }
+
+    const models = await loadAppModels(this.prisma, PAYMENT_AI_APP_KEYS.receipt_vision);
+    try {
+      const raw = await this.extraction.extract<Record<string, unknown>>({
+        appKey: PAYMENT_AI_APP_KEYS.receipt_vision,
+        schema: PAYMENT_RECEIPT_VISION_SCHEMA,
+        messages: [{ role: 'user', content }],
+        poolDedupId: dedup_id,
+        onResponse: (response) =>
+          calls.push(traceFromResponse(PAYMENT_AI_APP_KEYS.receipt_vision, response, models)),
+      });
+      return { ok: true, data: normalizeReceiptReading(raw), path: successPath(calls), calls };
+    } catch (error) {
+      const info = classifyAiError(error);
+      this.logger.warn(`payment receipt read failed store=${store_id} dedup=${dedup_id} code=${info.code}`);
+      if (info.no_balance) {
+        return { ok: false, reason: 'no_balance', error_code: info.code, calls };
+      }
+      return failed(info.code);
+    }
+  }
+}
