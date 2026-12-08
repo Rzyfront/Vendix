@@ -58,6 +58,7 @@ import {
   waTemplateBindingsWithSlots,
   waTemplateFlowVariablesComplete,
   waTemplateVariableSlots,
+  type WaFlowTemplateState,
 } from './notification-flow-whatsapp';
 import type {
   NotificationFlowAudience,
@@ -594,16 +595,23 @@ export class NotificationFlowsService {
         select: { id: true },
       }),
     ]);
-    const assignmentOf = new Map(assignments.map((row) => [`${row.scope}:${row.scope_ref}`, row]));
-    const overrideOf = new Map(overrides.map((row) => [row.flow_key, row]));
-    const template_ids = [...new Set(assignments.filter((row) => row.enabled).map((row) => row.template_id))];
+    type AssignmentRow = { scope: string; scope_ref: string; template_id: number; enabled: boolean };
+    type OverrideRow = { flow_key: string; whatsapp_enabled: boolean | null; needs_attention: boolean };
+    type TemplateRow = WaFlowTemplateState & { id: number };
+    const assignmentOf = new Map<string, AssignmentRow>(
+      (assignments as AssignmentRow[]).map((row) => [`${row.scope}:${row.scope_ref}`, row]),
+    );
+    const overrideOf = new Map<string, OverrideRow>((overrides as OverrideRow[]).map((row) => [row.flow_key, row]));
+    const template_ids = [
+      ...new Set([...assignmentOf.values()].filter((row) => row.enabled).map((row) => row.template_id)),
+    ];
     const templates = template_ids.length
       ? await this.prisma.crm_message_templates.findMany({
           where: { id: { in: template_ids } },
           select: { id: true, status: true, components: true, variable_bindings: true },
         })
       : [];
-    const templateOf = new Map(templates.map((row) => [row.id, row]));
+    const templateOf = new Map<number, TemplateRow>((templates as TemplateRow[]).map((row) => [row.id, row]));
     const bindingOf = new Map(bound.map(({ flow, binding }) => [flow.key, binding]));
 
     return (flow) => {
