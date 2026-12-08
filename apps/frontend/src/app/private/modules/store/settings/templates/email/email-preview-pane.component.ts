@@ -47,6 +47,11 @@ export function emailPreviewScale(available: number, width: number): number {
  * of the column (D104) so nothing scrolls sideways.
  *
  * The page owns the render request; this pane only shows its result.
+ *
+ * r5 H14 · Every render replaces the `srcdoc`, which reloads the frame at the
+ * top. The frame is sandboxed WITHOUT `allow-scripts` (nothing in the email
+ * runs) and with `allow-same-origin` only so the pane can read and put back
+ * the scroll of the email; a new render opens where the person was reading.
  */
 @Component({
   selector: 'app-email-preview-pane',
@@ -119,13 +124,14 @@ export function emailPreviewScale(available: number, width: number): number {
           >
             <iframe
               title="Vista previa del correo"
-              sandbox=""
+              sandbox="allow-same-origin"
               class="block origin-top-left rounded-xl border border-border bg-white"
               data-testid="email-preview-frame"
               [style.width.px]="previewWidth()"
               [style.height.px]="frameHeight()"
               [style.transform]="'scale(' + previewScale() + ')'"
               [srcdoc]="previewDocument()"
+              (load)="onFrameLoad($event)"
             ></iframe>
           </div>
           @if (loading()) {
@@ -180,6 +186,17 @@ export class EmailPreviewPaneComponent {
   protected readonly previewDocument = computed(() =>
     this.sanitizer.bypassSecurityTrustHtml(this.preview()?.body_html ?? ''),
   );
+
+  /** Scroll of the email in the frame (r5 H14); a new render starts there. */
+  private scrollY = 0;
+
+  /** Puts the email back where it was and follows its scroll. */
+  protected onFrameLoad(event: Event): void {
+    const win = (event.target as HTMLIFrameElement | null)?.contentWindow;
+    if (!win) return;
+    if (this.scrollY > 0) win.scrollTo(0, this.scrollY);
+    win.addEventListener('scroll', () => (this.scrollY = win.scrollY), { passive: true });
+  }
 
   constructor() {
     // H4 (D104): the preview scales to the width of its column; the observer
