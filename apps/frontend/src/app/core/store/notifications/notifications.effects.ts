@@ -23,7 +23,7 @@ import { NotificationSoundPlayerService } from '../../services/notification-soun
 import { NotificationSoundsCatalogService } from '../../services/notification-sounds-catalog.service';
 import * as NotificationsActions from './notifications.actions';
 import * as AuthActions from '../auth/auth.actions';
-import { AppNotification } from './notifications.actions';
+import { AppNotification, AppNotificationSound } from './notifications.actions';
 import { AuthFacade } from '../auth/auth.facade';
 import { StoreSettingsFacade } from '../store-settings/store-settings.facade';
 import { StaffScanApprovalService } from '../../../private/modules/store/restaurant-ops/tables/services/staff-scan-approval.service';
@@ -243,6 +243,7 @@ export class NotificationsEffects {
                   data: data.data,
                   is_read: false,
                   created_at: data.created_at,
+                  sound: parseSound(data.sound),
                 };
                 observer.next(
                   NotificationsActions.receivedNotification({ notification }),
@@ -377,17 +378,27 @@ export class NotificationsEffects {
     ),
   );
 
+  /**
+   * Plays the sound of the notice flow (QUI-1196, S1.4): the one the event
+   * carries, or the store default when the event has none. Never plays when
+   * the store muted every sound or the flow is silent. A flow sound removed
+   * from the catalog falls back to the store default.
+   */
   playSound$ = createEffect(
     () =>
       this.actions$.pipe(
         ofType(NotificationsActions.receivedNotification),
-        tap(async () => {
+        tap(async ({ notification }) => {
           const settings = this.storeSettingsFacade.notifications();
-          if (!settings || settings.sound_muted || !settings.sound_id) return;
+          if (!settings || settings.sound_muted) return;
+          const soundId = notification.sound ? notification.sound.id : settings.sound_id;
+          if (!soundId) return;
 
           try {
             const catalog = await firstValueFrom(this.soundsCatalog.getCatalog());
-            const sound = catalog.find((s) => s.id === settings.sound_id);
+            const sound =
+              catalog.find((s) => s.id === soundId) ??
+              catalog.find((s) => s.id === settings.sound_id);
             if (!sound) return;
 
             await this.soundPlayer.play(sound.id, sound.url, settings.sound_volume ?? 70);
@@ -472,4 +483,12 @@ export class NotificationsEffects {
       ),
     ),
   );
+}
+
+/** `sound` of a live SSE event; anything malformed counts as absent. */
+function parseSound(value: unknown): AppNotificationSound | undefined {
+  if (!value || typeof value !== 'object' || !('id' in value)) return undefined;
+  const id = (value as { id: unknown }).id;
+  if (id === null) return { id: null };
+  return typeof id === 'string' && id ? { id } : undefined;
 }

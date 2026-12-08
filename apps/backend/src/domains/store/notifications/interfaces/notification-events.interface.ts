@@ -49,6 +49,12 @@ export interface LowStockEvent {
   threshold: number;
 }
 
+/** Sound the browser plays for a notice (QUI-1196, S6.3). */
+export interface SseNotificationSound {
+  /** `notification_sounds.id` of the flow; `null` = the flow is silent. */
+  id: string | null;
+}
+
 export interface SseNotificationPayload {
   id: number;
   type: string;
@@ -56,4 +62,10 @@ export interface SseNotificationPayload {
   body: string;
   data?: any;
   created_at: string;
+  /**
+   * Effective sound of the notice flow. Live event only (never stored in the
+   * bell row). Absent in events of other emitters: the browser then plays the
+   * store default sound, as before.
+   */
+  sound?: SseNotificationSound;
 }

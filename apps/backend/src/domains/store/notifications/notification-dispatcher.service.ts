@@ -92,7 +92,8 @@ export interface QueueBroadcastEmailInput {
  * 1. Lo descarta si no es personal activo de ESA tienda (o cliente de la
  *    tienda, solo con `allow_store_customers`). Nunca avisa a otra tienda.
  * 2. Campana: fila en `notifications` con `data.target_user_id` + SSE a su
- *    subject, siempre que el flujo tenga la campana encendida: es el historial.
+ *    subject (con el sonido del flujo), siempre que el flujo tenga la campana
+ *    encendida: es el historial.
  * 3. Dispositivo: web push a sus `push_subscriptions` de esa tienda, solo si
  *    su preferencia efectiva de Dispositivo está encendida.
  * 4. Correo: fila en `notification_deliveries` (idempotente por dedupe_key)
@@ -182,6 +183,7 @@ export class NotificationDispatcher {
         delivered.push(
           await this.deliverTo(input, type, flow.flow_key, recipient, {
             in_app: flow.in_app,
+            sound_id: flow.sound_id,
             push: prefs.get(recipient.user_id)?.push ?? true,
             email: wantsEmail(recipient.user_id),
             emailCapable,
@@ -273,6 +275,8 @@ export class NotificationDispatcher {
     recipient: NotificationRecipient,
     channels: {
       in_app: boolean;
+      /** Sonido efectivo del flujo (S6.3); `null` = sin sonido. */
+      sound_id: string | null;
       push: boolean;
       email: boolean;
       emailCapable: boolean;
@@ -306,6 +310,7 @@ export class NotificationDispatcher {
         body: notification.body,
         data: notification.data,
         created_at: notification.created_at.toISOString(),
+        sound: { id: channels.sound_id },
       });
 
       if (channels.push) {

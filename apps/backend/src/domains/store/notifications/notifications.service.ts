@@ -75,7 +75,7 @@ export class NotificationsService {
       }
 
       const notification = flow.in_app
-        ? await this.broadcastToBell(store_id, type, title, body, data)
+        ? await this.broadcastToBell(store_id, type, title, body, data, flow.sound_id)
         : null;
       if (flow.hub_email) {
         await this.dispatcher.queueBroadcastEmail({
@@ -98,13 +98,17 @@ export class NotificationsService {
     }
   }
 
-  /** Bell row for the whole store + SSE to its subject + web push. */
+  /**
+   * Bell row for the whole store + SSE to its subject (with the flow sound,
+   * S6.3) + web push.
+   */
   private async broadcastToBell(
     store_id: number,
     type: string | notification_type_enum,
     title: string,
     body: string,
     data: any,
+    sound_id: string | null,
   ) {
     const notification = await this.global_prisma.notifications.create({
       data: {
@@ -123,6 +127,7 @@ export class NotificationsService {
       body: notification.body,
       data: notification.data,
       created_at: notification.created_at.toISOString(),
+      sound: { id: sound_id },
     });
 
     // Fire-and-forget web push — non-blocking, non-throwing

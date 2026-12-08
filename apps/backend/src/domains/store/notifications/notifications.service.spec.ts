@@ -294,6 +294,7 @@ describe('NotificationsService — sendToUser delega en NotificationDispatcher',
 describe('NotificationsService — createAndBroadcast respeta el flujo de la tienda (QUI-1196)', () => {
   const STORE_ID = 42;
   const SOUND = '3f1b2c4d-0000-4000-8000-000000000001';
+  const OTHER_SOUND = '3f1b2c4d-0000-4000-8000-000000000002';
   const CREATED_AT = new Date('2026-12-08T15:00:00Z');
 
   function buildService(opts: { rows?: Record<string, unknown>[]; settings?: unknown } = {}) {
@@ -379,6 +380,8 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
         body: 'Cuerpo',
         data,
         created_at: CREATED_AT.toISOString(),
+        // Sin configuración suena el sonido de la tienda, como hoy.
+        sound: { id: SOUND },
       });
       expect(push.sendToStore).toHaveBeenCalledWith(STORE_ID, type, 'Título', 'Cuerpo', data);
       expect(notify).not.toHaveBeenCalled();
@@ -386,6 +389,24 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
       expect(result).toMatchObject({ id: 501 });
     },
   );
+
+  it.each([
+    ['sonido propio del flujo', { sound: OTHER_SOUND }, undefined, OTHER_SOUND],
+    ['«Sin sonido» en el flujo', { sound: 'none' }, undefined, null],
+    ['«Por defecto» en el flujo', { sound: 'default' }, undefined, SOUND],
+    ['tienda sin sonido elegido (hoy no suena)', {}, { notifications: {} }, null],
+  ])('SSE con el sonido efectivo: %s (S1.4)', async (_label, row, settings, expected) => {
+    const { service, sse, create } = buildService({
+      rows: [{ flow_key: 'new_order', ...row }],
+      settings,
+    });
+    await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', { order_id: 1 });
+    expect(sse.push).toHaveBeenCalledWith(
+      STORE_ID,
+      expect.objectContaining({ id: 501, sound: { id: expected } }),
+    );
+    expect(create.mock.calls[0][0].data.data).toEqual({ order_id: 1 });
+  });
 
   it('correo del flujo encendido: campana como hoy y correo encolado para el personal (S1.3)', async () => {
     const { service, create, sse, queueBroadcastEmail } = buildService({

@@ -303,6 +303,20 @@ describe('NotificationDispatcher.notify', () => {
   });
 
   describe('flujo de la tienda (QUI-1196)', () => {
+    it.each([
+      ['sonido propio del flujo', '3f1b2c4d-0000-4000-8000-000000000002'],
+      ['sin sonido (flujo en «Sin sonido» o tienda sin sonido)', null],
+    ])('SSE con el %s; la fila no lo guarda (S1.4)', async (_label, sound_id) => {
+      const { dispatcher, sse, notificationsCreate } = build({ flow: { sound_id } });
+      await dispatcher.notify(input());
+      expect(sse.pushToUser).toHaveBeenCalledWith(
+        STORE_ID,
+        1,
+        expect.objectContaining({ id: 100, sound: { id: sound_id } }),
+      );
+      expect(notificationsCreate.mock.calls[0][0].data.data).not.toHaveProperty('sound');
+    });
+
     it('consulta el flujo con la tienda, el tipo y los datos del aviso', async () => {
       const { dispatcher, resolveEmission } = build();
       await dispatcher.notify(input());

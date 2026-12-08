@@ -1,5 +1,11 @@
 import { createAction, props } from '@ngrx/store';
 
+/** Sound of the notice flow sent with the live event (QUI-1196). */
+export interface AppNotificationSound {
+  /** Sound id of the flow; `null` = the flow is silent. */
+  id: string | null;
+}
+
 export interface AppNotification {
   id: number;
   type: string;
@@ -8,6 +14,11 @@ export interface AppNotification {
   data?: any;
   is_read: boolean;
   created_at: string;
+  /**
+   * Only on live SSE events. Absent (events of older emitters, loaded
+   * history) = the store default sound applies.
+   */
+  sound?: AppNotificationSound;
 }
 
 // Load notifications
