@@ -317,6 +317,42 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       expect(snapshot.text).toBeUndefined();
       expect(JSON.stringify(snapshot)).not.toContain('secret-token');
     });
+
+    it('r8 H6: a provider that throws still throws to the caller, and the failed attempt is recorded', async () => {
+      const capture = jest.fn().mockResolvedValue(undefined);
+      const { service, provider } = build({ capture });
+      const boom = new Error('SES down');
+      provider.sendPasswordResetEmail.mockRejectedValueOnce(boom);
+      provider.sendWelcomeEmail.mockRejectedValueOnce(boom);
+
+      await expect(
+        service.sendPasswordResetEmail('c@x.co', 'secret-token', 'Ana', {
+          outbound_log: { ...ctx, origin_key: 'account_password_reset' },
+        }),
+      ).rejects.toBe(boom);
+      await expect(
+        service.sendWelcomeEmail('c@x.co', 'Ana', {
+          outbound_log: { ...ctx, origin_key: 'account_welcome' },
+        }),
+      ).rejects.toBe(boom);
+
+      expect(capture).toHaveBeenCalledTimes(2);
+      const [resetSnapshot, resetResult] = capture.mock.calls[0];
+      expect((resetSnapshot as OutboundEmailSnapshot).context.protected_content).toBe(true);
+      expect((resetSnapshot as OutboundEmailSnapshot).html).toBe('');
+      expect(resetResult).toEqual({ success: false, error: 'SES down' });
+      const [welcomeSnapshot, welcomeResult] = capture.mock.calls[1];
+      expect((welcomeSnapshot as OutboundEmailSnapshot).context.origin_key).toBe('account_welcome');
+      expect(welcomeResult).toEqual({ success: false, error: 'SES down' });
+    });
+
+    it('r8 H6: a throwing provider without outbound_log records nothing and still throws', async () => {
+      const capture = jest.fn();
+      const { service, provider } = build({ capture });
+      provider.sendPasswordResetEmail.mockRejectedValueOnce(new Error('down'));
+      await expect(service.sendPasswordResetEmail('s@x.co', 't', 'Ana')).rejects.toThrow('down');
+      expect(capture).not.toHaveBeenCalled();
+    });
   });
 
   describe('inbox Reply-To (QUI-1198 P6)', () => {

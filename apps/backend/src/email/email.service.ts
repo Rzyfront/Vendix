@@ -343,13 +343,8 @@ export class EmailService implements OnModuleInit {
   ): Promise<EmailResult> {
     this.logger.log(`Sending password reset email to ${to}`);
     const outboundLog = this.resolveOutboundLog(options?.outbound_log);
-    const result = await this.provider.sendPasswordResetEmail(
-      to,
-      token,
-      username,
-      withoutOutboundLog(options),
-    );
-    if (outboundLog) {
+    const record = (result: EmailResult) => {
+      if (!outboundLog) return;
       // The reset link is an access token: only the send is recorded.
       this.recordRendered({ ...outboundLog, protected_content: true }, to, result, () =>
         EmailTemplates.getPasswordResetTemplate({
@@ -365,8 +360,17 @@ export class EmailService implements OnModuleInit {
           year: new Date().getFullYear(),
         }),
       );
-    }
-    return result;
+    };
+    return this.sendRecordingThrows(
+      () =>
+        this.provider.sendPasswordResetEmail(
+          to,
+          token,
+          username,
+          withoutOutboundLog(options),
+        ),
+      record,
+    );
   }
 
   async sendWelcomeEmail(
@@ -376,12 +380,8 @@ export class EmailService implements OnModuleInit {
   ): Promise<EmailResult> {
     this.logger.log(`Sending welcome email to ${to}`);
     const outboundLog = this.resolveOutboundLog(options?.outbound_log);
-    const result = await this.provider.sendWelcomeEmail(
-      to,
-      username,
-      withoutOutboundLog(options),
-    );
-    if (outboundLog) {
+    const record = (result: EmailResult) => {
+      if (!outboundLog) return;
       // Same template data the providers render, so the stored HTML is the
       // one the customer received.
       this.recordRendered(outboundLog, to, result, () =>
@@ -398,8 +398,12 @@ export class EmailService implements OnModuleInit {
           year: new Date().getFullYear(),
         }),
       );
-    }
-    return result;
+    };
+    return this.sendRecordingThrows(
+      () =>
+        this.provider.sendWelcomeEmail(to, username, withoutOutboundLog(options)),
+      record,
+    );
   }
 
   async sendOnboardingEmail(
@@ -520,6 +524,27 @@ export class EmailService implements OnModuleInit {
     } catch (error) {
       this.logger.error(`Outbound email record failed: ${describeError(error)}`);
     }
+  }
+
+  /**
+   * r8 H6: send through a provider helper that may throw instead of
+   * returning `{ success: false }`. The thrown error still reaches the
+   * caller unchanged (as before QUI-1198); the failed attempt is recorded
+   * first, like `sendEmail` records it.
+   */
+  private async sendRecordingThrows(
+    send: () => Promise<EmailResult>,
+    record: (result: EmailResult) => void,
+  ): Promise<EmailResult> {
+    let result: EmailResult;
+    try {
+      result = await send();
+    } catch (error) {
+      record({ success: false, error: describeError(error) });
+      throw error;
+    }
+    record(result);
+    return result;
   }
 
   /** Helpers that render their template inside the provider: render again after the send. */
