@@ -191,6 +191,17 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
   'four_monthly',
 ];
 
+/** Normalizes and de-duplicates saved responsibility codes, keeping order. */
+function normalizeResponsibilityList(codes: readonly string[]): string[] {
+  return Array.from(
+    new Set(
+      codes
+        .map((c) => normalizeFiscalResponsibilityCode(c))
+        .filter((c) => !!c),
+    ),
+  );
+}
+
 @Component({
   selector: 'app-legal-data-form',
   standalone: true,
@@ -569,6 +580,7 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
               <div class="flex flex-wrap gap-2 pt-1">
                 @for (code of selectedSecondaryCodes(); track code) {
                   <span
+                    data-testid="secondary-responsibility-chip"
                     class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--color-surface-secondary)] border border-border text-xs text-text-primary"
                   >
                     <span class="font-semibold text-[var(--color-primary)]">{{ code }}</span>
@@ -1043,15 +1055,27 @@ export class LegalDataFormComponent implements OnInit {
   );
 
   /**
-   * Mirror signal del array de responsabilidades marcadas. Lo necesitamos
-   * porque `form.controls.tax_responsibilities.value` NO es un signal — leer
-   * su valor dentro de un `effect()` no registra dependencia, así que el
-   * effect no re-corre cuando el usuario togglea O-48 off. Con este signal,
-   * cualquier `setValue` dispara `valueChanges` y el effect se re-ejecuta.
+   * Mirror signal of the checked responsibilities (the control value is not a
+   * signal). Root cause of «las responsabilidades no cargan al abrir»: this
+   * used to be `toSignal(valueChanges)`, but the prefill patches the form with
+   * `emitEvent: false`, so the mirror stayed `[]` after loading a saved
+   * identity — «Otras responsabilidades» showed no chips and the search still
+   * offered the saved codes until the user touched another toggle. Now every
+   * write updates it: `valueChanges` for user edits and `syncResponsibilities`
+   * after each silent write (prefill, regime sync).
    */
-  private readonly taxResponsibilitiesValue = toSignal(
-    this.form.controls.tax_responsibilities.valueChanges,
-    { initialValue: this.form.controls.tax_responsibilities.value },
+  private readonly taxResponsibilitiesValue = signal<string[]>([
+    ...this.form.controls.tax_responsibilities.value,
+  ]);
+
+  /** Normalized set of checked codes («13» and «O-13» are the same box). */
+  private readonly checkedResponsibilities = computed(
+    () =>
+      new Set(
+        this.taxResponsibilitiesValue().map(
+          (c) => normalizeFiscalResponsibilityCode(c) || c,
+        ),
+      ),
   );
 
   /** The stored periodicity was the legacy «mensual», no longer valid. */
@@ -1064,13 +1088,22 @@ export class LegalDataFormComponent implements OnInit {
     // Prefill from initial value: patch silently, then sync the derived
     // signals (DV visibility, country branch) and load the Colombia catalog
     // so the pre-existing department/city resolve to selectable options.
+    this.form.controls.tax_responsibilities.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.syncResponsibilities());
+
     effect(() => {
       const v = this.initialValue();
       if (!v) return;
+      // Saved codes may come in legacy shapes («13», «o-5», «R-99-PJ»): show
+      // them on the same toggle/chip the catalog uses.
+      const responsibilities = v.tax_responsibilities
+        ? normalizeResponsibilityList(v.tax_responsibilities)
+        : undefined;
       let patchedRegime: TaxRegime = v.tax_regime ?? 'COMUN';
       if (
-        v.tax_responsibilities?.includes(VAT_NOT_RESPONSIBLE_CODE) &&
-        !v.tax_responsibilities?.includes(VAT_RESPONSIBLE_CODE)
+        responsibilities?.includes(VAT_NOT_RESPONSIBLE_CODE) &&
+        !responsibilities?.includes(VAT_RESPONSIBLE_CODE)
       ) {
         patchedRegime = 'SIMPLIFICADO';
       }
@@ -1081,11 +1114,15 @@ export class LegalDataFormComponent implements OnInit {
       this.form.patchValue(
         {
           ...v,
+          ...(responsibilities ? { tax_responsibilities: responsibilities } : {}),
           tax_regime: patchedRegime,
           vat_periodicity: this.normalizeVatPeriodicity(v.vat_periodicity),
         },
         { emitEvent: false },
       );
+      // The patch is silent: refresh the mirror so the checked toggles, the
+      // «Otras responsabilidades» chips and the search options match it.
+      this.syncResponsibilities();
 
       const type = this.form.controls.nit_type.value;
       this.selectedNitType.set(type);
@@ -1183,6 +1220,7 @@ export class LegalDataFormComponent implements OnInit {
             this.form.controls.tax_responsibilities.setValue(next, {
               emitEvent: false,
             });
+            this.syncResponsibilities();
           } else if (
             regime === 'COMUN' &&
             !currentResp.includes(VAT_RESPONSIBLE_CODE)
@@ -1194,6 +1232,7 @@ export class LegalDataFormComponent implements OnInit {
             this.form.controls.tax_responsibilities.setValue(next, {
               emitEvent: false,
             });
+            this.syncResponsibilities();
           }
         }
 
@@ -1243,10 +1282,13 @@ export class LegalDataFormComponent implements OnInit {
 
   isResponsibilityChecked(code: string): boolean {
     const normalized = normalizeFiscalResponsibilityCode(code) || code;
-    const current = this.form.controls.tax_responsibilities.value.map(
-      (c) => normalizeFiscalResponsibilityCode(c) || c,
-    );
-    return current.includes(normalized);
+    return this.checkedResponsibilities().has(normalized);
+  }
+
+  private syncResponsibilities(): void {
+    this.taxResponsibilitiesValue.set([
+      ...(this.form.controls.tax_responsibilities.value ?? []),
+    ]);
   }
 
   onResponsibilityToggle(code: string, enabled: boolean): void {

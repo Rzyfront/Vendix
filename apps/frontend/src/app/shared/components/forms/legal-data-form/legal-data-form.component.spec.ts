@@ -339,4 +339,57 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       expect(component.isResponsibilityChecked('O-48')).toBe(true);
     });
   });
+  describe('responsabilidades guardadas al abrir (causa raíz: prefill sin evento)', () => {
+    const SAVED = ['O-48', '13', 'O-14', 'R-99-PJ', 'o-42'];
+
+    it('marca las principales y muestra las «Otras responsabilidades» como chips, sin ofrecerlas en el buscador', () => {
+      fixture.componentRef.setInput('initialValue', {
+        tax_responsibilities: SAVED,
+        vat_periodicity: 'bimonthly',
+      } as never);
+      fixture.detectChanges();
+
+      // Toggles of the frequent list.
+      expect(component.isResponsibilityChecked('O-48')).toBe(true);
+      expect(component.isResponsibilityChecked('O-13')).toBe(true);
+      expect(component.isResponsibilityChecked('O-15')).toBe(false);
+
+      // «Otras responsabilidades»: chips, normalized, without touching anything.
+      expect(component.selectedSecondaryCodes()).toEqual(['O-14', 'R-99-PN', 'O-42']);
+      const offered = component.availableSecondaryOptions().map((o) => o.value);
+      expect(offered).not.toContain('O-14');
+      expect(offered).not.toContain('R-99-PN');
+      expect(offered).not.toContain('O-42');
+
+      const chips = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll(
+          '[data-testid="secondary-responsibility-chip"]',
+        ),
+      ).map((chip) => chip.textContent?.replace(/\s+/g, ' ').trim() ?? '');
+      expect(chips.length).toBe(3);
+      expect(chips[0]).toContain('O-14');
+      expect(chips[1]).toContain('R-99-PN');
+      expect(chips[2]).toContain('O-42');
+
+      // What gets saved back is the normalized list; the periodicity survives.
+      expect(component.getValue().tax_responsibilities).toEqual([
+        'O-48', 'O-13', 'O-14', 'R-99-PN', 'O-42',
+      ]);
+      expect(component.getValue().vat_periodicity).toBe('bimonthly');
+      expect(component.vatConflict()).toBe(false);
+    });
+
+    it('al recargar otra identidad (guardar → recargar) los chips siguen a lo nuevo', () => {
+      fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } as never);
+      fixture.detectChanges();
+      expect(component.selectedSecondaryCodes()).toEqual(['O-14']);
+
+      fixture.componentRef.setInput('initialValue', {
+        tax_responsibilities: ['O-48', 'O-49', 'O-42'],
+      } as never);
+      fixture.detectChanges();
+      expect(component.selectedSecondaryCodes()).toEqual(['O-42']);
+      expect(component.vatConflict()).toBe(true);
+    });
+  });
 });
