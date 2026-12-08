@@ -328,6 +328,13 @@ export class EmailService implements OnModuleInit {
     );
   }
 
+  /**
+   * Password reset and welcome (below) never get the inbox Reply-To (r4 H10,
+   * plan D93): the providers render and send them with their own sender, a
+   * reply to an access link or a welcome is not a conversation, and adding
+   * it would change the contract of the five providers. They are still
+   * recorded for store customers.
+   */
   async sendPasswordResetEmail(
     to: string,
     token: string,
