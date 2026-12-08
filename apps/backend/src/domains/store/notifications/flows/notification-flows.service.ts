@@ -628,6 +628,25 @@ export class NotificationFlowsService {
   }
 
   /**
+   * Default e-mail of the flow with the sample data of its variables, as the
+   * test would send it (r5 H9): the screen previews it without sending.
+   */
+  async defaultEmailPreview(flow_key: string): Promise<{ subject: string; html: string }> {
+    const { store_id, user_id } = this.context();
+    const flow = this.flowOrFail(flow_key);
+    if (!flow.channels.email) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE);
+    const user = await this.global_prisma.users.findUnique({
+      where: { id: user_id },
+      select: { first_name: true },
+    });
+    return this.email_service.renderDefault(store_id, {
+      first_name: user?.first_name ?? null,
+      title: `Prueba: ${flow.name}`,
+      body: defaultEmailSampleBody(flow),
+    });
+  }
+
+  /**
    * "Enviar prueba" (S6.6): the email or WhatsApp of the flow to the person
    * asking, with the sample data of its variables. One test every 30 s per
    * person and store (`NOTIFICATION_TEST_RATE_LIMITED`).
@@ -641,6 +660,16 @@ export class NotificationFlowsService {
     const flow = this.flowOrFail(flow_key);
     const plan = await this.testPlan(store_id, flow, dto);
 
+    const user = await this.global_prisma.users.findUnique({
+      where: { id: user_id },
+      select: { email: true, phone: true, first_name: true },
+    });
+    // Without an address nothing is sent, so the 30 s slot is not spent (r5 H16).
+    const channel = plan.kind === 'whatsapp' ? 'whatsapp' : 'email';
+    if (!(channel === 'whatsapp' ? user?.phone : user?.email)?.trim()) {
+      return { channel, status: 'no_address', to: null };
+    }
+
     const slot = await acquireNotificationTestSlot(
       this.redis,
       this.lastTest,
@@ -650,10 +679,6 @@ export class NotificationFlowsService {
     );
     if (!slot) throw new VendixHttpException(ErrorCodes.NOTIFICATION_TEST_RATE_LIMITED);
 
-    const user = await this.global_prisma.users.findUnique({
-      where: { id: user_id },
-      select: { email: true, phone: true, first_name: true },
-    });
     const name = user?.first_name ?? null;
     const extra = sampleData(getNotificationFlowVariables(flow));
 
@@ -668,6 +693,7 @@ export class NotificationFlowsService {
         context: { extra },
         // Each test is its own send: the 24 h duplicate guard must not swallow it.
         source: `notification_flow_test:${flow.key}:${now}`,
+        test: true,
       });
       return this.testResult(sent, maskPhone(phone));
     }
@@ -910,7 +936,8 @@ export class NotificationFlowsService {
   /** A library template of the store that uses every required variable of the flow (D39). */
   private async assertEmailTemplate(flow: NotificationFlowDefinition, template_id: number): Promise<void> {
     const template = await this.prisma.email_templates.findFirst({
-      where: { id: template_id, kind: 'library' },
+      // An inactive template is never sent: saving it would quietly send the default (r5 H11).
+      where: { id: template_id, kind: 'library', is_active: true },
       select: { subject: true, body_html: true },
     });
     if (!template) throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND);
@@ -948,7 +975,8 @@ export class NotificationFlowsService {
       dto.whatsapp_template_id !== undefined ? dto.whatsapp_template_id : (current?.template_id ?? null);
     const was_on =
       !!current?.enabled && override?.whatsapp_enabled !== false && !override?.needs_attention;
-    const enabled = dto.whatsapp_enabled ?? was_on;
+    // Removing the template (`null`) without an explicit switch turns WhatsApp off (r5 H11).
+    const enabled = dto.whatsapp_enabled ?? (dto.whatsapp_template_id === null ? false : was_on);
     if (enabled && template_id === null) {
       throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED);
     }

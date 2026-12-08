@@ -124,6 +124,11 @@ describe('WhatsappTemplateSender', () => {
     expect(await optedIn.sender.send(request())).toMatchObject({ sent: true });
   });
 
+  it('a flow test to the person asking does not wait for a customer MARKETING opt-in (r5 H11)', async () => {
+    const test = setup({ row: template({ category: 'MARKETING' }), consent: 'unknown' });
+    expect(await test.sender.send(request({ test: true }))).toMatchObject({ sent: true });
+  });
+
   it('skips a template that is not approved, or one Vendix cannot fill', async () => {
     const pending = setup({ row: template({ status: 'PENDING' }) });
     expect(await pending.sender.send(request())).toMatchObject({ reason: 'template_not_sendable' });

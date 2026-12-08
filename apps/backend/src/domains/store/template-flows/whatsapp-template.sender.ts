@@ -125,7 +125,7 @@ export class WhatsappTemplateSender implements TemplateSender {
         })
       : null;
     if (consent?.whatsapp_consent === 'opted_out') return fail('opted_out');
-    if (template.category === 'MARKETING' && consent?.whatsapp_consent !== 'opted_in') {
+    if (!request.test && template.category === 'MARKETING' && consent?.whatsapp_consent !== 'opted_in') {
       return fail('no_marketing_consent');
     }
 

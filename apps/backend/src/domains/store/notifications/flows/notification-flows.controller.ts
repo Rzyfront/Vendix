@@ -39,6 +39,12 @@ export class NotificationFlowsController {
     return this.response_service.success(await this.flows.bulk(dto), 'Grupo de avisos actualizado');
   }
 
+  @Get(':flow_key/default-email-preview')
+  @Permissions('store:settings:read')
+  async defaultEmailPreview(@Param('flow_key') flow_key: string) {
+    return this.response_service.success(await this.flows.defaultEmailPreview(flow_key));
+  }
+
   @Patch(':flow_key')
   @Permissions('store:settings:update')
   async update(@Param('flow_key') flow_key: string, @Body() dto: UpdateNotificationFlowDto) {

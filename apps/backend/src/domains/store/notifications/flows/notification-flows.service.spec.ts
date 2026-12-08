@@ -62,7 +62,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
   let assignments: { upsert: jest.Mock };
   let dispatch: { dispatch: jest.Mock };
   let recipients: { classify: jest.Mock };
-  let email: { isStoreEmailEnabled: jest.Mock; send: jest.Mock };
+  let email: { isStoreEmailEnabled: jest.Mock; send: jest.Mock; renderDefault: jest.Mock };
   let redis: { set: jest.Mock };
   let events: { emit: jest.Mock };
   let service: NotificationFlowsService;
@@ -123,6 +123,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
     email = {
       isStoreEmailEnabled: jest.fn().mockResolvedValue(true),
       send: jest.fn().mockResolvedValue({ success: true }),
+      renderDefault: jest.fn().mockResolvedValue({ subject: 'S', html: '<p>H</p>' }),
     };
     redis = { set: jest.fn().mockResolvedValue('OK') };
     jest
@@ -539,7 +540,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       it('assigns a library template of the store to a staff flow the hub sends', async () => {
         await service.update(NEW_ORDER.key, { email_template_id: 12 });
         expect(storePrisma.email_templates.findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: 12, kind: 'library' } }),
+          expect.objectContaining({ where: { id: 12, kind: 'library', is_active: true } }),
         );
         expect(assignments.upsert).toHaveBeenCalledWith({
           scope: 'notification_flow',
@@ -555,6 +556,13 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         expect(assignments.upsert).toHaveBeenCalledWith(
           expect.objectContaining({ template_id: null, enabled: false }),
           tx,
+        );
+      });
+
+      it('only takes an active library template (r5 H11)', async () => {
+        await service.update(NEW_ORDER.key, { email_template_id: 12 }).catch(() => undefined);
+        expect(storePrisma.email_templates.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 12, kind: 'library', is_active: true } }),
         );
       });
 
@@ -712,6 +720,15 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
           service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true }),
         ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED'));
         expect(assignments.upsert).not.toHaveBeenCalled();
+      });
+
+      it('removing the template of a WhatsApp that is on turns it off instead of failing (r5 H11)', async () => {
+        storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+        await service.update(WA_FLOW.key, { whatsapp_template_id: null });
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ channel: 'whatsapp', template_id: null, enabled: false }),
+          tx,
+        );
       });
 
       it('switching it off keeps the template, turns the assignment off and clears the attention', async () => {
@@ -1015,6 +1032,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
           templateId: 30,
           recipient: { phone: '+57 300 123 4567', name: 'Ana' },
           source: `notification_flow_test:${WA_FLOW.key}:1000`,
+          test: true,
         }),
       );
       expect(result).toEqual({ channel: 'whatsapp', status: 'sent', to: '***4567' });
@@ -1055,6 +1073,27 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         status: 'no_address',
         to: null,
       });
+      expect(email.send).not.toHaveBeenCalled();
+    });
+
+    it('a test without an address does not spend the 30 s slot (r5 H16)', async () => {
+      globalPrisma.users.findUnique.mockResolvedValue({ email: null, phone: null, first_name: 'Ana' });
+      expect(await service.test(NEW_ORDER.key, { channel: 'email' }, 1_000)).toEqual({
+        channel: 'email',
+        status: 'no_address',
+        to: null,
+      });
+      expect(redis.set).not.toHaveBeenCalled();
+    });
+
+    it('previews the default email of a flow with its sample data, without sending (r5 H9)', async () => {
+      const preview = await service.defaultEmailPreview(STAFF_EMITTER_EMAIL.key);
+      expect(email.renderDefault).toHaveBeenCalledWith(STORE, {
+        first_name: 'Ana',
+        title: `Prueba: ${STAFF_EMITTER_EMAIL.name}`,
+        body: expect.stringContaining(STAFF_EMITTER_EMAIL.description),
+      });
+      expect(preview).toEqual({ subject: 'S', html: '<p>H</p>' });
       expect(email.send).not.toHaveBeenCalled();
     });
 

@@ -89,6 +89,30 @@ export class NotificationEmailService {
     return domain?.hostname ? `https://${domain.hostname}${url}` : null;
   }
 
+  /**
+   * Default e-mail of a notice as `send` would build it, without sending it:
+   * the flow screen previews it with sample data (r5 H9).
+   */
+  async renderDefault(
+    store_id: number,
+    content: { first_name: string | null; title: string; body: string },
+  ): Promise<{ subject: string; html: string }> {
+    const [branding, store] = await Promise.all([
+      this.branding.getStoreBranding(store_id),
+      this.global_prisma.stores.findUnique({ where: { id: store_id }, select: { name: true } }),
+    ]);
+    const message = buildNotificationEmail({
+      firstName: content.first_name,
+      storeName: store?.name ?? branding.store_name ?? branding.company_name ?? null,
+      title: content.title,
+      body: content.body,
+      actionUrl: null,
+      primaryColor: branding.primary_color ?? null,
+      secondaryColor: branding.secondary_color ?? null,
+    });
+    return { subject: message.subject, html: message.html };
+  }
+
   async send(delivery: NotificationEmailDelivery): Promise<EmailResult> {
     const [branding, store, actionUrl] = await Promise.all([
       this.branding.getStoreBranding(delivery.store_id),

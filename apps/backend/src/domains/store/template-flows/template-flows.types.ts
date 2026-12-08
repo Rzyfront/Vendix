@@ -93,6 +93,12 @@ export interface TemplateDispatchRequest {
    * sent (`reason: 'missing_required_token'`) and the caller falls back.
    */
   required_tokens?: readonly string[];
+  /**
+   * «Enviar prueba» of the notification flows: the person asking gets it on
+   * their own phone, so a MARKETING template does not wait for a customer
+   * opt-in that this person is not (r5 H11).
+   */
+  test?: boolean;
 }
 
 export interface TemplateDispatchResult {
