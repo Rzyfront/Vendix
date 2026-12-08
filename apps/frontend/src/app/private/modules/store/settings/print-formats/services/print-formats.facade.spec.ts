@@ -281,6 +281,30 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
   });
 
 
+  // QUI-1199 r6 H5: one save at a time, and a save that ends after leaving the editor writes nothing back.
+  it('r6 H5: un segundo guardado mientras corre el primero no sale y uno que termina tras salir no restaura la selección', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    const reply = new Subject<StorePrintFormatDetail>();
+    client.updateFormat.and.returnValue(reply);
+    facade.updateDraftDefinition((def) => {
+      def.sections[0].title = 'Editado';
+      return def;
+    });
+
+    const first = facade.saveCurrentFormat();
+    expect(await facade.saveCurrentFormat({ versionSource: 'vex' })).toBeFalse();
+    expect(client.updateFormat).toHaveBeenCalledTimes(1);
+
+    facade.clearSelection();
+    reply.next(detail());
+    reply.complete();
+    expect(await first).toBeTrue();
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(facade.selectedFormatDetail()).toBeNull();
+    expect(facade.isSaving()).toBeFalse();
+  });
+
   // QUI-1199 r5 H4: any failure of the current preview is kept, not swallowed.
   it('r5 H4: un 500 en la vista previa queda en previewError y se limpia al volver a generar', async () => {
     client.getFormatDetail.and.returnValue(of(detail()));

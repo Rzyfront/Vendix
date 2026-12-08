@@ -463,6 +463,9 @@ export class PrintFormatsFacade {
    */
   /** `versionSource: 'vex'` when «Aplicar» a Vex proposal saves it (QUI-1199 D14). */
   async saveCurrentFormat(options: TemplateSaveRequestOptions = {}): Promise<boolean> {
+    // One save at a time: «Aplicar» of Vex, «Restaurar» and Guardar all land
+    // here, and two PUTs would race on what ends up saved (r6 H5).
+    if (this.isSaving()) return false;
     const detail = this.selectedFormatDetail();
     const template = this.editingTemplate();
     const draft = this.draftDefinition();
@@ -480,7 +483,10 @@ export class PrintFormatsFacade {
         const updated = await firstValueFrom(
           this.client.updateLibraryTemplate(template.id, { definition: draft }, options),
         );
-        this.editingTemplate.set({ ...template, ...updated, definition: draft });
+        // The person may have left the editor while it saved: never write a cleared selection back.
+        if (this.isCurrentTarget(detail, template)) {
+          this.editingTemplate.set({ ...template, ...updated, definition: draft });
+        }
         this.toast.success('Plantilla de impresión guardada.');
       } else if (detail) {
         const updated = await firstValueFrom(
@@ -495,11 +501,11 @@ export class PrintFormatsFacade {
             options,
           ),
         );
-        this.selectedFormatDetail.set(updated);
+        if (this.isCurrentTarget(detail, template)) this.selectedFormatDetail.set(updated);
         this.toast.success('Formato de impresión guardado exitosamente.');
         await this.loadFormats();
       }
-      this.savedDefinition.set(JSON.stringify(draft));
+      if (this.isCurrentTarget(detail, template)) this.savedDefinition.set(JSON.stringify(draft));
       return true;
     } catch (err: unknown) {
       this.toast.error(parseApiError(err).userMessage);
@@ -507,6 +513,16 @@ export class PrintFormatsFacade {
     } finally {
       this.isSaving.set(false);
     }
+  }
+
+  /** Whether the editor still shows what a save that just finished was saving. */
+  private isCurrentTarget(
+    detail: StorePrintFormatDetail | null,
+    template: PrintLibraryTemplateDetail | null,
+  ): boolean {
+    return template
+      ? this.editingTemplate()?.id === template.id
+      : this.selectedFormatDetail()?.format_type === detail?.format_type;
   }
 
   async toggleGateway(formatType: PrintFormatType, currentStatus: boolean): Promise<void> {
