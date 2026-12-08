@@ -8,6 +8,7 @@ import {
   PrintFormatDefinition,
   PrintFieldDefinition,
   PrintTemplate,
+  PrintLibraryTemplateDetail,
   PrintRecentDocument,
   PrintPreviewMode,
   PrintSelectedElement,
@@ -36,6 +37,15 @@ export class PrintFormatsFacade {
   // State Signals
   readonly formats = signal<StorePrintFormatSummary[]>([]);
   readonly selectedFormatDetail = signal<StorePrintFormatDetail | null>(null);
+  /**
+   * QUI-1199 (P9): library template open in the editor (`print/library/:id`);
+   * null while the editor shows a format of the store (`print/:formatType`).
+   */
+  readonly editingTemplate = signal<PrintLibraryTemplateDetail | null>(null);
+  /** Why the editor could not open what was asked; shown in place of its body. */
+  readonly editorError = signal<string | null>(null);
+  /** The definition as last opened or saved: anything else is unsaved. */
+  private readonly savedDefinition = signal<string | null>(null);
   readonly draftDefinition = signal<PrintFormatDefinition | null>(null);
   readonly previewHtml = signal<string>('');
   /** Trusted only because previewHtml is populated exclusively by the backend render response. */
@@ -60,9 +70,6 @@ export class PrintFormatsFacade {
   readonly selectedElement = signal<PrintSelectedElement | null>(null);
   readonly selectedRegionId = signal<string | null>(null);
   readonly libraryTemplates = signal<PrintTemplate[]>([]);
-  readonly isLeftSidebarCollapsed = signal<boolean>(false);
-  readonly isRightSidebarCollapsed = signal<boolean>(false);
-  readonly activeLeftTab = signal<'sections' | 'columns' | 'tokens'>('sections');
   readonly zoomLevel = signal<number>(100);
   /** [print-editor-dsk P3.3] — Most-recent sample documents for the active format. */
   readonly recentDocuments = signal<PrintRecentDocument[]>([]);
@@ -83,6 +90,18 @@ export class PrintFormatsFacade {
    */
   private previewGeneration = 0;
 
+  /** Document type of what the editor shows: the format, or the template's format. */
+  readonly editorFormatType = computed<PrintFormatType | null>(
+    () => this.selectedFormatDetail()?.format_type ?? this.editingTemplate()?.format_type ?? null,
+  );
+
+  /** QUI-1199 (P9, D63): the draft differs from what was opened or last saved. */
+  readonly isDirty = computed<boolean>(() => {
+    const draft = this.draftDefinition();
+    const saved = this.savedDefinition();
+    return draft !== null && saved !== null && JSON.stringify(draft) !== saved;
+  });
+
   // Computed
   /**
    * Evaluates the current draft definition against DIAN Anexo Técnico 1.9
@@ -94,17 +113,17 @@ export class PrintFormatsFacade {
    * que el backend responda un 422 sin explicación.
    */
   readonly saveBlockers = computed<string[]>(() => {
-    const detail = this.selectedFormatDetail();
+    const formatType = this.editorFormatType();
     const draft = this.draftDefinition();
-    if (!detail || !draft) return [];
-    return collectDraftSaveBlockers(detail.format_type, draft);
+    if (!formatType || !draft) return [];
+    return collectDraftSaveBlockers(formatType, draft);
   });
 
   readonly annexValidation = computed<PrintAnnexValidationSummary | null>(() => {
-    const detail = this.selectedFormatDetail();
+    const formatType = this.editorFormatType();
     const draft = this.draftDefinition();
-    if (!detail || !draft) return null;
-    return this.annexValidator.validate(draft, detail.format_type);
+    if (!formatType || !draft) return null;
+    return this.annexValidator.validate(draft, formatType);
   });
 
   async loadFormats(): Promise<void> {
@@ -121,31 +140,62 @@ export class PrintFormatsFacade {
 
   async selectFormat(formatType: PrintFormatType): Promise<void> {
     this.isLoading.set(true);
+    this.editorError.set(null);
+    this.editingTemplate.set(null);
     try {
       const detail = await firstValueFrom(this.client.getFormatDetail(formatType));
       this.selectedFormatDetail.set(detail);
-      // Clonar profundamente la definición para edición
-      const prepared = detail.format_type === 'pos_sale_ticket'
-        ? preparePosSaleTicketDraft(detail.definition)
-        : { definition: JSON.parse(JSON.stringify(detail.definition)), repaired: false };
-      this.draftDefinition.set(prepared.definition);
-      if (prepared.repaired) {
-        this.toast.info('Se agregó la Leyenda No Fiscal al pie del borrador POS; revisa el cambio antes de guardar.');
-      }
-      // Reset sample picker state on every format switch.
-      this.previewDocumentId.set(null);
-      this.recentDocuments.set([]);
+      this.startDraft(detail.format_type, detail.definition);
       this.isLoading.set(false);
       // Immediate preview on format selection — no debounce.
       await this.refreshPreview(undefined, true);
-    } catch (err: any) {
-      this.toast.error(err?.error?.message || 'Error al cargar el detalle del formato.');
+    } catch (err: unknown) {
+      this.editorError.set(parseApiError(err).userMessage);
       this.isLoading.set(false);
     }
   }
 
+  /**
+   * QUI-1199 (P9): opens a library template (of the store, the organization
+   * or the system) in the editor. Its preview is its own draft, as the save
+   * will store it (`template_id` + whole definition, see the gateway).
+   */
+  async openLibraryTemplate(templateId: number): Promise<void> {
+    this.isLoading.set(true);
+    this.editorError.set(null);
+    this.selectedFormatDetail.set(null);
+    try {
+      const template = await firstValueFrom(this.client.getLibraryTemplate(templateId));
+      this.editingTemplate.set(template);
+      this.startDraft(template.format_type, template.definition);
+      this.isLoading.set(false);
+      await this.refreshPreview(undefined, true);
+    } catch (err: unknown) {
+      this.editorError.set(parseApiError(err).userMessage);
+      this.isLoading.set(false);
+    }
+  }
+
+  /** Deep copy of what was opened as the draft; the copy as saved is the dirty baseline. */
+  private startDraft(formatType: PrintFormatType, definition: PrintFormatDefinition): void {
+    const prepared = formatType === 'pos_sale_ticket'
+      ? preparePosSaleTicketDraft(definition)
+      : { definition: JSON.parse(JSON.stringify(definition)) as PrintFormatDefinition, repaired: false };
+    this.savedDefinition.set(JSON.stringify(definition));
+    this.draftDefinition.set(prepared.definition);
+    if (prepared.repaired) {
+      this.toast.info('Se agregó la Leyenda No Fiscal al pie del borrador POS; revisa el cambio antes de guardar.');
+    }
+    // Reset sample picker state on every format switch.
+    this.previewDocumentId.set(null);
+    this.recentDocuments.set([]);
+  }
+
   clearSelection(): void {
     this.selectedFormatDetail.set(null);
+    this.editingTemplate.set(null);
+    this.editorError.set(null);
+    this.savedDefinition.set(null);
     this.draftDefinition.set(null);
     this.previewHtml.set('');
     this.previewPrintableWidthMm.set(null);
@@ -199,9 +249,9 @@ export class PrintFormatsFacade {
   }
 
   private async refreshPreviewNow(sampleDocId?: number): Promise<void> {
-    const detail = this.selectedFormatDetail();
+    const formatType = this.editorFormatType();
     const draft = this.draftDefinition();
-    if (!detail || !draft) return;
+    if (!formatType || !draft) return;
 
     const docId = sampleDocId ?? this.previewDocumentId() ?? undefined;
     this.previewDocumentId.set(docId ?? null);
@@ -210,7 +260,13 @@ export class PrintFormatsFacade {
     this.isPreviewLoading.set(true);
     try {
       const preview = await firstValueFrom(
-        this.client.previewFormat(detail.format_type, draft, docId, this.previewMode()),
+        this.client.previewFormat(
+          formatType,
+          draft,
+          docId,
+          this.previewMode(),
+          this.editingTemplate()?.id,
+        ),
       );
       // Drop the response if a newer call has started.
       if (generation !== this.previewGeneration) return;
@@ -247,35 +303,23 @@ export class PrintFormatsFacade {
     void this.refreshPreview(undefined, true);
   }
 
-  toggleLeftSidebar(): void {
-    this.isLeftSidebarCollapsed.update((v) => !v);
-  }
-
-  toggleRightSidebar(): void {
-    this.isRightSidebarCollapsed.update((v) => !v);
-  }
-
+  /** Zoom of the paper preview, 50–200 % (S6). */
   setZoom(level: number): void {
-    this.zoomLevel.set(Math.max(40, Math.min(200, Math.round(level))));
+    this.zoomLevel.set(Math.max(50, Math.min(200, Math.round(level))));
   }
 
   selectElement(el: PrintSelectedElement | null): void {
     this.selectedElement.set(el);
     if (el?.columnId) {
       this.selectedRegionId.set(`col-${el.columnId}`);
-      this.isRightSidebarCollapsed.set(false);
     } else if (el?.elementId?.startsWith('comp_')) {
       this.selectedRegionId.set(`comp-${el.elementId.replace('comp_', '')}`);
-      this.isRightSidebarCollapsed.set(false);
     } else if (el?.elementId === 'f_logo') {
       this.selectedRegionId.set('logo');
-      this.isRightSidebarCollapsed.set(false);
     } else if (el?.elementId) {
       this.selectedRegionId.set(`field-${el.elementId}`);
-      this.isRightSidebarCollapsed.set(false);
     } else if (el?.sectionId) {
       this.selectedRegionId.set(`sec-${el.sectionId}`);
-      this.isRightSidebarCollapsed.set(false);
     } else {
       this.selectedRegionId.set(null);
     }
@@ -333,15 +377,21 @@ export class PrintFormatsFacade {
    * teclear, para no impedir escribir.
    */
   private hidesPosDisclaimer(before: PrintFormatDefinition, after: PrintFormatDefinition): boolean {
-    if (this.selectedFormatDetail()?.format_type !== 'pos_sale_ticket') return false;
+    if (this.editorFormatType() !== 'pos_sale_ticket') return false;
     if (before.custom_template?.trim() || after.custom_template?.trim()) return false;
     return hasPosDisclaimer(before) && !hasPosDisclaimer(after);
   }
 
+  /**
+   * Saves the draft: the store format (`PUT :formatType`, overrides) or the
+   * library template (`PATCH library/:id`, whole definition). Both leave a
+   * version (D41) and validate again in the backend.
+   */
   async saveCurrentFormat(): Promise<boolean> {
     const detail = this.selectedFormatDetail();
+    const template = this.editingTemplate();
     const draft = this.draftDefinition();
-    if (!detail || !draft) return false;
+    if ((!detail && !template) || !draft) return false;
 
     const blockers = this.saveBlockers();
     if (blockers.length > 0) {
@@ -351,20 +401,29 @@ export class PrintFormatsFacade {
 
     this.isSaving.set(true);
     try {
-      const updated = await firstValueFrom(
-        this.client.updateFormat(detail.format_type, {
-          is_active: detail.is_active,
-          gateway_enabled: detail.gateway_enabled,
-          template_id: detail.template_id,
-          overrides: draft,
-        }),
-      );
-      this.selectedFormatDetail.set(updated);
-      this.toast.success('Formato de impresión guardado exitosamente.');
-      await this.loadFormats();
+      if (template) {
+        const updated = await firstValueFrom(
+          this.client.updateLibraryTemplate(template.id, { definition: draft }),
+        );
+        this.editingTemplate.set({ ...template, ...updated, definition: draft });
+        this.toast.success('Plantilla de impresión guardada.');
+      } else if (detail) {
+        const updated = await firstValueFrom(
+          this.client.updateFormat(detail.format_type, {
+            is_active: detail.is_active,
+            gateway_enabled: detail.gateway_enabled,
+            template_id: detail.template_id,
+            overrides: draft,
+          }),
+        );
+        this.selectedFormatDetail.set(updated);
+        this.toast.success('Formato de impresión guardado exitosamente.');
+        await this.loadFormats();
+      }
+      this.savedDefinition.set(JSON.stringify(draft));
       return true;
-    } catch (err: any) {
-      this.toast.error(err?.error?.message || 'Error al guardar el formato.');
+    } catch (err: unknown) {
+      this.toast.error(parseApiError(err).userMessage);
       return false;
     } finally {
       this.isSaving.set(false);
@@ -475,19 +534,12 @@ export class PrintFormatsFacade {
     try {
       const updated = await firstValueFrom(this.client.cloneLibraryTemplate(templateId));
       this.selectedFormatDetail.set(updated);
-      const prepared = updated.format_type === 'pos_sale_ticket'
-        ? preparePosSaleTicketDraft(updated.definition)
-        : { definition: JSON.parse(JSON.stringify(updated.definition)), repaired: false };
-      this.draftDefinition.set(prepared.definition);
-      if (prepared.repaired) {
-        this.toast.info('Se agregó la Leyenda No Fiscal al pie del borrador POS; revisa el cambio antes de guardar.');
-      }
-      this.previewDocumentId.set(null);
+      this.startDraft(updated.format_type, updated.definition);
       this.toast.success('Plantilla aplicada correctamente a la tienda.');
       await this.loadFormats();
       await this.refreshPreview(undefined, true);
-    } catch (err: any) {
-      this.toast.error(err?.error?.message || 'Error al aplicar la plantilla.');
+    } catch (err: unknown) {
+      this.toast.error(parseApiError(err).userMessage);
     } finally {
       this.isSaving.set(false);
     }

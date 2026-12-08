@@ -82,6 +82,11 @@ export interface TemplatesListResponse {
 }
 
 /** Same values as `template_versions.source` (D39). */
+/** What `POST :channel/:ref/duplicate` answers: the new template (its id opens its editor). */
+export interface TemplateDuplicate {
+  id: number;
+}
+
 export type TemplateVersionSource = 'original' | 'manual' | 'vex' | 'restore' | 'factory';
 
 export interface TemplateVersionSummary {

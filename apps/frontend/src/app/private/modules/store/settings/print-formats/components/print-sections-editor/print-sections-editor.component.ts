@@ -1,6 +1,7 @@
 import { Component, inject, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList } from '@angular/cdk/drag-drop';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { PrintFormatsFacade } from '../../services/print-formats.facade';
 import {
@@ -17,7 +18,7 @@ import {
 @Component({
   selector: 'app-print-sections-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent],
+  imports: [CommonModule, FormsModule, IconComponent, CdkDropList, CdkDrag, CdkDragHandle],
   template: `
     <div class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-border">
@@ -29,9 +30,19 @@ import {
         </div>
       </div>
 
-      <div class="space-y-3">
+      <!-- QUI-1199 (S6): blocks are reordered by dragging their grip or, from
+           the keyboard, with the up/down buttons; both go through moveSectionTo. -->
+      <div
+        class="space-y-3"
+        cdkDropList
+        cdkDropListLockAxis="y"
+        aria-label="Bloques del documento"
+        (cdkDropListDropped)="dropSection($event)"
+      >
         @for (section of sections(); track section.id || section.type || idx; let idx = $index) {
           <div
+            cdkDrag
+            [attr.data-testid]="'print-section-' + (section.id || section.type)"
             class="rounded-xl border transition-all duration-200 overflow-hidden shadow-xs"
             [class.bg-surface]="section.enabled"
             [class.border-border]="section.enabled && !isExpanded(section.id)"
@@ -44,6 +55,15 @@ import {
             <div class="p-3 flex items-center justify-between gap-2.5 bg-surface-secondary/40">
               <!-- Left controls & title -->
               <div class="flex items-center gap-2 flex-1 min-w-0">
+                <button
+                  type="button"
+                  cdkDragHandle
+                  class="p-0.5 rounded text-text-tertiary hover:text-text-primary cursor-grab active:cursor-grabbing touch-none shrink-0"
+                  [attr.aria-label]="'Arrastrar ' + (section.title || sectionName(section.type))"
+                  title="Arrastra para cambiar el orden"
+                >
+                  <app-icon name="grip-vertical" [size]="14"></app-icon>
+                </button>
                 <!-- Move buttons -->
                 <div class="flex flex-col gap-0.5 shrink-0">
                   <button
@@ -396,12 +416,20 @@ export class PrintSectionsEditorComponent {
   }
 
   moveSection(currentIndex: number, delta: number): void {
-    const newIndex = currentIndex + delta;
+    this.moveSectionTo(currentIndex, currentIndex + delta);
+  }
+
+  dropSection(event: CdkDragDrop<unknown>): void {
+    this.moveSectionTo(event.previousIndex, event.currentIndex);
+  }
+
+  /** Moves one block and renumbers `order` so the print follows the list. */
+  moveSectionTo(from: number, to: number): void {
+    if (from === to) return;
     this.facade.updateDraftDefinition((def) => {
-      if (newIndex < 0 || newIndex >= def.sections.length) return def;
-      const temp = def.sections[currentIndex];
-      def.sections[currentIndex] = def.sections[newIndex];
-      def.sections[newIndex] = temp;
+      if (from < 0 || to < 0 || from >= def.sections.length || to >= def.sections.length) return def;
+      const [moved] = def.sections.splice(from, 1);
+      def.sections.splice(to, 0, moved);
       def.sections.forEach((s, idx) => (s.order = idx + 1));
       return def;
     });

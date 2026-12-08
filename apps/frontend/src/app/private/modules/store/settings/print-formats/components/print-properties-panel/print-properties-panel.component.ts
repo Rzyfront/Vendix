@@ -30,9 +30,8 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
  *
  * The shell is a pure router: it never mutates `definition` directly —
  * every subpanel emits `(definitionChanged)` with a new
- * `PrintFormatDefinition` and the shell re-emits it up to the canvas.
- * The canvas (`PrintCanvasComponent`) is responsible for routing those
- * emits through the history service and the debounced output.
+ * `PrintFormatDefinition` and the shell re-emits it to the print editor
+ * page (QUI-1199 P9), which puts it in the draft and refreshes the preview.
  */
 @Component({
   selector: 'app-print-properties-panel',

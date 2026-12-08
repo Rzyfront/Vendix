@@ -91,7 +91,9 @@ export class TemplateVariableTargetRegistry {
   host: { '(focusin)': 'onFocus($event)' },
 })
 export class TemplateVariableTargetDirective implements OnDestroy {
-  private readonly registry = inject(TemplateVariableTargetRegistry);
+  // Optional: a field shared with screens outside the editors (the print
+  // properties panels) is a plain field there.
+  private readonly registry = inject(TemplateVariableTargetRegistry, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private field: TextField | null = null;
 
@@ -99,12 +101,12 @@ export class TemplateVariableTargetDirective implements OnDestroy {
     const target = event.target;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
       this.field = target;
-      this.registry.activate(target);
+      this.registry?.activate(target);
     }
   }
 
   ngOnDestroy(): void {
     const field = this.field ?? this.host.nativeElement.querySelector<TextField>('input, textarea');
-    if (field) this.registry.release(field);
+    if (field) this.registry?.release(field);
   }
 }

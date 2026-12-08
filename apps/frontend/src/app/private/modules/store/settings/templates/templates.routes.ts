@@ -50,13 +50,30 @@ const loadEmailEditor = () =>
     (c) => c.EmailTemplateEditorPageComponent,
   );
 
+const loadPrintEditor = () =>
+  import('./print/print-template-editor.page').then((c) => c.PrintTemplateEditorPage);
+
 const loadWhatsappList = () =>
   import('./whatsapp/whatsapp-templates-list.page').then((c) => c.WhatsappTemplatesListPage);
 
 export const TEMPLATES_ROUTES: Routes = [
-  // The email editor paints its own sticky header: it is a SIBLING of the
+  // The editors paint their own sticky header: they are SIBLINGS of the
   // shell (inside it two sticky headers would stack, see invoicing.routes).
-  // The tab guard still closes it to a role that cannot open the tab.
+  // The tab guard still closes them to a role that cannot open the tab.
+  {
+    path: 'print/library/:id',
+    title: 'Plantilla de impresión - Vendix',
+    data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
+    canActivateChild: [moduleTabPermissionGuard],
+    children: [{ path: '', loadComponent: loadPrintEditor, canDeactivate: [unsavedChangesGuard] }],
+  },
+  {
+    path: 'print/:formatType',
+    title: 'Formato de impresión - Vendix',
+    data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
+    canActivateChild: [moduleTabPermissionGuard],
+    children: [{ path: '', loadComponent: loadPrintEditor, canDeactivate: [unsavedChangesGuard] }],
+  },
   {
     path: 'email/new',
     title: 'Nueva plantilla de correo - Vendix',

@@ -9,7 +9,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
 import { ConfirmationModalComponent } from '../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
@@ -30,11 +30,11 @@ import type {
 import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { MmToPxService } from '../../../../../../shared/services/print/mm-to-px.service';
+import { printTemplateEditorUrl } from '../../../../../../shared/constants/templates-module.constant';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { PrintFormatType } from '../../../../../../core/models/print-formats.model';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
-import { PrintFormatEditorComponent } from '../../print-formats/components/print-format-editor/print-format-editor.component';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import type { TemplatesPrintFormatRow, TemplatesPrintTemplateRow } from '../shared/templates.model';
 import {
@@ -99,8 +99,8 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
 /**
  * QUI-1199 (S5) · Configuración → Plantillas → Formatos de impresión. One
  * card per format the store prints (17) and per template saved in the
- * library (of the organization or of the store). The editor still opens in
- * place (`PrintFormatEditorComponent`) until P9 gives it its own route.
+ * library (of the organization or of the store). «Editar» opens the editor
+ * of its own route (`print/:formatType`, `print/library/:id`, P9).
  *
  * Pagination exception (`vendix-frontend-data-display`): the formats are a
  * fixed catalog and the library is small; the search and filters run in the
@@ -118,7 +118,6 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
     IconComponent,
     ListSearchBarComponent,
     ModalComponent,
-    PrintFormatEditorComponent,
     RouterLink,
     SelectorComponent,
     StatsComponent,
@@ -130,134 +129,130 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (facade.selectedFormatDetail()) {
-      <app-print-format-editor />
-    } @else {
-      <section class="w-full" data-testid="print-templates-list">
-        <div class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent">
-          <app-stats
-            title="Formatos"
-            [value]="formats().length"
-            smallText="Documentos que imprime la tienda"
-            iconName="printer"
-            iconBgColor="bg-blue-100"
-            iconColor="text-blue-600"
-            [loading]="loading()"
-          />
-          <app-stats
-            title="Activos"
-            [value]="stats().active"
-            smallText="Se imprimen al usarlos"
-            iconName="check-circle"
-            iconBgColor="bg-green-100"
-            iconColor="text-green-600"
-            [loading]="loading()"
-          />
-          <app-stats
-            title="Personalizados"
-            [value]="stats().customized"
-            smallText="Con cambios de la tienda"
-            iconName="palette"
-            iconBgColor="bg-purple-100"
-            iconColor="text-purple-600"
-            [loading]="loading()"
-          />
-          <app-stats
-            title="Plantillas guardadas"
-            [value]="templates().length"
-            smallText="De la tienda y la organización"
-            iconName="layout-template"
-            iconBgColor="bg-amber-100"
-            iconColor="text-amber-600"
-            [loading]="loading()"
-          />
-        </div>
+    <section class="w-full" data-testid="print-templates-list">
+      <div class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent">
+        <app-stats
+          title="Formatos"
+          [value]="formats().length"
+          smallText="Documentos que imprime la tienda"
+          iconName="printer"
+          iconBgColor="bg-blue-100"
+          iconColor="text-blue-600"
+          [loading]="loading()"
+        />
+        <app-stats
+          title="Activos"
+          [value]="stats().active"
+          smallText="Se imprimen al usarlos"
+          iconName="check-circle"
+          iconBgColor="bg-green-100"
+          iconColor="text-green-600"
+          [loading]="loading()"
+        />
+        <app-stats
+          title="Personalizados"
+          [value]="stats().customized"
+          smallText="Con cambios de la tienda"
+          iconName="palette"
+          iconBgColor="bg-purple-100"
+          iconColor="text-purple-600"
+          [loading]="loading()"
+        />
+        <app-stats
+          title="Plantillas guardadas"
+          [value]="templates().length"
+          smallText="De la tienda y la organización"
+          iconName="layout-template"
+          iconBgColor="bg-amber-100"
+          iconColor="text-amber-600"
+          [loading]="loading()"
+        />
+      </div>
 
-        <app-card [responsive]="true" [padding]="false" overflow="visible">
-          <app-list-search-bar
-            offset="header-tabs"
-            [title]="'Formatos y plantillas (' + visibleCards().length + ')'"
-            placeholder="Buscar por nombre o documento..."
-            [filters]="filterConfigs()"
-            [filterValues]="filterValues()"
-            [actions]="bulkActions()"
-            (searchChange)="search.set($event)"
-            (filterChange)="filterValues.set($event)"
-            (clearAllFilters)="clearFilters()"
-            (actionClick)="runBulkAction($event)"
-          />
+      <app-card [responsive]="true" [padding]="false" overflow="visible">
+        <app-list-search-bar
+          offset="header-tabs"
+          [title]="'Formatos y plantillas (' + visibleCards().length + ')'"
+          placeholder="Buscar por nombre o documento..."
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [actions]="bulkActions()"
+          (searchChange)="search.set($event)"
+          (filterChange)="filterValues.set($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="runBulkAction($event)"
+        />
 
-          <div class="px-2 pb-2 pt-3 md:p-4">
-            @if (showDocumentsHint()) {
-              <p class="mb-3 flex items-center gap-2 rounded-xl bg-surface-secondary px-3 py-2 text-xs text-text-secondary">
-                <app-icon name="info" [size]="14" />
-                ¿Buscas las plantillas de documentos de Flujos (contratos, constancias)?
-                <a routerLink="/admin/documents/templates" class="font-semibold text-primary hover:underline">
-                  Ir a Plantillas de documentos
-                </a>
-              </p>
-            }
+        <div class="px-2 pb-2 pt-3 md:p-4">
+          @if (showDocumentsHint()) {
+            <p class="mb-3 flex items-center gap-2 rounded-xl bg-surface-secondary px-3 py-2 text-xs text-text-secondary">
+              <app-icon name="info" [size]="14" />
+              ¿Buscas las plantillas de documentos de Flujos (contratos, constancias)?
+              <a routerLink="/admin/documents/templates" class="font-semibold text-primary hover:underline">
+                Ir a Plantillas de documentos
+              </a>
+            </p>
+          }
 
-            @if (loading()) {
-              <app-template-cards-skeleton />
-            } @else if (error()) {
+          @if (loading()) {
+            <app-template-cards-skeleton />
+          } @else if (error()) {
+            <app-empty-state
+              mode="error"
+              icon="alert-triangle"
+              title="No pudimos cargar las plantillas de impresión"
+              [description]="error()"
+              [showActionButton]="false"
+              (retry)="load()"
+            />
+          } @else if (!visibleCards().length) {
+            @if (filtered()) {
               <app-empty-state
-                mode="error"
-                icon="alert-triangle"
-                title="No pudimos cargar las plantillas de impresión"
-                [description]="error()"
+                mode="filtered"
+                icon="search-x"
+                title="Sin resultados"
+                description="Ningún formato ni plantilla coincide con la búsqueda o los filtros."
                 [showActionButton]="false"
-                (retry)="load()"
+                (clearFilters)="clearFilters()"
               />
-            } @else if (!visibleCards().length) {
-              @if (filtered()) {
-                <app-empty-state
-                  mode="filtered"
-                  icon="search-x"
-                  title="Sin resultados"
-                  description="Ningún formato ni plantilla coincide con la búsqueda o los filtros."
-                  [showActionButton]="false"
-                  (clearFilters)="clearFilters()"
-                />
-              } @else {
-                <app-empty-state
-                  icon="printer"
-                  title="Aún no hay formatos de impresión"
-                  description="Los formatos aparecen cuando la tienda tiene documentos para imprimir. Recarga para intentarlo de nuevo."
-                  [showActionButton]="false"
-                  [showRefreshButton]="true"
-                  (refreshClick)="load()"
-                />
-              }
             } @else {
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                @for (card of visibleCards(); track card.ref) {
-                  <app-template-card
-                    [cardId]="card.ref"
-                    [title]="card.row.name"
-                    [subtitle]="subtitleOf(card)"
-                    [note]="noteOf(card)"
-                    [footer]="footerOf(card)"
-                    [badges]="badgesOf(card)"
-                    [primaryAction]="primaryOf(card)"
-                    [menuActions]="menuOf(card)"
-                    (opened)="runAction(card, primaryOf(card).id)"
-                    (actionClicked)="runAction(card, $event)"
-                  >
-                    <app-template-thumbnail
-                      cardThumbnail
-                      fallbackIcon="printer"
-                      [cacheKey]="'print:' + card.ref + ':' + card.row.updated_at"
-                      [render]="thumbnailOf(card)"
-                    />
-                  </app-template-card>
-                }
-              </div>
+              <app-empty-state
+                icon="printer"
+                title="Aún no hay formatos de impresión"
+                description="Los formatos aparecen cuando la tienda tiene documentos para imprimir. Recarga para intentarlo de nuevo."
+                [showActionButton]="false"
+                [showRefreshButton]="true"
+                (refreshClick)="load()"
+              />
             }
-          </div>
-        </app-card>
-      </section>
-    }
+          } @else {
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+              @for (card of visibleCards(); track card.ref) {
+                <app-template-card
+                  [cardId]="card.ref"
+                  [title]="card.row.name"
+                  [subtitle]="subtitleOf(card)"
+                  [note]="noteOf(card)"
+                  [footer]="footerOf(card)"
+                  [badges]="badgesOf(card)"
+                  [primaryAction]="primaryOf(card)"
+                  [menuActions]="menuOf(card)"
+                  (opened)="runAction(card, primaryOf(card).id)"
+                  (actionClicked)="runAction(card, $event)"
+                >
+                  <app-template-thumbnail
+                    cardThumbnail
+                    fallbackIcon="printer"
+                    [cacheKey]="'print:' + card.ref + ':' + card.row.updated_at"
+                    [render]="thumbnailOf(card)"
+                  />
+                </app-template-card>
+              }
+            </div>
+          }
+        </div>
+      </app-card>
+    </section>
 
     <app-template-preview-modal [(isOpen)]="previewOpen" [request]="previewRequest()" />
     <app-template-removal (removed)="load(true)" />
@@ -301,6 +296,7 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
 })
 export class PrintTemplatesListPage {
   protected readonly facade = inject(PrintFormatsFacade);
+  private readonly router = inject(Router);
   private readonly mmToPx = inject(MmToPxService);
   private readonly api = inject(TemplatesApiService);
   private readonly printClient = inject(PrintGatewayClientService);
@@ -418,50 +414,33 @@ export class PrintTemplatesListPage {
   );
 
   constructor() {
-    // The module shell owns the sticky header: publish the buttons there
-    // while the list shows (the in-place editor has its own toolbar).
+    // The module shell owns the sticky header: publish the buttons there.
     effect(() => {
-      const editing = !!this.facade.selectedFormatDetail();
       const canManage = this.canManage();
       untracked(() =>
-        this.shellActions.set(
-          editing
-            ? []
-            : [
+        this.shellActions.set([
+          {
+            id: 'direct-print',
+            label: 'Imprimir sin diálogo',
+            icon: 'monitor',
+            variant: 'outline',
+            run: () => this.directPrintGuideOpen.set(true),
+          },
+          ...(canManage
+            ? [
                 {
-                  id: 'direct-print',
-                  label: 'Imprimir sin diálogo',
-                  icon: 'monitor',
-                  variant: 'outline',
-                  run: () => this.directPrintGuideOpen.set(true),
+                  id: 'new',
+                  label: 'Nueva plantilla',
+                  icon: 'plus',
+                  variant: 'primary' as const,
+                  run: () => this.openCreate(),
                 },
-                ...(canManage
-                  ? [
-                      {
-                        id: 'new',
-                        label: 'Nueva plantilla',
-                        icon: 'plus',
-                        variant: 'primary' as const,
-                        run: () => this.openCreate(),
-                      },
-                    ]
-                  : []),
-              ],
-        ),
+              ]
+            : []),
+        ]),
       );
     });
-    inject(DestroyRef).onDestroy(() => {
-      this.shellActions.clear();
-      this.facade.clearSelection();
-    });
-
-    // Closing the in-place editor brings back the list with what changed.
-    let wasEditing = false;
-    effect(() => {
-      const editing = !!this.facade.selectedFormatDetail();
-      if (wasEditing && !editing) untracked(() => void this.load(true));
-      wasEditing = editing;
-    });
+    inject(DestroyRef).onDestroy(() => this.shellActions.clear());
 
     void this.load();
   }
@@ -551,7 +530,9 @@ export class PrintTemplatesListPage {
   }
 
   protected primaryOf(card: PrintCard): TemplateCardAction {
-    if (card.kind === 'format' && this.canManage() && card.row.availability !== 'not_editable_here') {
+    const editable =
+      card.kind === 'format' ? card.row.availability !== 'not_editable_here' : card.row.editable;
+    if (this.canManage() && editable) {
       return { id: 'edit', label: 'Editar', icon: 'pencil' };
     }
     return { id: 'preview', label: 'Vista previa', icon: 'eye' };
@@ -593,7 +574,7 @@ export class PrintTemplatesListPage {
   protected runAction(card: PrintCard, id: string): void {
     switch (id) {
       case 'edit':
-        if (card.kind === 'format') void this.facade.selectFormat(card.row.format_type);
+        void this.router.navigateByUrl(printTemplateEditorUrl(card.ref));
         return;
       case 'preview':
         return this.openPreview(card);
@@ -706,10 +687,10 @@ export class PrintTemplatesListPage {
     if (!formatType || this.creating()) return;
     this.creating.set(true);
     try {
-      await firstValueFrom(this.api.duplicate('print', formatType));
+      const copy = await firstValueFrom(this.api.duplicate('print', formatType));
       this.toast.success('Plantilla creada en la tienda a partir de lo que imprime ese documento.');
       this.createOpen.set(false);
-      await this.load(true);
+      await this.router.navigateByUrl(printTemplateEditorUrl(`lib:${copy.id}`));
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     } finally {

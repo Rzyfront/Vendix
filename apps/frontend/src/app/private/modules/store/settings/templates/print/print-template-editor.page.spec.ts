@@ -1,0 +1,401 @@
+import { HttpErrorResponse } from '@angular/common/http';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
+import { BehaviorSubject, of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import type {
+  PrintFormatDefinition,
+  PrintLibraryTemplateDetail,
+  StorePrintFormatDetail,
+} from '../../../../../../core/models/print-formats.model';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
+import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
+import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
+import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
+import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawer.component';
+import { TemplatesApiService } from '../shared/templates-api.service';
+import { TemplateVariablesService } from '../shared/template-variables.service';
+import { PrintPaperPreviewComponent } from './print-paper-preview.component';
+import { PrintTemplateEditorPage } from './print-template-editor.page';
+
+/**
+ * QUI-1199 (P9) · Editor de impresión.
+ *
+ * Como dueño de una tienda en Configuración → Plantillas → Formatos de
+ * impresión, quiero abrir un formato o una plantilla, cambiar sus bloques y
+ * ver en el papel real lo que va a imprimir, para guardar sin errores y que
+ * lo impreso sea igual a la vista previa.
+ *
+ * Pasos en pantalla: «Editar» en la tarjeta de Cotización → mover un bloque,
+ * ver «Sin guardar» → Guardar; «Prueba de impresión» y «Descargar PDF» abren
+ * el diálogo con el mismo documento de la vista previa.
+ */
+function definition(): PrintFormatDefinition {
+  return {
+    paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12, copies: 2 },
+    sections: [
+      { id: 'sec_header', type: 'header', title: 'Encabezado', enabled: true, order: 1, fields: [] },
+      { id: 'sec_notes', type: 'custom_text', title: 'Notas', enabled: true, order: 2, custom_content: 'Gracias' },
+    ],
+    columns: [],
+  } as unknown as PrintFormatDefinition;
+}
+
+function detail(): StorePrintFormatDetail {
+  return {
+    format_type: 'quotation',
+    name: 'Cotización',
+    category: 'Comercial',
+    is_active: true,
+    gateway_enabled: false,
+    is_customized: true,
+    template_id: null,
+    template_name: null,
+    definition: definition(),
+    overrides: null,
+    available_tokens: [{ token: 'store.name', path: 'store.name', description: 'Nombre', example: 'Tienda' }],
+  };
+}
+
+function libraryTemplate(overrides: Partial<PrintLibraryTemplateDetail> = {}): PrintLibraryTemplateDetail {
+  return {
+    id: 7,
+    format_type: 'quotation',
+    name: 'Cotización elegante',
+    definition: definition(),
+    is_system: false,
+    is_shared: false,
+    store_id: 10,
+    editable: true,
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+const PREVIEW = { html: '<html><body><p>cotización</p></body></html>', width_mm: 216, is_roll: false, definition: {} };
+
+describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
+  let fixture: ComponentFixture<PrintTemplateEditorPage>;
+  let client: jasmine.SpyObj<PrintGatewayClientService>;
+  let api: jasmine.SpyObj<TemplatesApiService>;
+  let printer: jasmine.SpyObj<DocumentPrintService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let validate: jasmine.Spy;
+  let navigate: jasmine.Spy;
+  let params: BehaviorSubject<ParamMap>;
+  let permissions: string[];
+
+  async function setup(route: Record<string, string>): Promise<void> {
+    params = new BehaviorSubject(convertToParamMap(route));
+    client = jasmine.createSpyObj<PrintGatewayClientService>('PrintGatewayClientService', [
+      'getFormatDetail',
+      'getLibraryTemplate',
+      'previewFormat',
+      'updateFormat',
+      'updateLibraryTemplate',
+      'listFormats',
+      'getRecentDocuments',
+      'listLibraryTemplates',
+    ]);
+    client.getFormatDetail.and.callFake(() => of(detail()));
+    client.getLibraryTemplate.and.callFake(() => of(libraryTemplate()));
+    client.previewFormat.and.returnValue(of(PREVIEW) as never);
+    client.updateFormat.and.callFake(() => of(detail()));
+    client.updateLibraryTemplate.and.callFake(() => of(libraryTemplate()));
+    client.listFormats.and.returnValue(of([]));
+    client.getRecentDocuments.and.returnValue(of([]));
+    client.listLibraryTemplates.and.returnValue(of([]));
+    api = jasmine.createSpyObj<TemplatesApiService>('TemplatesApiService', ['duplicate', 'versions']);
+    api.duplicate.and.returnValue(of({ id: 30 }));
+    api.versions.and.returnValue(of([]));
+    printer = jasmine.createSpyObj<DocumentPrintService>('DocumentPrintService', ['printGatewayHtml']);
+    printer.printGatewayHtml.and.resolveTo();
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
+    validate = jasmine.createSpy('validate').and.returnValue(of({ valid: true, issues: [] }));
+
+    await TestBed.configureTestingModule({
+      imports: [PrintTemplateEditorPage],
+      providers: [
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: { paramMap: params.asObservable() } },
+        { provide: PrintGatewayClientService, useValue: client },
+        { provide: TemplatesApiService, useValue: api },
+        { provide: DocumentPrintService, useValue: printer },
+        { provide: ToastService, useValue: toast },
+        {
+          provide: TemplateVariablesService,
+          useValue: { validate, catalog: () => of({ channel: 'print', groups: [] }) },
+        },
+        {
+          provide: AuthFacade,
+          useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
+        },
+      ],
+    }).compileComponents();
+
+    navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    fixture = TestBed.createComponent(PrintTemplateEditorPage);
+    await settle();
+  }
+
+  /** Renders and lets the facade's promise chain (open, preview, save) finish. */
+  async function settle(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  }
+
+  /** The disabled-Guardar reason is the tooltip (`title`) of its header slot. */
+  const tooltip = (reason: string) => root().querySelector(`[title="${reason}"]`);
+
+  /** Lets the variable check (400 ms debounce) answer. */
+  async function afterValidation(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    await settle();
+  }
+
+  const facade = () => TestBed.inject(PrintFormatsFacade);
+  const page = () => fixture.componentInstance;
+  const root = () => fixture.nativeElement as HTMLElement;
+  const text = () => root().textContent ?? '';
+
+  function button(label: string): HTMLButtonElement {
+    const found = Array.from(root().querySelectorAll('button')).find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+    expect(found).withContext(label).toBeDefined();
+    return found as HTMLButtonElement;
+  }
+
+  async function menu(action: string): Promise<void> {
+    (root().querySelector('[data-testid="template-editor-menu"]') as HTMLElement).click();
+    await settle();
+    (root().querySelector(`[data-testid="template-editor-action-${action}"]`) as HTMLElement).click();
+    await settle();
+  }
+
+  async function changeFontSize(): Promise<void> {
+    facade().updateDraftDefinition((draft) => ({ ...draft, styles: { ...draft.styles, font_size_base_pt: 11 } }));
+    await settle();
+  }
+
+  beforeEach(() => {
+    permissions = ['store:templates:read', 'store:templates:manage'];
+  });
+
+  afterEach(() => fixture?.destroy());
+
+  it('abre el formato de la ruta y pinta la vista previa del backend al tamaño del papel', async () => {
+    await setup({ formatType: 'quotation' });
+
+    expect(client.getFormatDetail).toHaveBeenCalledWith('quotation');
+    expect(client.previewFormat).toHaveBeenCalledWith('quotation', definition(), undefined, 'dummy', undefined);
+    expect(text()).toContain('Cotización');
+    expect(text()).toContain('Formato personalizado');
+    expect(root().querySelector('[data-testid="print-preview-iframe"]')).not.toBeNull();
+    expect(root().querySelector('[data-testid="print-preview-paper"]')?.textContent).toContain('Hoja de 216 mm');
+    const margins = root().querySelector('[data-testid="print-preview-margins"]') as HTMLElement;
+    expect(margins.style.top).toBe('12mm');
+    expect(button('Guardar').disabled).toBeTrue();
+    expect(page().hasUnsavedChanges()).toBeFalse();
+  });
+
+  it('un cambio marca «Sin guardar»; Guardar envía el borrador como overrides y deja el editor limpio', async () => {
+    await setup({ formatType: 'quotation' });
+    await changeFontSize();
+    await afterValidation();
+
+    expect(text()).toContain('Sin guardar');
+    expect(page().hasUnsavedChanges()).toBeTrue();
+    button('Guardar').click();
+    await settle();
+
+    expect(client.updateFormat).toHaveBeenCalledWith(
+      'quotation',
+      jasmine.objectContaining({ overrides: jasmine.objectContaining({ styles: { font_size_base_pt: 11 } }) }),
+    );
+    expect(page().hasUnsavedChanges()).toBeFalse();
+    expect(text()).not.toContain('Sin guardar');
+  });
+
+  it('arrastrar un bloque cambia el orden que se imprime', async () => {
+    await setup({ formatType: 'quotation' });
+    const sections = fixture.debugElement.query(By.directive(PrintSectionsEditorComponent))
+      .componentInstance as PrintSectionsEditorComponent;
+
+    sections.dropSection({ previousIndex: 1, currentIndex: 0 } as never);
+    await settle();
+
+    expect(facade().draftDefinition()!.sections.map((s) => [s.id, s.order])).toEqual([
+      ['sec_notes', 1],
+      ['sec_header', 2],
+    ]);
+    expect(page().hasUnsavedChanges()).toBeTrue();
+  });
+
+  it('una plantilla de la biblioteca se previsualiza con su id y se guarda completa (PATCH)', async () => {
+    await setup({ id: '7' });
+    expect(client.getLibraryTemplate).toHaveBeenCalledWith(7);
+    expect(client.previewFormat).toHaveBeenCalledWith('quotation', definition(), undefined, 'dummy', 7);
+    expect(text()).toContain('Plantilla de la tienda');
+
+    await changeFontSize();
+    await afterValidation();
+    button('Guardar').click();
+    await settle();
+
+    expect(client.updateLibraryTemplate).toHaveBeenCalledWith(7, {
+      definition: jasmine.objectContaining({ styles: { font_size_base_pt: 11 } }),
+    });
+    expect(client.updateFormat).not.toHaveBeenCalled();
+    expect(page().hasUnsavedChanges()).toBeFalse();
+  });
+
+  it('una plantilla de Vendix es de solo lectura: lo explica, no deja guardar y «Duplicar» abre la copia', async () => {
+    await setup({ id: '7' });
+    client.getLibraryTemplate.and.returnValue(
+      of(libraryTemplate({ is_system: true, store_id: null, editable: false })),
+    );
+    params.next(convertToParamMap({ id: '7' }));
+    await settle();
+    await changeFontSize();
+    await afterValidation();
+
+    expect(root().querySelector('[data-testid="print-editor-read-only"]')?.textContent).toContain(
+      'Las plantillas de Vendix no se editan',
+    );
+    expect(button('Guardar').disabled).toBeTrue();
+    expect(tooltip('Esta plantilla es de solo lectura: duplícala para editarla.')).not.toBeNull();
+
+    button('Duplicar en la tienda').click();
+    await settle();
+    expect(api.duplicate).toHaveBeenCalledWith('print', 'lib:7');
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/print/library/30');
+  });
+
+  it('sin permiso de gestión solo se mira: aviso, sin Guardar ni acciones de escritura en «Más»', async () => {
+    permissions = ['store:templates:read'];
+    await setup({ formatType: 'quotation' });
+
+    expect(text()).toContain('no tienes permiso para cambiarla');
+    (root().querySelector('[data-testid="template-editor-menu"]') as HTMLElement).click();
+    await settle();
+    const items = Array.from(root().querySelectorAll('[data-testid^="template-editor-action-"]')).map((item) =>
+      item.getAttribute('data-testid'),
+    );
+    expect(items).toEqual(['template-editor-action-history']);
+  });
+
+  it('si el formato no existe muestra el error y «Reintentar» lo vuelve a pedir', async () => {
+    await setup({ formatType: 'quotation' });
+    client.getFormatDetail.and.returnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 404,
+            error: { error_code: 'PRINT_FORMAT_NOT_FOUND_001', message: 'Formato de impresión no encontrado.' },
+          }),
+      ),
+    );
+    params.next(convertToParamMap({ formatType: 'no_existe' }));
+    await settle();
+
+    expect(text()).toContain('No pudimos abrir la plantilla');
+    client.getFormatDetail.and.callFake(() => of(detail()));
+    button('Reintentar').click();
+    await settle();
+    expect(client.getFormatDetail).toHaveBeenCalledTimes(3);
+    expect(text()).not.toContain('No pudimos abrir la plantilla');
+  });
+
+  it('una variable que no existe bloquea Guardar con el motivo y lleva a su bloque', async () => {
+    await setup({ formatType: 'quotation' });
+    validate.and.returnValue(
+      of({
+        valid: false,
+        issues: [
+          { key: 'tienda.nombre', field: 'sections[1].custom_content', index: 0, line: 1, column: 1, message: 'No existe' },
+        ],
+      }),
+    );
+    await changeFontSize();
+    await afterValidation();
+
+    expect(validate).toHaveBeenCalledWith(
+      jasmine.objectContaining({ channel: 'print', formatType: 'quotation' }),
+    );
+    expect(button('Guardar').disabled).toBeTrue();
+    expect(tooltip('Corrige la variable que no existe antes de guardar.')).not.toBeNull();
+    expect(page()['fieldLabels']()['sections[1].custom_content']).toBe('Bloque «Notas»');
+
+    page()['onIssueSelected'](page()['validation'].issues()[0]);
+    await settle();
+    expect(facade().selectedRegionId()).toBe('sec-sec_notes');
+    expect(page()['editTab']()).toBe('design');
+  });
+
+  it('un clic en un bloque del papel abre sus propiedades; en celular vuelve a la pestaña Editar', async () => {
+    await setup({ formatType: 'quotation' });
+    page()['mobileView'].set('preview');
+
+    fixture.debugElement.query(By.directive(PrintPaperPreviewComponent)).triggerEventHandler('blockSelected');
+    await settle();
+
+    expect(page()['editTab']()).toBe('design');
+    expect(page()['mobileView']()).toBe('edit');
+  });
+
+  it('el zoom va de 50 % a 200 %', async () => {
+    await setup({ formatType: 'quotation' });
+    facade().setZoom(10);
+    expect(facade().zoomLevel()).toBe(50);
+    (root().querySelector('[data-testid="print-preview-zoom-in"] button') as HTMLButtonElement).click();
+    await settle();
+    expect(facade().zoomLevel()).toBe(60);
+    facade().setZoom(500);
+    expect(facade().zoomLevel()).toBe(200);
+  });
+
+  it('«Prueba de impresión» y «Descargar PDF» mandan al diálogo el mismo HTML de la vista previa', async () => {
+    await setup({ formatType: 'quotation' });
+
+    button('Prueba de impresión').click();
+    await settle();
+    expect(printer.printGatewayHtml).toHaveBeenCalledWith(PREVIEW.html, 2);
+
+    button('Descargar PDF').click();
+    await settle();
+    expect(printer.printGatewayHtml).toHaveBeenCalledWith(PREVIEW.html, 1);
+    expect(toast.info).toHaveBeenCalledWith('En el diálogo de impresión elige «Guardar como PDF» como destino.');
+  });
+
+  it('«Más» abre el historial y «Restaurar de fábrica» pasa por su confirmación; al restaurar recarga', async () => {
+    await setup({ formatType: 'quotation' });
+    const drawer = fixture.debugElement.query(By.directive(TemplateHistoryDrawerComponent))
+      .componentInstance as TemplateHistoryDrawerComponent;
+    const restoreFactory = spyOn(drawer, 'restoreFactory').and.resolveTo();
+
+    await menu('history');
+    expect(api.versions).toHaveBeenCalledWith('print', 'quotation');
+
+    await menu('factory');
+    expect(restoreFactory).toHaveBeenCalled();
+
+    fixture.debugElement.query(By.directive(TemplateHistoryDrawerComponent)).triggerEventHandler('restored', {
+      kind: 'factory',
+    });
+    await settle();
+    expect(client.getFormatDetail).toHaveBeenCalledTimes(2);
+  });
+
+  it('al salir del editor limpia el borrador para el siguiente', async () => {
+    await setup({ formatType: 'quotation' });
+    fixture.destroy();
+    expect(facade().draftDefinition()).toBeNull();
+    expect(facade().selectedFormatDetail()).toBeNull();
+  });
+});

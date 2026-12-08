@@ -1,6 +1,7 @@
 import { Component, computed, input, output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { TemplateVariableTargetDirective } from '../../../templates/shared/template-variable-target';
 import {
   PrintFormatDefinition,
   PrintSectionDefinition,
@@ -32,7 +33,7 @@ const SECTION_TYPES: ReadonlyArray<string> = [
 @Component({
   selector: 'app-print-section-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent],
+  imports: [CommonModule, FormsModule, IconComponent, TemplateVariableTargetDirective],
   template: `
     <section class="vendix-subpanel">
       @if (section(); as s) {
@@ -120,11 +121,13 @@ const SECTION_TYPES: ReadonlyArray<string> = [
                 Contenido personalizado
               </label>
               <textarea
+                appTemplateVariableTarget
+                aria-label="Contenido personalizado"
                 rows="4"
                 [ngModel]="s.custom_content ?? ''"
                 (ngModelChange)="updateCustomContent($event)"
                 class="w-full px-2 py-1 bg-surface-secondary border border-border rounded text-xs font-mono text-text-primary focus:border-primary-500 focus:outline-none"
-                placeholder="path.to.field"
+                placeholder="Texto del bloque; agrega datos desde Variables"
               ></textarea>
             </div>
           }

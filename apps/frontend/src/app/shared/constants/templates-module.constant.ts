@@ -17,6 +17,14 @@ export function templatesUrl(channel: TemplatesChannel, id?: number | string | n
   return id === null || id === undefined || id === '' ? base : `${base}/${id}`;
 }
 
+/**
+ * QUI-1199 (P9): editor of a print format (`<format_type>`) or of a library
+ * template (`lib:<id>`, the facade ref) — `print/:formatType` or `print/library/:id`.
+ */
+export function printTemplateEditorUrl(ref: string): string {
+  return ref.startsWith('lib:') ? templatesUrl('print', `library/${ref.slice(4)}`) : templatesUrl('print', ref);
+}
+
 /** panel_ui key of the module entry (D4), opt-out. */
 export const TEMPLATES_PANEL_KEY = 'settings_templates';
 

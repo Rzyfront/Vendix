@@ -4,6 +4,7 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import type { TemplatesChannel } from '../../../../../../shared/constants/templates-module.constant';
 import type {
+  TemplateDuplicate,
   TemplateUsage,
   TemplateVersionSummary,
   TemplatesListResponse,
@@ -46,9 +47,10 @@ export class TemplatesApiService {
       .pipe(map((response) => response.data));
   }
 
-  duplicate(channel: TemplatesChannel, ref: string): Observable<unknown> {
+  /** The copy (a store template in print, D5); its `id` opens it in its editor. */
+  duplicate(channel: TemplatesChannel, ref: string): Observable<TemplateDuplicate> {
     return this.http
-      .post<ApiResponse<unknown>>(`${this.target(channel, ref)}/duplicate`, {})
+      .post<ApiResponse<TemplateDuplicate>>(`${this.target(channel, ref)}/duplicate`, {})
       .pipe(map((response) => response.data));
   }
 

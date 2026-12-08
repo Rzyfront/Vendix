@@ -1,0 +1,600 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  DestroyRef,
+  effect,
+  inject,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import { toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router } from '@angular/router';
+import { catchError, firstValueFrom, map, of, switchMap } from 'rxjs';
+import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import type { StickyHeaderActionButton } from '../../../../../../shared/components/sticky-header/sticky-header.component';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
+import { printTemplateEditorUrl, templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import type {
+  CanvasRegion,
+  PrintAnnexValidationRule,
+  PrintFormatDefinition,
+  PrintFormatType,
+  PrintTokenDefinition,
+} from '../../../../../../core/models/print-formats.model';
+import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
+import { definitionToRegions } from '../../print-formats/components/print-canvas/canvas-region';
+import { applyAnnexAutoFix } from '../../print-formats/services/annex-auto-fix';
+import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
+import { PrintColumnsEditorComponent } from '../../print-formats/components/print-columns-editor/print-columns-editor.component';
+import { PrintPropertiesPanelComponent } from '../../print-formats/components/print-properties-panel/print-properties-panel.component';
+import { PrintLibraryModalComponent } from '../../print-formats/components/print-library-modal/print-library-modal.component';
+import { PrintAnnexModalComponent } from '../../print-formats/components/print-annex-modal/print-annex-modal.component';
+import {
+  TemplateEditorLayoutComponent,
+  type TemplateEditorMobileView,
+  type TemplateEditorSidePanel,
+  type TemplateEditorStatus,
+} from '../shared/template-editor-layout.component';
+import { TemplateVariablesPanelComponent } from '../shared/template-variables-panel.component';
+import { TemplateVariableTargetRegistry } from '../shared/template-variable-target';
+import { injectTemplateVariableValidation } from '../shared/template-variable-validation';
+import type { TemplateVariableIssue } from '../shared/template-variables.model';
+import { TemplateVariablesService } from '../shared/template-variables.service';
+import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawer.component';
+import {
+  DEMO_SAMPLE_DATA,
+  sampleDocumentId,
+  TemplateSampleDataPickerComponent,
+  type TemplateSampleData,
+} from '../shared/template-sample-data-picker.component';
+import type { TemplateCardAction } from '../shared/template-card.component';
+import { TemplatesApiService } from '../shared/templates-api.service';
+import { injectCanManageTemplates } from '../shared/templates-ui';
+import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
+import { PrintPaperPreviewComponent } from './print-paper-preview.component';
+
+type EditTab = 'blocks' | 'columns' | 'design';
+
+/** What the route asks to open. */
+type EditorTarget =
+  | { kind: 'format'; formatType: string }
+  | { kind: 'template'; id: number }
+  | { kind: 'invalid' };
+
+const EDIT_TABS: ReadonlyArray<{ id: EditTab; label: string; icon: string }> = [
+  { id: 'blocks', label: 'Bloques', icon: 'layout-list' },
+  { id: 'columns', label: 'Columnas', icon: 'columns' },
+  { id: 'design', label: 'Diseño', icon: 'sliders' },
+];
+
+const SIDE_PANELS: TemplateEditorSidePanel[] = [{ id: 'variables', label: 'Variables', icon: 'tags' }];
+
+const BACK_ROUTE = templatesUrl('print');
+
+/**
+ * QUI-1199 (S6, P9) · Editor of a print format of the store
+ * (`print/:formatType`) or of a library template (`print/library/:id`).
+ *
+ * Built on the shared editor frame (sticky header with state, Guardar and
+ * «Más», edit and preview side by side, Editar / Vista previa on a phone,
+ * Variables panel) and on the print pieces that already existed (blocks,
+ * columns and properties). The paper is the backend render
+ * (`PrintPaperPreviewComponent`), so «Prueba de impresión» and «Descargar
+ * PDF» send that same HTML to the browser dialog (D13).
+ */
+@Component({
+  selector: 'app-print-template-editor-page',
+  standalone: true,
+  imports: [
+    ButtonComponent,
+    IconComponent,
+    PrintAnnexModalComponent,
+    PrintColumnsEditorComponent,
+    PrintLibraryModalComponent,
+    PrintPaperPreviewComponent,
+    PrintPropertiesPanelComponent,
+    PrintSectionsEditorComponent,
+    TemplateEditorLayoutComponent,
+    TemplateHistoryDrawerComponent,
+    TemplateSampleDataPickerComponent,
+    TemplateVariablesPanelComponent,
+  ],
+  providers: [TemplateVariableTargetRegistry],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <app-template-editor-layout
+      [title]="title()"
+      [subtitle]="subtitle()"
+      icon="printer"
+      [backRoute]="backRoute"
+      [status]="status()"
+      [dirty]="facade.isDirty()"
+      [saving]="facade.isSaving()"
+      [canSave]="canSave()"
+      [saveBlockedReason]="saveBlockedReason()"
+      [loading]="loading()"
+      [error]="error()"
+      [actions]="headerActions()"
+      [menuActions]="menuActions()"
+      [sidePanels]="sidePanels"
+      [(sidePanel)]="sidePanel"
+      [(mobileView)]="mobileView"
+      (save)="save()"
+      (actionClicked)="onAction($event)"
+      (retry)="open(target())"
+    >
+      <div templateEditorToolbar class="flex flex-wrap items-center gap-2">
+        <app-template-sample-data-picker
+          channel="print"
+          [formatType]="facade.editorFormatType()"
+          [value]="sampleData()"
+          (valueChange)="onSampleData($event)"
+        />
+        @if (annex(); as summary) {
+          <app-button
+            size="sm"
+            [variant]="summary.isCompliant ? 'outline-success' : 'outline-warning'"
+            data-testid="print-editor-annex"
+            ariaLabel="Revisar el cumplimiento del Anexo Técnico DIAN"
+            (clicked)="annexOpen.set(true)"
+          >
+            <app-icon slot="icon" [name]="summary.isCompliant ? 'shield-check' : 'shield-alert'" [size]="14" />
+            Anexo Técnico {{ summary.score }} %
+          </app-button>
+        }
+      </div>
+
+      <div templateEditorMain class="flex flex-col gap-3">
+        @if (readOnlyReason(); as reason) {
+          <div
+            class="flex flex-wrap items-start gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
+            role="note"
+            data-testid="print-editor-read-only"
+          >
+            <app-icon name="lock" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" />
+            <p class="min-w-0 flex-1">{{ reason }}</p>
+            @if (canManage()) {
+              <app-button size="sm" variant="outline" (clicked)="duplicate()">
+                <app-icon slot="icon" name="copy" [size]="14" />
+                Duplicar en la tienda
+              </app-button>
+            }
+          </div>
+        }
+
+        @if (facade.saveBlockers().length > 0) {
+          <div
+            class="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text-primary"
+            role="alert"
+            aria-live="polite"
+            data-testid="print-editor-blockers"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" />
+            <div>
+              <p class="font-semibold">Corrige esto para poder guardar:</p>
+              <ul class="mt-1 list-disc space-y-0.5 pl-4">
+                @for (blocker of facade.saveBlockers(); track blocker) {
+                  <li>{{ blocker }}</li>
+                }
+              </ul>
+            </div>
+          </div>
+        }
+
+        <div class="flex flex-col overflow-hidden rounded-2xl border border-border bg-surface">
+          <div class="flex gap-1 overflow-x-auto border-b border-border bg-surface-secondary p-1" role="tablist" aria-label="Qué editar">
+            @for (tab of editTabs; track tab.id) {
+              <button
+                type="button"
+                role="tab"
+                class="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors"
+                [class.bg-surface]="editTab() === tab.id"
+                [class.text-primary]="editTab() === tab.id"
+                [class.shadow-sm]="editTab() === tab.id"
+                [class.text-text-secondary]="editTab() !== tab.id"
+                [attr.aria-selected]="editTab() === tab.id"
+                [attr.data-testid]="'print-editor-tab-' + tab.id"
+                (click)="editTab.set(tab.id)"
+              >
+                <app-icon [name]="tab.icon" [size]="14" />
+                {{ tab.label }}
+              </button>
+            }
+          </div>
+          <div class="p-3 md:p-4" role="tabpanel">
+            @if (facade.draftDefinition(); as draft) {
+              @switch (editTab()) {
+                @case ('blocks') {
+                  <app-print-sections-editor />
+                }
+                @case ('columns') {
+                  <app-print-columns-editor />
+                }
+                @case ('design') {
+                  <app-print-properties-panel
+                    [definition]="draft"
+                    [formatType]="facade.editorFormatType()"
+                    [availableTokens]="availableTokens()"
+                    [selectedRegion]="selectedRegion()"
+                    (definitionChanged)="onDefinitionChanged($event)"
+                    (unselectRequested)="facade.selectElement(null)"
+                  />
+                }
+              }
+            }
+          </div>
+        </div>
+      </div>
+
+      <div templateEditorPreview>
+        <app-print-paper-preview (blockSelected)="onBlockSelected()" />
+      </div>
+
+      <div templateEditorSide>
+        @if (facade.editorFormatType(); as formatType) {
+          <app-template-variables-panel
+            channel="print"
+            [formatType]="formatType"
+            [issues]="validation.issues()"
+            [fieldLabels]="fieldLabels()"
+            (issueSelected)="onIssueSelected($event)"
+          />
+        }
+      </div>
+    </app-template-editor-layout>
+
+    @if (historyRef(); as ref) {
+      <app-template-history-drawer
+        [(isOpen)]="historyOpen"
+        channel="print"
+        [templateRef]="ref"
+        [templateName]="title()"
+        [canManage]="canEdit()"
+        [dirty]="facade.isDirty()"
+        (restored)="onRestored()"
+      />
+    }
+
+    @if (isFormat()) {
+      <app-print-library-modal [(isOpen)]="libraryOpen" />
+    }
+
+    <app-print-annex-modal
+      [(isOpen)]="annexOpen"
+      [summary]="annex()"
+      (autoFixRequested)="onAutoFix($event)"
+    />
+  `,
+})
+export class PrintTemplateEditorPage implements UnsavedChangesAware {
+  protected readonly facade = inject(PrintFormatsFacade);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
+  private readonly api = inject(TemplatesApiService);
+  private readonly variables = inject(TemplateVariablesService);
+  private readonly printService = inject(DocumentPrintService);
+  private readonly toast = inject(ToastService);
+
+  protected readonly backRoute = BACK_ROUTE;
+  protected readonly editTabs = EDIT_TABS;
+  protected readonly sidePanels = SIDE_PANELS;
+
+  protected readonly canManage = injectCanManageTemplates('print');
+
+  protected readonly editTab = signal<EditTab>('blocks');
+  protected readonly sidePanel = signal<string | null>(null);
+  protected readonly mobileView = signal<TemplateEditorMobileView>('edit');
+  protected readonly historyOpen = signal(false);
+  protected readonly libraryOpen = signal(false);
+  protected readonly annexOpen = signal(false);
+  private readonly duplicating = signal(false);
+
+  private readonly history = viewChild(TemplateHistoryDrawerComponent);
+
+  protected readonly target = toSignal(
+    this.route.paramMap.pipe(map((params): EditorTarget => editorTarget(params.get('formatType'), params.get('id')))),
+    { initialValue: { kind: 'invalid' } as EditorTarget },
+  );
+
+  protected readonly isFormat = computed(() => this.target().kind === 'format');
+
+  /** Facade ref of the history (`<format_type>` or `lib:<id>`), once the editor opened. */
+  protected readonly historyRef = computed(() => {
+    const template = this.facade.editingTemplate();
+    if (template) return `lib:${template.id}`;
+    return this.facade.selectedFormatDetail()?.format_type ?? null;
+  });
+
+  protected readonly loading = computed(
+    () => this.target().kind !== 'invalid' && !this.facade.draftDefinition() && !this.facade.editorError(),
+  );
+
+  protected readonly error = computed(() =>
+    this.target().kind === 'invalid'
+      ? 'La dirección no corresponde a ninguna plantilla de impresión.'
+      : this.facade.editorError(),
+  );
+
+  protected readonly title = computed(
+    () => this.facade.editingTemplate()?.name ?? this.facade.selectedFormatDetail()?.name ?? 'Plantilla de impresión',
+  );
+
+  protected readonly subtitle = computed(() => {
+    const template = this.facade.editingTemplate();
+    if (template) {
+      if (template.is_system) return 'Plantilla de Vendix';
+      return template.store_id !== null ? 'Plantilla de la tienda' : 'Plantilla de la organización';
+    }
+    const detail = this.facade.selectedFormatDetail();
+    if (!detail) return '';
+    return detail.is_customized ? 'Formato personalizado' : 'Formato de fábrica';
+  });
+
+  protected readonly status = computed<TemplateEditorStatus | null>(() => {
+    if (this.facade.editingTemplate()) return null;
+    const detail = this.facade.selectedFormatDetail();
+    if (!detail) return null;
+    return detail.is_active || detail.always_active
+      ? { text: 'Activo', color: 'green' }
+      : { text: 'Inactivo', color: 'gray' };
+  });
+
+  /** The person may save here: permission, and a template the store may edit (D44). */
+  protected readonly canEdit = computed(() => {
+    if (!this.canManage()) return false;
+    const template = this.facade.editingTemplate();
+    return template ? template.editable : true;
+  });
+
+  protected readonly readOnlyReason = computed(() => {
+    if (this.loading() || this.error()) return '';
+    if (!this.canManage()) return 'Puedes ver esta plantilla, pero no tienes permiso para cambiarla.';
+    const template = this.facade.editingTemplate();
+    if (template && !template.editable) {
+      return template.is_system
+        ? 'Las plantillas de Vendix no se editan. Duplícala para tener una copia propia que sí puedes cambiar.'
+        : 'Esta plantilla es de la organización y solo puede cambiarla quien la creó. Duplícala para editarla en tu tienda.';
+    }
+    return '';
+  });
+
+  protected readonly validation = injectTemplateVariableValidation(() => {
+    const formatType = this.facade.editorFormatType();
+    const draft = this.facade.draftDefinition();
+    if (!formatType || !draft) return null;
+    return {
+      channel: 'print',
+      formatType,
+      definition: draft as unknown as Record<string, unknown>,
+    };
+  });
+
+  protected readonly canSave = computed(
+    () => this.canEdit() && this.facade.saveBlockers().length === 0 && !this.validation.blocksSave(),
+  );
+
+  protected readonly saveBlockedReason = computed(() => {
+    if (!this.canManage()) return 'No tienes permiso para cambiar plantillas.';
+    if (!this.canEdit()) return 'Esta plantilla es de solo lectura: duplícala para editarla.';
+    const blockers = this.facade.saveBlockers();
+    if (blockers.length) return blockers[0];
+    return this.validation.saveBlockedReason();
+  });
+
+  protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
+    const noPreview = !this.facade.previewHtml();
+    const reason = noPreview ? 'Espera a que cargue la vista previa.' : '';
+    return [
+      { id: 'print-test', label: 'Prueba de impresión', variant: 'outline', icon: 'printer', disabled: noPreview, title: reason },
+      { id: 'pdf', label: 'Descargar PDF', variant: 'outline', icon: 'file-down', disabled: noPreview, title: reason },
+    ];
+  });
+
+  protected readonly menuActions = computed<TemplateCardAction[]>(() => {
+    const actions: TemplateCardAction[] = [{ id: 'history', label: 'Historial', icon: 'history' }];
+    if (this.canEdit()) actions.push({ id: 'factory', label: 'Restaurar de fábrica', icon: 'factory', danger: true });
+    if (this.canManage()) {
+      actions.push(
+        this.isFormat()
+          ? { id: 'duplicate', label: 'Guardar como plantilla', icon: 'copy' }
+          : { id: 'duplicate', label: 'Duplicar en la tienda', icon: 'copy' },
+      );
+      if (this.isFormat()) actions.push({ id: 'library', label: 'Usar otra plantilla', icon: 'book-open' });
+    }
+    return actions;
+  });
+
+  protected readonly annex = computed(() => this.facade.annexValidation());
+
+  private readonly regions = computed<CanvasRegion[]>(() => {
+    const draft = this.facade.draftDefinition();
+    return draft ? definitionToRegions(draft) : [];
+  });
+
+  protected readonly selectedRegion = computed<CanvasRegion | null>(() => {
+    const id = this.facade.selectedRegionId();
+    return id ? (this.regions().find((region) => region.id === id) ?? null) : null;
+  });
+
+  /**
+   * Variables the custom-template autocomplete offers: the ones the format
+   * declares (`available_tokens`) or, for a library template, the same
+   * provider variables through the shared catalog (S7, one source).
+   */
+  private readonly libraryFormatType = computed(() =>
+    this.facade.editingTemplate() ? this.facade.editorFormatType() : null,
+  );
+
+  private readonly catalogTokens = toSignal(
+    toObservable(this.libraryFormatType).pipe(
+      switchMap((formatType) =>
+        formatType
+          ? this.variables.catalog({ channel: 'print', formatType }).pipe(
+              map((catalog) =>
+                catalog.groups
+                  .flatMap((group) => group.variables)
+                  .filter((variable) => !variable.collection && variable.kind !== 'list')
+                  .map<PrintTokenDefinition>((variable) => ({
+                    token: variable.key,
+                    path: variable.key,
+                    description: variable.description,
+                    example: variable.sample,
+                  })),
+              ),
+              catchError(() => of([] as PrintTokenDefinition[])),
+            )
+          : of([] as PrintTokenDefinition[]),
+      ),
+    ),
+    { initialValue: [] as PrintTokenDefinition[] },
+  );
+
+  protected readonly availableTokens = computed<PrintTokenDefinition[]>(
+    () => this.facade.selectedFormatDetail()?.available_tokens ?? this.catalogTokens(),
+  );
+
+  /** Spanish name of each validated text, for the list of invalid variables. */
+  protected readonly fieldLabels = computed<Record<string, string>>(() => {
+    const labels: Record<string, string> = { custom_template: 'Plantilla personalizada' };
+    (this.facade.draftDefinition()?.sections ?? []).forEach((section, index) => {
+      labels[`sections[${index}].custom_content`] = `Bloque «${section.title || section.type}»`;
+    });
+    return labels;
+  });
+
+  protected readonly sampleData = computed<TemplateSampleData>(() => {
+    const id = this.facade.previewDocumentId();
+    return id === null ? DEMO_SAMPLE_DATA : { kind: 'document', id };
+  });
+
+  constructor() {
+    effect(() => {
+      const target = this.target();
+      untracked(() => void this.open(target));
+    });
+    warnOnUnload(this.facade.isDirty);
+    inject(DestroyRef).onDestroy(() => this.facade.clearSelection());
+  }
+
+  hasUnsavedChanges(): boolean {
+    return this.facade.isDirty();
+  }
+
+  protected async open(target: EditorTarget): Promise<void> {
+    this.facade.clearSelection();
+    // An unknown format reaches the backend, whose 404 the editor shows.
+    if (target.kind === 'format') await this.facade.selectFormat(target.formatType as PrintFormatType);
+    else if (target.kind === 'template') await this.facade.openLibraryTemplate(target.id);
+  }
+
+  protected async save(): Promise<void> {
+    if (!this.canSave()) return;
+    await this.facade.saveCurrentFormat();
+  }
+
+  protected onAction(id: string): void {
+    switch (id) {
+      case 'print-test':
+        void this.printTest();
+        return;
+      case 'pdf':
+        void this.downloadPdf();
+        return;
+      case 'history':
+        this.historyOpen.set(true);
+        return;
+      case 'factory':
+        void this.history()?.restoreFactory();
+        return;
+      case 'duplicate':
+        void this.duplicate();
+        return;
+      case 'library': {
+        const formatType = this.facade.editorFormatType();
+        if (formatType) void this.facade.loadLibraryTemplates(formatType);
+        this.libraryOpen.set(true);
+        return;
+      }
+    }
+  }
+
+  protected onSampleData(value: TemplateSampleData): void {
+    void this.facade.pickPreviewDocument(sampleDocumentId(value));
+  }
+
+  protected onDefinitionChanged(definition: PrintFormatDefinition): void {
+    this.facade.updateDraftDefinition(() => definition);
+  }
+
+  /** A click on the paper opens that block's properties (on a phone, the edit tab). */
+  protected onBlockSelected(): void {
+    this.editTab.set('design');
+    this.mobileView.set('edit');
+  }
+
+  protected onIssueSelected(issue: TemplateVariableIssue): void {
+    const index = /^sections\[(\d+)\]\.custom_content$/.exec(issue.field)?.[1];
+    const section = index === undefined ? null : this.facade.draftDefinition()?.sections[Number(index)];
+    this.facade.selectElement(section ? { sectionId: section.id } : null);
+    this.onBlockSelected();
+    this.sidePanel.set(null);
+  }
+
+  /** A version or the factory design was put back: reopen what is saved now. */
+  protected onRestored(): void {
+    void this.open(this.target());
+  }
+
+  protected onAutoFix(rule: PrintAnnexValidationRule): void {
+    const draft = this.facade.draftDefinition();
+    const formatType = this.facade.editorFormatType();
+    if (!draft || !formatType) return;
+    const fixed = applyAnnexAutoFix(draft, formatType, rule);
+    if (fixed) this.facade.updateDraftDefinition(() => fixed);
+  }
+
+  /**
+   * Copies what is SAVED (the backend duplicates, D5) as a template of the
+   * store and opens it; unsaved changes stay behind (the leave guard asks).
+   */
+  protected async duplicate(): Promise<void> {
+    const ref = this.historyRef();
+    if (!ref || this.duplicating()) return;
+    this.duplicating.set(true);
+    try {
+      const copy = await firstValueFrom(this.api.duplicate('print', ref));
+      this.toast.success('Plantilla guardada en la tienda.');
+      await this.router.navigateByUrl(printTemplateEditorUrl(`lib:${copy.id}`));
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.duplicating.set(false);
+    }
+  }
+
+  /** Same HTML as the paper, to the browser dialog (D13). */
+  private async printTest(): Promise<void> {
+    const html = this.facade.previewHtml();
+    if (!html) return;
+    await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1);
+  }
+
+  /** The browser dialog with the exact page size (`@page`); its destination «Guardar como PDF». */
+  private async downloadPdf(): Promise<void> {
+    const html = this.facade.previewHtml();
+    if (!html) return;
+    this.toast.info('En el diálogo de impresión elige «Guardar como PDF» como destino.');
+    await this.printService.printGatewayHtml(html, 1);
+  }
+}
+
+function editorTarget(formatType: string | null, id: string | null): EditorTarget {
+  if (formatType) return { kind: 'format', formatType };
+  const numeric = Number(id);
+  return id && Number.isInteger(numeric) && numeric > 0 ? { kind: 'template', id: numeric } : { kind: 'invalid' };
+}

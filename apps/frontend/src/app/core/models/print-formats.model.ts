@@ -240,6 +240,13 @@ export interface PrintTemplate {
   };
 }
 
+/** QUI-1199 (P9): a library template opened in its editor (`GET library/:id`). */
+export interface PrintLibraryTemplateDetail extends PrintTemplate {
+  store_id: number | null;
+  /** False for system templates and organization ones the store may only use or duplicate (D44). */
+  editable: boolean;
+}
+
 export interface PrintPreviewResponse {
   html: string;
   width_mm: number;

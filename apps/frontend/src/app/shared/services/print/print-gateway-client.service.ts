@@ -10,6 +10,8 @@ import {
   PrintPreviewResponse,
   RenderPrintDocumentResponse,
   PrintTemplate,
+  PrintFormatDefinition,
+  PrintLibraryTemplateDetail,
   PrintRecentDocument,
   ResolvedPrintDocument,
   ResolveDocumentType,
@@ -184,6 +186,23 @@ export class PrintGatewayClientService {
         `${this.baseUrl}/library`,
         dto,
       )
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1199 (P9): one template for its editor, with whether the store may edit it (D44). */
+  getLibraryTemplate(templateId: number): Observable<PrintLibraryTemplateDetail> {
+    return this.http
+      .get<{ success: boolean; data: PrintLibraryTemplateDetail }>(`${this.baseUrl}/library/${templateId}`)
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1199 (P9): saves the whole definition of a store or organization template. */
+  updateLibraryTemplate(
+    templateId: number,
+    dto: { name?: string; description?: string; definition?: PrintFormatDefinition },
+  ): Observable<PrintTemplate> {
+    return this.http
+      .patch<{ success: boolean; data: PrintTemplate }>(`${this.baseUrl}/library/${templateId}`, dto)
       .pipe(map((res) => res.data));
   }
 

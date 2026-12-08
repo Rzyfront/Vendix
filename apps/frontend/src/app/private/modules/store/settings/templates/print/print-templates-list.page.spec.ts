@@ -1,6 +1,5 @@
-import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
@@ -99,12 +98,10 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
   let printClient: jasmine.SpyObj<PrintGatewayClientService>;
   let toast: jasmine.SpyObj<ToastService>;
   let facade: {
-    selectedFormatDetail: ReturnType<typeof signal<unknown>>;
-    selectFormat: jasmine.Spy;
-    clearSelection: jasmine.Spy;
     toggleGateway: jasmine.Spy;
     bulkToggleGateway: jasmine.Spy;
   };
+  let navigate: jasmine.Spy;
   let permissions: string[];
 
   async function setup(listResult: unknown = of(RESPONSE)) {
@@ -116,7 +113,7 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
       'remove',
     ]);
     api.list.and.returnValue(listResult as never);
-    api.duplicate.and.returnValue(of({}) as never);
+    api.duplicate.and.returnValue(of({ id: 30 }));
     api.setActive.and.returnValue(of({}) as never);
     api.remove.and.returnValue(of({}) as never);
     printClient = jasmine.createSpyObj<PrintGatewayClientService>('PrintGatewayClientService', [
@@ -129,9 +126,6 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     printClient.cloneLibraryTemplate.and.returnValue(of({}) as never);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info']);
     facade = {
-      selectedFormatDetail: signal<unknown>(null),
-      selectFormat: jasmine.createSpy('selectFormat').and.resolveTo(),
-      clearSelection: jasmine.createSpy('clearSelection'),
       toggleGateway: jasmine.createSpy('toggleGateway').and.resolveTo(),
       bulkToggleGateway: jasmine.createSpy('bulkToggleGateway').and.resolveTo(),
     };
@@ -155,6 +149,7 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
       ],
     }).compileComponents();
 
+    navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
     fixture = TestBed.createComponent(PrintTemplatesListPage);
     await settle();
   }
@@ -284,14 +279,25 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     expect(cardRefs().length).toBe(5);
   });
 
-  it('«Editar» abre el editor del formato; un formato que no se edita aquí solo se previsualiza', async () => {
+  it('«Editar» abre el editor del formato en su ruta; un formato que no se edita aquí solo se previsualiza', async () => {
     await setup();
     const edit = fixture.nativeElement.querySelector('[aria-label="Editar: Ticket de Venta POS"]') as HTMLElement;
     edit.click();
     await settle();
-    expect(facade.selectFormat).toHaveBeenCalledWith('pos_sale_ticket');
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/print/pos_sale_ticket');
     expect(fixture.nativeElement.querySelector('[aria-label="Editar: Certificado de retención"]')).toBeNull();
     expect(menuIds('withholding_practiced')).toEqual(['deactivate', 'gateway']);
+  });
+
+  it('una plantilla editable de la biblioteca se edita en su ruta; la de la organización ajena solo se previsualiza', async () => {
+    await setup();
+    (fixture.nativeElement.querySelector('[aria-label="Editar: Ticket minimalista"]') as HTMLElement).click();
+    await settle();
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/print/library/3');
+    expect(fixture.nativeElement.querySelector('[aria-label="Editar: Ticket de la organización"]')).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('[aria-label="Vista previa: Ticket de la organización"]'),
+    ).not.toBeNull();
   });
 
   it('duplicar un formato lo guarda como plantilla de la tienda', async () => {
@@ -355,11 +361,11 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
   it('«Vista previa» de una plantilla de biblioteca pinta lo que imprimiría el formato con ella', async () => {
     await setup();
     printClient.previewFormat.calls.reset();
-    // A library template is not edited from the list: its primary action is «Vista previa».
-    (fixture.nativeElement.querySelector('[aria-label="Vista previa: Ticket minimalista"]') as HTMLElement).click();
+    // A template the store cannot edit has «Vista previa» as its primary action.
+    (fixture.nativeElement.querySelector('[aria-label="Vista previa: Ticket de la organización"]') as HTMLElement).click();
     await settle();
     await settle(); // the modal loads on open, then paints the frame
-    expect(printClient.previewFormat).toHaveBeenCalledWith('pos_sale_ticket', undefined, undefined, undefined, 3);
+    expect(printClient.previewFormat).toHaveBeenCalledWith('pos_sale_ticket', undefined, undefined, undefined, 4);
     expect(document.body.querySelector('[data-testid="template-preview"] iframe')).not.toBeNull();
   });
 
@@ -379,6 +385,7 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     page()['onCreateFormatChange']('quotation');
     await page()['confirmCreate']();
     expect(api.duplicate).toHaveBeenCalledWith('print', 'quotation');
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/print/library/30');
   });
 
   it('sin permiso de gestión solo se previsualiza: ni editar, ni acciones de escritura, ni «Nueva plantilla»', async () => {

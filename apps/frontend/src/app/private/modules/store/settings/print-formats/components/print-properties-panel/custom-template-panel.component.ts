@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { TemplateVariableTargetDirective } from '../../../templates/shared/template-variable-target';
 import {
   PrintFormatDefinition,
   PrintTokenDefinition,
@@ -26,7 +27,7 @@ import {
 @Component({
   selector: 'app-print-custom-template-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, TemplateVariableTargetDirective],
   template: `
     <section class="vendix-subpanel">
       <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary mb-2">
@@ -65,6 +66,8 @@ import {
         <!-- Textarea -->
         <textarea
           #editor
+          appTemplateVariableTarget
+          aria-label="Plantilla personalizada"
           rows="10"
           [ngModel]="template()"
           (ngModelChange)="onInput($event)"
