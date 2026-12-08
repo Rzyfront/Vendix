@@ -3,7 +3,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { prepareStoreDeletionResolutions } from '../../store/invoicing/utils/store-resolution-guard.util';
-import { prepareStoreDeletionTemplates } from '../../store/templates/core/store-deletion.util';
+import { prepareStoreDeletionTemplates, STORE_DELETION_TRANSACTION_OPTIONS } from '../../store/templates/core/store-deletion.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -595,7 +595,7 @@ export class StoresService {
       return tx.stores.delete({
         where: { id },
       });
-    });
+    }, STORE_DELETION_TRANSACTION_OPTIONS);
   }
 
   async getDashboardStats() {

@@ -99,6 +99,8 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
 
     await expect(service.remove(12)).rejects.toThrow('FK');
     expect(outer.$transaction).toHaveBeenCalledTimes(1);
+    // r6 H3 · a store with years of data outlives Prisma's 5 s default.
+    expect(outer.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 60_000, maxWait: 10_000 });
     expect(prisma.template_versions.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
     expect(prisma.login_attempts.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
   });

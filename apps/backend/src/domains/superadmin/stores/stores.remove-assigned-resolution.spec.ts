@@ -89,6 +89,8 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
 
     await expect(service.remove(12)).rejects.toThrow('FK');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    // r6 H3 · a store with years of data outlives Prisma's 5 s default.
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 60_000, maxWait: 10_000 });
   });
 
   it('r4 H4 · una plantilla privada que usa un perfil de facturación bloquea con 409', async () => {

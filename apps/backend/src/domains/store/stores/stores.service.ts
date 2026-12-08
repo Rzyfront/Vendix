@@ -15,7 +15,7 @@ import {
 } from './dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { prepareStoreDeletionResolutions } from '../invoicing/utils/store-resolution-guard.util';
-import { prepareStoreDeletionTemplates } from '../templates/core/store-deletion.util';
+import { prepareStoreDeletionTemplates, STORE_DELETION_TRANSACTION_OPTIONS } from '../templates/core/store-deletion.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -360,7 +360,7 @@ export class StoresService {
       });
 
       return tx.stores.delete({ where: { id } });
-    });
+    }, STORE_DELETION_TRANSACTION_OPTIONS);
   }
 
   async updateStoreSettings(

@@ -3,6 +3,14 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { invoiceProfileTemplateUses } from './templates-usage.service';
 
 /**
+ * QUI-1199 (r6 H3) · Options of the store-deletion transaction. `stores.delete`
+ * cascades over hundreds of relations; a store with years of data takes longer
+ * than Prisma's 5 s interactive default (P2028 → 500, nothing deleted), which
+ * the deletion did not have before it ran in a transaction.
+ */
+export const STORE_DELETION_TRANSACTION_OPTIONS = { timeout: 60_000, maxWait: 10_000 } as const;
+
+/**
  * QUI-1199 (D99) · Before deleting a store: remove what the templates module
  * keeps for it. `template_versions.store_id` is RESTRICT (a store with history
  * could not be deleted: P2003 → 500) and `print_templates.store_id` is RESTRICT
