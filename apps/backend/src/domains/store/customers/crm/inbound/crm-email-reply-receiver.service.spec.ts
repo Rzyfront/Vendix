@@ -131,7 +131,7 @@ function delivery(extra: Partial<CrmEmailReplyDelivery> = {}): CrmEmailReplyDeli
     recipient: `${BOX_A}@${DOMAIN}`,
     ses_message_id: 'ses-inbound-1',
     from_header: 'Ana <ana@correo.co>',
-    facts: { virus_status: 'PASS', spam_status: 'PASS' },
+    facts: { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'PASS', dkim_status: 'PASS', dmarc_status: 'PASS' },
     openRaw: jest.fn(async () => Readable.from([Buffer.from('raw')])),
     ...extra,
   };
@@ -174,6 +174,7 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
       provider: CRM_EMAIL_INBOUND_PROVIDER,
       provider_message_id: 'ses-inbound-1:1',
       from_address: 'ana@correo.co',
+      sender_verified: true,
     });
     expect(h.conversations[0]).toMatchObject({ status: 'open', closed_at: null, unread_count: 1 });
     expect(h.conversations[0].last_inbound_at).toBeInstanceOf(Date);
@@ -195,7 +196,8 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
   it('matches by References and by the SES id too; a reply from another address keeps its real sender', async () => {
     const h = setup({ sender: 'ana.trabajo@empresa.co', thread_message_ids: ['otro@x.co', '0100abc-ses'] });
     await expect(h.service.receive(delivery())).resolves.toMatchObject({ conversation_id: 100 });
-    expect(h.messages.at(-1)).toMatchObject({ conversation_id: 100, from_address: 'ana.trabajo@empresa.co' });
+    // DMARC passed, but the sender is not the conversation's address: flagged (r2 H1).
+    expect(h.messages.at(-1)).toMatchObject({ conversation_id: 100, from_address: 'ana.trabajo@empresa.co', sender_verified: false });
   });
 
   it('without a thread match: the conversation of the sender address', async () => {
@@ -258,12 +260,31 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
   it.each([
     ['virus', { virus_status: 'FAIL', spam_status: 'PASS' }],
     ['spam', { virus_status: 'PASS', spam_status: 'FAIL' }],
+    ['DMARC failed', { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'PASS', dkim_status: 'PASS', dmarc_status: 'FAIL' }],
+    ['neither SPF nor DKIM passed', { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'FAIL', dkim_status: 'GRAY', dmarc_status: 'GRAY' }],
+    ['no authentication verdicts', { virus_status: 'PASS', spam_status: 'PASS' }],
   ])('a mail flagged as %s is rejected without opening it', async (_name, facts) => {
     const h = setup();
     const d = delivery({ facts });
     await expect(h.service.receive(d)).resolves.toEqual({ status: 'rejected' });
     expect(d.openRaw).not.toHaveBeenCalled();
     expect(h.prisma.crm_messages.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['DMARC without a policy (GRAY), SPF passed', { spf_status: 'PASS', dkim_status: 'GRAY', dmarc_status: 'GRAY', spam_status: 'PASS' }],
+    ['DMARC passed but the spam verdict is GRAY', { spf_status: 'PASS', dkim_status: 'PASS', dmarc_status: 'PASS', spam_status: 'GRAY' }],
+  ])('%s: kept in the conversation, flagged as an unverified sender (r2 H1)', async (_name, verdicts) => {
+    const h = setup({ thread_message_ids: [] });
+    const outcome = await h.service.receive(delivery({ facts: { virus_status: 'PASS', ...verdicts } }));
+    expect(outcome).toMatchObject({ status: 'accepted', conversation_id: 100 });
+    expect(h.messages.at(-1)).toMatchObject({ from_address: 'ana@correo.co', sender_verified: false });
+  });
+
+  it('a spoofed From of another customer without DMARC lands flagged, never as verified (r2 H1)', async () => {
+    const h = setup({ sender: 'ana@correo.co', thread_message_ids: [] });
+    await h.service.receive(delivery({ facts: { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'PASS', dkim_status: 'FAIL', dmarc_status: 'GRAY' } }));
+    expect(h.messages.at(-1)).toMatchObject({ conversation_id: 100, sender_verified: false });
   });
 
   it('the same SES mail delivered twice is stored once', async () => {

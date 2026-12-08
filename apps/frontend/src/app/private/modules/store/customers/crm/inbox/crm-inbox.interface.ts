@@ -113,6 +113,8 @@ export interface CrmMessage {
   // QUI-1198 · Email data (null or absent for other channels).
   subject?: string | null;
   from_address?: string | null;
+  /** Inbound reply: false when its sender could not be verified (r2 H1). */
+  sender_verified?: boolean | null;
   origin?: CrmEmailOrigin | null;
   origin_name?: string | null;
   template_key?: string | null;

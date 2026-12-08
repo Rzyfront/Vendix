@@ -32,6 +32,7 @@ const FROM_ADDRESS_MAX_LENGTH = 254;
 type ConversationRow = {
   id: number;
   customer_id: number | null;
+  contact_address: string | null;
   assigned_user_id: number | null;
   last_message_at: Date | null;
   last_inbound_at: Date | null;
@@ -39,6 +40,7 @@ type ConversationRow = {
 const CONVERSATION_SELECT = {
   id: true,
   customer_id: true,
+  contact_address: true,
   assigned_user_id: true,
   last_message_at: true,
   last_inbound_at: true,
@@ -61,6 +63,13 @@ function isTransient(error: unknown): boolean {
  * searched only inside that store) or, failing that, the one of the sender's
  * address, created if missing (contacts that are not customers yet, S8).
  * The conversation is reopened and marked unread, like a WhatsApp message.
+ *
+ * Sender authentication (r2 H1): the `From` header is self-declared, and the
+ * reply address is in every store email, so anyone can write to it. A mail
+ * whose DMARC failed, or that neither SPF nor DKIM authenticated, is dropped.
+ * The rest is kept with `sender_verified`: true only when DMARC and spam
+ * passed and the sender is the conversation's own address; otherwise the card
+ * reads «Remitente no verificado», so the advisor never takes it at face value.
  *
  * Dedupes by SES message id. A bad mail is dropped and logged, never thrown;
  * a database failure is thrown so the queue delivers the mail again.
@@ -88,8 +97,13 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     // One SES mail can be addressed to the mailboxes of two stores: each one keeps its copy.
     const providerMessageId = `${delivery.ses_message_id}:${box.id}`;
 
-    if (delivery.facts.virus_status !== 'PASS' || delivery.facts.spam_status === 'FAIL') {
+    const facts = delivery.facts;
+    if (facts.virus_status !== 'PASS' || facts.spam_status === 'FAIL') {
       this.logger.warn(`Inbox mailbox ${box.id}: reply dropped by the virus or spam verdict.`);
+      return { status: 'rejected' };
+    }
+    if (!isSenderAuthenticated(facts)) {
+      this.logger.warn(`Inbox mailbox ${box.id}: reply dropped, its sender is not authenticated (SPF/DKIM/DMARC).`);
       return { status: 'rejected' };
     }
     const seen = await this.prisma.crm_messages.findUnique({
@@ -121,6 +135,15 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     const conversation =
       (await this.answeredConversation(storeId, mail.thread_message_ids)) ??
       (await this.senderConversation(storeId, sender, receivedAt));
+    const senderVerified =
+      facts.dmarc_status === 'PASS' &&
+      facts.spam_status === 'PASS' &&
+      conversation.contact_address?.toLowerCase() === sender;
+    if (!senderVerified) {
+      this.logger.warn(
+        `Inbox mailbox ${box.id}: reply from ${maskEmail(sender)} kept as an unverified sender.`,
+      );
+    }
 
     let messageId: number;
     try {
@@ -136,6 +159,7 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
           provider: CRM_EMAIL_INBOUND_PROVIDER,
           provider_message_id: providerMessageId,
           from_address: sender.slice(0, FROM_ADDRESS_MAX_LENGTH),
+          sender_verified: senderVerified,
           sent_at: receivedAt,
           created_at: receivedAt,
         },
@@ -313,6 +337,15 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
       );
     }
   }
+}
+
+/**
+ * Minimum authentication to keep a reply: DMARC did not fail and SPF or DKIM
+ * passed. A missing verdict counts as not passed.
+ */
+function isSenderAuthenticated(facts: CrmEmailReplyDelivery['facts']): boolean {
+  if (facts.dmarc_status === 'FAIL') return false;
+  return facts.spf_status === 'PASS' || facts.dkim_status === 'PASS';
 }
 
 /**

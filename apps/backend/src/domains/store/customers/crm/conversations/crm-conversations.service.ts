@@ -645,6 +645,8 @@ export class CrmConversationsService {
       // QUI-1198 · Email data of the message card (plan S10); null for other channels.
       subject: row.subject,
       from_address: row.from_address,
+      // r2 H1: false = SES could not vouch for the reply's sender (null outside replies).
+      sender_verified: row.sender_verified,
       origin: row.origin,
       origin_name: row.origin_name ?? row.campaign?.name ?? null,
       template_key: row.template_key,

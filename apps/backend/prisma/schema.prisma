@@ -17047,6 +17047,10 @@ model crm_messages {
   /// Remitente real de una respuesta entrante por correo (QUI-1198 P6); puede
   /// diferir de `contact_address` cuando la respuesta casó por `In-Reply-To`.
   from_address            String?                  @db.VarChar(254)
+  /// Respuesta entrante (QUI-1198 r2 H1): SES autenticó el remitente (DMARC y
+  /// spam PASS) y coincide con `contact_address`. Nulo en salientes; false se
+  /// muestra como «Remitente no verificado».
+  sender_verified         Boolean?
 
   store         stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   conversation  crm_conversations         @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)

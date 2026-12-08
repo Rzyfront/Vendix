@@ -219,3 +219,23 @@ describe('QUI-1198 P6 · migración del buzón de respuestas de la Bandeja', () 
     expect(guard).toContain("'crm_email_mailboxes.local_part'");
   });
 });
+
+describe('QUI-1198 r2 H1 · migración del remitente verificado de las respuestas', () => {
+  const schema = readFileSync(join(PRISMA_DIR, 'schema.prisma'), 'utf8');
+  const DIR = '20270304090300_crm_email_reply_sender_verified';
+  const sql = sqlOf(DIR);
+
+  it('es aditiva, idempotente, documenta su DATA IMPACT y limita la espera del bloqueo', () => {
+    expect(sql).toMatch(/-- DATA IMPACT:/);
+    expect(statementsOf(sql)).toEqual([
+      "SET LOCAL lock_timeout = '5s';",
+      'ALTER TABLE "crm_messages" ADD COLUMN IF NOT EXISTS "sender_verified" BOOLEAN;',
+    ]);
+  });
+
+  it('la columna coincide con schema.prisma (nula, sin DEFAULT) y la vigila assert-schema-columns', () => {
+    expect(modelBlock(schema, 'crm_messages')).toMatch(/\n\s+sender_verified\s+Boolean\?\n/);
+    const guard = readFileSync(join(PRISMA_DIR, 'assert-schema-columns.js'), 'utf8');
+    expect(guard).toContain("'crm_messages.sender_verified'");
+  });
+});

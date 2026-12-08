@@ -89,6 +89,7 @@ const REQUIRED_COLUMNS = [
   'crm_message_attachments.s3_key',
   // Respuestas de clientes a la Bandeja (QUI-1198 P6, 20270304090200).
   'crm_messages.from_address',
+  'crm_messages.sender_verified',
   'crm_email_mailboxes.local_part',
   // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar

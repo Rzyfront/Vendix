@@ -24,7 +24,9 @@ import {
 type Message = document_reception_email_messages;
 type JsonRecord = Record<string, unknown>;
 type Binding = { environment: string; domain: string; region: string; topic: string; bucket: string; prefix: string; queue: string };
-type Delivery = { ses_id: string; sns_id: string; recipients: string[]; bucket: string; key: string; received_at: Date; rfc_hash: string | null; sender: string | null; envelope_sender: string | null; spf_status: string; subject: string | null; from_header: string | null; facts: DocumentEmailTransportFacts };
+/** SES sender-authentication verdicts, only handed to the inbox reply receiver (never persisted with the document facts). */
+type SenderAuth = { spf_status: DocumentEmailTransportFacts['virus_status']; dkim_status: DocumentEmailTransportFacts['virus_status']; dmarc_status: DocumentEmailTransportFacts['virus_status'] };
+type Delivery = { ses_id: string; sns_id: string; recipients: string[]; bucket: string; key: string; received_at: Date; rfc_hash: string | null; sender: string | null; envelope_sender: string | null; spf_status: string; subject: string | null; from_header: string | null; facts: DocumentEmailTransportFacts; sender_auth: SenderAuth };
 export interface DocumentEmailDeliveryResult { acknowledged: boolean; handled: number }
 const MAX_RAW = 20 * 1024 * 1024;
 const DAILY_BYTES = 1024 * 1024 * 1024;
@@ -194,7 +196,7 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
   private async routeCrmReplyMailboxes(delivery: Delivery, transport: DocumentEmailTransport, signal: AbortSignal): Promise<boolean> {
     return this.routeMailboxes<CrmEmailReplyReceiver>(delivery, 'bandeja-', CRM_EMAIL_REPLY_RECEIVER, 'Inbox reply mailbox', (receiver, recipient) =>
       receiver.receive({ recipient, ses_message_id: delivery.ses_id, from_header: delivery.from_header,
-        facts: { virus_status: delivery.facts.virus_status, spam_status: delivery.facts.spam_status },
+        facts: { virus_status: delivery.facts.virus_status, spam_status: delivery.facts.spam_status, ...delivery.sender_auth },
         openRaw: () => transport.readRaw(delivery.bucket, delivery.key, signal), signal }));
   }
 
@@ -387,9 +389,10 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
     const googleFrom = Array.isArray(from) && from.length === 1 && typeof from[0] === 'string' && /^(?:[^<>\r\n]*<)?forwarding-noreply@google\.com>?$/.test(from[0]);
     const facts: DocumentEmailTransportFacts = { virus_status: this.verdict(receipt.virusVerdict), spam_status: this.verdict(receipt.spamVerdict),
       gmail_authenticated: googleFrom && this.verdict(receipt.dkimVerdict) === 'PASS' && this.verdict(receipt.dmarcVerdict) === 'PASS' };
+    const senderAuth: SenderAuth = { spf_status: this.verdict(receipt.spfVerdict), dkim_status: this.verdict(receipt.dkimVerdict), dmarc_status: this.verdict(receipt.dmarcVerdict) };
     const rfcId = headers?.messageId;
     return { ses_id: mail.messageId, sns_id: envelope.MessageId, bucket: binding.bucket, key: action.objectKey as string,
-      recipients: [...new Set(receipt.recipients as string[])], received_at: receivedAt, facts, sender: this.sanitizeText(Array.isArray(from) ? from[0] : null), envelope_sender: typeof mail.source === 'string' ? mail.source.slice(0, 320) : null, spf_status: this.verdict(receipt.spfVerdict), from_header: Array.isArray(from) && typeof from[0] === 'string' ? from[0].slice(0, 320) : null,
+      recipients: [...new Set(receipt.recipients as string[])], received_at: receivedAt, facts, sender_auth: senderAuth, sender: this.sanitizeText(Array.isArray(from) ? from[0] : null), envelope_sender: typeof mail.source === 'string' ? mail.source.slice(0, 320) : null, spf_status: this.verdict(receipt.spfVerdict), from_header: Array.isArray(from) && typeof from[0] === 'string' ? from[0].slice(0, 320) : null,
       subject: googleFrom ? 'Confirmación de reenvío de Gmail' : this.sanitizeText(headers?.subject),
       rfc_hash: typeof rfcId === 'string' && rfcId.length <= 1024 ? createHash('sha256').update(rfcId).digest('hex') : null };
   }

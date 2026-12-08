@@ -431,10 +431,20 @@ describe('DocumentEmailSqsConsumerService inbox reply routing (QUI-1198 P6)', ()
     const body = envelope((n) => { n.receipt.recipients = [`${bandeja}@${domain}`]; });
     expect(await receive(h, body)).toEqual({ acknowledged: true, handled: 0 });
     expect(replies.receive).toHaveBeenCalledTimes(1);
-    expect(replies.receive).toHaveBeenCalledWith(expect.objectContaining({ recipient: `${bandeja}@${domain}`, ses_message_id: 'synthetic-ses-invoice', from_header: 'Supplier <supplier@example.invalid>', facts: { virus_status: 'PASS', spam_status: 'PASS' } }));
+    expect(replies.receive).toHaveBeenCalledWith(expect.objectContaining({ recipient: `${bandeja}@${domain}`, ses_message_id: 'synthetic-ses-invoice', from_header: 'Supplier <supplier@example.invalid>', facts: { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'UNKNOWN', dkim_status: 'PASS', dmarc_status: 'PASS' } }));
     expect(workflows.receive).not.toHaveBeenCalled();
     expect(h.rows.size).toBe(0); expect(h.processor.processEmail).not.toHaveBeenCalled();
     expect(h.transport.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the SES SPF, DKIM and DMARC verdicts to the reply receiver (r2 H1)', async () => {
+    const h = harness(); const { replies } = withReceivers(h);
+    await receive(h, envelope((n) => {
+      n.receipt.recipients = [`${bandeja}@${domain}`];
+      Object.assign(n.receipt, { spfVerdict: { status: 'PASS' } });
+      n.receipt.dkimVerdict.status = 'GRAY'; n.receipt.dmarcVerdict.status = 'FAIL';
+    }));
+    expect(replies.receive).toHaveBeenCalledWith(expect.objectContaining({ facts: { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'PASS', dkim_status: 'GRAY', dmarc_status: 'FAIL' } }));
   });
 
   it('openRaw reads the raw mail of this delivery', async () => {

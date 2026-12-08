@@ -72,6 +72,18 @@ import {
           De: {{ m.from_address }}
         </p>
       }
+      @if (m.direction === 'inbound' && m.sender_verified === false) {
+        <p
+          class="mt-1 inline-flex max-w-full items-start gap-1 rounded-lg border border-warning bg-warning-light px-2 py-1 text-xs font-semibold text-[var(--color-text-primary)]"
+          role="note"
+        >
+          <app-icon name="shield-alert" [size]="12" class="mt-0.5 shrink-0 text-warning"></app-icon>
+          <span>
+            Remitente no verificado: confirma con el cliente antes de actuar sobre este
+            mensaje.
+          </span>
+        </p>
+      }
       @if (templateLabel(); as label) {
         <p
           class="mt-0.5 inline-flex max-w-full items-center gap-1 text-xs text-[var(--color-text-secondary)]"
