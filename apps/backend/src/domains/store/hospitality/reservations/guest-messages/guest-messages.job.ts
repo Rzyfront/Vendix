@@ -334,6 +334,8 @@ export class LodgingGuestMessagesJob {
         // «Enviar pre-check-in» promises the link: a template without
         // `{{stay.precheckin_url}}` is skipped and the usual email goes out.
         required_tokens: manual && key === 'pre_arrival' ? ['stay.precheckin_url'] : undefined,
+        // The desk's explicit send goes out even with the automatic reminder off.
+        manual,
       });
       // QUI-1196: template sent → 1; flow or email off → 0 and the log stays, so
       // the cron does not retry it.

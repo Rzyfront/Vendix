@@ -330,6 +330,7 @@ describe('LodgingGuestMessagesJob', () => {
         expect.objectContaining({
           flow_key: 'lodging_guest_pre_arrival',
           required_tokens: ['stay.precheckin_url'],
+          manual: true,
         }),
       );
       expect(email.sendEmail).toHaveBeenCalledTimes(1);

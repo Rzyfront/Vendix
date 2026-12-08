@@ -35,6 +35,13 @@ export interface CustomerFlowSendRequest {
    * the flow are always required on top of these.
    */
   required_tokens?: readonly string[];
+  /**
+   * A person asked for this message right now (the desk's «Enviar
+   * pre-check-in»). The flow switches only govern automatic sends, so the
+   * email (store template or default) goes out even with the flow or its
+   * email off, as before the flows. WhatsApp still needs the flow on.
+   */
+  manual?: boolean;
 }
 
 export interface CustomerFlowSendResult {
@@ -103,7 +110,7 @@ export class CustomerFlowSenderService {
       );
       return { ...result, send_default_email: flow.channels.email };
     }
-    if (!effective.enabled) return result;
+    if (!effective.enabled && !request.manual) return result;
 
     const binding = customerFlowTemplateScope(flow);
     const required_tokens = [
@@ -114,7 +121,7 @@ export class CustomerFlowSenderService {
       ...request,
       required_tokens: required_tokens.length ? required_tokens : undefined,
     };
-    if (effective.email_enabled) {
+    if (effective.email_enabled || request.manual) {
       result.email = binding ? await this.sendEmailTemplate(templated, binding) : null;
       result.send_default_email = !result.email?.sent;
     }

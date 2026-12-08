@@ -28,6 +28,7 @@ function build(opts: {
   whatsappAssignment?: { store_id: number; template_id: number } | null;
   channelConnected?: boolean;
   templateStatus?: string | null;
+  settings?: Record<string, unknown>;
 } = {}) {
   const prisma = {
     store_notification_flows: {
@@ -46,7 +47,9 @@ function build(opts: {
             })),
       ),
     },
-    store_settings: { findFirst: jest.fn(async () => null) },
+    store_settings: {
+      findFirst: jest.fn(async () => (opts.settings ? { settings: opts.settings } : null)),
+    },
     template_assignments: {
       findFirst: jest.fn(async ({ where }: { where: { store_id: number } }) => {
         const row = opts.whatsappAssignment;
@@ -163,6 +166,48 @@ describe('CustomerFlowSenderService', () => {
       expect(dispatch.resolve).not.toHaveBeenCalled();
       expect(dispatch.dispatch).not.toHaveBeenCalled();
       expect(prisma.template_assignments.findFirst).not.toHaveBeenCalled();
+    });
+
+    describe('envío manual («Enviar pre-check-in»): sale el correo aunque el automático esté apagado', () => {
+      const request = {
+        storeId: STORE,
+        flow_key: 'lodging_guest_pre_arrival',
+        recipient: { customer_id: 3, email: 'ana@shop.co' },
+        manual: true,
+      };
+      const reminderOff = { hospitality: { guest_email_pre_arrival: false } };
+
+      it('recordatorio automático apagado y sin plantilla: sale el correo de siempre', async () => {
+        const { sender, dispatch } = build({ settings: reminderOff });
+        expect(await sender.send(request)).toEqual({ send_default_email: true, email: null, whatsapp: null });
+        expect(dispatch.dispatch).not.toHaveBeenCalled();
+      });
+
+      it('recordatorio automático apagado con plantilla: sale la plantilla de correo, nunca WhatsApp', async () => {
+        const { sender, dispatch } = build({
+          settings: reminderOff,
+          emailAssignment: { template_id: 9 },
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+        });
+        const result = await sender.send(request);
+        expect(result).toMatchObject({ send_default_email: false, whatsapp: null });
+        expect(dispatch.dispatch).toHaveBeenCalledTimes(1);
+        expect(dispatch.dispatch.mock.calls[0][0]).toMatchObject({ channel: 'email', templateId: 9 });
+      });
+
+      it('correo del flujo apagado: el envío manual igual sale por correo', async () => {
+        const { sender } = build({ flows: [{ flow_key: 'lodging_guest_pre_arrival', email_enabled: false }] });
+        expect((await sender.send(request)).send_default_email).toBe(true);
+      });
+
+      it('sin `manual`, el mismo flujo apagado no envía nada (automático)', async () => {
+        const { sender } = build({ settings: reminderOff });
+        expect(await sender.send({ ...request, manual: undefined })).toEqual({
+          send_default_email: false,
+          email: null,
+          whatsapp: null,
+        });
+      });
     });
 
     it('correo apagado y WhatsApp encendido: solo WhatsApp', async () => {
