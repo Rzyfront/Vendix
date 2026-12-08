@@ -117,10 +117,18 @@ export function emailTemplateLabel(
   noticeLabel: string | null | undefined,
 ): string {
   const template = templateKey?.trim();
-  if (template) return `Plantilla: ${template}`;
   const notice = noticeLabel?.trim();
-  return notice ? `Aviso: ${notice}` : '';
+  // A technical key (`order_confirmation`, the event of a template without a
+  // name) never reaches the advisor when the fixed notice has a name (r4 H5).
+  if (template && !(notice && TECHNICAL_KEY.test(template))) {
+    return `Plantilla: ${template}`;
+  }
+  if (notice) return `Aviso: ${notice}`;
+  return template ? `Plantilla: ${template}` : '';
 }
+
+/** `snake_case` identifiers, as stored for templates without a visible name. */
+const TECHNICAL_KEY = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
 
 export function isFailedEmail(status: CrmMessageStatus): boolean {
   return status === 'failed' || status === 'bounced';

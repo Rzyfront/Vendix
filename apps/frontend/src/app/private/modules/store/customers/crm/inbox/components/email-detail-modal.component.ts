@@ -34,6 +34,7 @@ import {
   emailEventLabel,
   emailOriginLabel,
   emailStatusMeta,
+  emailTemplateLabel,
   followDownloadUrl,
   formatBytes,
   isFailedEmail,
@@ -121,7 +122,7 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
             <div class="min-w-0">
               <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">Plantilla</dt>
               <dd class="break-words text-[var(--color-text-primary)]">
-                {{ d.template_key || (d.notice_label ? 'Aviso: ' + d.notice_label : 'Sin plantilla') }}
+                {{ templateLabel() || 'Sin plantilla' }}
               </dd>
             </div>
             @if (d.sent_by) {
@@ -346,6 +347,11 @@ export class EmailDetailModalComponent {
   protected readonly originLabel = computed(() => {
     const d = this.detail();
     return d ? emailOriginLabel(d.origin, d.origin_name) : '';
+  });
+  /** Same name as the card, never a technical key (r4 H5); the field already says «Plantilla». */
+  protected readonly templateLabel = computed(() => {
+    const d = this.detail();
+    return d ? emailTemplateLabel(d.template_key, d.notice_label).replace(/^Plantilla: /, '') : '';
   });
   protected readonly originIcon = computed(() => {
     const origin = this.detail()?.origin;

@@ -139,6 +139,16 @@ describe('crm-inbox.utils', () => {
       expect(emailTemplateLabel(undefined, '  ')).toBe('');
     });
 
+    it('r4 H5: a technical key shows the notice name instead; the store\'s template name stays', () => {
+      expect(emailTemplateLabel('order_confirmation', 'Confirmación de pedido')).toBe(
+        'Aviso: Confirmación de pedido',
+      );
+      expect(emailTemplateLabel('Bienvenida VIP', 'Confirmación de pedido')).toBe(
+        'Plantilla: Bienvenida VIP',
+      );
+      expect(emailTemplateLabel('order_confirmation', null)).toBe('Plantilla: order_confirmation');
+    });
+
     it('reads delivery states in plain language, failures in the error tone', () => {
       expect(emailStatusMeta('read').label).toBe('Abierto');
       expect(emailStatusMeta('sending').label).toBe('En cola');
