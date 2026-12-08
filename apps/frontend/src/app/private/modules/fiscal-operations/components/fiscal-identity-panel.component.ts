@@ -371,7 +371,16 @@ export class FiscalIdentityPanelComponent {
   private readonly legalJson = signal('');
   private readonly baselineLegalJson = signal('');
 
-  readonly dirty = computed(() => this.legalJson() !== this.baselineLegalJson());
+  /**
+   * A saved RUT `ciiu` that differs from the ICA `ciiu_code` is shown unified
+   * (one field): saving it is a change the person has to confirm, so it counts
+   * as unsaved until the next save writes the same code in both.
+   */
+  readonly dirty = computed(
+    () =>
+      this.legalJson() !== this.baselineLegalJson() ||
+      !!this.legalForm()?.ciiuConflict(),
+  );
 
   // ── Re-escaneo de RUT ─────────────────────────────────────
   readonly scannerOpen = signal(false);

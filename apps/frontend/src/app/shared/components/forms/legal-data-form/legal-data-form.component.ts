@@ -340,6 +340,19 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
             : 'Clasificación Industrial Internacional Uniforme'
         "
       ></app-input>
+      @if (sectioned() && ciiuConflict(); as conflict) {
+        <p
+          class="-mt-2 flex items-start gap-1.5 text-xs text-text-primary"
+          role="status"
+          data-testid="ciiu-conflict-notice"
+        >
+          <app-icon name="alert-triangle" [size]="14" class="mt-px shrink-0 text-warning"></app-icon>
+          <span>
+            Tu RUT tenía el CIIU {{ conflict.rut }} y el ICA usaba {{ conflict.ica }}.
+            Al guardar, los dos quedarán con el código de este campo.
+          </span>
+        </p>
+      }
 
       @if (sectioned()) {
         <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-location" data-testid="legal-section-location">
@@ -1213,6 +1226,13 @@ export class LegalDataFormComponent implements OnInit {
       ),
   );
 
+  /**
+   * Sectioned mode edits one CIIU for both columns. When the saved RUT `ciiu`
+   * and the ICA `ciiu_code` differ, the screen says so (and the parent counts
+   * it as an unsaved change) instead of unifying them silently on the next save.
+   */
+  readonly ciiuConflict = signal<{ rut: string; ica: string } | null>(null);
+
   /** The stored periodicity was the legacy «mensual», no longer valid. */
   readonly legacyMonthlyVatPeriodicity = signal(false);
   readonly showLegacyMonthlyNotice = computed(
@@ -1248,9 +1268,14 @@ export class LegalDataFormComponent implements OnInit {
       );
       // Sectioned mode shows one CIIU field: the dedicated ciiu_code (the one
       // ICA reads) wins, falling back to the RUT ciiu so nothing is lost.
-      const unifiedCiiu = this.sectioned()
-        ? v.ciiu_code?.trim() || v.ciiu?.trim() || ''
-        : '';
+      const rutCiiu = v.ciiu?.trim() || '';
+      const icaCiiu = v.ciiu_code?.trim() || '';
+      const unifiedCiiu = this.sectioned() ? icaCiiu || rutCiiu : '';
+      this.ciiuConflict.set(
+        this.sectioned() && rutCiiu && icaCiiu && rutCiiu !== icaCiiu
+          ? { rut: rutCiiu, ica: icaCiiu }
+          : null,
+      );
       this.form.patchValue(
         {
           ...v,

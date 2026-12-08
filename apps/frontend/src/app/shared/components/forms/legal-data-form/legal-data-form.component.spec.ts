@@ -446,6 +446,31 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       expect(component.getValue().ciiu_code).toBe('5611');
     });
 
+    it('si el CIIU del RUT y el del ICA difieren, lo avisa junto al campo; si coinciden, no', () => {
+      fixture.componentRef.setInput('sectioned', true);
+      fixture.componentRef.setInput('initialValue', {
+        ciiu: '4711',
+        ciiu_code: '4719',
+      } as never);
+      fixture.detectChanges();
+      const notice = () =>
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="ciiu-conflict-notice"]',
+        );
+      expect(component.ciiuConflict()).toEqual({ rut: '4711', ica: '4719' });
+      expect(notice()?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'Tu RUT tenía el CIIU 4711 y el ICA usaba 4719. Al guardar, los dos quedarán con el código de este campo.',
+      );
+
+      fixture.componentRef.setInput('initialValue', {
+        ciiu: '4719',
+        ciiu_code: '4719',
+      } as never);
+      fixture.detectChanges();
+      expect(component.ciiuConflict()).toBeNull();
+      expect(notice()).toBeNull();
+    });
+
     it('si solo hay ciiu guardado, no se pierde: también viaja como ciiu_code', () => {
       fixture.componentRef.setInput('sectioned', true);
       fixture.componentRef.setInput('initialValue', { ciiu: '4711' } as never);

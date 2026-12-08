@@ -463,6 +463,33 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(body.ciiu_code).toBe('5611');
   });
 
+  it('si el CIIU del RUT y el del ICA difieren, lo avisa y cuenta como cambio sin guardar hasta unificarlos', async () => {
+    let stored: Record<string, unknown> = { ...SAVED, ciiu: '4711', ciiu_code: '4719' };
+    configure('store', () => of({ success: true, data: { fiscal_data: { ...stored } } }));
+    patchSpy.and.callFake((_scope: string, body: Record<string, unknown>) => {
+      stored = { ...stored, ...body };
+      return of({ success: true, data: { fiscal_data: stored } });
+    });
+    const { fixture, panel, el } = await mount();
+    const saveState = () =>
+      el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent;
+    expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).not.toBeNull();
+    expect(panel.dirty()).toBe(true);
+    expect(saveState()).toContain('Tienes cambios sin guardar');
+
+    panel.legalValid.set(true);
+    panel.save();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const body = patchSpy.calls.mostRecent().args[1] as { ciiu: string; ciiu_code: string };
+    expect(body.ciiu).toBe('4719');
+    expect(body.ciiu_code).toBe('4719');
+    expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).toBeNull();
+    expect(panel.dirty()).toBe(false);
+    expect(saveState()).toContain('Todo está guardado');
+  });
+
   it('sin identidad guardada muestra el estado vacío con «Escanear RUT»', async () => {
     configure('store', () => of({ success: true, data: { fiscal_data: null } }));
     const { el } = await mount();
