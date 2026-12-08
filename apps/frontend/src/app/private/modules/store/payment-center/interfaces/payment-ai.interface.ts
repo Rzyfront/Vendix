@@ -8,6 +8,7 @@ import type { BadgeVariant } from '../../../../../shared/components/badge/badge.
 
 export type PaymentAiStatus = 'disabled' | 'pending' | 'read' | 'unread' | 'no_balance' | 'no_receipt';
 export type PaymentAiVerdictValue = 'CONSISTENT' | 'INCONSISTENT' | 'FRAUD_SUSPECTED' | 'INSUFFICIENT_DATA';
+export type PaymentAiAnalysisStatus = 'pending' | 'done' | 'failed' | 'no_balance';
 export type PaymentAiMatch = 'match' | 'diff' | 'unknown';
 export type PaymentAiReuseReason = 'same_image' | 'same_reference_amount';
 export type PaymentAiEngineKind = 'primary' | 'fallback';
@@ -50,6 +51,8 @@ export interface PaymentAiReuse {
 export interface PaymentAi {
   enabled: boolean;
   status: PaymentAiStatus;
+  /** Verdict analysis of the shown reading; `pending` while it is queued or running. */
+  analysis_status: PaymentAiAnalysisStatus | null;
   analyzed_at: string | null;
   engine: {
     vision: PaymentAiEngineKind | null;
@@ -108,6 +111,14 @@ export function paymentAiPollDelays(): number[] {
     elapsed += PAYMENT_AI_POLL_SLOW_MS;
   }
   return delays;
+}
+
+/**
+ * Something is still on its way: the reading, or the verdict of a reading that
+ * already finished. The section keeps polling while this holds.
+ */
+export function isPaymentAiBusy(ai: Pick<PaymentAi, 'status' | 'analysis_status'> | null | undefined): boolean {
+  return !!ai && (ai.status === 'pending' || ai.analysis_status === 'pending');
 }
 
 /** Subscription plans page («Mejorar plan»). */

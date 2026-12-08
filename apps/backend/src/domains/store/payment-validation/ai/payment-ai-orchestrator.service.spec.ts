@@ -389,13 +389,26 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       expect(out.status).toBe('done');
       expect(t.vision.read).toHaveBeenCalledTimes(2);
       expect(t.classifier.classify).toHaveBeenCalledTimes(2);
-      const manualRead = t.analyses.rows.find((r) => r.dedup_key === `read:order_payment:10:${SHA}:manual:ab12cd34`);
+      const manualRead = t.analyses.rows.find((r) => r.dedup_key === 'read:order_payment:10:manual:ab12cd34');
       expect(manualRead).toMatchObject({ manual: true, requested_by_user_id: 7 });
       expect(t.ledgerRows).toHaveLength(4);
       // Reintentar el mismo manual (mismo nonce) no cobra otra vez.
       await t.service.analyzePayment('order_payment:10', { manual: true, nonce: 'ab12cd34', requested_by: 7 });
       expect(t.vision.read).toHaveBeenCalledTimes(2);
       expect(t.ledgerRows).toHaveLength(4);
+    });
+
+    it('H1 r2: toma la lectura que dejó «Volver a analizar» (pending, 0 intentos) sin crear otra', async () => {
+      const t = build();
+      await t.analyses.create({
+        data: { store_id: STORE, kind: 'receipt_read', dedup_key: 'read:order_payment:10:manual:ab12cd34', source_type: 'order_payment', source_id: 10, status: 'pending', attempts: 0, manual: true, requested_by_user_id: 7 },
+      });
+      const out = await t.service.analyzePayment('order_payment:10', { manual: true, nonce: 'ab12cd34', requested_by: 7 });
+      expect(out.status).toBe('done');
+      expect(t.vision.read).toHaveBeenCalledTimes(1);
+      const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toMatchObject({ status: 'done', attempts: 1, receipt_sha256: SHA, manual: true });
     });
 
     it('un reclamo abandonado (running viejo) se retoma con la misma llave de cobro', async () => {

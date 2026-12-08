@@ -10,7 +10,7 @@ import {
   untracked,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { concatMap, firstValueFrom, from, Subscription, timer } from 'rxjs';
+import { catchError, concatMap, EMPTY, firstValueFrom, from, Subscription, switchMap, timer } from 'rxjs';
 import {
   AlertBannerComponent,
   BadgeComponent,
@@ -40,6 +40,7 @@ import {
   PaymentAiReuseReason,
   confidencePercent,
   engineFootnote,
+  isPaymentAiBusy,
 } from '../../interfaces/payment-ai.interface';
 import { PaymentAiService } from '../../services/payment-ai.service';
 
@@ -137,7 +138,12 @@ export const REANALYZE_CONFIRM_MESSAGE =
               <p class="text-sm text-text-secondary" aria-live="polite">{{ hint }}</p>
             }
           }
-          @if (ai.status === 'pending' && pollExhausted()) {
+          @if (ai.status === 'read' && ai.analysis_status === 'pending') {
+            <p class="mt-1 flex items-center gap-2 text-sm text-text-secondary" aria-live="polite">
+              <app-icon name="loader-2" [size]="14" [spin]="true" /> Comparando el comprobante con el pago y el aviso del banco…
+            </p>
+          }
+          @if (busy() && pollExhausted()) {
             <div class="mt-2 flex flex-wrap items-center gap-2">
               <p class="text-xs text-text-secondary">La lectura está tardando más de lo normal.</p>
               <app-button variant="ghost" size="sm" (clicked)="reload()">
@@ -241,7 +247,7 @@ export const REANALYZE_CONFIRM_MESSAGE =
             </ul>
           }
 
-          @if (ai.verdict; as verdict) {
+          @if (!busy() && ai.verdict; as verdict) {
             <div class="mt-4 rounded-xl border border-border p-3">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-xs font-bold uppercase tracking-wider text-text-secondary">Veredicto</span>
@@ -261,7 +267,7 @@ export const REANALYZE_CONFIRM_MESSAGE =
               La IA solo ayuda a revisar: el comprobante por sí solo nunca valida un pago.
             </p>
             @if (showReanalyze()) {
-              <app-button variant="outline" size="sm" [loading]="reanalyzing()" [disabled]="reanalyzing() || ai.status === 'pending'" (clicked)="reanalyze()">
+              <app-button variant="outline" size="sm" [loading]="reanalyzing()" [disabled]="reanalyzing() || busy()" (clicked)="reanalyze()">
                 <app-icon slot="icon" name="refresh-cw" [size]="14" />
                 Volver a analizar
               </app-button>
@@ -314,6 +320,8 @@ export class ReceiptAiReadingComponent {
     const ai = this.data();
     return ai ? engineFootnote(ai.engine) : '';
   });
+  /** Reading or verdict still on its way (H1 r2): keep polling, hide the previous verdict. */
+  readonly busy = computed(() => isPaymentAiBusy(this.data()));
   readonly showReanalyze = computed(() => !!this.data()?.can_reanalyze && this.canValidate());
 
   constructor() {
@@ -339,7 +347,7 @@ export class ReceiptAiReadingComponent {
         this.data.set(ai);
         this.loading.set(false);
         if (ai.enabled) this.everEnabled.set(true);
-        if (ai.enabled && ai.status === 'pending') this.startPolling(ref);
+        if (ai.enabled && isPaymentAiBusy(ai)) this.startPolling(ref);
       },
       error: (error: unknown) => {
         this.loading.set(false);
@@ -362,7 +370,8 @@ export class ReceiptAiReadingComponent {
     try {
       const result = await firstValueFrom(this.api.reanalyzePayment(ref));
       const current = this.data();
-      if (current) this.data.set({ ...current, status: result.status });
+      // The previous verdict is not the result of this new analysis (H1 r2).
+      if (current) this.data.set({ ...current, status: result.status, analysis_status: null, verdict: null });
       if (result.status === 'pending') this.startPolling(ref);
     } catch (error) {
       this.toast.error(extractApiErrorMessage(error) || 'No se pudo volver a analizar el comprobante.');
@@ -371,26 +380,28 @@ export class ReceiptAiReadingComponent {
     }
   }
 
-  /** While «Pendiente»: every 5 s for 2 minutes, then every 30 s up to 10 minutes. */
+  /**
+   * While the reading or its verdict is on its way: every 5 s for 2 minutes,
+   * then every 30 s up to 10 minutes. `switchMap` ties each request to the
+   * polling subscription (H11 r2): stopping or destroying cancels it in flight.
+   */
   private startPolling(ref: string): void {
     this.stopPolling();
     this.pollExhausted.set(false);
     this.pollSub = from(paymentAiPollDelays())
-      .pipe(concatMap((delay) => timer(delay)))
+      .pipe(
+        concatMap((delay) => timer(delay)),
+        // A blip on the network keeps polling until the schedule ends.
+        switchMap(() => this.api.getPaymentAi(ref).pipe(catchError(() => EMPTY))),
+      )
       .subscribe({
-        next: () => {
-          this.api.getPaymentAi(ref).subscribe({
-            next: (ai) => {
-              if (this.paymentRef() !== ref) return;
-              this.data.set(ai);
-              if (ai.status !== 'pending') this.stopPolling();
-            },
-            // A blip on the network keeps polling until the schedule ends.
-            error: () => undefined,
-          });
+        next: (ai) => {
+          if (this.paymentRef() !== ref) return;
+          this.data.set(ai);
+          if (!isPaymentAiBusy(ai)) this.stopPolling();
         },
         complete: () => {
-          if (this.paymentRef() === ref && this.data()?.status === 'pending') this.pollExhausted.set(true);
+          if (this.paymentRef() === ref && this.busy()) this.pollExhausted.set(true);
         },
       });
   }

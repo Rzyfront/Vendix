@@ -43,7 +43,11 @@ const clsRow = (over: Record<string, unknown> = {}) => ({
 
 function build(settings: Record<string, unknown> = {}, receipt: Record<string, unknown> = {}) {
   const prisma: any = {
-    payment_ai_analyses: { findMany: jest.fn().mockResolvedValue([]) },
+    payment_ai_analyses: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn().mockResolvedValue({ id: 55 }),
+      update: jest.fn().mockResolvedValue({ id: 55 }),
+    },
     payment_assistant_ai_usage: { groupBy: jest.fn().mockResolvedValue([]) },
     store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
   };
@@ -160,6 +164,63 @@ describe('PaymentAiQueryService.get', () => {
     expect(out.verdict).toMatchObject({ value: 'INCONSISTENT' });
   });
 
+  it('H1 r2: «Volver a analizar» pedido (fila pending sin intentos): pending desde el primer sondeo', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      readRow({ status: 'pending', attempts: 0, result: null, completed_at: null, engine_path: null }),
+      clsRow(),
+      readRow(),
+    ]);
+    const out = await t.service.get('order_payment:10');
+    expect(out.status).toBe('pending');
+  });
+
+  it('H1 r2: lectura recién terminada sin análisis todavía: read con analysis_status pending y sin veredicto', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([readRow({ completed_at: new Date(Date.now() - 5_000) })]);
+    const out = await t.service.get('order_payment:10');
+    expect(out).toMatchObject({ status: 'read', analysis_status: 'pending', verdict: null });
+  });
+
+  it('H1 r2: lectura vieja sin análisis no deja la UI esperando', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([readRow()]);
+    expect((await t.service.get('order_payment:10')).analysis_status).toBeNull();
+  });
+
+  it('H1 r2: lectura hecha y análisis corriendo: analysis_status pending', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      clsRow({ status: 'running', engine_path: null, verdict: null, completed_at: null }),
+      readRow(),
+    ]);
+    expect(await t.service.get('order_payment:10')).toMatchObject({ status: 'read', analysis_status: 'pending', verdict: null });
+  });
+
+  it('H1 r2: análisis fallido con intentos por gastar sigue pending; agotado, failed', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([clsRow({ status: 'failed', attempts: 1, verdict: null }), readRow()]);
+    expect((await t.service.get('order_payment:10')).analysis_status).toBe('pending');
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([clsRow({ status: 'failed', attempts: 3, verdict: null }), readRow()]);
+    expect((await t.service.get('order_payment:10')).analysis_status).toBe('failed');
+  });
+
+  it('H1 r2: el veredicto de la lectura anterior no se muestra con la lectura nueva ni con su fecha', async () => {
+    const t = build();
+    const newRead = new Date(Date.now() - 3_000);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([readRow({ completed_at: newRead }), clsRow(), readRow()]);
+    const out = await t.service.get('order_payment:10');
+    expect(out).toMatchObject({ status: 'read', analysis_status: 'pending', verdict: null });
+    expect(out.engine.classifier).toBeNull();
+    expect(out.analyzed_at).toBe(newRead.toISOString());
+  });
+
+  it('H1 r2: análisis terminado de la lectura mostrada: analysis_status done', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([clsRow(), readRow()]);
+    expect((await t.service.get('order_payment:10')).analysis_status).toBe('done');
+  });
+
   it('H5 r1: lectura fallida con el archivo ya usado en otro pago: la alerta de reutilizado se muestra', async () => {
     const t = build();
     t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
@@ -230,10 +291,38 @@ describe('PaymentAiQueryService.reanalyze', () => {
   it('confirmado: encola un trabajo manual con nonce, quién lo pidió y jobId sin «:»', async () => {
     const t = build();
     expect(await t.service.reanalyze('order_payment:10', true)).toEqual({ status: 'pending' });
+    // H1 r2: la lectura pedida queda escrita antes de encolar, con la llave que tomará el trabajo.
+    expect(t.prisma.payment_ai_analyses.create).toHaveBeenCalledWith({
+      data: {
+        store_id: STORE, kind: 'receipt_read', dedup_key: 'read:order_payment:10:manual:n0nce000',
+        source_type: 'order_payment', source_id: 10, status: 'pending', attempts: 0, manual: true, requested_by_user_id: 7,
+      },
+      select: { id: true },
+    });
+    expect(t.prisma.payment_ai_analyses.create.mock.invocationCallOrder[0]).toBeLessThan(t.queue.enqueue.mock.invocationCallOrder[0]);
     expect(t.queue.enqueue).toHaveBeenCalledWith(
       { kind: 'payment', store_id: STORE, organization_id: 1, ref: 'order_payment:10', manual: true, nonce: 'n0nce000', requested_by: 7 },
       '100|pay|order_payment|10|manual|n0nce000',
     );
+  });
+});
+
+describe('PaymentAiQueryService.reanalyze (H1 r2)', () => {
+  it('si no se pudo encolar, la fila pedida queda fallida (no «Pendiente» para siempre) y el error sube', async () => {
+    const t = build();
+    t.queue.enqueue.mockRejectedValue(new Error('redis down'));
+    await expect(t.service.reanalyze('order_payment:10', true)).rejects.toThrow('redis down');
+    expect(t.prisma.payment_ai_analyses.update).toHaveBeenCalledWith({
+      where: { id: 55 },
+      data: expect.objectContaining({ status: 'failed', attempts: 3, error_code: 'enqueue_failed' }),
+    });
+  });
+
+  it('sin saldo no escribe la fila pedida', async () => {
+    const t = build();
+    t.pool.check.mockResolvedValue({ allowed: false });
+    await t.service.reanalyze('order_payment:10', true);
+    expect(t.prisma.payment_ai_analyses.create).not.toHaveBeenCalled();
   });
 });
 

@@ -54,6 +54,8 @@ export interface AnalysisRow {
   engine_path: string | null;
   app_key: string | null;
   model: string | null;
+  tokens: number;
+  cost_usd: unknown;
   result: unknown;
   verdict: string | null;
   confidence: unknown;
@@ -626,18 +628,21 @@ export class PaymentAiOrchestratorService {
           requested_by_user_id: input.requested_by ?? null,
         },
       });
-      return { row: created as unknown as AnalysisRow, mine: true };
+      return { row: created as AnalysisRow, mine: true };
     } catch (e) {
       if (!isUniqueViolation(e)) throw e;
     }
     const existing = (await this.prisma.payment_ai_analyses.findFirst({
       where: { store_id: storeId, dedup_key: input.dedup_key },
-    })) as unknown as AnalysisRow | null;
+    })) as AnalysisRow | null;
     if (!existing) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
 
     const staleBefore = new Date(Date.now() - STALE_CLAIM_MS);
     let retake: Record<string, unknown> | null = null;
-    if (existing.status === 'failed' && existing.attempts < PAYMENT_AI_LIMITS.job_attempts) {
+    if (existing.status === 'pending' && existing.attempts === 0) {
+      // «Volver a analizar» deja la fila pedida al instante (H1 r2): la toma el trabajo.
+      retake = { id: existing.id, status: 'pending', attempts: 0 };
+    } else if (existing.status === 'failed' && existing.attempts < PAYMENT_AI_LIMITS.job_attempts) {
       retake = { id: existing.id, status: 'failed', attempts: { lt: PAYMENT_AI_LIMITS.job_attempts } };
     } else if ((existing.status === 'pending' || existing.status === 'running') && existing.updated_at < staleBefore) {
       retake = { id: existing.id, status: existing.status, updated_at: { lt: staleBefore } };
@@ -647,12 +652,17 @@ export class PaymentAiOrchestratorService {
     // Compare-and-set: dos trabajadores no retoman la misma fila.
     const won = await this.prisma.payment_ai_analyses.updateMany({
       where: { ...retake, store_id: storeId },
-      data: { status: 'running', attempts: { increment: 1 }, error_code: null },
+      data: {
+        status: 'running',
+        attempts: { increment: 1 },
+        error_code: null,
+        ...(input.receipt_sha256 ? { receipt_sha256: input.receipt_sha256 } : {}),
+      },
     });
     if (!won.count) return { row: existing, mine: false };
     const fresh = (await this.prisma.payment_ai_analyses.findFirst({
       where: { id: existing.id, store_id: storeId },
-    })) as unknown as AnalysisRow;
+    })) as AnalysisRow;
     return { row: fresh, mine: true };
   }
 
@@ -661,7 +671,7 @@ export class PaymentAiOrchestratorService {
       where: { id: row.id },
       data: { ...patch, completed_at: new Date() },
     });
-    return updated as unknown as AnalysisRow;
+    return updated as AnalysisRow;
   }
 
   /** Consumo del asistente (S7): una fila por llave, `ON CONFLICT DO NOTHING` por la única. */
@@ -706,8 +716,8 @@ export class PaymentAiOrchestratorService {
           engine_path: row.engine_path,
           app_key: row.app_key,
           model: row.model,
-          tokens: (row as unknown as { tokens?: number }).tokens ?? 0,
-          cost_usd: (row as unknown as { cost_usd?: unknown }).cost_usd == null ? null : Number((row as unknown as { cost_usd: unknown }).cost_usd),
+          tokens: row.tokens ?? 0,
+          cost_usd: row.cost_usd == null ? null : Number(row.cost_usd),
           manual: !!opts.manual,
         },
       });
@@ -765,7 +775,7 @@ export class PaymentAiOrchestratorService {
   }
 
   /** Lectura guardada de una fila `receipt_read` ya hecha. */
-  readStored(row: AnalysisRow): { reading: ReceiptReading | null; reuse: ReuseSummary } {
+  readStored(row: Pick<AnalysisRow, 'status' | 'result'>): { reading: ReceiptReading | null; reuse: ReuseSummary } {
     if (!row.result || typeof row.result !== 'object') return { reading: null, reuse: EMPTY_REUSE };
     const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
     // Sin lectura (falló, sin saldo, muy grande) igual queda la reutilización por archivo (H5 r1).

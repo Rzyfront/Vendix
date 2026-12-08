@@ -183,7 +183,7 @@ describe('llaves de deduplicación (H8)', () => {
     expect(classificationKey('payment_request', 3, sha, 77)).toBe(`cls:payment_request:3:${sha}:77`);
     expect(classificationKey('payment_request', 3, sha, null)).toBe(`cls:payment_request:3:${sha}:none`);
     expect(noticeParseKey(5)).toBe('notice:5');
-    expect(readKey('order_payment', 10, sha, 'ab12cd34')).toBe(`read:order_payment:10:${sha}:manual:ab12cd34`);
+    expect(readKey('order_payment', 10, sha, 'ab12cd34')).toBe('read:order_payment:10:manual:ab12cd34');
     expect(classificationKey('order_payment', 10, sha, 77, 'ab12cd34')).toBe(`cls:order_payment:10:${sha}:77:manual:ab12cd34`);
   });
 

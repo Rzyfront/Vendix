@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -16,6 +16,7 @@ import {
 const ai = (overrides: Partial<PaymentAi> = {}): PaymentAi => ({
   enabled: true,
   status: 'read',
+  analysis_status: 'done',
   analyzed_at: '2026-12-08T15:10:00.000Z',
   engine: { vision: 'primary', classifier: 'primary' },
   receipt: {
@@ -240,14 +241,63 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     await flush();
     expect(api.getPaymentAi).toHaveBeenCalledTimes(1);
 
-    api.getPaymentAi.and.returnValue(of(ai({ status: 'read' })));
+    // H1 r2: the reading ends first; the verdict is still running, so it keeps polling.
+    api.getPaymentAi.and.returnValue(of(ai({ status: 'read', analysis_status: 'pending', verdict: null })));
     jasmine.clock().tick(5_000);
     await flush();
     expect(page.data()?.status).toBe('read');
+    expect(api.getPaymentAi).toHaveBeenCalledTimes(2);
+
+    api.getPaymentAi.and.returnValue(of(ai({ status: 'read', analysis_status: 'done' })));
+    jasmine.clock().tick(5_000);
+    await flush();
+    expect(api.getPaymentAi).toHaveBeenCalledTimes(3);
+    expect(page.data()?.verdict?.value).toBe('CONSISTENT');
     const calls = api.getPaymentAi.calls.count();
     jasmine.clock().tick(30_000);
     await flush();
     expect(api.getPaymentAi.calls.count()).toBe(calls);
+  });
+
+  it('H1 r2: after confirming, the previous verdict is hidden until the new one arrives', async () => {
+    jasmine.clock().install();
+    const fixture = render(ai());
+    dialog.confirm.and.resolveTo(true);
+    api.reanalyzePayment.and.returnValue(of({ status: 'pending' }));
+    api.getPaymentAi.and.returnValue(of(ai({ status: 'pending' })));
+
+    await fixture.componentInstance.reanalyze();
+    fixture.detectChanges();
+
+    expect(text(fixture)).not.toContain('El valor y la fecha coinciden.');
+    expect(text(fixture)).toContain('Pendiente');
+    fixture.destroy();
+  });
+
+  it('H1 r2: a finished reading with its verdict still running shows the progress line and polls', async () => {
+    jasmine.clock().install();
+    const fixture = render(ai({ status: 'read', analysis_status: 'pending', verdict: null }));
+    expect(text(fixture)).toContain('Comparando el comprobante con el pago y el aviso del banco');
+    expect(fixture.componentInstance.busy()).toBeTrue();
+    api.getPaymentAi.calls.reset();
+
+    jasmine.clock().tick(5_000);
+    await flush();
+    expect(api.getPaymentAi).toHaveBeenCalledTimes(1);
+    fixture.destroy();
+  });
+
+  it('H11 r2: destroying cancels a poll request still in flight', async () => {
+    jasmine.clock().install();
+    const fixture = render(ai({ status: 'pending', verdict: null }));
+    let unsubscribed = false;
+    api.getPaymentAi.and.returnValue(new Observable<PaymentAi>(() => () => (unsubscribed = true)));
+
+    jasmine.clock().tick(5_000);
+    await flush();
+    fixture.destroy();
+
+    expect(unsubscribed).toBeTrue();
   });
 
   it('declining the confirmation does not call the service', async () => {

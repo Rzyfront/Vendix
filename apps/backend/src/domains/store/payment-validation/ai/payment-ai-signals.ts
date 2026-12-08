@@ -299,8 +299,15 @@ function withNonce(key: string, nonce?: string | null): string {
   return nonce ? `${key}:manual:${nonce}` : key;
 }
 
+/**
+ * Lectura de «Volver a analizar» (H1 r2): no lleva el sha porque la fila se crea
+ * al pedirla, antes de que el trabajo descargue el archivo. El nonce ya la hace única.
+ */
+export const manualReadKey = (type: PaymentSourceType, id: number, nonce: string): string =>
+  `read:${type}:${id}:manual:${nonce}`;
+
 export const readKey = (type: PaymentSourceType, id: number, sha: string, nonce?: string | null): string =>
-  withNonce(`read:${type}:${id}:${sha}`, nonce);
+  nonce ? manualReadKey(type, id, nonce) : `read:${type}:${id}:${sha}`;
 
 export const classificationKey = (
   type: PaymentSourceType,

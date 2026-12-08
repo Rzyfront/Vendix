@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
@@ -14,16 +15,23 @@ import {
   ReceiptReading,
   parseValidatableRef,
 } from '../payment-validation.types';
-import { EMPTY_REUSE, ReuseSummary, compareReceipt, jobIdFor } from './payment-ai-signals';
+import { EMPTY_REUSE, ReuseSummary, compareReceipt, jobIdFor, manualReadKey } from './payment-ai-signals';
 import { PaymentAiOrchestratorService } from './payment-ai-orchestrator.service';
 import { PaymentAiQueueService } from './payment-ai-queue.service';
 import { PaymentReceiptSourceService } from './payment-receipt-source.service';
 
 export type PaymentAiUiStatus = 'disabled' | 'pending' | 'read' | 'unread' | 'no_balance' | 'no_receipt';
 
+export type PaymentAiAnalysisStatus = 'pending' | 'done' | 'failed' | 'no_balance';
+
 export interface PaymentAiView {
   enabled: boolean;
   status: PaymentAiUiStatus;
+  /**
+   * Análisis (veredicto) de la lectura mostrada (H1 r2). `pending` mientras se
+   * espera o corre: la UI sigue consultando aunque la lectura ya diga `read`.
+   */
+  analysis_status: PaymentAiAnalysisStatus | null;
   analyzed_at: string | null;
   engine: { vision: 'primary' | 'fallback' | null; classifier: 'primary' | 'fallback' | 'rules_only' | null };
   receipt: ReceiptReading | null;
@@ -33,21 +41,24 @@ export interface PaymentAiView {
   can_reanalyze: boolean;
 }
 
-interface Row {
-  kind: string;
-  status: string;
-  attempts: number;
-  engine_path: string | null;
-  result: unknown;
-  verdict: string | null;
-  confidence: unknown;
-  explanation: string | null;
-  completed_at: Date | null;
-}
+const ROW_SELECT = {
+  kind: true,
+  status: true,
+  attempts: true,
+  engine_path: true,
+  result: true,
+  verdict: true,
+  confidence: true,
+  explanation: true,
+  completed_at: true,
+} satisfies Prisma.payment_ai_analysesSelect;
+
+type Row = Prisma.payment_ai_analysesGetPayload<{ select: typeof ROW_SELECT }>;
 
 const EMPTY_VIEW = (enabled: boolean, status: PaymentAiUiStatus): PaymentAiView => ({
   enabled,
   status,
+  analysis_status: null,
   analyzed_at: null,
   engine: { vision: null, classifier: null },
   receipt: null,
@@ -88,7 +99,7 @@ export class PaymentAiQueryService {
     const receipt = await this.receipts.load(parsed);
     if (!receipt.key) return EMPTY_VIEW(true, 'no_receipt');
 
-    const rows = (await this.prisma.payment_ai_analyses.findMany({
+    const rows: Row[] = await this.prisma.payment_ai_analyses.findMany({
       where: {
         source_type: parsed.source_type,
         source_id: parsed.source_id,
@@ -97,25 +108,31 @@ export class PaymentAiQueryService {
       },
       orderBy: { id: 'desc' },
       take: 30,
-    })) as unknown as Row[];
+      select: ROW_SELECT,
+    });
 
+    // Filas de más nueva a más vieja. Un análisis pertenece a la lectura que tiene
+    // debajo (H1 r2): el veredicto nunca se cruza con otra lectura ni con su fecha.
     const latestRead = rows.find((r) => r.kind === 'receipt_read') ?? null;
-    const doneRead = rows.find((r) => r.kind === 'receipt_read' && r.status === 'done') ?? null;
-    const latestCls = rows.find((r) => r.kind === 'classification') ?? null;
-    const doneCls = rows.find((r) => r.kind === 'classification' && r.status === 'done') ?? null;
+    const doneReadIdx = rows.findIndex((r) => r.kind === 'receipt_read' && r.status === 'done');
+    const doneRead = doneReadIdx >= 0 ? rows[doneReadIdx] : null;
+    const readCls = doneRead ? rows.slice(0, doneReadIdx).filter((r) => r.kind === 'classification') : [];
+    const latestCls = readCls[0] ?? null;
+    const doneCls = readCls.find((r) => r.status === 'done') ?? null;
     // Veredicto y camino del clasificador de la MISMA fila (H13 r1): la última
     // terminada; mientras un análisis nuevo corre se sigue mostrando la anterior.
-    const inFlight = latestCls?.status === 'pending' || latestCls?.status === 'running';
-    const shownCls = inFlight ? doneCls : latestCls;
+    const running = latestCls?.status === 'pending' || latestCls?.status === 'running';
+    const shownCls = running ? doneCls : latestCls;
 
     const view = EMPTY_VIEW(true, this.statusOf(latestRead));
+    view.analysis_status = this.analysisStatusOf(doneRead, latestRead, latestCls);
     // Solo pagos por validar (H8 r1): reanalizar uno validado o cobrado gasta saldo sin servir.
     view.can_reanalyze = await this.matching.isPendingValidation(ref);
 
     let reading: ReceiptReading | null = null;
     let reuse: ReuseSummary = EMPTY_REUSE;
     if (doneRead) {
-      const stored = this.orchestrator.readStored(doneRead as never);
+      const stored = this.orchestrator.readStored(doneRead);
       reading = stored.reading;
       reuse = stored.reuse;
       view.receipt = reading;
@@ -123,7 +140,7 @@ export class PaymentAiQueryService {
       view.engine.vision = doneRead.engine_path === 'primary' || doneRead.engine_path === 'fallback' ? doneRead.engine_path : null;
     } else if (latestRead) {
       // Sin lectura igual se avisa si el mismo archivo ya se usó en otro pago (H5 r1).
-      reuse = this.orchestrator.readStored(latestRead as never).reuse;
+      reuse = this.orchestrator.readStored(latestRead).reuse;
       view.reuse = { reused: reuse.reused, matches: reuse.matches };
     }
     if (shownCls) {
@@ -164,6 +181,29 @@ export class PaymentAiQueryService {
     return view;
   }
 
+  /** Corriendo, o fallido con intentos por gastar (el trabajo lo reintenta). */
+  private inFlight(row: Row): boolean {
+    if (row.status === 'pending' || row.status === 'running') return true;
+    return row.status === 'failed' && row.attempts < PAYMENT_AI_LIMITS.job_attempts;
+  }
+
+  /**
+   * Estado del análisis de la lectura mostrada (H1 r2). Tras una lectura nueva
+   * el análisis llega segundos después: mientras la lectura es la última y es
+   * reciente, se espera (`pending`). Una lectura vieja sin análisis no espera nada.
+   */
+  private analysisStatusOf(doneRead: Row | null, latestRead: Row | null, cls: Row | null): PaymentAiAnalysisStatus | null {
+    if (!doneRead) return null;
+    if (cls) {
+      if (this.inFlight(cls)) return 'pending';
+      if (cls.status === 'done') return 'done';
+      if (cls.status === 'no_balance') return 'no_balance';
+      return cls.status === 'failed' ? 'failed' : null;
+    }
+    const recent = !!doneRead.completed_at && Date.now() - doneRead.completed_at.getTime() < PAYMENT_AI_LIMITS.stale_claim_ms;
+    return latestRead === doneRead && recent ? 'pending' : null;
+  }
+
   private statusOf(read: Row | null): PaymentAiUiStatus {
     if (!read) return 'pending';
     switch (read.status) {
@@ -198,18 +238,45 @@ export class PaymentAiQueryService {
     if (!decision.allowed) return { status: 'no_balance' };
 
     const nonce = PaymentAiOrchestratorService.newNonce();
-    await this.queue.enqueue(
-      {
-        kind: 'payment',
+    const requestedBy = RequestContextService.getUserId() ?? null;
+    // H1 r2: la lectura pedida queda escrita YA (`pending`, 0 intentos), así la
+    // vista dice «Pendiente» desde el primer sondeo y no la lectura anterior.
+    // El trabajo la toma con la misma llave (`claim`), sin crear otra.
+    const requested = await this.prisma.payment_ai_analyses.create({
+      data: {
         store_id: storeId,
-        organization_id: RequestContextService.getOrganizationId() ?? null,
-        ref,
+        kind: 'receipt_read',
+        dedup_key: manualReadKey(parsed.source_type, parsed.source_id, nonce),
+        source_type: parsed.source_type,
+        source_id: parsed.source_id,
+        status: 'pending',
+        attempts: 0,
         manual: true,
-        nonce,
-        requested_by: RequestContextService.getUserId() ?? null,
+        requested_by_user_id: requestedBy,
       },
-      jobIdFor(storeId, `pay:${parsed.source_type}:${parsed.source_id}:manual:${nonce}`),
-    );
+      select: { id: true },
+    });
+    try {
+      await this.queue.enqueue(
+        {
+          kind: 'payment',
+          store_id: storeId,
+          organization_id: RequestContextService.getOrganizationId() ?? null,
+          ref,
+          manual: true,
+          nonce,
+          requested_by: requestedBy,
+        },
+        jobIdFor(storeId, `pay:${parsed.source_type}:${parsed.source_id}:manual:${nonce}`),
+      );
+    } catch (e) {
+      // Sin trabajo, la fila pedida no puede quedar «Pendiente» para siempre. No se cobró nada.
+      await this.prisma.payment_ai_analyses.update({
+        where: { id: requested.id },
+        data: { status: 'failed', attempts: PAYMENT_AI_LIMITS.job_attempts, error_code: 'enqueue_failed', completed_at: new Date() },
+      });
+      throw e;
+    }
     return { status: 'pending' };
   }
 
@@ -228,7 +295,7 @@ export class PaymentAiQueryService {
       where: { created_at: { gte: from } },
       _count: { _all: true },
       _sum: { tokens: true },
-    })) as unknown as Array<{ kind: string; _count: { _all: number }; _sum: { tokens: number | null } }>;
+    })) as Array<{ kind: string; _count: { _all: number }; _sum: { tokens: number | null } }>;
     const count = (kind: string) => grouped.find((g) => g.kind === kind)?._count._all ?? 0;
 
     return {
