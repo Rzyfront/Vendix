@@ -37,6 +37,8 @@ export interface ImportJobSnapshot {
 
 export interface ImportValidateScope {
   table_id: string;
+  /** Run of the subset; when set, rows of other runs are ignored. */
+  run_id?: number;
   movement?: MovementKind;
 }
 
@@ -81,6 +83,16 @@ export interface ImportTargetHandler extends Omit<
     ids: number[],
     fields: string[],
   ): Promise<Record<number, Record<string, unknown>>>;
+
+  /**
+   * `after_hash` of each written record, computed after `applyPage` over the
+   * same fields given to `snapshotBefore` (§9.1 regla 1). Lives in the
+   * contract so `before` and the hash share columns and canonical form.
+   */
+  computeAfterHashes(
+    ids: number[],
+    fields: string[],
+  ): Promise<Record<number, string>>;
 
   /** Undoes one affected record; never deletes stock or accounting (§9.2). */
   revert(item: ImportRunItem): Promise<RevertOutcome>;

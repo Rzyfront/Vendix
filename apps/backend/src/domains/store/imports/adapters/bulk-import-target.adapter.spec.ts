@@ -8,6 +8,7 @@ import type {
   ImportRunItem,
   ImportStagingRow,
 } from '../contracts/imports-contract';
+import { Prisma } from '@prisma/client';
 import {
   BulkImportTargetAdapter,
   type BulkImportTargetAdapterConfig,
@@ -52,11 +53,19 @@ function setup(overrides: Partial<BulkImportTargetAdapterConfig> = {}) {
     applyPage: jest.Mock;
   };
 
+  const queryRaw = jest.fn().mockResolvedValue([]);
   const prisma = {
     products: delegate(),
     sales_order_items: delegate(),
     import_staging_rows: delegate(),
+    // The fake transaction client is the same scoped fake.
+    $transaction: jest.fn(),
+    withoutScope: () => ({ $queryRaw: queryRaw }),
+    queryRaw,
   };
+  prisma.$transaction.mockImplementation(
+    (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma),
+  );
 
   const config: BulkImportTargetAdapterConfig = {
     key: 'products',
@@ -151,6 +160,12 @@ describe('BulkImportTargetAdapter — contract and delegation', () => {
     );
   });
 
+  it('refuses to track stock or cost columns, whose undo needs a compensation', () => {
+    expect(() =>
+      setup({ columns: ['name', 'stock_quantity', 'cost_price'] }),
+    ).toThrow('cannot track stock_quantity, cost_price');
+  });
+
   it('refuses a model the scoped Prisma service does not expose', () => {
     const { adapter } = setup({ model: 'not_a_model' });
     return expect(adapter.snapshotBefore([1], ['name'])).rejects.toThrow(
@@ -188,29 +203,35 @@ describe('BulkImportTargetAdapter.validateRows', () => {
 
   it('marks both rows that share a match key inside the file, including persisted siblings', async () => {
     const { adapter, prisma } = setup();
-    // 1st call: persisted version of the edited subset (old key B-2).
+    // 1st call: persisted version of the edited subset (old key B-2), scoped.
     prisma.import_staging_rows.findMany
-      .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, data: { sku: 'B-2' } }])
-      // 2nd call: siblings sharing the old or the new key.
+      .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'B-2' } }])
+      // 2nd call: scoped re-read of the siblings the key query found.
       .mockResolvedValueOnce([
         { id: BigInt(4), table_id: 't1', row_ref: 'Hoja1!4', row_number: 4, data: { sku: ' a-1 ', name: 'Otra' }, action: 'create', status: 'valid', existing_id: null, errors: [] },
         { id: BigInt(6), table_id: 't1', row_ref: 'Hoja1!6', row_number: 6, data: { sku: 'B-2', name: 'Vieja hermana' }, action: 'create', status: 'error', existing_id: null, errors: [{ code: 'duplicate_in_file' }] },
       ]);
+    prisma.queryRaw.mockResolvedValueOnce([{ id: BigInt(4) }, { id: BigInt(6) }]);
 
     const result = await adapter.validateRows(
       [row(1, { sku: 'A-1', name: 'Editada' })],
       { table_id: 't1', movement: 'create' },
     );
 
-    // The sibling query is scoped to the run and table and looks up old + new keys.
-    const siblingsQuery = prisma.import_staging_rows.findMany.mock.calls[1][0];
-    expect(siblingsQuery.where.run_id).toBe(5);
-    expect(siblingsQuery.where.table_id).toBe('t1');
-    expect(siblingsQuery.where.status).toEqual({ not: 'excluded' });
-    const lookedUp = siblingsQuery.where.OR.map(
-      (c: { data: { equals: unknown } }) => c.data.equals,
+    // The key query is bound to the store and run of the scoped read, and
+    // looks up the old and the new key, trimmed and lower case.
+    const sql = prisma.queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(sql.sql).toContain('store_id = ');
+    expect(sql.sql).toContain('lower(btrim(data ->> ');
+    expect(sql.values).toEqual(
+      expect.arrayContaining([3, 5, 't1', 'sku', ['a-1', 'b-2']]),
     );
-    expect(lookedUp).toEqual(expect.arrayContaining(['A-1', 'B-2']));
+    const reread = prisma.import_staging_rows.findMany.mock.calls[1][0];
+    expect(reread.where).toEqual({
+      id: { in: [BigInt(4), BigInt(6)] },
+      run_id: 5,
+      table_id: 't1',
+    });
 
     const byId = Object.fromEntries(result.map((r) => [r.row_id, r]));
     expect(Object.keys(byId).sort()).toEqual(['1', '4', '6']);
@@ -220,6 +241,58 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     expect(byId[4].issues[0].code).toBe('duplicate_in_file');
     // The old sibling is no longer duplicated once its twin changed key.
     expect(byId[6]).toMatchObject({ status: 'valid', action: 'create', issues: [] });
+  });
+
+  it('finds a sibling stored with different letter case (Abc-1 vs ABC-1)', async () => {
+    const { adapter, prisma } = setup();
+    prisma.import_staging_rows.findMany
+      .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'X-9' } }])
+      .mockResolvedValueOnce([
+        { id: BigInt(2), table_id: 't1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'Abc-1', name: 'Guardada' }, action: 'create', status: 'valid', existing_id: null },
+      ]);
+    prisma.queryRaw.mockResolvedValueOnce([{ id: BigInt(2) }]);
+
+    const result = await adapter.validateRows(
+      [row(1, { sku: 'ABC-1', name: 'Editada' })],
+      { table_id: 't1', movement: 'create' },
+    );
+
+    const sql = prisma.queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(sql.values).toEqual(expect.arrayContaining([['abc-1', 'x-9']]));
+    const byId = Object.fromEntries(result.map((r) => [r.row_id, r]));
+    expect(byId[1].issues[0]).toMatchObject({ code: 'duplicate_in_file' });
+    expect(byId[1].issues[0].message).toContain('Hoja1!2');
+    expect(byId[2].issues[0]).toMatchObject({ code: 'duplicate_in_file' });
+  });
+
+  it('limits the subset to the run given in the scope', async () => {
+    const { adapter, prisma } = setup();
+    await adapter.validateRows([row(1, { sku: 'A-1', name: 'X' })], {
+      table_id: 't1',
+      run_id: 5,
+      movement: 'create',
+    });
+    expect(prisma.import_staging_rows.findMany.mock.calls[0][0].where).toEqual({
+      id: { in: [BigInt(1)] },
+      table_id: 't1',
+      run_id: 5,
+    });
+    // Nothing persisted for that run: no key query at all.
+    expect(prisma.queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('does not count records excluded by matchWhere (e.g. archived) as existing', async () => {
+    const { adapter, prisma } = setup({ matchWhere: { state: { not: 'archived' } } });
+    await adapter.validateRows([row(1, { sku: 'A-1', name: 'X' })], {
+      table_id: 't1',
+      movement: 'upsert',
+    });
+    expect(prisma.products.findMany.mock.calls[0][0].where).toEqual({
+      AND: [
+        { state: { not: 'archived' } },
+        { OR: [{ sku: { equals: 'A-1', mode: 'insensitive' } }] },
+      ],
+    });
   });
 
   it('resolves existing records by match key and derives the action from the movement', async () => {
@@ -324,12 +397,15 @@ describe('BulkImportTargetAdapter.snapshotBefore and after_hash', () => {
 });
 
 describe('BulkImportTargetAdapter.revert', () => {
-  it('archives a created record nobody used', async () => {
+  it('archives a created record nobody used, inside a serializable transaction', async () => {
     const { adapter, prisma } = setup();
     prisma.products.findMany.mockResolvedValue([{ id: 7 }]);
 
     await expect(adapter.revert(item({ action: 'created' }))).resolves.toEqual({
       status: 'reverted',
+    });
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     });
     expect(prisma.sales_order_items.count).toHaveBeenCalledWith({
       where: { product_id: 7 },
@@ -394,6 +470,46 @@ describe('BulkImportTargetAdapter.revert', () => {
     expect(prisma.products.updateMany).toHaveBeenCalledWith({
       where: { id: 7 },
       data: { name: 'Camisa', base_price: '10.00' },
+    });
+  });
+
+  it('restores a null Json column as SQL NULL', async () => {
+    const { adapter, prisma } = setup({
+      columns: ['name', 'dimensions'],
+      jsonColumns: ['dimensions'],
+    });
+    const after = { name: 'Caja', dimensions: { alto: 2 } };
+    prisma.products.findMany.mockResolvedValue([{ id: 7, ...after }]);
+
+    await expect(
+      adapter.revert(
+        item({
+          action: 'updated',
+          before: { name: 'Caja vieja', dimensions: null },
+          after_hash: computeImportAfterHash(after, ['name', 'dimensions']),
+        }),
+      ),
+    ).resolves.toEqual({ status: 'reverted' });
+    expect(prisma.products.updateMany).toHaveBeenCalledWith({
+      where: { id: 7 },
+      data: { name: 'Caja vieja', dimensions: Prisma.DbNull },
+    });
+  });
+
+  it('returns failed instead of throwing when a concurrent change aborts the undo', async () => {
+    const { adapter, prisma } = setup();
+    prisma.$transaction.mockRejectedValueOnce(
+      Object.assign(new Error('serialization failure'), { code: 'P2034' }),
+    );
+    await expect(adapter.revert(item({ action: 'created' }))).resolves.toEqual({
+      status: 'failed',
+      message: 'El registro cambió mientras se deshacía; vuelve a intentarlo.',
+    });
+
+    prisma.$transaction.mockRejectedValueOnce(new Error('boom'));
+    await expect(adapter.revert(item({ action: 'created' }))).resolves.toEqual({
+      status: 'failed',
+      message: 'No se pudo deshacer este registro.',
     });
   });
 

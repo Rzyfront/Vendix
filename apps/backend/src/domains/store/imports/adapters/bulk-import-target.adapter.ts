@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { Prisma } from '@prisma/client';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { BulkUploadType } from '../../bulk-uploads/bulk-upload-log.types';
 import type {
@@ -67,7 +68,18 @@ export interface BulkImportTargetAdapterConfig {
    * e.g. `() => ({ state: 'archived' })`). `null`: creations are not undone.
    */
   archive: (() => Record<string, unknown>) | null;
-  dependents?: readonly ImportTargetDependent[];
+  /**
+   * Rows that make a created record "already used". Required on purpose: an
+   * adapter with no downstream uses must say so with `[]`.
+   */
+  dependents: readonly ImportTargetDependent[];
+  /**
+   * Extra filter of the records that count as existing when matching (e.g.
+   * `{ state: { not: 'archived' } }` where uniqueness ignores archived rows).
+   */
+  matchWhere?: Readonly<Record<string, unknown>>;
+  /** `Json` columns among `columns`: undo restores their null as SQL NULL. */
+  jsonColumns?: readonly string[];
 }
 
 /** Minimal surface of a store-scoped Prisma delegate the adapter uses. */
@@ -84,12 +96,31 @@ interface ScopedModelDelegate {
   count(args: { where: Record<string, unknown> }): Promise<number>;
 }
 
+/** Store-scoped client or the transaction client it hands out. */
+type ScopedClient = Record<string, unknown>;
+
 /** Tenant and identity columns: never snapshotted, hashed or restored. */
 const PROTECTED_COLUMNS: ReadonlySet<string> = new Set([
   'id',
   'store_id',
   'organization_id',
 ]);
+
+/**
+ * Columns whose undo needs a compensating stock movement or journal entry
+ * (DECISIONES Q2): the generic `updateMany` restore must never own them, so an
+ * adapter that lists one in `columns` fails at boot. Stock and accounting
+ * adapters undo through their own `revert` (§9.2).
+ */
+export const IMPORT_GENERIC_REVERT_FORBIDDEN_COLUMNS: ReadonlySet<string> =
+  new Set([
+    'stock_quantity',
+    'quantity_on_hand',
+    'quantity_available',
+    'quantity_reserved',
+    'cost_price',
+    'unit_cost',
+  ]);
 
 /** Upper bound of sibling rows loaded to recompute in-file duplicates. */
 export const IMPORT_VALIDATE_MAX_SIBLINGS = 1000;
@@ -238,6 +269,14 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
         `Import adapter cannot wrap the "${inner.entity}" writer as target "${config.key}"`,
       );
     }
+    const forbidden = config.columns.filter((column) =>
+      IMPORT_GENERIC_REVERT_FORBIDDEN_COLUMNS.has(column),
+    );
+    if (forbidden.length > 0) {
+      throw new Error(
+        `Import adapter "${config.key}" cannot track ${forbidden.join(', ')}: stock and cost need a compensating undo`,
+      );
+    }
     this.key = config.key;
     this.entity = config.key;
     this.defaultUploadType = inner.defaultUploadType;
@@ -273,7 +312,7 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
   ): Promise<ImportRowValidation[]> {
     const subset = rows.filter((row) => row.status !== 'excluded');
     const subsetIds = new Set(subset.map((row) => row.id));
-    const siblings = (await this.loadSiblings(subset, scope.table_id)).filter(
+    const siblings = (await this.loadSiblings(subset, scope)).filter(
       (row) => !subsetIds.has(row.id),
     );
     const all = [...subset, ...siblings];
@@ -433,49 +472,74 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
   /**
    * Staging rows of the same run and table that share an old (persisted) or
    * new (edited) key value with the subset, so in-file duplicates are
-   * recomputed on both sides of the edit (§4.2).
+   * recomputed on both sides of the edit (§4.2). Keys compare trimmed and
+   * case-insensitive, the same way `findInFileDuplicates` groups them.
    */
   private async loadSiblings(
     subset: ImportStagingRow[],
-    tableId: string,
+    scope: ImportValidateScope,
   ): Promise<ImportStagingRow[]> {
     const keyFields = [...new Set(this.matchKeys.flat())];
     if (subset.length === 0 || keyFields.length === 0) return [];
 
     const staging = this.delegate('import_staging_rows');
     const ids = subset.map((row) => BigInt(row.id));
+    // Scoped read: proves the subset belongs to this store and gives its run.
     const persisted = await staging.findMany({
-      where: { id: { in: ids }, table_id: tableId },
-      select: { id: true, run_id: true, data: true },
+      where: {
+        id: { in: ids },
+        table_id: scope.table_id,
+        ...(scope.run_id !== undefined ? { run_id: scope.run_id } : {}),
+      },
+      select: { id: true, run_id: true, store_id: true, data: true },
     });
     if (persisted.length === 0) return [];
-    const runId = persisted[0].run_id;
+    const { run_id: runId, store_id: storeId } = persisted[0];
 
+    const values = new Map<string, Set<string>>();
     const dataSets = [
       ...subset.map((row) => row.data),
       ...persisted
         .filter((p) => p.run_id === runId)
         .map((p) => (p.data ?? {}) as Record<string, unknown>),
     ];
-    const clauses = new Map<string, Record<string, unknown>>();
     for (const data of dataSets) {
       for (const field of keyFields) {
-        for (const variant of this.keyVariants(data[field])) {
-          clauses.set(JSON.stringify([field, variant]), {
-            data: { path: [field], equals: variant },
-          });
-        }
+        const value = normalizeKeyValue(data[field]);
+        if (value === null) continue;
+        values.set(field, (values.get(field) ?? new Set<string>()).add(value));
       }
     }
-    if (clauses.size === 0) return [];
+    if (values.size === 0) return [];
+
+    // JSON path filters are case sensitive, so the case-insensitive key match
+    // runs in SQL. Tenant-safe: store and run come from the scoped read above,
+    // and the rows are re-read below through the scoped client.
+    const keyClauses = [...values].map(
+      ([field, set]) =>
+        Prisma.sql`lower(btrim(data ->> ${field}::text)) = ANY(${[...set]}::text[])`,
+    );
+    const matched = await (
+      this.prisma.withoutScope() as unknown as {
+        $queryRaw<T>(query: Prisma.Sql): Promise<T>;
+      }
+    ).$queryRaw<{ id: bigint }[]>(Prisma.sql`
+      SELECT id FROM import_staging_rows
+      WHERE store_id = ${Number(storeId)}
+        AND run_id = ${Number(runId)}
+        AND table_id = ${scope.table_id}
+        AND status <> 'excluded'
+        AND NOT (id = ANY(${ids}::bigint[]))
+        AND (${Prisma.join(keyClauses, ' OR ')})
+      ORDER BY row_number
+      LIMIT ${IMPORT_VALIDATE_MAX_SIBLINGS}`);
+    if (matched.length === 0) return [];
 
     const found = await staging.findMany({
       where: {
+        id: { in: matched.map((m) => BigInt(m.id)) },
         run_id: runId,
-        table_id: tableId,
-        status: { not: 'excluded' },
-        id: { notIn: ids },
-        OR: [...clauses.values()],
+        table_id: scope.table_id,
       },
       select: {
         id: true,
@@ -487,7 +551,6 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
         status: true,
         existing_id: true,
       },
-      take: IMPORT_VALIDATE_MAX_SIBLINGS,
     });
 
     return found.map((r) => ({
@@ -501,20 +564,6 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       existing_id: (r.existing_id as number | null) ?? null,
       issues: [],
     }));
-  }
-
-  /**
-   * JSON values a stored key may have: exact, trimmed, upper/lower case and
-   * the number/string twin (exact JSON equality is case and type sensitive).
-   */
-  private keyVariants(value: unknown): unknown[] {
-    if (isEmpty(value)) return [];
-    if (typeof value !== 'string' && typeof value !== 'number') return [];
-    const text = String(value).trim();
-    const variants = new Set<unknown>([value, text, text.toLowerCase(), text.toUpperCase()]);
-    const asNumber = Number(text);
-    if (Number.isFinite(asNumber)) variants.add(asNumber);
-    return [...variants];
   }
 
   /** Existing record per row, matched by `matchKeys` against the store. */
@@ -554,8 +603,11 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
     for (const key of usableKeys) {
       for (const field of key) select[columns[field]] = true;
     }
+    const keyFilter = { OR: [...clauses.values()] };
     const records = await this.delegate(this.config.model).findMany({
-      where: { OR: [...clauses.values()] },
+      where: this.config.matchWhere
+        ? { AND: [{ ...this.config.matchWhere }, keyFilter] }
+        : keyFilter,
       select,
     });
 
@@ -592,7 +644,11 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
     return result;
   }
 
-  /** `after_hash` of each written record, over the same columns as `before`. */
+  /**
+   * `after_hash` of each written record, over the same columns as `before`.
+   * The run calls it right after `applyPage` with the fields it passed to
+   * `snapshotBefore` (§9.1 regla 1).
+   */
   async computeAfterHashes(
     ids: number[],
     fields: string[],
@@ -622,22 +678,40 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
         message: `El registro pertenece a «${item.entity}», no a «${this.key}».`,
       };
     }
-    switch (item.action) {
-      case 'created':
-        return this.revertCreated(item);
-      case 'updated':
-        return this.revertUpdated(item);
-      default:
-        return {
-          status: 'failed',
-          message: `La acción «${item.action}» no se deshace con el adaptador base.`,
-        };
+    if (item.action !== 'created' && item.action !== 'updated') {
+      return {
+        status: 'failed',
+        message: `La acción «${item.action}» no se deshace con el adaptador base.`,
+      };
+    }
+    // Check and write in one serializable transaction, so a sale or a manual
+    // edit that lands in between aborts the undo instead of being overwritten.
+    try {
+      return await this.prisma.$transaction(
+        (tx: ScopedClient) =>
+          item.action === 'created'
+            ? this.revertCreated(item, tx)
+            : this.revertUpdated(item, tx),
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      return {
+        status: 'failed',
+        message:
+          code === 'P2034'
+            ? 'El registro cambió mientras se deshacía; vuelve a intentarlo.'
+            : 'No se pudo deshacer este registro.',
+      };
     }
   }
 
   /** Archive or soft delete, unless the record was already used (§9.2). */
-  protected async revertCreated(item: ImportRunItem): Promise<RevertOutcome> {
-    const model = this.delegate(this.config.model);
+  protected async revertCreated(
+    item: ImportRunItem,
+    tx: ScopedClient,
+  ): Promise<RevertOutcome> {
+    const model = this.delegate(this.config.model, tx);
     const found = await model.findMany({
       where: { id: { in: [item.entity_id] } },
       select: { id: true },
@@ -651,8 +725,8 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       };
     }
 
-    for (const dependent of this.config.dependents ?? []) {
-      const uses = await this.delegate(dependent.model).count({
+    for (const dependent of this.config.dependents) {
+      const uses = await this.delegate(dependent.model, tx).count({
         where: { [dependent.foreignKey]: item.entity_id },
       });
       if (uses > 0) {
@@ -672,7 +746,10 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
   }
 
   /** Restore `before`, only while nobody changed the record after (§9.2). */
-  protected async revertUpdated(item: ImportRunItem): Promise<RevertOutcome> {
+  protected async revertUpdated(
+    item: ImportRunItem,
+    tx: ScopedClient,
+  ): Promise<RevertOutcome> {
     if (!item.before) {
       return {
         status: 'blocked',
@@ -688,7 +765,7 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       };
     }
 
-    const [current] = await this.readColumns([item.entity_id], columns);
+    const [current] = await this.readColumns([item.entity_id], columns, tx);
     if (!current) return this.notFound();
 
     if (!item.after_hash) {
@@ -706,9 +783,14 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       };
     }
 
+    const jsonColumns = new Set(this.config.jsonColumns ?? []);
     const data: Record<string, unknown> = {};
-    for (const column of columns) data[column] = item.before[column] ?? null;
-    const { count } = await this.delegate(this.config.model).updateMany({
+    for (const column of columns) {
+      const value = item.before[column] ?? null;
+      data[column] =
+        value === null && jsonColumns.has(column) ? Prisma.DbNull : value;
+    }
+    const { count } = await this.delegate(this.config.model, tx).updateMany({
       where: { id: item.entity_id },
       data,
     });
@@ -739,13 +821,14 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
   private async readColumns(
     ids: number[],
     fields: readonly string[],
+    client: ScopedClient = this.scopedClient(),
   ): Promise<{ id: number; values: Record<string, unknown> }[]> {
     const columns = this.allowedColumns(fields);
     if (ids.length === 0 || columns.length === 0) return [];
 
     const select: Record<string, boolean> = { id: true };
     for (const column of columns) select[column] = true;
-    const records = await this.delegate(this.config.model).findMany({
+    const records = await this.delegate(this.config.model, client).findMany({
       where: { id: { in: ids } },
       select,
     });
@@ -756,8 +839,15 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
     });
   }
 
-  private delegate(model: string): ScopedModelDelegate {
-    const candidate = (this.prisma as unknown as Record<string, unknown>)[model];
+  private scopedClient(): ScopedClient {
+    return this.prisma as unknown as ScopedClient;
+  }
+
+  private delegate(
+    model: string,
+    client: ScopedClient = this.scopedClient(),
+  ): ScopedModelDelegate {
+    const candidate = client[model];
     if (
       !candidate ||
       typeof (candidate as ScopedModelDelegate).findMany !== 'function'
