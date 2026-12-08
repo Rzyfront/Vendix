@@ -111,9 +111,12 @@ export class PaymentValidationRevertService {
         alreadyVoided,
       });
     } catch (error) {
-      // Another admin finished this revert first: nothing left to do here.
+      // Another admin closed the record first. If this call is the one that
+      // voided the payment, the revert did happen: answer success (the other
+      // admin released the notice). Otherwise there was nothing left to do.
       if (error instanceof VendixHttpException && error.errorCode === ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED.code) {
-        throw error;
+        if (alreadyVoided) throw error;
+        return { ref, order_id: orderId, released_notice_id: null };
       }
       this.logger.error(
         `[revert] ${ref} anulado pero sin liberar aviso ni registro: ${(error as Error).message}`,

@@ -30,16 +30,35 @@ import {
   NoticeFilters,
   PAYMENTS_VALIDATE_PERMISSION,
   bankLabel,
+  NEEDS_REVIEW_LABEL,
   isNoticeLinkable,
   noticeDisplayStatus,
+  noticeNeedsReview,
   noticeReasonLabel,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { NoticeLinkModalComponent } from '../../components/notice-link-modal/notice-link-modal.component';
 import { VARIANT_COLOR } from '../../utils/payment-center-view.util';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
 
 const PAGE_SIZE = 20;
+/** Status filter option that maps to `needs_review` instead of a notice status. */
+export const NEEDS_REVIEW_FILTER = 'needs_review';
+
+/** Filter values → API filters: «Sin leer / revisar» travels as `needs_review`. */
+export function noticeFiltersFromValues(values: FilterValues): Pick<NoticeFilters, 'status' | 'needs_review' | 'date_from' | 'date_to'> {
+  const raw = Array.isArray(values['status']) ? (values['status'] as string[]) : [];
+  const status = raw.filter((s) => s !== NEEDS_REVIEW_FILTER);
+  const one = (key: string) => (typeof values[key] === 'string' && values[key] ? (values[key] as string) : undefined);
+  return {
+    status: status.length ? status : undefined,
+    needs_review: raw.includes(NEEDS_REVIEW_FILTER) ? true : undefined,
+    date_from: one('date_from'),
+    date_to: one('date_to'),
+  };
+}
 
 /**
  * «Bandeja de avisos» (QUI-1197, ticket 12-14): avisos del banco recibidos por
@@ -70,6 +89,7 @@ export class PaymentNoticesPageComponent implements OnInit {
   private readonly authFacade = inject(AuthFacade);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly toast = inject(ToastService);
 
   readonly filters = signal<NoticeFilters>({ page: 1, limit: PAGE_SIZE });
   readonly filterValues = signal<FilterValues>({});
@@ -87,7 +107,7 @@ export class PaymentNoticesPageComponent implements OnInit {
   );
   readonly hasActiveFilters = computed(() => {
     const f = this.filters();
-    return !!(f.search || f.status?.length || f.date_from || f.date_to);
+    return !!(f.search || f.status?.length || f.needs_review || f.date_from || f.date_to);
   });
 
   readonly filterConfigs: FilterConfig[] = [
@@ -95,7 +115,10 @@ export class PaymentNoticesPageComponent implements OnInit {
       key: 'status',
       label: 'Estado',
       type: 'multi-select',
-      options: Object.entries(NOTICE_STATUS_LABELS).map(([value, label]) => ({ value, label })),
+      options: [
+        ...Object.entries(NOTICE_STATUS_LABELS).map(([value, label]) => ({ value, label })),
+        { value: NEEDS_REVIEW_FILTER, label: NEEDS_REVIEW_LABEL },
+      ],
       placeholder: 'Todos',
     },
     { key: 'date', label: 'Recibido', type: 'date-range', startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
@@ -151,6 +174,14 @@ export class PaymentNoticesPageComponent implements OnInit {
       action: (n: BankNotice) => this.openPayment(n),
     },
     {
+      label: 'Descargar original',
+      icon: 'download',
+      variant: 'secondary',
+      show: (n: BankNotice) => this.canValidate() && !!n.raw?.available,
+      disabled: () => this.working(),
+      action: (n: BankNotice) => this.downloadRaw(n),
+    },
+    {
       label: 'Descartar',
       icon: 'x-circle',
       variant: 'danger',
@@ -171,15 +202,7 @@ export class PaymentNoticesPageComponent implements OnInit {
 
   onFilterChange(values: FilterValues): void {
     this.filterValues.set(values);
-    const status = values['status'];
-    const one = (key: string) => (typeof values[key] === 'string' && values[key] ? (values[key] as string) : undefined);
-    this.filters.update((f) => ({
-      ...f,
-      page: 1,
-      status: Array.isArray(status) && status.length ? status : undefined,
-      date_from: one('date_from'),
-      date_to: one('date_to'),
-    }));
+    this.filters.update((f) => ({ ...f, page: 1, ...noticeFiltersFromValues(values) }));
     this.load();
   }
 
@@ -216,6 +239,25 @@ export class PaymentNoticesPageComponent implements OnInit {
     if (done) this.load();
   }
 
+  /** Original email (.eml) to check the reading by hand; the API audits it. */
+  downloadRaw(notice: BankNotice): void {
+    if (this.working()) return;
+    this.working.set(true);
+    this.api
+      .noticeRaw(notice.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (blob) => {
+          downloadBlob(blob, `aviso-${notice.id}.eml`);
+          this.working.set(false);
+        },
+        error: (error: unknown) => {
+          this.working.set(false);
+          this.toast.error(extractApiErrorMessage(error) || 'No fue posible descargar el correo original.');
+        },
+      });
+  }
+
   retry(): void {
     this.load();
   }
@@ -225,7 +267,7 @@ export class PaymentNoticesPageComponent implements OnInit {
     if (n.used_by) return `Usado en el pago ${refLabel(n.used_by.payment_ref)} · ${this.date(n.used_by.used_at)}`;
     if (n.status === 'untrusted') return noticeReasonLabel(n.trust?.reason) || 'Sin firma del banco o remitente no autorizado';
     if (n.status === 'discarded') return noticeReasonLabel(n.reason) || 'Descartado';
-    if (n.suggestion_only) return 'Formato no reconocido: revisa el aviso y enlázalo a mano';
+    if (noticeNeedsReview(n)) return `${n.review?.reason || 'Formato no reconocido'}: revisa el aviso y enlázalo a mano`;
     return '';
   }
 
@@ -247,7 +289,7 @@ export class PaymentNoticesPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          // Etiqueta visible del estado («Sin leer · revisar» si no se reconoció el formato).
+          // Etiqueta visible del estado («Sin leer / revisar» si no se leyó con seguridad).
           this.rows.set(result.data.map((n) => ({ ...n, display_status: noticeDisplayStatus(n).label })));
           this.total.set(result.total);
           this.totalPages.set(result.totalPages);

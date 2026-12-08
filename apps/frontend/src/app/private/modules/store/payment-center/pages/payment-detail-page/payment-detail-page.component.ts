@@ -56,7 +56,18 @@ export function backRouteFromState(state: unknown): string {
 }
 
 /** Payment states from which «Revertir validación» can run (see the revert service). */
-const REVERTIBLE_PAYMENT_STATES = ['succeeded', 'cancelled'];
+/** Order states where `cancelPayment` may void a paid leg (same list as the order flow). */
+const PAYMENT_CANCELABLE_ORDER_STATES = ['pending_payment', 'processing', 'shipped', 'delivered'];
+
+/**
+ * «Revertir validación» applies to a paid payment whose order still lets its
+ * payment be voided, or to a payment already voided (the revert only releases
+ * the notice and closes the record, so the order state does not matter).
+ */
+export function isRevertible(paymentState: string, orderState: string | null | undefined): boolean {
+  if (paymentState === 'cancelled') return true;
+  return paymentState === 'succeeded' && PAYMENT_CANCELABLE_ORDER_STATES.includes(orderState ?? '');
+}
 
 /**
  * Detalle de un pago (QUI-1197, ticket 7-8): datos, cliente, origen enlazado,
@@ -98,6 +109,7 @@ export class PaymentDetailPageComponent implements OnInit {
   readonly candidates = signal<CandidateView[]>([]);
   readonly assistantEnabled = signal(false);
   readonly candidatesLoading = signal(false);
+  private loadSub?: Subscription;
   private candidatesSub?: Subscription;
   readonly working = signal(false);
 
@@ -124,10 +136,7 @@ export class PaymentDetailPageComponent implements OnInit {
       d.source_type === 'order_payment' &&
       d.validation_state === 'validated' &&
       !!d.validation.validated_at &&
-      // Paid, or already voided (a revert to finish, or «Anular pago» from the order).
-      REVERTIBLE_PAYMENT_STATES.includes(d.state) &&
-      // A finished order cannot void its payment (backend blocks it too).
-      d.order_state !== 'finished'
+      isRevertible(d.state, d.order_state)
     );
   });
 
@@ -215,7 +224,8 @@ export class PaymentDetailPageComponent implements OnInit {
     const ref = this.ref();
     this.loading.set(true);
     this.loadError.set(null);
-    this.api
+    this.loadSub?.unsubscribe();
+    this.loadSub = this.api
       .detail(ref)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

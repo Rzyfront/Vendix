@@ -3,6 +3,7 @@ import {
   PaymentCenterItem,
   isNoticeLinkable,
   noticeDisplayStatus,
+  noticeNeedsReview,
   originLabel,
   originRoute,
 } from './payment-center.interface';
@@ -64,10 +65,19 @@ describe('payment-center interface helpers (QUI-1197)', () => {
     expect(isNoticeLinkable(notice({ occurred_at: null }))).toBeFalse();
   });
 
-  it('an unrecognized format reads «Sin leer · revisar»; untrusted stays visible as such', () => {
-    expect(noticeDisplayStatus(notice({ suggestion_only: true }))).toEqual({ label: 'Sin leer · revisar', variant: 'warning' });
+  it('an unrecognized format reads «Sin leer / revisar»; untrusted stays visible as such', () => {
+    expect(noticeDisplayStatus(notice({ suggestion_only: true }))).toEqual({ label: 'Sin leer / revisar', variant: 'warning' });
     expect(noticeDisplayStatus(notice({ status: 'untrusted' }))).toEqual({ label: 'No confiable', variant: 'warning' });
     expect(noticeDisplayStatus(notice({ status: 'assigned', suggestion_only: true }))).toEqual({ label: 'Asignado', variant: 'success' });
     expect(noticeDisplayStatus(notice({ status: 'discarded' })).label).toBe('Descartado');
+  });
+
+  it('a partial reading (amount without a sure account) also reads «Sin leer / revisar» and stays linkable', () => {
+    const partial = notice({ suggestion_only: false, review: { needed: true, label: 'Sin leer / revisar', reason: 'No se pudo leer la cuenta de destino con seguridad' } });
+    expect(noticeNeedsReview(partial)).toBeTrue();
+    expect(noticeDisplayStatus(partial)).toEqual({ label: 'Sin leer / revisar', variant: 'warning' });
+    expect(isNoticeLinkable(partial)).toBeTrue();
+    expect(noticeNeedsReview(notice({ suggestion_only: true, review: { needed: false, label: null, reason: null } }))).toBeFalse();
+    expect(noticeDisplayStatus(notice({ status: 'discarded', review: { needed: true, label: 'Sin leer / revisar', reason: 'x' } })).label).toBe('Descartado');
   });
 });

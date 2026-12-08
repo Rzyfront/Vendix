@@ -91,6 +91,11 @@ export class PaymentCenterService {
     return this.http.get<Envelope<BankNotice>>(`${this.base}/notices/${id}`).pipe(map((r) => r.data));
   }
 
+  /** Original email of the notice (.eml), while it is kept (D18 of PR1). */
+  noticeRaw(id: number): Observable<Blob> {
+    return this.http.get(`${this.base}/notices/${id}/raw`, { responseType: 'blob' });
+  }
+
   noticeCandidates(id: number): Observable<CandidatesResult> {
     return this.http
       .get<Envelope<CandidatesResult>>(`${this.base}/notices/${id}/candidates`)

@@ -31,6 +31,8 @@ export interface NoticeCandidate {
   explanation: string;
   ambiguous: boolean;
   trusted: boolean;
+  /** Visible label of an untrusted candidate (D18 of PR1): it only validates by hand. */
+  trust_label?: string | null;
 }
 
 export interface PaymentCenterItem {
@@ -132,6 +134,10 @@ export interface BankNotice {
     reason: string | null;
   };
   used_by?: { payment_ref: string; used_at: string | null } | null;
+  /** «Sin leer / revisar» (D18 of PR1): the notice was not read safely. */
+  review?: { needed: boolean; label: string | null; reason: string | null };
+  /** Original email (.eml) download, while it is kept. */
+  raw?: { available: boolean; expires_at: string | null };
 }
 
 export interface CandidatesResult {
@@ -176,6 +182,8 @@ export interface NoticeFilters {
   date_from?: string | null;
   date_to?: string | null;
   search?: string;
+  /** Only «Sin leer / revisar» notices (not discarded, incomplete reading). */
+  needs_review?: boolean;
 }
 
 export interface ValidateResult {
@@ -368,10 +376,17 @@ export function isNoticeLinkable(notice: BankNotice): boolean {
   );
 }
 
-/** Fila de la bandeja: «Revisar» cuando el formato no se reconoció. */
+export const NEEDS_REVIEW_LABEL = 'Sin leer / revisar';
+
+/** The notice was not read safely (unknown format, or amount without a sure account). */
+export function noticeNeedsReview(notice: BankNotice): boolean {
+  return notice.review ? notice.review.needed : !!notice.suggestion_only;
+}
+
+/** Fila de la bandeja: «Sin leer / revisar» cuando el aviso no se leyó con seguridad. */
 export function noticeDisplayStatus(notice: BankNotice): { label: string; variant: BadgeVariant } {
-  if (notice.status !== 'discarded' && notice.status !== 'assigned' && notice.suggestion_only) {
-    return { label: 'Sin leer · revisar', variant: 'warning' };
+  if (notice.status !== 'discarded' && notice.status !== 'assigned' && noticeNeedsReview(notice)) {
+    return { label: notice.review?.label || NEEDS_REVIEW_LABEL, variant: 'warning' };
   }
   return { label: NOTICE_STATUS_LABELS[notice.status], variant: NOTICE_STATUS_VARIANTS[notice.status] };
 }

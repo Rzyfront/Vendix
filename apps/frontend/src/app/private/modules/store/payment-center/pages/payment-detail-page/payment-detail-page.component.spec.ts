@@ -9,7 +9,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import { PaymentCenterDetail } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
-import { PaymentDetailPageComponent } from './payment-detail-page.component';
+import { isRevertible, PaymentDetailPageComponent } from './payment-detail-page.component';
 
 const detail = (overrides: Partial<PaymentCenterDetail> = {}): PaymentCenterDetail => ({
   ref: 'order_payment:10',
@@ -144,6 +144,16 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     expect(visible(setup(detail({ state: 'succeeded', order_state: 'finished', validation_state: 'validated', validation })))).toEqual([]);
     TestBed.resetTestingModule();
     expect(visible(setup(detail({ state: 'captured', validation_state: 'validated', validation })))).toEqual([]);
+    // Already voided: the revert only releases the notice, so a finished order still allows it.
+    TestBed.resetTestingModule();
+    expect(visible(setup(detail({ state: 'cancelled', order_state: 'finished', validation_state: 'validated', validation })))).toEqual(['revert']);
+  });
+
+  it('a paid payment is revertible only while its order still lets the payment be voided', () => {
+    expect(['pending_payment', 'processing', 'shipped', 'delivered'].every((s) => isRevertible('succeeded', s))).toBeTrue();
+    expect(['created', 'draft', 'cancelled', 'refunded', 'finished', null].some((s) => isRevertible('succeeded', s))).toBeFalse();
+    expect(isRevertible('cancelled', 'refunded')).toBeTrue();
+    expect(isRevertible('pending', 'processing')).toBeFalse();
   });
 
   it('candidates still in flight are dropped when the payment reloads (e.g. after validating)', () => {
@@ -156,6 +166,30 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     late.next({ assistant_enabled: true, candidates: [{ notice_id: 4, payment_ref: 'order_payment:10', score: 85, band: 'verified', explanation: 'x', ambiguous: false, trusted: true }] });
     expect(fixture.componentInstance.candidates()).toEqual([]);
     expect(fixture.componentInstance.candidatesLoading()).toBeFalse();
+  });
+
+  it('an untrusted candidate shows its label and a partially read notice shows «Sin leer / revisar»', () => {
+    const fixture = setup(detail());
+    api.paymentCandidates.and.returnValue(
+      of({ assistant_enabled: true, candidates: [{ notice_id: 4, payment_ref: 'order_payment:10', score: 60, band: 'review', explanation: 'Valor exacto', ambiguous: false, trusted: false, trust_label: 'No confiable: verifica en tu banco antes de validar' }] }),
+    );
+    api.notice.and.returnValue(of({ id: 4, status: 'untrusted', received_at: null, bank: 'bancolombia', amount: 50000, occurred_at: '2026-12-08T15:02:00.000Z', review: { needed: true, label: 'Sin leer / revisar', reason: 'No se pudo leer la cuenta de destino con seguridad' } }));
+    fixture.componentInstance.load();
+    fixture.detectChanges();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('No confiable: verifica en tu banco antes de validar');
+    expect(text).toContain('Sin leer / revisar: No se pudo leer la cuenta de destino con seguridad');
+  });
+
+  it('a newer load drops the previous detail request still in flight', () => {
+    const fixture = setup(detail());
+    const late = new Subject<PaymentCenterDetail>();
+    api.detail.and.returnValue(late.asObservable());
+    fixture.componentInstance.load();
+    api.detail.and.returnValue(of(detail({ amount: 70000 })));
+    fixture.componentInstance.load();
+    late.next(detail({ amount: 1 }));
+    expect(fixture.componentInstance.detail()?.amount).toBe(70000);
   });
 
   it('order state is shown in Spanish', () => {

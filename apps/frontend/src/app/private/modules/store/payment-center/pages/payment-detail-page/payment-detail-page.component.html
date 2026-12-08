@@ -175,7 +175,12 @@
                     }
                     @if (!view.candidate.trusted) {
                       <p class="flex items-center gap-1 text-xs text-warning">
-                        <app-icon name="alert-triangle" [size]="12" /> Aviso no confiable
+                        <app-icon name="alert-triangle" [size]="12" /> {{ view.candidate.trust_label || 'Aviso no confiable' }}
+                      </p>
+                    }
+                    @if (view.notice?.review?.needed) {
+                      <p class="flex items-center gap-1 text-xs text-warning">
+                        <app-icon name="alert-circle" [size]="12" /> Sin leer / revisar: {{ view.notice?.review?.reason || 'el aviso no se leyó con seguridad' }}
                       </p>
                     }
                     @if (view.candidate.ambiguous) {

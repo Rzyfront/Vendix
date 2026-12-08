@@ -297,6 +297,19 @@ describe('PaymentValidationRevertService.revert', () => {
     expect(audit.log).not.toHaveBeenCalled();
   });
 
+  it('quien anuló gana la carrera de anular pero otro cerró el registro: responde éxito, sin segundo evento', async () => {
+    const { service, prisma, state, audit, orderFlow } = build();
+    prisma.payment_validation_records.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const result = await service.revert(REF, { reason: 'error de monto' }, 'a@b.co');
+
+    expect(orderFlow.cancelPayment).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ ref: REF, order_id: 910, released_notice_id: null });
+    expect(prisma.bank_payment_notice_uses.deleteMany).not.toHaveBeenCalled();
+    expect(state.events).toEqual([]);
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
   it('un pago captured no se ofrece a revertir (cancelPayment no lo anula)', async () => {
     const { service, orderFlow } = build({
       payment: { id: 10, state: 'captured', order_id: 910, orders: { id: 910, payments: [{ id: 10, state: 'captured' }] } },
