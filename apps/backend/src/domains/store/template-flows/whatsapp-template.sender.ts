@@ -27,6 +27,9 @@ const DEDUPE_TTL_SECONDS = 24 * 60 * 60;
 /** The queue sends within minutes; a week covers retries and backoff. */
 const MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
+/** `crm_messages.origin_key` of a WhatsApp «Enviar prueba» of a notification flow. */
+export const NOTIFICATION_FLOW_TEST_ORIGIN_KEY = 'notification_flow_test';
+
 interface HeaderMedia {
   format?: string;
   s3_key?: string;
@@ -189,7 +192,8 @@ export class WhatsappTemplateSender implements TemplateSender {
       // the inbox; the customer's reply reopens it.
       create: {
         store_id: storeId,
-        customer_id: resolvedCustomerId,
+        // A test goes to the phone of the staff member asking: never tie it to a customer.
+        customer_id: request.test ? null : resolvedCustomerId,
         channel: 'whatsapp',
         contact_address: phone,
         status: 'closed',
@@ -217,6 +221,17 @@ export class WhatsappTemplateSender implements TemplateSender {
           ...(params.limited_time_offer ? { limited_time_offer: params.limited_time_offer } : {}),
         } as Prisma.InputJsonValue,
         provider: 'meta_cloud',
+        // «Enviar prueba» of a notification flow: a system message, labelled as
+        // a test, so an agent reading the thread of that number never takes it
+        // for a message to a customer.
+        ...(request.test
+          ? {
+              is_automatic: true,
+              origin: 'notification' as const,
+              origin_key: NOTIFICATION_FLOW_TEST_ORIGIN_KEY,
+              origin_name: 'Prueba de un aviso de la tienda',
+            }
+          : {}),
       },
       select: { id: true },
     });

@@ -97,7 +97,9 @@ export interface TemplateDispatchRequest {
   /**
    * «Enviar prueba» of the notification flows: the person asking gets it on
    * their own (unverified) phone. Consent rules still apply: a MARKETING
-   * template needs the explicit opt-in of that number.
+   * template needs the explicit opt-in of that number. The WhatsApp message
+   * is recorded as an automatic test (`origin_key: notification_flow_test`),
+   * never tied to a customer.
    */
   test?: boolean;
   /**

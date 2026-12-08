@@ -1,4 +1,4 @@
-import { WhatsappTemplateSender } from './whatsapp-template.sender';
+import { NOTIFICATION_FLOW_TEST_ORIGIN_KEY, WhatsappTemplateSender } from './whatsapp-template.sender';
 import { toWaTemplateComponents } from '../customers/crm/templates/whatsapp-templates';
 
 const components = toWaTemplateComponents({
@@ -132,6 +132,27 @@ describe('WhatsappTemplateSender', () => {
     });
     const utility = setup({ row: template({ category: 'UTILITY' }), consent: 'unknown' });
     expect(await utility.sender.send(request({ test: true }))).toMatchObject({ sent: true });
+  });
+
+  it('a flow test is an automatic message labelled as a test, never tied to a customer', async () => {
+    const { sender, created, prisma } = setup();
+    expect(await sender.send(request({ test: true, recipient: { phone: '3009998877' } }))).toMatchObject({
+      sent: true,
+    });
+    expect(prisma.crm_conversations.upsert.mock.calls[0][0].create).toMatchObject({ customer_id: null });
+    expect(created[0]).toMatchObject({
+      is_automatic: true,
+      origin: 'notification',
+      origin_key: NOTIFICATION_FLOW_TEST_ORIGIN_KEY,
+      origin_name: 'Prueba de un aviso de la tienda',
+    });
+
+    // A real send keeps its customer and carries no test label.
+    const real = setup();
+    await real.sender.send(request());
+    expect(real.prisma.crm_conversations.upsert.mock.calls[0][0].create).toMatchObject({ customer_id: 7 });
+    expect(real.created[0]).not.toHaveProperty('origin_key');
+    expect(real.created[0]).not.toHaveProperty('is_automatic');
   });
 
   it('skips a template that is not approved, or one Vendix cannot fill', async () => {
