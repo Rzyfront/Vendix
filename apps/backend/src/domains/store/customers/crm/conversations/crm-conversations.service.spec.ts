@@ -520,6 +520,19 @@ describe('CrmConversationsService', () => {
       expect(await ids(service, { q: 'factura de B' })).toEqual([]);
     });
 
+    it('r1 H9: no busca dentro de los correos con canal WhatsApp ni con menos de 3 caracteres', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      const searchesEmails = () =>
+        JSON.stringify(prisma.crm_conversations.findMany.mock.calls.at(-1)?.[0]?.where).includes('"subject"');
+      await service.list({ q: 'factura fe-77', channel: 'whatsapp' } as never);
+      expect(searchesEmails()).toBe(false);
+      await service.list({ q: 'fe' });
+      expect(searchesEmails()).toBe(false);
+      await service.list({ q: 'factura fe-77', channel: 'email' } as never);
+      expect(searchesEmails()).toBe(true);
+    });
+
     it('el vendedor sigue viendo solo lo asignado aunque filtre por correo', async () => {
       const { service } = withEmails();
       as('sellerA');

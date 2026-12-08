@@ -86,6 +86,9 @@ type MessageRow = Prisma.crm_messagesGetPayload<{
  * Sending never talks to a provider: it stores the row as `queued` and hands
  * its id to the `crm-outbound` queue of the messaging layer.
  */
+/** Shorter texts only search names and addresses, not inside the emails. */
+const EMAIL_SEARCH_MIN_LENGTH = 3;
+
 @Injectable()
 export class CrmConversationsService {
   private readonly logger = new Logger(CrmConversationsService.name);
@@ -419,25 +422,31 @@ export class CrmConversationsService {
     }
     const q = query.q?.trim();
     if (q) {
-      and.push({
-        OR: [
-          { contact_address: { contains: q, mode: 'insensitive' } },
-          { customer: { first_name: { contains: q, mode: 'insensitive' } } },
-          { customer: { last_name: { contains: q, mode: 'insensitive' } } },
-          {
-            messages: {
-              some: {
-                store_id: viewer.store_id,
-                channel: 'email',
-                OR: [
-                  { subject: { contains: q, mode: 'insensitive' } },
-                  { to_address: { contains: q, mode: 'insensitive' } },
-                ],
-              },
+      // Searching inside the emails scans the store's messages: only when the
+      // list can hold email conversations and the text is long enough.
+      const searchEmails =
+        (!query.channel || query.channel === 'email') &&
+        q.length >= EMAIL_SEARCH_MIN_LENGTH;
+      const anyOf: Prisma.crm_conversationsWhereInput[] = [
+        { contact_address: { contains: q, mode: 'insensitive' } },
+        { customer: { first_name: { contains: q, mode: 'insensitive' } } },
+        { customer: { last_name: { contains: q, mode: 'insensitive' } } },
+      ];
+      if (searchEmails) {
+        anyOf.push({
+          messages: {
+            some: {
+              store_id: viewer.store_id,
+              channel: 'email',
+              OR: [
+                { subject: { contains: q, mode: 'insensitive' } },
+                { to_address: { contains: q, mode: 'insensitive' } },
+              ],
             },
           },
-        ],
-      });
+        });
+      }
+      and.push({ OR: anyOf });
     }
     const email = await this.emailFilter(viewer, query);
     if (email) and.push({ messages: { some: email } });
