@@ -2106,6 +2106,11 @@ export class AIChatService {
    * libera (`AI_POOL_001`). Reemplaza los cupos viejos de mensajes por día y
    * tokens de Vex (R22). El motor vuelve a chequear en cada llamada.
    */
+  /** Same check, public: a design handshake runs it BEFORE it opens a thread (r5 NIT). */
+  async assertAiPoolAvailable(): Promise<void> {
+    await this.assertTurnAiPool();
+  }
+
   private async assertTurnAiPool(): Promise<void> {
     const storeId = RequestContextService.getContext()?.store_id;
     if (!storeId || !this.aiPool) return;

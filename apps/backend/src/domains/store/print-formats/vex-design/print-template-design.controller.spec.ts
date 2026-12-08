@@ -58,6 +58,7 @@ function build() {
       id: 901,
       metadata: { agent_key: 'vex', surface: PRINT_TEMPLATE_DESIGN_CONVERSATION_SURFACE, app_kind: KIND },
     }),
+    assertAiPoolAvailable: jest.fn().mockResolvedValue(undefined),
     createDesignStreamIntent: jest.fn().mockResolvedValue('stream-xyz'),
     sendMessageStream: jest.fn(),
   };
@@ -126,6 +127,15 @@ describe('PrintTemplateDesignController (alcance y cobro del turno)', () => {
     await expect(
       inContext(() => controller.createStreamIntent('pos_sale_ticket', intent() as any)),
     ).rejects.toMatchObject({ errorCode: 'AI_POOL_001', status: 429 });
+  });
+
+  it('r5 NIT · sin saldo de IA no se crea la conversación (no quedan hilos vacíos)', async () => {
+    const { controller, chatService } = build();
+    chatService.assertAiPoolAvailable.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001));
+    await expect(
+      inContext(() => controller.createStreamIntent('pos_sale_ticket', intent() as any)),
+    ).rejects.toMatchObject({ errorCode: 'AI_POOL_001', status: 429 });
+    expect(chatService.createConversation).not.toHaveBeenCalled();
   });
 
   it('sin el switch de plan responde el 403 del plan antes de crear hilo o cobrar', async () => {

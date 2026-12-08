@@ -111,6 +111,9 @@ export class PrintTemplateDesignController {
       }
       conversationId = dto.conversation_id;
     } else {
+      // r5 NIT · without balance no thread is opened: the stream intent would
+      // refuse the turn after leaving an empty conversation behind.
+      await this.chatService.assertAiPoolAvailable();
       const conversation = await this.chatService.createConversation(
         { agent_key: 'vex', title: 'Diseño de plantilla de impresión' },
         { surface: PRINT_TEMPLATE_DESIGN_CONVERSATION_SURFACE, app_kind: kind },
