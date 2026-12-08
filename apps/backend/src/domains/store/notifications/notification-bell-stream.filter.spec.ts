@@ -46,6 +46,12 @@ describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
     expect(isStaffBellEvent({ id: 2, type: 'order.production_status_changed' })).toBe(false);
   });
 
+  it('r11 H10: drops the KDS lifecycle (ticket.*), which has its own stream and no flow', () => {
+    for (const type of ['ticket.created', 'ticket.ready', 'ticket.cancelled']) {
+      expect(isStaffBellEvent({ type, ticket: { id: 9 }, ts: 1 })).toBe(false);
+    }
+  });
+
   it('lets the governed table notices and other real notices through', () => {
     expect(isStaffBellEvent({ id: 3, type: 'table_payment_pending' })).toBe(true);
     expect(isStaffBellEvent({ id: 4, type: 'table_payment_confirmed' })).toBe(true);
