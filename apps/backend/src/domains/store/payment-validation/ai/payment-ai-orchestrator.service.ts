@@ -469,9 +469,17 @@ export class PaymentAiOrchestratorService {
         status: 'done',
         engine_path: outcome.path,
         verdict,
-        confidence: outcome.data.confidence,
+        // H3 r3: la confianza es la del veredicto del MODELO. Si las reglas lo
+        // cambiaron, esa cifra no describe el veredicto mostrado: no se guarda.
+        confidence: verdict === outcome.data.verdict ? outcome.data.confidence : null,
         explanation,
-        result: { ...baseResult, model_verdict: outcome.data.verdict, model_reason: modelReason },
+        result: {
+          ...baseResult,
+          model_verdict: outcome.data.verdict,
+          model_confidence: outcome.data.confidence,
+          model_reason: modelReason,
+          bounded_by_rules: verdict !== outcome.data.verdict,
+        },
         error_code: fallbackReason(outcome.calls, outcome.path),
         ...trace,
       });

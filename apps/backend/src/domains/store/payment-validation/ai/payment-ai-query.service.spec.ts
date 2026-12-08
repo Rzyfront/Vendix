@@ -123,6 +123,13 @@ describe('PaymentAiQueryService.get', () => {
     expect(out.comparison).toEqual([expect.objectContaining({ field: 'amount', match: 'diff' })]);
   });
 
+  it('H3 r3: veredicto acotado por las reglas (confianza null) → sin porcentaje', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([clsRow({ verdict: 'FRAUD_SUSPECTED', confidence: null }), readRow()]);
+    const out = await t.service.get('order_payment:10');
+    expect(out.verdict).toMatchObject({ value: 'FRAUD_SUSPECTED', confidence: null });
+  });
+
   it('leído sin análisis: comparación solo con el pago y sin veredicto; solo reglas se refleja', async () => {
     const t = build();
     t.prisma.payment_ai_analyses.findMany.mockResolvedValue([readRow()]);

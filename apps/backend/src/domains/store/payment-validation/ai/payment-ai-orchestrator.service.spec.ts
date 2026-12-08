@@ -460,6 +460,18 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(t.analyses.create).not.toHaveBeenCalled();
   });
 
+  it('H3 r3: si las reglas cambian el veredicto del modelo, no se guarda su confianza', async () => {
+    const t = build();
+    t.reuse.find.mockResolvedValue({ reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] });
+    await t.service.analyzePayment('order_payment:10');
+    const cls = t.analyses.rows.find((r) => r.kind === 'classification');
+    expect(cls).toMatchObject({ verdict: 'FRAUD_SUSPECTED', confidence: null });
+    expect(cls.result).toMatchObject({ model_verdict: 'CONSISTENT', model_confidence: 0.91, bounded_by_rules: true });
+    const clean = build();
+    await clean.service.analyzePayment('order_payment:10');
+    expect(clean.analyses.rows.find((r) => r.kind === 'classification')).toMatchObject({ verdict: 'CONSISTENT', confidence: 0.91 });
+  });
+
   it('H8 r3: un análisis respondido sin tokens igual cuenta en el consumo (0 tokens)', async () => {
     const t = build();
     t.classifier.classify.mockResolvedValue({ ...clsOk(), calls: [trace({ app_key: 'payment_validation_classifier', tokens: 0 })] });

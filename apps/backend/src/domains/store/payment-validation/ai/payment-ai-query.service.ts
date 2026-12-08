@@ -36,7 +36,7 @@ export interface PaymentAiView {
   engine: { vision: 'primary' | 'fallback' | null; classifier: 'primary' | 'fallback' | 'rules_only' | null };
   receipt: ReceiptReading | null;
   comparison: AiComparisonRow[];
-  verdict: { value: AiVerdict; label: string; confidence: number; explanation: string } | null;
+  verdict: { value: AiVerdict; label: string; confidence: number | null; explanation: string } | null;
   reuse: { reused: boolean; matches: Array<{ ref: string; reason: 'same_image' | 'same_reference_amount' }> };
   can_reanalyze: boolean;
 }
@@ -176,7 +176,8 @@ export class PaymentAiQueryService {
       view.verdict = {
         value,
         label: withoutNotice ? CONSISTENT_WITHOUT_NOTICE_LABEL : AI_VERDICT_LABELS[value],
-        confidence: Number(shownCls.confidence ?? 0),
+        // H3 r3: null cuando las reglas cambiaron el veredicto del modelo (la UI oculta el porcentaje).
+        confidence: shownCls.confidence == null ? null : Number(shownCls.confidence),
         explanation: shownCls.explanation ?? '',
       };
     }
