@@ -43,10 +43,14 @@ export const EARLY_EVENT_RETRY_WINDOW_MS = 6 * 60_000;
 /**
  * r7 H13: the bulk of the events of unrecorded emails (staff, platform) are
  * deliveries. A delivery or an open only tells how far the email got, so it
- * is retried for the recorder's usual delay only; a bounce, a rejection, a
- * rendering failure or a complaint (it blocks resending, D93) keeps the full
- * window. Past this one, an early delivery under a recorder backlog leaves
- * the email «Enviado» instead of «Entregado» (D122).
+ * is retried for the recorder's usual delay only (2 min); a bounce, a
+ * rejection, a rendering failure or a complaint (it blocks resending, D93)
+ * keeps the full window (6 min). Past this one, an early delivery under a
+ * recorder backlog leaves the email «Enviado» instead of «Entregado» (D122).
+ *
+ * r8 H9 (plan D90): no SES configuration-set header or message tag is added
+ * only to recorded sends, because that would alter the outbound message and
+ * the provider contract, breaking the golden rule (S1.11).
  */
 export const EARLY_PROGRESS_EVENT_RETRY_WINDOW_MS = 2 * 60_000;
 

@@ -979,8 +979,10 @@ function urlOrigins(urls: string[]): string[] {
  * `origin + path` (r6 H2), whatever its query.
  */
 export function hasRemoteImages(html: string, allowedOrigins: string[]): boolean {
+  // Single `\s*` before an optional quote (never `\s*["']?\s*`, which
+  // backtracks quadratically on long runs of spaces after `src=`).
   const pattern =
-    /(?:\b(?:src|srcset|background)\s*=\s*["']?\s*|url\(\s*["']?)((?:https?:)?\/\/[^"'\s)>,]+)/gi;
+    /(?:\b(?:src|srcset|background)\s*=\s*(?:["']\s*)?|url\(\s*(?:["']\s*)?)((?:https?:)?\/\/[^"'\s)>,]+)/gi;
   for (const match of html.matchAll(pattern)) {
     try {
       const url = new URL(match[1].startsWith('//') ? `https:${match[1]}` : match[1]);

@@ -332,6 +332,7 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       ).rejects.toBe(boom);
       await expect(
         service.sendWelcomeEmail('c@x.co', 'Ana', {
+          userType: 'customer',
           outbound_log: { ...ctx, origin_key: 'account_welcome' },
         }),
       ).rejects.toBe(boom);

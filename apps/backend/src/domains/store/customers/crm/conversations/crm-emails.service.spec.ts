@@ -1126,7 +1126,8 @@ describe('rewriteInlineImages / stripActiveContent / removeOpenTrackingPixel', (
   });
 
   it('procesa 1 MB de etiquetas sin cerrar en menos de 200 ms (r8 H1)', () => {
-    // Closed tags of unclosed blocks, then tags that never close.
+    // Closed tags of unclosed blocks, then tags that never close, plus a
+    // long run of spaces after `src=` (`hasRemoteImages`).
     const hostile = [
       '<script>'.repeat(30_000),
       '<iframe>'.repeat(20_000),
@@ -1136,10 +1137,12 @@ describe('rewriteInlineImages / stripActiveContent / removeOpenTrackingPixel', (
       '<script '.repeat(20_000),
       '<img '.repeat(20_000),
     ].join('');
+    const spaces = `src=${' '.repeat(500_000)}x`;
     expect(hostile.length).toBeGreaterThan(1_000_000);
     const started = Date.now();
     stripActiveContent(removeOpenTrackingPixel(hostile));
     stripActiveContent(removeOpenTrackingPixel(`${hostile}>`));
+    expect(hasRemoteImages(spaces, [])).toBe(false);
     expect(Date.now() - started).toBeLessThan(200);
   });
 });
