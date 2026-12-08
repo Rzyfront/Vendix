@@ -39,7 +39,7 @@ import {
  * Whether `held` opens a non-public tool: its own `permissionCheck` when it
  * declares one, otherwise every listed permission (the default rule).
  */
-function holdsToolPermissions(tool: RegisteredTool, held: readonly string[]): boolean {
+export function holdsToolPermissions(tool: RegisteredTool, held: readonly string[]): boolean {
   if (tool.permissionCheck) return tool.permissionCheck(held);
   return (tool.requiredPermissions ?? []).every((p) => held.includes(p));
 }

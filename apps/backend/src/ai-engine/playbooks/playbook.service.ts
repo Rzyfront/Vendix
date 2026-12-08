@@ -2,7 +2,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { KnowledgeSearchService } from '../embeddings/knowledge-search.service';
 import { RequestContextService } from '../../common/context/request-context.service';
 import type { AIToolDefinition } from '../interfaces/ai-provider.interface';
-import { AIToolRegistry } from '../tools/ai-tool-registry';
+import { AIToolRegistry, holdsToolPermissions } from '../tools/ai-tool-registry';
 import { ApiCatalogService } from '../tools/bridge/api-catalog.service';
 import {
   catalogHash,
@@ -618,9 +618,7 @@ export class PlaybookService {
     return (
       state.allowed.has(canonical) &&
       !!tool &&
-      (tool.requiredPermissions ?? []).every((permission) =>
-        permissions.includes(permission),
-      )
+      holdsToolPermissions(tool, permissions)
     );
   }
 
