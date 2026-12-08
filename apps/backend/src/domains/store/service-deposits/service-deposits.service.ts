@@ -900,6 +900,8 @@ export class ServiceDepositsService {
     if (input.method !== 'bank_transfer') return null;
     const store = await tx.stores.findUnique({ where: { id: input.store_id }, select: { organization_id: true } });
     if (!store) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_013);
+    // Replay of money already received: the original account is kept as is (it may have been deactivated since).
+    if (input.skip_bank_account_check && input.bank_account_id != null) return input.bank_account_id;
     if (input.bank_account_id == null) {
       if (input.skip_bank_account_check) return null;
       const available = await tx.bank_accounts.count({

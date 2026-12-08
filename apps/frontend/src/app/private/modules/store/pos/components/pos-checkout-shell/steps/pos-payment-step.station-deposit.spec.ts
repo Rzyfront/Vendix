@@ -85,8 +85,9 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     else localStorage.setItem('pos_register_id', originalRegister);
   });
 
-  it('free service without a customer: asks to identify one and sends nothing', () => {
+  it('free service in an anonymous sale: asks to identify a customer and sends nothing', () => {
     const { step, charge, toastService } = makeStep([freeLine], null);
+    step.isAnonymous = () => true;
     step.onCollectorSubmit(cash);
     expect(toastService.info).toHaveBeenCalledWith(jasmine.stringContaining('cliente identificado'));
     expect(step.requestCustomer.emit).toHaveBeenCalled();
@@ -101,6 +102,23 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     expect(step.depositModalAmount()).toBe(20000);
     expect(step.depositModalSubtitle()).toContain('Rampa 1');
     expect(charge).not.toHaveBeenCalled();
+  });
+
+  it('outside business hours the sale is refused before the deposit is asked (no money taken)', () => {
+    const { step, charge, toastService } = makeStep([freeLine]);
+    step.isWithinBusinessHours = () => false;
+    step.onCollectorSubmit(cash);
+    expect(toastService.show).toHaveBeenCalledWith(jasmine.objectContaining({ title: 'Fuera del horario de atención' }));
+    expect(step.depositModalOpen()).toBeFalse();
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it('credit sale: the deposit is asked before the credit plan is created', () => {
+    const { step } = makeStep([freeLine]);
+    step.runCreditSale = jasmine.createSpy('runCreditSale');
+    step.onCollectorSubmit({ mode: 'credito', method: { id: '1', type: 'cash' }, credit: null } as any);
+    expect(step.depositModalOpen()).toBeTrue();
+    expect(step.runCreditSale).not.toHaveBeenCalled();
   });
 
   it('closing the modal without a deposit sends nothing and explains why', () => {

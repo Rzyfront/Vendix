@@ -842,9 +842,10 @@ export class RefundFlowService {
       );
     }
 
-    // QUI-1194: the deposit advance of a booking or an attention is returned from there (the deposit ledger still
-    // holds it); refunding it as an order payment would return the money twice.
-    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? [], { includeRecognized: true });
+    // QUI-1194: a LIVE deposit advance (no `applied` row yet) is returned from the reservation/attention (the deposit
+    // ledger still holds it); refunding it as an order payment would return the money twice. A recognized advance is
+    // a settled payment of the sale and is refunded like any other (only voiding it from Órdenes stays blocked).
+    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? []);
 
     // Release-853 (paso 7): el preview usa el MISMO techo que la creación
     // (`include_pending_states: true`) — un `max_refundable` calculado con
@@ -901,9 +902,10 @@ export class RefundFlowService {
       );
     }
 
-    // QUI-1194: the deposit advance of a booking or an attention is returned from there (the deposit ledger still
-    // holds it); refunding it as an order payment would return the money twice.
-    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? [], { includeRecognized: true });
+    // QUI-1194: a LIVE deposit advance (no `applied` row yet) is returned from the reservation/attention (the deposit
+    // ledger still holds it); refunding it as an order payment would return the money twice. A recognized advance is
+    // a settled payment of the sale and is refunded like any other (only voiding it from Órdenes stays blocked).
+    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? []);
 
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.

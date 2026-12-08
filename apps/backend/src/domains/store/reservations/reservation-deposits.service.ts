@@ -1069,6 +1069,7 @@ export class ReservationDepositsService {
           amount: leg.cents / 100,
           method: leg.methodType ?? 'bank_transfer',
           store_payment_method_id: leg.storePaymentMethodId,
+          bank_account_id: leg.bankAccountId ?? null,
           // The money already came in on the booking order: there is no account to choose again.
           skip_bank_account_check: true,
           request_id: `cancel-prepay:${bookingId}:received:${leg.paymentId}`,
@@ -1320,6 +1321,7 @@ export class ReservationDepositsService {
           amount: leg.cents / 100,
           method: leg.methodType ?? 'bank_transfer',
           store_payment_method_id: leg.storePaymentMethodId,
+          bank_account_id: leg.bankAccountId ?? null,
           skip_bank_account_check: true,
           request_id: `cancel-prepay:${booking.id}:received:${leg.paymentId}`,
           user_id: userId,

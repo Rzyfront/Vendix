@@ -887,7 +887,7 @@ describe('ReservationDepositsService', () => {
     it('B4: piernas mixtas entran una por una con su medio y su monto; la pierna de saldo a favor no vuelve a entrar', async () => {
       const legs = [
         { paymentId: 501, cents: 5000000, methodType: 'cash', storePaymentMethodId: 3 },
-        { paymentId: 502, cents: 2500000, methodType: 'bank_transfer', storePaymentMethodId: 4 },
+        { paymentId: 502, cents: 2500000, methodType: 'bank_transfer', storePaymentMethodId: 4, bankAccountId: 8 },
         { paymentId: 503, cents: 1000000, methodType: 'wallet', storePaymentMethodId: 5 },
       ];
       const { service, orderFlow, deposits } = build({ booking: confirmedBooking, received: { ...paid, receivedCents: 8500000, legs } });
@@ -898,7 +898,7 @@ describe('ReservationDepositsService', () => {
         amount: 50000, method: 'cash', store_payment_method_id: 3, request_id: 'cancel-prepay:77:received:501',
       }));
       expect(deposits.receiveInTx).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
-        amount: 25000, method: 'bank_transfer', store_payment_method_id: 4, request_id: 'cancel-prepay:77:received:502',
+        amount: 25000, method: 'bank_transfer', store_payment_method_id: 4, bank_account_id: 8, skip_bank_account_check: true, request_id: 'cancel-prepay:77:received:502',
       }));
       expect(deposits.releaseInTx).toHaveBeenCalled();
     });

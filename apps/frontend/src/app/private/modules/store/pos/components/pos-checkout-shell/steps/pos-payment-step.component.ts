@@ -1095,11 +1095,10 @@ export class PosPaymentStepComponent implements OnInit {
       return;
     }
 
-    // QUI-1193: a station that asks a deposit to reserve it.
-    if (this.gateStationDeposit(submit)) return;
-
     // Credito plan creation.
     if (submit.mode === 'credito') {
+      // QUI-1193: a station that asks a deposit to reserve it.
+      if (this.gateStationDeposit(submit)) return;
       this.runCreditSale(submit.credit ?? null);
       return;
     }
@@ -1154,6 +1153,10 @@ export class PosPaymentStepComponent implements OnInit {
       });
       return;
     }
+
+    // QUI-1193: the station deposit is collected last, after the customer, register and business-hours
+    // checks, so the cashier never takes the money for a sale that is refused right after.
+    if (this.gateStationDeposit(submit)) return;
 
     this.processing.set(true);
 

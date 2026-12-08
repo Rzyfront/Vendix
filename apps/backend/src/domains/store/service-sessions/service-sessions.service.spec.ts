@@ -2617,6 +2617,54 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(found.deposit.remaining_for_consumption).toBe(result.leftover.amount);
     });
 
+    describe('QUI-1189 (P2-1): liquidar una reserva con alquiler con precio en modo «recargar»', () => {
+      const dto = { request_id: 'settle-1' } as any;
+      const bookingSession = (over: Record<string, unknown> = {}) => ({
+        id: 30, status: 'open', order_id: 200, booking_id: 7, rental_order_id: null, station_id: 3, opened_at: new Date(Date.now() - 3_600_000),
+        deposit_policy: 'required', deposit_required_amount: null, deposit_exhausted_policy: 'recharge', leftover_policy: 'refund_or_credit', settled_at: null, ...over,
+      });
+      const wire = (settleOrder: any, receivedAmount: number) => {
+        const state = { ...balance(receivedAmount) };
+        deposits.balanceOfInTx.mockImplementation(() => Promise.resolve({ ...state }));
+        deposits.applyToOrderInTx.mockImplementation(async () => {
+          const amount = Math.min(state.balance, Number(settleOrder.grand_total) - Number(settleOrder.total_paid));
+          settleOrder.total_paid += amount; state.applied += amount; state.balance -= amount;
+          return { applied: amount > 0, amount, payment_id: 1, deposit_id: 2, payment_received: { payment_id: 1, amount }, payments_received: amount > 0 ? [{ payment_id: 1, amount }] : [] };
+        });
+      };
+      beforeEach(() => {
+        jest.spyOn(service, 'findOne').mockResolvedValue({ deposit: { balance: 0 } } as any);
+        jest.spyOn(service as any, 'emitDepositPaymentReceived').mockResolvedValue(undefined);
+      });
+
+      it('orden de la reserva como cuenta: alquiler $400.000 prepagado + recarga $100.000 + consumo $80.000 aplica solo $80.000 del libro, una vez, y acredita el sobrante de $20.000', async () => {
+        prisma.service_sessions.findFirst.mockResolvedValue(bookingSession());
+        const { tx, items, order } = buildOrderTx([
+          { name: 'Alquiler Sala 1', gross: 400000, kind: 'rental' },
+          { name: 'Cerveza', gross: 80000 },
+        ], { state: 'processing' });
+        order.total_paid = 400000; // the booking prepayment, not in the deposit ledger
+        wire(order, 100000);
+        const result: any = await service.settle(30, dto);
+        expect(deposits.applyToOrderInTx).toHaveBeenCalledTimes(1);
+        expect(deposits.applyToOrderInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ order_id: 200, booking_id: 7, session_id: 30 }));
+        expect(order.total_paid).toBe(480000); // 400.000 prepayment + 80.000 applied: no double counting
+        expect(items.some((i) => i.service_line_kind === 'reservation_fee')).toBe(false);
+        expect(deposits.releaseInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ session_id: 30, booking_id: 7, request_id: 'settle-1:release' }));
+        expect(result).toMatchObject({ invoice_total: 480000, fee: 0, applied: 80000, remaining_to_collect: 0, leftover: { amount: 20000, action: 'credit' } });
+      });
+
+      it('orden de alquiler aparte: la cuenta de consumo solo aplica lo consumido ($80.000) y el prepago del alquiler no entra', async () => {
+        prisma.service_sessions.findFirst.mockResolvedValue(bookingSession({ rental_order_id: 300 }));
+        const { tx, order } = buildOrderTx([{ name: 'Cerveza', gross: 80000 }], { state: 'processing' });
+        wire(order, 100000);
+        const result: any = await service.settle(30, dto);
+        expect(deposits.applyToOrderInTx).toHaveBeenCalledTimes(1);
+        expect(deposits.applyToOrderInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ order_id: 200, session_id: 30 }));
+        expect(result).toMatchObject({ invoice_total: 80000, applied: 80000, remaining_to_collect: 0, leftover: { amount: 20000, action: 'credit' } });
+      });
+    });
+
     it('una atención ya liquidada no deja nada disponible para consumir', async () => {
       const settledAt = new Date('2026-11-05T03:00:00Z');
       prisma.service_sessions.findFirst.mockResolvedValue({ ...base, deposit_policy: 'required', deposit_required_amount: 400000, deposit_exhausted_policy: 'overflow', leftover_policy: 'minimum_spend', settled_at: settledAt });
@@ -3162,6 +3210,11 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
           expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ deposit_policy: 'required', deposit_exhausted_policy: 'recharge', leftover_policy: 'refund_or_credit' });
           const caps = budgetsOf();
           expect(Number(caps[caps.length - 1].amount)).toBe(200000);
+        });
+
+        it('P3-2: la sesión de una reserva con precio no guarda «Requerido» (lo cubrió la regla del prepago del alquiler)', async () => {
+          await openRecharge(RECHARGE_STATION);
+          expect(sessionCreate.mock.calls[0][0].data).toHaveProperty('deposit_required_amount', null);
         });
 
         it('regresión: con «cobrar la diferencia al final» la sesión sigue sin reglas ni tope', async () => {

@@ -289,13 +289,21 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       });
     });
 
-    it('un anticipo ya reconocido (fila applied) tampoco se devuelve desde Órdenes', async () => {
+    it('un anticipo ya reconocido (fila applied) es un pago liquidado de la venta y SÍ se devuelve desde Órdenes', async () => {
       mockPrisma.orders.findFirst.mockResolvedValue(order([{ id: 5, state: 'succeeded', transaction_id: 'SVC-12-ADVANCE-2' }]));
       mockPrisma.service_deposits.findMany.mockResolvedValue([{ payment_id: 5 }]);
+      mockCalculationService.calculate.mockResolvedValue({ items: [], total_refund: 0 });
+      await service.previewRefund(1, { items: [], include_shipping: false } as any);
+      expect(mockCalculationService.calculate).toHaveBeenCalled();
+    });
+
+    it('un anticipo vivo sigue bloqueando la devolución aunque otro anticipo ya esté reconocido', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue(order([
+        { id: 5, state: 'succeeded', transaction_id: 'SVC-12-ADVANCE-1' },
+        { id: 6, state: 'succeeded', transaction_id: 'SVC-12-ADVANCE-2' },
+      ]));
+      mockPrisma.service_deposits.findMany.mockResolvedValue([{ payment_id: 5 }]);
       await expect(service.previewRefund(1, { items: [], include_shipping: false } as any)).rejects.toMatchObject({
-        response: expect.objectContaining({ error_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001' }),
-      });
-      await expect(service.createRefund(1, { items: [], include_shipping: false, refund_method: 'original_payment', reason: 'x' } as any)).rejects.toMatchObject({
         response: expect.objectContaining({ error_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001' }),
       });
       expect(mockCalculationService.calculate).not.toHaveBeenCalled();

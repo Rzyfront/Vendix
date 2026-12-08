@@ -612,7 +612,8 @@ export class ServiceSessionsService {
           ...(station.deposit_policy && (!chargesRental || station.deposit_exhausted_policy === 'recharge')
             ? {
                 deposit_policy: station.deposit_policy,
-                deposit_required_amount: requiredDepositCents > 0 ? centsToAmount(requiredDepositCents) : (station.deposit_amount ?? null),
+                // A priced booking already satisfied the requirement with its rental prepayment rule: no «Requerido» amount.
+                deposit_required_amount: chargesRental ? null : requiredDepositCents > 0 ? centsToAmount(requiredDepositCents) : (station.deposit_amount ?? null),
                 deposit_exhausted_policy: station.deposit_exhausted_policy,
                 leftover_policy: station.leftover_policy,
               }

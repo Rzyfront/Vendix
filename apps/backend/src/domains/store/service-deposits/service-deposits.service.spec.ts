@@ -867,6 +867,13 @@ describe('ServiceDepositsService · QUI-1195 bank account of a transfer deposit'
     expect(rows[0].bank_account_id).toBeNull();
   });
 
+  it('P3-1: a replay (skip_bank_account_check) that carries the original account keeps it on the deposit and its advance payment, even when the account is no longer available', async () => {
+    const { service, tx, rows, payments } = buildOnOrder();
+    await receiveOnOrder(service, tx, { method: 'bank_transfer', store_payment_method_id: 6, bank_account_id: 8, skip_bank_account_check: true });
+    expect(rows[0].bank_account_id).toBe(8);
+    expect(payments[0]).toMatchObject({ bank_account_id: 8 });
+  });
+
   it('a booking deposit with attach_to_order=false stays in the ledger and is not a payment of the sale order', async () => {
     const { service, tx, rows, payments } = buildOnOrder();
     tx.bookings.findFirst.mockResolvedValue({ order_id: 500 });
