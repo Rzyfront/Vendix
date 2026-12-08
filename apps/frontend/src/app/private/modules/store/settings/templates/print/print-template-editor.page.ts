@@ -43,6 +43,7 @@ import { PrintColumnsEditorComponent } from '../../print-formats/components/prin
 import { PrintPropertiesPanelComponent } from '../../print-formats/components/print-properties-panel/print-properties-panel.component';
 import { PrintLibraryModalComponent } from '../../print-formats/components/print-library-modal/print-library-modal.component';
 import { PrintAnnexModalComponent } from '../../print-formats/components/print-annex-modal/print-annex-modal.component';
+import { TemplateEditTabsComponent, type TemplateEditTab } from '../shared/template-edit-tabs.component';
 import {
   TemplateEditorLayoutComponent,
   type TemplateEditorMobileView,
@@ -81,7 +82,7 @@ type EditorTarget =
   | { kind: 'template'; id: number }
   | { kind: 'invalid' };
 
-const EDIT_TABS: ReadonlyArray<{ id: EditTab; label: string; icon: string }> = [
+const EDIT_TABS: ReadonlyArray<TemplateEditTab<EditTab>> = [
   { id: 'blocks', label: 'Bloques', icon: 'layout-list' },
   { id: 'columns', label: 'Columnas', icon: 'columns' },
   { id: 'design', label: 'Diseño', icon: 'sliders' },
@@ -113,6 +114,7 @@ const BACK_ROUTE = templatesUrl('print');
   imports: [
     ButtonComponent,
     IconComponent,
+    TemplateEditTabsComponent,
     PrintAnnexModalComponent,
     PrintColumnsEditorComponent,
     PrintLibraryModalComponent,
@@ -210,49 +212,34 @@ const BACK_ROUTE = templatesUrl('print');
           </div>
         }
 
-        <div class="flex flex-col overflow-hidden rounded-2xl border border-border bg-surface">
-          <div class="flex gap-1 overflow-x-auto border-b border-border bg-surface-secondary p-1" role="tablist" aria-label="Qué editar">
-            @for (tab of editTabs; track tab.id) {
-              <button
-                type="button"
-                role="tab"
-                class="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors"
-                [class.bg-surface]="editTab() === tab.id"
-                [class.text-primary]="editTab() === tab.id"
-                [class.shadow-sm]="editTab() === tab.id"
-                [class.text-text-secondary]="editTab() !== tab.id"
-                [attr.aria-selected]="editTab() === tab.id"
-                [attr.data-testid]="'print-editor-tab-' + tab.id"
-                (click)="editTab.set(tab.id)"
-              >
-                <app-icon [name]="tab.icon" [size]="14" />
-                {{ tab.label }}
-              </button>
-            }
-          </div>
-          <div class="p-3 md:p-4" role="tabpanel">
-            @if (facade.draftDefinition(); as draft) {
-              @switch (editTab()) {
-                @case ('blocks') {
-                  <app-print-sections-editor />
-                }
-                @case ('columns') {
-                  <app-print-columns-editor />
-                }
-                @case ('design') {
-                  <app-print-properties-panel
-                    [definition]="draft"
-                    [formatType]="facade.editorFormatType()"
-                    [availableTokens]="availableTokens()"
-                    [selectedRegion]="selectedRegion()"
-                    (definitionChanged)="onDefinitionChanged($event)"
-                    (unselectRequested)="facade.selectElement(null)"
-                  />
-                }
+        <app-template-edit-tabs
+          panelClass="p-3 md:p-4"
+          testIdPrefix="print-editor-tab-"
+          [tabs]="editTabs"
+          [active]="editTab()"
+          (selected)="editTab.set($event)"
+        >
+          @if (facade.draftDefinition(); as draft) {
+            @switch (editTab()) {
+              @case ('blocks') {
+                <app-print-sections-editor />
+              }
+              @case ('columns') {
+                <app-print-columns-editor />
+              }
+              @case ('design') {
+                <app-print-properties-panel
+                  [definition]="draft"
+                  [formatType]="facade.editorFormatType()"
+                  [availableTokens]="availableTokens()"
+                  [selectedRegion]="selectedRegion()"
+                  (definitionChanged)="onDefinitionChanged($event)"
+                  (unselectRequested)="facade.selectElement(null)"
+                />
               }
             }
-          </div>
-        </div>
+          }
+        </app-template-edit-tabs>
       </div>
 
       <div templateEditorPreview>

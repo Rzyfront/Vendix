@@ -269,6 +269,17 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     expect(cardRefs().length).toBe(5);
   });
 
+  it('P15 · sin formatos muestra el estado vacío con «Actualizar», que vuelve a pedir el listado', async () => {
+    await setup(of({ channels: ['print'], print: { formats: [], templates: [] } }));
+    expect(text()).toContain('Aún no hay formatos de impresión');
+    expect(fixture.nativeElement.querySelector('[data-testid="template-cards-skeleton"]')).toBeNull();
+    api.list.and.returnValue(of(RESPONSE) as never);
+    clickButton('Actualizar');
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(2);
+    expect(cardRefs().length).toBe(5);
+  });
+
   it('un error de carga se muestra con «Reintentar» y vuelve a pedir el listado', async () => {
     await setup(throwError(() => ({ status: 500, error: { message: 'Falló el servidor' } })));
     expect(text()).toContain('No pudimos cargar las plantillas de impresión');

@@ -230,8 +230,10 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
   });
 
   describe('shell del módulo', () => {
+    const shellData = () => TEMPLATES_ROUTES.find((route) => route.component === ModuleTabsShellComponent)!.data!;
+
     function render(): ModuleTabsShellComponent {
-      const data = TEMPLATES_ROUTES.find((route) => route.component === ModuleTabsShellComponent)!.data!;
+      const data = shellData();
       TestBed.configureTestingModule({
         imports: [ModuleTabsShellComponent],
         providers: [
@@ -258,6 +260,38 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       expect(shell.icon()).toBe('file-text');
       expect(shell.backRoute()).toBe('/admin/settings');
       expect(shell.tabs().map((tab) => tab.label)).toEqual(['Formatos de impresión', 'Correo', 'WhatsApp']);
+    });
+
+    it('P15 · el encabezado queda fijo al hacer scroll y pinta las pestañas en orden con su icono', async () => {
+      owner = true;
+      TestBed.configureTestingModule({
+        imports: [ModuleTabsShellComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          provideRouter([{ path: '**', component: BlankPage }]),
+          { provide: ActivatedRoute, useValue: { data: of(shellData()), snapshot: { data: shellData() } } },
+          { provide: AuthFacade, useValue: authStub() },
+          { provide: MenuFilterService, useValue: menuFilterStub() },
+        ],
+      });
+      const fixture = TestBed.createComponent(ModuleTabsShellComponent);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const root = fixture.nativeElement as HTMLElement;
+      const header = root.querySelector('app-sticky-header') as HTMLElement;
+      expect(getComputedStyle(header).position).toBe('sticky');
+      expect(getComputedStyle(header).top).toBe('0px');
+
+      const tabs = Array.from(header.querySelectorAll('[role="tablist"] [role="tab"]'));
+      // Wide screens show the full label; a phone, the short one when the tab has it.
+      const label = (tab: Element, wide: boolean) =>
+        (tab.querySelector(wide ? '.sm\\:inline' : '.sm\\:hidden') ?? tab).textContent!.trim();
+      expect(tabs.map((tab) => label(tab, true))).toEqual(['Formatos de impresión', 'Correo', 'WhatsApp']);
+      expect(tabs.map((tab) => label(tab, false))).toEqual(['Impresión', 'Correo', 'WhatsApp']);
+      expect(tabs.every((tab) => tab.querySelector('app-icon') !== null)).toBeTrue();
+      expect(header.querySelector('[role="tablist"]')!.getAttribute('aria-label')).toBe('Secciones del módulo');
     });
 
     it('solo muestra las pestañas que el rol puede abrir', () => {

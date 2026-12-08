@@ -43,6 +43,7 @@ import {
 } from '../../../apps/page-builder/vex-design-chat-panel.component';
 import type { EmailTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
 import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
+import { TemplateEditTabsComponent, type TemplateEditTab } from '../shared/template-edit-tabs.component';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession, type TemplateVexLoadReason } from '../shared/template-vex-session';
 import {
@@ -117,6 +118,7 @@ const INPUT_CLASS =
     ButtonComponent,
     EmailDesignerComponent,
     IconComponent,
+    TemplateEditTabsComponent,
     TemplateEditorLayoutComponent,
     TemplateHistoryDrawerComponent,
     TemplateSampleDataPickerComponent,
@@ -271,62 +273,46 @@ const INPUT_CLASS =
             </div>
           }
 
-          <div class="flex flex-col overflow-hidden rounded-2xl border border-border bg-surface">
-            <div class="flex gap-1 overflow-x-auto border-b border-border bg-surface-secondary p-1" role="tablist" aria-label="Qué editar">
-              @for (tab of editTabs(); track tab.id) {
-                <button
-                  type="button"
-                  role="tab"
-                  class="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors"
-                  [class.bg-surface]="editView() === tab.id"
-                  [class.text-primary]="editView() === tab.id"
-                  [class.shadow-sm]="editView() === tab.id"
-                  [class.text-text-secondary]="editView() !== tab.id"
-                  [attr.aria-selected]="editView() === tab.id"
-                  [attr.data-testid]="'email-editor-tab-' + tab.id"
-                  (click)="setEditView(tab.id)"
-                >
-                  <app-icon [name]="tab.icon" [size]="14" />
-                  {{ tab.label }}
-                </button>
-              }
-            </div>
-            <div role="tabpanel">
+          <app-template-edit-tabs
+            testIdPrefix="email-editor-tab-"
+            [tabs]="editTabs()"
+            [active]="editView()"
+            (selected)="setEditView($event)"
+          >
+            @if (hasDesign()) {
+              <!-- Stays mounted on the Código HTML tab, so GrapesJS keeps its state. -->
+              <div
+                class="h-[70vh] min-h-[480px] w-full"
+                [class.hidden]="editView() !== 'design'"
+                data-testid="email-editor-designer"
+                (pointerdown)="targetDesigner()"
+              >
+                <app-email-designer
+                  [mjml]="initialMjml()"
+                  (changed)="onDesignChanged($event)"
+                  (compiled)="onDesignCompiled($event)"
+                />
+              </div>
+            }
+            @if (editView() === 'code') {
+              <textarea
+                appTemplateVariableTarget
+                class="h-[60vh] min-h-[420px] w-full resize-none bg-surface p-3 font-mono text-xs leading-5 text-text-primary outline-none"
+                spellcheck="false"
+                aria-label="Código HTML del correo"
+                data-testid="email-editor-code"
+                [readOnly]="hasDesign() || !canManage()"
+                [value]="html()"
+                (input)="onCode($any($event.target).value)"
+              ></textarea>
               @if (hasDesign()) {
-                <!-- Stays mounted on the Código HTML tab, so GrapesJS keeps its state. -->
-                <div
-                  class="h-[70vh] min-h-[480px] w-full"
-                  [class.hidden]="editView() !== 'design'"
-                  data-testid="email-editor-designer"
-                  (pointerdown)="targetDesigner()"
-                >
-                  <app-email-designer
-                    [mjml]="initialMjml()"
-                    (changed)="onDesignChanged($event)"
-                    (compiled)="onDesignCompiled($event)"
-                  />
-                </div>
+                <p class="border-t border-border px-3 py-2 text-xs text-text-secondary">
+                  Este es el HTML que se envía, generado desde tu diseño. Para
+                  cambiarlo, edita el diseño visual.
+                </p>
               }
-              @if (editView() === 'code') {
-                <textarea
-                  appTemplateVariableTarget
-                  class="h-[60vh] min-h-[420px] w-full resize-none bg-surface p-3 font-mono text-xs leading-5 text-text-primary outline-none"
-                  spellcheck="false"
-                  aria-label="Código HTML del correo"
-                  data-testid="email-editor-code"
-                  [readOnly]="hasDesign() || !canManage()"
-                  [value]="html()"
-                  (input)="onCode($any($event.target).value)"
-                ></textarea>
-                @if (hasDesign()) {
-                  <p class="border-t border-border px-3 py-2 text-xs text-text-secondary">
-                    Este es el HTML que se envía, generado desde tu diseño. Para
-                    cambiarlo, edita el diseño visual.
-                  </p>
-                }
-              }
-            </div>
-          </div>
+            }
+          </app-template-edit-tabs>
         }
       </div>
 
@@ -527,7 +513,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     return this.isActive() ? { text: 'Activa', color: 'green' } : { text: 'Inactiva', color: 'gray' };
   });
 
-  protected readonly editTabs = computed<ReadonlyArray<{ id: EditView; label: string; icon: string }>>(() => [
+  protected readonly editTabs = computed<ReadonlyArray<TemplateEditTab<EditView>>>(() => [
     ...(this.hasDesign() ? [{ id: 'design' as const, label: 'Diseño', icon: 'layout-template' }] : []),
     { id: 'code', label: 'Código HTML', icon: 'code' },
   ]);
