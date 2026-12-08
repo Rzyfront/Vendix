@@ -3,7 +3,7 @@
 jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
 
 import { RequestContextService } from '@common/context/request-context.service';
-import { EMAIL_BASE_TEMPLATES } from '../../../../../../frontend/src/app/private/modules/store/marketing/email-templates/utils/email-base-templates';
+import { EMAIL_BASE_TEMPLATES } from '../../../../../../frontend/src/app/private/modules/store/settings/templates/email/lib/utils/email-base-templates';
 import { buildSampleEmailTemplateData } from '../../../../email/services/email-template-variables';
 import { EmailTemplateLibraryService } from './email-template-library.service';
 
@@ -25,7 +25,7 @@ describe('Cada plantilla de partida de correo: crear, editar, guardar, previsual
   let rows: Map<number, Record<string, unknown>>;
   let prisma: { email_templates: Record<string, jest.Mock>; template_assignments: { groupBy: jest.Mock } };
   let email: { sendEmail: jest.Mock };
-  let versions: { record: jest.Mock; captureOriginal: jest.Mock };
+  let versions: { record: jest.Mock; captureOriginal: jest.Mock; forget: jest.Mock };
   let service: EmailTemplateLibraryService;
 
   beforeEach(() => {
