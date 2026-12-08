@@ -388,9 +388,11 @@ export class WhatsappTemplatesListPage {
     inject(DestroyRef).onDestroy(() => this.shellActions.clear());
 
     // Poll Meta every minute while a template is under review; the effect
-    // re-runs only when «has pending» flips and its cleanup stops the timer.
+    // re-runs only when «has pending» or the manage permission flips and its
+    // cleanup stops the timer. Syncing is a manage action (QUI-1199 H29): a
+    // user who can only read never calls it.
     effect((onCleanup) => {
-      if (!this.hasPending()) return;
+      if (!this.hasPending() || !this.canManage()) return;
       const timer = setInterval(() => void this.refreshPending(), SYNC_INTERVAL_MS);
       onCleanup(() => clearInterval(timer));
     });

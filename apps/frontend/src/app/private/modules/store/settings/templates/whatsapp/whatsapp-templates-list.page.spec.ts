@@ -74,7 +74,16 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
   let permissions: string[];
   let navigate: jasmine.Spy;
 
+  /** Callbacks the page registered with `setInterval` for its Meta polling. */
+  let pollTicks: Array<() => void>;
+
   async function setup(listResult: unknown = of(RESPONSE)) {
+    pollTicks = [];
+    spyOn(window, 'setInterval').and.callFake(((fn: () => void, delay?: number) => {
+      if (delay === 60_000) pollTicks.push(fn);
+      return 1;
+    }) as never);
+    spyOn(window, 'clearInterval');
     api = jasmine.createSpyObj<TemplatesApiService>('TemplatesApiService', [
       'list',
       'usage',
@@ -354,5 +363,29 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     expect(fixture.nativeElement.querySelector('[aria-label="Editar: borrador_nuevo"]')).toBeNull();
     expect(menuIds('11')).toEqual(['preview']);
     expect(TestBed.inject(ModuleShellActionsService).buttons()).toEqual([]);
+  });
+
+  /** The listing with one template under review at Meta, which is what starts the polling. */
+  const withPending = (): TemplatesListResponse => ({
+    ...RESPONSE,
+    whatsapp: [...(RESPONSE.whatsapp ?? []), waRow({ id: 12, ref: '12', name: 'en_revision', status: 'PENDING' })],
+  });
+
+  // QUI-1199 (H29): the polling that asks Meta for new states is a manage action.
+  it('H29 · con plantillas en revisión, quien gestiona consulta a Meta cada minuto', async () => {
+    permissions = ['store:templates:read', 'store:templates:manage'];
+    await setup(of(withPending()));
+    expect(pollTicks.length).toBe(1);
+    whatsapp.sync.calls.reset();
+    pollTicks[0]();
+    await settle();
+    expect(whatsapp.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it('H29 · quien solo puede ver no sondea ni consulta a Meta', async () => {
+    permissions = ['store:templates:read'];
+    await setup(of(withPending()));
+    expect(pollTicks).toEqual([]);
+    expect(whatsapp.sync).not.toHaveBeenCalled();
   });
 });
