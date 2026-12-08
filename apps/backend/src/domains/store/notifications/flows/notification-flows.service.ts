@@ -517,7 +517,8 @@ export class NotificationFlowsService {
       }
     }
     const bindings = waTemplateBindingsWithSlots(template.variable_bindings, dto.variables);
-    if (this.whatsappOn(flow, state) && !waTemplateFlowVariablesComplete(flow, template.components, bindings)) {
+    // «No se puede guardar con variables sin asignar» (§4.3), with WhatsApp on or off.
+    if (!waTemplateFlowVariablesComplete(flow, template.components, bindings)) {
       throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED);
     }
     const broken = this.flowsLosingVariables(flow, dto.template_id, template, bindings, state);

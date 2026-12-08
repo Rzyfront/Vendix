@@ -167,20 +167,18 @@ export function whatsappEnableBlocker(
 
 /**
  * Why «Guardar variables» is not allowed with the current choice, or `null`.
- * While WhatsApp of the notice is on, every variable needs data of the
- * notice: «No se puede guardar con variables sin asignar». With
- * WhatsApp off a partial assignment can be saved and finished later.
+ * «No se puede guardar con variables sin asignar» (ticket §4.3): every
+ * variable needs data of the notice, with WhatsApp on or off.
  */
 export function whatsappVariablesSaveBlocker(
-  flow: NotificationFlow,
+  _flow: NotificationFlow,
   slots: readonly { assigned: boolean }[],
 ): string | null {
-  if (!flow.whatsapp_enabled) return null;
   const unassigned = slots.filter((slot) => !slot.assigned).length;
   if (!unassigned) return null;
   return unassigned === 1
-    ? 'WhatsApp está activo: asigna un dato del aviso a la variable que falta, o apaga WhatsApp para guardar.'
-    : `WhatsApp está activo: asigna un dato del aviso a las ${unassigned} variables que faltan, o apaga WhatsApp para guardar.`;
+    ? 'Asigna un dato del aviso a la variable que falta para guardar.'
+    : `Asigna un dato del aviso a las ${unassigned} variables que faltan para guardar.`;
 }
 
 /**

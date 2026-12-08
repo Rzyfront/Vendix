@@ -222,15 +222,13 @@ describe('notification flow state (QUI-1196)', () => {
   describe('whatsappVariablesSaveBlocker', () => {
     const slots = (...assigned: boolean[]) => assigned.map((a) => ({ assigned: a }));
 
-    it('con WhatsApp activo no deja guardar variables sin dato', () => {
-      const on = flow({ audience: 'customer', whatsapp_enabled: true });
-      expect(whatsappVariablesSaveBlocker(on, slots(true, false))).toContain('la variable que falta');
-      expect(whatsappVariablesSaveBlocker(on, slots(false, false))).toContain('las 2 variables que faltan');
-      expect(whatsappVariablesSaveBlocker(on, slots(true, true))).toBeNull();
-    });
-
-    it('con WhatsApp apagado deja guardar una asignación parcial', () => {
-      expect(whatsappVariablesSaveBlocker(flow({ whatsapp_enabled: false }), slots(false))).toBeNull();
+    it('no deja guardar variables sin dato, con WhatsApp activo o apagado', () => {
+      for (const whatsapp_enabled of [true, false]) {
+        const f = flow({ audience: 'customer', whatsapp_enabled });
+        expect(whatsappVariablesSaveBlocker(f, slots(true, false))).toContain('la variable que falta');
+        expect(whatsappVariablesSaveBlocker(f, slots(false, false))).toContain('las 2 variables que faltan');
+        expect(whatsappVariablesSaveBlocker(f, slots(true, true))).toBeNull();
+      }
     });
   });
 

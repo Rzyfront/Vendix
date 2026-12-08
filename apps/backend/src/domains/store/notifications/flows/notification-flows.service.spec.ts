@@ -1058,23 +1058,33 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(storePrisma.crm_message_templates.updateMany).toHaveBeenCalledTimes(1);
     });
 
-    it('con WhatsApp apagado sí guarda una asignación parcial', async () => {
+    // «No se puede guardar con variables sin asignar» (§4.3) also with WhatsApp off.
+    it('con WhatsApp apagado tampoco guarda una asignación parcial', async () => {
       storePrisma.template_assignments.findMany.mockResolvedValue([assigned(30, true)]);
       rows = [{ flow_key: WA_FLOW.key, whatsapp_enabled: false, needs_attention: false }];
       storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
-      await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.0': '' } });
-      expect(storePrisma.crm_message_templates.updateMany).toHaveBeenCalledTimes(1);
+      await expect(
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.0': '' } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED'));
+      expect(storePrisma.crm_message_templates.updateMany).not.toHaveBeenCalled();
     });
 
     // The binding lives on the template; another flow must not lose its data.
     it('rechaza dejar sin datos a otro aviso con WhatsApp activo que usa la misma plantilla', async () => {
+      // A data of this flow the other flow does not have: assigning it leaves the other one without data.
+      const ownOnly = (f: NotificationFlowDefinition) =>
+        getNotificationFlowVariables(WA_FLOW)
+          .map((v) => v.token)
+          .find((token) => !getNotificationFlowVariables(f).some((v) => v.token === token));
       const other = flow(
         (f) =>
           f.audience === 'customer' &&
           f.channels.whatsapp &&
-          f.template_binding?.scope === 'order_event' &&
-          f.key !== WA_FLOW.key,
+          !!f.template_binding &&
+          f.key !== WA_FLOW.key &&
+          !!ownOnly(f),
       );
+      const token = ownOnly(other)!;
       const otherScope = notificationFlowTemplateScope(other)!;
       storePrisma.template_assignments.findMany.mockResolvedValue([
         assigned(30, false),
@@ -1085,7 +1095,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         variable_bindings: { header: '', body: ['customer.first_name', 'customer.first_name'], buttons: [] },
       });
       await expect(
-        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': '' } }),
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': token } }),
       ).rejects.toEqual(
         expect.objectContaining({
           errorCode: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_SHARED',
@@ -1095,7 +1105,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
 
       // With WhatsApp of the other flow off, the change is free.
       rows = [{ flow_key: other.key, whatsapp_enabled: false, needs_attention: false }];
-      await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': '' } });
+      await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': token } });
       expect(storePrisma.crm_message_templates.updateMany).toHaveBeenCalledTimes(1);
     });
 
