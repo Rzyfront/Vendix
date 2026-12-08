@@ -1,4 +1,24 @@
-import { isStaffBellEvent } from './notification-bell-stream.filter';
+import { gateLiveBellEvent, isStaffBellEvent, liveBellFlowKey } from './notification-bell-stream.filter';
+import type { EffectiveNotificationFlow } from './flows/notification-flow-policy.service';
+
+function flow(over: Partial<EffectiveNotificationFlow>): EffectiveNotificationFlow {
+  return {
+    flow_key: 'table_item_added',
+    audience: 'admin',
+    locked: false,
+    enabled: true,
+    in_app: true,
+    email_enabled: false,
+    hub_email: false,
+    whatsapp_enabled: false,
+    needs_attention: false,
+    whatsapp_switch: null,
+    sound_id: 'bell-1',
+    recipients: null,
+    copies: null,
+    ...over,
+  };
+}
 
 describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
   it.each([
@@ -10,7 +30,7 @@ describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
   });
 
   it.each(['item_added', 'guest_count_changed'])(
-    'keeps the %s table notice on the staff bell, as before the module (r4 H1)',
+    'keeps the %s table notice on the staff bell stream; its flow decides next',
     (type) => {
       expect(isStaffBellEvent({ id: 1, type, title: 'Mesa 4', body: 'b' })).toBe(true);
     },
@@ -33,8 +53,51 @@ describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
     expect(isStaffBellEvent(null)).toBe(true);
   });
 
-  it('drops the floor plan signal of a notice whose flow skips the bell (r2 H5)', () => {
+  it('drops the floor plan signal of a notice whose flow skips the bell', () => {
     expect(isStaffBellEvent({ id: 0, type: 'table_call_waiter', floor_signal: true })).toBe(false);
     expect(isStaffBellEvent({ id: 7, type: 'table_call_waiter' })).toBe(true);
+  });
+});
+
+describe('gateLiveBellEvent (live signals governed by their flow)', () => {
+  const item = { id: 11, type: 'item_added', title: 'Items agregados a la cuenta', body: 'Mesa 4 — 2 ítem(s) nuevo(s)' };
+
+  it.each([
+    ['item_added', 'table_item_added'],
+    ['guest_count_changed', 'table_guest_count'],
+    ['service_session.progress', 'service_session_progress'],
+  ])('maps the live signal %s to the flow %s', (type, key) => {
+    expect(liveBellFlowKey({ id: 1, type })).toBe(key);
+  });
+
+  it('flow on: the signal reaches the bell with the flow sound', async () => {
+    const resolve = jest.fn().mockResolvedValue(flow({ sound_id: 'chime' }));
+    await expect(gateLiveBellEvent(item, resolve)).resolves.toEqual({ ...item, sound: { id: 'chime' } });
+    expect(resolve).toHaveBeenCalledWith('table_item_added');
+  });
+
+  it('flow on with «Sin sonido»: it shows silent ({ id: null })', async () => {
+    const resolve = jest.fn().mockResolvedValue(flow({ sound_id: null }));
+    await expect(gateLiveBellEvent(item, resolve)).resolves.toEqual({ ...item, sound: { id: null } });
+  });
+
+  it('flow off or bell off: the bell drops it', async () => {
+    await expect(gateLiveBellEvent(item, async () => flow({ enabled: false, in_app: false }))).resolves.toBeNull();
+    await expect(gateLiveBellEvent(item, async () => flow({ in_app: false }))).resolves.toBeNull();
+  });
+
+  it('unreadable flow: the signal reaches the bell as before the module', async () => {
+    await expect(
+      gateLiveBellEvent(item, async () => {
+        throw new Error('db down');
+      }),
+    ).resolves.toBe(item);
+  });
+
+  it('any other event passes untouched without reading a flow', async () => {
+    const resolve = jest.fn();
+    const order = { id: 12, type: 'new_order', title: 'Nueva orden', body: '#1' };
+    await expect(gateLiveBellEvent(order, resolve)).resolves.toBe(order);
+    expect(resolve).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,7 @@ import {
   MessageEvent,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { Observable, interval, map, merge, filter } from 'rxjs';
+import { Observable, concatMap, interval, map, merge, filter } from 'rxjs';
 import { NotificationsService } from './notifications.service';
 import { NotificationsSseService } from './notifications-sse.service';
 import { NotificationsPushService } from './notifications-push.service';
@@ -26,7 +26,8 @@ import {
   PushUnsubscribeDto,
 } from './dto';
 import { SkipSubscriptionGate } from '../subscriptions/decorators/skip-subscription-gate.decorator';
-import { isStaffBellEvent } from './notification-bell-stream.filter';
+import { gateLiveBellEvent, isStaffBellEvent } from './notification-bell-stream.filter';
+import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
 
 @Controller('store/notifications')
 export class NotificationsController {
@@ -36,6 +37,7 @@ export class NotificationsController {
     private readonly push_service: NotificationsPushService,
     private readonly my_notifications: MyNotificationsService,
     private readonly response_service: ResponseService,
+    private readonly flow_policy: NotificationFlowPolicyService,
   ) {}
 
   @Get()
@@ -246,8 +248,16 @@ export class NotificationsController {
     // CP-853-fix (paso 3): los eventos `order.*` son telemetría para el
     // stream de órdenes y los guests, no notificaciones de persona.
     // QUI-1196: los ecos de mesa para el comensal tampoco entran a la campana.
+    // Las señales en vivo (ítems y comensales de una mesa, avance de una
+    // sesión de servicio) pasan por su flujo: apagado, no entran a la campana
+    // y siguen llegando al plano de mesas; encendido, suenan con su sonido
+    //. `concatMap` conserva el orden de los eventos.
     const events$ = merged.pipe(
       filter((payload) => isStaffBellEvent(payload)),
+      concatMap((payload) =>
+        gateLiveBellEvent(payload, (flow_key) => this.flow_policy.resolveFlow(store_id, flow_key)),
+      ),
+      filter((payload) => payload !== null),
       map(
         (payload) =>
           ({
