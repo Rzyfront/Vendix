@@ -10,7 +10,23 @@ import { PaymentCenterService } from './payment-center.service';
 
 const REASON_MIN = 3;
 const REASON_MAX = 500;
-const UNTRUSTED_ACK_CODE = 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED';
+/**
+ * Errors that only ask for an explicit «I checked it in my bank» before using
+ * the notice (same `acknowledge_untrusted` retry): an untrusted notice, or a
+ * manual link outside the payment window / to an account not configured.
+ */
+export const ACK_PROMPTS: Record<string, { title: string; message: string }> = {
+  PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED: {
+    title: 'Aviso no confiable',
+    message:
+      'Este aviso no viene firmado por el banco o llegó desde un correo no autorizado. Úsalo solo si ya verificaste la transferencia en la app de tu banco.',
+  },
+  PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED: {
+    title: 'Aviso fuera de lo esperado',
+    message:
+      'Este aviso llegó fuera de la ventana de tiempo del pago o a una cuenta que no está configurada como destino. Úsalo solo si ya verificaste la transferencia en la app de tu banco.',
+  },
+};
 
 /** Efecto posterior al cobro que falló: el pago SÍ quedó validado (D16 del PR1). */
 const WARNING_TEXT = 'El pago quedó validado, pero un efecto posterior no se completó. Revisa la orden.';
@@ -130,19 +146,21 @@ export class PaymentActionsService {
     first: () => ReturnType<PaymentCenterService['validate']>,
     acknowledged: () => ReturnType<PaymentCenterService['validate']>,
   ): Promise<boolean> {
+    let prompt: { title: string; message: string } | undefined;
     try {
       this.notifyValidated(await firstValueFrom(first()));
       return true;
     } catch (error) {
-      if (parseApiError(error).errorCode !== UNTRUSTED_ACK_CODE) {
+      prompt = ACK_PROMPTS[parseApiError(error).errorCode ?? ''];
+      if (!prompt) {
         this.toast.error(extractApiErrorMessage(error) || 'No fue posible validar el pago.');
         return false;
       }
     }
+    if (!prompt) return false;
     const confirmed = await this.dialog.confirm({
-      title: 'Aviso no confiable',
-      message:
-        'Este aviso no viene firmado por el banco o llegó desde un correo no autorizado. Úsalo solo si ya verificaste la transferencia en la app de tu banco.',
+      title: prompt.title,
+      message: prompt.message,
       confirmText: 'Ya lo verifiqué, validar',
       confirmVariant: 'danger',
     });

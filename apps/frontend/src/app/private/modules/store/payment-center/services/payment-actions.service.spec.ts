@@ -126,6 +126,25 @@ describe('PaymentActionsService (QUI-1197)', () => {
     expect(api.linkNotice).toHaveBeenCalledOnceWith(4, item.ref);
   });
 
+  it('linking a notice outside the payment window asks to confirm and retries acknowledged', async () => {
+    dialog.confirm.and.resolveTo(true);
+    const ok = of({ payment_ref: item.ref, status: 'validated' as const, notice_id: 4, score: null, explanation: null, warning: null });
+    api.linkNotice.and.returnValues(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 409,
+            error: { error_code: 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED', message: 'Fuera de ventana.' },
+          }),
+      ),
+      ok,
+    );
+    expect(await service.linkNotice({ id: 4, status: 'unassigned', received_at: null, amount: 50000 }, item)).toBeTrue();
+    expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Aviso fuera de lo esperado');
+    expect(api.linkNotice.calls.mostRecent().args).toEqual([4, item.ref, true]);
+    expect(toast.success).toHaveBeenCalledWith('Pago validado');
+  });
+
   it('discardNotice sends the reason', async () => {
     dialog.prompt.and.resolveTo('Es de otra cuenta');
     api.discardNotice.and.returnValue(of({}));
