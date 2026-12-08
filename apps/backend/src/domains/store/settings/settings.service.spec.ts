@@ -132,7 +132,7 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
     });
   });
 
-  // QUI-1196 r1 H5: el gate de avisos cachea el sonido por defecto y los
+  // QUI-1196: el gate de avisos cachea el sonido por defecto y los
   // interruptores enlazados; cada guardado avisa para que suelte su copia.
   describe('aviso de ajustes guardados (QUI-1196)', () => {
     const withEmitter = () => {

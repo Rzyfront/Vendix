@@ -124,7 +124,7 @@ describe('WhatsappTemplateSender', () => {
     expect(await optedIn.sender.send(request())).toMatchObject({ sent: true });
   });
 
-  it('a flow test to the person asking does not wait for a customer MARKETING opt-in (r5 H11)', async () => {
+  it('a flow test to the person asking does not wait for a customer MARKETING opt-in', async () => {
     const test = setup({ row: template({ category: 'MARKETING' }), consent: 'unknown' });
     expect(await test.sender.send(request({ test: true }))).toMatchObject({ sent: true });
   });

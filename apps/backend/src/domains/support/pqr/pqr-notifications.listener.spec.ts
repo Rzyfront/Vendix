@@ -222,7 +222,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       expect(dispatcher.queueBroadcastEmail).not.toHaveBeenCalled();
     });
 
-    // r2 H4: the email of «Nueva PQR» is the one PqrEmailService sends to
+    // The email of «Nueva PQR» is the one PqrEmailService sends to
     // the store address; the hub never queues a second one.
     it('pqr_new con el correo encendido: solo la campana, el hub no encola otro correo', async () => {
       const prisma: any = makePrisma();

@@ -22,7 +22,7 @@ export async function acquireNotificationTestSlot(
     return ok === 'OK';
   } catch (error) {
     logger.warn(`Test cooldown falls back to memory: ${(error as Error)?.message}`);
-    // Expired entries are dropped, so the fallback never grows without bound (r3 H17).
+    // Expired entries are dropped, so the fallback never grows without bound.
     for (const [stored, at] of memory) {
       if (now - at >= NOTIFICATION_TEST_COOLDOWN_MS) memory.delete(stored);
     }
@@ -33,7 +33,7 @@ export async function acquireNotificationTestSlot(
   }
 }
 
-/** WhatsApp tests a store may send per UTC day (r6 H4). */
+/** WhatsApp tests a store may send per UTC day. */
 export const WHATSAPP_TEST_DAILY_LIMIT = 10;
 
 /**

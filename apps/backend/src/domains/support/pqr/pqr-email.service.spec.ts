@@ -170,7 +170,7 @@ describe('PqrEmailService — acuse y respuesta con plantilla de la tienda (QUI-
   });
 });
 
-// QUI-1196 r2 H4: the email to the store address is the email of «Nueva PQR».
+// QUI-1196: the email to the store address is the email of «Nueva PQR».
 describe('PqrEmailService — «Nueva PQR» al correo de la tienda', () => {
   const toStore = (emailService: { sendEmail: jest.Mock }) =>
     emailService.sendEmail.mock.calls.filter(([to]) => to !== 'ana@shop.co');

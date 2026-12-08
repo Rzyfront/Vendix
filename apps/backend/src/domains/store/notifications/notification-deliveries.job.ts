@@ -119,7 +119,7 @@ export class NotificationDeliveriesJob {
       retried: 0,
       failed: buried,
     };
-    // The store master is read once per store and batch, not per row (r4 H14).
+    // The store master is read once per store and batch, not per row.
     const masters = new Map<number, Promise<boolean>>();
     for (const row of rows) {
       try {

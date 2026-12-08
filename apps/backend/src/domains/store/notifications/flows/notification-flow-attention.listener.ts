@@ -36,13 +36,13 @@ type AttentionRow = { flow_key: string; whatsapp_enabled: boolean | null };
  * flow stops working, marks the flow (`needs_attention`, reason, since) so
  * the gate stops its WhatsApp, and tells the store administrators with one
  * `notification_flow_attention` notice. A flow switched off is marked too, so
- * it does not come back on silently without WhatsApp (r3 H4). A flow already
+ * it does not come back on silently without WhatsApp. A flow already
  * marked for the same reason is not marked or announced again. Email is never
  * touched. When a cause goes away (the template is approved again, the number
  * reconnects, the variables are assigned again) the listener checks the flow
  * once more: with no cause left the attention is cleared and WhatsApp comes
  * back on its own (D70); with another cause still there the flow keeps its
- * attention under that reason (r3 H5).
+ * attention under that reason.
  */
 @Injectable()
 export class NotificationFlowAttentionListener {
@@ -111,7 +111,7 @@ export class NotificationFlowAttentionListener {
       const remaining = await this.currentProblems(event.store_id, rows);
       let changed = false;
       // Flows that now wait for another cause: the administrators are told,
-      // as when a flow is first marked (r6 H14).
+      // as when a flow is first marked.
       const moved = new Map<NotificationFlowAttentionReason, string[]>();
       for (const row of rows) {
         const problem = remaining.get(row.flow_key) ?? null;
@@ -180,7 +180,7 @@ export class NotificationFlowAttentionListener {
         continue;
       }
       // «Producto o servicio adquirido» sends the template of each product:
-      // its attention stays while any of them still cannot go out (r5 H1).
+      // its attention stays while any of them still cannot go out.
       const template_ids =
         flow.template_source === 'product'
           ? assignments.filter((a) => a.scope === 'product').map((a) => a.template_id)
@@ -201,7 +201,7 @@ export class NotificationFlowAttentionListener {
   /**
    * Customer flows that send WhatsApp through the affected templates, on or
    * off: a flow switched off that is later switched on must not come back
-   * without WhatsApp and without anyone knowing (r3 H4).
+   * without WhatsApp and without anyone knowing.
    */
   private async affectedFlows(event: NotificationFlowWhatsappDegradedEvent): Promise<string[]> {
     let keys: string[];

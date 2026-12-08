@@ -45,7 +45,7 @@ describe('LodgingRntRenewalJob (H4.3)', () => {
     );
   });
 
-  // QUI-1196 r1 H2: con la campana apagada no queda fila para la búsqueda
+  // QUI-1196: con la campana apagada no queda fila para la búsqueda
   // anual; la clave estable del año evita un correo nuevo cada día de marzo.
   it('cada corrida de marzo usa la misma clave del año para el correo', async () => {
     const { job, notifications } = build();

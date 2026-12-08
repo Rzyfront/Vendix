@@ -293,7 +293,7 @@ describe('AccountingEntryFailuresAlertJob', () => {
           alert_type: 'accounting_entry_failures',
           flow_variant: 'accounting_entry_failures',
         }),
-        // The flow it already read travels along, not read again (r6 H10).
+        // The flow it already read travels along, not read again.
         { flow: expect.objectContaining({ recipients: { role_ids: [3], user_ids: [] } }) },
       );
     });

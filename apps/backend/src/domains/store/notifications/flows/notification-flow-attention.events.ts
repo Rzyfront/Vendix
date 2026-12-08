@@ -17,7 +17,7 @@ export const NOTIFICATION_FLOW_WHATSAPP_DEGRADED = 'notification_flows.whatsapp_
  * - `template_variables_unassigned`: a flow whose WhatsApp the store turned
  *   on from the settings screen (every variable assigned) found variables of
  *   its template without data of the flow, because someone changed them
- *   elsewhere (r3 H3). Legacy assignments the store never reviewed keep
+ *   elsewhere. Legacy assignments the store never reviewed keep
  *   sending as before.
  */
 export type NotificationFlowAttentionReason =

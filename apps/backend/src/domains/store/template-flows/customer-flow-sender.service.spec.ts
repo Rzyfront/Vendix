@@ -289,7 +289,7 @@ describe('CustomerFlowSenderService', () => {
       ['service_session_link', ['service_session.url']],
       ['pqr_received', ['pqr.ticket_number']],
       ['pqr_response', ['pqr.ticket_number', 'pqr.response']],
-      // r4 H8: the form link is a required variable, so the store may pick a template.
+      // The form link is a required variable, so the store may pick a template.
       ['data_collection_form', ['data_collection.form_url']],
     ])('§4.5: %s acepta plantilla solo si usa %j', async (flow_key, tokens) => {
       const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
@@ -339,7 +339,7 @@ describe('CustomerFlowSenderService', () => {
   });
 
   describe('S1.9: WhatsApp que deja de servir', () => {
-    // QUI-1196 r5 H8: a send that cannot go out asks for «Requiere atención»
+    // QUI-1196: a send that cannot go out asks for «Requiere atención»
     // (the webhook or the disconnection event may have been lost); only a
     // template still in review is skipped silently (D70).
     it('plantilla que dejó de estar aprobada: no sale WhatsApp, el correo sigue y pide atención', async () => {
@@ -373,7 +373,7 @@ describe('CustomerFlowSenderService', () => {
       expect((await send(approved.sender, 'order_shipped')).whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
     });
 
-    // r3 H3: the variables live on the template; someone emptied one after
+    // The variables live on the template; someone emptied one after
     // the store turned WhatsApp on from the screen.
     describe('variables sin datos del flujo', () => {
       const EMPTIED = {
@@ -440,7 +440,7 @@ describe('CustomerFlowSenderService', () => {
       expect(dispatch.dispatch).not.toHaveBeenCalled();
     });
 
-    it('número desconectado sin que llegara el evento: pide atención sin plantillas (r5 H8)', async () => {
+    it('número desconectado sin que llegara el evento: pide atención sin plantillas', async () => {
       const { sender, events } = build({
         whatsappAssignment: { store_id: STORE, template_id: 21 },
         channelConnected: false,
@@ -453,7 +453,7 @@ describe('CustomerFlowSenderService', () => {
       });
     });
 
-    describe('«Producto o servicio adquirido» (r5 H1)', () => {
+    describe('«Producto o servicio adquirido»', () => {
       const product = (sender: CustomerFlowSenderService) =>
         sender.send({
           storeId: STORE,

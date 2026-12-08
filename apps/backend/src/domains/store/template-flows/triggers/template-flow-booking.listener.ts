@@ -50,7 +50,7 @@ export class TemplateFlowBookingListener {
       });
       if (!enabled) return;
       if (!(await this.claim(`tpl-flow:${storeId}:booking:${event.booking_id}`))) return;
-      // Through the flow «Producto o servicio adquirido» (r5 H1).
+      // Through the flow «Producto o servicio adquirido».
       await this.customerFlows.send({
         storeId,
         flow_key: PRODUCT_TEMPLATES_FLOW.key,

@@ -107,7 +107,7 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
     expect(summary).toMatchObject({ claimed: 1, sent: 1, retried: 0, failed: 0 });
   });
 
-  it('lee el maestro de correo de la tienda una vez por lote, no por fila (r4 H14)', async () => {
+  it('lee el maestro de correo de la tienda una vez por lote, no por fila', async () => {
     const { job, send, isStoreEmailEnabled } = build({
       rows: [row({ id: 1 }), row({ id: 2 }), row({ id: 3, store_id: 11 })],
     });

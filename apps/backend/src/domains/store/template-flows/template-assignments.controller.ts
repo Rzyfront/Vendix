@@ -42,7 +42,7 @@ export class TemplateAssignmentsController {
         'La plantilla de una campaña se elige al crear la campaña.',
       );
     }
-    // QUI-1196 r5 H2: the template of a notice flow is chosen in Configuración
+    // QUI-1196: the template of a notice flow is chosen in Configuración
     // → Notificaciones, which checks the number, the approval and the
     // variables (S1.8) under `store:settings:update`. Saved here it would skip
     // those rules. Product templates stay in each product sheet.

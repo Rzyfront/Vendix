@@ -25,7 +25,7 @@ describe('acquireNotificationTestSlot', () => {
     expect(await acquireNotificationTestSlot(down, memory, logger, 'k', NOTIFICATION_TEST_COOLDOWN_MS)).toBe(true);
   });
 
-  // r3 H17: the fallback map never grows without bound.
+  // The fallback map never grows without bound.
   it('poda las entradas vencidas de otras personas', async () => {
     const memory = new Map<string, number>([
       ['a', 0],
@@ -37,7 +37,7 @@ describe('acquireNotificationTestSlot', () => {
   });
 });
 
-describe('acquireDailyWhatsappTest (r6 H4)', () => {
+describe('acquireDailyWhatsappTest', () => {
   const logger = { warn: jest.fn() } as unknown as Logger;
   const DAY = Date.UTC(2026, 11, 8, 15);
 

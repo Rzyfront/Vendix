@@ -40,7 +40,7 @@ export interface ClassifyRecipientsOptions {
  */
 /**
  * Roles that administer a store: who hears about a problem only an
- * administrator can fix (QUI-1196 r3 H7). Same names the PQR notices use,
+ * administrator can fix (QUI-1196). Same names the PQR notices use,
  * lower and upper case (Postgres compares case-sensitive).
  */
 export const STORE_ADMIN_ROLE_NAMES: readonly string[] = [

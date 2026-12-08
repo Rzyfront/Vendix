@@ -69,7 +69,7 @@ export interface SseNotificationPayload {
    */
   sound?: SseNotificationSound;
   /**
-   * QUI-1196 r2 H5: operational state for the tables floor plan (waiter call,
+   * QUI-1196: operational state for the tables floor plan (waiter call,
    * table payment) sent when the notice flow does not reach the store bell
    * (flow off, bell off or chosen recipients). Never a bell notice.
    */

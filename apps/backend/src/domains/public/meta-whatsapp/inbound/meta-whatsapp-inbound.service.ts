@@ -560,7 +560,7 @@ export class MetaWhatsappInboundService {
 
   /**
    * Updates the templates and returns the status each had just before, read
-   * under a row lock in the same transaction (QUI-1196 r6 H15): two webhooks
+   * under a row lock in the same transaction (QUI-1196): two webhooks
    * of the same template out of order never both read the old status, so a
    * flow is not degraded or restored twice. If that fails the status update
    * still stands, without announcing anything.

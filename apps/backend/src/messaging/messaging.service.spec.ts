@@ -294,7 +294,7 @@ describe('MessagingService', () => {
         last_error: '[190] Error validating access token',
       },
     });
-    // QUI-1196 r3 H4: the customer flows using WhatsApp need attention.
+    // QUI-1196: the customer flows using WhatsApp need attention.
     expect(eventEmitter.emit).toHaveBeenCalledWith(
       'notification_flows.whatsapp_degraded',
       { store_id: 10, reason: 'whatsapp_disconnected' },

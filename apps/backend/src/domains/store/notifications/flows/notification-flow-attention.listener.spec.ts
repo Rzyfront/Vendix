@@ -202,12 +202,12 @@ describe('NotificationFlowAttentionListener', () => {
       enabled: true,
     });
     const [, , , body, data] = notifications.createForStoreAdmins.mock.calls[0];
-    // The product templates belong to «Producto o servicio adquirido» (r5 H1).
+    // The product templates belong to «Producto o servicio adquirido».
     expect(data.flow_keys).toEqual(['order_created', 'order_paid', 'order_shipped', 'order_delivered', 'product_acquired']);
     expect(body).toContain('y 2 más dejaron de enviar por WhatsApp');
   });
 
-  // r3 H4: a flow switched off is marked too, so it does not come back on
+  // A flow switched off is marked too, so it does not come back on
   // silently without WhatsApp; one whose WhatsApp the store switched off is not.
   it('marca un flujo apagado por la tienda, pero no uno con su WhatsApp apagado', async () => {
     const { listener, notifications, rows } = build({
@@ -274,8 +274,8 @@ describe('NotificationFlowAttentionListener', () => {
     ).resolves.toBeUndefined();
   });
 
-  // QUI-1196 r2 H2 (D70): the cause goes away → WhatsApp comes back on its
-  // own. r3 H5: only when no other cause is left.
+  // QUI-1196 (D70): the cause goes away → WhatsApp comes back on its
+  // own. Only when no other cause is left.
   describe('restore', () => {
     const marked = (flow_key: string, reason: string, whatsapp_enabled: boolean | null = null): Row => ({
       flow_key,
@@ -309,7 +309,7 @@ describe('NotificationFlowAttentionListener', () => {
       expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
     });
 
-    it('«Producto o servicio adquirido» sigue en atención mientras otra plantilla de producto falle (r5 H1)', async () => {
+    it('«Producto o servicio adquirido» sigue en atención mientras otra plantilla de producto falle', async () => {
       const { listener, rows } = build({
         rows: [marked('product_acquired', 'template_not_approved')],
         assignments: [
@@ -337,7 +337,7 @@ describe('NotificationFlowAttentionListener', () => {
         attention_reason: 'template_not_approved',
       });
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
-      // r6 H14: the administrators learn the new cause, as when it was first marked.
+      // The administrators learn the new cause, as when it was first marked.
       expect(notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
       expect(notifications.createForStoreAdmins).toHaveBeenCalledWith(
         STORE,

@@ -35,7 +35,7 @@ export class SettingsSyncService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly migrator: SettingsMigratorService,
-    // QUI-1196 r4 H11: caches of the store settings (notice flows) drop their copy.
+    // QUI-1196: caches of the store settings (notice flows) drop their copy.
     @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 

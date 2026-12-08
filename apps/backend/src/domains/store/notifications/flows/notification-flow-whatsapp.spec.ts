@@ -63,8 +63,8 @@ describe('notification flow WhatsApp requirements (QUI-1196 · S1.8)', () => {
   });
 });
 
-// QUI-1196 r2 H6: the variables of the template are assigned from the flow.
-describe('WhatsApp variables of a flow template (r2 H6)', () => {
+// QUI-1196: the variables of the template are assigned from the flow.
+describe('WhatsApp variables of a flow template', () => {
   it('lists the slots the sender fills, with Meta example and current binding', () => {
     const slots = waTemplateVariableSlots(TEMPLATE, { header: 'order.number', body: ['', 'order.number'] });
     expect(slots).toEqual([
@@ -119,7 +119,7 @@ describe('WhatsApp variables of a flow template (r2 H6)', () => {
   });
 });
 
-// r3 H2-H5: one readiness rule for the screen, the sender and «Requiere atención».
+// One readiness rule for the screen, the sender and «Requiere atención».
 describe('waFlowProblem', () => {
   const ORDER = getNotificationFlow('order_shipped')!;
   const template = (status: string, body: string[]) => ({

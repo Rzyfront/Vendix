@@ -388,7 +388,7 @@ export class FiscalAlertsJob {
    * What the store was already told since `since`: its bell rows and, when the
    * store turned the bell off and the e-mail on, the e-mails queued without a
    * bell row (they keep the notice data). Without the second source the same
-   * fact would go out by e-mail on every run (QUI-1196 r1 H2).
+   * fact would go out by e-mail on every run (QUI-1196).
    */
   private async recentStoreAlerts(
     store_id: number,
@@ -472,7 +472,7 @@ export class FiscalAlertsJob {
     /**
      * Facts due today by the store cadence, told or not: the digest is the
      * Vendix team's follow-up, so a store that silenced the flow (or kept
-     * only its email) does not leave it (QUI-1196 r2 H14).
+     * only its email) does not leave it (QUI-1196).
      */
     const notified = new Set<FiscalAlertItem>();
     for (const { store_id, type, items: group } of byStoreType.values()) {
@@ -516,7 +516,7 @@ export class FiscalAlertsJob {
     // Internal digest for the Vendix team: one platform row per type per day,
     // listing only the facts due today by the store cadence, so the team
     // follows the same 30/15/7 and weekly cadence instead of a daily repeat.
-    // The cadence is read from the digests themselves (r5 H6): a store that
+    // The cadence is read from the digests themselves: a store that
     // switched the flow off writes no row, so its rows cannot tell whether
     // the team already saw the fact at this stage.
     const byType = new Map<FiscalAlertType, Array<{ item: FiscalAlertItem; stores: Array<{ id: number; name: string }> }>>();

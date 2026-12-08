@@ -62,7 +62,7 @@ const PROBE_BUTTONS = 10;
 const PROBE_CARDS = 10;
 
 /**
- * One variable of a WhatsApp template the sender fills (r2 H6): `key` names
+ * One variable of a WhatsApp template the sender fills: `key` names
  * where its binding lives (`header`, `body.0`, `button.1`, `card.0.body.0`,
  * `card.0.button.1`), `example` is Meta's example (what goes out as fixed
  * text) and `token` the data bound to it (`''` = fixed text).
@@ -180,7 +180,7 @@ export function waTemplateFlowVariablesComplete(
  * Why WhatsApp of a customer flow cannot go out right now, in the order a
  * person fixes it: the number, then the template, then its variables
  * (`check_variables`: only for a flow the store turned on from the screen,
- * where every variable was assigned; r3 H3). `null` = ready. Shared by the
+ * where every variable was assigned). `null` = ready. Shared by the
  * settings API, the sender and «Requiere atención», so all three agree.
  */
 export function waFlowProblem(

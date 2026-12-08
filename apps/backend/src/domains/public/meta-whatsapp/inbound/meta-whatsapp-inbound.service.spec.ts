@@ -1168,7 +1168,7 @@ describe('MetaWhatsappInboundService', () => {
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
           findMany: jest.fn().mockResolvedValue([{ id: 31 }]),
         };
-        // r6 H15: the previous status is read under a row lock, in the update's transaction.
+        // The previous status is read under a row lock, in the update's transaction.
         prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 31, status: 'APPROVED' }]);
         prisma.$transaction = jest.fn((work: (tx: unknown) => Promise<unknown>) => work(prisma));
         return { ...ctx, templates: prisma.crm_message_templates, locked: prisma.$queryRaw as jest.Mock };
@@ -1267,7 +1267,7 @@ describe('MetaWhatsappInboundService', () => {
           where: { store_id: 10, social_channel_id: 5, meta_template_id: '1234567890' },
           select: { id: true },
         });
-        // r6 H15: two webhooks out of order never read the same old status.
+        // Two webhooks out of order never read the same old status.
         const [sql, ...ids] = locked.mock.calls[0];
         expect((sql as string[]).join('?')).toContain('FOR UPDATE');
         expect(ids).toEqual([expect.objectContaining({ values: [31] })]);
@@ -1279,7 +1279,7 @@ describe('MetaWhatsappInboundService', () => {
         });
       });
 
-      // QUI-1196 r2 H2 (D70): only a template that WAS approved degrades.
+      // QUI-1196 (D70): only a template that WAS approved degrades.
       it('QUI-1196: a template that was never approved (still in review) does not touch the flows', async () => {
         const { service, templates, eventEmitter, locked } = withTemplates({ ...rejected, event: 'PENDING', reason: 'NONE' });
         locked.mockResolvedValue([{ id: 31, status: 'PENDING' }]);

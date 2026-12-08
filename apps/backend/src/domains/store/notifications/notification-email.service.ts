@@ -91,7 +91,7 @@ export class NotificationEmailService {
 
   /**
    * Default e-mail of a notice as `send` would build it, without sending it:
-   * the flow screen previews it with sample data (r5 H9).
+   * the flow screen previews it with sample data.
    */
   async renderDefault(
     store_id: number,

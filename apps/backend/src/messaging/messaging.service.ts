@@ -414,7 +414,7 @@ export class MessagingService {
   /**
    * Meta rejected the token: stop using the channel until the owner reconnects
    * it. The customer flows that sent WhatsApp through it go to «Requiere
-   * atención» and the administrators are told (QUI-1196 r3 H4); reconnecting
+   * atención» and the administrators are told (QUI-1196); reconnecting
    * the number clears it.
    */
   private async markChannelError(storeId: number, channelId: number, result: SendResult) {

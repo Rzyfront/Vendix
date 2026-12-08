@@ -115,7 +115,7 @@ export class PqrNotificationsListener {
       if (ticket.store_id) {
         const flow = await this.flowPolicy.resolveEmission(ticket.store_id, 'pqr_new');
         // The email of «Nueva PQR» goes to the store address from
-        // `PqrEmailService` (r2 H4): here only the bell.
+        // `PqrEmailService`: here only the bell.
         if (!flow.in_app) return;
         // Store PQR: Notify store admins, owners, managers of this store
         const storeAdmins = await this.globalPrisma.users.findMany({

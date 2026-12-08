@@ -60,7 +60,7 @@ describe('BookingReviewReminderJob (QUI-1063c, decisión 8)', () => {
     );
   });
 
-  // r6 H13: with the flow off nothing went out, so nothing is counted as sent.
+  // With the flow off nothing went out, so nothing is counted as sent.
   it('con el flujo apagado no cuenta un recordatorio que no salió', async () => {
     const { job, events } = build([request(24.5)]);
     events.emitAsync.mockResolvedValueOnce([null]);

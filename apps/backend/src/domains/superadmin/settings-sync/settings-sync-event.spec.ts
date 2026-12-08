@@ -1,7 +1,7 @@
 import { SettingsSyncService } from './settings-sync.service';
 
 /**
- * QUI-1196 r4 H11 — a settings migration of a store announces it, so the
+ * QUI-1196 — a settings migration of a store announces it, so the
  * notice flows gate drops its cached switches instead of waiting its TTL.
  */
 describe('SettingsSyncService · announces each migrated store', () => {

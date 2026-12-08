@@ -1,7 +1,7 @@
 import { StoresService } from './stores.service';
 
 /**
- * QUI-1196 r4 H11 — a super admin edit that writes the settings JSON of a
+ * QUI-1196 — a super admin edit that writes the settings JSON of a
  * store announces it, so the notice flows gate drops its cached copy.
  */
 describe('Superadmin StoresService.update · announces a settings write', () => {

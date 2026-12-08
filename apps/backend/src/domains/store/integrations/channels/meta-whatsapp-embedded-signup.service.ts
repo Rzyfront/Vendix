@@ -363,7 +363,7 @@ export class MetaWhatsappEmbeddedSignupService {
       this.announceReconnected(this.requireStoreId());
     }
     // A failed retry that takes a connected number offline is a disconnection
-    // for the customer flows (r5 H8), like `disconnectWhatsapp`.
+    // for the customer flows, like `disconnectWhatsapp`.
     if (
       registration.status !== 'registered' &&
       existing.status === 'connected' &&

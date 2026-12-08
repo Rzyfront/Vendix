@@ -90,7 +90,7 @@ export class BookingReviewReminderJob {
             hold_open: reservation?.status === 'tentative',
           };
           // The listener answers with the bell it created; with the flow off
-          // nothing went out and nothing is counted (QUI-1196 r6 H13).
+          // nothing went out and nothing is counted (QUI-1196).
           const delivered = await this.eventEmitter.emitAsync('payment_request.review_reminder', event);
           if (delivered.some(Boolean)) sent += 1;
         } catch (err: unknown) {

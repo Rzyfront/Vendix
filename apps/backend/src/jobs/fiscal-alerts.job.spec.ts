@@ -33,7 +33,7 @@ function makeJob(overrides: {
   recentStore?: (where: any) => any[];
   /** E-mails queued without a bell row (bell off, e-mail on). */
   recentEmails?: (where: any) => any[];
-  /** Platform digests written in the cadence look-back (r5 H6). */
+  /** Platform digests written in the cadence look-back. */
   recentPlatform?: (where: any) => any[];
 }) {
   const prisma = {
@@ -294,7 +294,7 @@ describe('FiscalAlertsJob.runOnce', () => {
     });
   });
 
-  // r5 H6: with the flow off nothing is written for the store, so the digest
+  // With the flow off nothing is written for the store, so the digest
   // keeps its own cadence instead of repeating the fact every day.
   it('a fact the digest already listed at this stage is not repeated the next day while the flow is off', async () => {
     const { job, notifications, platform } = makeJob({
@@ -328,7 +328,7 @@ describe('FiscalAlertsJob.runOnce', () => {
     );
   });
 
-  // QUI-1196 r2 H14: the team digest follows the facts, not the store bell.
+  // QUI-1196: the team digest follows the facts, not the store bell.
   it('a store whose flow has no bell (silenced, or e-mail only) stays in the Vendix digest', async () => {
     const { job, notifications, platform } = makeJob({
       certConfigs: [cert()],
@@ -377,7 +377,7 @@ describe('FiscalAlertsJob.runOnce', () => {
     });
   });
 
-  // QUI-1196 r1 H2: con la campana apagada y el correo encendido no hay fila
+  // QUI-1196: con la campana apagada y el correo encendido no hay fila
   // de campana; el correo ya encolado hoy para el mismo hecho cuenta como aviso.
   it('bell off, e-mail on: an e-mail queued today for the same fact means nothing is written', async () => {
     const { job, prisma, notifications } = makeJob({

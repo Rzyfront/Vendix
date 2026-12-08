@@ -668,7 +668,7 @@ describe('WhatsappTemplatesService', () => {
       });
     });
 
-    // QUI-1196 r2 H2 (D70): approved again → the flows come back on their own.
+    // QUI-1196 (D70): approved again → the flows come back on their own.
     it('QUI-1196: templates approved again bring their flows back', async () => {
       const { service, templates, graph, eventEmitter } = setup();
       templates.findMany.mockResolvedValue([

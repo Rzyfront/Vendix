@@ -116,7 +116,7 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
     );
   });
 
-  // QUI-1196 r1 H6: the notice flows save the assignment inside their transaction.
+  // QUI-1196: the notice flows save the assignment inside their transaction.
   it('inside a caller transaction writes through it and lets a race abort the whole save', async () => {
     const tx = {
       template_assignments: {
@@ -137,7 +137,7 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
     expect(storePrisma.template_assignments.update).not.toHaveBeenCalled();
   });
 
-  // QUI-1196 r2 H1: the transaction client carries no store scope, so every
+  // QUI-1196: the transaction client carries no store scope, so every
   // lookup and write must name the store itself.
   describe('inside an unscoped transaction', () => {
     const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =>

@@ -51,7 +51,7 @@ export interface CustomerFlowSendRequest {
   manual?: boolean;
   /**
    * Product whose own templates go out (`product:<id>`), for the flow whose
-   * templates each product assigns (`template_source: 'product'`, r5 H1).
+   * templates each product assigns (`template_source: 'product'`).
    */
   product_id?: number;
 }
@@ -85,7 +85,7 @@ export interface CustomerFlowSendResult {
  *    the email is not touched (S1.9). A flow the store turned on from the
  *    screen also needs every variable filled with its data: if someone
  *    emptied one elsewhere, the message is skipped and the flow goes to
- *    «Requiere atención» (r3 H3) instead of sending Meta's example text.
+ *    «Requiere atención» instead of sending Meta's example text.
  *
  * Templates keep living where they were (`order_event`, `automatic_email`)
  * or under `notification_flow:<key>`. Never throws: a business flow must not
@@ -171,7 +171,7 @@ export class CustomerFlowSenderService {
    * A manual send of a flow the store switched off (the automatic reminder
    * setting) keeps the WhatsApp its assignment sent before the flows, unless
    * the store switched the flow WhatsApp off or it needs attention. Read
-   * from the gate snapshot, no extra query (r3 H15).
+   * from the gate snapshot, no extra query.
    */
   private manualWhatsappAllowed(
     flow: NotificationFlowDefinition,
@@ -221,7 +221,7 @@ export class CustomerFlowSenderService {
       });
       if (!assignment) return null;
 
-      // A send that cannot go out tells the store (r5 H8): the Meta webhook
+      // A send that cannot go out tells the store: the Meta webhook
       // or the disconnection event may have been lost. Only a template still
       // in review (never approved) is skipped silently, as before (D70). The
       // listener marks each flow and reason once.

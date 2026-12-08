@@ -17,7 +17,7 @@ describe('TemplateAssignmentsController (QUI-1131)', () => {
     expect(assignments.upsert).not.toHaveBeenCalled();
   });
 
-  it('refuses the template of a notice flow: it is chosen in Notificaciones (r5 H2)', async () => {
+  it('refuses the template of a notice flow: it is chosen in Notificaciones', async () => {
     for (const dto of [
       { scope: 'order_event', scope_ref: 'paid', channel: 'whatsapp' },
       { scope: 'automatic_email', scope_ref: 'customer_updated', channel: 'email' },
@@ -30,7 +30,7 @@ describe('TemplateAssignmentsController (QUI-1131)', () => {
     expect(assignments.upsert).not.toHaveBeenCalled();
   });
 
-  it('a product keeps its templates in its sheet (r5 H1)', async () => {
+  it('a product keeps its templates in its sheet', async () => {
     await controller.upsert({ scope: 'product', scope_ref: '11', channel: 'whatsapp', template_id: 8, enabled: true });
     expect(assignments.upsert).toHaveBeenCalledWith(expect.objectContaining({ scope: 'product', scope_ref: '11' }));
   });

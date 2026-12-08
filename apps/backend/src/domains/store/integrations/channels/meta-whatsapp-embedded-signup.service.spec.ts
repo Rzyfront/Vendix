@@ -394,7 +394,7 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
       };
     }
 
-    // QUI-1196 r2 H2 (D70): the number is back → flows marked for the
+    // QUI-1196 (D70): the number is back → flows marked for the
     // disconnection send WhatsApp again on their own.
     it('QUI-1196: a channel in error that registers now brings the flows back', async () => {
       const updateMany = jest.fn();
@@ -462,7 +462,7 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
       expect(data.metadata.registration.status).toBe('failed');
     });
 
-    it('a connected channel whose second registration retry fails goes offline and its flows are told (r5 H8)', async () => {
+    it('a connected channel whose second registration retry fails goes offline and its flows are told', async () => {
       const updateMany = jest.fn();
       const base = createService();
       const channel = channelWith(base.encryption, {

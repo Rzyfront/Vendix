@@ -1,7 +1,7 @@
 import { StoresService } from './stores.service';
 
 /**
- * QUI-1196 r4 H11 — saving the settings JSON of a store from the store
+ * QUI-1196 — saving the settings JSON of a store from the store
  * stores endpoint announces it, so the notice flows gate drops its cached
  * default sound and bound switches at once instead of after its TTL.
  */
