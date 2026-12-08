@@ -85,9 +85,30 @@ export interface AssistantAiUsage {
   };
 }
 
-/** Polling of «Lectura del comprobante» while it is pending: every 5 s, at most 2 minutes. */
+/**
+ * Polling of «Lectura del comprobante» while it is pending: every 5 s for the
+ * first 2 minutes, then every 30 s up to 10 minutes (the sweep runs every
+ * 2 minutes plus queue and retry backoff). After that, an «Actualizar» button.
+ */
 export const PAYMENT_AI_POLL_MS = 5_000;
-export const PAYMENT_AI_POLL_MAX_MS = 2 * 60_000;
+export const PAYMENT_AI_POLL_FAST_MS = 2 * 60_000;
+export const PAYMENT_AI_POLL_SLOW_MS = 30_000;
+export const PAYMENT_AI_POLL_MAX_MS = 10 * 60_000;
+
+/** Delay before each poll tick (ms), following the schedule above. */
+export function paymentAiPollDelays(): number[] {
+  const delays: number[] = [];
+  let elapsed = 0;
+  while (elapsed + PAYMENT_AI_POLL_MS <= PAYMENT_AI_POLL_FAST_MS) {
+    delays.push(PAYMENT_AI_POLL_MS);
+    elapsed += PAYMENT_AI_POLL_MS;
+  }
+  while (elapsed + PAYMENT_AI_POLL_SLOW_MS <= PAYMENT_AI_POLL_MAX_MS) {
+    delays.push(PAYMENT_AI_POLL_SLOW_MS);
+    elapsed += PAYMENT_AI_POLL_SLOW_MS;
+  }
+  return delays;
+}
 
 /** Subscription plans page («Mejorar plan»). */
 export const PLANS_ROUTE = '/admin/subscription/plans';

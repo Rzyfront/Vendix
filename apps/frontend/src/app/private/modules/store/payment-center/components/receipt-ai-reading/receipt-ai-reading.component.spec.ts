@@ -130,11 +130,19 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     expect(text(fixture).trim()).toBe('');
   });
 
-  it('a failed load shows a retryable message', () => {
+  it('H12 r1: a failed first load renders nothing (the AI switch may be off)', () => {
     api.getPaymentAi.and.returnValue(throwError(() => ({ error: { message: 'Fallo del servidor' } })));
     const fixture = TestBed.createComponent(ReceiptAiReadingComponent);
     fixture.componentRef.setInput('paymentRef', 'order_payment:10');
     fixture.detectChanges();
+    fixture.detectChanges();
+    expect(text(fixture).trim()).toBe('');
+  });
+
+  it('a failed load after the AI was seen on shows a retryable message', () => {
+    const fixture = render(ai());
+    api.getPaymentAi.and.returnValue(throwError(() => ({ error: { message: 'Fallo del servidor' } })));
+    fixture.componentInstance.reload();
     fixture.detectChanges();
     expect(text(fixture)).toContain('Reintentar');
   });
@@ -278,7 +286,7 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     expect(api.getPaymentAi).not.toHaveBeenCalled();
   });
 
-  it('a pending reading on first load polls every 5 s, at most 2 minutes, and stops on destroy', async () => {
+  it('a pending reading on first load polls every 5 s and stops on destroy', async () => {
     jasmine.clock().install();
     api.getPaymentAi.and.returnValue(of(ai({ status: 'pending', comparison: [], verdict: null })));
     const fixture = TestBed.createComponent(ReceiptAiReadingComponent);
@@ -300,20 +308,32 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     expect(api.getPaymentAi).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps polling no longer than 2 minutes', async () => {
+  it('H10 r1: polls every 5 s for 2 minutes, then every 30 s up to 10 minutes, then offers «Actualizar»', async () => {
     jasmine.clock().install();
     api.getPaymentAi.and.returnValue(of(ai({ status: 'pending', comparison: [], verdict: null })));
     const fixture = TestBed.createComponent(ReceiptAiReadingComponent);
     fixture.componentRef.setInput('paymentRef', 'order_payment:10');
     fixture.detectChanges();
 
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 24; i++) {
       jasmine.clock().tick(5_000);
       await flush();
     }
-
-    // 1 initial load + 24 polls (120 s / 5 s).
+    // 1 initial load + 24 fast polls (120 s / 5 s).
     expect(api.getPaymentAi).toHaveBeenCalledTimes(25);
+    jasmine.clock().tick(5_000);
+    await flush();
+    expect(api.getPaymentAi).toHaveBeenCalledTimes(25);
+
+    for (let i = 0; i < 20; i++) {
+      jasmine.clock().tick(30_000);
+      await flush();
+    }
+    // + 16 slow polls (480 s / 30 s), then it stops.
+    expect(api.getPaymentAi).toHaveBeenCalledTimes(41);
+    expect(fixture.componentInstance.pollExhausted()).toBeTrue();
+    fixture.detectChanges();
+    expect(text(fixture)).toContain('Actualizar');
     fixture.destroy();
   });
 });

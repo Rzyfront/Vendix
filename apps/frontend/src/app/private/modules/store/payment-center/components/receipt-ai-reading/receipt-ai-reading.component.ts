@@ -10,7 +10,7 @@ import {
   untracked,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { firstValueFrom, Subscription, take, timer } from 'rxjs';
+import { concatMap, firstValueFrom, from, Subscription, timer } from 'rxjs';
 import {
   AlertBannerComponent,
   BadgeComponent,
@@ -26,8 +26,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import {
-  PAYMENT_AI_POLL_MAX_MS,
-  PAYMENT_AI_POLL_MS,
+  paymentAiPollDelays,
   PAYMENT_AI_REUSE_REASON_TEXT,
   PAYMENT_AI_STATUS_HINT,
   PAYMENT_AI_STATUS_TEXT,
@@ -90,13 +89,13 @@ export const REANALYZE_CONFIRM_MESSAGE =
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [':host { display: block; } :host(:empty) { display: none; }'],
   template: `
-    @if (loading() && !data()) {
+    @if (loading() && !data() && everEnabled()) {
       <app-card [responsive]="true">
         <div class="flex items-center gap-2 text-sm text-text-secondary" aria-live="polite">
           <app-spinner size="sm" /> Cargando la lectura del comprobante…
         </div>
       </app-card>
-    } @else if (loadError(); as message) {
+    } @else if (everEnabled() && loadError(); as message) {
       <app-card [responsive]="true">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="flex items-center gap-2 text-sm text-text-secondary">
@@ -137,6 +136,15 @@ export const REANALYZE_CONFIRM_MESSAGE =
             } @else {
               <p class="text-sm text-text-secondary" aria-live="polite">{{ hint }}</p>
             }
+          }
+          @if (ai.status === 'pending' && pollExhausted()) {
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <p class="text-xs text-text-secondary">La lectura está tardando más de lo normal.</p>
+              <app-button variant="ghost" size="sm" (clicked)="reload()">
+                <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                Actualizar
+              </app-button>
+            </div>
           }
 
           @if (ai.reuse.reused) {
@@ -281,6 +289,13 @@ export class ReceiptAiReadingComponent {
   readonly loading = signal(false);
   readonly loadError = signal<string | null>(null);
   readonly reanalyzing = signal(false);
+  /** Polling ended while still «Pendiente»: offer «Actualizar» (H10 r1). */
+  readonly pollExhausted = signal(false);
+  /**
+   * Some response said the AI switch is on. Until then, loading and errors
+   * render nothing: with the switch off the detail must not change (H12 r1).
+   */
+  readonly everEnabled = signal(false);
   readonly plansRoute = PLANS_ROUTE;
 
   private loadSub?: Subscription;
@@ -323,6 +338,7 @@ export class ReceiptAiReadingComponent {
       next: (ai) => {
         this.data.set(ai);
         this.loading.set(false);
+        if (ai.enabled) this.everEnabled.set(true);
         if (ai.enabled && ai.status === 'pending') this.startPolling(ref);
       },
       error: (error: unknown) => {
@@ -355,22 +371,27 @@ export class ReceiptAiReadingComponent {
     }
   }
 
-  /** Every 5 s, at most 2 minutes, while the status is «Pendiente». */
+  /** While «Pendiente»: every 5 s for 2 minutes, then every 30 s up to 10 minutes. */
   private startPolling(ref: string): void {
     this.stopPolling();
-    const maxTicks = Math.floor(PAYMENT_AI_POLL_MAX_MS / PAYMENT_AI_POLL_MS);
-    this.pollSub = timer(PAYMENT_AI_POLL_MS, PAYMENT_AI_POLL_MS)
-      .pipe(take(maxTicks))
-      .subscribe(() => {
-        this.api.getPaymentAi(ref).subscribe({
-          next: (ai) => {
-            if (this.paymentRef() !== ref) return;
-            this.data.set(ai);
-            if (ai.status !== 'pending') this.stopPolling();
-          },
-          // A blip on the network keeps polling until the 2 minutes end.
-          error: () => undefined,
-        });
+    this.pollExhausted.set(false);
+    this.pollSub = from(paymentAiPollDelays())
+      .pipe(concatMap((delay) => timer(delay)))
+      .subscribe({
+        next: () => {
+          this.api.getPaymentAi(ref).subscribe({
+            next: (ai) => {
+              if (this.paymentRef() !== ref) return;
+              this.data.set(ai);
+              if (ai.status !== 'pending') this.stopPolling();
+            },
+            // A blip on the network keeps polling until the schedule ends.
+            error: () => undefined,
+          });
+        },
+        complete: () => {
+          if (this.paymentRef() === ref && this.data()?.status === 'pending') this.pollExhausted.set(true);
+        },
       });
   }
 
