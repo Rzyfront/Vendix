@@ -14,7 +14,8 @@ function build() {
       update: jest.fn().mockResolvedValue({}),
     },
   };
-  return { prisma, service: new PaymentReceiptReuseService(prisma) };
+  const receipts: any = { loadMany: jest.fn().mockResolvedValue(new Map()) };
+  return { prisma, receipts, service: new PaymentReceiptReuseService(prisma, receipts) };
 }
 
 beforeEach(() => mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7 }));
@@ -75,5 +76,38 @@ describe('PaymentReceiptReuseService (H9)', () => {
       where: { id: 3 },
       data: { reference_norm: null, amount: 100000 },
     });
+  });
+
+  it('H8 r1: el otro pago tiene la MISMA llave S3 (anticipo → pago): no es reutilización', async () => {
+    const { prisma, receipts, service } = build();
+    prisma.payment_receipt_fingerprints.findMany.mockResolvedValue([
+      { source_type: 'payment_request', source_id: 4, receipt_sha256: SHA },
+      { source_type: 'order_payment', source_id: 9, receipt_sha256: SHA },
+    ]);
+    receipts.loadMany.mockResolvedValue(
+      new Map([
+        ['payment_request:4', { key: 'receipts/same.jpg' }],
+        ['order_payment:9', { key: 'receipts/other.jpg' }],
+      ]),
+    );
+    const out = await service.find({ type: 'order_payment', id: 10 }, SHA, null, 'receipts/same.jpg');
+    expect(out).toEqual({ reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] });
+    expect(receipts.loadMany).toHaveBeenCalledWith([
+      { source_type: 'payment_request', source_id: 4 },
+      { source_type: 'order_payment', source_id: 9 },
+    ]);
+  });
+
+  it('H5 r1: recordImage guarda la huella del archivo sin referencia ni valor, y no pisa una existente', async () => {
+    const { prisma, service } = build();
+    await service.recordImage({ type: 'order_payment', id: 10 }, SHA);
+    expect(prisma.payment_receipt_fingerprints.create).toHaveBeenCalledWith({
+      data: { store_id: 100, source_type: 'order_payment', source_id: 10, receipt_sha256: SHA, reference_norm: null, amount: null },
+    });
+    prisma.payment_receipt_fingerprints.create.mockClear();
+    prisma.payment_receipt_fingerprints.findFirst.mockResolvedValue({ id: 1 });
+    await service.recordImage({ type: 'order_payment', id: 10 }, SHA);
+    expect(prisma.payment_receipt_fingerprints.create).not.toHaveBeenCalled();
+    expect(prisma.payment_receipt_fingerprints.update).not.toHaveBeenCalled();
   });
 });

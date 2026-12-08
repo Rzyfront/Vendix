@@ -6,6 +6,7 @@ import { VendixHttpException } from '../../../../common/errors/vendix-http.excep
 import { PaymentSourceType, ReceiptReading } from '../payment-validation.types';
 import { normalizeReference } from '../services/payment-scoring';
 import { buildReuseSummary, ReuseReason, ReuseSummary } from './payment-ai-signals';
+import { PaymentReceiptSourceService } from './payment-receipt-source.service';
 
 /** Referencia mínima para considerarla huella (H9). */
 export const MIN_REFERENCE_LENGTH = 4;
@@ -18,7 +19,10 @@ export const MIN_REFERENCE_LENGTH = 4;
  */
 @Injectable()
 export class PaymentReceiptReuseService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly receipts: PaymentReceiptSourceService,
+  ) {}
 
   private storeId(): number {
     const storeId = RequestContextService.getStoreId();
@@ -44,8 +48,39 @@ export class PaymentReceiptReuseService {
     });
   }
 
-  /** ¿Otro pago de la tienda usó el mismo archivo, o la misma referencia con el mismo valor? */
-  async find(source: { type: PaymentSourceType; id: number }, sha: string, reading: ReceiptReading | null): Promise<ReuseSummary> {
+  /**
+   * Huella solo del archivo (H5 r1), antes de leerlo: sin IA ni costo. No pisa
+   * la referencia ni el valor si ya se leyeron.
+   */
+  async recordImage(source: { type: PaymentSourceType; id: number }, sha: string): Promise<void> {
+    const storeId = this.storeId();
+    const existing = await this.prisma.payment_receipt_fingerprints.findFirst({
+      where: { store_id: storeId, source_type: source.type, source_id: source.id, receipt_sha256: sha },
+      select: { id: true },
+    });
+    if (existing) return;
+    try {
+      await this.prisma.payment_receipt_fingerprints.create({
+        data: { store_id: storeId, source_type: source.type, source_id: source.id, receipt_sha256: sha, reference_norm: null, amount: null },
+      });
+    } catch (e) {
+      // Otro trabajador la creó a la vez: ya está registrada.
+      if ((e as { code?: string } | null)?.code !== 'P2002') throw e;
+    }
+  }
+
+  /**
+   * ¿Otro pago de la tienda usó el mismo archivo, o la misma referencia con el
+   * mismo valor? `receiptKey`: llave S3 del comprobante de ESTE pago. Un pago
+   * cuyo comprobante es la MISMA llave (p. ej. el pago que se crea desde un
+   * anticipo, que copia su comprobante) es la misma subida, no una reutilización (H8 r1).
+   */
+  async find(
+    source: { type: PaymentSourceType; id: number },
+    sha: string,
+    reading: ReceiptReading | null,
+    receiptKey?: string | null,
+  ): Promise<ReuseSummary> {
     const storeId = this.storeId();
     const referenceNorm = normalizeReference(reading?.reference);
     const byReference =
@@ -70,6 +105,14 @@ export class PaymentReceiptReuseService {
       seen.add(key);
       matches.push({ ref, reason });
     }
-    return buildReuseSummary(matches);
+    if (!matches.length || !receiptKey) return buildReuseSummary(matches);
+
+    const others = await this.receipts.loadMany(
+      [...new Set(matches.map((m) => m.ref))].map((ref) => {
+        const [type, id] = ref.split(':');
+        return { source_type: type as PaymentSourceType, source_id: Number(id) };
+      }),
+    );
+    return buildReuseSummary(matches.filter((m) => others.get(m.ref)?.key !== receiptKey));
   }
 }
