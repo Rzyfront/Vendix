@@ -56,6 +56,7 @@ import {
   emailOriginLabel,
   emailRecipientLabel,
   emailStatusMeta,
+  emailSubjectLabel,
   parseCustomerParam,
   personName,
   sentEmailsQuery,
@@ -409,7 +410,7 @@ export class SentEmailsComponent {
     {
       key: 'subject',
       label: 'Asunto',
-      transform: (value: string | null) => value?.trim() || 'Sin asunto',
+      transform: (value: string | null) => emailSubjectLabel(value),
     },
     {
       key: 'origin',
@@ -436,7 +437,7 @@ export class SentEmailsComponent {
 
   protected readonly cardConfig: ItemListCardConfig = {
     titleKey: 'subject',
-    titleTransform: (item: CrmEmailListItem) => item.subject?.trim() || 'Sin asunto',
+    titleTransform: (item: CrmEmailListItem) => emailSubjectLabel(item.subject),
     subtitleKey: 'to_address',
     subtitleTransform: (item: CrmEmailListItem) => emailRecipientLabel(item),
     noteTransform: (item: CrmEmailListItem) => item.status_reason,

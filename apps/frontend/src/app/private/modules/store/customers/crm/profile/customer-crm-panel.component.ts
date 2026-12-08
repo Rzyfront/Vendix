@@ -67,10 +67,22 @@ import { OpportunityFormModalComponent } from '../pipeline/opportunity-form-moda
 import { CustomerSectionComponent, CustomerSectionEmptyComponent } from '../../components/customer-section/customer-section.component';
 import { VendixAccountBlockComponent } from '../../../platform-crm/vendix-account-block.component';
 import { canSeeVendixAccount } from '../../../platform-crm/platform-crm.interface';
+import type { CrmEmailListItem } from '../inbox/crm-inbox.interface';
+import {
+  EMAIL_STATUS_TONE_CLASS,
+  INBOX_ROUTE,
+  customerSentEmailsLink,
+  emailOriginLabel,
+  emailStatusMeta,
+  emailSubjectLabel,
+  isFailedEmail,
+} from '../inbox/crm-inbox.utils';
 
 const TIMELINE_PAGE = 20;
 /** Pending follow-ups listed in the profile; the rest live in Tareas. */
 const FOLLOW_UPS_SHOWN = 5;
+/** Latest emails listed in the profile; the rest live in «Correos enviados». */
+const EMAILS_SHOWN = 5;
 const CONSENT_CHANNELS = [
   { key: 'whatsapp', label: 'WhatsApp' },
   { key: 'sms', label: 'SMS' },
@@ -82,11 +94,14 @@ const CHIP =
   'inline-flex h-8 max-w-full items-center gap-1 rounded-full border px-3 text-xs font-semibold';
 const SEGMENT_CHIP = `${CHIP} border-primary/25 bg-primary/10 text-primary-on-tint`;
 const TAG_CHIP = `${CHIP} border-border bg-surface text-text-secondary`;
+/** Delivery state of an email in «Correos recibidos»; the tone adds border and text color. */
+const EMAIL_STATUS_CHIP =
+  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-semibold';
 
 /**
  * Pestaña CRM de la ficha del cliente (PLAN-CRM §7, H2): relación comercial,
- * tablero (pipeline y etapa), seguimientos, segmentos, etiquetas, RFM, notas
- * y la línea de tiempo unificada. Todo se opera desde aquí con los mismos
+ * tablero (pipeline y etapa), seguimientos, correos recibidos (QUI-1198),
+ * segmentos, etiquetas, RFM, notas y la línea de tiempo unificada. Todo se opera desde aquí con los mismos
  * endpoints que usan Pipeline, Tareas y Segmentos.
  */
 @Component({
@@ -352,6 +367,95 @@ const TAG_CHIP = `${CHIP} border-border bg-surface text-text-secondary`;
                     class="mt-3 inline-flex text-xs font-semibold text-primary hover:underline"
                   >
                     Ver los {{ tasksTotal() }} en Tareas
+                  </a>
+                }
+              }
+            </app-customer-section>
+          }
+
+          <!-- Emails the customer received (QUI-1198) -->
+          @if (canReadInbox()) {
+            <app-customer-section
+              title="Correos recibidos"
+              icon="mail"
+              hint="Lo último que la tienda le envió por correo."
+            >
+              @if (emailsLoading() && !emails().length) {
+                <div class="flex justify-center py-4" role="status" aria-label="Cargando correos">
+                  <app-spinner size="sm"></app-spinner>
+                </div>
+              } @else if (emailsError()) {
+                <div
+                  class="flex flex-col items-center gap-2 rounded-xl border border-dashed border-error/25 px-4 py-5 text-center"
+                  role="alert"
+                >
+                  <p class="text-sm text-error">{{ emailsError() }}</p>
+                  <app-button variant="outline" size="sm" (clicked)="loadEmails()">
+                    <app-icon slot="icon" name="refresh-cw" [size]="14"></app-icon>
+                    Reintentar
+                  </app-button>
+                </div>
+              } @else {
+                <ul class="flex flex-col gap-2" role="list">
+                  @for (email of emails(); track email.id) {
+                    <li>
+                      <a
+                        [routerLink]="inboxRoute"
+                        [queryParams]="{ c: email.conversation_id }"
+                        class="block rounded-xl border border-border p-3 hover:bg-primary/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                        [attr.aria-label]="'Ver en la Bandeja: ' + subject(email.subject)"
+                      >
+                        <div class="flex items-start justify-between gap-2">
+                          <p class="min-w-0 truncate text-sm font-semibold text-text-primary">
+                            {{ subject(email.subject) }}
+                          </p>
+                          <span class="shrink-0 text-xs text-text-secondary">
+                            {{ dateTime(email.sent_at ?? email.created_at) }}
+                          </span>
+                        </div>
+                        <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+                          <span [class]="statusChip(email)">
+                            <app-icon [name]="status(email).icon" [size]="12"></app-icon>
+                            {{ status(email).label }}
+                          </span>
+                          @if (email.is_automatic) {
+                            <span class="inline-flex items-center gap-1">
+                              <app-icon name="bot" [size]="12"></app-icon>
+                              Automático
+                            </span>
+                          }
+                          @if (origin(email); as label) {
+                            <span>{{ label }}</span>
+                          }
+                          @if (email.attachments_count > 0) {
+                            <span class="inline-flex items-center gap-1">
+                              <app-icon name="paperclip" [size]="12"></app-icon>
+                              <span class="sr-only">Adjuntos:</span>{{ email.attachments_count }}
+                            </span>
+                          }
+                        </div>
+                        @if (failed(email) && email.status_reason) {
+                          <p class="mt-1 flex items-start gap-1 text-xs text-error">
+                            <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0"></app-icon>
+                            {{ email.status_reason }}
+                          </p>
+                        }
+                      </a>
+                    </li>
+                  } @empty {
+                    <app-customer-section-empty
+                      icon="mail"
+                      text="Aún no le has enviado correos."
+                    ></app-customer-section-empty>
+                  }
+                </ul>
+                @if (emailsTotal() > 0) {
+                  <a
+                    [routerLink]="sentEmailsLink().path"
+                    [queryParams]="sentEmailsLink().queryParams"
+                    class="mt-3 inline-flex text-xs font-semibold text-primary hover:underline"
+                  >
+                    Ver todos ({{ emailsTotal() }}) en Correos enviados
                   </a>
                 }
               }
@@ -761,6 +865,14 @@ export class CustomerCrmPanelComponent {
   /** Asks whether to move the customer's opportunity when completing. */
   private readonly completer = viewChild(TaskCompleteModalComponent);
 
+  // Emails the customer received
+  protected readonly emails = signal<CrmEmailListItem[]>([]);
+  protected readonly emailsTotal = signal(0);
+  protected readonly emailsLoading = signal(false);
+  protected readonly emailsError = signal<string | null>(null);
+  protected readonly inboxRoute = INBOX_ROUTE;
+  protected readonly sentEmailsLink = computed(() => customerSentEmailsLink(this.customerId()));
+
   // Segments
   protected readonly memberships = signal<CustomerCrmMemberships | null>(null);
   protected readonly segmentCatalog = signal<CrmSegment[]>([]);
@@ -795,6 +907,10 @@ export class CustomerCrmPanelComponent {
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_pipeline:read'),
   );
   /** Sin atajo por owner: `platform:crm_link:read` es de sistema (solo Vendix Platform). */
+  /** Same permission as the Bandeja API (`store:crm_inbox:read`). */
+  protected readonly canReadInbox = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:crm_inbox:read'),
+  );
   protected readonly canSeeVendixAccount = computed(() => canSeeVendixAccount(this.auth));
   protected readonly canManagePipeline = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_pipeline:manage'),
@@ -859,6 +975,8 @@ export class CustomerCrmPanelComponent {
         this.timeline.set([]);
         this.opportunities.set([]);
         this.tasks.set([]);
+        this.emails.set([]);
+        this.emailsTotal.set(0);
         this.memberships.set(null);
         this.reload();
       });
@@ -870,6 +988,13 @@ export class CustomerCrmPanelComponent {
   protected readonly dateTime = formatDateTime;
   protected readonly moveLine = taskMoveLine;
   protected readonly supportLine = supportLine;
+  protected readonly subject = emailSubjectLabel;
+  protected readonly failed = (email: CrmEmailListItem) => isFailedEmail(email.status);
+  protected readonly status = (email: CrmEmailListItem) => emailStatusMeta(email.status);
+  protected readonly statusChip = (email: CrmEmailListItem) =>
+    `${EMAIL_STATUS_CHIP} ${EMAIL_STATUS_TONE_CLASS[emailStatusMeta(email.status).tone]}`;
+  protected readonly origin = (email: CrmEmailListItem) =>
+    emailOriginLabel(email.origin, email.origin_name);
   /** "Apoyo" badge: the viewer helps with the task without owning it. */
   protected readonly isSupporter = (task: CrmTask) =>
     isTaskSupporter(task, this.auth.userId());
@@ -933,6 +1058,7 @@ export class CustomerCrmPanelComponent {
       .catch(() => undefined);
     void this.loadMemberships();
     void this.loadTasks();
+    void this.loadEmails();
     void this.loadBoard();
     void this.loadTimeline(true);
   }
@@ -1005,6 +1131,27 @@ export class CustomerCrmPanelComponent {
     this.refreshProfile();
     void this.loadMemberships();
     void this.loadTimeline(true);
+  }
+
+  // ── Emails received ─────────────────────────────────────
+  async loadEmails(): Promise<void> {
+    if (!this.canReadInbox()) return;
+    const customerId = this.customerId();
+    this.emailsLoading.set(true);
+    this.emailsError.set(null);
+    try {
+      const page = await firstValueFrom(this.crm.customerEmails(customerId, EMAILS_SHOWN));
+      if (customerId !== this.customerId()) return;
+      this.emails.set(page.data);
+      this.emailsTotal.set(page.total);
+    } catch (error) {
+      if (customerId !== this.customerId()) return;
+      this.emails.set([]);
+      this.emailsTotal.set(0);
+      this.emailsError.set(parseApiError(error).userMessage);
+    } finally {
+      this.emailsLoading.set(false);
+    }
   }
 
   // ── Follow-ups ──────────────────────────────────────────

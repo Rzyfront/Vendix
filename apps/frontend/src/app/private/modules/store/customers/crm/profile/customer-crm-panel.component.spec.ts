@@ -3,7 +3,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreUserSelectComponent, ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -22,6 +22,7 @@ import {
 import { CrmTagsManagerModalComponent } from '../shared/crm-tags-manager-modal.component';
 import { TaskCompleteModalComponent } from '../shared/task-complete-modal.component';
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
+import type { CrmEmailListItem } from '../inbox/crm-inbox.interface';
 import { CustomerCrmPanelComponent } from './customer-crm-panel.component';
 
 const stage = (id: number, pipeline_id: number, name: string): CrmStage => ({
@@ -79,10 +80,12 @@ interface FormModalElement extends HTMLElement {
   presetPipelineId: number | null;
 }
 
-describe('CustomerCrmPanelComponent — Tablero: nueva oportunidad', () => {
+describe('CustomerCrmPanelComponent', () => {
   let crm: jasmine.SpyObj<CrmService>;
   let fixture: ComponentFixture<CustomerCrmPanelComponent>;
   let canManage: boolean;
+  let canReadInbox: boolean;
+  let emailsResponse: () => ReturnType<CrmService['customerEmails']>;
 
   const host = () => fixture.nativeElement as HTMLElement;
   const text = () => host().textContent ?? '';
@@ -113,6 +116,7 @@ describe('CustomerCrmPanelComponent — Tablero: nueva oportunidad', () => {
       'board',
       'timeline',
       'createOpportunity',
+      'customerEmails',
     ]);
     crm.profile.and.returnValue(of(profile(customer)));
     crm.notes.and.returnValue(of([]));
@@ -122,6 +126,7 @@ describe('CustomerCrmPanelComponent — Tablero: nueva oportunidad', () => {
     crm.pipelines.and.returnValue(of(PIPELINES));
     crm.board.and.callFake((query) => of(emptyBoard(query.pipeline_id ?? 0)));
     crm.timeline.and.returnValue(of({ data: [], meta: { has_more: false, next_before: null } }));
+    crm.customerEmails.and.returnValue(emailsResponse());
 
     await TestBed.configureTestingModule({
       imports: [CustomerCrmPanelComponent],
@@ -141,7 +146,8 @@ describe('CustomerCrmPanelComponent — Tablero: nueva oportunidad', () => {
           provide: AuthFacade,
           useValue: {
             isOwner: () => canManage,
-            hasPermission: (name: string) => canManage || name === 'store:crm_pipeline:read',
+            hasPermission: (name: string) =>
+              canManage || name === 'store:crm_pipeline:read' || (canReadInbox && name === 'store:crm_inbox:read'),
             userId: () => 7,
             userName: () => 'Ana',
             userStore: () => null,
@@ -170,58 +176,169 @@ describe('CustomerCrmPanelComponent — Tablero: nueva oportunidad', () => {
 
   beforeEach(() => {
     canManage = true;
+    canReadInbox = false;
+    emailsResponse = () => of({ data: [], total: 0 });
   });
 
-  it('shows one "Nueva oportunidad" button and no stage picker that creates on the spot', async () => {
-    await render();
+  describe('Tablero: nueva oportunidad', () => {
+    it('shows one "Nueva oportunidad" button and no stage picker that creates on the spot', async () => {
+      await render();
 
-    expect(newOpportunityButton()).toBeDefined();
-    expect(text()).not.toContain('Ubicar en la etapa');
-    expect(text()).not.toContain('Agregar al tablero');
-    expect(formModal()?.isOpen).toBeFalse();
+      expect(newOpportunityButton()).toBeDefined();
+      expect(text()).not.toContain('Ubicar en la etapa');
+      expect(text()).not.toContain('Agregar al tablero');
+      expect(formModal()?.isOpen).toBeFalse();
+    });
+
+    it('opens the pipeline form with the customer fixed and the default pipeline, without creating anything', async () => {
+      await render();
+
+      newOpportunityButton()!.querySelector('button')!.click();
+      await settle();
+
+      const modal = formModal()!;
+      expect(modal.isOpen).toBeTrue();
+      expect(modal.presetCustomer).toEqual(CARLA);
+      expect(modal.lockCustomer).toBeTrue();
+      expect(modal.pipelines).toEqual(PIPELINES);
+      expect(modal.presetPipelineId).toBe(2);
+      expect(crm.createOpportunity).not.toHaveBeenCalled();
+    });
+
+    it('fixes the customer by id when the profile has no name for it', async () => {
+      await render(null);
+
+      expect(formModal()!.presetCustomer).toEqual({ id: 5, first_name: null, last_name: null });
+    });
+
+    it('refreshes the board, profile and timeline after the form saves', async () => {
+      await render();
+      const boards = crm.board.calls.count();
+      const profiles = crm.profile.calls.count();
+      const timelines = crm.timeline.calls.count();
+
+      formModal()!.dispatchEvent(new CustomEvent('saved'));
+      await settle();
+
+      expect(crm.board.calls.count()).toBeGreaterThan(boards);
+      expect(crm.profile.calls.count()).toBeGreaterThan(profiles);
+      expect(crm.timeline.calls.count()).toBeGreaterThan(timelines);
+      expect(crm.createOpportunity).not.toHaveBeenCalled();
+    });
+
+    it('without permission to manage the pipeline there is no button nor form', async () => {
+      canManage = false;
+      await render();
+
+      expect(newOpportunityButton()).toBeUndefined();
+      expect(formModal()).toBeNull();
+    });
   });
 
-  it('opens the pipeline form with the customer fixed and the default pipeline, without creating anything', async () => {
-    await render();
+  describe('Correos recibidos (QUI-1198)', () => {
+    const email = (overrides: Partial<CrmEmailListItem> = {}): CrmEmailListItem => ({
+      id: 40,
+      conversation_id: 9,
+      to_address: 'carla@correo.com',
+      customer: CARLA,
+      subject: 'Pedido creado',
+      status: 'delivered',
+      status_reason_code: null,
+      status_reason: null,
+      origin: 'notification',
+      origin_key: 'order_created',
+      origin_name: null,
+      template_key: 'order_created',
+      is_automatic: true,
+      sent_by: null,
+      attachments_count: 0,
+      resent_from_message_id: null,
+      created_at: '2026-12-08T15:00:00.000Z',
+      sent_at: '2026-12-08T15:00:01.000Z',
+      delivered_at: '2026-12-08T15:00:05.000Z',
+      read_at: null,
+      failed_at: null,
+      bounced_at: null,
+      ...overrides,
+    });
+    const section = () =>
+      Array.from(host().querySelectorAll('app-customer-section')).find(
+        (node) => node.getAttribute('title') === 'Correos recibidos',
+      ) as HTMLElement | undefined;
+    const links = () => Array.from(section()!.querySelectorAll('a')) as HTMLAnchorElement[];
 
-    newOpportunityButton()!.querySelector('button')!.click();
-    await settle();
+    beforeEach(() => {
+      canManage = false;
+      canReadInbox = true;
+    });
 
-    const modal = formModal()!;
-    expect(modal.isOpen).toBeTrue();
-    expect(modal.presetCustomer).toEqual(CARLA);
-    expect(modal.lockCustomer).toBeTrue();
-    expect(modal.pipelines).toEqual(PIPELINES);
-    expect(modal.presetPipelineId).toBe(2);
-    expect(crm.createOpportunity).not.toHaveBeenCalled();
-  });
+    it('lists the latest emails of this customer, each linked to its conversation in the Bandeja', async () => {
+      emailsResponse = () =>
+        of({
+          data: [
+            email(),
+            email({
+              id: 41,
+              conversation_id: 9,
+              subject: null,
+              status: 'bounced',
+              status_reason: 'La dirección de correo no existe.',
+              is_automatic: false,
+              origin: 'direct',
+              attachments_count: 2,
+            }),
+          ],
+          total: 12,
+        });
+      await render();
 
-  it('fixes the customer by id when the profile has no name for it', async () => {
-    await render(null);
+      expect(crm.customerEmails).toHaveBeenCalledWith(5, 5);
+      const body = section()!.textContent ?? '';
+      expect(body).toContain('Pedido creado');
+      expect(body).toContain('Entregado');
+      expect(body).toContain('Automático');
+      expect(body).toContain('Notificación');
+      expect(body).toContain('Sin asunto');
+      expect(body).toContain('Rebotado');
+      expect(body).toContain('La dirección de correo no existe.');
+      const [first] = links();
+      expect(first.getAttribute('href')).toBe('/admin/customers/inbox?c=9');
+      const all = links().find((link) => link.textContent?.includes('Ver todos'))!;
+      expect(all.textContent).toContain('Ver todos (12) en Correos enviados');
+      expect(all.getAttribute('href')).toBe('/admin/customers/inbox/emails?customer=5');
+    });
 
-    expect(formModal()!.presetCustomer).toEqual({ id: 5, first_name: null, last_name: null });
-  });
+    it('shows the empty state without a «Ver todos» link when the customer has no emails', async () => {
+      await render();
 
-  it('refreshes the board, profile and timeline after the form saves', async () => {
-    await render();
-    const boards = crm.board.calls.count();
-    const profiles = crm.profile.calls.count();
-    const timelines = crm.timeline.calls.count();
+      expect(section()!.textContent).toContain('Aún no le has enviado correos.');
+      expect(links().some((link) => link.textContent?.includes('Ver todos'))).toBeFalse();
+    });
 
-    formModal()!.dispatchEvent(new CustomEvent('saved'));
-    await settle();
+    it('shows the error with a retry that loads the emails again', async () => {
+      emailsResponse = () => throwError(() => new Error('boom'));
+      await render();
 
-    expect(crm.board.calls.count()).toBeGreaterThan(boards);
-    expect(crm.profile.calls.count()).toBeGreaterThan(profiles);
-    expect(crm.timeline.calls.count()).toBeGreaterThan(timelines);
-    expect(crm.createOpportunity).not.toHaveBeenCalled();
-  });
+      expect(section()!.querySelector('[role="alert"]')).not.toBeNull();
+      const calls = crm.customerEmails.calls.count();
+      crm.customerEmails.and.returnValue(of({ data: [email()], total: 1 }));
+      const retry = Array.from(section()!.querySelectorAll('app-button')).find((button) =>
+        button.textContent?.includes('Reintentar'),
+      )!;
+      retry.querySelector('button')!.click();
+      await settle();
 
-  it('without permission to manage the pipeline there is no button nor form', async () => {
-    canManage = false;
-    await render();
+      expect(crm.customerEmails.calls.count()).toBe(calls + 1);
+      expect(section()!.querySelector('[role="alert"]')).toBeNull();
+      expect(section()!.textContent).toContain('Pedido creado');
+    });
 
-    expect(newOpportunityButton()).toBeUndefined();
-    expect(formModal()).toBeNull();
+    it('without access to the Bandeja there is no section nor request', async () => {
+      canReadInbox = false;
+      await render();
+
+      expect(section()).toBeUndefined();
+      expect(crm.customerEmails).not.toHaveBeenCalled();
+    });
   });
 });

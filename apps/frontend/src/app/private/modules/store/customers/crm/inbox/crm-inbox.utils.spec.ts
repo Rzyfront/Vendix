@@ -21,6 +21,8 @@ import {
   newClientRequestId,
   personName,
   toAdvancedFilters,
+  customerSentEmailsLink,
+  emailSubjectLabel,
 } from './crm-inbox.utils';
 import { CrmConversation, CrmMessage } from './crm-inbox.interface';
 
@@ -360,6 +362,19 @@ describe('crm-inbox.utils', () => {
       expect(emailRecipientLabel({ to_address: 'x@correo.com', customer: null })).toBe(
         'x@correo.com',
       );
+    });
+
+    it('labels an email without subject as «Sin asunto»', () => {
+      expect(emailSubjectLabel(' Pedido creado ')).toBe('Pedido creado');
+      expect(emailSubjectLabel('   ')).toBe('Sin asunto');
+      expect(emailSubjectLabel(null)).toBe('Sin asunto');
+    });
+
+    it('links «Ver todos» of the profile to the sent-emails view of that customer', () => {
+      expect(customerSentEmailsLink(7)).toEqual({
+        path: '/admin/customers/inbox/emails',
+        queryParams: { customer: 7 },
+      });
     });
 
     it('reads the file name of a Content-Disposition header', () => {

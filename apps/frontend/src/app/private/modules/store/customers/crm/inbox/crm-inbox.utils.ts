@@ -439,6 +439,19 @@ export function sentEmailsQuery(
   return query;
 }
 
+/** Subject of a sent email, or «Sin asunto» when it was sent without one. */
+export function emailSubjectLabel(subject: string | null | undefined): string {
+  return subject?.trim() || 'Sin asunto';
+}
+
+/** «Ver todos» of the customer profile: the sent-emails view filtered by customer. */
+export function customerSentEmailsLink(customerId: number): {
+  path: string;
+  queryParams: { customer: number };
+} {
+  return { path: SENT_EMAILS_ROUTE, queryParams: { customer: customerId } };
+}
+
 /** `customer` query param of the view (link from the customer profile). */
 export function parseCustomerParam(value: string | null): number | null {
   if (!value || !/^\d+$/.test(value)) return null;
