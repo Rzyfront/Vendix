@@ -27,7 +27,8 @@ export const TEMPLATES_TABS: ModuleTab[] = [
   },
   {
     id: 'email',
-    label: 'Correo',
+    label: 'Plantillas de correo',
+    shortLabel: 'Correo',
     description: 'Correos que la tienda envía a sus clientes en notificaciones, campañas y flujos.',
     icon: 'mail',
     route: templatesUrl('email'),
@@ -36,7 +37,8 @@ export const TEMPLATES_TABS: ModuleTab[] = [
   },
   {
     id: 'whatsapp',
-    label: 'WhatsApp',
+    label: 'Plantillas de WhatsApp',
+    shortLabel: 'WhatsApp',
     description: 'Mensajes aprobados por Meta para escribir a tus clientes por WhatsApp.',
     icon: 'message-circle',
     route: templatesUrl('whatsapp'),
@@ -69,6 +71,8 @@ export const TEMPLATES_ROUTES: Routes = [
   // The editors paint their own sticky header: they are SIBLINGS of the
   // shell (inside it two sticky headers would stack, see invoicing.routes).
   // The tab guard still closes them to a role that cannot open the tab.
+  // r4 H19 · without an id, `library` is not a format type: back to the list.
+  { path: 'print/library', pathMatch: 'full', redirectTo: 'print' },
   {
     path: 'print/library/:id',
     title: 'Plantilla de impresión - Vendix',

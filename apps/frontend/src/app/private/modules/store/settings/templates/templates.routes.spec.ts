@@ -51,8 +51,8 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
     it('las tres pestañas van en orden: impresión, correo y WhatsApp, con sus iconos', () => {
       expect(TEMPLATES_TABS.map((tab) => [tab.id, tab.label, tab.icon, tab.route])).toEqual([
         ['print', 'Formatos de impresión', 'printer', '/admin/settings/templates/print'],
-        ['email', 'Correo', 'mail', '/admin/settings/templates/email'],
-        ['whatsapp', 'WhatsApp', 'message-circle', '/admin/settings/templates/whatsapp'],
+        ['email', 'Plantillas de correo', 'mail', '/admin/settings/templates/email'],
+        ['whatsapp', 'Plantillas de WhatsApp', 'message-circle', '/admin/settings/templates/whatsapp'],
       ]);
     });
 
@@ -122,6 +122,10 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       const order = TEMPLATES_ROUTES.map((route) => route.path);
       expect(order.indexOf('print/library/:id')).toBeLessThan(order.indexOf('print/:formatType'));
       expect(order.indexOf('print/:formatType')).toBeLessThan(order.indexOf(''));
+      // r4 H19 · `print/library` without an id is not a format type: back to the list.
+      const bare = TEMPLATES_ROUTES.find((route) => route.path === 'print/library')!;
+      expect(bare).toEqual(jasmine.objectContaining({ pathMatch: 'full', redirectTo: 'print' }));
+      expect(order.indexOf('print/library')).toBeLessThan(order.indexOf('print/:formatType'));
     });
 
     it('H18 · el titulo de la ventana sigue al id: nueva antes del primer guardado, plantilla despues', () => {
@@ -290,7 +294,7 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       expect(shell.title()).toBe('Plantillas');
       expect(shell.icon()).toBe('file-text');
       expect(shell.showBack()).toBeFalse();
-      expect(shell.tabs().map((tab) => tab.label)).toEqual(['Formatos de impresión', 'Correo', 'WhatsApp']);
+      expect(shell.tabs().map((tab) => tab.label)).toEqual(['Formatos de impresión', 'Plantillas de correo', 'Plantillas de WhatsApp']);
     });
 
     it('P15 · el encabezado queda fijo al hacer scroll y pinta las pestañas en orden con su icono', async () => {
@@ -319,7 +323,7 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       // Wide screens show the full label; a phone, the short one when the tab has it.
       const label = (tab: Element, wide: boolean) =>
         (tab.querySelector(wide ? '.sm\\:inline' : '.sm\\:hidden') ?? tab).textContent!.trim();
-      expect(tabs.map((tab) => label(tab, true))).toEqual(['Formatos de impresión', 'Correo', 'WhatsApp']);
+      expect(tabs.map((tab) => label(tab, true))).toEqual(['Formatos de impresión', 'Plantillas de correo', 'Plantillas de WhatsApp']);
       expect(tabs.map((tab) => label(tab, false))).toEqual(['Impresión', 'Correo', 'WhatsApp']);
       expect(tabs.every((tab) => tab.querySelector('app-icon') !== null)).toBeTrue();
       expect(header.querySelector('[role="tablist"]')!.getAttribute('aria-label')).toBe('Secciones del módulo');
