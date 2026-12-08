@@ -1,10 +1,12 @@
 import {
   Component,
+  TemplateRef,
   computed,
   effect,
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -59,12 +61,14 @@ import {
   emailRecipientLabel,
   emailStatusMeta,
   emailSubjectLabel,
+  emailTemplateLabel,
   parseCustomerParam,
   personName,
   sentEmailsQuery,
   toSentEmailFilters,
 } from '../inbox/crm-inbox.utils';
 import { EmailDetailModalComponent } from '../inbox/components/email-detail-modal.component';
+import { CrmInboxFiltersState } from '../inbox/crm-inbox-filters.state';
 
 const PAGE_SIZE = 25;
 
@@ -292,7 +296,7 @@ const FILTERS: FilterConfig[] = [
         } @else {
           <app-responsive-data-view
             [data]="emails()"
-            [columns]="columns"
+            [columns]="columns()"
             [cardConfig]="cardConfig"
             [actions]="actions"
             [loading]="loading()"
@@ -325,6 +329,31 @@ const FILTERS: FilterConfig[] = [
       (resent)="refresh()"
       (openConversation)="goToConversation($event)"
     ></app-crm-email-detail-modal>
+
+    <ng-template #originCell let-item>
+      <div class="flex min-w-0 flex-col gap-0.5" data-testid="sent-email-origin">
+        <div class="flex flex-wrap items-center gap-1">
+          @if (item.is_automatic) {
+            <span
+              class="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] bg-surface px-2 py-0.5 text-xs font-semibold text-[var(--color-text-secondary)]"
+              data-testid="sent-email-automatic"
+            >
+              <app-icon name="bot" [size]="12"></app-icon>
+              Automático
+            </span>
+          }
+          <span class="truncate">{{ originText(item) }}</span>
+        </div>
+        @if (templateText(item); as template) {
+          <span
+            class="truncate text-xs text-[var(--color-text-secondary)]"
+            data-testid="sent-email-template"
+          >
+            {{ template }}
+          </span>
+        }
+      </div>
+    </ng-template>
   `,
 })
 export class SentEmailsComponent {
@@ -342,7 +371,8 @@ export class SentEmailsComponent {
   protected readonly pageSize = PAGE_SIZE;
 
   protected readonly search = signal('');
-  protected readonly filters = signal<SentEmailsFilters>({});
+  /** Kept across the Bandeja tabs (r5 H20). */
+  protected readonly filters = inject(CrmInboxFiltersState).sentEmails;
   /** Customer profile → «Ver todos»: `?customer=<id>`. */
   protected readonly customerId = toSignal(
     this.route.queryParamMap.pipe(
@@ -432,7 +462,10 @@ export class SentEmailsComponent {
     },
   ]);
 
-  protected readonly columns: TableColumn[] = [
+  /** Origin cell: «Automático» badge, origin and template (r5 H10). */
+  private readonly originCell = viewChild<TemplateRef<unknown>>('originCell');
+
+  protected readonly columns = computed<TableColumn[]>(() => [
     {
       key: 'to_address',
       label: 'Destinatario',
@@ -448,8 +481,9 @@ export class SentEmailsComponent {
       key: 'origin',
       label: 'Origen',
       priority: 2,
+      template: this.originCell(),
       transform: (_value: string | null, item?: CrmEmailListItem) =>
-        (item && emailOriginLabel(item.origin, item.origin_name)) || 'Sin origen',
+        item ? this.originText(item) : '',
     },
     {
       key: 'status',
@@ -465,7 +499,7 @@ export class SentEmailsComponent {
       transform: (_value: string, item?: CrmEmailListItem) =>
         item ? this.dateTime(item) : '',
     },
-  ];
+  ]);
 
   protected readonly cardConfig: ItemListCardConfig = {
     titleKey: 'subject',
@@ -482,7 +516,19 @@ export class SentEmailsComponent {
         key: 'origin',
         label: 'Origen',
         transform: (_value: string | null, item?: CrmEmailListItem) =>
-          (item && emailOriginLabel(item.origin, item.origin_name)) || 'Sin origen',
+          item
+            ? item.is_automatic
+              ? `Automático · ${this.originText(item)}`
+              : this.originText(item)
+            : '',
+        infoIconTransform: (_value: string | null, item?: CrmEmailListItem) =>
+          item?.is_automatic ? 'bot' : undefined,
+      },
+      {
+        key: 'template_key',
+        label: 'Plantilla',
+        transform: (_value: string | null, item?: CrmEmailListItem) =>
+          (item && this.templateText(item)) || 'Sin plantilla',
       },
     ],
     footerKey: 'created_at',
@@ -582,6 +628,14 @@ export class SentEmailsComponent {
   protected goToConversation(conversationId: number): void {
     this.detailOpen.set(false);
     void this.router.navigate([INBOX_ROUTE], { queryParams: { c: conversationId } });
+  }
+
+  protected originText(item: CrmEmailListItem): string {
+    return emailOriginLabel(item.origin, item.origin_name) || 'Sin origen';
+  }
+
+  protected templateText(item: CrmEmailListItem): string {
+    return emailTemplateLabel(item.template_key, item.notice_label ?? null);
   }
 
   private dateTime(item: CrmEmailListItem): string {

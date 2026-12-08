@@ -28,7 +28,6 @@ import {
   CrmConversationsQuery,
   CrmEmailResendResult,
   CrmMessage,
-  InboxAdvancedFilters,
 } from './crm-inbox.interface';
 import {
   INBOX_TABS,
@@ -36,6 +35,7 @@ import {
   inboxQuery,
   mergeMessages,
 } from './crm-inbox.utils';
+import { CrmInboxFiltersState } from './crm-inbox-filters.state';
 import {
   ConversationListComponent,
   InboxFilter,
@@ -257,7 +257,9 @@ export class InboxComponent {
   protected readonly filter = signal<InboxFilter>('all');
   protected readonly search = signal('');
   /** Channel, origin, delivery and dates (QUI-1198). */
-  protected readonly advanced = signal<InboxAdvancedFilters>({});
+  private readonly filtersState = inject(CrmInboxFiltersState);
+  /** Kept across the Bandeja tabs (r5 H20). */
+  protected readonly advanced = this.filtersState.inboxAdvanced;
   protected readonly conversations = signal<CrmConversation[]>([]);
   protected readonly listLoading = signal(false);
   protected readonly loadingMore = signal(false);

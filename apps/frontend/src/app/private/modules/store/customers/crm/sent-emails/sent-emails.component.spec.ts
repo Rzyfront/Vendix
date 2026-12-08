@@ -3,7 +3,11 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
-import type { StickyHeaderActionButton } from '../../../../../../shared/components';
+import type {
+  ItemListCardConfig,
+  StickyHeaderActionButton,
+  TableColumn,
+} from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmEmailsService } from '../inbox/crm-emails.service';
@@ -29,7 +33,6 @@ describe('SentEmailsComponent', () => {
     is_automatic: true,
     sent_by: null,
     attachments_count: 1,
-    resent_from_message_id: null,
     created_at: '2026-12-08T15:00:00.000Z',
     sent_at: '2026-12-08T15:00:00.000Z',
     delivered_at: null,
@@ -123,13 +126,11 @@ describe('SentEmailsComponent', () => {
   type StatsCard = HTMLElement & { value: number | string; smallText: string };
   const cards = (host: HTMLElement) => Array.from(host.querySelectorAll('app-stats')) as StatsCard[];
   const stats = {
-    total: 9,
-    queued: 0,
     sent: 8,
     delivered: 6,
     opened: 1,
     failed_or_bounced: 1,
-  } as CrmEmailStats;
+  } satisfies CrmEmailStats;
 
   it('r4 H7: failed counters show «—» and a retry, never a 0 that reads as «no failures»', async () => {
     const { host, emails, fixture } = await setup(of(page([item])), { stats: throwError(() => new Error('down')) });
@@ -162,5 +163,80 @@ describe('SentEmailsComponent', () => {
     const { host, customers } = await setup(of(page([])), { customer: '5' });
     expect(customers.getCustomer).toHaveBeenCalledWith(5);
     expect(host.textContent).toContain('Cliente: Carla Ruiz');
+  });
+
+  it('r5 H10: each row shows the template and the «Automático» badge with the bot icon', async () => {
+    const automatic: CrmEmailListItem = {
+      ...item,
+      template_key: 'invoice_delivery',
+      notice_label: 'Factura electrónica',
+    };
+    const manual: CrmEmailListItem = {
+      ...item,
+      id: 3,
+      origin: 'direct',
+      is_automatic: false,
+      template_key: 'Promo de diciembre',
+    };
+    const { fixture, host } = await setup(of(page([automatic, manual])));
+    const view = host.querySelector('app-responsive-data-view') as HTMLElement & {
+      columns: TableColumn[];
+      cardConfig: ItemListCardConfig;
+    };
+    const origin = view.columns.find((column) => column.key === 'origin')!;
+    expect(origin.template).toBeDefined();
+
+    const cell = (row: CrmEmailListItem) => {
+      const ref = origin.template!.createEmbeddedView({ $implicit: row });
+      ref.detectChanges();
+      const wrapper = document.createElement('div');
+      ref.rootNodes.forEach((node) => wrapper.appendChild(node));
+      ref.destroy();
+      return wrapper;
+    };
+    const auto = cell(automatic);
+    const badge = auto.querySelector('[data-testid="sent-email-automatic"]') as HTMLElement;
+    expect(badge.textContent?.trim()).toBe('Automático');
+    expect(badge.querySelector('app-icon')?.getAttribute('name')).toBe('bot');
+    expect(auto.querySelector('[data-testid="sent-email-template"]')?.textContent?.trim()).toBe(
+      'Aviso: Factura electrónica',
+    );
+    const direct = cell(manual);
+    expect(direct.querySelector('[data-testid="sent-email-automatic"]')).toBeNull();
+    expect(direct.querySelector('[data-testid="sent-email-template"]')?.textContent?.trim()).toBe(
+      'Plantilla: Promo de diciembre',
+    );
+
+    // Mobile card: same data in its detail grid.
+    const details = view.cardConfig.detailKeys ?? [];
+    const originField = details.find((field) => field.key === 'origin')!;
+    const templateField = details.find((field) => field.key === 'template_key')!;
+    expect(originField.transform!(null, automatic)).toBe('Automático · Notificación');
+    expect(originField.infoIconTransform!(null, automatic)).toBe('bot');
+    expect(originField.infoIconTransform!(null, manual)).toBeUndefined();
+    expect(templateField.transform!(null, automatic)).toBe('Aviso: Factura electrónica');
+    expect(templateField.transform!(null, { ...manual, template_key: null })).toBe('Sin plantilla');
+    fixture.destroy();
+  });
+
+  it('r5 H20: the filters survive leaving the tab and coming back', async () => {
+    const { fixture, emails } = await setup(of(page([item])));
+    const host = fixture.nativeElement as HTMLElement;
+    cards(host)[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.destroy();
+
+    const again = TestBed.createComponent(SentEmailsComponent);
+    again.detectChanges();
+    await again.whenStable();
+    const values = (again.nativeElement.querySelector('app-options-dropdown') as HTMLElement & {
+      filterValues: Record<string, unknown>;
+    }).filterValues;
+    expect(values['status']).toBe('failed_or_bounced');
+    expect(emails.list.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ status: 'failed_or_bounced' }),
+    );
+    again.destroy();
   });
 });
