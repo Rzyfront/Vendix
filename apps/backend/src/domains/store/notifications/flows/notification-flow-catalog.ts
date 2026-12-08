@@ -130,6 +130,7 @@ function admin(
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
     templates: (options.email_sender ?? 'hub') === 'hub',
+    required_variables: [],
     module_keys: options.module_keys,
     variable_groups: ['notification', 'store'],
     defaults: {
@@ -156,9 +157,12 @@ interface CustomerFlowOptions {
   /**
    * Default: a template is allowed unless the flow is locked (its content is
    * an access link, a legal text or an attachment). A locked flow that
-   * already had templates (`template_binding`) keeps them.
+   * already had templates (`template_binding`) keeps them, and so does a
+   * locked flow whose content travels in `required_variables`.
    */
   templates?: boolean;
+  /** See `NotificationFlowDefinition.required_variables`. */
+  required_variables?: readonly NotificationFlowVariable[];
 }
 
 function customer(
@@ -190,7 +194,11 @@ function customer(
     enabled_binding: options.enabled_binding,
     template_binding: options.template_binding,
     templates:
-      options.templates ?? (options.lock === undefined || options.template_binding !== undefined),
+      options.templates ??
+      (options.lock === undefined ||
+        options.template_binding !== undefined ||
+        (options.required_variables?.length ?? 0) > 0),
+    required_variables: options.required_variables ?? [],
     module_keys: options.module_keys,
     variable_groups: options.variable_groups,
     defaults: {
@@ -214,6 +222,12 @@ const CUSTOMER_STORE: readonly NotificationFlowVariableGroup[] = ['customer', 's
 const ORDER_VARS: readonly NotificationFlowVariableGroup[] = ['customer', 'order', 'store', 'extra'];
 const BOOKING_VARS: readonly NotificationFlowVariableGroup[] = ['customer', 'booking', 'store', 'extra'];
 const STAY_VARS: readonly NotificationFlowVariableGroup[] = ['customer', 'stay', 'store', 'extra'];
+
+const PQR_TICKET_NUMBER: NotificationFlowVariable = {
+  token: 'pqr.ticket_number',
+  label: 'Número de radicado de la PQR',
+  sample: 'PQR-000123',
+};
 
 const DAILY_DIGEST_HOUR_PARAM: NotificationFlowParam = {
   key: 'daily_digest_hour',
@@ -837,6 +851,9 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       keywords: ['verificación', 'correo', 'registro', 'enlace'],
       channels: { email: true },
       lock: mandatory('Sin este correo el cliente no puede activar su cuenta.'),
+      // Sent by Vendix without a store: the public resend looks the account
+      // up by email and a customer may buy in several stores (D39).
+      templates: false,
       variable_groups: CUSTOMER_STORE,
     },
   ),
@@ -849,6 +866,13 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       keywords: ['contraseña', 'clave', 'recuperar', 'olvidé'],
       channels: { email: true },
       lock: mandatory('Sin este correo el cliente no puede recuperar el acceso a su cuenta.'),
+      required_variables: [
+        {
+          token: 'account.reset_url',
+          label: 'Enlace para restablecer la contraseña',
+          sample: 'https://tiendademo.vendix.com/reset-password?token=abc123',
+        },
+      ],
       variable_groups: CUSTOMER_STORE,
     },
   ),
@@ -1020,6 +1044,13 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       keywords: ['sesión', 'servicio', 'acceso', 'enlace'],
       channels: { email: true },
       lock: mandatory('Sin este correo el cliente no puede entrar a su sesión.'),
+      required_variables: [
+        {
+          token: 'service_session.url',
+          label: 'Enlace privado para seguir el servicio',
+          sample: 'https://tiendademo.vendix.com/servicio/abc123',
+        },
+      ],
       module_keys: ['orders_service_stations', 'orders_reservations'],
       variable_groups: BOOKING_VARS,
     },
@@ -1121,12 +1152,21 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     keywords: ['pqr', 'queja', 'reclamo', 'radicado'],
     channels: { email: true },
     lock: mandatory('El acuse de recibo de una PQR es obligatorio por ley.'),
+    required_variables: [PQR_TICKET_NUMBER],
     variable_groups: CUSTOMER_STORE,
   }),
   customer('pqr_response', 'customers_crm', 'Respuesta a la PQR', 'Cuando la tienda responde una PQR.', {
     keywords: ['pqr', 'queja', 'reclamo', 'respuesta'],
     channels: { email: true },
     lock: mandatory('La respuesta a una PQR debe llegar al cliente por ley.'),
+    required_variables: [
+      PQR_TICKET_NUMBER,
+      {
+        token: 'pqr.response',
+        label: 'Respuesta de la tienda',
+        sample: 'Revisamos tu caso y ya hicimos el reembolso a tu tarjeta.',
+      },
+    ],
     variable_groups: CUSTOMER_STORE,
   }),
   customer('pqr_status', 'customers_crm', 'PQR resuelta o cerrada', 'Cuando una PQR se marca como resuelta o cerrada.', {
@@ -1270,5 +1310,5 @@ export function getNotificationFlowVariables(
       variables.push({ token: token.token, label: token.label, sample: token.sample });
     }
   }
-  return variables;
+  return [...variables, ...flow.required_variables];
 }

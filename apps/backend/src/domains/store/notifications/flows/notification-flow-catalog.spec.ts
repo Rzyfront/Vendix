@@ -303,20 +303,54 @@ describe('notification flow catalog', () => {
       }
     });
 
-    it('locked legal or access emails and the data collection form keep their default message', () => {
+    it('only emails whose content no template can carry keep their default message (D34, D39)', () => {
       const without = customerFlows.filter((f) => !f.templates).map((f) => f.key).sort();
       expect(without).toEqual(
         [
+          // Vendix sends it without a store in context.
           'account_email_verification',
-          'account_password_reset',
+          // PDF and XML attachments.
           'invoice_delivery',
-          'pqr_received',
-          'pqr_response',
+          // QR image or PIN.
           'membership_access_credentials',
-          'service_session_link',
+          // The form link is not a variable.
           'data_collection_form',
         ].sort(),
       );
+    });
+
+    it('§4.5: a locked flow with a template requires the variable that carries its content', () => {
+      const required = Object.fromEntries(
+        customerFlows
+          .filter((f) => f.required_variables.length > 0)
+          .map((f) => [f.key, f.required_variables.map((v) => v.token)]),
+      );
+      expect(required).toEqual({
+        account_password_reset: ['account.reset_url'],
+        service_session_link: ['service_session.url'],
+        pqr_received: ['pqr.ticket_number'],
+        pqr_response: ['pqr.ticket_number', 'pqr.response'],
+      });
+      for (const flow of customerFlows.filter((f) => f.lock && f.templates)) {
+        expect({
+          key: flow.key,
+          carried: flow.required_variables.length > 0 || flow.template_binding !== undefined,
+        }).toEqual({ key: flow.key, carried: true });
+      }
+      expect(adminFlows.every((f) => f.required_variables.length === 0)).toBe(true);
+    });
+
+    it('required variables are offered to the template editor with a label and a sample', () => {
+      for (const flow of customerFlows.filter((f) => f.required_variables.length > 0)) {
+        const variables = getNotificationFlowVariables(flow);
+        for (const variable of flow.required_variables) {
+          expect(variables).toContainEqual(variable);
+          expect(variable.label.length > 0 && variable.sample.length > 0).toBe(true);
+        }
+      }
+      const tokens = WA_TEMPLATE_TOKENS.map((t) => t.token);
+      const own = customerFlows.flatMap((f) => f.required_variables.map((v) => v.token));
+      expect(own.filter((token) => tokens.includes(token))).toEqual([]);
     });
 
     it('WhatsApp is only offered where a template can be chosen (WhatsApp always needs one)', () => {
@@ -332,7 +366,11 @@ describe('notification flow catalog', () => {
         scope: 'notification_flow',
         scope_ref: 'account_welcome',
       });
-      expect(customerFlowTemplateScope(getNotificationFlow('pqr_received')!)).toBeNull();
+      expect(customerFlowTemplateScope(getNotificationFlow('pqr_received')!)).toEqual({
+        scope: 'notification_flow',
+        scope_ref: 'pqr_received',
+      });
+      expect(customerFlowTemplateScope(getNotificationFlow('invoice_delivery')!)).toBeNull();
       expect(customerFlowTemplateScope(getNotificationFlow('new_order')!)).toBeNull();
       expect(findCustomerFlowByTemplateScope('product', '11')).toBeUndefined();
     });

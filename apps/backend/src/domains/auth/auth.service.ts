@@ -3339,13 +3339,28 @@ export class AuthService {
     // 6. Branding de la tienda para personalizar el email
     const branding = await this.emailBrandingService.getStoreBranding(store_id);
 
-    // 7. Enviar email de recuperación (fallos del proveedor quedan en log)
-    const delivery = await this.deliverPasswordResetEmail(
-      user,
-      token,
-      'forgotPasswordCustomer',
-      { resetUrl, branding, storeName: store.name },
-    );
+    // 7. Enviar email de recuperación (fallos del proveedor quedan en log).
+    // Con plantilla de la tienda para «Recuperación de contraseña» que use
+    // {{account.reset_url}} sale esa plantilla; si no, el correo de siempre
+    // (QUI-1196, D39).
+    const templated = await this.customerFlows?.send({
+      storeId: store_id,
+      flow_key: 'account_password_reset',
+      recipient: { customer_id: user.id, email: user.email },
+      context: {
+        customer_id: user.id,
+        extra: { account: { reset_url: resetUrl } },
+      },
+    });
+    const delivery: { sent: boolean; failureReason?: string } = templated
+      ?.email?.sent
+      ? { sent: true }
+      : await this.deliverPasswordResetEmail(
+          user,
+          token,
+          'forgotPasswordCustomer',
+          { resetUrl, branding, storeName: store.name },
+        );
 
     // 8. Registrar auditoría de solicitud de recuperación
     await this.auditService.logAuth(

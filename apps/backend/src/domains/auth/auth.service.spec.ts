@@ -1237,6 +1237,82 @@ describe('AuthService Login Flow', () => {
         undefined,
       );
     });
+
+    describe('store template of «Recuperación de contraseña» (QUI-1196 §4.5)', () => {
+      const customer = {
+        id: 77,
+        email: 'cliente@x.com',
+        first_name: 'Luis',
+        state: 'active',
+        user_roles: [{ roles: { name: 'customer' } }],
+        store_users: [],
+      };
+      const withFlows = (emailSent: boolean | null) => {
+        const send = jest.fn().mockResolvedValue({
+          send_default_email: emailSent !== true,
+          email: emailSent === null ? null : { sent: emailSent, channel: 'email' },
+          whatsapp: null,
+        });
+        (service as any).customerFlows = { send };
+        return send;
+      };
+
+      beforeEach(() => {
+        mockPrismaService.stores.findUnique.mockResolvedValue({
+          id: 22,
+          organization_id: 12,
+          name: 'Mi Tienda',
+        });
+        mockPrismaService.users.findFirst.mockResolvedValue(customer);
+        mockEmailService.sendPasswordResetEmail.mockResolvedValue({ success: true });
+      });
+
+      it('a template with {{account.reset_url}} goes out instead of the default email', async () => {
+        const send = withFlows(true);
+
+        await expect(
+          service.forgotPasswordCustomer('cliente@x.com', 22),
+        ).resolves.toEqual({ message: GENERIC });
+
+        expect(send).toHaveBeenCalledWith({
+          storeId: 22,
+          flow_key: 'account_password_reset',
+          recipient: { customer_id: 77, email: 'cliente@x.com' },
+          context: {
+            customer_id: 77,
+            extra: {
+              account: {
+                reset_url: expect.stringMatching(
+                  /^https:\/\/tienda\.test\/reset-password\?token=[^&]+&store_id=22$/,
+                ),
+              },
+            },
+          },
+        });
+        expect(mockEmailService.sendPasswordResetEmail).not.toHaveBeenCalled();
+        expect(mockAuditService.logAuth.mock.calls[0][2]).toMatchObject({
+          email_sent: true,
+          store_id: 22,
+        });
+      });
+
+      it.each([
+        ['no template assigned', null],
+        ['the template could not go out (e.g. without the link)', false],
+      ])('%s: the default email goes out as before', async (_label, emailSent) => {
+        withFlows(emailSent);
+
+        await service.forgotPasswordCustomer('cliente@x.com', 22);
+
+        expect(mockEmailService.sendPasswordResetEmail).toHaveBeenCalledWith(
+          'cliente@x.com',
+          expect.any(String),
+          'Luis',
+          expect.objectContaining({ storeName: 'Mi Tienda' }),
+        );
+        expect(mockAuditService.logAuth.mock.calls[0][2]).toMatchObject({ email_sent: true });
+      });
+    });
   });
   /**
    * QUI-982 — `users.avatar_url` guarda la key de S3. Toda respuesta que

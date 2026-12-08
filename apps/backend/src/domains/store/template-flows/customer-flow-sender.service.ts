@@ -28,7 +28,11 @@ export interface CustomerFlowSendRequest {
   flow_key: string;
   recipient: TemplateRecipient;
   context?: TemplateContextRefs;
-  /** See `TemplateDispatchRequest.required_tokens`. */
+  /**
+   * Extra tokens a template must use for this send (see
+   * `TemplateDispatchRequest.required_tokens`). The `required_variables` of
+   * the flow are always required on top of these.
+   */
   required_tokens?: readonly string[];
 }
 
@@ -53,7 +57,9 @@ export interface CustomerFlowSendResult {
  * 1. Gate: a flow switched off by the store sends nothing (S1.6); a locked
  *    flow is always on (S1.13).
  * 2. Email: the enabled store template of the flow, otherwise the default
- *    email of the emitter. Without a template assignment nothing changes.
+ *    email of the emitter. Without a template assignment nothing changes. A
+ *    template that leaves out a `required_variables` token of the flow (the
+ *    access link, the PQR response) is never sent: the default email goes.
  * 3. WhatsApp: the enabled WhatsApp template of the flow, only with the
  *    channel connected and the template approved. If either fails the
  *    message is skipped, the flow goes to «Requiere atención» and the email
@@ -99,12 +105,20 @@ export class CustomerFlowSenderService {
     if (!effective.enabled) return result;
 
     const binding = customerFlowTemplateScope(flow);
+    const required_tokens = [
+      ...flow.required_variables.map((variable) => variable.token),
+      ...(request.required_tokens ?? []),
+    ];
+    const templated: CustomerFlowSendRequest = {
+      ...request,
+      required_tokens: required_tokens.length ? required_tokens : undefined,
+    };
     if (effective.email_enabled) {
-      result.email = binding ? await this.sendEmailTemplate(request, binding) : null;
+      result.email = binding ? await this.sendEmailTemplate(templated, binding) : null;
       result.send_default_email = !result.email?.sent;
     }
     if (binding && effective.whatsapp_enabled) {
-      result.whatsapp = await this.sendWhatsapp(request, binding);
+      result.whatsapp = await this.sendWhatsapp(templated, binding);
     }
     return result;
   }

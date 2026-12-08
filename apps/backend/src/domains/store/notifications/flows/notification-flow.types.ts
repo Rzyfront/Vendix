@@ -175,6 +175,13 @@ export interface NotificationFlowDefinition {
    * text, an attachment) no template token can carry.
    */
   templates: boolean;
+  /**
+   * Values only the emitter knows (an access link, the PQR response) that it
+   * passes in `context.extra` and every template of the flow must use: a
+   * template without them is never sent and the default email goes out
+   * (D34, D39). Empty for most flows.
+   */
+  required_variables: readonly NotificationFlowVariable[];
   /** Overrides the module visibility keys for this flow. */
   module_keys?: readonly string[];
   /** Token groups a template of this flow may use (`WA_TEMPLATE_TOKENS`). */

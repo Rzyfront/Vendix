@@ -205,6 +205,15 @@ export class PqrEmailService {
     ticket: PqrCreatedEvent['ticket'],
     contact: PqrCreatedEvent['contact'],
   ) {
+    // A store template of «Acuse de recibo de PQR» that carries
+    // {{pqr.ticket_number}} replaces this email (QUI-1196, D39).
+    if (
+      await this.sentWithStoreTemplate(ticket.store_id, 'pqr_received', contact, {
+        ticket_number: ticket.ticket_number,
+      })
+    ) {
+      return;
+    }
     const storeInfo = await this.getStoreInfo(
       ticket.store_id,
       ticket.organization_id,
@@ -271,6 +280,17 @@ export class PqrEmailService {
       where: { ticket_number: payload.ticket_number },
       select: { store_id: true, organization_id: true },
     });
+    // A store template of «Respuesta a la PQR» that carries
+    // {{pqr.ticket_number}} and {{pqr.response}} replaces this email
+    // (QUI-1196, D39).
+    if (
+      await this.sentWithStoreTemplate(ticket?.store_id, 'pqr_response', contact, {
+        ticket_number: payload.ticket_number,
+        response: payload.comment_content,
+      })
+    ) {
+      return;
+    }
     const storeInfo = await this.getStoreInfo(
       ticket?.store_id,
       ticket?.organization_id,
@@ -402,6 +422,28 @@ export class PqrEmailService {
         e instanceof Error ? e.stack : String(e),
       );
     }
+  }
+
+  /**
+   * Locked PQR emails (received, response) always go out: true when the
+   * store template of the flow went out instead of the default email. A
+   * platform ticket (no store) or a template without the PQR data keeps the
+   * default email.
+   */
+  private async sentWithStoreTemplate(
+    storeId: number | null | undefined,
+    flow_key: 'pqr_received' | 'pqr_response',
+    contact: { name: string; email: string },
+    pqr: { ticket_number: string; response?: string },
+  ): Promise<boolean> {
+    if (!storeId || !this.customerFlows) return false;
+    const outcome = await this.customerFlows.send({
+      storeId,
+      flow_key,
+      recipient: { email: contact.email, name: contact.name },
+      context: { extra: { pqr } },
+    });
+    return outcome.email?.sent === true;
   }
 
   private async getStoreInfo(

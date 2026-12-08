@@ -214,12 +214,58 @@ describe('CustomerFlowSenderService', () => {
       },
     );
 
-    it('los candados legales o de acceso no aceptan plantilla: su contenido no se puede perder', async () => {
+    it('los candados con adjunto o sin tienda (factura, membresía, verificación) nunca buscan plantilla', async () => {
       const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
-      for (const flow of locked.filter((f) => f.key !== 'service_reminder')) {
-        expect((await send(sender, flow.key)).send_default_email).toBe(true);
+      for (const flow_key of ['invoice_delivery', 'membership_access_credentials', 'account_email_verification']) {
+        expect((await send(sender, flow_key)).send_default_email).toBe(true);
       }
       expect(dispatch.resolve).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['account_password_reset', ['account.reset_url']],
+      ['service_session_link', ['service_session.url']],
+      ['pqr_received', ['pqr.ticket_number']],
+      ['pqr_response', ['pqr.ticket_number', 'pqr.response']],
+    ])('§4.5: %s acepta plantilla solo si usa %j', async (flow_key, tokens) => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      const result = await send(sender, flow_key);
+      expect(result.send_default_email).toBe(false);
+      expect(dispatch.resolve).toHaveBeenCalledWith(STORE, 'notification_flow', flow_key, 'email');
+      expect(dispatch.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'email', templateId: 9, required_tokens: tokens }),
+      );
+    });
+
+    it('§4.5: una plantilla sin el enlace no reemplaza el correo de acceso', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      dispatch.dispatch.mockResolvedValueOnce({
+        sent: false,
+        channel: 'email',
+        reason: 'missing_required_token',
+      } as never);
+      const result = await send(sender, 'account_password_reset');
+      expect(result.email).toMatchObject({ sent: false, reason: 'missing_required_token' });
+      expect(result.send_default_email).toBe(true);
+    });
+
+    it('los tokens del flujo se suman a los que pide el emisor', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      await sender.send({
+        storeId: STORE,
+        flow_key: 'service_session_link',
+        recipient: { email: 'ana@shop.co' },
+        required_tokens: ['store.name'],
+      });
+      expect(dispatch.dispatch.mock.calls[0][0]).toMatchObject({
+        required_tokens: ['service_session.url', 'store.name'],
+      });
+    });
+
+    it('un flujo sin variables obligatorias no exige tokens (como hoy)', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      await send(sender, 'customer_updated');
+      expect(dispatch.dispatch.mock.calls[0][0]).toMatchObject({ required_tokens: undefined });
     });
 
     it('el recordatorio de servicio (envío manual) conserva su plantilla', async () => {
