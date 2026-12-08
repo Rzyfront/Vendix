@@ -339,6 +339,8 @@ export class StorePrismaService extends BasePrismaService {
     // QUI-1198: historial de entrega y adjuntos de correos salientes.
     'crm_message_events',
     'crm_message_attachments',
+    // QUI-1198 P6: buzón de respuestas de la Bandeja.
+    'crm_email_mailboxes',
     'crm_tags',
     'crm_customer_tags',
     'crm_segment_members',
@@ -2463,6 +2465,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_message_attachments() {
     return this.scoped_client.crm_message_attachments;
+  }
+
+  get crm_email_mailboxes() {
+    return this.scoped_client.crm_email_mailboxes;
   }
 
   get crm_tags() {

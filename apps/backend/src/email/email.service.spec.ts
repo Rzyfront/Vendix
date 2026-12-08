@@ -296,4 +296,87 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       expect(JSON.stringify(snapshot)).not.toContain('secret-token');
     });
   });
+
+  describe('inbox Reply-To (QUI-1198 P6)', () => {
+    const MAILBOX = 'bandeja-00112233445566778899aabbccddeeff@recepcion.vendix.online';
+
+    function buildWithReplyTo(resolve: jest.Mock) {
+      const config = { get: jest.fn().mockReturnValue(undefined) } as any;
+      const service = new EmailService(
+        config,
+        { capture: jest.fn().mockResolvedValue(undefined) } as any,
+        { resolve } as any,
+      );
+      const provider = providerMock();
+      (service as any).provider = provider;
+      return { service, provider };
+    }
+
+    it('setting off (resolver answers null): the provider gets the very same from object (differential)', async () => {
+      const resolve = jest.fn().mockResolvedValue(null);
+      const { service, provider } = buildWithReplyTo(resolve);
+      const plain = build({ capture: jest.fn().mockResolvedValue(undefined) });
+      await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
+      await plain.service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from);
+      expect(resolve).toHaveBeenCalledWith(7);
+      expect(provider.sendEmail.mock.calls[0]).toEqual(plain.provider.sendEmail.mock.calls[0]);
+      expect(provider.sendEmail.mock.calls[0][4]).toBe(from);
+    });
+
+    it('setting on: same visible name, Reply-To to the store inbox mailbox (also with attachments)', async () => {
+      const { service, provider } = buildWithReplyTo(jest.fn().mockResolvedValue(MAILBOX));
+      await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
+      await service.sendEmailWithAttachments('a@x.co', 'S', '<p>h</p>', attachments, 't', from, {
+        outbound_log: ctx,
+      });
+      expect(provider.sendEmail).toHaveBeenCalledWith('a@x.co', 'S', '<p>h</p>', 't', {
+        name: 'Tienda',
+        email: MAILBOX,
+      });
+      expect(provider.sendEmailWithAttachments.mock.calls[0][5]).toEqual({
+        name: 'Tienda',
+        email: MAILBOX,
+      });
+    });
+
+    it('setting on without a caller from: keeps the platform name', async () => {
+      const { service, provider } = buildWithReplyTo(jest.fn().mockResolvedValue(MAILBOX));
+      await service.sendEmail('a@x.co', 'S', '<p>h</p>', undefined, undefined, { outbound_log: ctx });
+      expect(provider.sendEmail.mock.calls[0][4]).toEqual({
+        name: (service as any).config.fromName,
+        email: MAILBOX,
+      });
+    });
+
+    it.each([
+      ['rejects', () => jest.fn().mockRejectedValue(new Error('db down'))],
+      [
+        'throws synchronously',
+        () =>
+          jest.fn(() => {
+            throw new Error('boom');
+          }),
+      ],
+    ])('a resolver that %s never stops the send: same from, same result', async (_name, make) => {
+      const { service, provider } = buildWithReplyTo(make());
+      const result = await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, {
+        outbound_log: ctx,
+      });
+      expect(provider.sendEmail).toHaveBeenCalledTimes(1);
+      expect(provider.sendEmail.mock.calls[0][4]).toBe(from);
+      expect(result).toEqual(SENT);
+    });
+
+    it('emails that are not registered (no context or outbound_log: null) never ask for a Reply-To', async () => {
+      const resolve = jest.fn().mockResolvedValue(MAILBOX);
+      const { service, provider } = buildWithReplyTo(resolve);
+      await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from);
+      await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: null });
+      await OutboundEmailContext.run(ctx, () =>
+        service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: null }),
+      );
+      expect(resolve).not.toHaveBeenCalled();
+      expect(provider.sendEmail.mock.calls.every((call) => call[4] === from)).toBe(true);
+    });
+  });
 });

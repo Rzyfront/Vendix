@@ -893,6 +893,12 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.crm_message_attachments;
   }
 
+  // QUI-1198 P6: el buzón de respuestas se resuelve antes del envío y en el
+  // consumidor de correo entrante, ambos sin contexto de tienda.
+  get crm_email_mailboxes() {
+    return this.baseClient.crm_email_mailboxes;
+  }
+
   get crm_campaigns() {
     return this.baseClient.crm_campaigns;
   }

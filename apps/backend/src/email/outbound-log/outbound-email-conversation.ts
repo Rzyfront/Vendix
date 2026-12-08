@@ -61,3 +61,25 @@ export async function resolveOutboundEmailConversation(
   }
   return conversation;
 }
+
+/**
+ * Customer of the store whose account email is `address` (case-insensitive),
+ * or `null`. Only users with the `customer` role and a membership in that
+ * store: staff and other stores' customers never match.
+ */
+export async function findStoreCustomerIdByEmail(
+  prisma: GlobalPrismaService,
+  storeId: number,
+  address: string,
+): Promise<number | null> {
+  const user = await prisma.users.findFirst({
+    where: {
+      email: { equals: address, mode: 'insensitive' },
+      store_users: { some: { store_id: storeId } },
+      user_roles: { some: { roles: { name: 'customer' } } },
+    },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+  });
+  return user?.id ?? null;
+}

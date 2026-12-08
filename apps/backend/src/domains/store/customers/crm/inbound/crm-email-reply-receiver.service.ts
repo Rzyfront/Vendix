@@ -1,0 +1,318 @@
+import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
+import { S3Service } from '../../../../../common/services/s3.service';
+import { CrmInboxEventsService } from '../../../../../messaging/events/crm-inbox-events.service';
+import { DocumentEmailMimeService } from '../../../../received-documents/services/document-email-mime.service';
+import { CRM_REPLY_MAILBOX_ADDRESS } from '../../../../../email/outbound-log/crm-reply-mailbox';
+import {
+  CONTACT_ADDRESS_MAX_LENGTH,
+  isValidEmailAddress,
+  maskEmail,
+} from '../../../../../email/outbound-log/outbound-email-address';
+import { findStoreCustomerIdByEmail } from '../../../../../email/outbound-log/outbound-email-conversation';
+import { safeFilename } from '../../../../../email/outbound-log/outbound-email-recorder.service';
+import type {
+  CrmEmailReplyDelivery,
+  CrmEmailReplyOutcome,
+  CrmEmailReplyReceiver,
+} from './crm-email-reply.types';
+
+/** `crm_messages.provider` of a received reply; its id is the SES message id. */
+export const CRM_EMAIL_INBOUND_PROVIDER = 'ses_email_inbound';
+/** Providers of the outbound email rows a reply can point to (`In-Reply-To`). */
+const OUTBOUND_EMAIL_PROVIDERS = ['ses_email', 'resend_email', 'sendgrid_email', 'console_email'];
+/** Text kept in `crm_messages.body`; the quoted history makes replies long. */
+export const REPLY_BODY_MAX_LENGTH = 20_000;
+/** Same total as the outbound log: above it only the attachment metadata is kept. */
+export const REPLY_ATTACHMENTS_MAX_BYTES = 10 * 1024 * 1024;
+const SUBJECT_MAX_LENGTH = 200;
+const FROM_ADDRESS_MAX_LENGTH = 254;
+
+type ConversationRow = {
+  id: number;
+  customer_id: number | null;
+  assigned_user_id: number | null;
+  last_message_at: Date | null;
+  last_inbound_at: Date | null;
+};
+const CONVERSATION_SELECT = {
+  id: true,
+  customer_id: true,
+  assigned_user_id: true,
+  last_message_at: true,
+  last_inbound_at: true,
+} as const;
+
+/** A malformed mail (MIME rejection) is final; anything else is retried. */
+function isTransient(error: unknown): boolean {
+  if (error instanceof HttpException) {
+    const response = error.getResponse() as { reason_code?: string } | string | null;
+    return typeof response === 'object' && response?.reason_code === 'TECHNICAL_PROCESSING_ERROR';
+  }
+  return true;
+}
+
+/**
+ * QUI-1198 P6: a customer's reply to `bandeja-<token>@<domain>` becomes an
+ * inbound message of the store inbox. The token resolves the store (an
+ * unknown token owns no tenant: nothing is recorded); the conversation is the
+ * one of the email the customer answered (`In-Reply-To` / `References`,
+ * searched only inside that store) or, failing that, the one of the sender's
+ * address, created if missing (contacts that are not customers yet, S8).
+ * The conversation is reopened and marked unread, like a WhatsApp message.
+ *
+ * Dedupes by SES message id. A bad mail is dropped and logged, never thrown;
+ * a database failure is thrown so the queue delivers the mail again.
+ */
+@Injectable()
+export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
+  private readonly logger = new Logger(CrmEmailReplyReceiverService.name);
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly mime: DocumentEmailMimeService,
+    private readonly events: CrmInboxEventsService,
+    @Optional() private readonly s3?: S3Service,
+  ) {}
+
+  async receive(delivery: CrmEmailReplyDelivery): Promise<CrmEmailReplyOutcome> {
+    const alias = CRM_REPLY_MAILBOX_ADDRESS.exec(delivery.recipient);
+    if (!alias) return { status: 'ignored' };
+    const box = await this.prisma.crm_email_mailboxes.findFirst({
+      where: { local_part: alias[1], domain: alias[2] },
+      select: { id: true, store_id: true },
+    });
+    if (!box) return { status: 'ignored' };
+    const storeId = box.store_id;
+
+    if (delivery.facts.virus_status !== 'PASS' || delivery.facts.spam_status === 'FAIL') {
+      this.logger.warn(`Inbox mailbox ${box.id}: reply dropped by the virus or spam verdict.`);
+      return { status: 'rejected' };
+    }
+    const seen = await this.prisma.crm_messages.findUnique({
+      where: {
+        provider_provider_message_id: {
+          provider: CRM_EMAIL_INBOUND_PROVIDER,
+          provider_message_id: delivery.ses_message_id,
+        },
+      },
+      select: { id: true },
+    });
+    if (seen) return { status: 'duplicate' };
+
+    let mail: Awaited<ReturnType<DocumentEmailMimeService['parse']>>;
+    try {
+      mail = await this.mime.parse(await delivery.openRaw(), delivery.signal);
+    } catch (error) {
+      if (isTransient(error)) throw error;
+      this.logger.warn(`Inbox mailbox ${box.id}: reply could not be read.`);
+      return { status: 'rejected' };
+    }
+    const sender = mail.sender.replace(/\s+/g, '').toLowerCase();
+    if (!isValidEmailAddress(sender) || sender.length > CONTACT_ADDRESS_MAX_LENGTH) {
+      this.logger.warn(`Inbox mailbox ${box.id}: reply without a valid sender.`);
+      return { status: 'rejected' };
+    }
+
+    const receivedAt = new Date();
+    const conversation =
+      (await this.answeredConversation(storeId, mail.thread_message_ids)) ??
+      (await this.senderConversation(storeId, sender, receivedAt));
+
+    let messageId: number;
+    try {
+      const created = await this.prisma.crm_messages.create({
+        data: {
+          store_id: storeId,
+          conversation_id: conversation.id,
+          direction: 'inbound',
+          channel: 'email',
+          status: 'received',
+          body: mail.text.slice(0, REPLY_BODY_MAX_LENGTH) || null,
+          subject: mail.subject.slice(0, SUBJECT_MAX_LENGTH) || null,
+          provider: CRM_EMAIL_INBOUND_PROVIDER,
+          provider_message_id: delivery.ses_message_id,
+          from_address: sender.slice(0, FROM_ADDRESS_MAX_LENGTH),
+          sent_at: receivedAt,
+          created_at: receivedAt,
+        },
+        select: { id: true },
+      });
+      messageId = created.id;
+    } catch (error) {
+      // A concurrent redelivery of the same mail already stored it.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        return { status: 'duplicate' };
+      }
+      throw error;
+    }
+
+    // The message exists from here on: nothing below can make the queue repeat it.
+    try {
+      const latest = (current: Date | null) =>
+        current && current > receivedAt ? current : receivedAt;
+      await this.prisma.crm_conversations.updateMany({
+        where: { id: conversation.id, store_id: storeId },
+        data: {
+          last_message_at: latest(conversation.last_message_at),
+          last_inbound_at: latest(conversation.last_inbound_at),
+          unread_count: { increment: 1 },
+          status: 'open',
+          closed_at: null,
+        },
+      });
+      if (conversation.customer_id) {
+        await this.prisma.store_users.updateMany({
+          where: { store_id: storeId, user_id: conversation.customer_id },
+          data: { crm_last_contact_at: receivedAt },
+        });
+      }
+    } catch (error) {
+      this.logger.error(
+        `Inbox reply ${messageId} (store ${storeId}) stored but its conversation was not updated: ${errorMessage(error)}`,
+      );
+    }
+    await this.storeAttachments(storeId, messageId, receivedAt, mail.parts, sender);
+    await this.events.publish({
+      type: 'crm.message',
+      store_id: storeId,
+      conversation_id: conversation.id,
+      assigned_user_id: conversation.assigned_user_id,
+      message_id: messageId,
+      status: 'received',
+      direction: 'inbound',
+    });
+    return { status: 'accepted', message_id: messageId, conversation_id: conversation.id };
+  }
+
+  /**
+   * Conversation of the store email the customer answered. The search never
+   * leaves the mailbox's store: an id of another store's email matches nothing.
+   */
+  private async answeredConversation(
+    storeId: number,
+    threadIds: string[],
+  ): Promise<ConversationRow | null> {
+    if (!threadIds.length) return null;
+    const ids = threadIds.flatMap((id) => [id, `<${id}>`]);
+    const answered = await this.prisma.crm_messages.findFirst({
+      where: {
+        store_id: storeId,
+        channel: 'email',
+        direction: 'outbound',
+        OR: [
+          { provider: { in: OUTBOUND_EMAIL_PROVIDERS }, provider_message_id: { in: ids } },
+          { provider_message_id_alt: { in: ids } },
+        ],
+        conversation: { store_id: storeId, channel: 'email' },
+      },
+      orderBy: { id: 'desc' },
+      select: { conversation: { select: CONVERSATION_SELECT } },
+    });
+    return answered?.conversation ?? null;
+  }
+
+  /** Conversation of the sender's address; a new contact gets an open one. */
+  private async senderConversation(
+    storeId: number,
+    address: string,
+    at: Date,
+  ): Promise<ConversationRow> {
+    const where = {
+      store_id_channel_contact_address: {
+        store_id: storeId,
+        channel: 'email' as const,
+        contact_address: address,
+      },
+    };
+    const existing = await this.prisma.crm_conversations.findUnique({
+      where,
+      select: CONVERSATION_SELECT,
+    });
+    if (existing) return existing;
+    const customerId = await findStoreCustomerIdByEmail(this.prisma, storeId, address);
+    try {
+      return await this.prisma.crm_conversations.create({
+        data: {
+          store_id: storeId,
+          customer_id: customerId,
+          channel: 'email',
+          contact_address: address,
+          status: 'open',
+          last_message_at: at,
+        },
+        select: CONVERSATION_SELECT,
+      });
+    } catch (error) {
+      // Two mails of a new sender at once: the loser reads the winner's row.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const winner = await this.prisma.crm_conversations.findUnique({
+          where,
+          select: CONVERSATION_SELECT,
+        });
+        if (winner) return winner;
+      }
+      throw error;
+    }
+  }
+
+  /** Best effort: a storage failure keeps the metadata with `s3_key` null. */
+  private async storeAttachments(
+    storeId: number,
+    messageId: number,
+    at: Date,
+    parts: Array<{ filename: string; content_type: string; bytes: Buffer }>,
+    sender: string,
+  ): Promise<void> {
+    if (!parts.length) return;
+    const total = parts.reduce((sum, part) => sum + part.bytes.length, 0);
+    const upload = total <= REPLY_ATTACHMENTS_MAX_BYTES;
+    const base = `stores/${storeId}/inbound-email/${at.getUTCFullYear()}/${String(
+      at.getUTCMonth() + 1,
+    ).padStart(2, '0')}/${messageId}`;
+    const rows: Prisma.crm_message_attachmentsCreateManyInput[] = [];
+    for (const [index, part] of parts.entries()) {
+      let key: string | null = null;
+      if (upload) {
+        try {
+          if (!this.s3) throw new Error('S3 storage not available');
+          key = await this.s3.uploadFile(
+            part.bytes,
+            `${base}/att-${index + 1}-${safeFilename(part.filename)}`,
+            part.content_type || 'application/octet-stream',
+          );
+        } catch (error) {
+          this.logger.error(
+            `Inbox reply ${messageId} (store ${storeId}, ${maskEmail(sender)}): attachment not stored: ${errorMessage(error)}`,
+          );
+        }
+      }
+      rows.push({
+        store_id: storeId,
+        message_id: messageId,
+        filename: part.filename.slice(0, 255) || `adjunto-${index + 1}`,
+        content_type: part.content_type.slice(0, 120) || 'application/octet-stream',
+        size_bytes: part.bytes.length,
+        s3_key: key,
+      });
+    }
+    try {
+      await this.prisma.crm_message_attachments.createMany({ data: rows });
+    } catch (error) {
+      this.logger.error(
+        `Inbox reply ${messageId} (store ${storeId}): attachment metadata not stored: ${errorMessage(error)}`,
+      );
+    }
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -586,6 +586,12 @@ export function getDefaultStoreSettings(): StoreSettings {
       allow_online: true,
     },
 
+    // Bandeja (QUI-1198 P6): las respuestas de correo siguen llegando al correo
+    // de la tienda hasta que ella active la recepción en la Bandeja.
+    crm: {
+      email_replies_to_inbox: false,
+    },
+
     // Recordatorios de cuotas a crédito - apagados por defecto. Al activarlos
     // el formulario siembra estas mismas reglas.
     credit_reminders: {

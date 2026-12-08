@@ -13,7 +13,10 @@ import {
   maskEmail,
   parseRecipientAddresses,
 } from './outbound-email-address';
-import { resolveOutboundEmailConversation } from './outbound-email-conversation';
+import {
+  findStoreCustomerIdByEmail,
+  resolveOutboundEmailConversation,
+} from './outbound-email-conversation';
 import { DeliveryReasonCode, deliveryReasonText } from './delivery-reason';
 
 const gzipAsync = promisify(gzip);
@@ -264,16 +267,7 @@ export class OutboundEmailRecorderService {
   /** Customer of THIS store with that email (staff never matches). */
   private async findCustomerId(storeId: number, address: string): Promise<number | null> {
     try {
-      const user = await this.prisma.users.findFirst({
-        where: {
-          email: { equals: address, mode: 'insensitive' },
-          store_users: { some: { store_id: storeId } },
-          user_roles: { some: { roles: { name: 'customer' } } },
-        },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-      });
-      return user?.id ?? null;
+      return await findStoreCustomerIdByEmail(this.prisma, storeId, address);
     } catch (error) {
       this.logger.warn(
         `Outbound email capture: customer lookup failed (store ${storeId}, ${maskEmail(address)}): ${errorMessage(error)}`,
@@ -484,7 +478,8 @@ function textAsHtml(text: string): string {
   return `<pre style="white-space:pre-wrap;font-family:inherit">${escaped}</pre>`;
 }
 
-function safeFilename(filename: string): string {
+/** S3-safe file name of an attachment (also used by the inbox reply receiver). */
+export function safeFilename(filename: string): string {
   const cleaned = (filename || 'adjunto')
     .normalize('NFKD')
     .replace(/[^A-Za-z0-9._-]+/g, '_')

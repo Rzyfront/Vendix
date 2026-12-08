@@ -167,3 +167,55 @@ describe('QUI-1198 · migraciones del registro de correos salientes', () => {
     }
   });
 });
+
+describe('QUI-1198 P6 · migración del buzón de respuestas de la Bandeja', () => {
+  const schema = readFileSync(join(PRISMA_DIR, 'schema.prisma'), 'utf8');
+  const DIR = '20270304090200_crm_email_reply_mailbox';
+  const sql = sqlOf(DIR);
+  const code = sql.replace(/--[^\n]*/g, '');
+
+  it('es aditiva, documenta su DATA IMPACT y no muta filas', () => {
+    expect(sql).toMatch(/-- DATA IMPACT:/);
+    expect(code).not.toMatch(/\b(DROP|TRUNCATE|INSERT\s+INTO|DELETE\s+FROM)\b/i);
+    expect(code).not.toMatch(/\bUPDATE\s+"?\w+"?\s+SET\b/i);
+    expect(code).not.toMatch(/CASCADE/i);
+  });
+
+  it('es idempotente sentencia por sentencia y limita la espera del bloqueo', () => {
+    expect(sql).toMatch(/SET LOCAL lock_timeout = '5s'/);
+    for (const stmt of statementsOf(sql)) {
+      if (/^SET LOCAL lock_timeout/i.test(stmt)) continue;
+      if (/^DO \$\$/i.test(stmt)) {
+        expect(stmt).toMatch(/IF NOT EXISTS \( ?SELECT 1 FROM pg_constraint/i);
+        continue;
+      }
+      if (/^ALTER TABLE/i.test(stmt)) {
+        expect(stmt).toMatch(/^ALTER TABLE "crm_messages" ADD COLUMN IF NOT EXISTS "from_address" VARCHAR\(254\);$/);
+        continue;
+      }
+      expect(stmt).toMatch(/^CREATE (UNIQUE )?(INDEX|TABLE) IF NOT EXISTS/i);
+    }
+  });
+
+  it('la tabla y la columna coinciden con schema.prisma; token y tienda únicos; FK RESTRICT', () => {
+    const create = sql.match(/CREATE TABLE IF NOT EXISTS "crm_email_mailboxes" \(([\s\S]*?)\n\);/);
+    expect(create).not.toBeNull();
+    const sqlColumns = [...create![1].matchAll(/^\s+"(\w+)"/gm)].map((m) => m[1]).sort();
+    const modelColumns = [
+      ...modelBlock(schema, 'crm_email_mailboxes').matchAll(/^\s{2}(\w+)\s+(Int|String|DateTime)/gm),
+    ]
+      .map((m) => m[1])
+      .sort();
+    expect(sqlColumns).toEqual(modelColumns);
+    expect(sql).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS "crm_email_mailboxes_store_id_key"/);
+    expect(sql).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS "crm_email_mailboxes_local_part_key"/);
+    expect(code).toMatch(/REFERENCES "stores"\("id"\) ON DELETE RESTRICT/);
+    expect(modelBlock(schema, 'crm_messages')).toMatch(/\n\s+from_address\s+String\?\s+@db\.VarChar\(254\)/);
+  });
+
+  it('assert-schema-columns vigila la columna y la tabla nuevas', () => {
+    const guard = readFileSync(join(PRISMA_DIR, 'assert-schema-columns.js'), 'utf8');
+    expect(guard).toContain("'crm_messages.from_address'");
+    expect(guard).toContain("'crm_email_mailboxes.local_part'");
+  });
+});

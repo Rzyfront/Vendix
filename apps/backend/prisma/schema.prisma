@@ -1364,6 +1364,7 @@ model stores {
   crm_messages          crm_messages[]
   crm_message_events      crm_message_events[]
   crm_message_attachments crm_message_attachments[]
+  crm_email_mailbox       crm_email_mailboxes?
   crm_tags              crm_tags[]
   crm_customer_tags     crm_customer_tags[]
   crm_segment_members   crm_segment_members[]
@@ -17043,6 +17044,9 @@ model crm_messages {
   business_ref_type       String?                  @db.VarChar(40)
   business_ref_id         Int?
   resent_from_message_id  Int?
+  /// Remitente real de una respuesta entrante por correo (QUI-1198 P6); puede
+  /// diferir de `contact_address` cuando la respuesta casó por `In-Reply-To`.
+  from_address            String?                  @db.VarChar(254)
 
   store         stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   conversation  crm_conversations         @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -17064,6 +17068,19 @@ model crm_messages {
   @@index([provider_message_id_alt])
   @@index([resent_from_message_id])
   @@index([store_id, business_ref_type, business_ref_id])
+}
+
+/// QUI-1198 P6: buzón de respuestas de la Bandeja (`bandeja-<hex>@<dominio>`),
+/// uno por tienda. El token es aleatorio y solo lo genera el servidor (nunca
+/// sale de un ajuste editable): una tienda no puede apuntar al buzón de otra.
+model crm_email_mailboxes {
+  id         Int      @id @default(autoincrement())
+  store_id   Int      @unique
+  local_part String   @unique @db.VarChar(64)
+  domain     String   @db.VarChar(120)
+  created_at DateTime @default(now()) @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 }
 
 /// QUI-1198: historial de estados de entrega de un mensaje (correo).

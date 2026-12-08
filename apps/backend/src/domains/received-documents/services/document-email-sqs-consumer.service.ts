@@ -14,6 +14,7 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { DocumentEmailInboxService } from './document-email-inbox.service';
 import { WORKFLOW_MAILBOX_RECEIVER, type WorkflowMailboxReceiver } from '../../store/workflows/inbound/workflow-mailbox.types';
 import { PAYMENT_NOTICE_RECEIVER, type PaymentNoticeReceiver } from '../../store/payment-validation/inbound/payment-notice.types';
+import { CRM_EMAIL_REPLY_RECEIVER, type CrmEmailReplyReceiver } from '../../store/customers/crm/inbound/crm-email-reply.types';
 import {
   DOCUMENT_EMAIL_PROCESSOR, DOCUMENT_EMAIL_REASON_CODES, DOCUMENT_EMAIL_STATES, DOCUMENT_EMAIL_WARNINGS,
   DocumentEmailPartResult, DocumentEmailProcessor, DocumentEmailProcessorResult, DocumentEmailSnapshot,
@@ -128,7 +129,8 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
         const delivery = this.validateDelivery(parsed);
         const workflowDeferred = await this.routeWorkflowMailboxes(delivery, transport, signal);
         const paymentDeferred = await this.routePaymentMailboxes(delivery, transport, signal);
-        const mailboxDeferred = workflowDeferred || paymentDeferred;
+        const replyDeferred = await this.routeCrmReplyMailboxes(delivery, transport, signal);
+        const mailboxDeferred = workflowDeferred || paymentDeferred || replyDeferred;
         const rows: Message[] = [];
         // Register all recognized aliases first. Unknown aliases never inherit a tenant from MIME headers.
         for (const recipient of delivery.recipients) {
@@ -159,8 +161,9 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
   }
 
   /**
-   * `flujos-<hex>@<domain>` recipients belong to a workflow mailbox, not to the
-   * document pipeline. The receiver never throws for a bad mail; a throw is a
+   * `flujos-<hex>@<domain>` recipients belong to a workflow mailbox and
+   * `bandeja-<hex>@<domain>` ones to the inbox reply mailbox, not to the
+   * document pipeline. A receiver never throws for a bad mail; a throw is a
    * transient failure, so the delivery is left unacknowledged for a retry
    * (returns `true`) once the invoice recipients were served all the same.
    */
@@ -181,6 +184,17 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
       receiver.receive({ recipient, ses_message_id: delivery.ses_id, from_header: delivery.from_header, envelope_sender: delivery.envelope_sender, spf_status: delivery.spf_status,
         received_at: delivery.received_at, raw_bucket: delivery.bucket, raw_key: delivery.key,
         facts: { virus_status: delivery.facts.virus_status, spam_status: delivery.facts.spam_status, gmail_authenticated: delivery.facts.gmail_authenticated },
+        openRaw: () => transport.readRaw(delivery.bucket, delivery.key, signal), signal }));
+  }
+
+  /**
+   * `bandeja-<hex>@<domain>` recipients belong to the store inbox reply
+   * mailbox (QUI-1198). Same semantics as `flujos-`.
+   */
+  private async routeCrmReplyMailboxes(delivery: Delivery, transport: DocumentEmailTransport, signal: AbortSignal): Promise<boolean> {
+    return this.routeMailboxes<CrmEmailReplyReceiver>(delivery, 'bandeja-', CRM_EMAIL_REPLY_RECEIVER, 'Inbox reply mailbox', (receiver, recipient) =>
+      receiver.receive({ recipient, ses_message_id: delivery.ses_id, from_header: delivery.from_header,
+        facts: { virus_status: delivery.facts.virus_status, spam_status: delivery.facts.spam_status },
         openRaw: () => transport.readRaw(delivery.bucket, delivery.key, signal), signal }));
   }
 

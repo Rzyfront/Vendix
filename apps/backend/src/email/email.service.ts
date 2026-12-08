@@ -20,6 +20,7 @@ import {
   OutboundEmailSnapshot,
   outboundProviderColumn,
 } from './outbound-log/outbound-email-recorder.service';
+import { OutboundEmailReplyToService } from './outbound-log/outbound-email-reply-to.service';
 import { ResendProvider } from './providers/resend.provider';
 import { SesProvider } from './providers/ses.provider';
 import { SendGridProvider } from './providers/sendgrid.provider';
@@ -36,6 +37,8 @@ export class EmailService implements OnModuleInit {
     private configService: ConfigService,
     @Optional()
     private readonly outboundRecorder?: OutboundEmailRecorderService,
+    @Optional()
+    private readonly outboundReplyTo?: OutboundEmailReplyToService,
   ) {
     // Initial configuration - may be overridden after secrets are loaded
     this.initializeConfig();
@@ -236,13 +239,12 @@ export class EmailService implements OnModuleInit {
     from?: { name: string; email: string },
     options?: EmailSendOptions,
   ): Promise<EmailResult> {
-    const snapshot = this.takeSnapshot(
-      this.resolveOutboundLog(options?.outbound_log),
-      { to, subject, html, text },
-    );
+    const context = this.resolveOutboundLog(options?.outbound_log);
+    const snapshot = this.takeSnapshot(context, { to, subject, html, text });
     let result: EmailResult;
     try {
-      result = await this.provider.sendEmail(to, subject, html, text, from);
+      const sender = context ? await this.inboxReplySender(context, from) : from;
+      result = await this.provider.sendEmail(to, subject, html, text, sender);
 
       if (result.success) {
         this.logger.log(
@@ -271,19 +273,24 @@ export class EmailService implements OnModuleInit {
     from?: { name: string; email: string },
     options?: EmailSendOptions,
   ): Promise<EmailResult> {
-    const snapshot = this.takeSnapshot(
-      this.resolveOutboundLog(options?.outbound_log),
-      { to, subject, html, text, attachments },
-    );
+    const context = this.resolveOutboundLog(options?.outbound_log);
+    const snapshot = this.takeSnapshot(context, {
+      to,
+      subject,
+      html,
+      text,
+      attachments,
+    });
     let result: EmailResult;
     try {
+      const sender = context ? await this.inboxReplySender(context, from) : from;
       result = await this.provider.sendEmailWithAttachments(
         to,
         subject,
         html,
         attachments,
         text,
-        from,
+        sender,
       );
 
       if (result.success) {
@@ -426,6 +433,28 @@ export class EmailService implements OnModuleInit {
     } catch (error) {
       this.logger.error(`Outbound email context unavailable: ${describeError(error)}`);
       return undefined;
+    }
+  }
+
+  /**
+   * QUI-1198 P6: a store that turned on `crm.email_replies_to_inbox` (and only
+   * with email reception on in the environment) gets its customers' replies
+   * in the inbox: the registered email keeps its visible name and its Reply-To
+   * becomes the store's inbox mailbox. Otherwise, or if the lookup fails or
+   * takes too long, the provider receives the very same `from`.
+   */
+  private async inboxReplySender(
+    context: OutboundEmailLogContext,
+    from: { name: string; email: string } | undefined,
+  ): Promise<{ name: string; email: string } | undefined> {
+    if (!this.outboundReplyTo) return from;
+    try {
+      const mailbox = await this.outboundReplyTo.resolve(context.store_id);
+      if (!mailbox) return from;
+      return { name: from?.name ?? this.config.fromName, email: mailbox };
+    } catch (error) {
+      this.logger.error(`Inbox Reply-To unavailable: ${describeError(error)}`);
+      return from;
     }
   }
 

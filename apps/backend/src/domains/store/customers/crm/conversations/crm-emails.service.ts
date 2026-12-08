@@ -222,9 +222,12 @@ export class CrmEmailsService {
     };
   }
 
-  /** Signed download URL of one attachment of a visible email of the store. */
+  /**
+   * Signed download URL of one attachment of a visible email of the store,
+   * sent or received (a customer's reply to the inbox mailbox, QUI-1198 P6).
+   */
   async attachmentUrl(messageId: number, attachmentId: number) {
-    const row = await this.findVisible(this.viewer(), messageId);
+    const row = await this.findVisible(this.viewer(), messageId, ['outbound', 'inbound']);
     const attachment = row.attachments.find((item) => item.id === attachmentId);
     if (!attachment) {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_NOT_FOUND);
@@ -335,16 +338,18 @@ export class CrmEmailsService {
     return resolveInboxViewer(ErrorCodes.CRM_EMAIL_NOT_FOUND);
   }
 
+  /** Email of the viewer's store in a conversation they can see; otherwise 404. */
   private async findVisible(
     viewer: InboxViewer,
     messageId: number,
+    directions: Array<'outbound' | 'inbound'> = ['outbound'],
   ): Promise<EmailRow> {
     const row = await this.prisma.crm_messages.findFirst({
       where: {
         id: messageId,
         store_id: viewer.store_id,
         channel: 'email',
-        direction: 'outbound',
+        direction: { in: directions },
         conversation: { store_id: viewer.store_id, ...inboxVisibility(viewer) },
       },
       select: EMAIL_DETAIL_SELECT,

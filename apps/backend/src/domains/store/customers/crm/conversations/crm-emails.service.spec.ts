@@ -116,6 +116,7 @@ function setup() {
     attachment(12, 1, STORE_A, { filename: 'logo.png', content_type: 'image/png', content_id: '<logo@tienda>', s3_key: 'stores/10/outbound-email/2026/12/1/att-2-logo.png' }),
     attachment(13, 5, STORE_A, { s3_key: null }),
     attachment(21, 20, STORE_B),
+    attachment(32, 31, STORE_A, { filename: 'foto-recibo.jpg', content_type: 'image/jpeg', s3_key: 'stores/10/inbound-email/2026/12/31/att-1-foto-recibo.jpg' }),
   ];
   const events: Row[] = [
     { id: 1, store_id: STORE_A, message_id: 1, event_type: 'sent', reason_code: null, reason_text: null, occurred_at: new Date('2026-12-01T10:00:00Z') },
@@ -166,7 +167,7 @@ function setup() {
             m.id === where.id &&
             m.store_id === where.store_id &&
             m.channel === where.channel &&
-            m.direction === where.direction &&
+            (where.direction?.in ?? [where.direction]).includes(m.direction) &&
             matchesConversation(m, where.conversation),
         );
         return found ? hydrate(found) : null;
@@ -445,6 +446,30 @@ describe('CrmEmailsService', () => {
       await expect(service.attachmentUrl(5, 13)).rejects.toEqual(
         error('CRM_EMAIL_ATTACHMENT_UNAVAILABLE'),
       );
+    });
+
+    it('adjunto de una respuesta del cliente: se firma igual; la tienda B no lo ve', async () => {
+      const { service, s3 } = setup();
+      as('ownerA');
+      await expect(service.attachmentUrl(31, 32)).resolves.toMatchObject({
+        filename: 'foto-recibo.jpg',
+        expires_in: 300,
+      });
+      expect(s3.getPresignedUrl).toHaveBeenCalledWith(
+        'stores/10/inbound-email/2026/12/31/att-1-foto-recibo.jpg',
+        300,
+        { downloadName: 'foto-recibo.jpg' },
+      );
+      as('ownerB');
+      await expect(service.attachmentUrl(31, 32)).rejects.toEqual(NOT_FOUND);
+    });
+
+    it('una respuesta del cliente no tiene vista previa ni reenvío (404)', async () => {
+      const { service, emailService } = setup();
+      as('ownerA');
+      await expect(service.preview(31)).rejects.toEqual(NOT_FOUND);
+      await expect(service.resend(31)).rejects.toEqual(NOT_FOUND);
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
     });
   });
 

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { DocumentEmailSqsConsumerService } from './document-email-sqs-consumer.service';
 import { PAYMENT_NOTICE_RECEIVER } from '../../store/payment-validation/inbound/payment-notice.types';
 import { WORKFLOW_MAILBOX_RECEIVER } from '../../store/workflows/inbound/workflow-mailbox.types';
+import { CRM_EMAIL_REPLY_RECEIVER } from '../../store/customers/crm/inbound/crm-email-reply.types';
 import type { DocumentEmailProcessorResult, DocumentEmailSnapshot } from '../interfaces/document-email-reception.interface';
 
 const alias = 'facturas-00112233445566778899aabbccddeeff';
@@ -407,5 +408,71 @@ describe('DocumentEmailSqsConsumerService payment notice routing (QUI-1197)', ()
     const body = envelope((n) => { n.receipt.recipients = [`${flujos}@${domain}`, `${pagos}@${domain}`]; });
     expect(await receive(h, body)).toEqual({ acknowledged: true, handled: 0 });
     expect(payments.receive).toHaveBeenCalledTimes(1); expect(workflows.receive).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DocumentEmailSqsConsumerService inbox reply routing (QUI-1198 P6)', () => {
+  const bandeja = 'bandeja-00112233445566778899aabbccddeeff';
+  const flujos = 'flujos-ffeeddccbbaa99887766554433221100';
+  function withReceivers(h: ReturnType<typeof harness>) {
+    const replies = { receive: jest.fn().mockResolvedValue({ status: 'accepted', message_id: 5, conversation_id: 6 }) };
+    const workflows = { receive: jest.fn().mockResolvedValue({ status: 'accepted', instance_id: 9 }) };
+    const get = jest.fn((token: symbol) => {
+      if (token === CRM_EMAIL_REPLY_RECEIVER) return replies;
+      if (token === WORKFLOW_MAILBOX_RECEIVER) return workflows;
+      throw new Error('unknown token');
+    });
+    Object.assign(h.service, { moduleRef: { get } });
+    return { replies, workflows, get };
+  }
+
+  it('routes bandeja- recipients to the inbox reply receiver and never to the document pipeline', async () => {
+    const h = harness(); const { replies, workflows } = withReceivers(h);
+    const body = envelope((n) => { n.receipt.recipients = [`${bandeja}@${domain}`]; });
+    expect(await receive(h, body)).toEqual({ acknowledged: true, handled: 0 });
+    expect(replies.receive).toHaveBeenCalledTimes(1);
+    expect(replies.receive).toHaveBeenCalledWith(expect.objectContaining({ recipient: `${bandeja}@${domain}`, ses_message_id: 'synthetic-ses-invoice', from_header: 'Supplier <supplier@example.invalid>', facts: { virus_status: 'PASS', spam_status: 'PASS' } }));
+    expect(workflows.receive).not.toHaveBeenCalled();
+    expect(h.rows.size).toBe(0); expect(h.processor.processEmail).not.toHaveBeenCalled();
+    expect(h.transport.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('openRaw reads the raw mail of this delivery', async () => {
+    const h = harness(); const { replies } = withReceivers(h);
+    replies.receive.mockImplementationOnce(async (delivery: { openRaw: () => Promise<unknown> }) => { await delivery.openRaw(); return { status: 'accepted', message_id: 5, conversation_id: 6 }; });
+    await receive(h, envelope((n) => { n.receipt.recipients = [`${bandeja}@${domain}`]; }));
+    expect(h.transport.readRaw).toHaveBeenCalledWith(bucket, 'raw/synthetic-ses-invoice', expect.anything());
+  });
+
+  it('flujos-, bandeja- and facturas- in one delivery: each one goes to its own receiver', async () => {
+    const h = harness(); const { replies, workflows } = withReceivers(h);
+    const body = envelope((n) => { n.receipt.recipients = [`${flujos}@${domain}`, `${bandeja}@${domain}`, `${alias}@${domain}`]; });
+    expect(await receive(h, body)).toEqual({ acknowledged: true, handled: 1 });
+    expect(workflows.receive).toHaveBeenCalledWith(expect.objectContaining({ recipient: `${flujos}@${domain}` }));
+    expect(replies.receive).toHaveBeenCalledWith(expect.objectContaining({ recipient: `${bandeja}@${domain}` }));
+    expect(h.processor.processEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('a transient failure of the reply receiver keeps the message for a retry', async () => {
+    const h = harness(); const { replies } = withReceivers(h); replies.receive.mockRejectedValueOnce(new Error('db down'));
+    const body = envelope((n) => { n.receipt.recipients = [`${bandeja}@${domain}`]; });
+    expect(await receive(h, body)).toEqual({ acknowledged: false, handled: 0 });
+    expect(h.transport.delete).not.toHaveBeenCalled();
+    expect(await receive(h, body)).toEqual({ acknowledged: true, handled: 0 });
+    expect(replies.receive).toHaveBeenCalledTimes(2);
+  });
+
+  it('a bandeja- address on another domain or with a bad token is ignored', async () => {
+    const h = harness(); const { replies } = withReceivers(h);
+    const body = envelope((n) => { n.receipt.recipients = [`${bandeja}@evil.example`, `bandeja-XYZ@${domain}`]; });
+    expect(await receive(h, body)).toEqual({ acknowledged: true, handled: 0 });
+    expect(replies.receive).not.toHaveBeenCalled();
+  });
+
+  it('without the reply receiver (module not loaded) the mail is skipped and acknowledged', async () => {
+    const h = harness();
+    Object.assign(h.service, { moduleRef: { get: jest.fn(() => { throw new Error('not found'); }) } });
+    const body = envelope((n) => { n.receipt.recipients = [`${bandeja}@${domain}`]; });
+    expect(await receive(h, body)).toEqual({ acknowledged: true, handled: 0 });
   });
 });
