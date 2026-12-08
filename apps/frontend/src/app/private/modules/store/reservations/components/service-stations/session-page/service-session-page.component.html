@@ -292,44 +292,19 @@
             }
 
             @if (order()?.order_items?.length) {
-              <div class="divide-y divide-[var(--color-border)]/60 rounded-xl border border-[var(--color-border)] overflow-hidden" data-testid="session-items">
-                @for (item of order()!.order_items; track item.id) {
-                  <div class="p-3 bg-[var(--color-surface)] flex items-center justify-between gap-3 text-xs">
-                    <div class="flex items-center gap-2.5 min-w-0">
-                      <app-tooltip [content]="item.item_type === 'physical' ? 'Producto' : 'Servicio'" size="sm" position="top" color="default">
-                        <span tabindex="0" class="w-7 h-7 rounded-lg bg-[var(--color-background)] text-[var(--color-text-secondary)] border border-[var(--color-border)] flex items-center justify-center shrink-0" [attr.aria-label]="item.item_type === 'physical' ? 'Producto' : 'Servicio'">
-                          <app-icon [name]="item.item_type === 'physical' ? 'package' : 'concierge-bell'" [size]="14" />
-                        </span>
-                      </app-tooltip>
-                      <div class="min-w-0">
-                        <div class="font-bold text-[var(--color-text-primary)] truncate">{{ item.product_name }}</div>
-                        <div class="flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-secondary)] font-mono">
-                          <span>{{ item.quantity }} x {{ money(item.final_unit_price ?? item.unit_price) | currency }}</span>
-                          @if (Number(item.tax_rate) > 0) {
-                            <span class="px-1.5 py-0.5 rounded-full text-[10px] font-sans font-semibold bg-[var(--color-background)] border border-[var(--color-border)]">IVA {{ Number(item.tax_rate) * 100 | number: '1.0-2' }}%</span>
-                          }
-                          @if (item.notes; as itemNote) {
-                            <app-tooltip [content]="itemNote" size="sm" position="top" color="default">
-                              <span tabindex="0" class="max-w-[10rem] px-1.5 py-0.5 rounded-full text-[10px] font-sans font-semibold bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text-primary)] flex items-center gap-1" data-testid="item-note">
-                                <app-icon name="message-square" [size]="10" class="shrink-0" />
-                                <span class="truncate">{{ itemNote }}</span>
-                              </span>
-                            </app-tooltip>
-                          }
-                        </div>
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-3">
-                      <span class="font-mono font-bold text-xs text-[var(--color-text-primary)]">{{ lineTotalWithTax(item) | currency }}</span>
-                      @if (!isClosed() && !accountLocked()) {
-                        <app-button variant="ghost" size="sm" (clicked)="removeItem(item.id)" ariaLabel="Eliminar ítem">
-                          <app-icon name="trash-2" [size]="13" class="text-[var(--color-error)]" />
-                        </app-button>
-                      }
-                    </div>
-                  </div>
-                }
-              </div>
+              <!-- QUI-1192: lines with the table service flow (pending delivery, kitchen, delivered). -->
+              <app-session-items-panel
+                [sessionId]="session()!.id"
+                [orderId]="order()!.id"
+                [items]="order()!.order_items!"
+                [kitchenEnabled]="!!session()?.kitchen_enabled"
+                [serviceActive]="!isClosed()"
+                [editable]="!isClosed() && !accountLocked()"
+                [timezone]="timezone()"
+                (sessionChanged)="onItemsSessionChanged($event)"
+                (refreshRequested)="refreshSession()"
+                (removeRequested)="removeItem($event)"
+              />
               <div class="p-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-xs space-y-1 font-mono">
                 <div class="flex justify-between text-[var(--color-text-secondary)]">
                   <span>Subtotal</span><span>{{ money(order()?.subtotal_amount) | currency }}</span>

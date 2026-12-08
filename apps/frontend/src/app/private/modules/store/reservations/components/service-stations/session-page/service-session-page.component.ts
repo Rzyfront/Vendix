@@ -54,6 +54,7 @@ import {
 import { DepositPanelComponent } from './components/deposit-panel/deposit-panel.component';
 import { SessionCancelModalComponent } from './components/session-cancel-modal/session-cancel-modal.component';
 import { SessionDepositCoversModalComponent } from './components/session-deposit-covers-modal/session-deposit-covers-modal.component';
+import { SessionItemsPanelComponent, StationServiceLine } from './components/session-items-panel/session-items-panel.component';
 import { storePaymentMethodRows } from '../open-session-deposit/deposit-payment-methods.util';
 import {
   addMinutesIso,
@@ -71,19 +72,8 @@ import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines } from '.
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
 
-interface SessionOrderItem {
-  id: number;
-  product_id: number;
-  product_name: string;
-  quantity: number;
-  unit_price: number | string;
-  total_price: number | string;
-  final_unit_price?: number | string | null;
-  tax_rate?: number | string | null;
-  item_type?: string;
-  /** QUI-1170: line note, shown as a pill with a tooltip. */
-  notes?: string | null;
-}
+/** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
+type SessionOrderItem = StationServiceLine;
 
 interface SessionOrder {
   id: number;
@@ -124,6 +114,8 @@ type SessionDetail = ServiceSessionRow & {
   rental_block_minutes?: number | null;
   rental_block_price?: number | string | null;
   rate_windows_snapshot?: unknown;
+  /** QUI-1192: the store has the kitchen flow (restaurant), same gate as the table fire. */
+  kitchen_enabled?: boolean;
 };
 
 interface BudgetCeiling {
@@ -207,6 +199,7 @@ function toCents(value: number | string | null | undefined): number {
     SessionDepositCoversModalComponent,
     AddItemsModalComponent,
     TooltipComponent,
+    SessionItemsPanelComponent,
   ],
   templateUrl: './service-session-page.component.html',
 })
@@ -747,12 +740,6 @@ export class ServiceSessionPageComponent {
     return value == null || value === '' ? null : Number(value);
   }
 
-  lineTotalWithTax(item: SessionOrderItem): number {
-    return item.final_unit_price != null
-      ? Math.round(Number(item.final_unit_price) * Number(item.quantity) * 100) / 100
-      : Number(item.total_price);
-  }
-
   formatIntakeAnswer(fieldType: string, value: unknown): string {
     if (value === null || value === undefined || value === '') return '—';
     if (fieldType === 'checkbox' || typeof value === 'boolean') {
@@ -993,6 +980,13 @@ export class ServiceSessionPageComponent {
           this.toast.error(this.errorText(error, 'No fue posible agregar los ítems a la cuenta.'));
         },
       });
+  }
+
+  /** QUI-1192: «Entregar» returns the whole attention; apply it only if it is still this one. */
+  onItemsSessionChanged(full: unknown): void {
+    const detail = full as SessionDetail | null;
+    if (detail && detail.id === this.sessionId()) this.applySession(detail);
+    else this.refreshSession();
   }
 
   removeItem(itemId: number): void {

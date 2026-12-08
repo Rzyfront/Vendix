@@ -91,8 +91,19 @@ export class KdsTicketDetailModalComponent {
    */
   readonly isTableTicket = computed<boolean>(() => {
     const t = this.ticketDisplay();
-    return t?.table_id != null || t?.table != null || t?.order?.delivery_type === 'dine_in';
+    return (
+      t?.table_id != null ||
+      t?.table != null ||
+      t?.order?.delivery_type === 'dine_in' ||
+      // QUI-1192: a station attention is served in place, like a table.
+      t?.order?.service_session != null
+    );
   });
+
+  /** QUI-1192 — name of the station attention that owns the order. */
+  readonly stationName = computed<string | null>(
+    () => this.ticket()?.order?.service_session?.station?.name ?? null,
+  );
 
   /** Ver `KdsTicketCardComponent.allTakeaway`: "Entregar" se habilita solo
    *  para tickets todo-para-llevar; el resto lo registra mesero/cajero. */

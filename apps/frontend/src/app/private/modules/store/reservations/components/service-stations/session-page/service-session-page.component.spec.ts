@@ -219,7 +219,8 @@ describe('ServiceSessionPageComponent — QUI-1170 layout (real template)', () =
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: { userRoles: signal([]), userPermissions: signal([]) } },
-        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+        // QUI-1192: the items panel reads the kitchen mode (physical / virtual) from the store settings.
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), settings: signal(null) } },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v), loadCurrency: () => Promise.resolve() } },
       ],
     })

@@ -1,0 +1,64 @@
+import {
+  canDeliverLine,
+  deliverHintFor,
+  latestKitchenStatus,
+  lineServicePhase,
+  resolveKitchenStatus,
+} from './order-item-service-state.util';
+
+/** QUI-1192 — one rule for the table and the station: kitchen state and delivery of an order line. */
+describe('order-item-service-state.util', () => {
+  const row = (id: number, status: string) => ({ id, status, kitchen_ticket_id: id }) as any;
+
+  it('latestKitchenStatus: the most recent KDS row wins; null when never fired', () => {
+    expect(latestKitchenStatus({ id: 1, kitchen_ticket_items: [row(9, 'pending'), row(3, 'delivered')] })).toBe('pending');
+    expect(latestKitchenStatus({ id: 1, kitchen_ticket_items: [] })).toBeNull();
+    expect(latestKitchenStatus({ id: 1 })).toBeNull();
+  });
+
+  it('resolveKitchenStatus: the delivery fact outranks the KDS, the live SSE outranks the snapshot', () => {
+    const live = new Map([[1, 'ready' as const]]);
+    expect(resolveKitchenStatus({ id: 1, delivered_at: '2026-12-08T10:00:00Z', kitchen_ticket_items: [row(2, 'ready')] }, live)).toBe('delivered');
+    expect(resolveKitchenStatus({ id: 1, kitchen_ticket_items: [row(2, 'pending')] }, live)).toBe('ready');
+    expect(resolveKitchenStatus({ id: 2, kitchen_ticket_items: [row(2, 'in_preparation')] }, live)).toBe('in_preparation');
+  });
+
+  describe('canDeliverLine', () => {
+    const base = { delivered: false, cancelled: false, needsKitchen: true, kitchenStatus: null, physicalKitchen: false } as const;
+
+    it('what is not cooked is delivered straight away', () => {
+      expect(canDeliverLine({ ...base, needsKitchen: false })).toBeTrue();
+    });
+    it('a dish waits for ready (or expired) with a KDS', () => {
+      expect(canDeliverLine({ ...base, kitchenStatus: null })).toBeFalse();
+      expect(canDeliverLine({ ...base, kitchenStatus: 'pending' })).toBeFalse();
+      expect(canDeliverLine({ ...base, kitchenStatus: 'in_preparation' })).toBeFalse();
+      expect(canDeliverLine({ ...base, kitchenStatus: 'ready' })).toBeTrue();
+      expect(canDeliverLine({ ...base, kitchenStatus: 'expired' })).toBeTrue();
+    });
+    it('with a physical kitchen a fired dish is delivered by hand', () => {
+      expect(canDeliverLine({ ...base, physicalKitchen: true, kitchenStatus: 'pending' })).toBeTrue();
+      expect(canDeliverLine({ ...base, physicalKitchen: true, kitchenStatus: null })).toBeFalse();
+    });
+    it('delivered or cancelled lines never offer it again', () => {
+      expect(canDeliverLine({ ...base, needsKitchen: false, delivered: true })).toBeFalse();
+      expect(canDeliverLine({ ...base, needsKitchen: false, cancelled: true })).toBeFalse();
+    });
+  });
+
+  it('lineServicePhase: to fire → in kitchen → to deliver → delivered', () => {
+    const facts = { delivered: false, cancelled: false, needsKitchen: true } as const;
+    expect(lineServicePhase({ ...facts, kitchenStatus: null })).toBe('to_fire');
+    expect(lineServicePhase({ ...facts, kitchenStatus: 'pending' })).toBe('in_kitchen');
+    expect(lineServicePhase({ ...facts, kitchenStatus: 'in_preparation' })).toBe('in_kitchen');
+    expect(lineServicePhase({ ...facts, kitchenStatus: 'ready' })).toBe('to_deliver');
+    expect(lineServicePhase({ ...facts, kitchenStatus: 'cancelled' })).toBe('cancelled');
+    expect(lineServicePhase({ ...facts, delivered: true, kitchenStatus: 'ready' })).toBe('delivered');
+    expect(lineServicePhase({ ...facts, needsKitchen: false, kitchenStatus: null })).toBe('to_deliver');
+  });
+
+  it('deliverHintFor keeps the table wording', () => {
+    expect(deliverHintFor(null)).toBe('Aún no se ha enviado a cocina.');
+    expect(deliverHintFor('ready')).toBe('Listo para entregar al cliente.');
+  });
+});

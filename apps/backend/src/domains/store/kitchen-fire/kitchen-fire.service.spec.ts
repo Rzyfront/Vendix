@@ -2517,6 +2517,8 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       // Default (no open session) matches this block's counter-style
       // fixtures — the takeaway guard must not apply here.
       prismaMock.table_sessions = { findFirst: jest.fn() };
+      // QUI-1192: an active station attention is served like a table.
+      prismaMock.service_sessions = { findFirst: jest.fn() };
     });
 
     const setupStartTx = () => {
@@ -2752,6 +2754,8 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       // where the guard must NOT apply. Tests naming "ticket de mesa" set
       // an explicit open session below.
       prismaMock.table_sessions = { findFirst: jest.fn() };
+      // QUI-1192: an active station attention is served like a table.
+      prismaMock.service_sessions = { findFirst: jest.fn() };
     });
 
     const setupCancelTx = () => {
@@ -2917,6 +2921,36 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       expect(
         prismaMock.kitchen_ticket_items.updateMany,
       ).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1192 — un ticket de una atención de estación activa se entrega desde la estación, no desde cocina', async () => {
+      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
+        makeTicket('ready', [takeawayItem(11, false)]),
+      );
+      prismaMock.table_sessions.findFirst.mockResolvedValue(null);
+      prismaMock.service_sessions.findFirst.mockResolvedValue({ id: 30 });
+
+      const err = await service.markDelivered(555).catch((e) => e);
+
+      expect(err).toMatchObject({ errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY' });
+      expect(prismaMock.service_sessions.findFirst).toHaveBeenCalledWith({
+        where: { order_id: 100, status: { in: ['open', 'in_progress', 'paused'] } },
+        select: { id: true },
+      });
+      expect(prismaMock.kitchen_tickets.update).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1192 — con la atención de estación ya cerrada, cocina puede entregar', async () => {
+      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
+        makeTicket('ready', [takeawayItem(11, false)]),
+      );
+      prismaMock.table_sessions.findFirst.mockResolvedValue(null);
+      prismaMock.service_sessions.findFirst.mockResolvedValue(null);
+      prismaMock.kitchen_ticket_items.findMany.mockResolvedValue([{ order_item_id: 21 }]);
+      prismaMock.kitchen_tickets.findMany.mockResolvedValue([{ status: 'delivered' }]);
+
+      await expect(service.markDelivered(555)).resolves.toMatchObject({ id: 555 });
+      expect(prismaMock.kitchen_tickets.update).toHaveBeenCalled();
     });
 
     it('paso 3 — ticket mixto (una fila no-takeaway) se bloquea completo', async () => {
@@ -3125,6 +3159,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       };
       prismaMock.table_sessions = { findFirst: jest.fn().mockResolvedValue(null) };
+      prismaMock.service_sessions = { findFirst: jest.fn().mockResolvedValue(null) };
 
       await service.markDelivered(555);
 

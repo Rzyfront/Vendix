@@ -68,6 +68,8 @@ import { TemplatesService } from '../data-collection/templates.service';
 import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-collection/utils/entity-resolver.util';
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
+import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
@@ -140,6 +142,24 @@ const CHARGE_PAYMENT_SELECT = {
   bank_account: { select: { name: true, bank_name: true, account_number: true } },
 } satisfies Prisma.paymentsSelect;
 const ITEM_SESSION_STATUSES = ['open', 'in_progress', 'paused'];
+/**
+ * QUI-1192: what a station line needs to show its service state, same shape as the table
+ * session read (`table-sessions.service.ts` findOne): who delivered it and its KDS rows, most
+ * recent first.
+ */
+const SESSION_ITEM_SERVICE_STATE_INCLUDE = {
+  products: { select: { product_type: true } },
+  delivered_by_user: { select: { id: true, first_name: true, last_name: true } },
+  kitchen_ticket_items: {
+    orderBy: { id: 'desc' },
+    select: {
+      id: true,
+      status: true,
+      kitchen_ticket_id: true,
+      kitchen_ticket: { select: { id: true, status: true, daily_number: true, fired_at: true } },
+    },
+  },
+} satisfies Prisma.order_itemsInclude;
 /** Reintentos de un walk-in sin estación cuando otra atención le gana la estación elegida. */
 const MAX_WALK_IN_PICK_RETRIES = 3;
 /** A session whose deposit policy is one of these carries a consumable deposit (S4). */
@@ -2173,7 +2193,7 @@ export class ServiceSessionsService {
     if (!session) {
       throw new VendixHttpException(ErrorCodes.STATION_004, 'Sesión de servicio no encontrada en esta tienda.');
     }
-    const [subjects, allocations, recentEvents, order] = await Promise.all([
+    const [subjects, allocations, recentEvents, order, store] = await Promise.all([
       this.prisma.service_subjects.findMany({ where: { store_id: storeId, session_id: id }, orderBy: { created_at: 'asc' } }),
       this.prisma.service_allocations.findMany({ where: { store_id: storeId, session_id: id }, orderBy: { created_at: 'asc' } }),
       this.prisma.service_progress_events.findMany({
@@ -2187,6 +2207,7 @@ export class ServiceSessionsService {
             include: {
               order_items: {
                 orderBy: { id: 'asc' },
+                include: SESSION_ITEM_SERVICE_STATE_INCLUDE,
               },
               // QUI-1170: el panel de resumen muestra cuánto se pagó y con qué método.
               // QUI-1169: the same rows feed the charge summary and the pre-bill (superset select).
@@ -2200,6 +2221,7 @@ export class ServiceSessionsService {
             },
           })
         : null,
+      this.prisma.stores.findFirst({ where: { id: storeId }, select: { industries: true } }),
     ]);
     const eventsHaveOlder = recentEvents.length > 100;
     const progressEvents = recentEvents.slice(0, 100).reverse();
@@ -2287,6 +2309,8 @@ export class ServiceSessionsService {
       intake,
       planned_end_at: plannedEnd ? plannedEnd.toISOString() : null,
       next_reservation: toNextReservation(nextRow),
+      // QUI-1192: the kitchen flow (fire → KDS → ready) only exists where the table has it.
+      kitchen_enabled: storeIsRestaurant(store?.industries),
     };
   }
 
@@ -2694,10 +2718,24 @@ export class ServiceSessionsService {
       );
     }
 
+    // QUI-1192: same fulfillment matrix as a table line (QUI-999). A kitchen dish keeps
+    // `skip_kds=false` and waits for «Enviar a cocina»; stock/production lines skip the KDS.
+    // Outside restaurants the resolver returns null and the columns keep their defaults.
+    const [lineDestination] = await resolveLineDestinations(
+      tx,
+      storeId,
+      [{ product_id: product.id, product_variant_id: variant?.id ?? null, quantity: qty, requested: null }],
+      { orderId },
+    );
+
     const item = await tx.order_items.create({
       data: {
         order_id: orderId,
         service_session_id: session.id,
+        inventory_consumed_at_fire: false,
+        ...(lineDestination?.destination
+          ? { skip_kds: lineDestination.skip_kds, fulfillment_destination: lineDestination.destination }
+          : {}),
         product_id: product.id,
         product_variant_id: variant?.id ?? null,
         product_name: lineName,
@@ -2756,10 +2794,22 @@ export class ServiceSessionsService {
       // Se lee bajo el lock: dos borrados simultáneos dan "no encontrado", no un P2025.
       const item = await tx.order_items.findFirst({
         where: { id: itemId, order_id: session.order_id! },
-        include: { products: { select: { product_type: true, track_inventory: true } }, product_variants: { select: { track_inventory_override: true } } },
+        include: {
+          products: { select: { product_type: true, track_inventory: true } },
+          product_variants: { select: { track_inventory_override: true } },
+          kitchen_ticket_items: { select: { id: true }, take: 1 },
+        },
       });
       if (!item) {
         throw new VendixHttpException(ErrorCodes.ORD_ITEM_NOTES_NOT_FOUND_001, 'Ítem no encontrado en la orden.');
+      }
+      // QUI-1192: a line that already reached the kitchen or the customer is a fact; deleting it would orphan
+      // its KDS ticket or erase a delivery. Same rule as the table (`canRemoveItem` blocks delivered lines).
+      if (item.delivered_at) {
+        throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se entregó al cliente; no se puede quitar de la cuenta.`);
+      }
+      if (item.inventory_consumed_at_fire || item.kitchen_ticket_items.length > 0) {
+        throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se envió a cocina; no se puede quitar de la cuenta.`);
       }
       const tracked = item.products?.product_type === 'physical'
         && (item.product_variants?.track_inventory_override ?? item.products?.track_inventory);
@@ -2780,6 +2830,49 @@ export class ServiceSessionsService {
 
     this.emit(storeId, sessionId, 'item_removed', { item_id: itemId, grand_total: result.grand_total });
     return result;
+  }
+
+  /**
+   * QUI-1192: «Entregar» from the station, the station twin of `TableSessionsService.markItemDelivered`.
+   * Validates only what is the station's own (active attention, the line is on ITS account and is a product,
+   * not the rental time) and delegates the rest to the shared seam `OrderFlowService.deliverOrderItem`:
+   * idempotency, kitchen readiness gate, stock commit and the `delivered_at` / `delivered_by_user_id` stamp.
+   */
+  async deliverItem(sessionId: number, itemId: number) {
+    const { storeId, userId } = this.requireContext();
+    const session = await this.prisma.service_sessions.findFirst({
+      where: { id: sessionId, store_id: storeId },
+      select: { id: true, status: true, order_id: true },
+    });
+    if (!session) {
+      throw new VendixHttpException(ErrorCodes.STATION_004, 'Sesión de servicio no encontrada en esta tienda.');
+    }
+    if (!ITEM_SESSION_STATUSES.includes(session.status)) {
+      throw new VendixHttpException(ErrorCodes.STATION_006, 'La atención no está activa.');
+    }
+    const item = session.order_id
+      ? await this.prisma.order_items.findFirst({
+          where: { id: itemId, order_id: session.order_id },
+          select: { id: true, product_name: true, quantity: true, service_line_kind: true, cancelled_at: true, delivered_at: true },
+        })
+      : null;
+    if (!item) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_NOTES_NOT_FOUND_001, 'Ítem no encontrado en la cuenta de esta atención.');
+    }
+    if (item.service_line_kind) {
+      throw new VendixHttpException(ErrorCodes.STATION_006, 'El tiempo de la estación no se entrega: solo los productos de la cuenta.');
+    }
+    if (item.cancelled_at) {
+      throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} fue cancelado; no se puede entregar.`);
+    }
+    await this.orderFlow.deliverOrderItem(session.order_id!, itemId);
+    if (!item.delivered_at) {
+      await this.prisma.$transaction((tx) =>
+        this.writeProgress(tx, storeId, sessionId, 'item_delivered', userId ?? null, `Se entregó ${Number(item.quantity)}x ${item.product_name}`, { order_item_id: itemId }),
+      );
+      this.emit(storeId, sessionId, 'item_delivered', { order_id: session.order_id, item_id: itemId });
+    }
+    return this.findOne(sessionId);
   }
 
   async publicProgress(id: number) {

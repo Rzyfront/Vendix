@@ -1,0 +1,192 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
+import { ToastService } from '../../../../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../../../../shared/pipes/currency/currency.pipe';
+import { KdsSseService, KitchenTicketsService } from '../../../../../../restaurant-ops/kds/services';
+import { KitchenTicketPrintService } from '../../../../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import { ServiceStationsService } from '../../../service-stations.service';
+import { SessionItemsPanelComponent, StationServiceLine } from './session-items-panel.component';
+
+/**
+ * QUI-1192 — station lines follow the table: pending delivery until «Entregar»,
+ * kitchen dishes go «Enviar a cocina» → KDS → ready → «Entregar».
+ */
+describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192)', () => {
+  let fixture: ComponentFixture<SessionItemsPanelComponent>;
+  let api: jasmine.SpyObj<Pick<ServiceStationsService, 'deliverItem'>>;
+  let kitchen: jasmine.SpyObj<Pick<KitchenTicketsService, 'previewFire' | 'fireOrderItems'>>;
+  let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'warning'>>;
+  let sse: { connect: jasmine.Spy; tickets: ReturnType<typeof signal<any[]>> };
+  let physical: boolean;
+
+  const line = (over: Partial<StationServiceLine> = {}): StationServiceLine => ({
+    id: 7,
+    product_id: 5,
+    product_name: 'Gaseosa',
+    quantity: 1,
+    unit_price: 5000,
+    total_price: 5000,
+    final_unit_price: 5000,
+    item_type: 'physical',
+    products: { product_type: 'physical' },
+    delivered_at: null,
+    kitchen_ticket_items: [],
+    ...over,
+  });
+  const dish = (over: Partial<StationServiceLine> = {}): StationServiceLine =>
+    line({ id: 8, product_name: 'Hamburguesa', item_type: 'service', products: { product_type: 'prepared' }, skip_kds: false, fulfillment_destination: 'kds', ...over });
+  const kdsRow = (status: string, dailyNumber = 12) => ({
+    id: 40,
+    status,
+    kitchen_ticket_id: 4,
+    kitchen_ticket: { id: 4, status, daily_number: dailyNumber, fired_at: new Date().toISOString() },
+  }) as any;
+
+  beforeEach(async () => {
+    api = jasmine.createSpyObj('ServiceStationsService', ['deliverItem']);
+    kitchen = jasmine.createSpyObj('KitchenTicketsService', ['previewFire', 'fireOrderItems']);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
+    sse = { connect: jasmine.createSpy('connect'), tickets: signal<any[]>([]) };
+    physical = false;
+    await TestBed.configureTestingModule({
+      imports: [SessionItemsPanelComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: ServiceStationsService, useValue: api },
+        { provide: KitchenTicketsService, useValue: kitchen },
+        { provide: KdsSseService, useValue: sse },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => physical, printAfterFire: jasmine.createSpy('printAfterFire') } },
+        { provide: ToastService, useValue: toast },
+        { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v), loadCurrency: () => Promise.resolve() } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(SessionItemsPanelComponent);
+  });
+
+  afterEach(() => fixture.destroy());
+
+  const render = (items: StationServiceLine[], opts: { kitchen?: boolean; active?: boolean; editable?: boolean } = {}) => {
+    fixture.componentRef.setInput('sessionId', 30);
+    fixture.componentRef.setInput('orderId', 200);
+    fixture.componentRef.setInput('items', items);
+    fixture.componentRef.setInput('kitchenEnabled', opts.kitchen ?? true);
+    fixture.componentRef.setInput('serviceActive', opts.active ?? true);
+    fixture.componentRef.setInput('editable', opts.editable ?? true);
+    fixture.componentRef.setInput('timezone', 'America/Bogota');
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  };
+  const q = (el: HTMLElement, id: string) => el.querySelector(`[data-testid="${id}"]`);
+
+  it('S1.1/S1.4: un producto sin cocina queda «Por entregar» con el botón «Entregar»', () => {
+    const el = render([line()]);
+    expect(q(el, 'session-item-7')?.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('to_deliver');
+    expect(q(el, 'session-item-7')?.textContent).toContain('Por entregar');
+    expect(q(el, 'deliver-7')).not.toBeNull();
+    expect(q(el, 'fire-7')).toBeNull();
+  });
+
+  it('S1.2: «Entregar» llama al seam de la estación y entrega la atención actualizada al padre', () => {
+    const updated = { id: 30, order: { id: 200 } };
+    api.deliverItem.and.returnValue(of(updated));
+    const emitted: unknown[] = [];
+    fixture.componentInstance.sessionChanged.subscribe((value) => emitted.push(value));
+    const el = render([line()]);
+    (q(el, 'deliver-7') as HTMLElement).querySelector('button')!.click();
+    expect(api.deliverItem).toHaveBeenCalledOnceWith(30, 7);
+    expect(emitted).toEqual([updated]);
+    expect(toast.success).toHaveBeenCalledWith('Gaseosa entregado.');
+  });
+
+  it('S1.2: un rechazo del backend se muestra y no cambia la atención', () => {
+    api.deliverItem.and.returnValue(throwError(() => 'El plato todavía no está listo'));
+    const emitted: unknown[] = [];
+    fixture.componentInstance.sessionChanged.subscribe((value) => emitted.push(value));
+    const el = render([line()]);
+    (q(el, 'deliver-7') as HTMLElement).querySelector('button')!.click();
+    expect(toast.error).toHaveBeenCalledWith('El plato todavía no está listo');
+    expect(emitted).toEqual([]);
+    expect(fixture.componentInstance.deliveringItemId()).toBeNull();
+  });
+
+  it('S1.2: lo entregado muestra hora y quién, y ya no se puede quitar', () => {
+    const el = render([line({ delivered_at: '2026-12-08T15:42:00Z', delivered_by_user: { id: 9, first_name: 'Ana', last_name: 'Pérez' } })]);
+    expect(q(el, 'item-delivered-by')?.textContent).toContain('10:42 · Ana Pérez');
+    expect(q(el, 'deliver-7')).toBeNull();
+    expect((q(el, 'remove-7') as HTMLElement).querySelector('button')!.disabled).toBeTrue();
+  });
+
+  it('S1.3: un plato de cocina pide «Enviar a cocina» (mismo modal y endpoint que la mesa)', () => {
+    kitchen.previewFire.and.returnValue(of({ items: [] } as any));
+    kitchen.fireOrderItems.and.returnValue(of({ kitchen_ticket_id: 4, kitchen_ticket_ids: [4] } as any));
+    let refreshed = 0;
+    fixture.componentInstance.refreshRequested.subscribe(() => refreshed++);
+    const el = render([dish()]);
+    expect(q(el, 'session-item-8')?.textContent).toContain('Sin enviar a cocina');
+    expect(q(el, 'deliver-8')).toBeNull();
+    (q(el, 'fire-8') as HTMLElement).querySelector('button')!.click();
+    expect(kitchen.previewFire).toHaveBeenCalledOnceWith({ order_id: 200, order_item_ids: [8] });
+    fixture.componentInstance.onKitchenConfirmed({ exclusions: [] } as any);
+    expect(kitchen.fireOrderItems).toHaveBeenCalledOnceWith({ order_id: 200, order_item_ids: [8] });
+    expect(refreshed).toBe(1);
+    expect(sse.connect).toHaveBeenCalled();
+  });
+
+  it('S1.3: en preparación espera a cocina; listo habilita «Entregar»', () => {
+    let el = render([dish({ kitchen_ticket_items: [kdsRow('in_preparation')] })]);
+    expect(q(el, 'session-item-8')?.textContent).toContain('En preparación');
+    expect(q(el, 'session-item-8')?.textContent).toContain('Comanda #12');
+    expect(q(el, 'deliver-8')).toBeNull();
+    expect(q(el, 'session-item-8')?.textContent).toContain('Esperando cocina');
+    // The KDS marks it ready through the store-wide SSE stream.
+    sse.tickets.set([{ order_id: 200, items: [{ order_item_id: 8, status: 'ready' }] }]);
+    fixture.detectChanges();
+    el = fixture.nativeElement;
+    expect(q(el, 'session-item-8')?.textContent).toContain('Listo para entregar');
+    expect(q(el, 'deliver-8')).not.toBeNull();
+  });
+
+  it('con cocina física un plato enviado se entrega a mano desde pendiente', () => {
+    physical = true;
+    const el = render([dish({ kitchen_ticket_items: [kdsRow('pending')] })]);
+    expect(q(el, 'deliver-8')).not.toBeNull();
+  });
+
+  it('D1: fuera de restaurante un plato preparado se entrega directo', () => {
+    const el = render([dish()], { kitchen: false });
+    expect(q(el, 'fire-8')).toBeNull();
+    expect(q(el, 'deliver-8')).not.toBeNull();
+  });
+
+  it('D2: lo enviado a cocina no se puede quitar de la cuenta', () => {
+    const removed: number[] = [];
+    fixture.componentInstance.removeRequested.subscribe((id) => removed.push(id));
+    const el = render([dish({ kitchen_ticket_items: [kdsRow('pending')] }), line({ id: 9 })]);
+    expect((q(el, 'remove-8') as HTMLElement).querySelector('button')!.disabled).toBeTrue();
+    (q(el, 'remove-9') as HTMLElement).querySelector('button')!.click();
+    expect(removed).toEqual([9]);
+  });
+
+  it('S1.5: el resumen cuenta por entregar, en cocina y entregados; el tiempo de estación no cuenta', () => {
+    const el = render([
+      line({ id: 1 }),
+      dish({ id: 2 }),
+      dish({ id: 3, kitchen_ticket_items: [kdsRow('in_preparation')] }),
+      line({ id: 4, delivered_at: '2026-12-08T15:00:00Z' }),
+      line({ id: 5, product_name: 'Alquiler', service_line_kind: 'rental' }),
+    ]);
+    expect(q(el, 'summary-to-deliver')?.textContent).toContain('Por entregar 2');
+    expect(q(el, 'summary-in-kitchen')?.textContent).toContain('En cocina 1');
+    expect(q(el, 'summary-delivered')?.textContent).toContain('Entregados 1');
+    expect(q(el, 'session-item-5')?.querySelector('[data-testid="item-service-state"]')).toBeNull();
+    expect(q(el, 'deliver-5')).toBeNull();
+  });
+
+  it('una atención cerrada no ofrece enviar ni entregar', () => {
+    const el = render([line(), dish()], { active: false, editable: false });
+    expect(q(el, 'deliver-7')).toBeNull();
+    expect(q(el, 'fire-8')).toBeNull();
+    expect(q(el, 'remove-7')).toBeNull();
+  });
+});

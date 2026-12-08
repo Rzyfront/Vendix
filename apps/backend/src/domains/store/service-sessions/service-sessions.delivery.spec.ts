@@ -1,0 +1,178 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { ServiceSessionsService } from './service-sessions.service';
+import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
+
+jest.mock('../orders/utils/line-destination.loader', () => ({
+  resolveLineDestinations: jest.fn(),
+}));
+
+/**
+ * QUI-1192 — station items follow the table: pending delivery until «Entregar», kitchen dishes go
+ * through fire → KDS → ready → deliver. The station only owns its own checks; delivery itself is the
+ * shared `OrderFlowService.deliverOrderItem` seam (same as `TableSessionsService.markItemDelivered`).
+ */
+describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', () => {
+  let service: ServiceSessionsService;
+  let prisma: any;
+  let orderFlow: { deliverOrderItem: jest.Mock };
+  let progress: jest.Mock;
+  const resolver = resolveLineDestinations as jest.Mock;
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 9, roles: ['admin'], permissions: [] } as any);
+    orderFlow = { deliverOrderItem: jest.fn().mockResolvedValue({ id: 200 }) };
+    progress = jest.fn().mockResolvedValue({});
+    prisma = {
+      $transaction: jest.fn((fn: any) => fn({ service_progress_events: { create: progress } })),
+      service_sessions: { findFirst: jest.fn() },
+      order_items: { findFirst: jest.fn() },
+    };
+    service = new ServiceSessionsService(
+      prisma, { push: jest.fn() } as any, { getStoreCurrency: jest.fn().mockResolvedValue('COP') } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any, orderFlow as any, { emit: jest.fn() } as any, {} as any,
+    );
+    jest.spyOn(service as any, 'emit').mockImplementation(() => undefined);
+    jest.spyOn(service, 'findOne').mockResolvedValue({ id: 30, order: { id: 200 } } as any);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    resolver.mockReset();
+  });
+
+  describe('agregar un ítem lo deja pendiente de entrega (S1.1, S1.4)', () => {
+    const buildTx = (product: Record<string, unknown>) => ({
+      products: { findFirst: jest.fn().mockResolvedValue({ id: 5, name: 'Hamburguesa', base_price: 30000, track_inventory: false, allow_pos_price_override: false, ...product }) },
+      product_variants: { count: jest.fn().mockResolvedValue(0) },
+      product_tax_assignments: { findMany: jest.fn().mockResolvedValue([]) },
+      order_items: { create: jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data })) },
+      service_progress_events: { create: jest.fn() },
+    });
+    const add = (tx: any) =>
+      (service as any).addItemTx(tx, 1, 9, { id: 30, order_id: 200 }, { product_id: 5, quantity: 1 }, new Date());
+
+    it('un plato de cocina en restaurante queda para el KDS, sin entregar ni enviar', async () => {
+      resolver.mockResolvedValue([{ destination: 'kds', skip_kds: false }]);
+      const tx = buildTx({ product_type: 'prepared' });
+      await add(tx);
+      expect(resolver).toHaveBeenCalledWith(tx, 1, [{ product_id: 5, product_variant_id: null, quantity: 1, requested: null }], { orderId: 200 });
+      const data = tx.order_items.create.mock.calls[0][0].data;
+      expect(data).toMatchObject({ skip_kds: false, fulfillment_destination: 'kds', inventory_consumed_at_fire: false });
+      expect(data.delivered_at).toBeUndefined();
+    });
+
+    it('un producto que sale del stock salta el KDS y queda pendiente de entrega', async () => {
+      resolver.mockResolvedValue([{ destination: 'stock', skip_kds: true }]);
+      const tx = buildTx({ product_type: 'physical' });
+      await add(tx);
+      const data = tx.order_items.create.mock.calls[0][0].data;
+      expect(data).toMatchObject({ skip_kds: true, fulfillment_destination: 'stock' });
+      expect(data.delivered_at).toBeUndefined();
+    });
+
+    it('fuera de restaurante (sin destino) la línea conserva los valores por defecto', async () => {
+      resolver.mockResolvedValue([null]);
+      const tx = buildTx({ product_type: 'physical' });
+      await add(tx);
+      const data = tx.order_items.create.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('skip_kds');
+      expect(data).not.toHaveProperty('fulfillment_destination');
+    });
+  });
+
+  describe('deliverItem — botón «Entregar» (S1.2)', () => {
+    const activeSession = { id: 30, status: 'in_progress', order_id: 200 };
+    const line = { id: 7, product_name: 'Gaseosa', quantity: 2, service_line_kind: null, cancelled_at: null, delivered_at: null };
+
+    it('delega en el seam compartido de entrega, deja registro y devuelve la atención', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(activeSession);
+      prisma.order_items.findFirst.mockResolvedValue(line);
+      const result = await service.deliverItem(30, 7);
+      expect(prisma.order_items.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 7, order_id: 200 } }));
+      expect(orderFlow.deliverOrderItem).toHaveBeenCalledWith(200, 7);
+      expect(progress).toHaveBeenCalledWith({
+        data: expect.objectContaining({ store_id: 1, session_id: 30, event_type: 'item_delivered', actor_user_id: 9, public_text: 'Se entregó 2x Gaseosa' }),
+      });
+      expect((service as any).emit).toHaveBeenCalledWith(1, 30, 'item_delivered', { order_id: 200, item_id: 7 });
+      expect(result).toEqual({ id: 30, order: { id: 200 } });
+    });
+
+    it('una segunda entrega no duplica el registro (la primera es la que ocurrió)', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(activeSession);
+      prisma.order_items.findFirst.mockResolvedValue({ ...line, delivered_at: new Date() });
+      await service.deliverItem(30, 7);
+      expect(orderFlow.deliverOrderItem).toHaveBeenCalledWith(200, 7);
+      expect(progress).not.toHaveBeenCalled();
+    });
+
+    it('propaga el rechazo del seam (plato aún no listo en cocina) sin registrar nada', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(activeSession);
+      prisma.order_items.findFirst.mockResolvedValue(line);
+      orderFlow.deliverOrderItem.mockRejectedValue(new Error('El plato todavía no está listo'));
+      await expect(service.deliverItem(30, 7)).rejects.toThrow('El plato todavía no está listo');
+      expect(progress).not.toHaveBeenCalled();
+    });
+
+    it('no entrega un ítem que no es de la cuenta de esta atención', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(activeSession);
+      prisma.order_items.findFirst.mockResolvedValue(null);
+      await expect(service.deliverItem(30, 99)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'ORD_ITEM_NOTES_NOT_FOUND_001' }) });
+      expect(orderFlow.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('el tiempo de la estación no se entrega', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(activeSession);
+      prisma.order_items.findFirst.mockResolvedValue({ ...line, service_line_kind: 'rental' });
+      await expect(service.deliverItem(30, 7)).rejects.toMatchObject({ message: 'El tiempo de la estación no se entrega: solo los productos de la cuenta.' });
+      expect(orderFlow.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('una atención cerrada no entrega', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ ...activeSession, status: 'completed' });
+      await expect(service.deliverItem(30, 7)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'STATION_006' }) });
+      expect(orderFlow.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('una atención de otra tienda no existe', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(null);
+      await expect(service.deliverItem(30, 7)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'STATION_004' }) });
+      expect(prisma.service_sessions.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 30, store_id: 1 } }));
+    });
+  });
+
+  describe('removeItem — lo enviado a cocina o entregado no se borra (D2)', () => {
+    const buildTx = (item: Record<string, unknown>) => {
+      const tx: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
+        service_sessions: { findFirst: jest.fn().mockResolvedValue({ settled_at: null }) },
+        order_items: {
+          findFirst: jest.fn().mockResolvedValue({ id: 7, product_name: 'Hamburguesa', product_id: 5, quantity: 1, products: null, product_variants: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [], ...item }),
+          delete: jest.fn(),
+        },
+      };
+      prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, store_id: 1, status: 'open', order_id: 200, settled_at: null });
+      return tx;
+    };
+
+    it('rechaza quitar un ítem entregado', async () => {
+      const tx = buildTx({ delivered_at: new Date() });
+      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Hamburguesa ya se entregó al cliente; no se puede quitar de la cuenta.' });
+      expect(tx.order_items.delete).not.toHaveBeenCalled();
+    });
+
+    it('rechaza quitar un ítem ya enviado a cocina', async () => {
+      const tx = buildTx({ kitchen_ticket_items: [{ id: 3 }] });
+      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Hamburguesa ya se envió a cocina; no se puede quitar de la cuenta.' });
+      expect(tx.order_items.delete).not.toHaveBeenCalled();
+    });
+
+    it('un ítem sin enviar ni entregar se quita como siempre', async () => {
+      const tx = buildTx({});
+      jest.spyOn(service as any, 'recalcOrderTotals').mockResolvedValue({ grand_total: 0 });
+      jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+      await expect(service.removeItem(30, 7)).resolves.toMatchObject({ deleted: true, itemId: 7 });
+      expect(tx.order_items.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+    });
+  });
+});
