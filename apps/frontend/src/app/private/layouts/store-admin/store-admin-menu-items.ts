@@ -897,13 +897,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/settings/appearance',
       },
       {
-        // QUI-1004: a leaf without a panel key is dropped by the filter's
-        // defensive fallback (only groups with children survive), so it
-        // reuses the general-settings key like Formatos de Impresión.
-        label: 'Historial de cargas',
+        // Universal importer (former "Historial de cargas", QUI-1004). Its
+        // panel_ui key comes from the label map in MenuFilterService:
+        // settings_imports → settings_general → settings, so stores created
+        // before the key existed keep the entry without a data migration.
+        label: 'Importador',
         icon: 'circle',
-        route: '/admin/settings/bulk-uploads',
-        panelUiKey: 'settings_general',
+        route: '/admin/settings/imports',
       },
       {
         label: 'Seguridad',

@@ -2169,9 +2169,17 @@ export class BreadcrumbService {
     },
     // QUI-1049 P2: sin esta entrada la página caía en el breadcrumb por
     // defecto ("Panel Principal / Dashboard").
+    // Universal importer tabs (the former /admin/settings/bulk-uploads
+    // redirects to the history tab).
     {
-      path: '/admin/settings/bulk-uploads',
-      title: 'Historial de cargas',
+      path: '/admin/settings/imports/new',
+      title: 'Importador',
+      parent: 'Configuración',
+      icon: 'upload',
+    },
+    {
+      path: '/admin/settings/imports/history',
+      title: 'Historial de importaciones',
       parent: 'Configuración',
       icon: 'history',
     },

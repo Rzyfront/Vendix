@@ -10,6 +10,10 @@ import {
   AGENT_SETTINGS_ONLY_APPLICATIONS,
   AGENT_SETTINGS_ONLY_APP_KEYS,
 } from './agent-guardrail.application';
+import {
+  IMPORT_AI_APPLICATIONS,
+  IMPORT_AI_APP_KEYS,
+} from './import-ai.application';
 
 export interface SeedAIEngineAppsResult {
   appsCreated: number;
@@ -155,6 +159,8 @@ Example D — a line with "IBUA $65/u" in an "Otros imp." column (value per unit
     WORKFLOW_INSIGHTS_SUMMARY_APPLICATION,
     // Vex tie-breaker classifier and agent guardrail: inactive, no config.
     ...AGENT_SETTINGS_ONLY_APPLICATIONS,
+    // Universal importer classifier and table extractor: inactive, no config.
+    ...IMPORT_AI_APPLICATIONS,
     {
       key: 'invoice_ocr_ingredient',
       ai_feature_category: 'async_queue',
@@ -2111,7 +2117,8 @@ async function linkTextAppsWhenNoDefault(
           app.model_type === 'text' &&
           !VISION_APP_KEYS.has(app.key) &&
           // Off until super admin picks their model (agent-guardrail.application).
-          !AGENT_SETTINGS_ONLY_APP_KEYS.has(app.key),
+          !AGENT_SETTINGS_ONLY_APP_KEYS.has(app.key) &&
+          !IMPORT_AI_APP_KEYS.has(app.key),
       )
       .map((app) => app.key);
 

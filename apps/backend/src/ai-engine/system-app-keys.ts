@@ -60,6 +60,9 @@ export const SYSTEM_AI_APP_KEYS: ReadonlySet<string> = new Set([
   'product_image_enhancer',
   'product_image_generator',
   'product_description_creator',
+  // Universal importer: classifier (K level) and table extractor (L level).
+  'import_classifier',
+  'import_document_extract',
 ]);
 
 export function isSystemAppKey(key: string | null | undefined): boolean {
