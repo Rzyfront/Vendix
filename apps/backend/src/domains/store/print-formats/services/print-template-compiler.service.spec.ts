@@ -165,7 +165,7 @@ describe('PrintTemplateCompilerService', () => {
       ['base', '<base href="//evil.example/"><a href="/x">x</a>', /<base|evil/i],
       ['form', '<form action="//evil.example/steal"><input name="a"></form>', /<form|evil/i],
       ['meta refresh', '<meta http-equiv="refresh" content="0;url=//evil.example">', /<meta|evil/i],
-      ['link', '<link rel="stylesheet" href="//evil.example/x.css">', /<link|evil/i],
+      ['link', '<link rel="import" href="//evil.example/x.html">', /<link|evil/i],
       ['tag split to survive one pass', '<scr<script>ipt>alert(1)</script>', /<script|<iframe/i],
       ['uppercase and extra spaces', '<IFRAME  SRC="//evil.example" ></IFRAME >', /iframe|evil/i],
     ])('removes %s', (_name, template, forbidden) => {
@@ -217,9 +217,9 @@ describe('PrintTemplateCompilerService', () => {
       expect(compile(template)).toBe(template);
     });
 
-    it('drops a <link> with another rel or a non-https href', () => {
+    it('drops a <link> with another rel or a href that is not a remote stylesheet (r5 H21 keeps http and //)', () => {
       expect(compile('<link rel="import" href="https://a.example/x"><p>x</p>')).toBe('<p>x</p>');
-      expect(compile('<link rel="stylesheet" href="http://a.example/x.css"><p>x</p>')).toBe('<p>x</p>');
+      expect(compile('<link rel="stylesheet" href="ftp://a.example/x.css"><p>x</p>')).toBe('<p>x</p>');
     });
 
     it('keeps what legitimate templates use', () => {
@@ -249,6 +249,28 @@ describe('PrintTemplateCompilerService', () => {
 
     it('una lista de textos y un número se imprimen como antes', () => {
       expect(service.compile('{{m}} {{n}}', { m: ['a', 'b'], n: 3 }).compiled).toBe('a,b 3');
+    });
+  });
+
+  describe('r5 H21 · hojas de estilo y separadores de atributo', () => {
+    const compile = (template: string) => service.compile(template, {}).compiled;
+
+    it('conserva <link rel=stylesheet> con https, http y // (no ejecutan código)', () => {
+      for (const href of ['https://fonts.example/a.css', 'http://fonts.example/a.css', '//fonts.example/a.css']) {
+        const link = `<link rel="stylesheet" href="${href}">`;
+        expect(compile(link)).toBe(link);
+      }
+    });
+
+    it('sigue quitando un link que no es hoja de estilo o que no es remoto', () => {
+      expect(compile('<link rel="preload" href="https://x.example/a.js">')).toBe('');
+      expect(compile('<link rel="stylesheet" href="javascript:alert(1)">')).toBe('');
+      expect(compile('<link rel="stylesheet" href="/local.css">')).toBe('');
+    });
+
+    it('limpia una URL peligrosa aunque el atributo siga a una barra: <a/href=javascript:…>', () => {
+      expect(compile('<a/href="javascript:alert(1)">x</a>')).not.toContain('javascript');
+      expect(compile('<img/src=javascript:alert(1)>')).not.toContain('javascript');
     });
   });
 });

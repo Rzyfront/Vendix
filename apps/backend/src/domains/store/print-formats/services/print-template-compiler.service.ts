@@ -186,7 +186,7 @@ export class PrintTemplateCompilerService {
       .replace(/\s*on\w+\s*=\s*(['"]).*?\1/gi, '')
       .replace(/\s*on\w+\s*=\s*[^>\s]+/gi, '')
       .replace(
-        /(\s(?:href|src|action|formaction|xlink:href|data|poster|background|srcset)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+        /([\s/](?:href|src|action|formaction|xlink:href|data|poster|background|srcset)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
         (whole, _head: string, dq?: string, sq?: string, bare?: string) =>
           this.isDangerousUrl(dq ?? sq ?? bare ?? '') ? '' : whole,
       );
@@ -205,7 +205,11 @@ export class PrintTemplateCompilerService {
     const hrefValue = this.decodeHtmlEntities(href?.[1] ?? href?.[2] ?? href?.[3] ?? '')
       .replace(/[\u0000-\u0020\u007f-\u009f]/g, '')
       .toLowerCase();
-    return relValue === 'stylesheet' && hrefValue.startsWith('https://') && tag.trimEnd().endsWith('>');
+    // r5 H21 · a stylesheet runs no code, so `//host/x.css` and `http://` stay
+    // as they always printed (a store whose template loads its font that way
+    // must not change); only the scheme-less relative forms are not kept.
+    const isRemote = /^(?:https?:)?\/\//.test(hrefValue);
+    return relValue === 'stylesheet' && isRemote && tag.trimEnd().endsWith('>');
   }
 
   /** True when the attribute value, as a browser would read it, is a script-capable URL. */
