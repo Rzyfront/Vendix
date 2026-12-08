@@ -30,6 +30,7 @@ import { StaffScanApprovalService } from '../../../private/modules/store/restaur
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import * as SubscriptionActions from '../subscription/subscription.actions';
 import { isBellNotificationEvent } from './notification-bell-event';
+import { catalogSoundFor, noticeSoundId } from './notification-sound-choice';
 
 /**
  * Public single-purpose apps (booking, landing, store home, product and
@@ -385,15 +386,12 @@ export class NotificationsEffects {
         ofType(NotificationsActions.receivedNotification),
         tap(async ({ notification }) => {
           const settings = this.storeSettingsFacade.notifications();
-          if (!settings || settings.sound_muted) return;
-          const soundId = notification.sound ? notification.sound.id : settings.sound_id;
-          if (!soundId) return;
+          const soundId = noticeSoundId(notification, settings);
+          if (!settings || !soundId) return;
 
           try {
             const catalog = await firstValueFrom(this.soundsCatalog.getCatalog());
-            const sound =
-              catalog.find((s) => s.id === soundId) ??
-              catalog.find((s) => s.id === settings.sound_id);
+            const sound = catalogSoundFor(catalog, soundId, settings);
             if (!sound) return;
 
             await this.soundPlayer.play(sound.id, sound.url, settings.sound_volume ?? 70);

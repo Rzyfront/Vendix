@@ -1,13 +1,10 @@
 import { Injectable } from '@angular/core';
+import { NotificationSoundThrottle } from './notification-sound-throttle';
 
 @Injectable({ providedIn: 'root' })
 export class NotificationSoundPlayerService {
   private cache = new Map<string, HTMLAudioElement>();
-  private lastPlayedAt = 0;
-  // Anti-spam: si suena, espera 30s antes de volver a sonar.
-  // Notificaciones recibidas en esa ventana NO se encolan — se dan por
-  // notificadas por el sonido anterior.
-  private readonly THROTTLE_MS = 30_000;
+  private readonly throttle = new NotificationSoundThrottle();
   private readonly PREVIEW_MS = 1_500;
   private previewAudio: HTMLAudioElement | null = null;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -31,11 +28,7 @@ export class NotificationSoundPlayerService {
    * autoplay errors (NotAllowedError) — first user interaction unlocks audio.
    */
   async play(soundId: string, url: string, volume: number): Promise<void> {
-    // Anti-spam: si suena, espera 30s. Notificaciones en esa ventana NO se
-    // encolan — se dan por notificadas por el primer play.
-    const now = Date.now();
-    if (now - this.lastPlayedAt < this.THROTTLE_MS) return;
-    this.lastPlayedAt = now;
+    if (!this.throttle.take(soundId, Date.now())) return;
 
     const audio = this.preload(soundId, url);
     audio.volume = Math.max(0, Math.min(1, volume / 100));
