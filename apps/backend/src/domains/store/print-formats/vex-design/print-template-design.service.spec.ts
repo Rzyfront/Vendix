@@ -107,6 +107,7 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
   const open = (over: Partial<Parameters<PrintTemplateDesignService['initOrSyncSession']>[0]> = {}) =>
     service.initOrSyncSession({
       storeId: 22,
+      organizationId: 5,
       userId: 88,
       conversationId: 1,
       formatType: 'pos_sale_ticket',
@@ -349,7 +350,29 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
       expect(result.error).toContain('Leyenda No Fiscal');
     });
 
+    it('H28 · a draft above the size cap is not opened and a proposal above it is not applied', async () => {
+      const huge = { ...posTicket(), notes: 'x'.repeat(300_001) };
+      await expect(open({ draft: { definition: huge } })).rejects.toThrow('demasiado grande');
+      await open();
+      const result = await service.apply(22, 1, huge, 'Enorme');
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain('demasiado grande');
+    });
+
+    it('H13 · a template_id that is not visible to the store or is of another format is rejected', async () => {
+      const lookup = jest.spyOn(printFormats, 'getLibraryTemplate');
+      lookup.mockRejectedValueOnce(new Error('not found'));
+      await expect(open({ templateId: 77 })).rejects.toThrow('no existe o no está disponible');
+      expect(lookup).toHaveBeenCalledWith(22, 5, 77);
+      lookup.mockResolvedValueOnce({ id: 78, format_type: 'quotation' } as never);
+      await expect(open({ templateId: 78 })).rejects.toThrow('es de otro formato');
+      lookup.mockRestore();
+    });
+
     it('a template (library or store) is saved whole: no base block is added to it', async () => {
+      jest
+        .spyOn(printFormats, 'getLibraryTemplate')
+        .mockResolvedValue({ id: 9, format_type: 'pos_sale_ticket' } as never);
       await open({ templateId: 9 });
       const applied = await service.apply(22, 1, renamedRedesign(), 'Rediseño completo');
       const definition = applied.ok ? (applied.document.definition as Definition) : {};

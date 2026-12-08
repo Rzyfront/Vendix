@@ -90,6 +90,7 @@ describe('PrintTemplateDesignController (alcance y cobro del turno)', () => {
     );
     expect(design.initOrSyncSession).toHaveBeenCalledWith({
       storeId: 22,
+      organizationId: 5,
       userId: 88,
       conversationId: 901,
       formatType: 'pos_sale_ticket',

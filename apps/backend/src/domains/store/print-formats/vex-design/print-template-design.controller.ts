@@ -88,7 +88,7 @@ export class PrintTemplateDesignController {
       throw designError('Este formato no se diseña desde Plantillas.');
     }
     const kind = printTemplateDesignKind(formatType);
-    const { storeId, userId } = this.requireActor();
+    const { storeId, organizationId, userId } = this.requireActor();
     // El botón se ve en todos los planes; diseñar con Vex exige el switch
     // `vex_editor` (403 PLAN_MODULE_NOT_INCLUDED con los planes que lo incluyen).
     await this.planFeatures?.assertIncludes('vex_editor', storeId);
@@ -122,6 +122,7 @@ export class PrintTemplateDesignController {
     try {
       session = await this.design.initOrSyncSession({
         storeId,
+        organizationId,
         userId,
         conversationId,
         formatType,
@@ -316,11 +317,11 @@ export class PrintTemplateDesignController {
     }
   }
 
-  private requireActor(): { storeId: number; userId: number } {
+  private requireActor(): { storeId: number; organizationId: number; userId: number } {
     const context = RequestContextService.getContext();
-    if (!context?.store_id || !context?.user_id) {
+    if (!context?.store_id || !context?.user_id || !context?.organization_id) {
       throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001);
     }
-    return { storeId: context.store_id, userId: context.user_id };
+    return { storeId: context.store_id, organizationId: context.organization_id, userId: context.user_id };
   }
 }

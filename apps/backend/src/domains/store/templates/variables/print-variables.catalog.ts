@@ -191,8 +191,8 @@ const MODEL_ENTRIES: Entry[] = [
   ITEM('total_price_formatted', 'Total de la línea', '$80.000'),
   ITEM('notes', 'Nota de la línea', 'Sin cebolla'),
   ITEM('booking_summary', 'Reserva del servicio', '15/12/2026 10:00 · Ana López'),
-  ITEM('modifiers', 'Modificadores', 'Extra queso', 'Lista; repítela con {{#each modifiers}}{{this}}{{/each}}'),
-  ITEM('addons', 'Adiciones', 'Papas', 'Lista; repítela con {{#each addons}}{{name}}{{/each}}'),
+  ITEM('modifiers', 'Modificadores', 'Extra queso', 'Lista de la línea; no se puede recorrer con un {{#each}} dentro del {{#each}} de las líneas'),
+  ITEM('addons', 'Adiciones', 'Papas', 'Lista de la línea; no se puede recorrer con un {{#each}} dentro del {{#each}} de las líneas'),
   ITEM('packaging_label', 'Empaque', 'Bolsa'),
   ITEM('dispatched_qty', 'Cantidad despachada', '2'),
 
@@ -329,6 +329,8 @@ const FORMAT_CUSTOM_VARIABLES: Record<string, Entry[]> = {
     cv('guests_count', 'Comensales', '4'),
   ],
   transfer_note: [
+    cv('origin_location_id', 'Id de la bodega de origen', '12'),
+    cv('destination_location_id', 'Id de la bodega de destino', '14'),
     cv('origin_location_code', 'Código de la bodega de origen', 'BOD-01'),
     cv('destination_location_code', 'Código de la bodega de destino', 'BOD-02'),
     cv('completed_date', 'Fecha en que se completó', '2026-12-08T14:40:00.000Z'),
@@ -336,6 +338,7 @@ const FORMAT_CUSTOM_VARIABLES: Record<string, Entry[]> = {
   ],
   dispatch_route: [
     cv('vehicle_description', 'Vehículo', 'Camión Furgón'),
+    cv('driver_document', 'Documento del conductor', '1020304050'),
     cv('origin_location', 'Bodega de origen', 'Bodega Central'),
     cv('planned_date', 'Fecha planeada (técnica)', '2026-12-08T08:00:00.000Z'),
     cv('total_collected', 'Total recaudado', '0'),

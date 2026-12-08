@@ -26,6 +26,16 @@ export const PRINT_TEMPLATE_DESIGN_TOOL_NAMES = [
 export const PRINT_TEMPLATE_DESIGN_MAX_HISTORY = 20;
 
 /**
+ * H28 · Tamaño máximo (caracteres de JSON) de un borrador. La sesión guarda el
+ * borrador, el inicial y hasta `PRINT_TEMPLATE_DESIGN_MAX_HISTORY` previos en
+ * Redis; el esquema solo acota cada campo, no el total.
+ */
+export const PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS = 300_000;
+
+export const PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE =
+  'La plantilla es demasiado grande para diseñarla con Vex. Reduce el contenido y vuelve a intentarlo.';
+
+/**
  * `app_kind` del contexto de diseño: liga el hilo y cada stream al formato
  * abierto (`print_template:pos_sale_ticket`). Una plantilla de biblioteca usa
  * el formato al que pertenece.

@@ -5,6 +5,8 @@
  * Historia: como dueño de una tienda, en el panel de variables de un formato
  * veo solo las variables que ese formato imprime con dato; ninguna sale vacía.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { print_format_type_enum } from '@prisma/client';
 import { allPrintFormatProviders } from '../../../../testing/print-format-providers';
 import { PrintTemplateCompilerService } from '../../print-formats/services/print-template-compiler.service';
@@ -32,13 +34,61 @@ const REAL_ONLY_CUSTOM_ROOTS: Partial<Record<print_format_type_enum, string[]>> 
   sales_order_invoice: ['refunds'],
   quotation: ['contract_presentation'],
   kitchen_ticket: ['kds_name', 'kds_station_type', 'daily_number', 'business_date', 'ready_at', 'table_zone', 'order_number', 'guests_count'],
-  transfer_note: ['origin_location_code', 'destination_location_code', 'completed_date', 'approval_status'],
+  transfer_note: ['origin_location_id', 'destination_location_id', 'origin_location_code', 'destination_location_code', 'completed_date', 'approval_status'],
+  dispatch_route: ['driver_document'],
   withholding_practiced: ['related_invoice_number', 'related_invoice_date', 'counterparty_tax_id'],
   withholding_suffered: ['related_invoice_number', 'related_invoice_date', 'counterparty_tax_id'],
 };
 
 /** A SKU-keyed map: it is data for the sections, not a value to print. */
 const NOT_PRINTABLE_ROOTS = new Set(['ordered_qty_by_sku']);
+
+/**
+ * H12 · Top-level keys of every `custom_variables: { ... }` object literal a
+ * provider source returns (what `fetchDocumentData` really fills), read from
+ * the provider file itself so a key added there without catalog entry fails
+ * this spec. A walk with a fake Prisma per provider would load 17 sets of
+ * scoped-service types the isolated jest config cannot compile.
+ */
+function customVariableRootsInSource(source: string): string[] {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const roots = new Set<string>();
+  const marker = /(?<![.\w])custom_variables\s*:\s*\{/g;
+  for (let found = marker.exec(code); found; found = marker.exec(code)) {
+    let depth = 0;
+    let segment = '';
+    const flush = () => {
+      const key = /^\s*(?:['"]?)([A-Za-z_]\w*)(?:['"]?)\s*(?::|$)/.exec(segment);
+      if (key && !segment.trim().startsWith('...')) roots.add(key[1]);
+      segment = '';
+    };
+    for (let i = found.index + found[0].length; i < code.length; i++) {
+      const ch = code[i];
+      if (ch === "'" || ch === '"' || ch === '`') {
+        const end = code.indexOf(ch, i + 1);
+        segment += code.slice(i, end + 1);
+        i = end;
+        continue;
+      }
+      if ('({['.includes(ch)) depth++;
+      if (')}]'.includes(ch)) {
+        if (depth === 0) {
+          flush();
+          break;
+        }
+        depth--;
+      }
+      if (ch === ',' && depth === 0) {
+        flush();
+        continue;
+      }
+      segment += ch;
+    }
+  }
+  return [...roots];
+}
+
+const PROVIDERS_DIR = resolve(__dirname, '../../print-formats/providers');
 
 const isFilled = (value: unknown): boolean =>
   value !== undefined && value !== null && (typeof value !== 'object' || Object.keys(value).length > 0);
@@ -96,6 +146,34 @@ describe('Catálogo de impresión = lo que llena el provider de cada formato', (
         .map((variable) => variable.key.slice('custom_variables.'.length).split(/[.[]/)[0]);
       for (const root of offeredRoots) {
         expect({ root, filled: roots.has(root) || real.includes(root) }).toEqual({ root, filled: true });
+      }
+    });
+
+    it('H12 · cada raíz de custom_variables que escribe el código del provider está en el catálogo', () => {
+      const file = `${provider.constructor.name
+        .replace(/DataProvider$/, '')
+        .replace(/([a-z])([A-Z])/g, '$1-$2')
+        .toLowerCase()}.provider.ts`;
+      const candidates = [file, file.replace('withholding-employee-certificate', 'withholding-employee')];
+      const name = candidates.find((candidate) => {
+        try {
+          readFileSync(resolve(PROVIDERS_DIR, candidate));
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      expect({ provider: provider.constructor.name, file: name !== undefined }).toEqual({
+        provider: provider.constructor.name,
+        file: true,
+      });
+      const roots = customVariableRootsInSource(readFileSync(resolve(PROVIDERS_DIR, name as string), 'utf8'));
+      for (const root of roots) {
+        if (NOT_PRINTABLE_ROOTS.has(root)) continue;
+        expect({
+          root,
+          issues: findInvalidPrintVariables(catalog, 'custom_template', `{{custom_variables.${root}}}`).map((i) => i.key),
+        }).toEqual({ root, issues: [] });
       }
     });
 

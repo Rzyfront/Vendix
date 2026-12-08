@@ -12,6 +12,8 @@ import { describeSaveComplianceRules } from '../services/print-fiscal-validator.
 import { regionKindToSectionType } from '../lib/format-adapter';
 import { catalogFieldsForSectionType } from '../lib/section-field-catalog';
 import {
+  PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE,
+  PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS,
   PRINT_TEMPLATE_DESIGN_MAX_HISTORY,
   PrintTemplateDesignResult,
   PrintTemplateDesignSession,
@@ -83,6 +85,7 @@ export class PrintTemplateDesignService {
    */
   async initOrSyncSession(params: {
     storeId: number;
+    organizationId: number;
     userId: number;
     conversationId: number;
     formatType: print_format_type_enum;
@@ -96,6 +99,27 @@ export class PrintTemplateDesignService {
     const incoming = coercePrintTemplateDocument(params.draft);
     if (!incoming) {
       throw new Error('Falta la definición de la plantilla que tienes en el editor.');
+    }
+    if (JSON.stringify(incoming.definition).length > PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS) {
+      throw new Error(PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE);
+    }
+    // H13: the `template_id` comes from the client and decides how the draft is
+    // reviewed (whole template or merged over the base): it must be visible to
+    // this store and of this format.
+    if (params.templateId) {
+      let template: { format_type: print_format_type_enum };
+      try {
+        template = await this.printFormats.getLibraryTemplate(
+          params.storeId,
+          params.organizationId,
+          params.templateId,
+        );
+      } catch {
+        throw new Error('La plantilla que tienes abierta no existe o no está disponible para esta tienda.');
+      }
+      if (template.format_type !== params.formatType) {
+        throw new Error('La plantilla que tienes abierta es de otro formato de impresión.');
+      }
     }
     const existing = await this.loadSession(params.storeId, params.conversationId);
     if (existing) {
@@ -180,6 +204,9 @@ export class PrintTemplateDesignService {
       };
     }
 
+    if (JSON.stringify(definition).length > PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS) {
+      return { ok: false, error: `${PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE} No se aplicó ningún cambio.` };
+    }
     const candidate = keepStoreLogo(clone(definition), session.current_document.definition);
     const review = await this.reviewDraft(session, candidate);
     if (!review.ok) {
@@ -320,6 +347,7 @@ export class PrintTemplateDesignService {
       '',
       'VARIABLES DE ESTE FORMATO (catálogo cerrado: otra variable se rechaza). Se escriben {{clave}} en custom_template o custom_content; también {{money clave}} y {{date clave}}.',
       ...variableLines,
+      'Bloques: {{#each lista}}…{{/each}} y {{#if variable}}…{{else}}…{{/if}}. NO anides un {{#each}} dentro de otro {{#each}} ni un {{#if}} dentro de otro {{#if}} (al imprimir no se anidan y el guardado lo rechaza); un {{#if}} dentro de un {{#each}} sí vale.',
       ...(fiscalRules.length ? ['', 'REGLAS OBLIGATORIAS DEL FORMATO', ...fiscalRules.map((rule) => `- ${rule}`)] : []),
       '',
       'En un rollo térmico piensa en una columna estrecha: textos cortos, alineación centrada en la cabecera y pocas columnas en la tabla.',
