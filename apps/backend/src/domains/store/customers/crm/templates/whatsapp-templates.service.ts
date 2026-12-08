@@ -41,9 +41,9 @@ import {
   waTemplateFormat,
   waTemplateHeaderFormat,
   waTemplateSendBlocker,
-  waTemplateToken,
   waTemplateUnsupportedFormat,
 } from './whatsapp-templates';
+import { findInvalidWhatsappBindings } from '../../../templates/variables/template-variables.validator';
 
 const TEMPLATE_SELECT = {
   id: true,
@@ -636,24 +636,31 @@ export class WhatsappTemplatesService {
       typeof rawBindings === 'object';
     const S = WA_TEMPLATE_SPECIAL_LIMITS;
     const cards = bindings.cards ?? [];
-    const all = [
-      bindings.header,
-      ...bindings.body,
-      ...bindings.buttons,
-      ...cards.flatMap((card) => [...card.body, ...card.buttons]),
-    ];
     if (
       !shapeOk ||
       bindings.body.length > WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX ||
       bindings.buttons.length > WA_TEMPLATE_LIMITS.BUTTONS_MAX ||
       cards.length > S.CAROUSEL_CARDS_MAX ||
-      cards.some((card) => card.body.length > WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX || card.buttons.length > S.CARD_BUTTONS_MAX) ||
-      all.some((token) => token !== '' && !waTemplateToken(token))
+      cards.some((card) => card.body.length > WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX || card.buttons.length > S.CARD_BUTTONS_MAX)
     ) {
       issues.push({
         field: 'variable_bindings',
         message: 'Una variable solo puede ser un dato del negocio o texto fijo.',
       });
+    }
+    // QUI-1199 (S7): each bound datum must be in the shared variable catalog;
+    // the issue names the variable instead of a generic message.
+    const bound = [
+      { field: 'variable_bindings.header', token: bindings.header },
+      ...bindings.body.map((token, i) => ({ field: `variable_bindings.body.${i}`, token })),
+      ...bindings.buttons.map((token, i) => ({ field: `variable_bindings.buttons.${i}`, token })),
+      ...cards.flatMap((card, c) => [
+        ...card.body.map((token, i) => ({ field: `variable_bindings.cards.${c}.body.${i}`, token })),
+        ...card.buttons.map((token, i) => ({ field: `variable_bindings.cards.${c}.buttons.${i}`, token })),
+      ]),
+    ];
+    for (const invalid of findInvalidWhatsappBindings(bound)) {
+      issues.push({ field: invalid.field, message: invalid.message });
     }
     const hours = bindings.offer_expiration_hours;
     if (

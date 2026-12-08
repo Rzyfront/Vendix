@@ -97,6 +97,7 @@ import { BulkUploadsModule } from './bulk-uploads/bulk-uploads.module';
 import { BulkImportModule } from './bulk-import/bulk-import.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
+import { TemplatesModule } from './templates/templates.module';
 import { CrmModule } from './crm/crm.module';
 import { AppsModule } from './apps/apps.module';
 import { ServiceStationsModule } from './service-stations/service-stations.module';
@@ -207,6 +208,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     BulkImportModule,
     WeeklyReportModule,
     PrintFormatsModule,
+    TemplatesModule,
     CrmModule,
     AppsModule,
     ServiceStationsModule,

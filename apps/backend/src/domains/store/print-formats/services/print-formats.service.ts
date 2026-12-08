@@ -32,6 +32,12 @@ import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 // Ver doc del módulo para la razón de cada alias y del estampado.
 import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
+import { buildPrintVariableCatalog } from '../../templates/variables/print-variables.catalog';
+import {
+  assertTemplateVariablesValid,
+  findInvalidPrintDefinitionVariables,
+} from '../../templates/variables/template-variables.validator';
+import type { TemplateVariableCatalog } from '../../templates/variables/template-variables.types';
 
 /**
  * @deprecated [print-editor-dsk] — La validación pasó a ser INCONDICIONAL:
@@ -204,6 +210,34 @@ export class PrintFormatsService {
   ) {}
 
   /**
+   * QUI-1199 (S7, D12) — Catálogo de variables del formato: las rutas reales
+   * del modelo de impresión más las que declara su provider. Es la misma
+   * lista que publica `GET store/templates/variables` y con la que se valida
+   * el guardado.
+   */
+  getVariableCatalog(formatType: print_format_type_enum): TemplateVariableCatalog {
+    return buildPrintVariableCatalog(
+      formatType,
+      this.registry.getProvider(formatType).getAvailableTokens(),
+    );
+  }
+
+  /**
+   * QUI-1199 (D11) — 422 `TEMPLATE_VARIABLE_INVALID_001` si la plantilla
+   * personalizada o el contenido libre de una sección usa una variable que el
+   * formato no tiene. Solo al guardar: lo ya guardado se sigue imprimiendo
+   * igual que antes.
+   */
+  private assertDefinitionVariables(
+    formatType: print_format_type_enum,
+    definition: Record<string, any> | null | undefined,
+  ): void {
+    assertTemplateVariablesValid(
+      findInvalidPrintDefinitionVariables(this.getVariableCatalog(formatType), definition),
+    );
+  }
+
+  /**
    * Lista el catálogo de los 10 formatos con el estado actual para la tienda
    */
   async listStoreFormats(storeId: number, organizationId: number) {
@@ -321,6 +355,8 @@ export class PrintFormatsService {
         this.adapterRegistry,
         'store override',
       );
+
+      this.assertDefinitionVariables(formatType, normalizedOverrides);
     }
 
     const existing = await this.storePrisma.store_print_format_configs.findFirst({
@@ -501,6 +537,11 @@ export class PrintFormatsService {
       normalizedDefinition,
       this.adapterRegistry,
       'library template',
+    );
+
+    this.assertDefinitionVariables(
+      dto.format_type as print_format_type_enum,
+      normalizedDefinition,
     );
 
     // `CreatePrintTemplateDto.format_type` está tipado con el enum TS local

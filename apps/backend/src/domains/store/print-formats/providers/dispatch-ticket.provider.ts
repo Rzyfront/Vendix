@@ -224,18 +224,18 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
 
   getAvailableTokens(): PrintTokenDefinition[] {
     return [
-      { token: '{{ document.number }}', path: 'document.number', description: 'Número de la orden / tiquete', example: 'DISP-2026-0001' },
-      { token: '{{ customer.name }}', path: 'customer.name', description: 'Nombre del cliente', example: 'Juan Pérez' },
-      { token: '{{ customer.address }}', path: 'customer.address', description: 'Dirección completa de entrega', example: 'Calle 50 #10-20, Apto 301, Bogotá' },
-      { token: '{{ items.sku }}', path: 'items[].variant_sku', description: 'SKU del producto despachado', example: 'SKU-001' },
-      { token: '{{ items.product_name }}', path: 'items[].product_name', description: 'Nombre del producto despachado', example: 'Camiseta Polo Azul' },
-      { token: '{{ items.ordered_qty }}', path: 'items[].quantity', description: 'Cantidad pedida (de la orden)', example: '3' },
-      { token: '{{ items.dispatched_qty }}', path: 'items[].dispatched_qty', description: 'Cantidad despachada (del último despacho)', example: '2' },
-      { token: '{{ courier_name }}', path: 'custom_variables.courier_name', description: 'Quien lleva el pedido: conductor de la ruta o, sin ruta, domiciliario de la entrega rápida', example: 'Juan Pérez' },
-      { token: '{{ driver_name }}', path: 'custom_variables.driver_name', description: 'Conductor de la ruta (interno o externo), igual que la remisión', example: 'Carlos Gómez' },
-      { token: '{{ route_number }}', path: 'custom_variables.route_number', description: 'Número de la ruta de despacho', example: 'RUT-0001' },
-      { token: '{{ vehicle_plate }}', path: 'custom_variables.vehicle_plate', description: 'Placa del vehículo de la ruta', example: 'ABC123' },
-      { token: '{{ store.name }}', path: 'store.name', description: 'Nombre comercial de la tienda', example: 'Tienda Principal' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número de la orden / tiquete', example: 'DISP-2026-0001' },
+      { token: '{{customer.name}}', path: 'customer.name', description: 'Nombre del cliente', example: 'Juan Pérez' },
+      { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección completa de entrega', example: 'Calle 50 #10-20, Apto 301, Bogotá' },
+      { token: '{{items[].variant_sku}}', path: 'items[].variant_sku', description: 'SKU del producto despachado', example: 'SKU-001' },
+      { token: '{{items[].product_name}}', path: 'items[].product_name', description: 'Nombre del producto despachado', example: 'Camiseta Polo Azul' },
+      { token: '{{items[].quantity}}', path: 'items[].quantity', description: 'Cantidad pedida (de la orden)', example: '3' },
+      { token: '{{items[].dispatched_qty}}', path: 'items[].dispatched_qty', description: 'Cantidad despachada (del último despacho)', example: '2' },
+      { token: '{{custom_variables.courier_name}}', path: 'custom_variables.courier_name', description: 'Quien lleva el pedido: conductor de la ruta o, sin ruta, domiciliario de la entrega rápida', example: 'Juan Pérez' },
+      { token: '{{custom_variables.driver_name}}', path: 'custom_variables.driver_name', description: 'Conductor de la ruta (interno o externo), igual que la remisión', example: 'Carlos Gómez' },
+      { token: '{{custom_variables.route_number}}', path: 'custom_variables.route_number', description: 'Número de la ruta de despacho', example: 'RUT-0001' },
+      { token: '{{custom_variables.vehicle_plate}}', path: 'custom_variables.vehicle_plate', description: 'Placa del vehículo de la ruta', example: 'ABC123' },
+      { token: '{{store.name}}', path: 'store.name', description: 'Nombre comercial de la tienda', example: 'Tienda Principal' },
     ];
   }
 

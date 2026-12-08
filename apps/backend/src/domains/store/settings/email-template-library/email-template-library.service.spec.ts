@@ -107,6 +107,49 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
     ]);
   });
 
+  describe('QUI-1199 · E-C1 · variables validadas con el catálogo único', () => {
+    it('crear con una variable mal escrita responde 422 con su campo y no guarda', async () => {
+      await expect(
+        service.create({ name: 'Promo', subject: 'Hola {{customer.nombre}}', body_html: '<p>{{order.total}}</p>' }),
+      ).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+        response: {
+          message: 'La variable «customer.nombre» no existe para las plantillas de correo.',
+          details: { issues: [expect.objectContaining({ field: 'subject', key: 'customer.nombre', index: 5 })] },
+        },
+      });
+      expect(prisma.email_templates.create).not.toHaveBeenCalled();
+    });
+
+    it('editar el contenido revisa asunto, HTML y texto plano juntos', async () => {
+      await expect(
+        service.update(7, { body_text: 'Gracias {{cliente.nombre}}', body_html: '<p>{{promo.code}}</p>' }),
+      ).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+        response: {
+          message: 'Hay 2 variables que no existen: promo.code, cliente.nombre. Corrígelas antes de guardar.',
+        },
+      });
+      expect(prisma.email_templates.update).not.toHaveBeenCalled();
+    });
+
+    it('activar, desactivar o renombrar no depende de las variables ya guardadas (D11)', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(makeRow({ body_html: '<p>{{customer_name}}</p>' }));
+      await service.update(7, { is_active: false, name: 'Otra' });
+      expect(prisma.email_templates.update).toHaveBeenCalled();
+    });
+
+    it('acepta variables del catálogo con texto alternativo', async () => {
+      await service.create({
+        name: 'Promo',
+        subject: 'Hola {{customer.first_name|amigo}}',
+        body_html: '<p>{{promotion.code}}</p>',
+        body_text: '{{store.name}}',
+      });
+      expect(prisma.email_templates.create).toHaveBeenCalled();
+    });
+  });
+
   describe('QUI-1199 · E-C2 · activar/desactivar con aviso de usos', () => {
     it('el listado dice en cuántos usos encendidos está cada plantilla', async () => {
       prisma.email_templates.findMany.mockResolvedValue([makeRow({ id: 7 }), makeRow({ id: 8 })]);

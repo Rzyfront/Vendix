@@ -1,0 +1,246 @@
+/**
+ * QUI-1199 (S7, D11) · Finds the variables of a template that do not exist.
+ *
+ * One rule per engine, mirroring what each renderer accepts:
+ *  - print: `PrintTemplateCompilerService` tags (`{{path}}`, `{{{path}}}`,
+ *    `{{money path}}`, `{{#if path}}`, `{{#each list}}`), with row fields
+ *    valid only inside the `{{#each}}` of their list;
+ *  - email: `{{group.field}}` or `{{group.field|alternativo}}` of the email
+ *    catalog (`renderEmailTemplateText`);
+ *  - WhatsApp: the business data bound to each parameter.
+ *
+ * A template saved before with an unknown variable keeps rendering as before
+ * (D11); these checks only run when it is saved again.
+ */
+import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { normalizeWaBindingToken } from '../../customers/crm/templates/whatsapp-templates';
+import { buildEmailVariableCatalog, buildWhatsappVariableCatalog, catalogKeys } from './message-variables.catalog';
+import { PRINT_FORMAT_DATA_PREFIX } from './print-variables.catalog';
+import type {
+  TemplateTextField,
+  TemplateVariableCatalog,
+  TemplateVariableChannel,
+  TemplateVariableIssue,
+} from './template-variables.types';
+
+const TAG = /\{\{(\{?)([^{}]*)\}?\}\}/g;
+const PATH = /^[@a-zA-Z0-9_.]+$/;
+const HELPER = /^(money|date|upper|lower|raw)\s+(\S+)$/;
+const ROW_SELF = new Set(['this', 'item', '@index', '@number']);
+
+const CHANNEL_NOUN: Record<TemplateVariableChannel, string> = {
+  print: 'este formato',
+  email: 'las plantillas de correo',
+  whatsapp: 'las plantillas de WhatsApp',
+};
+
+export function unknownVariableMessage(channel: TemplateVariableChannel, key: string): string {
+  return `La variable «${key}» no existe para ${CHANNEL_NOUN[channel]}.`;
+}
+
+function position(text: string, index: number): { line: number; column: number } {
+  const before = text.slice(0, index);
+  const line = before.split('\n').length;
+  return { line, column: index - before.lastIndexOf('\n') };
+}
+
+function issue(field: string, text: string, index: number, key: string, message: string): TemplateVariableIssue {
+  return { key, field, index, ...position(text, index), message };
+}
+
+/** Print scope of a `{{#each}}` block: the fields of its rows, or open when unknown. */
+interface PrintScope {
+  fields: Set<string> | null;
+}
+
+interface PrintIndex {
+  values: Set<string>;
+  lists: Set<string>;
+  rows: Map<string, Set<string>>;
+}
+
+function indexPrintCatalog(catalog: TemplateVariableCatalog): PrintIndex {
+  const values = new Set<string>();
+  const lists = new Set<string>();
+  const rows = new Map<string, Set<string>>();
+  for (const variable of catalog.groups.flatMap((group) => group.variables)) {
+    if (variable.collection) {
+      const fields = rows.get(variable.collection) ?? new Set<string>();
+      fields.add(variable.key);
+      rows.set(variable.collection, fields);
+    } else if (variable.kind === 'list') {
+      lists.add(variable.key);
+    } else {
+      values.add(variable.key);
+    }
+  }
+  return { values, lists, rows };
+}
+
+/**
+ * `custom_variables.*` is the free bag of each provider (D33): its paths are
+ * accepted even when the catalog does not list them, as the renderer does.
+ */
+function isGlobalPrintPath(index: PrintIndex, path: string): boolean {
+  if (index.values.has(path) || index.lists.has(path)) return true;
+  if (path.startsWith(PRINT_FORMAT_DATA_PREFIX) && path.length > PRINT_FORMAT_DATA_PREFIX.length) return true;
+  const lengthOf = /^(.+)\.length$/.exec(path);
+  return Boolean(lengthOf && index.lists.has(lengthOf[1]));
+}
+
+function isPrintPathInScope(index: PrintIndex, scopes: PrintScope[], path: string): boolean {
+  if (isGlobalPrintPath(index, path)) return true;
+  const scope = scopes[scopes.length - 1];
+  if (!scope) return false;
+  if (!scope.fields) return true;
+  if (ROW_SELF.has(path)) return true;
+  const bare = path.replace(/^(this|item)\./, '');
+  return scope.fields.has(bare.split('.')[0]);
+}
+
+/** Opens the scope of `{{#each list}}`: known row fields or open for an unknown list. */
+function eachScope(index: PrintIndex, scopes: PrintScope[], list: string): PrintScope {
+  // Provider lists (`custom_variables.stops`) and nested lists of a row
+  // (`modifiers`, `addons`) render whatever their rows carry.
+  if (list.startsWith(PRINT_FORMAT_DATA_PREFIX)) return { fields: null };
+  const known = index.rows.get(list);
+  if (known) return { fields: known };
+  return { fields: scopes.length ? null : new Set() };
+}
+
+/** Invalid variables of one print text (`custom_template`, a section's `custom_content`). */
+export function findInvalidPrintVariables(
+  catalog: TemplateVariableCatalog,
+  field: string,
+  text: string | null | undefined,
+): TemplateVariableIssue[] {
+  if (!text) return [];
+  const index = indexPrintCatalog(catalog);
+  const issues: TemplateVariableIssue[] = [];
+  const scopes: PrintScope[] = [];
+  const check = (path: string, at: number) => {
+    if (!PATH.test(path) || !isPrintPathInScope(index, scopes, path)) {
+      issues.push(issue(field, text, at, path, unknownVariableMessage('print', path)));
+    }
+  };
+
+  for (const match of text.matchAll(TAG)) {
+    const at = match.index ?? 0;
+    const triple = match[1] === '{';
+    const body = match[2].trim();
+    if (triple) {
+      check(body, at);
+      continue;
+    }
+    if (body === 'else' || body === '/if') continue;
+    if (body === '/each') {
+      scopes.pop();
+      continue;
+    }
+    const each = /^#each\s+(\S+)$/.exec(body);
+    if (each) {
+      const list = each[1];
+      const valid = PATH.test(list) && isPrintPathInScope(index, scopes, list);
+      if (!valid) issues.push(issue(field, text, at, list, unknownVariableMessage('print', list)));
+      scopes.push(eachScope(index, scopes, list));
+      continue;
+    }
+    const condition = /^#if\s+!?\s*(\S+)$/.exec(body);
+    if (condition) {
+      check(condition[1], at);
+      continue;
+    }
+    const helper = HELPER.exec(body);
+    if (helper) {
+      check(helper[2], at);
+      continue;
+    }
+    if (PATH.test(body)) {
+      check(body, at);
+      continue;
+    }
+    issues.push(
+      issue(field, text, at, match[0], `La etiqueta «${match[0]}» no es una variable válida: escribe {{ruta}} con una variable del catálogo.`),
+    );
+  }
+  return issues;
+}
+
+/** Invalid variables of a print definition: its `custom_template` and each section's `custom_content`. */
+export function findInvalidPrintDefinitionVariables(
+  catalog: TemplateVariableCatalog,
+  definition: Record<string, unknown> | null | undefined,
+): TemplateVariableIssue[] {
+  if (!definition || typeof definition !== 'object') return [];
+  const issues = findInvalidPrintVariables(
+    catalog,
+    'custom_template',
+    typeof definition.custom_template === 'string' ? definition.custom_template : null,
+  );
+  const sections = Array.isArray(definition.sections) ? definition.sections : [];
+  sections.forEach((section: unknown, position) => {
+    const content = (section as Record<string, unknown> | null)?.custom_content;
+    if (typeof content === 'string') {
+      issues.push(...findInvalidPrintVariables(catalog, `sections[${position}].custom_content`, content));
+    }
+  });
+  return issues;
+}
+
+/** Same pattern as `renderEmailTemplateText` (`{{key}}` or `{{key|alternativo}}`). */
+const EMAIL_VARIABLE = /^\{\{\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\s*(?:\|[^{}]*)?\}\}/i;
+
+/** Invalid variables of email texts (subject, HTML, plain text). */
+export function findInvalidEmailVariables(fields: TemplateTextField[]): TemplateVariableIssue[] {
+  const keys = catalogKeys(buildEmailVariableCatalog());
+  const issues: TemplateVariableIssue[] = [];
+  for (const { field, text } of fields) {
+    if (!text) continue;
+    let from = text.indexOf('{{');
+    while (from !== -1) {
+      const match = EMAIL_VARIABLE.exec(text.slice(from));
+      if (!match) {
+        const close = text.indexOf('}}', from);
+        const tag = text.slice(from, close === -1 ? from + 20 : close + 2);
+        issues.push(
+          issue(field, text, from, tag, `La etiqueta «${tag}» está mal escrita: usa {{grupo.dato}} o {{grupo.dato|texto alternativo}}.`),
+        );
+        from = text.indexOf('{{', from + 2);
+        continue;
+      }
+      const key = match[1].toLowerCase();
+      if (!keys.has(key)) issues.push(issue(field, text, from, key, unknownVariableMessage('email', key)));
+      from = text.indexOf('{{', from + match[0].length);
+    }
+  }
+  return issues;
+}
+
+/**
+ * Business data bound to WhatsApp parameters that is not in the catalog.
+ * `''` (fixed text) and the legacy `{first_name}` style stay valid.
+ */
+export function findInvalidWhatsappBindings(tokens: { field: string; token: string }[]): TemplateVariableIssue[] {
+  const keys = catalogKeys(buildWhatsappVariableCatalog());
+  return tokens
+    .filter(({ token }) => token !== '' && !keys.has(normalizeWaBindingToken(token)))
+    .map(({ field, token }) => ({
+      key: token,
+      field,
+      index: 0,
+      line: 1,
+      column: 1,
+      message: unknownVariableMessage('whatsapp', token),
+    }));
+}
+
+/** 422 `TEMPLATE_VARIABLE_INVALID_001` with the full list when anything is invalid. */
+export function assertTemplateVariablesValid(issues: TemplateVariableIssue[]): void {
+  if (!issues.length) return;
+  const keys = [...new Set(issues.map((item) => item.key))];
+  const message =
+    issues.length === 1
+      ? issues[0].message
+      : `Hay ${keys.length === 1 ? 'una variable que no existe' : `${keys.length} variables que no existen`}: ${keys.join(', ')}. Corrígelas antes de guardar.`;
+  throw new VendixHttpException(ErrorCodes.TEMPLATE_VARIABLE_INVALID_001, message, { issues });
+}

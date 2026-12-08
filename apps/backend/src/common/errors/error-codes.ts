@@ -26,6 +26,8 @@ export const ErrorCodes = {
   EMAIL_TEMPLATE_TEST_SEND_FAILED: { code: 'EMAIL_TEMPLATE_TEST_SEND_FAILED', httpStatus: 502, devMessage: 'No se pudo enviar el correo de prueba. Inténtalo de nuevo.' },
   // QUI-1131 · Asignación de plantillas a flujos (producto, orden, campaña, workflow).
   TEMPLATE_ASSIGNMENT_INVALID: { code: 'TEMPLATE_ASSIGNMENT_INVALID', httpStatus: 400, devMessage: 'La asignación de plantilla no es válida.' },
+  // QUI-1199 · Catálogo único de variables de plantillas (impresión, correo, WhatsApp).
+  TEMPLATE_VARIABLE_INVALID_001: { code: 'TEMPLATE_VARIABLE_INVALID_001', httpStatus: 422, devMessage: 'La plantilla usa variables que no existen. Revisa details.issues.' },
   CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID: { code: 'CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID', httpStatus: 400, devMessage: 'La plantilla de correo elegida no existe o está inactiva.' },
 
 

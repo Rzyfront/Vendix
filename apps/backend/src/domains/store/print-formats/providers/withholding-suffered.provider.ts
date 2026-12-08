@@ -210,12 +210,12 @@ export class WithholdingSufferedDataProvider implements IDocumentDataProvider {
 
   getAvailableTokens(): PrintTokenDefinition[] {
     return [
-      { token: '{{ document.number }}', path: 'document.number', description: 'Número del certificado recibido', example: 'WH-SUFR-0001' },
-      { token: '{{ customer.name }}', path: 'customer.name', description: 'Tercero que retuvo', example: 'Tercero Demo' },
-      { token: '{{ customer.address }}', path: 'customer.address', description: 'Dirección del tercero (solo si es cliente)', example: 'Calle 100 # 15-20, Bogotá D.C.' },
-      { token: '{{ customer.tax_id }}', path: 'customer.tax_id', description: 'NIT del tercero', example: '800.999.888-1' },
-      { token: '{{ concept_code }}', path: 'custom_variables.concept_code', description: 'Código del concepto', example: 'RETEFTE' },
-      { token: '{{ totals.grand_total }}', path: 'totals.grand_total_formatted', description: 'Valor sufrido', example: '$50.000' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número del certificado recibido', example: 'WH-SUFR-0001' },
+      { token: '{{customer.name}}', path: 'customer.name', description: 'Tercero que retuvo', example: 'Tercero Demo' },
+      { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del tercero (solo si es cliente)', example: 'Calle 100 # 15-20, Bogotá D.C.' },
+      { token: '{{customer.tax_id}}', path: 'customer.tax_id', description: 'NIT del tercero', example: '800.999.888-1' },
+      { token: '{{custom_variables.concept_code}}', path: 'custom_variables.concept_code', description: 'Código del concepto', example: 'RETEFTE' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Valor sufrido', example: '$50.000' },
     ];
   }
 

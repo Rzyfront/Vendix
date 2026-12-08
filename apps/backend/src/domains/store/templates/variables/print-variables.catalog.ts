@@ -1,0 +1,367 @@
+/**
+ * QUI-1199 (S7, D11, D12) · Variables of the print templates.
+ *
+ * A print variable is the real path of `StandardPrintDataModel`
+ * (`interfaces/standard-print-data.model.ts`), the object every provider
+ * fills and `PrintTemplateCompilerService` reads: `{{customer.name}}`,
+ * `{{totals.grand_total_formatted}}`. Row fields of `items` and `taxes` are
+ * written bare inside their `{{#each}}` block. The catalog of a format is this
+ * model catalog plus the variables its provider declares
+ * (`getAvailableTokens`), whose label and example win for that format.
+ *
+ * Pure module (no Nest dependencies) so `PrintFormatsService` validates the
+ * save with the same rule the API publishes.
+ */
+import type { PrintTokenDefinition } from '../../print-formats/interfaces/print-format.interface';
+import type {
+  TemplateVariable,
+  TemplateVariableCatalog,
+  TemplateVariableGroup,
+  TemplateVariableGroupKey,
+} from './template-variables.types';
+
+/** Free bag each provider fills with its own data (`custom_variables.*`). */
+export const PRINT_FORMAT_DATA_PREFIX = 'custom_variables.';
+
+const PRINT_VARIABLE_GROUP_LABEL: Partial<Record<TemplateVariableGroupKey, string>> = {
+  store: 'Tienda',
+  customer: 'Cliente',
+  supplier: 'Proveedor',
+  order: 'Orden',
+  products: 'Productos',
+  payment: 'Pago',
+  invoice: 'Factura',
+  format: 'Datos del formato',
+};
+
+const PRINT_GROUP_ORDER: TemplateVariableGroupKey[] = [
+  'store',
+  'customer',
+  'supplier',
+  'order',
+  'products',
+  'payment',
+  'invoice',
+  'format',
+];
+
+type Entry = Omit<TemplateVariable, 'description' | 'kind'> &
+  Partial<Pick<TemplateVariable, 'description' | 'kind'>>;
+
+function entry(
+  group: TemplateVariableGroupKey,
+  key: string,
+  label: string,
+  sample: string,
+  description?: string,
+  extra: Partial<TemplateVariable> = {},
+): Entry {
+  return { group, key, label, sample, description, ...extra };
+}
+
+interface PartySamples {
+  name: string;
+  legal_name: string;
+  tax_id: string;
+  phone: string;
+  email: string;
+  address: string;
+  city: string;
+}
+
+/** The fields of `StandardPrintParty` for one prefix (`store`, `customer`…). */
+function party(
+  group: TemplateVariableGroupKey,
+  prefix: string,
+  noun: string,
+  samples: PartySamples,
+  withLogo = false,
+): Entry[] {
+  const list: Entry[] = [
+    entry(group, `${prefix}.name`, `Nombre ${noun}`, samples.name),
+    entry(group, `${prefix}.legal_name`, `Razón social ${noun}`, samples.legal_name),
+    entry(group, `${prefix}.tax_id`, `NIT o documento ${noun}`, samples.tax_id),
+    entry(group, `${prefix}.phone`, `Teléfono ${noun}`, samples.phone),
+    entry(group, `${prefix}.email`, `Correo ${noun}`, samples.email),
+    entry(group, `${prefix}.address`, `Dirección ${noun}`, samples.address, 'Dirección completa en una línea'),
+    entry(group, `${prefix}.address_line1`, `Dirección ${noun} (línea 1)`, samples.address),
+    entry(group, `${prefix}.address_line2`, `Dirección ${noun} (línea 2)`, 'Oficina 301'),
+    entry(group, `${prefix}.city`, `Ciudad ${noun}`, samples.city),
+    entry(group, `${prefix}.state_province`, `Departamento ${noun}`, 'Cundinamarca'),
+    entry(group, `${prefix}.country`, `País ${noun}`, 'Colombia'),
+    entry(group, `${prefix}.tax_regime`, `Régimen tributario ${noun}`, 'Responsable de IVA'),
+    entry(group, `${prefix}.fiscal_qualities`, `Calidades fiscales ${noun}`, 'Gran contribuyente'),
+    entry(group, `${prefix}.fiscal_responsibilities`, `Responsabilidades fiscales ${noun}`, 'O-13, O-15'),
+  ];
+  if (withLogo) {
+    list.push(entry(group, `${prefix}.logo_url`, `Logo ${noun} (URL)`, 'https://tiendademo.vendix.com/logo.png'));
+  }
+  return list;
+}
+
+const ITEM = (key: string, label: string, sample: string, description?: string) =>
+  entry('products', key, label, sample, description, { collection: 'items' });
+
+const TAX = (key: string, label: string, sample: string) =>
+  entry('invoice', key, label, sample, undefined, { collection: 'taxes' });
+
+/** Every path of `StandardPrintDataModel`, valid in every format. */
+const MODEL_ENTRIES: Entry[] = [
+  ...party('store', 'store', 'de la tienda', {
+    name: 'Tienda Demo',
+    legal_name: 'Tienda Demo S.A.S.',
+    tax_id: '900.123.456-7',
+    phone: '601 555 0000',
+    email: 'hola@tiendademo.com',
+    address: 'Calle 10 # 5-20',
+    city: 'Bogotá D.C.',
+  }, true),
+  ...party('store', 'organization', 'de la organización', {
+    name: 'Grupo Demo',
+    legal_name: 'Grupo Demo S.A.S.',
+    tax_id: '900.000.111-2',
+    phone: '601 555 1111',
+    email: 'contacto@grupodemo.com',
+    address: 'Carrera 7 # 71-21',
+    city: 'Bogotá D.C.',
+  }, true),
+  ...party('customer', 'customer', 'del cliente', {
+    name: 'María García',
+    legal_name: 'María García',
+    tax_id: '1.020.304.050',
+    phone: '300 123 4567',
+    email: 'maria@correo.com',
+    address: 'Carrera 15 # 88-64',
+    city: 'Bogotá D.C.',
+  }),
+
+  entry('order', 'document.number', 'Número del documento', 'POS-1002'),
+  entry('order', 'document.prefix', 'Prefijo del documento', 'POS'),
+  entry('order', 'document.date', 'Fecha (técnica)', '2026-12-08T14:25:00.000Z', 'Fecha sin formato; úsala con {{date document.date}}'),
+  entry('order', 'document.date_formatted', 'Fecha del documento', '08/12/2026 14:25'),
+  entry('order', 'document.time', 'Hora', '14:25'),
+  entry('order', 'document.state', 'Estado (técnico)', 'completed'),
+  entry('order', 'document.state_label', 'Estado', 'Completada'),
+  entry('order', 'document.channel', 'Canal (técnico)', 'pos'),
+  entry('order', 'document.channel_label', 'Canal de venta', 'Punto de venta'),
+  entry('order', 'document.notes', 'Notas', 'Entregar en portería'),
+  entry('order', 'document.internal_notes', 'Notas internas', 'Cliente frecuente'),
+  entry('order', 'document.cashier_name', 'Cajero', 'Ana Torres'),
+  entry('order', 'document.pos_terminal', 'Caja o terminal', 'Caja 1'),
+  entry('order', 'document.non_fiscal_disclaimer', 'Leyenda no fiscal', 'Este documento no es factura electrónica de venta.'),
+  entry('order', 'document.cancellation_policy_text', 'Política de cancelación', 'Cancelación gratuita hasta 24 horas antes.'),
+  entry('order', 'document.valid_until', 'Válida hasta (técnica)', '2026-12-31'),
+  entry('order', 'document.valid_until_formatted', 'Válida hasta', '31/12/2026'),
+  entry('order', 'document.terms_and_conditions', 'Términos y condiciones', 'Pago 50 % anticipado'),
+  entry('order', 'document.reference_document_number', 'Documento referenciado', 'ORD-1002'),
+  entry('order', 'document.shipping_carrier', 'Transportadora', 'Coordinadora'),
+  entry('order', 'document.shipping_tracking_number', 'Número de guía', '77221144'),
+  entry('order', 'document.origin_location', 'Bodega de origen', 'Bodega Central'),
+  entry('order', 'document.destination_location', 'Bodega de destino', 'Tienda Norte'),
+  entry('order', 'document.table_number', 'Número de mesa', 'Mesa 04'),
+  entry('order', 'document.waiter_name', 'Mesero', 'Mateo Sánchez'),
+  entry('order', 'document.guests_count', 'Comensales', '4'),
+  entry('order', 'document.customer_alias', 'Alias del cliente', 'Mesa de la ventana'),
+  entry('order', 'document.table_note', 'Nota de la mesa', 'Celebración de cumpleaños'),
+  entry('order', 'document.order_number', 'Número de la orden', 'ORD-1002'),
+  entry('order', 'document.daily_number', 'Turno del día', '27'),
+  entry('order', 'document.customer_name', 'Nombre para llamar', 'Carlos'),
+  entry('order', 'document.service_type_label', 'Tipo de servicio', 'Para llevar'),
+  entry('order', 'totals.subtotal', 'Subtotal (número)', '80000'),
+  entry('order', 'totals.subtotal_formatted', 'Subtotal', '$80.000'),
+  entry('order', 'totals.discount_total', 'Descuentos (número)', '5000'),
+  entry('order', 'totals.discount_total_formatted', 'Descuentos', '$5.000'),
+  entry('order', 'totals.shipping_total', 'Envío (número)', '0'),
+  entry('order', 'totals.shipping_total_formatted', 'Envío', '$0'),
+  entry('order', 'totals.tax_total', 'Impuestos (número)', '12500'),
+  entry('order', 'totals.tax_total_formatted', 'Impuestos', '$12.500'),
+  entry('order', 'totals.withholding_total', 'Retenciones (número)', '0'),
+  entry('order', 'totals.withholding_total_formatted', 'Retenciones', '$0'),
+  entry('order', 'totals.grand_total', 'Total (número)', '87500', 'Valor sin formato; úsalo con {{money totals.grand_total}}'),
+  entry('order', 'totals.grand_total_formatted', 'Total a pagar', '$87.500'),
+  entry('order', 'totals.grand_total_in_words', 'Total en letras', 'Ochenta y siete mil quinientos pesos'),
+
+  entry('products', 'items', 'Productos', '', 'Lista de productos; repite su contenido con {{#each items}}…{{/each}}', { kind: 'list' }),
+  ITEM('index', 'Número de línea', '1'),
+  ITEM('product_name', 'Producto', 'Camiseta básica'),
+  ITEM('variant_sku', 'SKU', 'CAM-001'),
+  ITEM('variant_attributes', 'Variante', 'Talla M · Azul'),
+  ITEM('quantity', 'Cantidad (número)', '2'),
+  ITEM('quantity_formatted', 'Cantidad', '2'),
+  ITEM('unit_price', 'Precio unitario (número)', '40000'),
+  ITEM('unit_price_formatted', 'Precio unitario', '$40.000'),
+  ITEM('discount_amount', 'Descuento (número)', '0'),
+  ITEM('discount_formatted', 'Descuento', '$0'),
+  ITEM('tax_rate', 'Tarifa de impuesto', '19'),
+  ITEM('tax_amount', 'Impuesto (número)', '12769'),
+  ITEM('tax_name', 'Impuesto', 'IVA 19 %'),
+  ITEM('tax_type', 'Tipo de impuesto', 'IVA'),
+  ITEM('total_price', 'Total de la línea (número)', '80000'),
+  ITEM('total_price_formatted', 'Total de la línea', '$80.000'),
+  ITEM('notes', 'Nota de la línea', 'Sin cebolla'),
+  ITEM('booking_summary', 'Reserva del servicio', '15/12/2026 10:00 · Ana López'),
+  ITEM('modifiers', 'Modificadores', 'Extra queso', 'Lista; repítela con {{#each modifiers}}{{this}}{{/each}}'),
+  ITEM('addons', 'Adiciones', 'Papas', 'Lista; repítela con {{#each addons}}{{name}}{{/each}}'),
+  ITEM('packaging_label', 'Empaque', 'Bolsa'),
+  ITEM('dispatched_qty', 'Cantidad despachada', '2'),
+
+  entry('payment', 'document.payment_method', 'Método de pago', 'Efectivo'),
+  entry('payment', 'document.amount_received', 'Recibido (número)', '100000'),
+  entry('payment', 'document.amount_received_formatted', 'Recibido', '$100.000'),
+  entry('payment', 'document.change_due', 'Cambio (número)', '12500'),
+  entry('payment', 'document.change_due_formatted', 'Cambio', '$12.500'),
+  entry('payment', 'totals.total_paid', 'Total pagado (número)', '87500'),
+  entry('payment', 'totals.total_paid_formatted', 'Total pagado', '$87.500'),
+  entry('payment', 'totals.tip_amount', 'Propina (número)', '0'),
+  entry('payment', 'totals.tip_amount_formatted', 'Propina', '$0'),
+  entry('payment', 'totals.tip_outside_total', 'Propina fuera del total', 'false'),
+  entry('payment', 'totals.suggested_tip_amount', 'Propina sugerida (número)', '8750'),
+  entry('payment', 'totals.suggested_tip_amount_formatted', 'Propina sugerida', '$8.750'),
+  entry('payment', 'totals.suggested_tip_label', 'Texto de la propina sugerida', 'Propina sugerida (10 %)'),
+  entry('payment', 'totals.total_with_suggested_tip', 'Total con propina (número)', '96250'),
+  entry('payment', 'totals.total_with_suggested_tip_formatted', 'Total con propina', '$96.250'),
+
+  entry('invoice', 'fiscal.cufe', 'CUFE', 'a1b2c3d4e5f6'),
+  entry('invoice', 'fiscal.cude', 'CUDE', 'c1d2e3f4a5b6'),
+  entry('invoice', 'fiscal.qr_code_content', 'Contenido del QR DIAN', 'NumFac:SETP990001'),
+  entry('invoice', 'fiscal.qr_code_png_base64', 'Imagen del QR DIAN (Base64)', 'iVBORw0KGgo'),
+  entry('invoice', 'fiscal.resolution_number', 'Resolución DIAN', '18764000001234'),
+  entry('invoice', 'fiscal.resolution_prefix', 'Prefijo de la resolución', 'SETP'),
+  entry('invoice', 'fiscal.resolution_range_from', 'Rango autorizado desde', '1'),
+  entry('invoice', 'fiscal.resolution_range_to', 'Rango autorizado hasta', '100000'),
+  entry('invoice', 'fiscal.resolution_date', 'Fecha de la resolución', '2026-01-01'),
+  entry('invoice', 'fiscal.resolution_valid_from', 'Vigencia desde', '2026-01-01'),
+  entry('invoice', 'fiscal.resolution_valid_to', 'Vigencia hasta', '2027-01-01'),
+  entry('invoice', 'fiscal.technical_key', 'Clave técnica', 'fc8eac422eba16e2'),
+  entry('invoice', 'fiscal.environment', 'Ambiente DIAN', 'production'),
+  entry('invoice', 'money_basis', 'Base de los valores', 'gross'),
+  entry('invoice', 'prints_vat_breakdown', 'Discrimina el IVA', 'true'),
+  entry('invoice', 'taxes', 'Impuestos', '', 'Lista de impuestos; repite su contenido con {{#each taxes}}…{{/each}}', { kind: 'list' }),
+  TAX('name', 'Impuesto', 'IVA 19 %'),
+  TAX('rate', 'Tarifa', '19'),
+  TAX('base_amount', 'Base (número)', '67227'),
+  TAX('base_formatted', 'Base', '$67.227'),
+  TAX('tax_amount', 'Valor (número)', '12773'),
+  TAX('tax_formatted', 'Valor', '$12.773'),
+  TAX('tax_type', 'Tipo', 'IVA'),
+];
+
+/** Only the purchase order fills `supplier`. */
+const SUPPLIER_ENTRIES: Entry[] = party('supplier', 'supplier', 'del proveedor', {
+  name: 'Textiles S.A.',
+  legal_name: 'Textiles S.A.',
+  tax_id: '890.100.200-5',
+  phone: '604 444 0000',
+  email: 'ventas@textiles.com',
+  address: 'Zona Industrial Belén',
+  city: 'Medellín',
+});
+
+/** Lists inside `custom_variables` a provider declares rows of. */
+const FORMAT_LISTS: Record<string, Entry[]> = {
+  dispatch_route: [
+    entry('format', 'custom_variables.stops', 'Paradas de la ruta', '', 'Lista de paradas; repite su contenido con {{#each custom_variables.stops}}…{{/each}}', { kind: 'list' }),
+  ],
+};
+
+const ARRAY_PATH = /^(.+?)\[\]\.(.+)$/;
+
+/** Converts a provider token into a catalog entry (D12: the key is its real path). */
+function fromProviderToken(token: PrintTokenDefinition): Entry {
+  const rowPath = ARRAY_PATH.exec(token.path);
+  if (rowPath) {
+    const [, list, field] = rowPath;
+    return entry(list === 'items' ? 'products' : 'format', field, token.description, token.example, token.description, {
+      collection: list,
+    });
+  }
+  return entry('format', token.path, token.description, token.example, token.description);
+}
+
+const identity = (e: Pick<TemplateVariable, 'key' | 'collection'>) =>
+  `${e.collection ?? ''}|${e.key}`;
+
+/**
+ * Catalog of one print format: the model variables plus the ones its provider
+ * declares. A provider variable that is already in the model keeps the model
+ * group and takes the provider's label, description and example.
+ */
+export function buildPrintVariableCatalog(
+  formatType: string,
+  providerTokens: readonly PrintTokenDefinition[] = [],
+): TemplateVariableCatalog {
+  const byId = new Map<string, Entry>();
+  const base = [
+    ...MODEL_ENTRIES,
+    ...(formatType === 'purchase_order' ? SUPPLIER_ENTRIES : []),
+    ...(FORMAT_LISTS[formatType] ?? []),
+  ];
+  for (const item of base) byId.set(identity(item), { ...item });
+  for (const token of providerTokens) {
+    const fromProvider = fromProviderToken(token);
+    const current = byId.get(identity(fromProvider));
+    byId.set(
+      identity(fromProvider),
+      current
+        ? { ...current, label: fromProvider.label, description: fromProvider.description, sample: fromProvider.sample }
+        : fromProvider,
+    );
+  }
+
+  const groups: TemplateVariableGroup[] = [];
+  for (const key of PRINT_GROUP_ORDER) {
+    const variables = [...byId.values()]
+      .filter((item) => item.group === key)
+      .map(
+        (item): TemplateVariable => ({
+          ...item,
+          kind: item.kind ?? 'value',
+          description: item.description ?? item.label,
+        }),
+      );
+    if (variables.length) {
+      groups.push({ key, label: PRINT_VARIABLE_GROUP_LABEL[key] ?? key, variables });
+    }
+  }
+  return { channel: 'print', format_type: formatType, groups };
+}
+
+function setPath(target: Record<string, unknown>, path: string, value: unknown) {
+  const parts = path.split('.');
+  let current = target;
+  for (const part of parts.slice(0, -1)) {
+    const next = current[part];
+    if (!next || typeof next !== 'object' || Array.isArray(next)) current[part] = {};
+    current = current[part] as Record<string, unknown>;
+  }
+  current[parts[parts.length - 1]] = value;
+}
+
+/**
+ * Example data built from the catalog itself: every value variable gets its
+ * example and every list rows made of its fields' examples (two, or as many
+ * as the example of its `<list>.length` variable says, so both agree). Used
+ * by the catalog spec to render each variable.
+ */
+export function buildPrintSampleData(catalog: TemplateVariableCatalog): Record<string, unknown> {
+  const data: Record<string, unknown> = {};
+  const variables = catalog.groups.flatMap((group) => group.variables);
+  const lists = new Set(variables.filter((variable) => variable.kind === 'list').map((list) => list.key));
+  const lengthOf = (list: string) => {
+    const declared = Number(variables.find((variable) => variable.key === `${list}.length`)?.sample);
+    return Number.isInteger(declared) && declared > 0 ? declared : 2;
+  };
+  for (const variable of variables) {
+    if (variable.collection || variable.kind === 'list') continue;
+    // `<list>.length` is read from the list itself.
+    if (variable.key.endsWith('.length') && lists.has(variable.key.slice(0, -'.length'.length))) continue;
+    setPath(data, variable.key, variable.sample);
+  }
+  for (const list of lists) {
+    const fields = variables.filter((variable) => variable.collection === list);
+    const row = (index: number) =>
+      Object.fromEntries(fields.map((field) => [field.key, field.key === 'index' ? String(index) : field.sample]));
+    setPath(data, list, Array.from({ length: lengthOf(list) }, (_, i) => row(i + 1)));
+  }
+  return data;
+}

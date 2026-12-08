@@ -515,8 +515,8 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
       { token: '{{store.name}}', path: 'store.name', description: 'Nombre comercial de la tienda', example: 'Mi Tienda' },
       { token: '{{customer.name}}', path: 'customer.name', description: 'Nombre o razón social del cliente', example: 'Empresa ABC' },
       { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección de entrega del cliente', example: 'Calle 100 # 15-20' },
-      { token: '{{order.order_number}}', path: 'document.number', description: 'Número de orden de venta', example: 'ORD-1002' },
-      { token: '{{totals.grand_total}}', path: 'totals.grand_total_formatted', description: 'Monto total de la orden', example: '$835.000' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número de orden de venta', example: 'ORD-1002' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Monto total de la orden', example: '$835.000' },
     ];
   }
 

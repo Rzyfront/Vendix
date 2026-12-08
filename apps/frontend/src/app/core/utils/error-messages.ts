@@ -1546,6 +1546,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PRINT_TOKEN_SYNTAX_001:
     'La venta quedó registrada, pero el formato de impresión tiene un error en su plantilla y el documento no se puede generar. Reintentar no lo resuelve: avisa al administrador para que corrija la plantilla.',
 
+  // QUI-1199 · Catálogo único de variables: el backend devuelve la lista
+  // exacta en `details.issues` y el editor la marca en el texto.
+  TEMPLATE_VARIABLE_INVALID_001:
+    'La plantilla usa variables que no existen. Corrige las variables marcadas y vuelve a guardar.',
+
   // Vendix Platform · enlace CRM ↔ organización cliente (solo tienda plataforma).
   PLATFORM_CRM_001: 'Este cliente ya no está en el CRM de Vendix Platform.',
   PLATFORM_CRM_002: 'La organización no existe o no se puede enlazar.',

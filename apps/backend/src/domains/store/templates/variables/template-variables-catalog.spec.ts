@@ -1,0 +1,334 @@
+/**
+ * QUI-1199 (S7, D11, D12, E-C4) · Catálogo único de variables y su validación.
+ *
+ * Historia: como dueño de una tienda en Configuración → Plantillas, al escribir
+ * a mano `{{orden.numero_malo}}` veo «La variable «orden.numero_malo» no existe
+ * para este formato» y no puedo guardar hasta corregirla; las variables del
+ * panel siempre son válidas.
+ */
+import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
+import type { PrintTokenDefinition } from '../../print-formats/interfaces/print-format.interface';
+import {
+  buildEmailVariableCatalog,
+  buildWhatsappVariableCatalog,
+  catalogKeys,
+} from './message-variables.catalog';
+import { buildPrintSampleData, buildPrintVariableCatalog } from './print-variables.catalog';
+import { TemplateVariablesCatalogService } from './template-variables-catalog.service';
+import { TemplateVariablesController } from './template-variables.controller';
+import {
+  assertTemplateVariablesValid,
+  findInvalidEmailVariables,
+  findInvalidPrintDefinitionVariables,
+  findInvalidPrintVariables,
+  findInvalidWhatsappBindings,
+} from './template-variables.validator';
+import type { TemplateVariable, TemplateVariableCatalog } from './template-variables.types';
+
+const POS_TOKENS: PrintTokenDefinition[] = [
+  { token: '{{document.number}}', path: 'document.number', description: 'Número de ticket u orden', example: 'POS-1002' },
+  { token: '{{custom_variables.courier_name}}', path: 'custom_variables.courier_name', description: 'Domiciliario', example: 'Juan' },
+  { token: '{{items[].dispatched_qty}}', path: 'items[].dispatched_qty', description: 'Cantidad despachada', example: '2' },
+];
+
+function find(catalog: TemplateVariableCatalog, key: string, collection?: string): TemplateVariable | undefined {
+  return catalog.groups
+    .flatMap((group) => group.variables)
+    .find((variable) => variable.key === key && variable.collection === collection);
+}
+
+describe('Catálogo de variables de impresión (D12: la variable es la ruta real)', () => {
+  const catalog = buildPrintVariableCatalog('pos_sale_ticket', POS_TOKENS);
+
+  it('agrupa en Tienda, Cliente, Orden, Productos, Pago, Factura y Datos del formato, en ese orden', () => {
+    expect(catalog.channel).toBe('print');
+    expect(catalog.format_type).toBe('pos_sale_ticket');
+    expect(catalog.groups.map((group) => group.label)).toEqual([
+      'Tienda',
+      'Cliente',
+      'Orden',
+      'Productos',
+      'Pago',
+      'Factura',
+      'Datos del formato',
+    ]);
+  });
+
+  it('una variable del provider que ya está en el modelo toma su texto y ejemplo, sin duplicarse', () => {
+    const number = catalog.groups.flatMap((g) => g.variables).filter((v) => v.key === 'document.number');
+    expect(number).toHaveLength(1);
+    expect(number[0]).toMatchObject({ group: 'order', label: 'Número de ticket u orden', sample: 'POS-1002', kind: 'value' });
+  });
+
+  it('las variables propias del formato van en «Datos del formato» y los campos de fila quedan dentro de su lista', () => {
+    expect(find(catalog, 'custom_variables.courier_name')).toMatchObject({ group: 'format', label: 'Domiciliario' });
+    expect(find(catalog, 'dispatched_qty', 'items')).toMatchObject({ group: 'products', label: 'Cantidad despachada' });
+    expect(find(catalog, 'items')).toMatchObject({ kind: 'list' });
+    expect(find(catalog, 'product_name', 'items')).toBeDefined();
+    expect(find(catalog, 'tax_formatted', 'taxes')).toBeDefined();
+  });
+
+  it('incluye el número de mesa y la leyenda no fiscal del ticket', () => {
+    expect(find(catalog, 'document.table_number')?.label).toBe('Número de mesa');
+    expect(find(catalog, 'document.non_fiscal_disclaimer')).toBeDefined();
+  });
+
+  it('el proveedor solo aparece en la orden de compra', () => {
+    expect(find(catalog, 'supplier.name')).toBeUndefined();
+    expect(find(buildPrintVariableCatalog('purchase_order'), 'supplier.name')?.group).toBe('supplier');
+  });
+
+  it('la planilla de ruta expone sus paradas como lista', () => {
+    const route = buildPrintVariableCatalog('dispatch_route', [
+      { token: '{{custom_variables.stops[].customer}}', path: 'custom_variables.stops[].customer', description: 'Cliente por parada', example: 'Cliente 1' },
+    ]);
+    expect(find(route, 'custom_variables.stops')).toMatchObject({ kind: 'list', group: 'format' });
+    expect(find(route, 'customer', 'custom_variables.stops')).toMatchObject({ group: 'format', sample: 'Cliente 1' });
+  });
+
+  it('los datos de ejemplo salen del propio catálogo: valores anidados y dos filas por lista', () => {
+    const data = buildPrintSampleData(catalog) as Record<string, any>;
+    expect(data.store.name).toBe('Tienda Demo');
+    expect(data.document.number).toBe('POS-1002');
+    expect(data.items).toHaveLength(2);
+    expect(data.items[1]).toMatchObject({ index: '2', product_name: 'Camiseta básica' });
+    expect(data.taxes[0].tax_formatted).toBe('$12.773');
+  });
+});
+
+describe('Validación de variables de impresión', () => {
+  const catalog = buildPrintVariableCatalog('pos_sale_ticket', POS_TOKENS);
+  const invalid = (text: string) => findInvalidPrintVariables(catalog, 'custom_template', text);
+
+  it('acepta variables simples, con espacios, triples, ayudantes y condiciones', () => {
+    expect(
+      invalid(
+        '{{store.name}} {{ customer.name }} {{{fiscal.qr_code_png_base64}}} {{money totals.grand_total}} ' +
+          '{{#if document.table_number}}Mesa {{document.table_number}}{{else}}Sin mesa{{/if}} {{#if !customer.email}}-{{/if}}',
+      ),
+    ).toEqual([]);
+  });
+
+  it('marca la variable que no existe con su mensaje y su posición', () => {
+    const issues = invalid('Ticket\n  {{orden.numero_malo}}');
+    expect(issues).toEqual([
+      {
+        key: 'orden.numero_malo',
+        field: 'custom_template',
+        index: 9,
+        line: 2,
+        column: 3,
+        message: 'La variable «orden.numero_malo» no existe para este formato.',
+      },
+    ]);
+  });
+
+  it('los campos de una fila solo valen dentro de su {{#each}}', () => {
+    expect(
+      invalid('{{#each items}}{{@number}}. {{product_name}} x{{this.quantity}} {{item.total_price_formatted}} {{store.name}}{{/each}}'),
+    ).toEqual([]);
+    expect(invalid('{{product_name}}').map((issue) => issue.key)).toEqual(['product_name']);
+    expect(invalid('{{#each items}}{{rate}}{{/each}}').map((issue) => issue.key)).toEqual(['rate']);
+    expect(invalid('{{#each taxes}}{{name}} {{tax_formatted}}{{/each}}')).toEqual([]);
+  });
+
+  it('las listas anidadas de una fila y las listas propias del formato aceptan sus campos', () => {
+    expect(invalid('{{#each items}}{{#each modifiers}}{{this}}{{/each}}{{/each}}')).toEqual([]);
+    expect(invalid('{{#each custom_variables.stops}}{{order_number}}{{/each}}')).toEqual([]);
+  });
+
+  it('D33: acepta los datos libres del provider (custom_variables.*) y el largo de una lista', () => {
+    expect(invalid('{{custom_variables.cash_report.cash.expected}} {{items.length}}')).toEqual([]);
+    expect(invalid('{{custom_variables}}').map((issue) => issue.key)).toEqual(['custom_variables']);
+  });
+
+  it('una lista inexistente o una etiqueta mal formada también se marcan', () => {
+    expect(invalid('{{#each productos}}{{nombre}}{{/each}}').map((issue) => issue.key)).toEqual(['productos', 'nombre']);
+    const [malformed] = invalid('Total {{customer.name|Cliente}}');
+    expect(malformed.key).toBe('{{customer.name|Cliente}}');
+    expect(malformed.message).toContain('no es una variable válida');
+  });
+
+  it('revisa la plantilla personalizada y el contenido libre de cada sección', () => {
+    const issues = findInvalidPrintDefinitionVariables(catalog, {
+      custom_template: '{{store.nombre}}',
+      sections: [{ id: 'a' }, { id: 'b', custom_content: '<b>{{cliente}}</b>' }],
+    });
+    expect(issues.map(({ field, key }) => ({ field, key }))).toEqual([
+      { field: 'custom_template', key: 'store.nombre' },
+      { field: 'sections[1].custom_content', key: 'cliente' },
+    ]);
+    expect(findInvalidPrintDefinitionVariables(catalog, null)).toEqual([]);
+  });
+});
+
+describe('Catálogo de correo y WhatsApp (misma fuente que su render)', () => {
+  it('correo: todas las variables del catálogo de QUI-1131, con texto alternativo y descripción', () => {
+    const catalog = buildEmailVariableCatalog();
+    expect(catalog.channel).toBe('email');
+    expect(catalog.groups.map((group) => group.label)).toEqual([
+      'Cliente',
+      'Orden',
+      'Producto',
+      'Reserva',
+      'Estadía (hotel)',
+      'Promoción',
+      'Tienda',
+      'Otros',
+    ]);
+    expect(find(catalog, 'customer.first_name')).toMatchObject({
+      label: 'Nombre',
+      sample: 'María',
+      fallback: 'cliente',
+      description: 'Nombre. Si falta el dato se envía «cliente».',
+    });
+  });
+
+  it('E-C4: marca las variables que solo llena una campaña o un registro concreto', () => {
+    const catalog = buildEmailVariableCatalog();
+    expect(find(catalog, 'customer.segment')?.requires_context).toBe('campaign');
+    expect(find(catalog, 'promotion.code')?.requires_context).toBe('campaign');
+    expect(find(catalog, 'promotion.code')?.description).toContain('Solo se llena en campañas');
+    expect(find(catalog, 'order.number')?.requires_context).toBe('order');
+    expect(find(catalog, 'customer.first_name')?.requires_context).toBeUndefined();
+  });
+
+  it('un uso deja solo los grupos que ese envío llena, igual en correo y WhatsApp', () => {
+    const groups = (catalog: TemplateVariableCatalog) => catalog.groups.map((group) => group.key);
+    expect(groups(buildEmailVariableCatalog('campaign'))).toEqual(['customer', 'promotion', 'store', 'extra']);
+    expect(groups(buildWhatsappVariableCatalog('campaign'))).toEqual(['customer', 'promotion', 'store', 'extra']);
+    expect(buildWhatsappVariableCatalog('order_event').scope).toBe('order_event');
+  });
+
+  it('WhatsApp publica las mismas claves que su contrato compartido', () => {
+    const keys = catalogKeys(buildWhatsappVariableCatalog());
+    expect(keys.has('product.quantity')).toBe(true);
+    expect(keys.size).toBe(68);
+  });
+});
+
+describe('Validación de correo y WhatsApp', () => {
+  it('correo: acepta {{grupo.dato}} y {{grupo.dato|alternativo}} sin importar mayúsculas', () => {
+    expect(
+      findInvalidEmailVariables([
+        { field: 'subject', text: 'Hola {{customer.first_name|amigo}}' },
+        { field: 'body_html', text: '<p>{{ ORDER.NUMBER }}</p>' },
+        { field: 'body_text', text: null },
+      ]),
+    ).toEqual([]);
+  });
+
+  it('E-C1: una variable mal escrita se marca con su campo y posición (antes salía vacía)', () => {
+    const issues = findInvalidEmailVariables([{ field: 'body_html', text: '<p>\n{{customer.nombre}}</p>' }]);
+    expect(issues).toEqual([
+      {
+        key: 'customer.nombre',
+        field: 'body_html',
+        index: 4,
+        line: 2,
+        column: 1,
+        message: 'La variable «customer.nombre» no existe para las plantillas de correo.',
+      },
+    ]);
+  });
+
+  it('correo: una etiqueta mal cerrada o con espacios en la clave también se marca', () => {
+    const issues = findInvalidEmailVariables([{ field: 'subject', text: 'Hola {{customer first}} y {{store.name' }]);
+    expect(issues.map((issue) => issue.message)).toEqual([
+      expect.stringContaining('está mal escrita'),
+      expect.stringContaining('está mal escrita'),
+    ]);
+  });
+
+  it('WhatsApp: el texto fijo y el formato heredado valen; un dato fuera del catálogo no', () => {
+    expect(
+      findInvalidWhatsappBindings([
+        { field: 'variable_bindings.body.0', token: '' },
+        { field: 'variable_bindings.body.1', token: '{first_name}' },
+        { field: 'variable_bindings.header', token: 'store.name' },
+      ]),
+    ).toEqual([]);
+    expect(findInvalidWhatsappBindings([{ field: 'variable_bindings.body.0', token: 'customer.password' }])).toEqual([
+      expect.objectContaining({
+        key: 'customer.password',
+        field: 'variable_bindings.body.0',
+        message: 'La variable «customer.password» no existe para las plantillas de WhatsApp.',
+      }),
+    ]);
+  });
+});
+
+describe('assertTemplateVariablesValid (D11: 422 con la lista)', () => {
+  const catalog = buildPrintVariableCatalog('quotation');
+
+  it('sin problemas no lanza', () => {
+    expect(() => assertTemplateVariablesValid([])).not.toThrow();
+  });
+
+  it('una sola variable: 422 TEMPLATE_VARIABLE_INVALID_001 con su mensaje', () => {
+    const issues = findInvalidPrintVariables(catalog, 'custom_template', '{{orden.numero_malo}}');
+    let error: any;
+    try {
+      assertTemplateVariablesValid(issues);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error?.errorCode).toBe('TEMPLATE_VARIABLE_INVALID_001');
+    expect(error.getStatus()).toBe(422);
+    expect(error.getResponse()).toMatchObject({
+      message: 'La variable «orden.numero_malo» no existe para este formato.',
+      details: { issues },
+    });
+  });
+
+  it('varias variables: un mensaje con todas, sin repetir', () => {
+    const issues = findInvalidPrintVariables(catalog, 'custom_template', '{{a.b}} {{c.d}} {{a.b}}');
+    expect(() => assertTemplateVariablesValid(issues)).toThrow(
+      'Hay 2 variables que no existen: a.b, c.d. Corrígelas antes de guardar.',
+    );
+  });
+});
+
+describe('TemplateVariablesCatalogService y su controlador', () => {
+  const printFormats = {
+    getVariableCatalog: jest.fn((formatType: string) => buildPrintVariableCatalog(formatType, POS_TOKENS)),
+  };
+  const service = new TemplateVariablesCatalogService(printFormats as never);
+
+  it('entrega el catálogo de cada canal; impresión lo pide al servicio de formatos', () => {
+    expect(service.getCatalog({ channel: 'print', format_type: 'pos_sale_ticket' }).format_type).toBe('pos_sale_ticket');
+    expect(printFormats.getVariableCatalog).toHaveBeenCalledWith('pos_sale_ticket');
+    expect(service.getCatalog({ channel: 'email', scope: 'campaign' }).scope).toBe('campaign');
+    expect(service.getCatalog({ channel: 'whatsapp' }).channel).toBe('whatsapp');
+  });
+
+  it('valida sin lanzar: devuelve valid e issues por canal', () => {
+    expect(
+      service.validate({
+        channel: 'print',
+        format_type: 'pos_sale_ticket',
+        definition: { custom_template: '{{store.name}}' },
+        texts: [{ field: 'sections[0].custom_content', text: '{{orden.numero_malo}}' }],
+      }),
+    ).toMatchObject({ valid: false, issues: [{ key: 'orden.numero_malo', field: 'sections[0].custom_content' }] });
+    expect(service.validate({ channel: 'email', texts: [{ field: 'subject', text: '{{store.name}}' }] })).toEqual({
+      valid: true,
+      issues: [],
+    });
+    expect(
+      service.validate({ channel: 'whatsapp', bindings: [{ field: 'variable_bindings.header', token: 'x.y' }] }).valid,
+    ).toBe(false);
+  });
+
+  it('D3: se lee con el permiso nuevo o con el permiso de cualquier canal (nadie pierde acceso)', () => {
+    const expected = [
+      'store:templates:read',
+      'store:settings:read',
+      'store:email_templates:read',
+      'store:social_sales:read',
+    ];
+    const proto = TemplateVariablesController.prototype;
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, proto.getCatalog)).toEqual(expected);
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, proto.validate)).toEqual(expected);
+  });
+});

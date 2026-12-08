@@ -25,6 +25,10 @@ import {
   QueryEmailTemplatesDto,
   UpdateEmailTemplateDto,
 } from './email-template-library.dto';
+import {
+  assertTemplateVariablesValid,
+  findInvalidEmailVariables,
+} from '../../templates/variables/template-variables.validator';
 
 export const EMAIL_TEMPLATE_LIBRARY_KIND = 'library';
 const LIBRARY_EVENT_PREFIX = 'library_';
@@ -150,14 +154,17 @@ export class EmailTemplateLibraryService {
   }
 
   async create(dto: CreateEmailTemplateDto) {
+    const subject = dto.subject.trim();
+    const bodyHtml = this.normalizeHtml(dto.body_html);
+    this.assertVariables(subject, bodyHtml, dto.body_text);
     const row = await this.prisma.email_templates.create({
       data: {
         store_id: this.storeId(),
         kind: EMAIL_TEMPLATE_LIBRARY_KIND,
         event_type: this.newLibraryKey(),
         name: dto.name.trim(),
-        subject: dto.subject.trim(),
-        body_html: this.normalizeHtml(dto.body_html),
+        subject,
+        body_html: bodyHtml,
         body_text: dto.body_text ?? null,
         variables: this.usedVariables(dto.subject, dto.body_html),
         ...(dto.design_json !== undefined && {
@@ -175,6 +182,19 @@ export class EmailTemplateLibraryService {
       dto.body_html !== undefined
         ? this.normalizeHtml(dto.body_html)
         : current.body_html;
+    // QUI-1199 (E-C1, D11): only a content change is checked, so switching a
+    // template on or off or renaming it never depends on its variables.
+    if (
+      dto.subject !== undefined ||
+      dto.body_html !== undefined ||
+      dto.body_text !== undefined
+    ) {
+      this.assertVariables(
+        subject,
+        bodyHtml,
+        dto.body_text !== undefined ? dto.body_text : current.body_text,
+      );
+    }
 
     const row = await this.prisma.email_templates.update({
       where: { id: current.id },
@@ -367,6 +387,25 @@ export class EmailTemplateLibraryService {
   private ownKeyPattern(): RegExp | null {
     const context = RequestContextService.getContext();
     return ownKeyPattern(context?.organization_id, context?.store_id);
+  }
+
+  /**
+   * QUI-1199 (E-C1, D11): a variable outside the catalog used to be saved and
+   * sent empty without notice; now the save answers 422
+   * `TEMPLATE_VARIABLE_INVALID_001` with each one and where it is.
+   */
+  private assertVariables(
+    subject: string,
+    bodyHtml: string,
+    bodyText: string | null | undefined,
+  ): void {
+    assertTemplateVariablesValid(
+      findInvalidEmailVariables([
+        { field: 'subject', text: subject },
+        { field: 'body_html', text: bodyHtml },
+        { field: 'body_text', text: bodyText },
+      ]),
+    );
   }
 
   private usedVariables(subject: string, html: string): string[] {

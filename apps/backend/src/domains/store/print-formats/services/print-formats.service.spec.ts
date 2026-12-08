@@ -376,4 +376,76 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(assertSaveCompliance).toHaveBeenCalledWith('quotation', baseDefinition);
     });
   });
+
+  describe('QUI-1199 (P3, D11) — variables del catálogo único al guardar', () => {
+    const quotationOverrides = (custom_template: string, sections: unknown[] = []) => ({
+      overrides: { v: 2, paper: { format: 'letter' }, sections, custom_template },
+    });
+
+    async function buildForSave() {
+      const prisma = buildStorePrismaStub({ findFirstConfig: null });
+      const service = await build(
+        prisma,
+        { resolveBaseDefinition: jest.fn().mockResolvedValue(baseDefinition), mergeDefinition: jest.fn((b) => b) },
+        { assertSaveCompliance: jest.fn() },
+      );
+      return { prisma, service };
+    }
+
+    it('una plantilla personalizada con una variable que no existe responde 422 con la lista y no guarda', async () => {
+      const { prisma, service } = await buildForSave();
+
+      await expect(
+        service.updateStoreFormat(10, 3, 'quotation', quotationOverrides('<p>{{document.number}} {{orden.numero_malo}}</p>')),
+      ).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+        response: {
+          message: 'La variable «orden.numero_malo» no existe para este formato.',
+          details: { issues: [expect.objectContaining({ key: 'orden.numero_malo', field: 'custom_template', index: 23 })] },
+        },
+      });
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('también revisa el contenido libre de una sección', async () => {
+      const { service } = await buildForSave();
+      await expect(
+        service.updateStoreFormat(
+          10,
+          3,
+          'quotation',
+          quotationOverrides('', [{ id: 'sec_notes', type: 'notes', title: 'Notas', enabled: true, order: 1, custom_content: '{{cliente.nombre}}' }]),
+        ),
+      ).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+        response: { details: { issues: [expect.objectContaining({ field: 'sections[0].custom_content', key: 'cliente.nombre' })] } },
+      });
+    });
+
+    it('guarda una plantilla que usa variables del catálogo, con espacios, ayudantes y filas', async () => {
+      const { prisma, service } = await buildForSave();
+      await service.updateStoreFormat(
+        10,
+        3,
+        'quotation',
+        quotationOverrides('{{ document.number }} {{money totals.grand_total}} {{#each items}}{{product_name}}{{/each}}'),
+      );
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalled();
+    });
+
+    it('activar o desactivar sin overrides no revisa variables', async () => {
+      const { prisma, service } = await buildForSave();
+      await service.updateStoreFormat(10, 3, 'quotation', { is_active: false });
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalled();
+    });
+
+    it('el catálogo del formato es el modelo más las variables de su provider', async () => {
+      const { service } = await buildForSave();
+      const catalog = service.getVariableCatalog('quotation');
+      const keys = catalog.groups.flatMap((group) => group.variables.map((variable) => variable.key));
+      expect(catalog.format_type).toBe('quotation');
+      expect(keys).toEqual(expect.arrayContaining(['document.number', 'customer.name', 'totals.grand_total_formatted']));
+    });
+  });
 });

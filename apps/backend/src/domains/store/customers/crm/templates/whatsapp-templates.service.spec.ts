@@ -236,6 +236,27 @@ describe('WhatsappTemplatesService', () => {
       ).toBe('CRM_WA_TEMPLATE_007');
     });
 
+    it('QUI-1199: an unknown binding names the variable and where it is', async () => {
+      const { service } = setup();
+      const error = await failure(
+        asStore(() =>
+          service.create({ design: design(), variable_bindings: { header: '', body: ['customer.first_name', 'customer.password'], buttons: [] } }),
+        ),
+      );
+      expect(error.errorCode).toBe('CRM_WA_TEMPLATE_007');
+      expect(error.getResponse()).toMatchObject({
+        message: 'La variable «customer.password» no existe para las plantillas de WhatsApp.',
+        details: {
+          issues: [
+            {
+              field: 'variable_bindings.body.1',
+              message: 'La variable «customer.password» no existe para las plantillas de WhatsApp.',
+            },
+          ],
+        },
+      });
+    });
+
     it('rejects a duplicated name and language on the channel', async () => {
       const { service, templates } = setup();
       templates.findFirst.mockResolvedValue({ id: 2 });
