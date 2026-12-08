@@ -86,13 +86,6 @@ describe('Existing automatic emails with a store template (QUI-1131)', () => {
       expect(templates.send).toHaveBeenCalledTimes(1);
       expect(email.sendEmail).not.toHaveBeenCalled();
     });
-
-    it('without the templates module (old wiring) keeps sending the fixed email', async () => {
-      const { email } = doubles('default');
-      const listener = new ScheduledOrderReminderEmailListener(email as never);
-      await listener.handle(scheduledEvent as never);
-      expect(email.sendEmail).toHaveBeenCalledTimes(1);
-    });
   });
 
   describe('credit installment reminder', () => {

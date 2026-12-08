@@ -146,7 +146,7 @@ export class AuthService {
     private readonly customersService: CustomersService,
     private readonly concurrentSessions: ConcurrentSessionsService,
     // QUI-1196: the store can switch off (or template) the customer welcome.
-    private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   /**
@@ -1394,7 +1394,7 @@ export class AuthService {
       // Customers reciben email con branding de la tienda (si tienen correo),
       // salvo que la tienda apague el flujo «Bienvenida» o lo cambie por su
       // plantilla (QUI-1196).
-      const welcome = await this.customerFlows?.send({
+      const welcome = await this.customerFlows.send({
         storeId: store_id,
         flow_key: 'account_welcome',
         recipient: { customer_id: user.id, email: userWithRoles.email },
@@ -2929,7 +2929,6 @@ export class AuthService {
     email: string | null;
     main_store_id: number | null;
   }): Promise<boolean> {
-    if (!this.customerFlows) return true;
     try {
       const isCustomer = await this.prismaService.user_roles.findFirst({
         where: { user_id: user.id, roles: { name: 'customer' } },
@@ -3388,7 +3387,7 @@ export class AuthService {
     // Con plantilla de la tienda para «Recuperación de contraseña» que use
     // {{account.reset_url}} sale esa plantilla; si no, el correo de siempre
     // (QUI-1196, D39).
-    const templated = await this.customerFlows?.send({
+    const templated = await this.customerFlows.send({
       storeId: store_id,
       flow_key: 'account_password_reset',
       recipient: { customer_id: user.id, email: user.email },

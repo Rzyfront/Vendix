@@ -31,7 +31,7 @@ export class PqrEmailService {
     // Reserved for future use (e.g. fetching requester preferences).
     private readonly globalPrisma: GlobalPrismaService,
     // QUI-1196: the store can switch off (or template) «PQR resuelta o cerrada».
-    private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows: CustomerFlowSenderService,
     // QUI-1196: the email to the store address is the email of «Nueva PQR».
     @Optional() private readonly flowPolicy?: NotificationFlowPolicyService,
   ) {}
@@ -364,7 +364,7 @@ export class PqrEmailService {
     });
     // Tickets of a store follow its «PQR resuelta o cerrada» flow; platform
     // tickets (no store) keep their email.
-    if (ticket?.store_id && this.customerFlows) {
+    if (ticket?.store_id) {
       const outcome = await this.customerFlows.send({
         storeId: ticket.store_id,
         flow_key: 'pqr_status',
@@ -451,7 +451,7 @@ export class PqrEmailService {
     contact: { name: string; email: string },
     pqr: { ticket_number: string; response?: string },
   ): Promise<boolean> {
-    if (!storeId || !this.customerFlows) return false;
+    if (!storeId) return false;
     const outcome = await this.customerFlows.send({
       storeId,
       flow_key,

@@ -210,7 +210,7 @@ export class ServiceSessionsService {
     private readonly eventEmitter: EventEmitter2,
     private readonly moduleRef: ModuleRef,
     // QUI-1196: the store may send the access link with its own template.
-    private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   /**
@@ -1201,7 +1201,7 @@ export class ServiceSessionsService {
     // QUI-1196 (D39): a store template of «Acceso a la sesión de servicio»
     // that carries {{service_session.url}} replaces the default email; any
     // other template, or none, keeps it.
-    const templated = await this.customerFlows?.send({
+    const templated = await this.customerFlows.send({
       storeId,
       flow_key: 'service_session_link',
       recipient: { email: delivery.recipient },

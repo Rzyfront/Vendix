@@ -195,6 +195,8 @@ function build() {
     email as any,
     events as any,
     runner as any,
+    // Flow on, no store template: the sender asks for the default email.
+    { send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }) } as any,
   );
   return {
     service,

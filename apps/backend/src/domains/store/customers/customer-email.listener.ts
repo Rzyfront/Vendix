@@ -30,7 +30,7 @@ export class CustomerEmailListener {
   constructor(
     private readonly emailService: EmailService,
     private readonly prisma: StorePrismaService,
-    private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   @OnEvent('customer.updated')
@@ -57,7 +57,7 @@ export class CustomerEmailListener {
     try {
       // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed
       // email below.
-      const outcome = await this.customerFlows?.send({
+      const outcome = await this.customerFlows.send({
         storeId: payload.store_id,
         flow_key: 'customer_updated',
         recipient: { customer_id: payload.customer_id, email: payload.email },

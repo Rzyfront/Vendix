@@ -95,7 +95,7 @@ export class LodgingGuestMessagesJob {
     private readonly precheckin: LodgingPrecheckinService,
     private readonly stayReview: LodgingStayReviewService,
     private readonly storeContextRunner: StoreContextRunner,
-    private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
@@ -315,7 +315,7 @@ export class LodgingGuestMessagesJob {
       // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
       // The check-in and review links go as `{{stay.precheckin_url}}` and
       // `{{stay.review_url}}`.
-      const outcome = await this.customerFlows?.send({
+      const outcome = await this.customerFlows.send({
         storeId: store_id,
         flow_key: `lodging_guest_${key}`,
         recipient: { customer_id: reservation.customer_id, email: to },

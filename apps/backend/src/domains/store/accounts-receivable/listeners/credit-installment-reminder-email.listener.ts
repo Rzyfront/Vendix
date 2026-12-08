@@ -16,14 +16,14 @@ export class CreditInstallmentReminderEmailListener {
 
   constructor(
     private readonly email: EmailService,
-    private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   @OnEvent('credit_installment.reminder', { async: true })
   async handle(event: CreditInstallmentReminderEvent) {
     if (event.channel !== 'customer' || !event.customer_email) return;
     // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
-    const outcome = await this.customerFlows?.send({
+    const outcome = await this.customerFlows.send({
       storeId: event.store_id,
       flow_key: 'customer_credit_installment_reminder',
       recipient: { email: event.customer_email, name: event.customer_name },

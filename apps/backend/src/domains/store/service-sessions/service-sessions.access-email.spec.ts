@@ -81,7 +81,6 @@ describe('ServiceSessionsService — access email with the store template (QUI-1
   it.each([
     ['no template assigned', null],
     ['the template could not go out (e.g. without the link)', { sent: false }],
-    ['the flows service is not wired', undefined],
   ])('%s: the default email goes out as before', async (_label, templated) => {
     const { attempt, email, finalUpdate } = build(templated);
 

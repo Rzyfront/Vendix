@@ -92,7 +92,7 @@ export class ServiceRemindersService {
     private readonly storeContextRunner: StoreContextRunner,
     private readonly notifications: NotificationsService,
     private readonly email: EmailService,
-    private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   private requireStoreId(): number {
@@ -584,7 +584,7 @@ export class ServiceRemindersService {
     // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
     const storeId = RequestContextService.getContext()?.store_id;
     const outcome = storeId
-      ? await this.customerFlows?.send({
+      ? await this.customerFlows.send({
           storeId,
           flow_key: 'service_reminder',
           recipient: {

@@ -180,7 +180,7 @@ export class LodgingBookingEngineService {
     private readonly email: EmailService,
     private readonly eventEmitter: EventEmitter2,
     private readonly storeContextRunner: StoreContextRunner,
-    private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   // ------------------------------------------------------------------ hotel
@@ -1117,7 +1117,7 @@ export class LodgingBookingEngineService {
     const to = reservation?.customer?.email;
     if (!reservation || !to) return;
     // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
-    const outcome = await this.customerFlows?.send({
+    const outcome = await this.customerFlows.send({
       storeId: event.store_id,
       flow_key: 'lodging_receipt_rejected',
       recipient: { customer_id: reservation.customer_id, email: to },
@@ -1183,7 +1183,7 @@ export class LodgingBookingEngineService {
       const arrival = reservation.arrival_date.toISOString().slice(0, 10);
       const departure = reservation.departure_date.toISOString().slice(0, 10);
       // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
-      const outcome = await this.customerFlows?.send({
+      const outcome = await this.customerFlows.send({
         storeId: store_id,
         flow_key: 'lodging_booking_confirmation',
         recipient: { customer_id: reservation.customer_id, email: to },
