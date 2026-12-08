@@ -7556,6 +7556,30 @@ export const ErrorCodes = {
   PAYMENT_REQUEST_METHOD_INVALID: { code: 'PAYMENT_REQUEST_METHOD_INVALID', httpStatus: 400, devMessage: 'Elige un medio de transferencia disponible de la tienda.' },
   PAYMENT_REQUEST_WOMPI_UNAVAILABLE: { code: 'PAYMENT_REQUEST_WOMPI_UNAVAILABLE', httpStatus: 400, devMessage: 'No pudimos iniciar el pago con Wompi. Intenta con otro medio.' },
   PAYMENT_REQUEST_REJECT_REASON: { code: 'PAYMENT_REQUEST_REJECT_REASON', httpStatus: 400, devMessage: 'Indica el motivo del rechazo.' },
+  // QUI-1197 — módulo Pagos y asistente de validación de pagos.
+  PAYVAL_INVALID_REF: { code: 'PAYVAL_INVALID_REF', httpStatus: 400, devMessage: 'Referencia de pago inválida. Usa order_payment:<id> o payment_request:<id>.' },
+  PAYVAL_PAYMENT_NOT_FOUND: { code: 'PAYVAL_PAYMENT_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos este pago en la tienda.' },
+  PAYVAL_PAYMENT_NOT_PENDING: { code: 'PAYVAL_PAYMENT_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente de validación.' },
+  PAYVAL_ORDER_NOT_PENDING_PAYMENT: { code: 'PAYVAL_ORDER_NOT_PENDING_PAYMENT', httpStatus: 409, devMessage: 'La orden de este pago no está pendiente de pago.' },
+  PAYVAL_REJECT_REASON_REQUIRED: { code: 'PAYVAL_REJECT_REASON_REQUIRED', httpStatus: 400, devMessage: 'Indica el motivo del rechazo.' },
+  PAYVAL_NOTICE_NOT_FOUND: { code: 'PAYVAL_NOTICE_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos este aviso del banco.' },
+  PAYVAL_NOTICE_ALREADY_USED: { code: 'PAYVAL_NOTICE_ALREADY_USED', httpStatus: 409, devMessage: 'Este aviso del banco ya se usó para validar otro pago.' },
+  PAYVAL_PAYMENT_ALREADY_HAS_NOTICE: { code: 'PAYVAL_PAYMENT_ALREADY_HAS_NOTICE', httpStatus: 409, devMessage: 'Este pago ya tiene un aviso del banco asignado.' },
+  PAYVAL_NOTICE_NOT_USABLE: { code: 'PAYVAL_NOTICE_NOT_USABLE', httpStatus: 409, devMessage: 'Este aviso no se puede usar para validar (descartado o sin datos).' },
+  PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso no es confiable o no se pudo leer con seguridad: confirma que verificaste el pago en tu banco para usarlo.' },
+  PAYVAL_MODE_UNAVAILABLE: { code: 'PAYVAL_MODE_UNAVAILABLE', httpStatus: 409, devMessage: 'La validación automática estará disponible en una próxima versión.' },
+  PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },
+  PAYVAL_SETTINGS_INVALID: { code: 'PAYVAL_SETTINGS_INVALID', httpStatus: 400, devMessage: 'La configuración del asistente tiene un valor fuera de rango.' },
+  PAYVAL_BANK_ACCOUNT_INVALID: { code: 'PAYVAL_BANK_ACCOUNT_INVALID', httpStatus: 400, devMessage: 'Elige cuentas bancarias activas de la tienda.' },
+  PAYVAL_PARTIAL_PAYMENT: { code: 'PAYVAL_PARTIAL_PAYMENT', httpStatus: 409, devMessage: 'Esta transferencia no cubre el saldo de la orden o la orden tiene otro pago por confirmar. Usa «Registrar pago» en la orden.' },
+  PAYVAL_NOTICE_MISMATCH: { code: 'PAYVAL_NOTICE_MISMATCH', httpStatus: 409, devMessage: 'El aviso no corresponde a este pago: el valor o la cuenta de destino no coinciden.' },
+  PAYVAL_MAILBOX_UNAVAILABLE: { code: 'PAYVAL_MAILBOX_UNAVAILABLE', httpStatus: 409, devMessage: 'La recepción de correos no está habilitada en este entorno.' },
+  PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso está fuera de la ventana del pago o llegó a una cuenta no configurada: confirma que verificaste el pago en tu banco para usarlo.' },
+  PAYVAL_NOTICE_RAW_UNAVAILABLE: { code: 'PAYVAL_NOTICE_RAW_UNAVAILABLE', httpStatus: 410, devMessage: 'El correo original de este aviso ya no está disponible (venció o el aviso fue descartado).' },
+  PAYVAL_NOTICE_RAW_STORAGE_ERROR: { code: 'PAYVAL_NOTICE_RAW_STORAGE_ERROR', httpStatus: 503, devMessage: 'No pudimos leer el correo original en este momento. Intenta de nuevo.' },
+  PAYVAL_REVERT_UNSUPPORTED: { code: 'PAYVAL_REVERT_UNSUPPORTED', httpStatus: 409, devMessage: 'Los anticipos no se pueden revertir desde Pagos. Usa Solicitudes de pago.' },
+  PAYVAL_REVERT_NOT_VALIDATED: { code: 'PAYVAL_REVERT_NOT_VALIDATED', httpStatus: 409, devMessage: 'Este pago no está validado desde Pagos, no hay validación que revertir.' },
+  PAYVAL_REVERT_MULTI_LEG: { code: 'PAYVAL_REVERT_MULTI_LEG', httpStatus: 409, devMessage: 'La orden tiene otros pagos. Anula este pago desde la orden.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },
@@ -8092,6 +8116,21 @@ export const ErrorCodes = {
     code: 'SERVICE_DEPOSIT_011',
     httpStatus: 409,
     devMessage: 'La atención no maneja anticipo',
+  },
+  SERVICE_DEPOSIT_012: {
+    code: 'SERVICE_DEPOSIT_012',
+    httpStatus: 400,
+    devMessage: 'Elige la cuenta bancaria que recibe la transferencia del anticipo',
+  },
+  SERVICE_DEPOSIT_013: {
+    code: 'SERVICE_DEPOSIT_013',
+    httpStatus: 400,
+    devMessage: 'La cuenta bancaria elegida no está disponible para esta tienda',
+  },
+  SERVICE_DEPOSIT_014: {
+    code: 'SERVICE_DEPOSIT_014',
+    httpStatus: 400,
+    devMessage: 'El método de pago elegido no es válido para esta tienda o no corresponde al medio del anticipo',
   },
   LODGING_RESTRICTION_STAY_001: {
     code: 'LODGING_RESTRICTION_STAY_001',
@@ -9723,6 +9762,93 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La tienda alcanzó su tope mensual de SMS. Sube el tope en Integraciones → Canales o espera al próximo mes.',
+  },
+
+  // Correos enviados a clientes (QUI-1198). 404 tanto si el correo o el
+  // adjunto es de otra tienda como si su conversación no es visible.
+  CRM_EMAIL_NOT_FOUND: {
+    code: 'CRM_EMAIL_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'El correo no existe o no tienes acceso a él.',
+  },
+  // Correo con código, PIN o enlace de acceso: se registra el envío, no el contenido.
+  CRM_EMAIL_CONTENT_PROTECTED: {
+    code: 'CRM_EMAIL_CONTENT_PROTECTED',
+    httpStatus: 409,
+    devMessage:
+      'Contenido protegido: este correo contiene un código o enlace de acceso y no se guarda ni se reenvía.',
+  },
+  // El contenido no se pudo guardar al enviarlo (o el archivo ya no está).
+  CRM_EMAIL_CONTENT_UNAVAILABLE: {
+    code: 'CRM_EMAIL_CONTENT_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'El contenido de este correo no está disponible.',
+  },
+  CRM_EMAIL_ATTACHMENT_UNAVAILABLE: {
+    code: 'CRM_EMAIL_ATTACHMENT_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Este adjunto no se guardó (era muy pesado o falló al guardarse) y no se puede descargar.',
+  },
+  CRM_EMAIL_RESEND_UNAVAILABLE: {
+    code: 'CRM_EMAIL_RESEND_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Este correo no se puede reenviar: su contenido o alguno de sus adjuntos no se guardó.',
+  },
+  // Solo campañas (marketing): los correos transaccionales se reenvían igual.
+  CRM_EMAIL_RESEND_OPTED_OUT: {
+    code: 'CRM_EMAIL_RESEND_OPTED_OUT',
+    httpStatus: 409,
+    devMessage:
+      'El cliente pidió no recibir correos de marketing de esta tienda. No se puede reenviar esta campaña.',
+  },
+  // La dirección rebotó en firme (no existe o SES la bloquea): reenviar daña la
+  // reputación de la cuenta de envío que comparten todas las tiendas.
+  CRM_EMAIL_RESEND_BOUNCED: {
+    code: 'CRM_EMAIL_RESEND_BOUNCED',
+    httpStatus: 409,
+    devMessage:
+      'Esta dirección de correo no existe o rechaza los mensajes. Pide al cliente otra dirección antes de reenviar.',
+  },
+  // El cliente marcó un correo de esta conversación como no deseado.
+  CRM_EMAIL_RESEND_COMPLAINED: {
+    code: 'CRM_EMAIL_RESEND_COMPLAINED',
+    httpStatus: 409,
+    devMessage:
+      'El cliente marcó un correo de esta tienda como correo no deseado. No se le puede reenviar.',
+  },
+  CRM_EMAIL_RESEND_IN_PROGRESS: {
+    code: 'CRM_EMAIL_RESEND_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage:
+      'Este correo todavía se está enviando. Podrás reenviarlo cuando termine.',
+  },
+  CRM_EMAIL_RESEND_RATE_LIMITED: {
+    code: 'CRM_EMAIL_RESEND_RATE_LIMITED',
+    httpStatus: 429,
+    devMessage:
+      'Ya reenviaste este correo hace poco o alcanzaste el límite de reenvíos. Intenta más tarde.',
+  },
+  // El proveedor no aceptó el reenvío; queda registrado como fallido.
+  CRM_EMAIL_RESEND_FAILED: {
+    code: 'CRM_EMAIL_RESEND_FAILED',
+    httpStatus: 502,
+    devMessage:
+      'No pudimos reenviar el correo. Quedó registrado como fallido; intenta de nuevo en unos minutos.',
+  },
+  CRM_EMAIL_INVALID_DATE_RANGE: {
+    code: 'CRM_EMAIL_INVALID_DATE_RANGE',
+    httpStatus: 400,
+    devMessage:
+      'Las fechas del filtro no son válidas: usa días reales y una fecha inicial que no sea posterior a la final.',
+  },
+  // La exportación a Excel tiene tope de filas (plan S10).
+  CRM_EMAIL_EXPORT_TOO_LARGE: {
+    code: 'CRM_EMAIL_EXPORT_TOO_LARGE',
+    httpStatus: 422,
+    devMessage:
+      'Hay demasiados correos para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
   },
 
   // CRM 360, tareas y pipeline (PLAN-CRM §4.4-§4.6). Igual que la bandeja,

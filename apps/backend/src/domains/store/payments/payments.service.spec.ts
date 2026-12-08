@@ -8209,6 +8209,32 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
     expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ paidNow }));
   });
 
+  it('QUI-1193: el anticipo de la estación del bloque de reserva viaja a createForOrder con el recolector de eventos', async () => {
+    const deposit = { amount: 300000, method: 'cash', request_id: 'pos-dep-0001' };
+    const events: unknown[] = [];
+    const { client } = inMemoryTx();
+    lineBookings.createForOrder.mockImplementation(async (_tx: unknown, input: { depositEvents?: unknown[] }) => {
+      input.depositEvents?.push({ deposit_id: 1 });
+      return [501];
+    });
+
+    await service.createOrUpdateOrderFromPos(
+      client,
+      dto({ items: [serviceItem(10, { ...stationBooking, deposit })] }),
+      user,
+      events,
+    );
+
+    expect(lineBookings.createForOrder).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        depositEvents: events,
+        lines: [expect.objectContaining({ booking: { ...stationBooking, deposit } })],
+      }),
+    );
+    expect(events).toEqual([{ deposit_id: 1 }]);
+  });
+
   it('crea la reserva con estación en la misma transacción, pasa la puerta de estación y la liga a la orden', async () => {
     const { client, createdOrders, linkedBookings } = inMemoryTx();
 

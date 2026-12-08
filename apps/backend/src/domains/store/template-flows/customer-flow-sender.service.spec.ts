@@ -132,6 +132,36 @@ describe('CustomerFlowSenderService', () => {
       expect((await send(sender, 'customer_updated')).send_default_email).toBe(true);
     });
 
+    it('QUI-1198: con correo de siempre de respaldo, la plantilla fallida no queda en la bandeja', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      await sender.send({
+        storeId: STORE,
+        flow_key: 'customer_updated',
+        recipient: { customer_id: 3, email: 'ana@shop.co' },
+        outbound_log: { origin_key: 'customer_updated', customer_id: 3 },
+      });
+      expect(dispatch.dispatch.mock.calls[0][0]).toMatchObject({
+        outbound_log: { record_failure: false, origin_key: 'customer_updated', customer_id: 3 },
+      });
+    });
+
+    it('QUI-1198: un mensaje que solo sale con plantilla registra su fallo en la bandeja', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      await send(sender, 'order_delivered');
+      expect((dispatch.dispatch.mock.calls[0][0] as { outbound_log?: unknown }).outbound_log).toBeUndefined();
+    });
+
+    it('QUI-1198: `outbound_log: false` (correo interno) llega igual al envío', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      await sender.send({
+        storeId: STORE,
+        flow_key: 'customer_updated',
+        recipient: { email: 'ana@shop.co' },
+        outbound_log: false,
+      });
+      expect(dispatch.dispatch.mock.calls[0][0]).toMatchObject({ outbound_log: false });
+    });
+
     it('cada evento de orden usa su plantilla de siempre (order_event)', async () => {
       const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
       await send(sender, 'order_delivered');

@@ -157,6 +157,7 @@ export class SignatureRequestsService {
           document_title: document.title,
           url: await this.delivery.linkUrl(c.store_id, tokens[i]),
           expires_at: expiresAt,
+          document_id: document.id,
         });
         await this.prisma.$transaction((tx: any) =>
           this.evidence.append(tx, {

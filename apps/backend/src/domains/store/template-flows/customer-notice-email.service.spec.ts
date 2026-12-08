@@ -54,6 +54,20 @@ describe('CustomerNoticeEmailService.notify', () => {
       flow_key: 'credit_completed_customer',
       recipient: { customer_id: 5, email: 'ana@test.co', phone: '3001112233', name: 'Ana Pérez' },
       context: { order_id: 31, customer_id: 5 },
+      outbound_log: { origin: 'notification', origin_key: 'credit_completed_customer', customer_id: 5 },
+    });
+  });
+
+  it('QUI-1198: el correo por defecto queda en la bandeja de la tienda como notificación del flujo', async () => {
+    const { service, email } = build({ sendDefault: true });
+    await service.notify(request());
+    expect(email.sendEmail.mock.calls[0][5]).toEqual({
+      outbound_log: {
+        store_id: STORE,
+        origin: 'notification',
+        origin_key: 'credit_completed_customer',
+        customer_id: 5,
+      },
     });
   });
 

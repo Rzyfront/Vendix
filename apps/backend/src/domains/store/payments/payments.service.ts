@@ -11,6 +11,7 @@ import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
 import {
   OrderLineBookingsService,
   matchLineBookingsToOrderItems,
@@ -1331,6 +1332,8 @@ export class PaymentsService {
       let emitCreditSaleAfterCommit: (() => void) | undefined;
       // QUI-1089: reservas de la venta, anunciadas («Nueva Reserva») tras el commit.
       let createdLineBookingIds: number[] = [];
+      // QUI-1193: station deposits collected with the sale, announced after the commit too.
+      const lineDepositEvents: ServiceDepositReceivedEvent[] = [];
       // QUI-1160: the sale committed with nothing to charge (see `noChargeSale`).
       let committedNoChargeSale = false;
       const result = await this.prisma.$transaction(async (tx) => {
@@ -1341,6 +1344,7 @@ export class PaymentsService {
           tx,
           createPosPaymentDto,
           user,
+          lineDepositEvents,
         ))!;
         const order = orderCreation.order;
         createdLineBookingIds =
@@ -3004,6 +3008,7 @@ export class PaymentsService {
 
       if (result.success && createdLineBookingIds.length > 0) {
         await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
+        await this.orderLineBookings?.announceDeposits(lineDepositEvents);
       }
 
       // QUI-540: emitir `credit_sale.created` AFTER the payment $transaction
@@ -6794,6 +6799,7 @@ export class PaymentsService {
     tx: any,
     dto: CreatePosPaymentDto,
     user: any,
+    lineDepositEvents?: ServiceDepositReceivedEvent[],
   ) {
     // store_id is guaranteed by processPosPayment (line ~612) which copies it
     // from RequestContext. Re-assert here so downstream typing is non-null and
@@ -7423,6 +7429,7 @@ export class PaymentsService {
               customerId: order.customer_id,
               // QUI-1166: what this sale settles now, against the station deposit rule.
               paidNow: await this.posSalePaidNow(tx, dto),
+              depositEvents: lineDepositEvents,
               lines: matchLineBookingsToOrderItems(
                 // Lines whose booking is skipped (P2-1) still occupy their row.
                 items.map((item) => (lineBookingItems.includes(item) ? item : { ...item, booking: undefined })),

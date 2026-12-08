@@ -41,7 +41,7 @@ function setup(options: {
   assignment?: { enabled: boolean } | null;
   active?: { template_id: number } | null;
   emailAssignment?: { template_id: number } | null;
-  emailTemplate?: { id: number } | null;
+  emailTemplate?: { id: number; name?: string | null } | null;
 } = {}) {
   const row = options.row === undefined ? campaign() : options.row;
   let nextMessage = 100;
@@ -59,7 +59,9 @@ function setup(options: {
     email_templates: {
       findFirst: jest
         .fn()
-        .mockResolvedValue(options.emailTemplate === undefined ? { id: 8 } : options.emailTemplate),
+        .mockResolvedValue(
+          options.emailTemplate === undefined ? { id: 8, name: 'Promo Octubre' } : options.emailTemplate,
+        ),
     },
     crm_campaigns: {
       findUnique: jest.fn().mockResolvedValue(row),
@@ -451,6 +453,7 @@ describe('CrmCampaignDispatcher', () => {
     await mail.dispatcher.dispatch(30, NOW);
     const data = mail.prisma.crm_messages.create.mock.calls[0][0].data;
     expect(data.subject).toBe('Ana, esto es para ti');
+    expect(data).not.toHaveProperty('email_template_id');
     expect(data.body).toMatch(
       /^Promo de Tienda Sol\n\n—\nSi no quieres recibir más correos de esta tienda, date de baja aquí: https:\/\/vendix\.com\/api\/public\/crm\/unsubscribe\?t=[\w%.-]+$/,
     );
@@ -479,6 +482,8 @@ describe('CrmCampaignDispatcher', () => {
         /^Plantilla Octubre\n\n—\nSi no quieres recibir más correos de esta tienda, date de baja aquí: https:\/\/vendix\.com\/api\/public\/crm\/unsubscribe\?t=/,
       );
       expect(call.data.subject).toBe('Hola');
+      // r4 H10: the inbox row names the library template of the campaign.
+      expect(call.data).toMatchObject({ email_template_id: 8, template_key: 'Promo Octubre' });
     }
     expect(mail.outbound.enqueue).toHaveBeenCalledTimes(2);
   });
@@ -648,6 +653,32 @@ describe('CrmCampaignDispatcher', () => {
     expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
       where: { id: 32, status: 'sending' },
       data: { recipients_sent: 2, recipients_failed: 1, status: 'sent', finished_at: NOW },
+    });
+  });
+
+  it('QUI-1198 r5 H1 · counts bounced messages as failed: a fully bounced campaign closes as failed, never as sent with 0 and 0', async () => {
+    const { dispatcher, prisma } = setup({ row: null });
+    prisma.crm_campaigns.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 33 }, { id: 34 }]);
+    prisma.crm_messages.groupBy
+      .mockResolvedValueOnce([{ status: 'bounced', _count: { _all: 3 } }])
+      .mockResolvedValueOnce([
+        { status: 'delivered', _count: { _all: 2 } },
+        { status: 'bounced', _count: { _all: 1 } },
+        { status: 'failed', _count: { _all: 1 } },
+      ]);
+
+    await dispatcher.run(NOW);
+
+    expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+      where: { id: 33, status: 'sending' },
+      data: { recipients_sent: 0, recipients_failed: 3, status: 'failed', finished_at: NOW },
+    });
+    expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+      where: { id: 34, status: 'sending' },
+      data: { recipients_sent: 2, recipients_failed: 2, status: 'sent', finished_at: NOW },
     });
   });
 });

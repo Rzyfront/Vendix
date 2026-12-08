@@ -996,7 +996,9 @@ describe('AuthService Login Flow', () => {
         'cajero@tienda.com',
         expect.any(String),
         'Ana',
-        undefined,
+        // QUI-1198 r8 H4: the inbox context goes with the V-link store; the
+        // recorder drops it after the send because the account is staff.
+        { outbound_log: expect.objectContaining({ store_id: 55 }) },
       );
       // QUI-943: la fila queda en la organización y la tienda del V-link
       // para que el dueño la vea en su auditoría.
@@ -1060,8 +1062,85 @@ describe('AuthService Login Flow', () => {
         'cajero@tienda.com',
         expect.any(String),
         'Ana',
-        undefined,
+        { outbound_log: expect.objectContaining({ store_id: 7 }) },
       );
+    });
+
+    describe('QUI-1198 r8 H4: inbox record of the panel recovery', () => {
+      function sentLog() {
+        const options = mockEmailService.sendPasswordResetEmail.mock.calls[0][3];
+        return options.outbound_log;
+      }
+
+      it('a store customer (store V-link) is recorded in that store inbox, without the token', async () => {
+        // Without a V-link only staff accounts resolve (A1); a customer
+        // reaches the panel recovery through the store or organization V-link.
+        mockPrismaService.organizations.findUnique.mockResolvedValue(null);
+        mockPrismaService.stores.findMany.mockResolvedValue([
+          { id: 55, organization_id: 12 },
+        ]);
+        mockPrismaService.users.findMany.mockResolvedValueOnce([
+          { ...staff, main_store_id: null },
+        ]);
+        mockPrismaService.user_roles.findMany.mockResolvedValueOnce([
+          { roles: { name: 'customer' } },
+        ]);
+
+        await service.forgotPassword('cajero@tienda.com', 'mi-tienda');
+
+        const log = sentLog();
+        expect(log).toEqual({
+          store_id: 55,
+          origin: 'notification',
+          origin_key: 'account_password_reset',
+          customer_id: 41,
+          protected_content: true,
+          exclude_recipient: expect.any(Function),
+        });
+        await expect(log.exclude_recipient('cajero@tienda.com')).resolves.toBe(false);
+        expect(mockPrismaService.user_roles.findMany).toHaveBeenLastCalledWith({
+          where: { user_id: 41 },
+          select: { roles: { select: { name: true } } },
+        });
+      });
+
+      it('staff, a customer who is also staff, an account without roles or a failed lookup: not recorded', async () => {
+        mockPrismaService.users.findMany.mockResolvedValue([staff]);
+        await service.forgotPassword('cajero@tienda.com');
+        const exclude = sentLog().exclude_recipient;
+
+        mockPrismaService.user_roles.findMany.mockResolvedValueOnce([
+          { roles: { name: 'employee' } },
+        ]);
+        await expect(exclude('cajero@tienda.com')).resolves.toBe(true);
+        mockPrismaService.user_roles.findMany.mockResolvedValueOnce([
+          { roles: { name: 'customer' } },
+          { roles: { name: 'manager' } },
+        ]);
+        await expect(exclude('cajero@tienda.com')).resolves.toBe(true);
+        mockPrismaService.user_roles.findMany.mockResolvedValueOnce([]);
+        await expect(exclude('cajero@tienda.com')).resolves.toBe(true);
+        // A rejected lookup reaches the recorder, which records nothing.
+        mockPrismaService.user_roles.findMany.mockRejectedValueOnce(new Error('db down'));
+        await expect(exclude('cajero@tienda.com')).rejects.toThrow('db down');
+      });
+
+      it('without a store (organization V-link, no main store) nothing is recorded and the call is unchanged', async () => {
+        mockPrismaService.organizations.findUnique.mockResolvedValue({ id: 12 });
+        mockPrismaService.users.findFirst.mockResolvedValue({
+          ...staff,
+          main_store_id: null,
+        });
+
+        await service.forgotPassword('cajero@tienda.com', 'org-a');
+
+        expect(mockEmailService.sendPasswordResetEmail).toHaveBeenCalledWith(
+          'cajero@tienda.com',
+          expect.any(String),
+          'Ana',
+          undefined,
+        );
+      });
     });
 
     it('keeps the organization-slug lookup for existing clients', async () => {
@@ -1229,7 +1308,17 @@ describe('AuthService Login Flow', () => {
         'cliente@x.com',
         expect.any(String),
         'Luis',
-        expect.objectContaining({ storeName: 'Mi Tienda' }),
+        expect.objectContaining({
+          storeName: 'Mi Tienda',
+          // QUI-1198: store customer → inbox record without the token.
+          outbound_log: {
+            store_id: 22,
+            origin: 'notification',
+            origin_key: 'account_password_reset',
+            customer_id: 77,
+            protected_content: true,
+          },
+        }),
       );
       expect(mockAuditService.logAuth).toHaveBeenCalledWith(
         77,
@@ -1295,6 +1384,13 @@ describe('AuthService Login Flow', () => {
                 ),
               },
             },
+          },
+          // QUI-1198: recorded in the store inbox without the reset link.
+          outbound_log: {
+            origin: 'notification',
+            origin_key: 'account_password_reset',
+            customer_id: 77,
+            protected_content: true,
           },
         });
         expect(mockEmailService.sendPasswordResetEmail).not.toHaveBeenCalled();

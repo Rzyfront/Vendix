@@ -793,6 +793,51 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
     );
   });
 
+  /**
+   * QUI-1198 P6: `crm.email_replies_to_inbox` decide si las respuestas de los
+   * clientes llegan a la Bandeja. Apagado por defecto; el saneador debe dejar
+   * pasar la sección o el interruptor respondería 200 sin moverse.
+   */
+  describe('updateSettings — respuestas de correo a la Bandeja (crm)', () => {
+    let stored: any;
+
+    beforeEach(() => {
+      sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+      jest
+        .spyOn(RequestContextService, 'getRoles')
+        .mockReturnValue(['owner'] as any);
+      stored = { ...STORED_WITH_CASH_REGISTER_ON };
+      prisma.store_settings.findUnique.mockImplementation(async () => ({
+        store_id: STORE_ID,
+        settings: stored,
+      }));
+      prisma.store_settings.upsert.mockImplementation(
+        async ({ update }: any) => {
+          stored = update?.settings ?? stored;
+          return { store_id: STORE_ID, settings: stored };
+        },
+      );
+    });
+
+    it('una tienda sin bloque crm lo lee apagado', async () => {
+      const settings: any = await service.updateSettings({
+        inventory: { low_stock_threshold: 5 },
+      });
+      expect(settings.crm).toEqual({ email_replies_to_inbox: false });
+    });
+
+    it('se enciende y se apaga; un PATCH que no lo menciona lo conserva', async () => {
+      await service.updateSettings({ crm: { email_replies_to_inbox: true } });
+      expect(stored.crm).toEqual({ email_replies_to_inbox: true });
+
+      await service.updateSettings({ inventory: { low_stock_threshold: 5 } });
+      expect(stored.crm).toEqual({ email_replies_to_inbox: true });
+
+      await service.updateSettings({ crm: { email_replies_to_inbox: false } });
+      expect(stored.crm).toEqual({ email_replies_to_inbox: false });
+    });
+  });
+
   // ------------------- QUI-1005: adiciones en la tienda en línea (product_options)
 
   /**

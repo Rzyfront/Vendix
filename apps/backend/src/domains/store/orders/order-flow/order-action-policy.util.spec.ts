@@ -235,6 +235,12 @@ describe('order-action-policy — canRefund', () => {
     'disables refund on %s',
     (state) => expect(canRefund(order({ state })).enabled).toBe(false),
   );
+
+  it.each(['delivered', 'finished'])('P3-3: disables refund on %s with the guard reason when a deposit advance is live', (state) => {
+    const result = canRefund(order({ state, hasLiveDepositAdvance: true } as any));
+    expect(result.enabled).toBe(false);
+    expect(result.reason).toContain('anticipo de una reserva o de una atención');
+  });
 });
 
 describe('order-action-policy — canCancel', () => {

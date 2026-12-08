@@ -95,12 +95,8 @@ import {
 } from './station-rental-form/station-rental-form.component';
 import { StationRateWindowsComponent } from './station-rate-windows/station-rate-windows.component';
 import { WeeklyScheduleEditorComponent } from '../schedule-management/weekly-schedule-editor/weekly-schedule-editor.component';
-import {
-  OpenSessionDepositComponent,
-  OpenSessionDepositValue,
-  openCustomerError,
-  openDepositError,
-} from './open-session-deposit/open-session-deposit.component';
+import { OpenSessionDepositActionComponent } from './open-session-deposit/open-session-deposit-action.component';
+import { OpenSessionDepositValue, openCustomerError, openDepositError } from './open-session-deposit/open-session-deposit.util';
 
 /** El selector de impuesto trabaja con `number`; `null` es «Sin impuesto». */
 function toTaxCategoryId(value: unknown): number | null {
@@ -325,7 +321,7 @@ export type StatusFilterId = 'all' | 'occupied' | 'free' | 'paused';
     StationRentalFormComponent,
     StationRateWindowsComponent,
     WeeklyScheduleEditorComponent,
-    OpenSessionDepositComponent,
+    OpenSessionDepositActionComponent,
     StationTypeRulesModalComponent,
   ],
   templateUrl: './service-stations-page.component.html',

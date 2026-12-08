@@ -647,6 +647,13 @@ describe('LodgingBookingEngineService (H6.6)', () => {
         'Reserva H-0040 confirmada · Hotel Roku',
         expect.any(String),
         expect.stringContaining('Reserva: H-0040'),
+        undefined,
+        {
+          outbound_log: expect.objectContaining({
+            origin: 'notification',
+            origin_key: 'lodging_booking_confirmation',
+          }),
+        },
       );
 
       // A repeated event finds it completed.

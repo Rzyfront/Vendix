@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EmailService } from '../../../email/email.service';
+import type { OutboundEmailLogContext } from '../../../email/interfaces/email.interface';
 import { EmailBrandingService } from '../../../email/services/email-branding.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { CustomerFlowSenderService } from './customer-flow-sender.service';
@@ -68,16 +69,26 @@ export class CustomerNoticeEmailService {
       const recipient = await this.resolveRecipient(request);
       // Nobody to write to: the flow is not even asked.
       if (!recipient.email?.trim() && !recipient.phone?.trim()) return;
+      // QUI-1198: a notice to a store customer is recorded in the store inbox.
+      const { store_id: _store_id, ...template_log } = this.outboundLog(request, recipient);
       const outcome = await this.flows.send({
         storeId: request.storeId,
         flow_key: request.flow_key,
         recipient,
         context: request.context,
+        outbound_log: template_log,
       });
       if (!outcome.send_default_email || !recipient.email?.trim()) return;
 
       const message = await this.render(request.storeId, recipient.name ?? null, request.notice);
-      const result = await this.email.sendEmail(recipient.email.trim(), message.subject, message.html, message.text);
+      const result = await this.email.sendEmail(
+        recipient.email.trim(),
+        message.subject,
+        message.html,
+        message.text,
+        undefined,
+        { outbound_log: this.outboundLog(request, recipient) },
+      );
       if (!result?.success) {
         this.logger.warn(
           `Default email of ${request.flow_key} (store ${request.storeId}) not sent: ${result?.error ?? 'no provider detail'}`,
@@ -86,6 +97,16 @@ export class CustomerNoticeEmailService {
     } catch (error) {
       this.logger.warn(`Notice ${request.flow_key} (store ${request.storeId}) failed: ${(error as Error)?.message ?? error}`);
     }
+  }
+
+  /** Inbox record of the notice (QUI-1198): an automatic notification of its flow. */
+  private outboundLog(request: CustomerNoticeRequest, recipient: TemplateRecipient): OutboundEmailLogContext {
+    return {
+      store_id: request.storeId,
+      origin: 'notification',
+      origin_key: request.flow_key,
+      ...(recipient.customer_id ? { customer_id: recipient.customer_id } : {}),
+    };
   }
 
   async render(storeId: number, name: string | null, notice: CustomerNotice): Promise<RenderedCustomerNotice> {

@@ -65,6 +65,17 @@ const CUSTOMER_ORDER_STATE_LABELS: Record<string, string> = {
   refunded: 'Reembolsado',
 };
 
+/** QUI-1197 — payload de `payment.rejected` (OrderFlowService.rejectManualPayment). */
+export interface PaymentRejectedEvent {
+  store_id: number;
+  organization_id?: number | null;
+  order_id: number;
+  order_number: string;
+  payment_id: number;
+  amount: number;
+  reason: string;
+}
+
 @Injectable()
 export class NotificationsEventsListener {
   private readonly logger = new Logger(NotificationsEventsListener.name);
@@ -477,6 +488,28 @@ export class NotificationsEventsListener {
       'Recibimos tu pago',
       `Registramos tu pago de $${event.amount} ${event.currency} para el pedido #${event.order_number}`,
       { order_number: event.order_number },
+    );
+  }
+
+  /**
+   * QUI-1197 — el personal rechazó el comprobante de un pago de una orden
+   * (módulo Pagos). El pago sigue pendiente: el cliente puede subir otro.
+   * Pasa por `sendToUser`, que respeta las preferencias del destinatario.
+   */
+  @OnEvent('payment.rejected')
+  async handlePaymentRejected(event: PaymentRejectedEvent) {
+    await this.notifyOrderCustomer(
+      event.store_id,
+      event.order_id,
+      'payment_rejected',
+      'No pudimos confirmar tu pago',
+      `Revisamos el comprobante de tu pedido #${event.order_number} y no pudimos confirmarlo. Motivo: ${event.reason}. Puedes subir un nuevo comprobante desde tu pedido.`,
+      {
+        order_number: event.order_number,
+        payment_id: event.payment_id,
+        amount: event.amount,
+        reason: event.reason,
+      },
     );
   }
 
@@ -1651,6 +1684,22 @@ export class NotificationsEventsListener {
                 </p>
               </div>
             `,
+            undefined,
+            undefined,
+            {
+              outbound_log: {
+                store_id: event.store_id,
+                origin: 'notification',
+                origin_key: 'data_collection_form',
+                customer_id: event.customer_id,
+                // r8 H2: the form link carries its access token; the body
+                // is not stored so inbox users cannot open the form.
+                protected_content: true,
+                ...(event.booking_id
+                  ? { business_ref: { type: 'booking' as const, id: event.booking_id } }
+                  : {}),
+              },
+            },
           );
           this.logger.log(
             `Preconsulta email sent to ${customer.email} for submission ${event.submission_id}`,
@@ -2049,6 +2098,19 @@ export class NotificationsEventsListener {
           html,
           undefined,
           fromOverride ?? undefined,
+          {
+            outbound_log: {
+              store_id: event.store_id,
+              origin: 'notification',
+              origin_key: 'booking_reschedule_approved',
+              customer_id: event.customer_id,
+              business_ref: { type: 'booking', id: event.booking_id },
+              // r6 H3: an advisor decided it, so it is not «Automático».
+              ...(event.decided_by_user_id
+                ? { sent_by_user_id: event.decided_by_user_id }
+                : {}),
+            },
+          },
         );
       }
     } catch (err) {
@@ -2127,6 +2189,19 @@ export class NotificationsEventsListener {
           html,
           undefined,
           fromOverride ?? undefined,
+          {
+            outbound_log: {
+              store_id: event.store_id,
+              origin: 'notification',
+              origin_key: 'booking_reschedule_rejected',
+              customer_id: event.customer_id,
+              business_ref: { type: 'booking', id: event.booking_id },
+              // r6 H3: an advisor decided it, so it is not «Automático».
+              ...(event.decided_by_user_id
+                ? { sent_by_user_id: event.decided_by_user_id }
+                : {}),
+            },
+          },
         );
       }
     } catch (err) {

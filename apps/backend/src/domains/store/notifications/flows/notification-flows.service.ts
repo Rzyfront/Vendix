@@ -921,6 +921,8 @@ export class NotificationFlowsService {
         // Each test is its own send: the 24 h duplicate guard must not swallow it.
         source: `notification_flow_test:${flow.key}:${now}`,
         test: true,
+        // A test goes to the person asking (store staff): never to the inbox.
+        outbound_log: false,
       });
       // The number is whatever the profile says: the audit log keeps who sent
       // a test, billed to the store (S8.7), with the number masked as the
@@ -946,6 +948,8 @@ export class NotificationFlowsService {
         context: { extra },
         // Each test is its own send, as with WhatsApp.
         source: `notification_flow_test:${flow.key}:${now}`,
+        // A test goes to the person asking (store staff): never to the inbox.
+        outbound_log: false,
       });
       return this.testResult(sent, maskEmail(email));
     }

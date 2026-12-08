@@ -2614,6 +2614,19 @@ export class CreditRemindersSettingsDto {
   reminders?: CreditReminderRuleDto[];
 }
 
+/** Espejo de `store_settings.settings.crm` (Bandeja de clientes, QUI-1198). */
+export class CrmSettingsDto {
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'Las respuestas de tus clientes a los correos de la tienda llegan a la Bandeja en lugar de tu correo. Apagado por defecto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  email_replies_to_inbox?: boolean;
+}
+
 /** Espejo de `store_settings.settings.product_options`. */
 export class ProductOptionsSettingsDto {
   @ApiProperty({ example: false, required: false })

@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { EmailService } from '../../../../email/email.service';
+import { staffRecipientExcluder } from '../../../../email/outbound-log/outbound-email-staff';
 import { MessagingService } from '../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -50,6 +51,11 @@ export class SignatureDeliveryService {
     private readonly messaging: MessagingService,
   ) {}
 
+  /** QUI-1198 r3 H4: same staff rule as flows and invoices (shared helper). */
+  private staffExcluder(storeId: number): (address: string) => Promise<boolean> {
+    return staffRecipientExcluder(this.prisma.withoutScope(), { store_id: storeId });
+  }
+
   /** Normalized phone of a WhatsApp signer; invalid input is a 422. */
   phoneOf(raw: string): string {
     try {
@@ -86,7 +92,15 @@ export class SignatureDeliveryService {
 
   async sendLink(
     target: DeliveryTarget,
-    ctx: { store_id: number; store_name: string; document_title: string; url: string; expires_at: Date },
+    ctx: {
+      store_id: number;
+      store_name: string;
+      document_title: string;
+      url: string;
+      expires_at: Date;
+      /** QUI-1198: issued document the inbox links the email to. */
+      document_id?: number;
+    },
   ): Promise<void> {
     const expires = ctx.expires_at.toISOString().slice(0, 10);
     if (target.method === 'otp_email') {
@@ -100,6 +114,19 @@ export class SignatureDeliveryService {
         `Firma el documento «${ctx.document_title}»`,
         layout(ctx.store_name, body),
         `Hola ${target.name}, ${ctx.store_name} te envió el documento «${ctx.document_title}» para firmar: ${ctx.url} (vence el ${expires}).`,
+        undefined,
+        {
+          // QUI-1198: the personal signing link is never stored (protected content).
+          outbound_log: {
+            store_id: ctx.store_id,
+            origin: 'notification',
+            origin_key: 'signature_link',
+            protected_content: true,
+            // r3 H4: a signer of the store's own team is not a customer.
+            exclude_recipient: this.staffExcluder(ctx.store_id),
+            ...(ctx.document_id ? { business_ref: { type: 'document' as const, id: ctx.document_id } } : {}),
+          },
+        },
       );
       if (!result.success) this.fail(result.error);
       return;
@@ -118,6 +145,18 @@ export class SignatureDeliveryService {
         'Tu código para firmar',
         layout(ctx.store_name, body),
         `Tu código para firmar es ${ctx.code}. Vence en ${OTP_TTL_MINUTES} minutos.`,
+        undefined,
+        {
+          // QUI-1198: the one-time code is never stored (protected content).
+          outbound_log: {
+            store_id: ctx.store_id,
+            origin: 'notification',
+            origin_key: 'signature_otp',
+            protected_content: true,
+            // r3 H4: a signer of the store's own team is not a customer.
+            exclude_recipient: this.staffExcluder(ctx.store_id),
+          },
+        },
       );
       if (!result.success) this.fail(result.error);
       return;

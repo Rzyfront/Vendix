@@ -25,6 +25,7 @@ import {
 import { TemplateDispatchService } from './template-dispatch.service';
 import type {
   TemplateContextRefs,
+  TemplateDispatchRequest,
   TemplateDispatchResult,
   TemplateRecipient,
 } from './template-flows.types';
@@ -54,6 +55,13 @@ export interface CustomerFlowSendRequest {
    * templates each product assigns (`template_source: 'product'`).
    */
   product_id?: number;
+  /**
+   * QUI-1198: refines the inbox record of the template email (see
+   * `TemplateDispatchRequest.outbound_log`). When the emitter has a default
+   * email to fall back on, a failed template email is never recorded: the
+   * default email is the one the inbox keeps.
+   */
+  outbound_log?: TemplateDispatchRequest['outbound_log'];
 }
 
 export interface CustomerFlowSendResult {
@@ -200,7 +208,24 @@ export class CustomerFlowSenderService {
       context: request.context,
       source: `${binding.scope}:${binding.scope_ref}`,
       required_tokens: request.required_tokens,
+      outbound_log: this.emailOutboundLog(request),
     });
+  }
+
+  /**
+   * Inbox record of the template email (QUI-1198). A flow with a default
+   * email sends it when the template fails, so the failed template is not
+   * recorded (`record_failure: false`): one inbox row per email the customer
+   * could get, as `dispatchAutomaticEmail` did before the flows.
+   */
+  private emailOutboundLog(
+    request: CustomerFlowSendRequest,
+  ): TemplateDispatchRequest['outbound_log'] {
+    if (request.outbound_log === false) return false;
+    const flow = getNotificationFlow(request.flow_key);
+    const has_fallback = flow?.template_source === 'flow' && !!flow.default_email;
+    if (!has_fallback) return request.outbound_log;
+    return { record_failure: false, ...request.outbound_log };
   }
 
   private async sendWhatsapp(

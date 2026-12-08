@@ -82,6 +82,13 @@ export interface OutboundMessage {
   marketing?: boolean;
   /** `crm_messages.id` of the row being delivered. */
   idempotency_key: string;
+  /**
+   * QUI-1198: inbox row being delivered (email): the send is linked to it in
+   * the store inbox, never duplicated.
+   */
+  crm_message_id?: number;
+  /** QUI-1198: campaign name shown as the origin of the email in the inbox. */
+  campaign_name?: string | null;
 }
 
 /**

@@ -4,6 +4,10 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { EmailService } from '../../../email/email.service';
 import { CustomerFlowSenderService } from '../../store/template-flows/customer-flow-sender.service';
 import { NotificationFlowPolicyService } from '../../store/notifications/flows/notification-flow-policy.service';
+import type {
+  EmailSendOptions,
+  OutboundEmailLogContext,
+} from '../../../email/interfaces/email.interface';
 import {
   PqrCreatedEvent,
   PqrResponseSentEvent,
@@ -20,6 +24,52 @@ import {
  * - `pqr.status_changed` → notify the requester when the ticket transitions
  *   to RESOLVED or CLOSED.
  */
+/**
+ * QUI-1198 (D13): a PQR of a store is recorded in that store's inbox; one
+ * without a store is a Vendix lead and stays out (`null`: never recorded).
+ */
+function requesterOutboundLog(
+  storeId: number | null | undefined,
+  originKey: 'pqr_received' | 'pqr_response' | 'pqr_status',
+  ticketId: number | undefined,
+): EmailSendOptions {
+  if (!storeId) return { outbound_log: null };
+  return {
+    outbound_log: {
+      store_id: storeId,
+      origin: 'notification',
+      origin_key: originKey,
+      ...(ticketId ? { business_ref: { type: 'pqr' as const, id: ticketId } } : {}),
+    },
+  };
+}
+
+/**
+ * QUI-1198 r7 H4: a response to the requester is written by a person (a
+ * comment or the resolution summary): a direct message with its author, like
+ * quotations. Without an author (an older emitter) it stays a notification.
+ */
+function responseOutboundLog(
+  storeId: number | null | undefined,
+  ticketId: number | undefined,
+  authorUserId: number | undefined,
+): EmailSendOptions {
+  const options = requesterOutboundLog(storeId, 'pqr_response', ticketId);
+  if (!options.outbound_log || !authorUserId) return options;
+  return {
+    outbound_log: { ...options.outbound_log, origin: 'direct', sent_by_user_id: authorUserId },
+  };
+}
+
+/** The inbox record of a send, in the shape a store template send takes (QUI-1198). */
+function templateOutboundLog(
+  options: EmailSendOptions,
+): Partial<Omit<OutboundEmailLogContext, 'store_id'>> | false {
+  if (!options.outbound_log) return false;
+  const { store_id: _store_id, ...rest } = options.outbound_log;
+  return rest;
+}
+
 @Injectable()
 export class PqrEmailService {
   private readonly logger = new Logger(PqrEmailService.name);
@@ -223,9 +273,13 @@ export class PqrEmailService {
     // A store template of «Acuse de recibo de PQR» that carries
     // {{pqr.ticket_number}} replaces this email (QUI-1196, D39).
     if (
-      await this.sentWithStoreTemplate(ticket.store_id, 'pqr_received', contact, {
-        ticket_number: ticket.ticket_number,
-      })
+      await this.sentWithStoreTemplate(
+        ticket.store_id,
+        'pqr_received',
+        contact,
+        { ticket_number: ticket.ticket_number },
+        requesterOutboundLog(ticket.store_id, 'pqr_received', ticket.id),
+      )
     ) {
       return;
     }
@@ -276,6 +330,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
+        requesterOutboundLog(ticket.store_id, 'pqr_received', ticket.id),
       );
     } catch (e) {
       this.logger.error(
@@ -293,16 +348,19 @@ export class PqrEmailService {
   ) {
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: { ticket_number: payload.ticket_number },
-      select: { store_id: true, organization_id: true },
+      select: { id: true, store_id: true, organization_id: true },
     });
     // A store template of «Respuesta a la PQR» that carries
     // {{pqr.ticket_number}} and {{pqr.response}} replaces this email
     // (QUI-1196, D39).
     if (
-      await this.sentWithStoreTemplate(ticket?.store_id, 'pqr_response', contact, {
-        ticket_number: payload.ticket_number,
-        response: payload.comment_content,
-      })
+      await this.sentWithStoreTemplate(
+        ticket?.store_id,
+        'pqr_response',
+        contact,
+        { ticket_number: payload.ticket_number, response: payload.comment_content },
+        responseOutboundLog(ticket?.store_id, ticket?.id, payload.author_user_id),
+      )
     ) {
       return;
     }
@@ -345,6 +403,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
+        responseOutboundLog(ticket?.store_id, ticket?.id, payload.author_user_id),
       );
     } catch (e) {
       this.logger.error(
@@ -360,7 +419,7 @@ export class PqrEmailService {
   ) {
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: { ticket_number: payload.ticket_number },
-      select: { store_id: true, organization_id: true },
+      select: { id: true, store_id: true, organization_id: true },
     });
     // Tickets of a store follow its «PQR resuelta o cerrada» flow; platform
     // tickets (no store) keep their email.
@@ -369,6 +428,9 @@ export class PqrEmailService {
         storeId: ticket.store_id,
         flow_key: 'pqr_status',
         recipient: { email: contact.email, name: contact.name },
+        outbound_log: templateOutboundLog(
+          requesterOutboundLog(ticket.store_id, 'pqr_status', ticket.id),
+        ),
       });
       if (!outcome.send_default_email) return;
     }
@@ -430,6 +492,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
+        requesterOutboundLog(ticket?.store_id, 'pqr_status', ticket?.id),
       );
     } catch (e) {
       this.logger.error(
@@ -450,6 +513,7 @@ export class PqrEmailService {
     flow_key: 'pqr_received' | 'pqr_response',
     contact: { name: string; email: string },
     pqr: { ticket_number: string; response?: string },
+    log: EmailSendOptions,
   ): Promise<boolean> {
     if (!storeId) return false;
     const outcome = await this.customerFlows.send({
@@ -457,6 +521,7 @@ export class PqrEmailService {
       flow_key,
       recipient: { email: contact.email, name: contact.name },
       context: { extra: { pqr } },
+      outbound_log: templateOutboundLog(log),
     });
     return outcome.email?.sent === true;
   }

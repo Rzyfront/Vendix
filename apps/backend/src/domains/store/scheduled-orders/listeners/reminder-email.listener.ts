@@ -37,7 +37,14 @@ export class ScheduledOrderReminderEmailListener {
     const html = `<p>${greeting}</p><p>Te recordamos ${action} <strong>${escapeHtml(event.order_number)}</strong> en ${store}: ${escapeHtml(when)}.</p><p>¡Gracias por tu compra!</p>`;
     const text = `${greeting} Te recordamos ${action} ${event.order_number} en ${event.store_name || 'la tienda'}: ${when}.`;
     try {
-      await this.email.sendEmail(event.customer_email, subject, html, text);
+      await this.email.sendEmail(event.customer_email, subject, html, text, undefined, {
+        outbound_log: {
+          store_id: event.store_id,
+          origin: 'notification',
+          origin_key: 'scheduled_order_reminder',
+          business_ref: { type: 'order', id: event.order_id },
+        },
+      });
     } catch (error) {
       this.logger.warn(`No se pudo enviar el recordatorio del pedido ${event.order_number}: ${(error as Error).message}`);
     }

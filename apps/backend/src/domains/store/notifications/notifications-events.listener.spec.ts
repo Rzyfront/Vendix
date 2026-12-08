@@ -1074,3 +1074,67 @@ describe('NotificationsEventsListener.handleOrderAwaitingCarrier', () => {
     expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
   });
 });
+
+describe('NotificationsEventsListener — pago rechazado (QUI-1197)', () => {
+  const build = (order: unknown) => {
+    const notificationsService = { sendToUser: jest.fn().mockResolvedValue({}) } as any;
+    const globalPrisma = { orders: { findFirst: jest.fn().mockResolvedValue(order) } } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      globalPrisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+    return { listener, notificationsService, globalPrisma };
+  };
+
+  const event = {
+    store_id: 10,
+    organization_id: 1,
+    order_id: 55,
+    order_number: 'ORD-77',
+    payment_id: 9,
+    amount: 59500,
+    reason: 'Monto no coincide',
+  };
+
+  it('avisa al cliente de la orden con el motivo y la ruta del pedido', async () => {
+    const { listener, notificationsService, globalPrisma } = build({ customer_id: 42 });
+
+    await listener.handlePaymentRejected(event);
+
+    expect(globalPrisma.orders.findFirst).toHaveBeenCalledWith({
+      where: { id: 55, store_id: 10 },
+      select: { customer_id: true },
+    });
+    expect(notificationsService.sendToUser).toHaveBeenCalledWith(
+      10,
+      42,
+      'payment_rejected',
+      'No pudimos confirmar tu pago',
+      'Revisamos el comprobante de tu pedido #ORD-77 y no pudimos confirmarlo. Motivo: Monto no coincide. Puedes subir un nuevo comprobante desde tu pedido.',
+      expect.objectContaining({
+        order_id: 55,
+        payment_id: 9,
+        reason: 'Monto no coincide',
+        audience: 'customer',
+        route: '/account/orders/55',
+      }),
+    );
+  });
+
+  it('orden sin cliente: no notifica', async () => {
+    const { listener, notificationsService } = build({ customer_id: null });
+    await listener.handlePaymentRejected(event);
+    expect(notificationsService.sendToUser).not.toHaveBeenCalled();
+  });
+
+  it('un fallo al notificar no rompe el flujo del personal', async () => {
+    const { listener, notificationsService } = build({ customer_id: 42 });
+    notificationsService.sendToUser.mockRejectedValue(new Error('push caído'));
+    await expect(listener.handlePaymentRejected(event)).resolves.toBeUndefined();
+  });
+});

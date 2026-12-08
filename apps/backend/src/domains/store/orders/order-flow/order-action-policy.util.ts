@@ -80,6 +80,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   /** Resolved by the caller (async `kitchen_ticket_items` lookup) — mirrors
    * `OrderFlowService.hasPendingKitchenItems`. */
   hasPendingKitchen?: boolean;
+  /** Resolved by the caller (`hasLiveDepositAdvance`) — the order holds a deposit advance not yet recognized;
+   * refunding it from Órdenes would return the money twice (mirrors `RefundFlowService.previewRefund`). */
+  hasLiveDepositAdvance?: boolean;
 }
 
 /** Roles are free-form strings from `RequestContextService.getRoles()` /
@@ -233,8 +236,14 @@ export function canCancelPaymentAsRole(
 export const REFUNDABLE_ORDER_STATES: ReadonlyArray<string> = ['delivered', 'finished'];
 const REFUNDABLE_STATES = new Set(REFUNDABLE_ORDER_STATES);
 
+/** Same text as the refund preview/creation guard (`LIVE_ADVANCE_REFUND_MESSAGE` in refund-flow.service.ts). */
+export const LIVE_DEPOSIT_ADVANCE_REFUND_REASON =
+  'La orden tiene el anticipo de una reserva o de una atención: devuélvelo desde la reserva (Agenda) o desde la atención (Estaciones) para no devolverlo dos veces.';
+
 export function canRefund(order: OrderActionSnapshot): OrderActionResult {
-  return { enabled: REFUNDABLE_STATES.has(order.state) };
+  if (!REFUNDABLE_STATES.has(order.state)) return { enabled: false };
+  if (order.hasLiveDepositAdvance) return { enabled: false, reason: LIVE_DEPOSIT_ADVANCE_REFUND_REASON };
+  return { enabled: true };
 }
 
 /** `cancel` — thin re-export of `getOrderCancellationPolicy` so callers have

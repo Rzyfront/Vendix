@@ -1276,6 +1276,20 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
   customer(
+    'payment_rejected_in_app',
+    'customer_orders',
+    'Comprobante de pago rechazado en la cuenta del cliente',
+    'Cuando la tienda no puede confirmar el comprobante de pago de un pedido, un aviso en la campana de la cuenta del cliente con el motivo, para que suba otro.',
+    {
+      keywords: ['pago', 'comprobante', 'rechazado', 'transferencia', 'pedido', 'campana', 'cuenta'],
+      // QUI-1197 already sends it before the flows ship: it starts on (§7.1).
+      // Only the customer gets this type, so it is the base flow of the type.
+      match: [{ type: 'payment_rejected' }],
+      channels: { in_app: true },
+      variable_groups: ORDER_VARS,
+    },
+  ),
+  customer(
     'invoice_delivery',
     'customer_orders',
     'Entrega de la factura electrónica',

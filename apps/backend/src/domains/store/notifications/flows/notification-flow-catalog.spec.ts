@@ -78,6 +78,7 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/organization/users/users.service.ts': 'account verification and invitation, not a notice',
   'domains/store/customers/crm/campaigns/crm-campaign-email.service.ts': 'marketing campaign the store sends by hand',
   'domains/store/customers/crm/campaigns/crm-campaigns.controller.ts': 'marketing campaign test the store sends by hand',
+  'domains/store/customers/crm/conversations/crm-emails.service.ts': 'inbox resend of an email the store already sent, by hand (QUI-1198)',
   'domains/store/documents/signatures/signature-delivery.service.ts': 'signature link the store sends by hand',
   'domains/store/invoicing/delivery/invoice-delivery.service.ts': 'fiscal document delivery (DIAN), not a notice',
   'domains/store/membership-access/membership-access.service.ts': 'membership_access_credentials is a locked mandatory flow',
@@ -256,7 +257,7 @@ describe('notification flow catalog', () => {
     it('reads the enum from the schema', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
-      expect(enumTypes.length).toBe(110);
+      expect(enumTypes.length).toBe(111);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -412,12 +413,13 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 109 staff flows and 51 customer flows', () => {
+    it('keeps the inventory size of the plan: 109 staff flows and 52 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1) and the 3 live signals (S8.3);
-      // 31 customer flows plus the 20 messages of the ticket minimum (S8.2).
+      // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
+      // and the rejected payment receipt QUI-1197 already sends.
       expect(adminFlows).toHaveLength(109);
-      expect(customerFlows).toHaveLength(51);
+      expect(customerFlows).toHaveLength(52);
     });
   });
 
@@ -684,6 +686,8 @@ describe('notification flow catalog', () => {
       'account_welcome', 'account_email_verification', 'account_password_reset', 'customer_updated',
       'order_created', 'order_paid', 'order_shipped', 'order_delivered', 'order_cancelled',
       'order_refunded', 'order_status_in_app', 'payment_received_in_app', 'invoice_delivery',
+      // QUI-1197 (develop) sends it before the flows ship.
+      'payment_rejected_in_app',
       'customer_scheduled_order_reminder', 'customer_credit_installment_reminder', 'service_reminder',
       'booking_reschedule_approved', 'booking_reschedule_rejected', 'booking_reschedule_cancelled',
       'service_session_link', 'lodging_booking_confirmation', 'lodging_receipt_rejected',
@@ -921,6 +925,7 @@ describe('notification flow catalog', () => {
     it('resolves an emission by exact variant, otherwise by its base flow', () => {
       expect(findNotificationFlowByEmission('payment_received', 'late_payment')?.key).toBe('payment_late');
       expect(findNotificationFlowByEmission('payment_received', 'customer')?.key).toBe('payment_received_in_app');
+      expect(findNotificationFlowByEmission('payment_rejected', 'customer')?.key).toBe('payment_rejected_in_app');
       expect(findNotificationFlowByEmission('payment_received')?.key).toBe('payment_received');
       expect(findNotificationFlowByEmission('workflow_task', 'notify_step')?.key).toBe('workflow_step_notice');
       expect(findNotificationFlowByEmission('weekly_report', 'accounting_entry_failures')?.key).toBe(

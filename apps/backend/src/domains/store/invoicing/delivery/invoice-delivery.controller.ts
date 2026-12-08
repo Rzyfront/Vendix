@@ -42,7 +42,9 @@ export class InvoiceDeliveryController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: DeliverInvoiceDto,
   ) {
-    const result = await this.invoice_delivery_service.deliver(id, dto);
+    const result = await this.invoice_delivery_service.deliver(id, dto, {
+      sent_by_staff: true,
+    });
     return this.response_service.success(
       result,
       `Factura reenviada a ${result.recipient}`,

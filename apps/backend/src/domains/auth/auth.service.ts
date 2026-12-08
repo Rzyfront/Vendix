@@ -1410,6 +1410,13 @@ export class AuthService {
             storeName,
             organizationName,
             organizationSlug,
+            // QUI-1198: welcome of a store customer → recorded in the inbox.
+            outbound_log: {
+              store_id,
+              origin: 'notification',
+              origin_key: 'account_welcome',
+              customer_id: userWithRoles.id,
+            },
           },
         );
       }
@@ -3106,6 +3113,7 @@ export class AuthService {
       user,
       token,
       'forgotPassword',
+      this.panelResetOutboundLog(user.id, storeId),
     );
 
     // Registrar auditoría de solicitud de recuperación. QUI-943: la petición
@@ -3233,6 +3241,40 @@ export class AuthService {
     const lookup = await this.findUserAccountsByEmail(email);
     if (lookup.matchType !== 'single_account' || !lookup.user) return null;
     return { user: lookup.user, storeId: lookup.user.main_store_id ?? null };
+  }
+
+  /**
+   * QUI-1198 r8 H4: the panel recovery also answers a store customer who
+   * types the email there. An account whose every role is `customer`, with a
+   * store (the V-link's or its main one), is recorded in that store's inbox
+   * without the token, like `forgotPasswordCustomer`. The role lookup runs in
+   * the recorder after the send (`exclude_recipient`): staff, platform
+   * accounts or a failed lookup record nothing, and the send is the same.
+   */
+  private panelResetOutboundLog(
+    userId: number,
+    storeId: number | null,
+  ): PasswordResetEmailOptions | undefined {
+    if (!storeId) return undefined;
+    return {
+      outbound_log: {
+        store_id: storeId,
+        origin: 'notification',
+        origin_key: 'account_password_reset',
+        customer_id: userId,
+        protected_content: true,
+        exclude_recipient: async () => {
+          const roles = await this.prismaService.user_roles.findMany({
+            where: { user_id: userId },
+            select: { roles: { select: { name: true } } },
+          });
+          const onlyCustomer =
+            roles.length > 0 &&
+            roles.every((role) => role.roles?.name === 'customer');
+          return !onlyCustomer;
+        },
+      },
+    };
   }
 
   /**
@@ -3387,6 +3429,13 @@ export class AuthService {
     // Con plantilla de la tienda para «Recuperación de contraseña» que use
     // {{account.reset_url}} sale esa plantilla; si no, el correo de siempre
     // (QUI-1196, D39).
+    // QUI-1198: store customer → recorded in the inbox, without the token.
+    const template_log = {
+      origin: 'notification' as const,
+      origin_key: 'account_password_reset',
+      customer_id: user.id,
+      protected_content: true,
+    };
     const templated = await this.customerFlows.send({
       storeId: store_id,
       flow_key: 'account_password_reset',
@@ -3395,6 +3444,7 @@ export class AuthService {
         customer_id: user.id,
         extra: { account: { reset_url: resetUrl } },
       },
+      outbound_log: template_log,
     });
     const delivery: { sent: boolean; failureReason?: string } = templated
       ?.email?.sent
@@ -3403,7 +3453,12 @@ export class AuthService {
           user,
           token,
           'forgotPasswordCustomer',
-          { resetUrl, branding, storeName: store.name },
+          {
+            resetUrl,
+            branding,
+            storeName: store.name,
+            outbound_log: { store_id, ...template_log },
+          },
         );
 
     // 8. Registrar auditoría de solicitud de recuperación

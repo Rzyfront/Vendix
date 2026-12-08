@@ -83,6 +83,15 @@ export class CustomerEmailListener {
         subject,
         html,
         text,
+        undefined,
+        {
+          outbound_log: {
+            store_id: payload.store_id,
+            origin: 'notification',
+            origin_key: 'customer_updated',
+            customer_id: payload.customer_id,
+          },
+        },
       );
 
       if (!result.success) {

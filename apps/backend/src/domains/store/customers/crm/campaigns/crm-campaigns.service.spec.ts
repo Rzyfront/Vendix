@@ -738,6 +738,7 @@ describe('CrmCampaignsService', () => {
       delivered: 7,
       read: 4,
       failed: 1,
+      bounced: 0,
       opted_out: 1,
       failed_by_reason: { OPTED_OUT: 1 },
     });
@@ -745,6 +746,29 @@ describe('CrmCampaignsService', () => {
       where: { user_id: { in: [1, 2] }, sms_consent: 'opted_out', consent_updated_at: { gte: started } },
     });
   });
+  it('QUI-1198 r5 H1 · bounced messages count as failed, show on their own and in the failure reasons', async () => {
+    const { service, prisma } = setup({ campaign: draft({ status: 'sent', started_at: null }) });
+    prisma.crm_messages.groupBy
+      .mockResolvedValueOnce([
+        { status: 'delivered', _count: { _all: 5 } },
+        { status: 'bounced', _count: { _all: 2 } },
+        { status: 'failed', _count: { _all: 1 } },
+      ])
+      .mockResolvedValueOnce([
+        { error_code: 'bounce_no_email', _count: { _all: 2 } },
+        { error_code: 'OPTED_OUT', _count: { _all: 1 } },
+      ]);
+
+    const result = await asStore(() => service.get(30));
+
+    expect(result.metrics).toEqual(
+      expect.objectContaining({ sent: 5, delivered: 5, failed: 3, bounced: 2, failed_by_reason: { bounce_no_email: 2, OPTED_OUT: 1 } }),
+    );
+    expect(prisma.crm_messages.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({ by: ['error_code'], where: { campaign_id: 30, status: { in: ['failed', 'bounced'] } } }),
+    );
+  });
+
   describe('prepared campaigns and launches (QUI-1133)', () => {
     const prepared = (overrides: Record<string, unknown> = {}) =>
       draft({ id: 50, is_prepared: true, segment_id: null, segment_ids: [], segment: null, ...overrides });

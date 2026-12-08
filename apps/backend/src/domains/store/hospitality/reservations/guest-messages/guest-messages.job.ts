@@ -6,6 +6,8 @@ import { StoreContextRunner } from '@common/context/store-context-runner.service
 import { RequestContextService } from '@common/context/request-context.service';
 import { localDateString, resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { EmailService } from '../../../../../email/email.service';
+import type { OutboundEmailLogContext } from '../../../../../email/interfaces/email.interface';
+import { OutboundEmailContext } from '../../../../../email/outbound-log/outbound-email-context';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { LodgingPrecheckinService } from '../precheckin/precheckin.service';
 import { LodgingStayReviewService } from '../stay-review/stay-review.service';
@@ -315,7 +317,21 @@ export class LodgingGuestMessagesJob {
       // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
       // The check-in and review links go as `{{stay.precheckin_url}}` and
       // `{{stay.review_url}}`.
-      const outcome = await this.customerFlows.send({
+      // r6 H3: the desk's «Enviar pre-check-in» is a direct message of that
+      // advisor (like the manual service reminder, D15), not an automatic
+      // notification: it refines the template context and the fixed email.
+      const sentBy = manual ? RequestContextService.getUserId() : undefined;
+      const outboundLog: OutboundEmailLogContext = {
+        store_id,
+        origin: manual ? 'direct' : 'notification',
+        origin_key: `lodging_guest_${key}`,
+        ...(reservation.customer_id ? { customer_id: reservation.customer_id } : {}),
+        ...(sentBy ? { sent_by_user_id: sentBy } : {}),
+        // r8 H2: the check-in and rating links carry the guest token; anyone
+        // with inbox access could use them, so the body is not stored.
+        ...(precheckin_url || review_url ? { protected_content: true } : {}),
+      };
+      const outcome = await OutboundEmailContext.run(outboundLog, () => this.customerFlows.send({
         storeId: store_id,
         flow_key: `lodging_guest_${key}`,
         recipient: { customer_id: reservation.customer_id, email: to },
@@ -336,7 +352,7 @@ export class LodgingGuestMessagesJob {
         required_tokens: manual && key === 'pre_arrival' ? ['stay.precheckin_url'] : undefined,
         // The desk's explicit send goes out even with the automatic reminder off.
         manual,
-      });
+      }));
       // QUI-1196: template sent → 1; flow or email off → 0 and the log stays, so
       // the cron does not retry it.
       if (outcome && !outcome.send_default_email) return outcome.email?.sent ? 1 : 0;
@@ -355,7 +371,9 @@ export class LodgingGuestMessagesJob {
         review_url,
         rnt_number: settings.rnt_number,
       });
-      const result = await this.email.sendEmail(to, message.subject, message.html, message.text);
+      const result = await this.email.sendEmail(to, message.subject, message.html, message.text, undefined, {
+        outbound_log: outboundLog,
+      });
       if (result.success) return 1;
       this.logger.error(`Guest ${key} email for reservation ${reservation.id} not sent: ${result.error}`);
     } catch (err: unknown) {

@@ -256,6 +256,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         orders_sales: true,
         orders_purchase_orders: true,
         orders_quotations: true,
+        payments: true,
         orders_layaway: true,
         orders_reservations: true,
         orders_service_stations: true,
@@ -588,6 +589,12 @@ export function getDefaultStoreSettings(): StoreSettings {
     product_options: {
       enabled: false,
       allow_online: true,
+    },
+
+    // Bandeja (QUI-1198 P6): las respuestas de correo siguen llegando al correo
+    // de la tienda hasta que ella active la recepción en la Bandeja.
+    crm: {
+      email_replies_to_inbox: false,
     },
 
     // Recordatorios de cuotas a crédito - apagados por defecto. Al activarlos

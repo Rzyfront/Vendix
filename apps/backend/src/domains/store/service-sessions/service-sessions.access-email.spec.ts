@@ -70,6 +70,8 @@ describe('ServiceSessionsService — access email with the store template (QUI-1
       flow_key: 'service_session_link',
       recipient: { email: 'ana@shop.co' },
       context: { extra: { service_session: { url: URL_SENT } } },
+      // QUI-1198: recorded in the inbox without the private link.
+      outbound_log: { origin: 'notification', origin_key: 'service_session_link', protected_content: true },
     });
     expect(email.sendEmail).not.toHaveBeenCalled();
     expect(finalUpdate()).toMatchObject({

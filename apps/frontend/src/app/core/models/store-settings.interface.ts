@@ -71,6 +71,8 @@ export interface StoreSettings {
   product_options?: ProductOptionsSettings;
   /** Recordatorios de cuotas de venta a crédito. Ausente = apagado. */
   credit_reminders?: CreditRemindersSettings;
+  /** Bandeja de clientes (QUI-1198). Ausente = respuestas al correo de la tienda. */
+  crm?: CrmSettings;
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
   home_panel?: HomePanelSettings;
   /**
@@ -368,6 +370,12 @@ export interface CreditReminderRule {
   enabled: boolean;
   notify_staff: boolean;
   notify_customer: boolean;
+}
+
+/** Mirrors backend `store_settings.settings.crm` (QUI-1198). */
+export interface CrmSettings {
+  /** Customers' email replies land in the inbox instead of the store's mailbox. */
+  email_replies_to_inbox: boolean;
 }
 
 /** Mirrors backend `store_settings.settings.credit_reminders`. */

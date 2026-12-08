@@ -318,4 +318,17 @@ describe('D — cancelar el PAGO no lo bloquea el stock comprometido (regla del 
       payments: [payment('succeeded', 'DIRECT', 'cash')],
     })).can_cancel_payment).toBe(false);
   });
+
+  describe('anticipo de reserva/atención (QUI-1194)', () => {
+    const cash = { processing_mode: 'DIRECT', type: 'cash' };
+    it.each(['SVC-12-ADVANCE-1', 'RSV-3-ADVANCE-2'])('%s con método directo cuenta como no directo (nunca se reversa desde Órdenes)', (transaction_id) => {
+      const pay = { state: 'succeeded', transaction_id, store_payment_method: { system_payment_method: cash } };
+      expect(hasNonDirectSettledPayment([pay])).toBe(true);
+      expect(getCancellationBlocker(snapshot({ payments: [pay] }))).toBe(PAYMENT_BLOCKER);
+    });
+    it('un pago directo común y un anticipo anulado no cambian', () => {
+      expect(hasNonDirectSettledPayment([{ state: 'succeeded', transaction_id: 'PAY-1', store_payment_method: { system_payment_method: cash } }])).toBe(false);
+      expect(hasNonDirectSettledPayment([{ state: 'cancelled', transaction_id: 'SVC-12-ADVANCE-1', store_payment_method: { system_payment_method: cash } }])).toBe(false);
+    });
+  });
 });

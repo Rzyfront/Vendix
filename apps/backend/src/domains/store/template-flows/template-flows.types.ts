@@ -10,6 +10,7 @@ import type {
   template_channel_enum,
 } from '@prisma/client';
 import type { EmailTemplateData } from '../../../email/services/email-template-variables';
+import type { OutboundEmailLogContext } from '../../../email/interfaces/email.interface';
 
 export type TemplateAssignmentScope = template_assignment_scope_enum;
 export type TemplateChannel = template_channel_enum;
@@ -99,6 +100,12 @@ export interface TemplateDispatchRequest {
    * template needs the explicit opt-in of that number.
    */
   test?: boolean;
+  /**
+   * QUI-1198: overrides of the inbox record of an email send (a flow node
+   * sets `origin: 'flow'` and the flow name). The store is always `storeId`.
+   * `false`: internal email (store staff), not recorded.
+   */
+  outbound_log?: Partial<Omit<OutboundEmailLogContext, 'store_id'>> | false;
 }
 
 export interface TemplateDispatchResult {

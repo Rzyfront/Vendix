@@ -1,6 +1,7 @@
 jest.mock('../../../email/email.service', () => ({ EmailService: class {} }));
 
 import { PqrEmailService } from './pqr-email.service';
+import type { PqrCreatedEvent } from './pqr.service';
 
 /**
  * QUI-1196 · «PQR resuelta o cerrada» is a customer flow the store can switch
@@ -67,6 +68,7 @@ describe('PqrEmailService — PQR resuelta o cerrada (QUI-1196)', () => {
       storeId: 7,
       flow_key: 'pqr_status',
       recipient: { email: 'ana@shop.co', name: 'Ana Ruiz' },
+      outbound_log: { origin: 'notification', origin_key: 'pqr_status' },
     });
     expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
   });
@@ -125,6 +127,12 @@ describe('PqrEmailService — acuse y respuesta con plantilla de la tienda (QUI-
       flow_key: 'pqr_received',
       recipient: { email: 'ana@shop.co', name: 'Ana Ruiz' },
       context: { extra: { pqr: { ticket_number: 'PQR-1' } } },
+      // QUI-1198: the template email is recorded in the store inbox like the default one.
+      outbound_log: {
+        origin: 'notification',
+        origin_key: 'pqr_received',
+        business_ref: { type: 'pqr', id: 1 },
+      },
     });
     expect(toRequester(emailService)).toHaveLength(0);
     expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
@@ -158,6 +166,7 @@ describe('PqrEmailService — acuse y respuesta con plantilla de la tienda (QUI-
       context: {
         extra: { pqr: { ticket_number: 'PQR-1', response: 'Ya hicimos el reembolso.' } },
       },
+      outbound_log: { origin: 'notification', origin_key: 'pqr_response' },
     });
     expect(emailService.sendEmail).not.toHaveBeenCalled();
   });
@@ -194,5 +203,154 @@ describe('PqrEmailService — «Nueva PQR» al correo de la tienda', () => {
     await service.handlePqrCreated({ ...created, ticket: { ...created.ticket, store_id: null } } as never);
     expect(flowPolicy.resolveFlow).not.toHaveBeenCalled();
     expect(toStore(emailService)).toHaveLength(1);
+  });
+});
+
+// QUI-1198: inbox record of the default PQR emails.
+describe('PqrEmailService — bandeja (QUI-1198)', () => {
+  function build(ticketStoreId: number | null) {
+    const email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
+    const prisma = {
+      stores: {
+        findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Uno', organization_id: 3 }),
+      },
+      users: { findFirst: jest.fn().mockResolvedValue({ email: 'dueno@tienda.co' }) },
+      organizations: { findUnique: jest.fn().mockResolvedValue({ email: 'org@tienda.co' }) },
+      support_tickets: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 31,
+          store_id: ticketStoreId,
+          organization_id: 3,
+          requester_email: 'ana@correo.co',
+          requester_first_name: 'Ana',
+          requester_last_name: null,
+        }),
+      },
+    };
+    // QUI-1196: no store template, every flow on: the default emails go out.
+    const customerFlows = {
+      send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }),
+    };
+    const flowPolicy = { resolveFlow: jest.fn().mockResolvedValue({ enabled: true, email_enabled: true }) };
+    return {
+      service: new PqrEmailService(
+        email as never,
+        prisma as never,
+        customerFlows as never,
+        flowPolicy as never,
+      ),
+      email,
+    };
+  }
+
+  const created = (storeId: number | null): PqrCreatedEvent => ({
+    ticket: {
+      id: 31,
+      ticket_number: 'PQR-31',
+      title: 'Cobro doble',
+      description: 'Me cobraron dos veces',
+      category: 'billing',
+      organization_id: 3,
+      store_id: storeId,
+    },
+    contact: { name: 'Ana', email: 'ana@correo.co', pqr_type: 'CLAIM' },
+    ip: '1.1.1.1',
+  });
+
+  /** The email sent to the requester (the admin notice goes elsewhere). */
+  const requesterCall = (email: { sendEmail: jest.Mock }) =>
+    email.sendEmail.mock.calls.find(([to]) => to === 'ana@correo.co');
+
+  describe('PqrEmailService inbox record (QUI-1198)', () => {
+    it('records the acknowledgement of a store PQR in that store inbox', async () => {
+      const { service, email } = build(7);
+      await service.handlePqrCreated(created(7));
+      expect(requesterCall(email)?.[5]).toEqual({
+        outbound_log: {
+          store_id: 7,
+          origin: 'notification',
+          origin_key: 'pqr_received',
+          business_ref: { type: 'pqr', id: 31 },
+        },
+      });
+    });
+
+    it('never records the admin notice', async () => {
+      const { service, email } = build(7);
+      await service.handlePqrCreated(created(7));
+      const admin = email.sendEmail.mock.calls.find(([to]) => to !== 'ana@correo.co');
+      expect(admin).toBeDefined();
+      expect(admin?.[5]).toBeUndefined();
+    });
+
+    it('a PQR without a store is a Vendix lead: marked internal, never recorded', async () => {
+      const { service, email } = build(null);
+      await service.handlePqrCreated(created(null));
+      expect(requesterCall(email)?.[5]).toEqual({ outbound_log: null });
+    });
+
+    it('records the response and the final status with their keys', async () => {
+      const { service, email } = build(7);
+      await service.handlePqrResponseSent({
+        ticket_id: 31,
+        ticket_number: 'PQR-31',
+        description: '',
+        comment_content: 'Ya lo revisamos',
+        author_name: 'Equipo',
+        requester_email: 'ana@correo.co',
+        requester_name: 'Ana',
+      });
+      await service.handlePqrStatusChanged({
+        ticket_id: 31,
+        ticket_number: 'PQR-31',
+        description: '',
+        old_status: 'OPEN' as never,
+        new_status: 'RESOLVED' as never,
+      });
+      const keys = email.sendEmail.mock.calls.map((call) => call[5]?.outbound_log?.origin_key);
+      expect(keys).toEqual(['pqr_response', 'pqr_status']);
+      expect(email.sendEmail.mock.calls[1][5].outbound_log).toMatchObject({
+        store_id: 7,
+        business_ref: { type: 'pqr', id: 31 },
+      });
+    });
+
+    it('r7 H4: a response written by a person is a direct message with its author, never «Automático»', async () => {
+      const { service, email } = build(7);
+      await service.handlePqrResponseSent({
+        ticket_id: 31,
+        ticket_number: 'PQR-31',
+        description: '',
+        comment_content: 'Ya lo revisamos',
+        author_name: 'Laura Asesora',
+        author_user_id: 15,
+        requester_email: 'ana@correo.co',
+        requester_name: 'Ana',
+      });
+      expect(email.sendEmail.mock.calls[0][5]).toEqual({
+        outbound_log: {
+          store_id: 7,
+          origin: 'direct',
+          origin_key: 'pqr_response',
+          sent_by_user_id: 15,
+          business_ref: { type: 'pqr', id: 31 },
+        },
+      });
+    });
+
+    it('r7 H4: the response of a PQR without a store is still never recorded', async () => {
+      const { service, email } = build(null);
+      await service.handlePqrResponseSent({
+        ticket_id: 31,
+        ticket_number: 'PQR-31',
+        description: '',
+        comment_content: 'Ya lo revisamos',
+        author_name: 'Equipo Vendix',
+        author_user_id: 1,
+        requester_email: 'ana@correo.co',
+        requester_name: 'Ana',
+      });
+      expect(email.sendEmail.mock.calls[0][5]).toEqual({ outbound_log: null });
+    });
   });
 });
