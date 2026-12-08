@@ -30,7 +30,9 @@ import {
   initials,
   listTimeLabel,
   personName,
+  dateFilterValues,
   toAdvancedFilters,
+  withStoreDateFilter,
 } from '../crm-inbox.utils';
 
 export type { InboxFilter };
@@ -273,6 +275,8 @@ export class ConversationListComponent {
   readonly filter = model<InboxFilter>('all');
   /** Channel, origin, delivery and date filters (QUI-1198). */
   readonly advanced = input<InboxAdvancedFilters>({});
+  /** Store timezone: «Hoy» and «Este mes» of the date filter are store days (r9 H11). */
+  readonly timezone = input<string | null>(null);
   readonly advancedChange = output<InboxAdvancedFilters>();
 
   readonly selected = output<number>();
@@ -288,8 +292,9 @@ export class ConversationListComponent {
    */
   protected readonly advancedFilters = computed<FilterConfig[]>(() => {
     const channel = this.advanced().channel;
-    if (!channel || channel === 'email') return ADVANCED_FILTERS;
-    return ADVANCED_FILTERS.map((config) =>
+    const configs = withStoreDateFilter(ADVANCED_FILTERS, this.timezone());
+    if (!channel || channel === 'email') return configs;
+    return configs.map((config) =>
       config.key === 'channel'
         ? config
         : { ...config, disabled: true, helpText: 'Solo correos: elige el canal Correo para usarlo.' },
@@ -303,8 +308,7 @@ export class ConversationListComponent {
       channel: a.channel ?? null,
       origin: a.origin ?? null,
       message_status: a.message_status ?? null,
-      date_from: a.date_from ?? null,
-      date_to: a.date_to ?? null,
+      ...dateFilterValues(a),
     };
   });
   protected readonly activeAdvanced = computed(() =>

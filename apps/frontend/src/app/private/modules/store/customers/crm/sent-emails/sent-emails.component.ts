@@ -61,8 +61,10 @@ import {
   emailTemplateLabel,
   parseCustomerParam,
   personName,
+  dateFilterValues,
   sentEmailsQuery,
   toSentEmailFilters,
+  withStoreDateFilter,
 } from '../inbox/crm-inbox.utils';
 import { EmailDetailModalComponent } from '../inbox/components/email-detail-modal.component';
 import { CrmAutomaticBadgeComponent } from '../shared/crm-automatic-badge.component';
@@ -167,13 +169,15 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
         [smallText]="statsError() ? statsErrorText : openedHint()"
         iconName="eye"
         [loading]="statsLoading()"
-        [clickable]="true"
-        role="button"
-        tabindex="0"
-        aria-label="Ver los correos abiertos de campañas"
-        (click)="setStatus('read')"
-        (keydown.enter)="setStatus('read')"
-        (keydown.space)="$event.preventDefault(); setStatus('read')"
+        [clickable]="openedMeasured()"
+        [attr.role]="openedMeasured() ? 'button' : null"
+        [attr.tabindex]="openedMeasured() ? 0 : null"
+        [attr.aria-label]="openedMeasured() ? 'Ver los correos abiertos de campañas' : null"
+        [attr.aria-disabled]="openedMeasured() ? null : 'true'"
+        data-testid="sent-emails-opened-card"
+        (click)="showOpened()"
+        (keydown.enter)="showOpened()"
+        (keydown.space)="$event.preventDefault(); showOpened()"
       ></app-stats>
     </div>
     @if (statsError()) {
@@ -217,7 +221,7 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
               title="Filtrar correos"
               triggerLabel="Filtros"
               triggerIcon="filter"
-              [filters]="filterConfigs"
+              [filters]="filterConfigs()"
               [filterValues]="filterValues()"
               [panelFit]="true"
               (filterChange)="filters.set(toFilters($event))"
@@ -358,7 +362,9 @@ export class SentEmailsComponent {
   private readonly customers = inject(CustomersService);
 
   protected readonly tabs = INBOX_TABS;
-  protected readonly filterConfigs = SENT_EMAILS_FILTERS;
+  protected readonly filterConfigs = computed(() =>
+    withStoreDateFilter(SENT_EMAILS_FILTERS, this.settings.timezone() ?? null),
+  );
   protected readonly toFilters = toSentEmailFilters;
   protected readonly pageSize = SENT_EMAILS_PAGE_SIZE;
 
@@ -403,6 +409,14 @@ export class SentEmailsComponent {
       this.auth.hasPermission('store:crm_inbox:manage') || this.auth.isOwner(),
   );
   protected readonly openedHint = computed(() => sentEmailsOpenedHint(this.filters().origin));
+  /**
+   * r9 N6: opens are only measured for campaigns. With another origin the
+   * card is informative only: clicking it would leave an empty list.
+   */
+  protected readonly openedMeasured = computed(() => {
+    const origin = this.filters().origin;
+    return !origin || origin === 'campaign';
+  });
   protected readonly activeFilters = computed(() =>
     countSentEmailFilters(this.filters()),
   );
@@ -417,8 +431,7 @@ export class SentEmailsComponent {
     return {
       origin: f.origin ?? null,
       status: f.status ?? null,
-      date_from: f.date_from ?? null,
-      date_to: f.date_to ?? null,
+      ...dateFilterValues(f),
     };
   });
   private readonly query = computed(() =>
@@ -515,6 +528,17 @@ export class SentEmailsComponent {
   ];
 
   constructor() {
+    // r9 H12: «Ver todos (N)» of the customer profile shows those N emails,
+    // not N minus the filters remembered from an earlier visit. Entering with
+    // a customer (or switching to another) starts from clean filters.
+    if (this.customerId() !== null) this.resetFiltersForCustomer();
+    let lastCustomer = this.customerId();
+    effect(() => {
+      const id = this.customerId();
+      if (id === lastCustomer) return;
+      lastCustomer = id;
+      if (id !== null) untracked(() => this.resetFiltersForCustomer());
+    });
     // Filters, search and the customer restart from the first page.
     effect(() => {
       this.query();
@@ -549,6 +573,10 @@ export class SentEmailsComponent {
     if (id === 'refresh') this.refresh();
   }
 
+  protected showOpened(): void {
+    if (this.openedMeasured()) this.setStatus('read');
+  }
+
   protected setStatus(status: SentEmailsFilters['status']): void {
     this.filters.update((current) => ({ ...current, status }));
   }
@@ -560,6 +588,11 @@ export class SentEmailsComponent {
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });
+  }
+
+  private resetFiltersForCustomer(): void {
+    this.filters.set({});
+    this.search.set('');
   }
 
   protected clearAll(): void {

@@ -215,6 +215,14 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
                       <span class="block truncate text-sm font-semibold text-text-primary">
                         {{ file.filename }}
                       </span>
+                      @if (file.description) {
+                        <span
+                          class="block text-xs text-text-secondary"
+                          data-testid="email-attachment-description"
+                        >
+                          {{ file.description }}
+                        </span>
+                      }
                       <span class="text-xs text-text-secondary">
                         {{ file.available ? size(file) : 'No disponible' }}
                       </span>

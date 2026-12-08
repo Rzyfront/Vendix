@@ -2,7 +2,10 @@ import type {
   BadgeVariant,
   StickyHeaderTab,
 } from '../../../../../../shared/components';
-import type { FilterValues } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import type {
+  FilterConfig,
+  FilterValues,
+} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CrmChannel,
   CrmConversation,
@@ -15,6 +18,7 @@ import {
   CrmMessage,
   CrmMessageStatus,
   CrmPerson,
+  DateFilterPreset,
   InboxAdvancedFilters,
   InboxFilter,
   SentEmailsFilters,
@@ -82,7 +86,7 @@ export const EMAIL_STATUS_META: Record<
 
 /** Classes of the status chip by tone (theme tokens only). */
 export const EMAIL_STATUS_TONE_CLASS: Record<EmailStatusTone, string> = {
-  neutral: 'border-[var(--color-border)] text-[var(--color-text-secondary)]',
+  neutral: 'border-border text-text-secondary',
   info: 'border-primary/25 text-primary',
   success: 'border-success/25 text-success',
   error: 'border-error/25 text-error',
@@ -403,6 +407,8 @@ export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
   const [from, to] = orderDays(day(values['date_from']), day(values['date_to']));
   if (from) filters.date_from = from;
   if (to) filters.date_to = to;
+  const preset = datePreset(values['date_preset']);
+  if (preset && (from || to)) filters.date_preset = preset;
   // r8 H7: another channel wins over the email filters (they are disabled
   // in the dropdown then) instead of being switched to email behind the
   // user's back. Without a channel, an email filter pins it to email and the
@@ -412,10 +418,60 @@ export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
     delete filters.message_status;
     delete filters.date_from;
     delete filters.date_to;
+    delete filters.date_preset;
   } else if (hasEmailFilters(filters)) {
     filters.channel = 'email';
   }
   return filters;
+}
+
+const DATE_PRESETS: readonly DateFilterPreset[] = [
+  'today',
+  'yesterday',
+  'day',
+  'thisWeek',
+  'lastWeek',
+  'thisMonth',
+  'lastMonth',
+  'thisYear',
+  'lastYear',
+  'custom',
+];
+
+/** Preset of the date filter (r9 H10); unknown values are dropped. */
+function datePreset(value: string | string[] | null | undefined): DateFilterPreset | undefined {
+  const raw = text(value);
+  return raw && (DATE_PRESETS as readonly string[]).includes(raw)
+    ? (raw as DateFilterPreset)
+    : undefined;
+}
+
+/** Values the dropdown shows again, preset included (r9 H10). */
+export function dateFilterValues(filters: {
+  date_from?: string;
+  date_to?: string;
+  date_preset?: DateFilterPreset;
+}): { date_from: string | null; date_to: string | null; date_preset: string | null } {
+  return {
+    date_from: filters.date_from ?? null,
+    date_to: filters.date_to ?? null,
+    date_preset: filters.date_from || filters.date_to ? filters.date_preset ?? 'custom' : null,
+  };
+}
+
+/**
+ * Date filter of the Bandeja (r9 H10, H11): days of the store, and an empty
+ * selector (not «Este Mes») while no date filter is applied.
+ */
+export function withStoreDateFilter(
+  configs: FilterConfig[],
+  timezone: string | null,
+): FilterConfig[] {
+  return configs.map((config) =>
+    config.type === 'date-range'
+      ? { ...config, presetKey: 'date_preset', timezone, emptyWhenUnset: true }
+      : config,
+  );
 }
 
 function orderDays(
@@ -472,6 +528,8 @@ export function toSentEmailFilters(values: FilterValues): SentEmailsFilters {
   const [from, to] = orderDays(day(values['date_from']), day(values['date_to']));
   if (from) filters.date_from = from;
   if (to) filters.date_to = to;
+  const preset = datePreset(values['date_preset']);
+  if (preset && (from || to)) filters.date_preset = preset;
   return filters;
 }
 
@@ -489,7 +547,9 @@ export function sentEmailsQuery(
   search: string,
   customerId: number | null = null,
 ): CrmEmailsQuery {
-  const query: CrmEmailsQuery = { ...filters };
+  // `date_preset` is screen state (r9 H10): the API never receives it.
+  const { date_preset: _preset, ...apiFilters } = filters;
+  const query: CrmEmailsQuery = { ...apiFilters };
   const q = searchTerm(search, SENT_EMAILS_SEARCH_MAX_LENGTH);
   if (q) query.q = q;
   if (customerId) query.customer_id = customerId;
@@ -558,8 +618,7 @@ export function withBlockedRemoteImages(html: string, inlineOrigins: string[]): 
   // standards mode): searching for the email's own <head> can be fooled by a
   // `<!-- <head> -->` comment that would swallow the policy (r4 H6). The HTML
   // parser moves this leading <meta> into the implicit <head> anyway.
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  return doctype ? insertAt(html, doctype[0].length, meta) : meta + html;
+  return insertAfterDoctype(html, meta);
 }
 
 /**
@@ -570,8 +629,19 @@ export function withBlockedRemoteImages(html: string, inlineOrigins: string[]): 
  */
 export function withLinksInNewTab(html: string): string {
   const head = '<base target="_blank"><meta name="referrer" content="no-referrer">';
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  return doctype ? insertAt(html, doctype[0].length, head) : head + html;
+  return insertAfterDoctype(html, head);
+}
+
+/**
+ * r9 N7: what goes first in the email lands after its doctype, also when
+ * comments or a BOM precede it. Anything before the doctype would switch the
+ * preview to quirks mode and change how the email looks.
+ */
+const LEADING_DOCTYPE = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i;
+
+export function insertAfterDoctype(html: string, value: string): string {
+  const doctype = LEADING_DOCTYPE.exec(html);
+  return doctype ? insertAt(html, doctype[0].length, value) : value + html;
 }
 
 function insertAt(text: string, index: number, value: string): string {

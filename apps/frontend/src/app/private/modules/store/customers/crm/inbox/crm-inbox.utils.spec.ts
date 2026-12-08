@@ -28,6 +28,10 @@ import {
   emailSubjectLabel,
   withBlockedRemoteImages,
   withLinksInNewTab,
+  dateFilterValues,
+  insertAfterDoctype,
+  withStoreDateFilter,
+  EMAIL_STATUS_TONE_CLASS,
 } from './crm-inbox.utils';
 import { CrmConversation, CrmMessage } from './crm-inbox.interface';
 
@@ -215,6 +219,8 @@ describe('crm-inbox.utils', () => {
         message_status: 'failed_or_bounced',
         date_from: '2026-12-01',
         date_to: '2026-12-08',
+        // r9 H10: the preset is kept as screen state (never sent to the API).
+        date_preset: 'custom',
       });
       expect(
         toAdvancedFilters({
@@ -486,5 +492,64 @@ describe('crm-inbox.utils', () => {
       expect(html).not.toContain('plain.co');
     });
   });
-});
 
+  describe('r9 H10 H11 · date filter of the Bandeja', () => {
+    it('keeps the preset as screen state and never sends it to the API', () => {
+      const filters = toSentEmailFilters({ date_from: '2026-11-01', date_to: '2026-11-30', date_preset: 'lastMonth' });
+      expect(filters).toEqual({ date_from: '2026-11-01', date_to: '2026-11-30', date_preset: 'lastMonth' });
+      expect(Object.keys(sentEmailsQuery(filters, ''))).not.toContain('date_preset');
+      expect(sentEmailsQuery(filters, '')).toEqual({ date_from: '2026-11-01', date_to: '2026-11-30' });
+
+      const advanced = toAdvancedFilters({ date_from: '2026-11-01', date_preset: 'custom' });
+      expect(advanced.date_preset).toBe('custom');
+      expect(Object.keys(inboxQuery('all', '', advanced))).not.toContain('date_preset');
+    });
+
+    it('drops an unknown preset, a preset without dates and the preset of another channel', () => {
+      expect(toSentEmailFilters({ date_preset: 'thisMonth' })).toEqual({});
+      expect(toSentEmailFilters({ date_from: '2026-11-01', date_preset: 'siempre' }).date_preset).toBeUndefined();
+      expect(toAdvancedFilters({ channel: 'whatsapp', date_from: '2026-11-01', date_preset: 'custom' })).toEqual({
+        channel: 'whatsapp',
+      });
+    });
+
+    it('gives the dropdown back the preset applied; without dates it shows none', () => {
+      expect(dateFilterValues({ date_from: '2026-11-01', date_to: '2026-11-30', date_preset: 'lastMonth' })).toEqual({
+        date_from: '2026-11-01',
+        date_to: '2026-11-30',
+        date_preset: 'lastMonth',
+      });
+      expect(dateFilterValues({ date_from: '2026-11-01' }).date_preset).toBe('custom');
+      expect(dateFilterValues({})).toEqual({ date_from: null, date_to: null, date_preset: null });
+    });
+
+    it('the date filter uses the store timezone and starts empty; other filters are untouched', () => {
+      const configs = withStoreDateFilter(
+        [
+          { key: 'origin', label: 'Origen', type: 'select', options: [] },
+          { key: 'date', label: 'Fecha', type: 'date-range', startKey: 'date_from', endKey: 'date_to' },
+        ],
+        'America/Bogota',
+      );
+      expect(configs[0]).toEqual({ key: 'origin', label: 'Origen', type: 'select', options: [] });
+      expect(configs[1]).toEqual(
+        jasmine.objectContaining({ presetKey: 'date_preset', timezone: 'America/Bogota', emptyWhenUnset: true }),
+      );
+    });
+  });
+
+  describe('r9 N7 · preview head after the doctype', () => {
+    it('goes after a doctype preceded by comments or spaces, so the email keeps its standards mode', () => {
+      expect(insertAfterDoctype('<!-- x --> <!DOCTYPE html><p>a</p>', '<meta>')).toBe(
+        '<!-- x --> <!DOCTYPE html><meta><p>a</p>',
+      );
+      expect(insertAfterDoctype('\uFEFF<!doctype html><p>a</p>', '<meta>')).toBe('\uFEFF<!doctype html><meta><p>a</p>');
+      expect(insertAfterDoctype('<p>a</p>', '<meta>')).toBe('<meta><p>a</p>');
+      expect(withBlockedRemoteImages('<!--c--><!DOCTYPE html><p>a</p>', []).startsWith('<!--c--><!DOCTYPE html><meta')).toBeTrue();
+    });
+  });
+
+  it('r9 N11: the neutral status tone uses the theme utilities', () => {
+    expect(EMAIL_STATUS_TONE_CLASS.neutral).toBe('border-border text-text-secondary');
+  });
+});

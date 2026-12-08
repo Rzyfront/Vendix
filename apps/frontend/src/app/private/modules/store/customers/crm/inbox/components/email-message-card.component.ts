@@ -91,10 +91,24 @@ import {
 
       @if (m.body) {
         <p
-          class="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-sm text-text-primary"
+          class="mt-1 whitespace-pre-wrap break-words text-sm text-text-primary"
+          [class.line-clamp-3]="clamped()"
+          data-testid="email-card-body"
         >
           {{ m.body }}
         </p>
+        @if (canExpand()) {
+          <button
+            type="button"
+            class="mt-1 inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-primary hover:underline"
+            [attr.aria-expanded]="expanded()"
+            data-testid="email-card-toggle"
+            (click)="expanded.set(!expanded())"
+          >
+            <app-icon [name]="expanded() ? 'chevron-up' : 'chevron-down'" [size]="12"></app-icon>
+            {{ expanded() ? 'Ver menos' : 'Ver más' }}
+          </button>
+        }
       }
 
       @if (m.content_protected) {
@@ -114,7 +128,7 @@ import {
                 type="button"
                 class="inline-flex min-h-8 max-w-full items-center gap-1 rounded-xl border border-border bg-surface px-2 py-1 text-left text-xs font-semibold text-primary hover:bg-primary/5 disabled:opacity-60"
                 [disabled]="m.content_protected || !file.available || downloading() === file.id"
-                [attr.aria-label]="'Descargar ' + file.filename"
+                [attr.aria-label]="'Descargar ' + file.filename + (file.description ? ': ' + file.description : '')"
                 (click)="download(file)"
               >
                 <app-icon
@@ -134,6 +148,14 @@ import {
                   </span>
                 }
               </button>
+              @if (file.description) {
+                <p
+                  class="mt-0.5 px-2 text-xs text-text-secondary"
+                  data-testid="email-attachment-description"
+                >
+                  {{ file.description }}
+                </p>
+              }
             </li>
           }
         </ul>
@@ -188,6 +210,16 @@ export class EmailMessageCardComponent {
   readonly open = output<number>();
 
   protected readonly downloading = signal<number | null>(null);
+  /**
+   * A customer reply has no detail view (only outbound emails open «Ver
+   * correo»), so its full text must be readable in the card (r9 H1).
+   */
+  protected readonly expanded = signal(false);
+  protected readonly canExpand = computed(() => {
+    const m = this.message();
+    return m.direction === 'inbound' && isLongEmailBody(m.body);
+  });
+  protected readonly clamped = computed(() => !(this.canExpand() && this.expanded()));
 
   protected readonly status = computed(() => emailStatusMeta(this.message().status));
   /** «Sin asunto» like the detail and «Correos enviados» (r6 H13). */
@@ -250,4 +282,12 @@ export class EmailMessageCardComponent {
       this.downloading.set(null);
     }
   }
+}
+
+/** More than 3 lines or roughly 3 lines of text in the card width. */
+const LONG_BODY_LINES = 3;
+const LONG_BODY_CHARS = 180;
+export function isLongEmailBody(body: string | null | undefined): boolean {
+  if (!body) return false;
+  return body.split('\n').length > LONG_BODY_LINES || body.length > LONG_BODY_CHARS;
 }

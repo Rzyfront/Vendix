@@ -1,3 +1,4 @@
+import type { DateRangeFilter } from '../../../../../../shared/interfaces/date-range-filter.interface';
 /** Shapes of `/store/customers/crm/conversations` (PLAN-CRM §4.3). */
 
 export type CrmChannel = 'whatsapp' | 'sms' | 'email';
@@ -88,6 +89,11 @@ export interface CrmEmailAttachment {
   size_bytes: number | null;
   /** Inline image of the HTML (`cid:`), shown inside the preview. */
   inline: boolean;
+  /**
+   * What the file is when its name does not say it (r9 H13), e.g. the DIAN
+   * ZIP of an invoice: «Factura electrónica (ZIP con el PDF y el XML de la DIAN)».
+   */
+  description?: string | null;
   /** True only when the file is stored and the content is not protected. */
   available: boolean;
 }
@@ -148,9 +154,8 @@ export interface CrmEmailEvent {
   occurred_at: string;
 }
 
-export interface CrmEmailDetailAttachment extends CrmEmailAttachment {
-  available: boolean;
-}
+/** Same shape in the thread and in the detail (r9 N11). */
+export type CrmEmailDetailAttachment = CrmEmailAttachment;
 
 /** `GET /store/customers/crm/emails/:messageId`. */
 export interface CrmEmailDetail {
@@ -242,9 +247,14 @@ export interface SentEmailsFilters {
   status?: CrmEmailStatusFilter;
   date_from?: string;
   date_to?: string;
+  /** Preset chosen in the date filter (r9 H10). Screen state only, never sent to the API. */
+  date_preset?: DateFilterPreset;
 }
 
-export interface CrmEmailsQuery extends SentEmailsFilters {
+/** Date filter preset shown again when Filtros reopens (r9 H10). */
+export type DateFilterPreset = NonNullable<DateRangeFilter['preset']>;
+
+export interface CrmEmailsQuery extends Omit<SentEmailsFilters, 'date_preset'> {
   q?: string;
   customer_id?: number;
   page?: number;
@@ -291,6 +301,8 @@ export interface InboxAdvancedFilters {
   message_status?: CrmEmailStatusFilter;
   date_from?: string;
   date_to?: string;
+  /** Screen state only (r9 H10): never sent to the API. */
+  date_preset?: DateFilterPreset;
 }
 
 export interface CrmConversationsQuery {

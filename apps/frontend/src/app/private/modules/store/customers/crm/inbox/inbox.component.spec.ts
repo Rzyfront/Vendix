@@ -4,6 +4,7 @@ import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { Subject, of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
 import { CrmConversation } from './crm-inbox.interface';
@@ -83,6 +84,7 @@ describe('InboxComponent deep link', () => {
         { provide: Router, useValue: router },
         { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap(query) } } },
         { provide: ToastService, useValue: { error: jasmine.createSpy('error') } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         {
           provide: AuthFacade,
           useValue: {

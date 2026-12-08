@@ -1,10 +1,10 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ToastService } from '../../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmEmailsService } from '../crm-emails.service';
 import { CrmEmailAttachment, CrmMessage } from '../crm-inbox.interface';
-import { EmailMessageCardComponent } from './email-message-card.component';
+import { EmailMessageCardComponent, isLongEmailBody } from './email-message-card.component';
 
 /** QUI-1198 r2 H7: «Automático» badge and the unverified-sender warning (r2 H1). */
 describe('EmailMessageCardComponent', () => {
@@ -42,6 +42,7 @@ describe('EmailMessageCardComponent', () => {
   });
 
   let emails: { downloadAttachment: jasmine.Spy };
+  let fixture: ComponentFixture<EmailMessageCardComponent>;
 
   function render(message: Partial<CrmMessage>): HTMLElement {
     emails = { downloadAttachment: jasmine.createSpy('downloadAttachment').and.resolveTo() };
@@ -57,7 +58,7 @@ describe('EmailMessageCardComponent', () => {
     TestBed.overrideComponent(EmailMessageCardComponent, {
       set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
     });
-    const fixture = TestBed.createComponent(EmailMessageCardComponent);
+    fixture = TestBed.createComponent(EmailMessageCardComponent);
     fixture.componentRef.setInput('message', { ...base, ...message });
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
@@ -117,5 +118,60 @@ describe('EmailMessageCardComponent', () => {
     expect(button.textContent).not.toContain('2');
     button.click();
     expect(emails.downloadAttachment).not.toHaveBeenCalled();
+  });
+
+  const longReply = ['Hola,', 'gracias por el pedido.', 'Tengo una duda', 'sobre la talla', 'y el envío.'].join('\n');
+
+  it('r9 H1: a long customer reply starts clamped and «Ver más» shows all of it', () => {
+    const host = render({ direction: 'inbound', status: 'received', body: longReply });
+    const body = host.querySelector('[data-testid="email-card-body"]') as HTMLElement;
+    const toggle = host.querySelector('[data-testid="email-card-toggle"]') as HTMLButtonElement;
+    expect(body.classList).toContain('line-clamp-3');
+    expect(toggle.textContent).toContain('Ver más');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    toggle.click();
+    fixture.detectChanges();
+    expect(body.classList).not.toContain('line-clamp-3');
+    expect(body.textContent).toContain('y el envío.');
+    expect(toggle.textContent).toContain('Ver menos');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    toggle.click();
+    fixture.detectChanges();
+    expect(body.classList).toContain('line-clamp-3');
+  });
+
+  it('r9 H1: a short reply has no toggle', () => {
+    const host = render({ direction: 'inbound', status: 'received', body: 'Gracias' });
+    expect(host.querySelector('[data-testid="email-card-toggle"]')).toBeNull();
+  });
+
+  it('r9 H1: an outbound email keeps the preview clamped and opens with «Ver correo»', () => {
+    const host = render({ body: longReply });
+    expect(host.querySelector('[data-testid="email-card-toggle"]')).toBeNull();
+    expect(host.querySelector('[data-testid="email-card-body"]')?.classList).toContain('line-clamp-3');
+    expect(host.textContent).toContain('Ver correo');
+  });
+
+  it('r9 H1: isLongEmailBody counts lines and length', () => {
+    expect(isLongEmailBody(null)).toBeFalse();
+    expect(isLongEmailBody('a\nb\nc')).toBeFalse();
+    expect(isLongEmailBody('a\nb\nc\nd')).toBeTrue();
+    expect(isLongEmailBody('x'.repeat(181))).toBeTrue();
+  });
+
+  it('r9 H13: the DIAN ZIP of an invoice says it carries the PDF and the XML', () => {
+    const description = 'Factura electrónica (ZIP con el PDF y el XML de la DIAN)';
+    const host = render({
+      attachments: [attachment({ filename: 'z0900.zip', content_type: 'application/zip', description })],
+    });
+    expect(host.querySelector('[data-testid="email-attachment-description"]')?.textContent).toContain(description);
+    expect(host.querySelector('ul[aria-label="Adjuntos"] button')?.getAttribute('aria-label')).toContain(description);
+  });
+
+  it('r9 H13: an attachment without a description shows only its name', () => {
+    const host = render({ attachments: [attachment()] });
+    expect(host.querySelector('[data-testid="email-attachment-description"]')).toBeNull();
   });
 });

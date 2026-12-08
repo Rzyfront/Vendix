@@ -19,6 +19,7 @@ import {
 } from '../../../../../../shared/components';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
@@ -156,6 +157,7 @@ const REFRESH_DEBOUNCE_MS = 400;
             [canSeeAll]="canAssign()"
             [(filter)]="filter"
             [advanced]="advanced()"
+            [timezone]="timezone()"
             (advancedChange)="advanced.set($event)"
             (search)="search.set($event)"
             (selected)="select($event)"
@@ -249,6 +251,9 @@ export class InboxComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
   protected readonly auth = inject(AuthFacade);
+  private readonly settings = inject(StoreSettingsFacade);
+  /** Days of the date filter are store days, like the API reads them (r9 H11). */
+  protected readonly timezone = computed(() => this.settings.timezone());
 
   /** «Conversaciones» and «Correos enviados» (QUI-1198). */
   protected readonly tabs = INBOX_TABS;

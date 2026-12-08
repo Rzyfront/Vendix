@@ -13,6 +13,8 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { CrmEmailsService } from '../inbox/crm-emails.service';
 import { CustomersService } from '../../services/customers.service';
 import { CrmEmailListItem, CrmEmailStats, CrmEmailsPage } from '../inbox/crm-inbox.interface';
+import { CrmInboxFiltersState } from '../inbox/crm-inbox-filters.state';
+import type { FilterConfig } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   SENT_EMAILS_EXPORT_MAX,
   SENT_EMAILS_MAX_PAGE,
@@ -53,7 +55,12 @@ describe('SentEmailsComponent', () => {
 
   async function setup(
     list: ReturnType<CrmEmailsService['list']>,
-    options: { stats?: ReturnType<CrmEmailsService['stats']>; customer?: string } = {},
+    options: {
+      stats?: ReturnType<CrmEmailsService['stats']>;
+      customer?: string;
+      /** Runs with the module configured, before the component exists. */
+      beforeCreate?: () => void;
+    } = {},
   ) {
     const emails = {
       list: jasmine.createSpy('list').and.returnValue(list),
@@ -94,6 +101,7 @@ describe('SentEmailsComponent', () => {
     TestBed.overrideComponent(SentEmailsComponent, {
       set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
     });
+    options.beforeCreate?.();
     const fixture: ComponentFixture<SentEmailsComponent> = TestBed.createComponent(SentEmailsComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -397,5 +405,81 @@ describe('SentEmailsComponent', () => {
       of({ data: [item], total: 500, page: 1, totalPages: 20 }),
     );
     expect(host.querySelector('[data-testid="sent-emails-pages-cap"]')).toBeNull();
+  });
+
+  const dropdown = (host: HTMLElement) =>
+    host.querySelector('app-options-dropdown') as HTMLElement & {
+      filterValues: Record<string, unknown>;
+      filters: FilterConfig[];
+    };
+
+  it('r9 H12: entering from the customer profile drops the filters and search remembered from before', async () => {
+    const { host, emails } = await setup(of(page([item])), {
+      customer: '5',
+      beforeCreate: () => {
+        const state = TestBed.inject(CrmInboxFiltersState);
+        state.sentEmails.set({ status: 'failed_or_bounced', date_from: '2026-11-01' });
+        state.sentEmailsSearch.set('factura');
+      },
+    });
+    const query = emails.list.calls.mostRecent().args[0];
+    expect(query).toEqual(jasmine.objectContaining({ customer_id: 5 }));
+    expect(query.status).toBeUndefined();
+    expect(query.date_from).toBeUndefined();
+    expect(query.q).toBeUndefined();
+    expect(dropdown(host).filterValues['status']).toBeNull();
+    expect(TestBed.inject(CrmInboxFiltersState).sentEmailsSearch()).toBe('');
+  });
+
+  it('r9 H12: without a customer in the URL the remembered filters stay', async () => {
+    const { emails } = await setup(of(page([item])), {
+      beforeCreate: () => TestBed.inject(CrmInboxFiltersState).sentEmails.set({ status: 'failed_or_bounced' }),
+    });
+    expect(emails.list.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ status: 'failed_or_bounced' }),
+    );
+  });
+
+  it('r9 H10: Filtros reopens with the date preset applied, and the API never receives it', async () => {
+    const { fixture, host, emails } = await setup(of(page([item])));
+    const component = fixture.componentInstance as unknown as { filters: { set(value: unknown): void } };
+    component.filters.set({ date_from: '2026-11-01', date_to: '2026-11-30', date_preset: 'lastMonth' });
+    await settle(fixture);
+    expect(dropdown(host).filterValues).toEqual(
+      jasmine.objectContaining({ date_from: '2026-11-01', date_to: '2026-11-30', date_preset: 'lastMonth' }),
+    );
+    const query = emails.list.calls.mostRecent().args[0];
+    expect(query).toEqual(jasmine.objectContaining({ date_from: '2026-11-01', date_to: '2026-11-30' }));
+    expect(Object.keys(query)).not.toContain('date_preset');
+  });
+
+  it('r9 H10 H11: without a date filter the preset is empty; the date filter uses the store timezone', async () => {
+    const { host } = await setup(of(page([item])));
+    expect(dropdown(host).filterValues['date_preset']).toBeNull();
+    const date = dropdown(host).filters.find((config) => config.type === 'date-range')!;
+    expect(date.timezone).toBe('America/Bogota');
+    expect(date.emptyWhenUnset).toBeTrue();
+    expect(date.presetKey).toBe('date_preset');
+  });
+
+  it('r9 N6: with another origin than campaigns «Abiertos» is not clickable and never filters', async () => {
+    const { fixture, host, emails } = await setup(of(page([item])));
+    const component = fixture.componentInstance as unknown as { filters: { set(value: unknown): void } };
+    component.filters.set({ origin: 'notification' });
+    await settle(fixture);
+    const card = host.querySelector('[data-testid="sent-emails-opened-card"]') as HTMLElement & { clickable: boolean };
+    expect(card.clickable).toBeFalse();
+    expect(card.getAttribute('role')).toBeNull();
+    expect(card.getAttribute('aria-disabled')).toBe('true');
+    card.click();
+    await settle(fixture);
+    expect(emails.list.calls.mostRecent().args[0].status).toBeUndefined();
+
+    component.filters.set({ origin: 'campaign' });
+    await settle(fixture);
+    expect(card.clickable).toBeTrue();
+    card.click();
+    await settle(fixture);
+    expect(emails.list.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ status: 'read' }));
   });
 });

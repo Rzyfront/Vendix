@@ -255,4 +255,18 @@ describe('EmailDetailModalComponent', () => {
     // The button is usable again after the failure.
     expect((buttonWith('Descargar') as HTMLElement & { loading: boolean }).loading).toBeFalse();
   });
+
+  it('r9 H13: the DIAN ZIP of an invoice is described as the electronic invoice with its PDF and XML', async () => {
+    const description = 'Factura electrónica (ZIP con el PDF y el XML de la DIAN)';
+    await setup(
+      of(
+        detail({
+          attachments: [
+            { id: 11, filename: 'z0900.zip', content_type: 'application/zip', size_bytes: 2048, inline: false, description, available: true },
+          ],
+        }),
+      ),
+    );
+    expect(host.querySelector('[data-testid="email-attachment-description"]')?.textContent).toContain(description);
+  });
 });
