@@ -6340,6 +6340,30 @@ export const ErrorCodes = {
     httpStatus: 500,
     devMessage: 'No hay procesador registrado para este tipo de carga.',
   },
+  // Importador universal: run, análisis y cancelación (odd/tasks/importador-universal.md T0.5).
+  IMPORT_RUN_NOT_FOUND: {
+    code: 'IMPORT_RUN_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa importación.',
+  },
+  IMPORT_RUN_NOT_CANCELLABLE: {
+    code: 'IMPORT_RUN_NOT_CANCELLABLE',
+    httpStatus: 409,
+    devMessage:
+      'Esta importación ya no se puede cancelar desde aquí: ya terminó o está cargando datos.',
+  },
+  IMPORT_RUN_RATE_LIMITED: {
+    code: 'IMPORT_RUN_RATE_LIMITED',
+    httpStatus: 429,
+    devMessage:
+      'Alcanzaste el límite de importaciones nuevas por hora en esta tienda. Inténtalo más tarde.',
+  },
+  IMPORT_RUN_ENQUEUE_FAILED: {
+    code: 'IMPORT_RUN_ENQUEUE_FAILED',
+    httpStatus: 503,
+    devMessage:
+      'No pudimos iniciar el análisis por un problema técnico. Intenta de nuevo en unos minutos.',
+  },
   BULK_PROD_UPLOAD_FAILED: {
     code: 'BULK_PROD_UPLOAD_FAILED',
     httpStatus: 500,
