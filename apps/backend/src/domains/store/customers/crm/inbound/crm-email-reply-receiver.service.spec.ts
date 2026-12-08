@@ -144,6 +144,20 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  it('matches the SES Message-ID the customer saw (<ses-id@email.amazonses.com>) by its SES id', async () => {
+    const h = setup({ sender: 'otra@correo.co', thread_message_ids: ['0100abc-ses@email.amazonses.com'] });
+    const outcome = await h.service.receive(delivery({ from_header: 'otra@correo.co' }));
+    expect(outcome).toEqual({ status: 'accepted', message_id: expect.any(Number), conversation_id: 100 });
+  });
+
+  it('an SES Message-ID of another store matches nothing and falls back to the sender', async () => {
+    const h = setup({ sender: 'otra@correo.co', thread_message_ids: ['ses-b@email.amazonses.com'] });
+    const outcome = await h.service.receive(delivery({ from_header: 'otra@correo.co' }));
+    expect(outcome).toEqual({ status: 'accepted', message_id: expect.any(Number), conversation_id: expect.any(Number) });
+    expect((outcome as { conversation_id: number }).conversation_id).not.toBe(200);
+    expect((outcome as { conversation_id: number }).conversation_id).not.toBe(100);
+  });
+
   it('matches by In-Reply-To: inbound message in the answered conversation, reopened and unread, with SSE', async () => {
     const h = setup();
     const outcome = await h.service.receive(delivery());

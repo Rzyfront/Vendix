@@ -200,7 +200,7 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     threadIds: string[],
   ): Promise<ConversationRow | null> {
     if (!threadIds.length) return null;
-    const ids = threadIds.flatMap((id) => [id, `<${id}>`]);
+    const ids = threadIds.flatMap(threadIdVariants);
     const answered = await this.prisma.crm_messages.findFirst({
       where: {
         store_id: storeId,
@@ -313,6 +313,18 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
       );
     }
   }
+}
+
+/**
+ * `id` and `<id>`, plus the SES message id when SES wrote the Message-ID the
+ * customer saw (`<ses-id@email.amazonses.com>`): `provider_message_id` keeps
+ * that SES id without the domain.
+ */
+function threadIdVariants(id: string): string[] {
+  const variants = [id, `<${id}>`];
+  const ses = /^([^@\s]+)@(?:[a-z0-9-]+\.)*amazonses\.com$/i.exec(id);
+  if (ses) variants.push(ses[1]);
+  return variants;
 }
 
 function errorMessage(error: unknown): string {
