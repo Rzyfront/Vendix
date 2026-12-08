@@ -6,7 +6,7 @@ import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
+import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignChannel, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';

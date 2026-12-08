@@ -3,8 +3,8 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
-import type { SaveWaTemplate } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
-import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+import type { SaveWaTemplate } from './lib/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from './lib/whatsapp-templates.service';
 
 /**
  * QUI-1199 (H20 · D109) · «Aplicar» de Vex guarda el borrador con

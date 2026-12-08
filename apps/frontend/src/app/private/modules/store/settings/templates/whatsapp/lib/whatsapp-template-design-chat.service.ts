@@ -1,9 +1,9 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { environment } from '../../../../../../../environments/environment';
-import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
-import { VexDesignChatHttpTransport } from '../../../apps/services/vex-design-chat.service';
-import type { VexDesignChatCopy } from '../../../apps/page-builder/vex-design-chat-panel.component';
+import { environment } from '../../../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../../../core/services/stream-ticket.service';
+import { VexDesignChatHttpTransport } from '../../../../apps/services/vex-design-chat.service';
+import type { VexDesignChatCopy } from '../../../../apps/page-builder/vex-design-chat-panel.component';
 
 /**
  * QUI-1132 (S4) — transport of «Diseñar con Vex» in the WhatsApp template

@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { IconComponent } from '../../../../../../shared/components';
+import { IconComponent } from '../../../../../../../shared/components';
 import {
   WA_TEMPLATE_SPECIAL_LIMITS,
   WaTemplateBindings,
@@ -11,7 +11,7 @@ import {
   waTemplateFormat,
   waTemplateHeaderFormat,
   waTemplateToken,
-} from '../../../../../../shared/constants/whatsapp-templates';
+} from '../../../../../../../shared/constants/whatsapp-templates';
 import { parseWaFormatting, type WaTextSegment } from './whatsapp-text-format';
 
 const BUTTON_ICONS: Record<WaTemplateButton['type'], string> = {

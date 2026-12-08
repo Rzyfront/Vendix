@@ -5,7 +5,7 @@ import {
   WaTemplateHeaderFormat,
   WaTemplateIssue,
   WaTemplateStatus,
-} from '../../../../../../shared/constants/whatsapp-templates';
+} from '../../../../../../../shared/constants/whatsapp-templates';
 
 /** Row returned by `store/customers/crm/whatsapp-templates`. */
 export interface WaTemplateRow {

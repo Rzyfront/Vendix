@@ -11,7 +11,7 @@ import {
 import {
   WA_BINDING_OPTIONS,
   type MediaDraft,
-} from '../../../customers/crm/whatsapp-templates/whatsapp-template-drafts';
+} from './lib/whatsapp-template-drafts';
 import type { FieldErrorFn, HeaderKind, MediaFormat } from './whatsapp-editor.model';
 
 /**

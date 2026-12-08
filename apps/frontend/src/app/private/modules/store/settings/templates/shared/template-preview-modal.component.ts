@@ -20,7 +20,7 @@ import type {
   WaTemplateDesign,
 } from '../../../../../../shared/constants/whatsapp-templates';
 import { MmToPxService } from '../../../../../../shared/services/print/mm-to-px.service';
-import { WhatsappTemplatePreviewComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-preview.component';
+import { WhatsappTemplatePreviewComponent } from '../whatsapp/lib/whatsapp-template-preview.component';
 
 /** Rendered HTML of the backend (print or email), shown as is in a sandboxed frame. */
 export interface TemplateHtmlPreview {

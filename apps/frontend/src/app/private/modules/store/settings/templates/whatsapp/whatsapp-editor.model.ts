@@ -7,7 +7,7 @@ import {
   type WaTemplateFormat,
   type WaTemplateHeaderFormat,
 } from '../../../../../../shared/constants/whatsapp-templates';
-import type { ButtonType } from '../../../customers/crm/whatsapp-templates/whatsapp-template-drafts';
+import type { ButtonType } from './lib/whatsapp-template-drafts';
 
 /** Media header formats (everything but TEXT). */
 export type MediaFormat = Exclude<WaTemplateHeaderFormat, 'TEXT'>;

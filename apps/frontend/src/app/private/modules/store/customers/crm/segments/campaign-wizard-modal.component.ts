@@ -19,9 +19,9 @@ import {
   normalizeWaTemplateBindings,
   waTemplateBodyVariableCount,
 } from '../../../../../../shared/constants/whatsapp-templates';
-import { WaTemplateRow } from '../whatsapp-templates/whatsapp-templates.interface';
-import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
-import { WhatsappTemplatePreviewComponent } from '../whatsapp-templates/whatsapp-template-preview.component';
+import { WaTemplateRow } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
+import { WhatsappTemplatePreviewComponent } from '../../../settings/templates/whatsapp/lib/whatsapp-template-preview.component';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CampaignChannel,

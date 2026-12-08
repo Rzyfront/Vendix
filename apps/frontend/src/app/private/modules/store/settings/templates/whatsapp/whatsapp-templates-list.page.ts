@@ -36,8 +36,8 @@ import {
   waTemplateRejectionLabel,
 } from '../../../../../../shared/constants/whatsapp-templates';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
-import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
-import { WhatsappTemplatePreviewComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-preview.component';
+import { WhatsappTemplatesService } from './lib/whatsapp-templates.service';
+import { WhatsappTemplatePreviewComponent } from './lib/whatsapp-template-preview.component';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import type { TemplatesWhatsappRow } from '../shared/templates.model';
 import {

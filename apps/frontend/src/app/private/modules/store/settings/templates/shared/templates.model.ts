@@ -2,8 +2,8 @@ import type {
   PrintFormatType,
   StorePrintFormatSummary,
 } from '../../../../../../core/models/print-formats.model';
-import type { EmailTemplateSummary } from '../../../marketing/email-templates/email-templates.interface';
-import type { WaTemplateRow } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
+import type { EmailTemplateSummary } from '../email/lib/email-templates.interface';
+import type { WaTemplateRow } from '../whatsapp/lib/whatsapp-templates.interface';
 import type { TemplatesChannel } from '../../../../../../shared/constants/templates-module.constant';
 
 /**

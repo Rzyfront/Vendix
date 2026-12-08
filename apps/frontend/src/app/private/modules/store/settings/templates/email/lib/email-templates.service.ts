@@ -1,10 +1,10 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { environment } from '../../../../../../environments/environment';
+import { environment } from '../../../../../../../../environments/environment';
 import {
   templateSaveParams,
   type TemplateSaveRequestOptions,
-} from '../../../../../shared/constants/templates-module.constant';
+} from '../../../../../../../shared/constants/templates-module.constant';
 import {
   ApiResponse,
   EmailTemplateDetail,

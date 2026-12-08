@@ -36,7 +36,7 @@ import type {
   PrintTokenDefinition,
 } from '../../../../../../core/models/print-formats.model';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
-import { definitionToRegions } from '../../print-formats/components/print-canvas/canvas-region';
+import { definitionToRegions } from './lib/canvas-region';
 import { applyAnnexAutoFix } from '../../print-formats/services/annex-auto-fix';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
 import { PrintColumnsEditorComponent } from '../../print-formats/components/print-columns-editor/print-columns-editor.component';

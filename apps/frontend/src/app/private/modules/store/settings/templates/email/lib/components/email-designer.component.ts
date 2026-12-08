@@ -13,10 +13,10 @@ import {
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import type { Editor } from 'grapesjs';
-import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
-import { ToastService } from '../../../../../../shared/components';
-import { ICON_REGISTRY } from '../../../../../../shared/components/icon/icons.registry';
+import { extractApiErrorMessage } from '../../../../../../../../core/utils/api-error-handler';
+import { ImageUploadService } from '../../../../../../../../shared/services/image-upload.service';
+import { ToastService } from '../../../../../../../../shared/components';
+import { ICON_REGISTRY } from '../../../../../../../../shared/components/icon/icons.registry';
 
 export interface EmailDesignerChange {
   mjml: string;

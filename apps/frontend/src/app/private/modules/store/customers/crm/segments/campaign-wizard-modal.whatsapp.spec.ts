@@ -9,8 +9,8 @@ import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade'
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignContentInput, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';
-import { WaTemplateRow } from '../whatsapp-templates/whatsapp-templates.interface';
-import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
+import { WaTemplateRow } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 
 const ESTIMATE = {

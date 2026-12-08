@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map } from 'rxjs';
-import { environment } from '../../../../../../../environments/environment';
+import { environment } from '../../../../../../../../environments/environment';
 import {
   SaveWaTemplate,
   WaTemplateMediaUpload,
@@ -12,7 +12,7 @@ import {
 import {
   TemplateSaveRequestOptions,
   templateSaveParams,
-} from '../../../../../../shared/constants/templates-module.constant';
+} from '../../../../../../../shared/constants/templates-module.constant';
 
 interface ApiResponse<T> {
   success: boolean;

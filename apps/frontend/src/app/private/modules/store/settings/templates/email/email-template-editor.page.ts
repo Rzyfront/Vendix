@@ -25,16 +25,16 @@ import { templatesUrl } from '../../../../../../shared/constants/templates-modul
 import {
   EmailDesignerChange,
   EmailDesignerComponent,
-} from '../../../marketing/email-templates/components/email-designer.component';
+} from './lib/components/email-designer.component';
 import type {
   EmailTemplatePayload,
   EmailTemplatePreview,
-} from '../../../marketing/email-templates/email-templates.interface';
-import { EmailTemplatesService } from '../../../marketing/email-templates/email-templates.service';
+} from './lib/email-templates.interface';
+import { EmailTemplatesService } from './lib/email-templates.service';
 import {
   buildEmailBaseTemplates,
   type EmailBaseTemplate,
-} from '../../../marketing/email-templates/utils/email-base-templates';
+} from './lib/utils/email-base-templates';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {

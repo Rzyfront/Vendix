@@ -7,15 +7,15 @@ import {
   InputComponent,
   SelectorComponent,
   TextareaComponent,
-} from '../../../../../../shared/components';
-import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+} from '../../../../../../../shared/components';
+import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import {
   WA_TEMPLATE_LIMITS,
   WA_TEMPLATE_MEDIA_RULES,
   WA_TEMPLATE_SPECIAL_LIMITS,
   waTemplateBodyVariableCount,
   waTemplateVariables,
-} from '../../../../../../shared/constants/whatsapp-templates';
+} from '../../../../../../../shared/constants/whatsapp-templates';
 import { WhatsappTemplatesService } from './whatsapp-templates.service';
 import {
   ButtonDraft,

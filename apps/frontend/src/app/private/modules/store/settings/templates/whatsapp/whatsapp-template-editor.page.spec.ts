@@ -12,9 +12,9 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
-import { WhatsappTemplateDesignChatService } from '../../../customers/crm/whatsapp-templates/whatsapp-template-design-chat.service';
-import type { WaTemplateRow } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
-import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+import { WhatsappTemplateDesignChatService } from './lib/whatsapp-template-design-chat.service';
+import type { WaTemplateRow } from './lib/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from './lib/whatsapp-templates.service';
 import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.component';
 import type { TemplateVariable } from '../shared/template-variables.model';
 import { TemplateVariablesService } from '../shared/template-variables.service';

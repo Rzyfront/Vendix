@@ -4,7 +4,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
-import { WaTemplateDesign } from '../../../../../../shared/constants/whatsapp-templates';
+import { WaTemplateDesign } from '../../../../../../../shared/constants/whatsapp-templates';
 import { WhatsappTemplateCarouselEditorComponent } from './whatsapp-template-carousel-editor.component';
 import { CarouselCardDraft, emptyCard } from './whatsapp-template-drafts';
 import { WhatsappTemplatePreviewComponent } from './whatsapp-template-preview.component';

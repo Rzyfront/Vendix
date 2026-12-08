@@ -29,7 +29,7 @@ import {
   type WaTemplateIssue,
 } from '../../../../../../shared/constants/whatsapp-templates';
 import type { WaTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
-import type { CarouselCardFormat } from '../../../customers/crm/whatsapp-templates/whatsapp-template-carousel-editor.component';
+import type { CarouselCardFormat } from './lib/whatsapp-template-carousel-editor.component';
 import {
   ButtonDraft,
   ButtonType,
@@ -39,12 +39,12 @@ import {
   emptyCard,
   fromWaButton,
   toWaButton,
-} from '../../../customers/crm/whatsapp-templates/whatsapp-template-drafts';
+} from './lib/whatsapp-template-drafts';
 import {
   WaTemplateRow,
   readWaTemplateIssues,
-} from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
-import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+} from './lib/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from './lib/whatsapp-templates.service';
 import { injectTemplateVariableValidation } from '../shared/template-variable-validation';
 import { injectCanManageTemplates } from '../shared/templates-ui';
 import {

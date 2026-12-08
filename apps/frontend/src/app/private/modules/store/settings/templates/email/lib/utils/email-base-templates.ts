@@ -13,7 +13,7 @@
  * the fixed green is only the fallback of a store without that setting.
  */
 
-import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
+import type { IconName } from '../../../../../../../../shared/components/icon/icons.registry';
 
 export interface EmailBaseTemplate {
   id: string;

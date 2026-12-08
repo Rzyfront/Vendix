@@ -1,5 +1,5 @@
-import { PrintFormatDefinition } from '../../../../../../../../core/models/print-formats.model';
-import { definitionToRegions, regionsToDelta } from '../canvas-region';
+import { PrintFormatDefinition } from '../../../../../../../core/models/print-formats.model';
+import { definitionToRegions, regionsToDelta } from './canvas-region';
 
 /**
  * [print-editor-dsk P4.2] — CanvasRegion model contract.

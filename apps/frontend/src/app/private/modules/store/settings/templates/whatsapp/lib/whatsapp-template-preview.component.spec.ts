@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import type { WaTemplateBindings, WaTemplateDesign } from '../../../../../../shared/constants/whatsapp-templates';
+import type { WaTemplateBindings, WaTemplateDesign } from '../../../../../../../shared/constants/whatsapp-templates';
 import { WhatsappTemplatePreviewComponent } from './whatsapp-template-preview.component';
 
 const STANDARD: WaTemplateDesign = {

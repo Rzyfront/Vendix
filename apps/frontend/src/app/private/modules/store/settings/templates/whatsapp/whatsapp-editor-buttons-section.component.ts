@@ -9,7 +9,7 @@ import {
   WA_BINDING_OPTIONS,
   type ButtonDraft,
   type ButtonType,
-} from '../../../customers/crm/whatsapp-templates/whatsapp-template-drafts';
+} from './lib/whatsapp-template-drafts';
 import type { FieldErrorFn } from './whatsapp-editor.model';
 
 export type ButtonTextKey = 'text' | 'url' | 'example' | 'phone_number';

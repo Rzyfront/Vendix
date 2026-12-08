@@ -51,13 +51,13 @@ import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal
 import { TemplateVexSession, saveAppliedVexProposal } from '../shared/template-vex-session';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import type { WaTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
-import { WhatsappTemplateCarouselEditorComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-carousel-editor.component';
+import { WhatsappTemplateCarouselEditorComponent } from './lib/whatsapp-template-carousel-editor.component';
 import {
   WHATSAPP_TEMPLATE_DESIGN_CHAT_COPY,
   WhatsappTemplateDesignChatService,
   whatsappTemplateDesignKind,
-} from '../../../customers/crm/whatsapp-templates/whatsapp-template-design-chat.service';
-import { WhatsappTemplatePreviewComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-preview.component';
+} from './lib/whatsapp-template-design-chat.service';
+import { WhatsappTemplatePreviewComponent } from './lib/whatsapp-template-preview.component';
 import type { TemplateCardAction } from '../shared/template-card.component';
 import {
   TemplateEditorLayoutComponent,

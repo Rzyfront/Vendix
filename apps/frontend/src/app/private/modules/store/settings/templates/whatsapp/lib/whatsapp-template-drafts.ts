@@ -3,7 +3,7 @@ import {
   WA_TEMPLATE_TOKEN_GROUP_LABEL,
   WaTemplateButton,
   waTemplateVariables,
-} from '../../../../../../shared/constants/whatsapp-templates';
+} from '../../../../../../../shared/constants/whatsapp-templates';
 
 /** Fixed text first, then every token ordered by data group («Cliente · Nombre»). */
 export const WA_BINDING_OPTIONS = [

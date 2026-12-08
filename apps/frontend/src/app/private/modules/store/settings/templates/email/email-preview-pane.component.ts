@@ -15,7 +15,7 @@ import { DOCUMENT } from '@angular/common';
 import { DomSanitizer } from '@angular/platform-browser';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
-import type { EmailTemplatePreview } from '../../../marketing/email-templates/email-templates.interface';
+import type { EmailTemplatePreview } from './lib/email-templates.interface';
 
 export type EmailPreviewDevice = 'desktop' | 'mobile';
 

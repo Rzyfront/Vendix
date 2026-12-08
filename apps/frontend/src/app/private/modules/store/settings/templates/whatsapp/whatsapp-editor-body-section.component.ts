@@ -6,7 +6,7 @@ import { InputComponent } from '../../../../../../shared/components/input/input.
 import { SelectorComponent } from '../../../../../../shared/components/selector/selector.component';
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { WA_TEMPLATE_LIMITS } from '../../../../../../shared/constants/whatsapp-templates';
-import { WA_BINDING_OPTIONS } from '../../../customers/crm/whatsapp-templates/whatsapp-template-drafts';
+import { WA_BINDING_OPTIONS } from './lib/whatsapp-template-drafts';
 import type { FieldErrorFn } from './whatsapp-editor.model';
 
 /**

@@ -4,8 +4,8 @@ import { of, throwError } from 'rxjs';
 import { Router } from '@angular/router';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
-import type { WaTemplateRow } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
-import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+import type { WaTemplateRow } from './lib/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from './lib/whatsapp-templates.service';
 import { TemplateVariablesService } from '../shared/template-variables.service';
 import { WhatsappTemplateDraftStore } from './whatsapp-template-draft.store';
 

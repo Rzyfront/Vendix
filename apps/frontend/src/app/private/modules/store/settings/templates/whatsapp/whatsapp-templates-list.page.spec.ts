@@ -6,7 +6,7 @@ import { ModuleShellActionsService } from '../../../../../../shared/components/m
 import { TemplateAssignmentService } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import type { WaTemplateDesign } from '../../../../../../shared/constants/whatsapp-templates';
-import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+import { WhatsappTemplatesService } from './lib/whatsapp-templates.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import type { TemplatesListResponse, TemplatesWhatsappRow } from '../shared/templates.model';
 import { WhatsappTemplatesListPage } from './whatsapp-templates-list.page';
