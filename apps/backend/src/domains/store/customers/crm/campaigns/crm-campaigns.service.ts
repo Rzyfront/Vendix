@@ -139,6 +139,12 @@ interface CampaignTemplateCandidate {
   is_active: boolean | null;
 }
 
+/** A candidate with what the campaign validation reads from it. */
+interface CampaignTemplateRow extends CampaignTemplateCandidate {
+  components: unknown;
+  header_media: unknown;
+}
+
 /**
  * QUI-1199 (H28): the template a campaign sends when several share its name and
  * language: approved marketing ones only, an active one before a switched-off one.
@@ -1020,7 +1026,7 @@ export class CrmCampaignsService {
   }
 
   /** Every template of the store with this name and language, oldest first. */
-  private whatsappTemplateCandidates(name: string, language: string) {
+  private whatsappTemplateCandidates(name: string, language: string): Promise<CampaignTemplateRow[]> {
     return this.prisma.crm_message_templates.findMany({
       where: { name, language },
       orderBy: { id: 'asc' },
