@@ -49,6 +49,10 @@ import { StaffProvisioningService } from '@common/services/staff-provisioning.se
 import { PwaCacheService } from '@common/services/pwa-cache.service';
 import { ensureDefaultStoreHomeApp } from '../../store/apps/store-home/store-home-default';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
+import {
+  NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
+  keepNotificationFlowSettingsNotSent,
+} from '../../store/notifications/flows/notification-flow-catalog';
 
 // Aggregated store dashboards tolerate 1-2 min of staleness → short TTL (ms).
 const STORE_DASHBOARD_CACHE_TTL_MS = 120_000;
@@ -603,26 +607,28 @@ export class StoresService {
     settingsDto: UpdateStoreSettingsDto,
   ) {
     await this.findOne(storeId);
-    // PATCH by key (QUI-1196): a section or a key the request does not carry
-    // keeps what is stored, so a modal opened before a notice flow saved its
-    // bound setting (`notifications.low_stock_alerts`) does not bring the old
-    // value back. The row is locked like the notice flows do
-    // (`NotificationFlowsService.writeSettings`), so two writers never merge
-    // over the same stale copy.
-    // Known asymmetry (declared in the PR): the store's own settings PATCH
-    // (`store/stores/stores.service.ts`) and the super-admin one still replace
-    // a whole section, so a section sent without a flow-bound key takes that
-    // flow back to its default.
+    // The request replaces the settings, as before (QUI-1196), except the
+    // settings a notice flow is bound to (`NOTIFICATION_FLOW_BOUND_SETTING_PATHS`,
+    // e.g. `notifications.low_stock_alerts`): one the request does not carry
+    // keeps what is stored, so a modal opened before a flow saved its setting
+    // does not bring the old value back. The row is locked like the notice
+    // flows do (`NotificationFlowsService.writeSettings`), so two writers
+    // never work over the same stale copy.
     const saved = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
       const current = await tx.store_settings.findUnique({
         where: { store_id: storeId },
         select: { settings: true },
       });
-      const settings = this.mergeSettingsSections(
+      const sent = (settingsDto.settings ?? {}) as Record<string, unknown>;
+      const next: Record<string, unknown> = { ...sent };
+      keepNotificationFlowSettingsNotSent(
+        next,
         current?.settings,
-        settingsDto.settings as Record<string, any>,
-      ) as Prisma.InputJsonValue;
+        sent,
+        NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
+      );
+      const settings = next as Prisma.InputJsonValue;
       return tx.store_settings.upsert({
         where: { store_id: storeId },
         update: { settings, updated_at: new Date() },
