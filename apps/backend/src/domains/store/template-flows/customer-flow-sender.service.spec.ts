@@ -254,9 +254,9 @@ describe('CustomerFlowSenderService', () => {
       expect(dispatch.dispatch).not.toHaveBeenCalled();
     });
 
-    it('un flujo cuyo enlace no es una variable (preconsulta) nunca busca plantilla', async () => {
+    it('un correo cuyo contenido es un adjunto (factura) nunca busca plantilla', async () => {
       const { sender, dispatch, prisma } = build({ emailAssignment: { template_id: 9 } });
-      const result = await send(sender, 'data_collection_form');
+      const result = await send(sender, 'invoice_delivery');
       expect(result.send_default_email).toBe(true);
       expect(dispatch.resolve).not.toHaveBeenCalled();
       expect(prisma.template_assignments.findFirst).not.toHaveBeenCalled();
@@ -289,6 +289,8 @@ describe('CustomerFlowSenderService', () => {
       ['service_session_link', ['service_session.url']],
       ['pqr_received', ['pqr.ticket_number']],
       ['pqr_response', ['pqr.ticket_number', 'pqr.response']],
+      // r4 H8: the form link is a required variable, so the store may pick a template.
+      ['data_collection_form', ['data_collection.form_url']],
     ])('§4.5: %s acepta plantilla solo si usa %j', async (flow_key, tokens) => {
       const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
       const result = await send(sender, flow_key);

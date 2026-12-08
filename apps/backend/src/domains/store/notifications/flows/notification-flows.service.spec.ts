@@ -25,7 +25,8 @@ function flow(predicate: (f: NotificationFlowDefinition) => boolean): Notificati
 
 const NEW_ORDER = getNotificationFlow('new_order')!;
 const LOW_STOCK = flow((f) => f.enabled_binding?.path === 'notifications.low_stock_alerts');
-const CRITICAL = flow((f) => f.lock?.kind === 'critical' && f.channels.in_app);
+const CRITICAL = flow((f) => f.lock?.kind === 'critical' && f.channels.in_app && f.channels.email);
+const VENDIX_EMAIL = getNotificationFlow('subscription_payment_reminder_soft')!;
 const MANDATORY_CUSTOMER = flow(
   (f) => f.audience === 'customer' && f.lock !== null && f.channels.email && f.required_variables.length > 0,
 );
@@ -338,6 +339,21 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         expect.objectContaining({
         create: expect.objectContaining({ sound: 'none', email_enabled: true }),
         }),
+      );
+    });
+
+    it('a flow whose email Vendix sends to the organization never stores an email choice (r4 H3)', async () => {
+      await expect(service.update(VENDIX_EMAIL.key, { email_enabled: true })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'),
+      );
+      expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
+      await service.update(VENDIX_EMAIL.key, { sound: 'none' });
+      expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ create: expect.objectContaining({ sound: 'none' }) }),
+      );
+      const listed = (await service.list('admin')).flows.find((f) => f.key === VENDIX_EMAIL.key)!;
+      expect(listed).toEqual(
+        expect.objectContaining({ email_enabled: false, templates: false, email_note: expect.stringContaining('Vendix') }),
       );
     });
 

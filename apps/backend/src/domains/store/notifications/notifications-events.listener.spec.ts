@@ -1020,6 +1020,19 @@ describe('NotificationsEventsListener — correos a clientes con su flujo (QUI-1
     expect(emailService.sendEmail.mock.calls[0][2]).toContain('https://tienda.test/form/tok');
   });
 
+  it('formulario de preconsulta: el enlace viaja como variable obligatoria del flujo (r4 H8)', async () => {
+    const { listener, customerFlows } = build(true);
+    await listener.handleSubmissionCreated(submission);
+    expect(customerFlows.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flow_key: 'data_collection_form',
+        context: expect.objectContaining({
+          extra: { data_collection: { form_url: 'https://tienda.test/form/tok' } },
+        }),
+      }),
+    );
+  });
+
   it('sin el módulo de flujos (cableado antiguo) los correos salen como antes', async () => {
     const { listener, emailService } = build(null);
     await listener.handleBookingRescheduleRejected(rejected);

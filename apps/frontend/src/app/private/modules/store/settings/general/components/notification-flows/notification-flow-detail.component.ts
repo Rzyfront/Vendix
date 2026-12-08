@@ -23,6 +23,7 @@ import { NotificationFlowEmailPreviewComponent } from './notification-flow-email
 import { notificationFlowParamError } from './notification-flow-params';
 import { emailTestNote } from './notification-flow-test';
 import {
+  lockedFlowHint,
   savedParamsKey,
   savedRecipientsKey,
   savedWhatsappVariablesKey,
@@ -153,6 +154,7 @@ export class NotificationFlowDetailComponent {
 
   readonly isAdmin = computed(() => this.flow().audience === 'admin');
   readonly locked = computed(() => this.flow().lock !== null);
+  readonly lockHint = computed(() => lockedFlowHint(this.flow()));
   /** The bell of this notice plays a sound (the server knows which emitters can, r3 H8). */
   readonly takesSound = computed(() => this.isAdmin() && this.flow().takes_sound);
   /** Customer notices with a lock always go out by email (S1.13). */

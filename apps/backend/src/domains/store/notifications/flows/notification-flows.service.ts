@@ -109,6 +109,8 @@ export interface NotificationFlowView {
   module_keys: readonly string[];
   /** The store may pick its own email (and WhatsApp) template. */
   templates: boolean;
+  /** Why its email is not configurable here (Vendix mails the organization, mandatory content). */
+  email_note: string | null;
   /** Variables its templates may use, with preview samples. */
   variables: NotificationFlowVariable[];
   /** Variables every template of the flow must use (access link, PQR response). */
@@ -1068,6 +1070,7 @@ export class NotificationFlowsService {
       lock: flow.lock,
       module_keys,
       templates: binding !== null,
+      email_note: flow.email_note,
       variables: getNotificationFlowVariables(flow),
       required_tokens: flow.required_variables.map((v) => v.token),
       params: flow.params.map((param) => {

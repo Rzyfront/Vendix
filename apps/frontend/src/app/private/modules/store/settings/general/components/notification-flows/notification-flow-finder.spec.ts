@@ -23,6 +23,7 @@ function flow(overrides: Partial<NotificationFlow>): NotificationFlow {
     lock: null,
     module_keys: [],
     templates: true,
+    email_note: null,
     variables: [],
     required_tokens: [],
     params: [],

@@ -188,3 +188,18 @@ export function withFlowSamples(
     return html ? sample.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]) : sample;
   });
 }
+
+/**
+ * What a locked flow still lets change, after its lock reason (r4 H3): a
+ * staff flow names its sound and its email only when it has them; a customer
+ * flow offers its template only when it takes one.
+ */
+export function lockedFlowHint(
+  flow: Pick<NotificationFlow, 'audience' | 'takes_sound' | 'channels' | 'templates'>,
+): string {
+  if (flow.audience === 'customer') return flow.templates ? 'Puedes elegir la plantilla del correo.' : '';
+  const parts = [flow.takes_sound ? 'su sonido' : null, flow.channels.email ? 'su correo' : null].filter(
+    (part): part is string => part !== null,
+  );
+  return parts.length ? `Puedes cambiar ${parts.join(' y ')}.` : '';
+}

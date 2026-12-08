@@ -1,4 +1,5 @@
 import {
+  lockedFlowHint,
   mergeReloadedFlows,
   notificationFlowBulkPatch,
   optimisticFlow,
@@ -25,6 +26,7 @@ function flow(overrides: Partial<NotificationFlow> = {}): NotificationFlow {
     lock: null,
     module_keys: [],
     templates: true,
+    email_note: null,
     variables: [],
     required_tokens: [],
     params: [],
@@ -247,5 +249,26 @@ describe('notification flow state (QUI-1196 r2)', () => {
       expect(notificationFlowBulkPatch('email_off', 'x')).toEqual({ email_enabled: false });
       expect(notificationFlowBulkPatch('sound', 'none')).toEqual({ sound: 'none' });
     });
+  });
+});
+
+describe('lockedFlowHint (r4 H3)', () => {
+  const channels = (email: boolean) => ({ in_app: true, email, whatsapp: false });
+
+  it('names only what a staff locked flow still lets change', () => {
+    expect(lockedFlowHint({ audience: 'admin', takes_sound: true, channels: channels(true), templates: true })).toBe(
+      'Puedes cambiar su sonido y su correo.',
+    );
+    expect(lockedFlowHint({ audience: 'admin', takes_sound: true, channels: channels(false), templates: false })).toBe(
+      'Puedes cambiar su sonido.',
+    );
+    expect(lockedFlowHint({ audience: 'admin', takes_sound: false, channels: channels(false), templates: false })).toBe('');
+  });
+
+  it('offers the template of a locked customer email only when it takes one', () => {
+    expect(lockedFlowHint({ audience: 'customer', takes_sound: false, channels: channels(true), templates: true })).toBe(
+      'Puedes elegir la plantilla del correo.',
+    );
+    expect(lockedFlowHint({ audience: 'customer', takes_sound: false, channels: channels(true), templates: false })).toBe('');
   });
 });

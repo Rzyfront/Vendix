@@ -2,8 +2,7 @@
 <div class="flex flex-col gap-4 px-3 pb-4 pt-1 md:px-4" [attr.aria-busy]="busy()">
   @if (f.lock) {
     <app-alert-banner variant="info" icon="lock">
-      {{ f.lock.reason }}
-      {{ isAdmin() ? 'Puedes cambiar su sonido y su correo.' : 'Puedes elegir la plantilla del correo.' }}
+      {{ f.lock.reason }} {{ lockHint() }}
     </app-alert-banner>
   }
 
@@ -147,11 +146,28 @@
             <app-icon name="external-link" [size]="12" />
             Crear o editar plantillas de correo
           </a>
+        } @else if (f.email_note) {
+          <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+            <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+            <span>{{ f.email_note }}</span>
+          </p>
         } @else if (isAdmin()) {
           <p class="text-xs text-text-secondary">
             Este correo lo arma el módulo que lo envía; cada persona puede apagarlo en sus preferencias.
           </p>
         }
+      </section>
+    } @else if (f.email_note) {
+      <!-- Correo que Vendix envía a la organización: no se configura por tienda (r4 H3). -->
+      <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="mail" [size]="14" class="text-text-secondary" />
+          Correo electrónico
+        </h4>
+        <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+          <span>{{ f.email_note }}</span>
+        </p>
       </section>
     }
 

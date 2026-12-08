@@ -183,6 +183,12 @@ export interface NotificationFlowDefinition {
    */
   templates: boolean;
   /**
+   * Why the email of the flow is not configurable here, shown in its email
+   * section: an email Vendix sends to the organization (r4 H3) or a
+   * mandatory email without a store template (r4 H8). `null` otherwise.
+   */
+  email_note: string | null;
+  /**
    * Values only the emitter knows (an access link, the PQR response) that it
    * passes in `context.extra` and every template of the flow must use: a
    * template without them is never sent and the default email goes out

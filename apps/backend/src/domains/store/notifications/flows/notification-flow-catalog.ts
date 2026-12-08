@@ -69,6 +69,13 @@ const CRITICAL_ACCOUNT_LOCK: NotificationFlowLock = {
   reason: 'Aviso crítico de tu cuenta Vendix: no se puede apagar.',
 };
 
+/**
+ * Subscription mail Vendix sends to the organization address (D83, r4 H3):
+ * settings are per store, so the store gets no email channel on these flows.
+ */
+export const VENDIX_ACCOUNT_EMAIL_NOTE =
+  'Este correo lo envía Vendix a la cuenta de la organización; no se configura por tienda.';
+
 const ATTENTION_LOCK: NotificationFlowLock = {
   kind: 'critical',
   reason: 'Sin este aviso nadie se entera de que WhatsApp dejó de enviar.',
@@ -113,6 +120,11 @@ interface AdminFlowOptions {
   enabled_binding?: NotificationFlowEnabledBinding;
   module_keys?: readonly string[];
   user_preference?: NotificationFlowUserPreference;
+  /**
+   * Vendix mails the organization itself (r4 H3): the hub email is not
+   * offered, so the screen never shows a switch that does not govern it.
+   */
+  vendix_email?: boolean;
 }
 
 function admin(
@@ -132,7 +144,7 @@ function admin(
     description,
     keywords: options.keywords ?? [],
     match: options.match ?? [{ type: key as notification_type_enum }],
-    channels: { in_app, email: true, whatsapp: false },
+    channels: { in_app, email: !options.vendix_email, whatsapp: false },
     delivery,
     email_sender: options.email_sender ?? 'hub',
     default_recipients:
@@ -141,7 +153,8 @@ function admin(
     bell_sound: in_app && (options.bell_sound ?? true),
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
-    templates: (options.email_sender ?? 'hub') === 'hub',
+    templates: !options.vendix_email && (options.email_sender ?? 'hub') === 'hub',
+    email_note: options.vendix_email ? VENDIX_ACCOUNT_EMAIL_NOTE : null,
     required_variables: [],
     module_keys: options.module_keys,
     variable_groups: ['notification', 'store'],
@@ -175,6 +188,8 @@ interface CustomerFlowOptions {
   templates?: boolean;
   /** See `NotificationFlowDefinition.required_variables`. */
   required_variables?: readonly NotificationFlowVariable[];
+  /** See `NotificationFlowDefinition.email_note`. */
+  email_note?: string;
 }
 
 function customer(
@@ -211,6 +226,7 @@ function customer(
       (options.lock === undefined ||
         options.template_binding !== undefined ||
         (options.required_variables?.length ?? 0) > 0),
+    email_note: options.email_note ?? null,
     required_variables: options.required_variables ?? [],
     module_keys: options.module_keys,
     variable_groups: options.variable_groups,
@@ -840,35 +856,49 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'vendix_account',
     'Recordatorio de pago de la suscripción',
     'Cuando el pago de la suscripción a Vendix está pendiente.',
-    { keywords: ['suscripción', 'plan', 'pago', 'vendix'], lock: CRITICAL_ACCOUNT_LOCK },
+    { keywords: ['suscripción', 'plan', 'pago', 'vendix'], lock: CRITICAL_ACCOUNT_LOCK, vendix_email: true },
   ),
   admin(
     'subscription_payment_reminder_hard',
     'vendix_account',
     'Aviso urgente de pago de la suscripción',
     'Cuando el pago de la suscripción a Vendix está vencido y la cuenta puede suspenderse.',
-    { keywords: ['suscripción', 'plan', 'pago', 'suspensión', 'vendix'], lock: CRITICAL_ACCOUNT_LOCK },
+    { keywords: ['suscripción', 'plan', 'pago', 'suspensión', 'vendix'], lock: CRITICAL_ACCOUNT_LOCK, vendix_email: true },
   ),
   admin(
     'auto_renew_disabled_no_credential',
     'vendix_account',
     'Renovación automática desactivada',
     'Cuando la renovación automática de la suscripción se apaga porque no hay un medio de pago guardado.',
-    { keywords: ['suscripción', 'renovación', 'tarjeta', 'medio de pago'], lock: CRITICAL_ACCOUNT_LOCK },
+    { keywords: ['suscripción', 'renovación', 'tarjeta', 'medio de pago'], lock: CRITICAL_ACCOUNT_LOCK, vendix_email: true },
   ),
   admin(
     'auto_renew_charge_failed',
     'vendix_account',
     'Cobro de renovación fallido',
     'Cuando falla el cobro automático de la renovación de la suscripción.',
-    { keywords: ['suscripción', 'renovación', 'cobro', 'rechazado', 'fallido'], lock: CRITICAL_ACCOUNT_LOCK },
+    { keywords: ['suscripción', 'renovación', 'cobro', 'rechazado', 'fallido'], lock: CRITICAL_ACCOUNT_LOCK, vendix_email: true },
   ),
   admin(
     'subscription_reactivated',
     'vendix_account',
     'Renovación automática reactivada',
     'Cuando la renovación automática de la suscripción vuelve a quedar activa.',
-    { keywords: ['suscripción', 'renovación', 'reactivada'], lock: CRITICAL_ACCOUNT_LOCK },
+    { keywords: ['suscripción', 'renovación', 'reactivada'], lock: CRITICAL_ACCOUNT_LOCK, vendix_email: true },
+  ),
+  // No bell: Vendix only mails the organization (r4 H3). Shown with its lock
+  // so the store sees the critical notice of the ticket (§2.7).
+  admin(
+    'subscription_suspended',
+    'vendix_account',
+    'Suscripción suspendida',
+    'Cuando la suscripción a Vendix se suspende por falta de pago.',
+    {
+      keywords: ['suscripción', 'suspensión', 'suspendida', 'pago', 'vendix'],
+      delivery: 'email_only',
+      lock: CRITICAL_ACCOUNT_LOCK,
+      vendix_email: true,
+    },
   ),
   admin(
     'crm_sms_spend_limit_reached',
@@ -922,6 +952,8 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       // Sent by Vendix without a store: the public resend looks the account
       // up by email and a customer may buy in several stores (D39).
       templates: false,
+      email_note:
+        'Vendix envía este correo antes de saber en qué tienda compra el cliente, por eso no admite una plantilla de la tienda.',
       variable_groups: CUSTOMER_STORE,
     },
   ),
@@ -1021,6 +1053,7 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       keywords: ['factura', 'dian', 'pdf', 'xml', 'facturación'],
       channels: { email: true },
       lock: mandatory('La entrega de la factura electrónica al adquiriente es obligatoria.'),
+      email_note: 'Este correo lleva la factura en PDF y XML adjuntos, que una plantilla no puede llevar.',
       module_keys: ['invoicing'],
       variable_groups: ORDER_VARS,
     },
@@ -1209,9 +1242,15 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando se crea un formulario de preconsulta, un correo al cliente con el enlace para llenarlo.',
     {
       keywords: ['formulario', 'preconsulta', 'enlace'],
-      // The form link is not a template token: only the default email carries it.
       channels: { email: true },
-      templates: false,
+      // The form link only the emitter knows: every template must carry it (r4 H8, D39).
+      required_variables: [
+        {
+          token: 'data_collection.form_url',
+          label: 'Enlace del formulario',
+          sample: 'https://tiendademo.vendix.com/preconsulta/abc123',
+        },
+      ],
       module_keys: ['customers_data_collection'],
       variable_groups: BOOKING_VARS,
     },
@@ -1253,6 +1292,7 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       keywords: ['membresía', 'acceso', 'credencial', 'qr'],
       channels: { email: true },
       lock: mandatory('Sin este correo el miembro no recibe su acceso.'),
+      email_note: 'Este correo lleva el código QR o el PIN de acceso, que una plantilla no puede llevar.',
       module_keys: ['memberships_access'],
       variable_groups: CUSTOMER_STORE,
     },
@@ -1277,8 +1317,10 @@ export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[]
   { type: 'booking_check_in', reason: 'El check-in usa booking_arrival; este tipo no se emite.' },
   { type: 'booking_pending_attention', reason: 'Ningún proceso emite reservas pendientes de atención.' },
   { type: 'appointment_no_show', reason: 'La inasistencia usa booking_no_show; este tipo no se emite.' },
-  { type: 'subscription_suspended', reason: 'La suspensión de la suscripción no emite aviso a la tienda.' },
-  { type: 'subscription_blocked', reason: 'El bloqueo de la suscripción no emite aviso a la tienda.' },
+  {
+    type: 'subscription_blocked',
+    reason: 'El bloqueo de la suscripción no emite aviso a la tienda ni correo a la organización.',
+  },
   { type: 'subscription_promo_applied', reason: 'La promoción aplicada no emite aviso a la tienda.' },
   { type: 'subscription_renewal_upcoming', reason: 'La renovación próxima no emite aviso a la tienda.' },
   { type: 'partner_commission_available', reason: 'Las comisiones de partner no emiten aviso de tienda.' },

@@ -90,14 +90,18 @@ export class NotificationsEventsListener {
     store_id: number,
     flow_key: string,
     customer: { id?: number | null; email?: string | null },
-    context: { booking_id?: number | null } = {},
+    context: { booking_id?: number | null; extra?: Record<string, unknown> } = {},
   ): Promise<boolean> {
     if (!this.customer_flows) return true;
     const outcome = await this.customer_flows.send({
       storeId: store_id,
       flow_key,
       recipient: { customer_id: customer.id ?? null, email: customer.email ?? null },
-      context: { customer_id: customer.id ?? null, booking_id: context.booking_id ?? null },
+      context: {
+        customer_id: customer.id ?? null,
+        booking_id: context.booking_id ?? null,
+        ...(context.extra ? { extra: context.extra } : {}),
+      },
     });
     return outcome.send_default_email;
   }
@@ -1585,19 +1589,24 @@ export class NotificationsEventsListener {
           select: { email: true, first_name: true, last_name: true },
         });
 
+        // The form link is the required variable of the flow: a store
+        // template that carries it replaces the default email (r4 H8).
+        const formUrl = customer?.email
+          ? await this.buildPublicFormUrl(event.store_id, event.token)
+          : null;
         if (
           customer?.email &&
+          formUrl &&
           (await this.sendsDefaultCustomerEmail(
             event.store_id,
             'data_collection_form',
             { id: event.customer_id, email: customer.email },
-            { booking_id: event.booking_id },
+            {
+              booking_id: event.booking_id,
+              extra: { data_collection: { form_url: formUrl } },
+            },
           ))
         ) {
-          const formUrl = await this.buildPublicFormUrl(
-            event.store_id,
-            event.token,
-          );
           const customerName =
             `${customer.first_name || ''} ${customer.last_name || ''}`.trim() ||
             'cliente';
