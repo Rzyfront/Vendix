@@ -18,9 +18,15 @@ import { WhatsappTemplatesController } from '../customers/crm/templates/whatsapp
  */
 const READ_ANY = [
   'store:templates:read',
+  'store:templates:manage',
   'store:settings:read',
   'store:email_templates:read',
   'store:social_sales:read',
+  'store:settings:update',
+  'store:email_templates:write',
+  'store:social_sales:manage',
+  'invoicing:read',
+  'store:crm_campaigns:send',
 ];
 const MANAGE_ANY = [
   'store:templates:manage',
@@ -85,6 +91,19 @@ describe('Controladores de cada canal aceptan también el permiso nuevo (D3)', (
     ['WhatsApp · eliminar', WhatsappTemplatesController.prototype, 'remove', 'store:templates:manage'],
   ])('%s', (_label, proto, handler, permission) => {
     expect(route(proto, handler).permissions).toContain(permission);
+  });
+
+  // r6 H10 · managing a channel also reads it: a role with only «Gestionar
+  // plantillas» (or the old manage permission) lists and sees what it saves.
+  it.each<[string, object, string, string]>([
+    ['impresión · listar', PrintFormatsController.prototype, 'listFormats', 'store:settings:update'],
+    ['impresión · detalle', PrintFormatsController.prototype, 'getFormatDetail', 'store:settings:update'],
+    ['impresión · vista previa', PrintFormatsController.prototype, 'previewFormat', 'store:settings:update'],
+    ['biblioteca · listar', PrintTemplatesLibraryController.prototype, 'listTemplates', 'store:settings:update'],
+    ['correo · listar', EmailTemplateLibraryController.prototype, 'findAll', 'store:email_templates:write'],
+    ['WhatsApp · listar', WhatsappTemplatesController.prototype, 'list', 'store:social_sales:manage'],
+  ])('r6 H10 · %s también con permiso de gestión', (_label, proto, handler, legacyManage) => {
+    expect(route(proto, handler).permissions).toEqual(expect.arrayContaining(['store:templates:manage', legacyManage]));
   });
 
   it('los permisos viejos se conservan (nadie pierde acceso)', () => {

@@ -43,7 +43,9 @@ export class PrintTemplatesLibraryController {
     'organization:settings:read',
     'store:settings:read',
     'invoicing:read',
+    'store:settings:update',
     TEMPLATES_PERMISSIONS.READ,
+    TEMPLATES_PERMISSIONS.MANAGE,
   )
   // `invoicing:read` se suma el 2026-08-24: el selector de formato de la
   // factura (E.1) lista esta biblioteca, y quien factura no siempre tiene
@@ -153,7 +155,9 @@ export class PrintTemplatesLibraryController {
     'organization:settings:read',
     'store:settings:read',
     'invoicing:read',
+    'store:settings:update',
     TEMPLATES_PERMISSIONS.READ,
+    TEMPLATES_PERMISSIONS.MANAGE,
   )
   @ApiOperation({ summary: 'Get one print template visible to the store' })
   async getTemplate(@Param('id', ParseIntPipe) templateId: number) {

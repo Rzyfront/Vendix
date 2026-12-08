@@ -27,4 +27,11 @@ describe('templates-module.constant permissions (QUI-1199 H7)', () => {
       jasmine.arrayContaining(['invoicing:read', 'store:crm_campaigns:send']),
     );
   });
+
+  it('r6 H10: managing a channel also opens its tab for reading, as its API accepts', () => {
+    for (const channel of ['print', 'email', 'whatsapp'] as const) {
+      expect(TEMPLATES_READ_PERMISSIONS[channel]).toEqual(jasmine.arrayContaining([...TEMPLATES_MANAGE_PERMISSIONS[channel]]));
+    }
+    expect(TEMPLATES_ANY_READ_PERMISSION).toContain('store:templates:manage');
+  });
 });

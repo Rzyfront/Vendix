@@ -62,7 +62,7 @@ export class PrintFormatsController {
   ) {}
 
   @Get()
-  @Permissions('store:settings:read', 'invoicing:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:settings:read', 'invoicing:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   // `invoicing:read` se suma el 2026-08-24: medido que un usuario con SOLO ese
   // permiso (quien factura, no quien administra ajustes de tienda) recibía
   // 403 al abrir el selector de formato en la pantalla de factura, que
@@ -84,7 +84,7 @@ export class PrintFormatsController {
   }
 
   @Get(':formatType')
-  @Permissions('store:settings:read', 'invoicing:read', 'store:pos:access', 'store:orders:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:settings:read', 'invoicing:read', 'store:pos:access', 'store:orders:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   // Quien imprime también debe poder leer la política automática vigente.
   @ApiOperation({ summary: 'Get print format configuration and template detail' })
   async getFormatDetail(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
@@ -141,7 +141,7 @@ export class PrintFormatsController {
   }
 
   @Post(':formatType/preview')
-  @Permissions('store:settings:read', 'invoicing:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:settings:read', 'invoicing:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   // Ampliado para E.2: la previsualización «cómo saldrá» se abre desde la
   // pantalla de creación de factura, que corre bajo `invoicing:read`. Sigue
   // siendo de sólo lectura: no persiste ni toma consecutivo.
@@ -292,7 +292,7 @@ export class PrintFormatsController {
    * arregló para `render`: el picker nunca ve tiendas de otra org.
    */
   @Get(':formatType/documents')
-  @Permissions('store:settings:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:settings:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   @ApiOperation({ summary: 'List recent documents of a print format for the current store' })
   async getRecentDocuments(
     @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,

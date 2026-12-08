@@ -47,7 +47,7 @@ export class WhatsappTemplatesController {
   ) {}
 
   @Get()
-  @Permissions('store:social_sales:read', 'store:crm_campaigns:send', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:social_sales:read', 'store:crm_campaigns:send', 'store:social_sales:manage', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   async list(@Query() query: WhatsappTemplatesQueryDto) {
     return this.response.success(await this.service.list(query));
   }
@@ -76,7 +76,7 @@ export class WhatsappTemplatesController {
   }
 
   @Get(':id')
-  @Permissions('store:social_sales:read', 'store:crm_campaigns:send', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:social_sales:read', 'store:crm_campaigns:send', 'store:social_sales:manage', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   async get(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(await this.service.get(id));
   }

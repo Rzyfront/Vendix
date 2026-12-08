@@ -45,23 +45,29 @@ export const TEMPLATES_LEGACY_PANEL_PATHS: Readonly<
   whatsapp: [['customers'], ['customers_segments']],
 };
 
-/**
- * Read permission of each tab (D3, D42): the module permission or the old one
- * of the channel, the same pair its API accepts. H7: the old print API also
- * accepted `invoicing:read` and the WhatsApp one `store:crm_campaigns:send`, so
- * those open the tab for reading too (never for managing).
- */
-export const TEMPLATES_READ_PERMISSIONS: Readonly<Record<TemplatesChannel, readonly string[]>> = {
-  print: ['store:templates:read', 'store:settings:read', 'invoicing:read'],
-  email: ['store:templates:read', 'store:email_templates:read'],
-  whatsapp: ['store:templates:read', 'store:social_sales:read', 'store:crm_campaigns:send'],
-};
-
 /** Write permission of each channel (D3, D42). */
 export const TEMPLATES_MANAGE_PERMISSIONS: Readonly<Record<TemplatesChannel, readonly string[]>> = {
   print: ['store:templates:manage', 'store:settings:update'],
   email: ['store:templates:manage', 'store:email_templates:write'],
   whatsapp: ['store:templates:manage', 'store:social_sales:manage'],
+};
+
+/**
+ * Read permission of each tab (D3, D42): the module permission or the old one
+ * of the channel, the same pair its API accepts. H7: the old print API also
+ * accepted `invoicing:read` and the WhatsApp one `store:crm_campaigns:send`, so
+ * those open the tab for reading too (never for managing). r6 H10: managing a
+ * channel also reads it, as the API accepts.
+ */
+export const TEMPLATES_READ_PERMISSIONS: Readonly<Record<TemplatesChannel, readonly string[]>> = {
+  print: ['store:templates:read', 'store:settings:read', 'invoicing:read', ...TEMPLATES_MANAGE_PERMISSIONS.print],
+  email: ['store:templates:read', 'store:email_templates:read', ...TEMPLATES_MANAGE_PERMISSIONS.email],
+  whatsapp: [
+    'store:templates:read',
+    'store:social_sales:read',
+    'store:crm_campaigns:send',
+    ...TEMPLATES_MANAGE_PERMISSIONS.whatsapp,
+  ],
 };
 
 /** Any permission that opens at least one tab: the sidebar entry's gate. */

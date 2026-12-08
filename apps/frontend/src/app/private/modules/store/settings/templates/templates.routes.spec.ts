@@ -58,9 +58,22 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
 
     it('cada pestaña acepta el permiso del módulo o el viejo de su canal y hereda el panel de su entrada vieja (grupo y entrada)', () => {
       expect(TEMPLATES_TABS.map((tab) => [tab.id, tab.permissionAnyOf, tab.panelUiPath])).toEqual([
-        ['print', ['store:templates:read', 'store:settings:read', 'invoicing:read'], [['settings_print_formats', 'settings_general', 'settings']]],
-        ['email', ['store:templates:read', 'store:email_templates:read'], [['marketing'], ['marketing_email_templates']]],
-        ['whatsapp', ['store:templates:read', 'store:social_sales:read', 'store:crm_campaigns:send'], [['customers'], ['customers_segments']]],
+        // r6 H10: managing a channel also reads it.
+        [
+          'print',
+          ['store:templates:read', 'store:settings:read', 'invoicing:read', 'store:templates:manage', 'store:settings:update'],
+          [['settings_print_formats', 'settings_general', 'settings']],
+        ],
+        [
+          'email',
+          ['store:templates:read', 'store:email_templates:read', 'store:templates:manage', 'store:email_templates:write'],
+          [['marketing'], ['marketing_email_templates']],
+        ],
+        [
+          'whatsapp',
+          ['store:templates:read', 'store:social_sales:read', 'store:crm_campaigns:send', 'store:templates:manage', 'store:social_sales:manage'],
+          [['customers'], ['customers_segments']],
+        ],
       ]);
     });
 

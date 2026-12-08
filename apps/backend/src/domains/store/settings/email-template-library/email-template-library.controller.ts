@@ -38,32 +38,32 @@ export class EmailTemplateLibraryController {
   ) {}
 
   @Get('variables')
-  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   getVariables() {
     return this.responseService.success(this.library.getVariableCatalog());
   }
 
   @Post('preview')
-  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   async preview(@Body() dto: PreviewEmailTemplateDto) {
     return this.responseService.success(await this.library.preview(dto));
   }
 
   /** The saved template rendered with sample data (card thumbnail and quick preview). */
   @Post(':id/preview')
-  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   async previewSaved(@Param('id', ParseIntPipe) id: number) {
     return this.responseService.success(await this.library.previewSaved(id));
   }
 
   @Get()
-  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   async findAll(@Query() query: QueryEmailTemplatesDto) {
     return this.responseService.success(await this.library.findAll(query));
   }
 
   @Get(':id')
-  @Permissions('store:email_templates:read', TEMPLATES_PERMISSIONS.READ)
+  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   async findOne(@Param('id', ParseIntPipe) id: number) {
     return this.responseService.success(await this.library.findOne(id));
   }

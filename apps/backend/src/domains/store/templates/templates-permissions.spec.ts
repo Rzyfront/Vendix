@@ -77,12 +77,16 @@ describe('QUI-1199 · templatesPermissionsImpliedBy (D90)', () => {
     expect(templatesPermissionsImpliedBy(['store:orders:read', 'store:settings:write'])).toEqual([]);
   });
 
-  it('keeps the old read permissions valid on module reads', () => {
+  it('keeps the old read permissions valid on module reads, and every manage permission reads too (r6 H10)', () => {
     expect([...TEMPLATES_READ_ANY_OF]).toEqual([
       'store:templates:read',
+      'store:templates:manage',
       'store:settings:read',
       'store:email_templates:read',
       'store:social_sales:read',
+      'store:settings:update',
+      'store:email_templates:write',
+      'store:social_sales:manage',
       'invoicing:read',
       'store:crm_campaigns:send',
     ]);

@@ -43,10 +43,16 @@ export const LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS = {
   whatsapp: ['store:crm_campaigns:send'],
 } as const;
 
-/** Read access to the module: the new permission or any old read one. */
+/**
+ * Read access to the module: the new permission or any old read one, and every
+ * manage permission too (managing a channel also reads it, r6 H10: a role with
+ * only «Gestionar plantillas» could save but not list).
+ */
 export const TEMPLATES_READ_ANY_OF = [
   TEMPLATES_PERMISSIONS.READ,
+  TEMPLATES_PERMISSIONS.MANAGE,
   ...LEGACY_TEMPLATES_READ_PERMISSIONS,
+  ...LEGACY_TEMPLATES_MANAGE_PERMISSIONS,
   ...LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS.print,
   ...LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS.whatsapp,
 ] as const;
