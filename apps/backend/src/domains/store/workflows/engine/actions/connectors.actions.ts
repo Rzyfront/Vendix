@@ -1,9 +1,7 @@
 import { createHash } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { normalizeEmail } from '../../../../../common/utils/email.util';
 import { EmailService } from '../../../../../email/email.service';
-import type { OutboundEmailLogContext } from '../../../../../email/interfaces/email.interface';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
@@ -31,6 +29,7 @@ import {
   actionInputs,
   must,
 } from './workflow-action.types';
+import { flowOutboundLog } from './flow-outbound-log';
 
 /** Input rules are permanent: the same input fails again, so no retries. */
 function permanent<T>(fn: () => T): T {
@@ -41,9 +40,6 @@ function permanent<T>(fn: () => T): T {
     throw e;
   }
 }
-
-/** Roles that are not the store's staff (shoppers and the platform). */
-const NON_STAFF_ROLES = ['customer', 'super_admin'];
 
 /** QUI-1132: outcomes of an assigned template that are not a failure of the flow. */
 const TEMPLATE_SKIP_REASONS = new Set(['duplicate', 'opted_out', 'no_marketing_consent']);
@@ -96,7 +92,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     const html = buildEmailHtml(store?.name ?? 'Vendix', body);
     // QUI-1198: nothing of the inbox is read before the send (r2 H3); the
     // recorder leaves out the store's staff afterwards.
-    const outboundLog = this.flowOutboundLog(ctx);
+    const outboundLog = flowOutboundLog(this.prisma, ctx);
 
     const failed: string[] = [];
     let firstError = 'Unknown email error';
@@ -160,7 +156,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     );
     if (!assignment) return { record_id: null };
     const templateId = assignment.template_id;
-    const { store_id: _storeId, ...outboundLog } = this.flowOutboundLog(ctx);
+    const { store_id: _storeId, ...outboundLog } = flowOutboundLog(this.prisma, ctx);
 
     const failed: string[] = [];
     let firstReason = 'unknown';
@@ -208,47 +204,6 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
       );
     }
     return { record_id: null };
-  }
-
-  /**
-   * QUI-1198: inbox context of an email the flow sends (origin «Flujo»). Pure:
-   * the send never waits for the inbox (r2 H3). The recorder, after the send:
-   * - reads the current flow name (`resolve_origin_name`; the instance title
-   *   is the fallback);
-   * - leaves out the copies to the store's staff (`exclude_recipient`, D12;
-   *   a failed lookup records nothing for that copy);
-   * - resolves the customer by each address (`customer_id: null`, r2 H2): the
-   *   node's customer is not the owner of a copy to an accountant or a relative.
-   */
-  private flowOutboundLog(ctx: WorkflowActionContext): OutboundEmailLogContext {
-    const { store_id: storeId, organization_id: organizationId, definition_id: definitionId } =
-      ctx.instance;
-    const db = this.prisma.withoutScope();
-    return {
-      store_id: storeId,
-      origin: 'flow',
-      origin_key: 'workflow_email',
-      origin_name: ctx.instance.title,
-      business_ref: { type: 'workflow_instance', id: ctx.instance.id },
-      customer_id: null,
-      resolve_origin_name: async () =>
-        (
-          await db.workflow_definitions.findFirst({
-            where: { id: definitionId, store_id: storeId },
-            select: { name: true },
-          })
-        )?.name,
-      exclude_recipient: async (address) =>
-        (await db.users.count({
-          where: {
-            organization_id: organizationId,
-            state: 'active',
-            // Stored lower-cased: exact match uses `users_email_idx` (r2 H6).
-            email: normalizeEmail(address),
-            user_roles: { some: { roles: { name: { notIn: NON_STAFF_ROLES } } } },
-          },
-        })) > 0,
-    };
   }
 
   private async sendWhatsapp(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {

@@ -241,8 +241,10 @@ describe('WorkflowConnectorsActions', () => {
       await expect(log.exclude_recipient('equipo@tienda.co')).resolves.toBe(true);
       await expect(log.exclude_recipient('cliente@b.co')).resolves.toBe(false);
       expect(k.base.users.count).toHaveBeenCalledWith({
-        where: expect.objectContaining({ organization_id: ORG_ID, state: 'active', email: 'cliente@b.co' }),
+        where: expect.objectContaining({ organization_id: ORG_ID, email: 'cliente@b.co' }),
       });
+      // r3 H10: a suspended or inactive employee is still staff, never a customer.
+      expect(k.base.users.count.mock.calls[0][0].where).not.toHaveProperty('state');
     });
 
     it('a failed staff lookup or flow name read never touches the send; the recorder handles them (QUI-1198)', async () => {

@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { EmailService } from '../../../../email/email.service';
+import { staffRecipientExcluder } from '../../../../email/outbound-log/outbound-email-staff';
 import { MessagingService } from '../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -49,6 +50,11 @@ export class SignatureDeliveryService {
     private readonly email: EmailService,
     private readonly messaging: MessagingService,
   ) {}
+
+  /** QUI-1198 r3 H4: same staff rule as flows and invoices (shared helper). */
+  private staffExcluder(storeId: number): (address: string) => Promise<boolean> {
+    return staffRecipientExcluder(this.prisma.withoutScope(), { store_id: storeId });
+  }
 
   /** Normalized phone of a WhatsApp signer; invalid input is a 422. */
   phoneOf(raw: string): string {
@@ -116,6 +122,8 @@ export class SignatureDeliveryService {
             origin: 'notification',
             origin_key: 'signature_link',
             protected_content: true,
+            // r3 H4: a signer of the store's own team is not a customer.
+            exclude_recipient: this.staffExcluder(ctx.store_id),
             ...(ctx.document_id ? { business_ref: { type: 'document' as const, id: ctx.document_id } } : {}),
           },
         },
@@ -145,6 +153,8 @@ export class SignatureDeliveryService {
             origin: 'notification',
             origin_key: 'signature_otp',
             protected_content: true,
+            // r3 H4: a signer of the store's own team is not a customer.
+            exclude_recipient: this.staffExcluder(ctx.store_id),
           },
         },
       );
