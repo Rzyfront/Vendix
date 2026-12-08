@@ -1,0 +1,771 @@
+import { createHash } from 'crypto';
+import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import type { BulkUploadType } from '../../bulk-uploads/bulk-upload-log.types';
+import type {
+  BulkImportApplyOptions,
+  BulkImportApplyRowResult,
+  BulkImportDryRunContext,
+  BulkImportEntityHandler,
+  BulkImportHandlerDryRunOutput,
+  BulkImportSessionRecord,
+  BulkPreparedRow,
+} from '../../bulk-import/bulk-import.types';
+import type {
+  ImportTargetHandler,
+  ImportValidateScope,
+} from '../contracts/import-target-handler.types';
+import type {
+  FieldSpec,
+  FieldSpecType,
+  ImportRowIssue,
+  ImportRowValidation,
+  ImportRunItem,
+  ImportStagingRow,
+  ImportTargetKey,
+  MovementKind,
+  RelationSpec,
+  RevertOutcome,
+} from '../contracts/imports-contract';
+
+/** A row elsewhere that makes a created record "already used" (§9.2). */
+export interface ImportTargetDependent {
+  /** Store-scoped Prisma model holding the references (e.g. `sales_order_items`). */
+  model: string;
+  /** Column of `model` that points to the target record (e.g. `product_id`). */
+  foreignKey: string;
+  /** Spanish noun for the history screen («ventas», «órdenes de compra»). */
+  label: string;
+}
+
+/**
+ * What a concrete adapter declares about its target. Everything the gateway
+ * needs beyond the legacy writer lives here, so the writer stays untouched
+ * (§9.1 regla 1).
+ */
+export interface BulkImportTargetAdapterConfig {
+  key: ImportTargetKey;
+  movements: readonly MovementKind[];
+  fields: readonly FieldSpec[];
+  relations?: readonly RelationSpec[];
+  dependsOn?: readonly ImportTargetKey[];
+  matchKeys?: readonly (readonly string[])[];
+  /** Store-scoped Prisma model of the target records (e.g. `products`). */
+  model: string;
+  /**
+   * Columns of `model` the writer may change. `snapshotBefore`, the after hash
+   * and `revert` never read or write any other column.
+   */
+  columns: readonly string[];
+  /**
+   * Staging field → string column of `model`, used to find existing records by
+   * `matchKeys` (case-insensitive). Omit it to keep the `existing_id` the
+   * analysis already set.
+   */
+  matchColumns?: Readonly<Record<string, string>>;
+  /**
+   * Data that withdraws a created record on undo (archive or soft delete,
+   * e.g. `() => ({ state: 'archived' })`). `null`: creations are not undone.
+   */
+  archive: (() => Record<string, unknown>) | null;
+  dependents?: readonly ImportTargetDependent[];
+}
+
+/** Minimal surface of a store-scoped Prisma delegate the adapter uses. */
+interface ScopedModelDelegate {
+  findMany(args: {
+    where: Record<string, unknown>;
+    select?: Record<string, boolean>;
+    take?: number;
+  }): Promise<Record<string, unknown>[]>;
+  updateMany(args: {
+    where: Record<string, unknown>;
+    data: Record<string, unknown>;
+  }): Promise<{ count: number }>;
+  count(args: { where: Record<string, unknown> }): Promise<number>;
+}
+
+/** Tenant and identity columns: never snapshotted, hashed or restored. */
+const PROTECTED_COLUMNS: ReadonlySet<string> = new Set([
+  'id',
+  'store_id',
+  'organization_id',
+]);
+
+/** Upper bound of sibling rows loaded to recompute in-file duplicates. */
+export const IMPORT_VALIDATE_MAX_SIBLINGS = 1000;
+
+const TYPE_LABELS: Partial<Record<FieldSpecType, string>> = {
+  number: 'un número',
+  money: 'un valor monetario',
+  percent: 'un porcentaje',
+  integer: 'un número entero',
+  boolean: 'sí o no',
+  date: 'una fecha válida',
+  email: 'un correo válido',
+  phone: 'un teléfono válido',
+  document: 'un documento válido',
+};
+
+const BOOLEAN_WORDS = new Set([
+  'true', 'false', 'si', 'sí', 'no', '1', '0', 'yes', 'y', 'n', 's',
+  'verdadero', 'falso',
+]);
+
+/** JSON-safe, key-sorted copy: Decimal/Date via `toJSON`, BigInt as string. */
+function toJsonSafe(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'bigint') return value.toString();
+  if (Array.isArray(value)) return value.map(toJsonSafe);
+  if (typeof value === 'object') {
+    const withJson = value as { toJSON?: () => unknown };
+    if (typeof withJson.toJSON === 'function') {
+      return toJsonSafe(withJson.toJSON());
+    }
+    const source = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(source)
+        .sort()
+        .map((key) => [key, toJsonSafe(source[key])]),
+    );
+  }
+  return value;
+}
+
+/**
+ * Fingerprint of the imported values of one record (§9.1, §9.2): sha256 of
+ * the canonical JSON of `fields` (sorted; a missing field counts as `null`).
+ * Undo restores `before` only while the record still has this hash.
+ */
+export function computeImportAfterHash(
+  record: Record<string, unknown>,
+  fields: readonly string[],
+): string {
+  const canonical: Record<string, unknown> = {};
+  for (const field of [...new Set(fields)].sort()) {
+    canonical[field] = toJsonSafe(record[field]);
+  }
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+const isEmpty = (value: unknown): boolean =>
+  value === null ||
+  value === undefined ||
+  (typeof value === 'string' && value.trim() === '');
+
+/** Comparable form of a key value: trimmed, lower case; `null` when empty. */
+const normalizeKeyValue = (value: unknown): string | null =>
+  isEmpty(value) ? null : String(value).trim().toLowerCase();
+
+const toFiniteNumber = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const parsed = Number(value.trim());
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+function matchesType(type: FieldSpecType, value: unknown): boolean {
+  switch (type) {
+    case 'number':
+    case 'money':
+    case 'percent':
+      return toFiniteNumber(value) !== null;
+    case 'integer': {
+      const n = toFiniteNumber(value);
+      return n !== null && Number.isInteger(n);
+    }
+    case 'boolean':
+      return (
+        typeof value === 'boolean' ||
+        BOOLEAN_WORDS.has(String(value).trim().toLowerCase())
+      );
+    case 'date':
+      return value instanceof Date
+        ? !Number.isNaN(value.getTime())
+        : Number.isFinite(Date.parse(String(value)));
+    case 'email':
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value).trim());
+    case 'phone': {
+      const digits = String(value).replace(/\D/g, '').length;
+      return digits >= 7 && digits <= 15;
+    }
+    case 'document':
+      return /^[0-9A-Za-z.\-\s]{3,}$/.test(String(value).trim()) &&
+        /\d/.test(String(value));
+    default:
+      return true;
+  }
+}
+
+/**
+ * Base adapter of the universal importer (T0.4, S4 · S7): turns an existing
+ * `BulkImportEntityHandler` (the legacy writer) into an `ImportTargetHandler`.
+ *
+ * - `dryRun` / `applyPage` are delegated untouched (§9.1 regla 1).
+ * - `validateRows` revalidates an edited subset plus its siblings by
+ *   `matchKeys` (§4.2), and resolves existing records against the store.
+ * - `snapshotBefore` / `computeAfterHashes` read through the store-scoped
+ *   Prisma client (the store filter comes from the request context, which the
+ *   worker builds with `runIsolated`).
+ * - `revert`: `created` → archive/soft delete unless used downstream;
+ *   `updated` → restore `before` only while `after_hash` still matches (§9.2).
+ *   Other actions (stock, accounting, provisioning) belong to the adapters that
+ *   own them, which override `revert`.
+ *
+ * Concrete adapters (products, customers, …) extend this class with their
+ * config and may override `validateRowData` for target-specific rules.
+ */
+export class BulkImportTargetAdapter implements ImportTargetHandler {
+  readonly key: ImportTargetKey;
+  readonly entity: ImportTargetKey;
+  readonly defaultUploadType: BulkUploadType;
+  readonly defaultApplyEndpoint: string;
+  readonly requiredPermission: string;
+  readonly movements: readonly MovementKind[];
+  readonly fields: readonly FieldSpec[];
+  readonly relations: readonly RelationSpec[];
+  readonly dependsOn: readonly ImportTargetKey[];
+  readonly matchKeys: readonly (readonly string[])[];
+  /** Columns snapshotted before an update and hashed after it. */
+  readonly trackedColumns: readonly string[];
+
+  constructor(
+    protected readonly inner: BulkImportEntityHandler,
+    protected readonly prisma: StorePrismaService,
+    protected readonly config: BulkImportTargetAdapterConfig,
+  ) {
+    if (inner.entity !== config.key) {
+      throw new Error(
+        `Import adapter cannot wrap the "${inner.entity}" writer as target "${config.key}"`,
+      );
+    }
+    this.key = config.key;
+    this.entity = config.key;
+    this.defaultUploadType = inner.defaultUploadType;
+    this.defaultApplyEndpoint = inner.defaultApplyEndpoint;
+    this.requiredPermission = inner.requiredPermission;
+    this.movements = config.movements;
+    this.fields = config.fields;
+    this.relations = config.relations ?? [];
+    this.dependsOn = config.dependsOn ?? [];
+    this.matchKeys = config.matchKeys ?? [];
+    this.trackedColumns = this.allowedColumns(config.columns);
+  }
+
+  // ─── Legacy writer (unchanged) ────────────────────────────────────────────
+
+  dryRun(ctx: BulkImportDryRunContext): Promise<BulkImportHandlerDryRunOutput> {
+    return this.inner.dryRun(ctx);
+  }
+
+  applyPage(
+    session: BulkImportSessionRecord,
+    rows: BulkPreparedRow[],
+    options: BulkImportApplyOptions,
+  ): Promise<BulkImportApplyRowResult[]> {
+    return this.inner.applyPage(session, rows, options);
+  }
+
+  // ─── Revalidation (§4.2) ──────────────────────────────────────────────────
+
+  async validateRows(
+    rows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    const subset = rows.filter((row) => row.status !== 'excluded');
+    const subsetIds = new Set(subset.map((row) => row.id));
+    const siblings = (await this.loadSiblings(subset, scope.table_id)).filter(
+      (row) => !subsetIds.has(row.id),
+    );
+    const all = [...subset, ...siblings];
+    const candidates = all.filter((row) => row.action !== 'skip');
+
+    const duplicates = this.findInFileDuplicates(candidates);
+    const existing = await this.resolveExisting(candidates);
+
+    return all.map((row) => {
+      if (row.action === 'skip') {
+        return {
+          row_id: row.id,
+          status: 'valid',
+          action: 'skip',
+          existing_id: row.existing_id ?? null,
+          issues: [],
+        };
+      }
+      const issues: ImportRowIssue[] = [
+        ...this.validateFields(row),
+        ...this.validateRowData(row, scope),
+        ...(duplicates.get(row.id) ?? []),
+      ];
+      const existingId = existing.get(row.id) ?? null;
+      if (scope.movement === 'update' && existingId === null) {
+        issues.push({
+          code: 'not_found_for_update',
+          message: 'No existe un registro con esta clave para actualizar.',
+          severity: 'error',
+        });
+      }
+      if (scope.movement === 'create' && existingId !== null) {
+        issues.push({
+          code: 'exists_in_store',
+          message: 'Ya existe un registro con esta clave en la tienda.',
+          severity: 'warning',
+        });
+      }
+
+      const hasError = issues.some((issue) => issue.severity === 'error');
+      const hasWarning = issues.some((issue) => issue.severity === 'warning');
+      return {
+        row_id: row.id,
+        status: hasError ? 'error' : hasWarning ? 'warning' : 'valid',
+        action: hasError
+          ? 'error'
+          : existingId !== null && scope.movement !== 'create'
+            ? 'update'
+            : 'create',
+        existing_id: existingId,
+        issues,
+      };
+    });
+  }
+
+  /** Target-specific checks of one row; the base adds none. */
+  protected validateRowData(
+    _row: ImportStagingRow,
+    _scope: ImportValidateScope,
+  ): ImportRowIssue[] {
+    return [];
+  }
+
+  private validateFields(row: ImportStagingRow): ImportRowIssue[] {
+    const issues: ImportRowIssue[] = [];
+    for (const field of this.fields) {
+      const value = row.data[field.key];
+      if (isEmpty(value)) {
+        if (field.required) {
+          issues.push({
+            field: field.key,
+            code: 'required',
+            message: `El campo «${field.label}» es obligatorio.`,
+            severity: 'error',
+          });
+        }
+        continue;
+      }
+      if (field.type === 'enum' && field.enum_values?.length) {
+        const normalized = String(value).trim().toLowerCase();
+        if (!field.enum_values.some((v) => v.toLowerCase() === normalized)) {
+          issues.push({
+            field: field.key,
+            code: 'invalid_enum',
+            message: `«${String(value)}» no es un valor válido para «${field.label}». Valores: ${field.enum_values.join(', ')}.`,
+            severity: 'error',
+          });
+          continue;
+        }
+      } else if (!matchesType(field.type, value)) {
+        issues.push({
+          field: field.key,
+          code: 'invalid_type',
+          message: `El valor de «${field.label}» no es ${TYPE_LABELS[field.type] ?? 'válido'}.`,
+          severity: 'error',
+        });
+        continue;
+      }
+      if (
+        field.max_length !== undefined &&
+        String(value).trim().length > field.max_length
+      ) {
+        issues.push({
+          field: field.key,
+          code: 'too_long',
+          message: `«${field.label}» admite máximo ${field.max_length} caracteres.`,
+          severity: 'error',
+        });
+      }
+    }
+    return issues;
+  }
+
+  /** Composite key of `row` for `matchKey`, or `null` when a part is empty. */
+  private keyOf(row: ImportStagingRow, matchKey: readonly string[]): string | null {
+    const parts = matchKey.map((field) => normalizeKeyValue(row.data[field]));
+    return parts.some((part) => part === null) ? null : parts.join('\u0000');
+  }
+
+  /** Same key in two rows of the file: both rows are marked (§4.3). */
+  private findInFileDuplicates(
+    rows: ImportStagingRow[],
+  ): Map<number, ImportRowIssue[]> {
+    const result = new Map<number, ImportRowIssue[]>();
+    for (const matchKey of this.matchKeys) {
+      const groups = new Map<string, ImportStagingRow[]>();
+      for (const row of rows) {
+        const key = this.keyOf(row, matchKey);
+        if (key === null) continue;
+        groups.set(key, [...(groups.get(key) ?? []), row]);
+      }
+      const label = matchKey
+        .map((f) => this.fields.find((spec) => spec.key === f)?.label ?? f)
+        .join(' + ');
+      for (const group of groups.values()) {
+        if (group.length < 2) continue;
+        for (const row of group) {
+          const twins = group
+            .filter((other) => other.id !== row.id)
+            .map((other) => other.row_ref)
+            .join(', ');
+          result.set(row.id, [
+            ...(result.get(row.id) ?? []),
+            {
+              field: matchKey[0],
+              code: 'duplicate_in_file',
+              message: `«${label}» se repite en otra fila del archivo (${twins}).`,
+              severity: 'error',
+            },
+          ]);
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Staging rows of the same run and table that share an old (persisted) or
+   * new (edited) key value with the subset, so in-file duplicates are
+   * recomputed on both sides of the edit (§4.2).
+   */
+  private async loadSiblings(
+    subset: ImportStagingRow[],
+    tableId: string,
+  ): Promise<ImportStagingRow[]> {
+    const keyFields = [...new Set(this.matchKeys.flat())];
+    if (subset.length === 0 || keyFields.length === 0) return [];
+
+    const staging = this.delegate('import_staging_rows');
+    const ids = subset.map((row) => BigInt(row.id));
+    const persisted = await staging.findMany({
+      where: { id: { in: ids }, table_id: tableId },
+      select: { id: true, run_id: true, data: true },
+    });
+    if (persisted.length === 0) return [];
+    const runId = persisted[0].run_id;
+
+    const dataSets = [
+      ...subset.map((row) => row.data),
+      ...persisted
+        .filter((p) => p.run_id === runId)
+        .map((p) => (p.data ?? {}) as Record<string, unknown>),
+    ];
+    const clauses = new Map<string, Record<string, unknown>>();
+    for (const data of dataSets) {
+      for (const field of keyFields) {
+        for (const variant of this.keyVariants(data[field])) {
+          clauses.set(JSON.stringify([field, variant]), {
+            data: { path: [field], equals: variant },
+          });
+        }
+      }
+    }
+    if (clauses.size === 0) return [];
+
+    const found = await staging.findMany({
+      where: {
+        run_id: runId,
+        table_id: tableId,
+        status: { not: 'excluded' },
+        id: { notIn: ids },
+        OR: [...clauses.values()],
+      },
+      select: {
+        id: true,
+        table_id: true,
+        row_ref: true,
+        row_number: true,
+        data: true,
+        action: true,
+        status: true,
+        existing_id: true,
+      },
+      take: IMPORT_VALIDATE_MAX_SIBLINGS,
+    });
+
+    return found.map((r) => ({
+      id: Number(r.id),
+      table_id: String(r.table_id),
+      row_ref: String(r.row_ref),
+      row_number: Number(r.row_number),
+      data: (r.data ?? {}) as Record<string, unknown>,
+      action: r.action as ImportStagingRow['action'],
+      status: r.status as ImportStagingRow['status'],
+      existing_id: (r.existing_id as number | null) ?? null,
+      issues: [],
+    }));
+  }
+
+  /**
+   * JSON values a stored key may have: exact, trimmed, upper/lower case and
+   * the number/string twin (exact JSON equality is case and type sensitive).
+   */
+  private keyVariants(value: unknown): unknown[] {
+    if (isEmpty(value)) return [];
+    if (typeof value !== 'string' && typeof value !== 'number') return [];
+    const text = String(value).trim();
+    const variants = new Set<unknown>([value, text, text.toLowerCase(), text.toUpperCase()]);
+    const asNumber = Number(text);
+    if (Number.isFinite(asNumber)) variants.add(asNumber);
+    return [...variants];
+  }
+
+  /** Existing record per row, matched by `matchKeys` against the store. */
+  private async resolveExisting(
+    rows: ImportStagingRow[],
+  ): Promise<Map<number, number | null>> {
+    const result = new Map<number, number | null>();
+    const columns = this.config.matchColumns;
+    if (!columns) {
+      for (const row of rows) result.set(row.id, row.existing_id ?? null);
+      return result;
+    }
+
+    const usableKeys = this.matchKeys.filter((key) =>
+      key.every((field) => columns[field] !== undefined),
+    );
+    const clauses = new Map<string, Record<string, unknown>>();
+    for (const row of rows) {
+      for (const key of usableKeys) {
+        if (this.keyOf(row, key) === null) continue;
+        const parts = key.map((field) => ({
+          [columns[field]]: {
+            equals: String(row.data[field]).trim(),
+            mode: 'insensitive',
+          },
+        }));
+        const clause = parts.length === 1 ? parts[0] : { AND: parts };
+        clauses.set(JSON.stringify(clause), clause);
+      }
+    }
+    if (clauses.size === 0) {
+      for (const row of rows) result.set(row.id, null);
+      return result;
+    }
+
+    const select: Record<string, boolean> = { id: true };
+    for (const key of usableKeys) {
+      for (const field of key) select[columns[field]] = true;
+    }
+    const records = await this.delegate(this.config.model).findMany({
+      where: { OR: [...clauses.values()] },
+      select,
+    });
+
+    for (const row of rows) {
+      let match: number | null = null;
+      for (const key of usableKeys) {
+        const rowKey = this.keyOf(row, key);
+        if (rowKey === null) continue;
+        const record = records.find(
+          (r) =>
+            key
+              .map((field) => normalizeKeyValue(r[columns[field]]))
+              .join('\u0000') === rowKey,
+        );
+        if (record) {
+          match = Number(record.id);
+          break;
+        }
+      }
+      result.set(row.id, match);
+    }
+    return result;
+  }
+
+  // ─── Undo capture (§9.1) ──────────────────────────────────────────────────
+
+  async snapshotBefore(
+    ids: number[],
+    fields: string[],
+  ): Promise<Record<number, Record<string, unknown>>> {
+    const records = await this.readColumns(ids, fields);
+    const result: Record<number, Record<string, unknown>> = {};
+    for (const { id, values } of records) result[id] = values;
+    return result;
+  }
+
+  /** `after_hash` of each written record, over the same columns as `before`. */
+  async computeAfterHashes(
+    ids: number[],
+    fields: string[],
+  ): Promise<Record<number, string>> {
+    const columns = this.allowedColumns(fields);
+    const records = await this.readColumns(ids, columns);
+    const result: Record<number, string> = {};
+    for (const { id, values } of records) {
+      result[id] = computeImportAfterHash(values, columns);
+    }
+    return result;
+  }
+
+  // ─── Undo (§9.2) ──────────────────────────────────────────────────────────
+
+  async revert(item: ImportRunItem): Promise<RevertOutcome> {
+    if (item.reverted_at) {
+      return {
+        status: 'skipped',
+        reason: 'already_reverted',
+        message: 'Este registro ya se había deshecho.',
+      };
+    }
+    if (item.entity !== this.key) {
+      return {
+        status: 'failed',
+        message: `El registro pertenece a «${item.entity}», no a «${this.key}».`,
+      };
+    }
+    switch (item.action) {
+      case 'created':
+        return this.revertCreated(item);
+      case 'updated':
+        return this.revertUpdated(item);
+      default:
+        return {
+          status: 'failed',
+          message: `La acción «${item.action}» no se deshace con el adaptador base.`,
+        };
+    }
+  }
+
+  /** Archive or soft delete, unless the record was already used (§9.2). */
+  protected async revertCreated(item: ImportRunItem): Promise<RevertOutcome> {
+    const model = this.delegate(this.config.model);
+    const found = await model.findMany({
+      where: { id: { in: [item.entity_id] } },
+      select: { id: true },
+    });
+    if (found.length === 0) return this.notFound();
+
+    if (!this.config.archive) {
+      return {
+        status: 'blocked',
+        message: 'Este módulo no permite archivar lo creado por la importación.',
+      };
+    }
+
+    for (const dependent of this.config.dependents ?? []) {
+      const uses = await this.delegate(dependent.model).count({
+        where: { [dependent.foreignKey]: item.entity_id },
+      });
+      if (uses > 0) {
+        return {
+          status: 'blocked',
+          reason: 'used_downstream',
+          message: `Ya se usó en ${dependent.label}; no se archiva.`,
+        };
+      }
+    }
+
+    const { count } = await model.updateMany({
+      where: { id: item.entity_id },
+      data: this.config.archive(),
+    });
+    return count > 0 ? { status: 'reverted' } : this.notFound();
+  }
+
+  /** Restore `before`, only while nobody changed the record after (§9.2). */
+  protected async revertUpdated(item: ImportRunItem): Promise<RevertOutcome> {
+    if (!item.before) {
+      return {
+        status: 'blocked',
+        reason: 'window_expired',
+        message: 'El valor anterior ya no está disponible: venció la ventana para deshacer.',
+      };
+    }
+    const columns = this.allowedColumns(Object.keys(item.before));
+    if (columns.length === 0) {
+      return {
+        status: 'failed',
+        message: 'El valor anterior no tiene campos que se puedan restaurar.',
+      };
+    }
+
+    const [current] = await this.readColumns([item.entity_id], columns);
+    if (!current) return this.notFound();
+
+    if (!item.after_hash) {
+      return {
+        status: 'blocked',
+        reason: 'changed_after_import',
+        message: 'No hay huella del valor importado; no se puede comprobar que nadie lo cambió.',
+      };
+    }
+    if (computeImportAfterHash(current.values, columns) !== item.after_hash) {
+      return {
+        status: 'skipped',
+        reason: 'changed_after_import',
+        message: 'Cambió después de la importación; no se restaura.',
+      };
+    }
+
+    const data: Record<string, unknown> = {};
+    for (const column of columns) data[column] = item.before[column] ?? null;
+    const { count } = await this.delegate(this.config.model).updateMany({
+      where: { id: item.entity_id },
+      data,
+    });
+    return count > 0 ? { status: 'reverted' } : this.notFound();
+  }
+
+  // ─── Helpers ──────────────────────────────────────────────────────────────
+
+  private notFound(): RevertOutcome {
+    return {
+      status: 'skipped',
+      reason: 'not_found',
+      message: 'El registro ya no existe.',
+    };
+  }
+
+  /** `fields` ∩ `config.columns`, without tenant/identity columns, deduped. */
+  private allowedColumns(fields: readonly string[]): string[] {
+    const allowed = new Set(this.config.columns);
+    return [
+      ...new Set(
+        fields.filter((f) => allowed.has(f) && !PROTECTED_COLUMNS.has(f)),
+      ),
+    ];
+  }
+
+  /** Allowed columns of `ids`, JSON-safe, through the store-scoped client. */
+  private async readColumns(
+    ids: number[],
+    fields: readonly string[],
+  ): Promise<{ id: number; values: Record<string, unknown> }[]> {
+    const columns = this.allowedColumns(fields);
+    if (ids.length === 0 || columns.length === 0) return [];
+
+    const select: Record<string, boolean> = { id: true };
+    for (const column of columns) select[column] = true;
+    const records = await this.delegate(this.config.model).findMany({
+      where: { id: { in: ids } },
+      select,
+    });
+    return records.map((record) => {
+      const values: Record<string, unknown> = {};
+      for (const column of columns) values[column] = toJsonSafe(record[column]);
+      return { id: Number(record.id), values };
+    });
+  }
+
+  private delegate(model: string): ScopedModelDelegate {
+    const candidate = (this.prisma as unknown as Record<string, unknown>)[model];
+    if (
+      !candidate ||
+      typeof (candidate as ScopedModelDelegate).findMany !== 'function'
+    ) {
+      throw new Error(
+        `Prisma model "${model}" is not available in the store-scoped client`,
+      );
+    }
+    return candidate as ScopedModelDelegate;
+  }
+}
