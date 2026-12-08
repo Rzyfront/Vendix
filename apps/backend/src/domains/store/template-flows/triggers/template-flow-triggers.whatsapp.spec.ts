@@ -3,9 +3,9 @@ import { TemplateFlowBookingListener } from './template-flow-booking.listener';
 
 /**
  * QUI-1132 · The triggers of the shared contract reach every channel through
- * `dispatchAssigned` (products) and, since QUI-1196, the customer flow of each
- * order event (`CustomerFlowSenderService`); these cases pin which flow or
- * scope/ref each business event asks for, that "paid" and "acquired" happen
+ * the customer flow of each event (`CustomerFlowSenderService`, QUI-1196):
+ * the order events and «Producto o servicio adquirido» with the product
+ * (r5 H1). These cases pin which flow or product each business event asks for, that "paid" and "acquired" happen
  * once, and that nothing is asked without an enabled assignment.
  */
 function setup(options: {
@@ -45,26 +45,17 @@ function setup(options: {
     }),
   };
   const asked: string[] = [];
-  const dispatch = {
-    dispatchAssigned: jest.fn(async (call: { scope: string; scopeRef: unknown; context?: unknown }) => {
-      asked.push(`${call.scope}:${call.scopeRef}`);
-      return [];
-    }),
-  };
   const customerFlows = {
-    send: jest.fn(async (call: { flow_key: string }) => {
-      asked.push(`flow:${call.flow_key}`);
+    send: jest.fn(async (call: { flow_key: string; product_id?: number }) => {
+      asked.push(call.product_id ? `product:${call.product_id}` : `flow:${call.flow_key}`);
       return { send_default_email: false, email: null, whatsapp: null };
     }),
   };
-  const orders = new TemplateFlowTriggersListener(
-    prisma as any,
-    dispatch as any,
-    customerFlows as any,
-    redis as any,
-  );
-  const bookings = new TemplateFlowBookingListener(prisma as any, dispatch as any, redis as any);
-  return { orders, bookings, dispatch, customerFlows, prisma, asked };
+  const orders = new TemplateFlowTriggersListener(prisma as any, customerFlows as any, redis as any);
+  const bookings = new TemplateFlowBookingListener(prisma as any, customerFlows as any, redis as any);
+  const productSends = () =>
+    customerFlows.send.mock.calls.map(([call]) => call).filter((call) => call.product_id !== undefined);
+  return { orders, bookings, customerFlows, productSends, prisma, asked };
 }
 
 describe('template flow triggers (WhatsApp side of the contract)', () => {
@@ -96,11 +87,15 @@ describe('template flow triggers (WhatsApp side of the contract)', () => {
   });
 
   it('«Pagada» and «producto adquirido» go out once when both payment events arrive', async () => {
-    const { orders, dispatch, asked } = setup();
+    const { orders, productSends, asked } = setup();
     await orders.onPaymentReceived({ store_id: 7, order_id: 40 });
     await orders.onOrderPaid({ store_id: 7, order_id: 40 });
     expect(asked).toEqual(['flow:order_paid', 'product:9', 'product:11']);
-    expect(dispatch.dispatchAssigned.mock.calls[0][0].context).toMatchObject({ product_id: 9, order_id: 40 });
+    expect(productSends()[0]).toMatchObject({
+      flow_key: 'product_acquired',
+      product_id: 9,
+      context: { product_id: 9, order_id: 40 },
+    });
   });
 
   it('a partial payment sends nothing', async () => {
@@ -119,31 +114,30 @@ describe('template flow triggers (WhatsApp side of the contract)', () => {
   });
 
   it('a confirmed booking without an order sends the service template once', async () => {
-    const { bookings, dispatch, prisma } = setup();
+    const { bookings, productSends, prisma } = setup();
     await bookings.onBookingConfirmed({ store_id: 7, booking_id: 3 });
     await bookings.onBookingConfirmed({ store_id: 7, booking_id: 3 });
     expect(prisma.bookings.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 3, store_id: 7 } }),
     );
-    expect(dispatch.dispatchAssigned).toHaveBeenCalledTimes(1);
-    expect(dispatch.dispatchAssigned.mock.calls[0][0]).toMatchObject({
+    expect(productSends()).toHaveLength(1);
+    expect(productSends()[0]).toMatchObject({
       storeId: 7,
-      scope: 'product',
-      scopeRef: 9,
+      flow_key: 'product_acquired',
+      product_id: 9,
       recipient: { customer_id: 4 },
       context: { booking_id: 3, product_id: 9, customer_id: 4 },
     });
   });
 
   it('a booking paid through an order is left to the order (no second message)', async () => {
-    const { bookings, dispatch } = setup({ booking: { product_id: 9, customer_id: 4, order_id: 40 } });
+    const { bookings, customerFlows } = setup({ booking: { product_id: 9, customer_id: 4, order_id: 40 } });
     await bookings.onBookingConfirmed({ store_id: 7, booking_id: 3 });
-    expect(dispatch.dispatchAssigned).not.toHaveBeenCalled();
+    expect(customerFlows.send).not.toHaveBeenCalled();
   });
 
   it('never throws into the emitter', async () => {
-    const { orders, bookings, dispatch, customerFlows } = setup();
-    dispatch.dispatchAssigned.mockRejectedValue(new Error('boom'));
+    const { orders, bookings, customerFlows } = setup();
     customerFlows.send.mockRejectedValue(new Error('boom'));
     await expect(orders.onOrderCreated({ store_id: 7, order_id: 40 })).resolves.toBeUndefined();
     await expect(bookings.onBookingConfirmed({ store_id: 7, booking_id: 3 })).resolves.toBeUndefined();

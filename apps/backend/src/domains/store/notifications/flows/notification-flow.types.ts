@@ -183,6 +183,13 @@ export interface NotificationFlowDefinition {
    */
   templates: boolean;
   /**
+   * Where its templates are chosen: `flow` (this screen, `template_binding`
+   * or `notification_flow:<key>`) or `product` (each product sheet assigns
+   * its own under `product:<id>`; the flow only switches the message and its
+   * channels on or off, r5 H1).
+   */
+  template_source: 'flow' | 'product';
+  /**
    * Why the email of the flow is not configurable here, shown in its email
    * section: an email Vendix sends to the organization (r4 H3) or a
    * mandatory email without a store template (r4 H8). `null` otherwise.

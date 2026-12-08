@@ -202,8 +202,9 @@ describe('NotificationFlowAttentionListener', () => {
       enabled: true,
     });
     const [, , , body, data] = notifications.createForStoreAdmins.mock.calls[0];
-    expect(data.flow_keys).toEqual(['order_created', 'order_paid', 'order_shipped', 'order_delivered']);
-    expect(body).toContain('y 1 más dejaron de enviar por WhatsApp');
+    // The product templates belong to «Producto o servicio adquirido» (r5 H1).
+    expect(data.flow_keys).toEqual(['order_created', 'order_paid', 'order_shipped', 'order_delivered', 'product_acquired']);
+    expect(body).toContain('y 2 más dejaron de enviar por WhatsApp');
   });
 
   // r3 H4: a flow switched off is marked too, so it does not come back on
@@ -306,6 +307,22 @@ describe('NotificationFlowAttentionListener', () => {
       expect(rows.get('order_paid')).toMatchObject({ needs_attention: true, attention_reason: 'template_not_approved' });
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
       expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
+    });
+
+    it('«Producto o servicio adquirido» sigue en atención mientras otra plantilla de producto falle (r5 H1)', async () => {
+      const { listener, rows } = build({
+        rows: [marked('product_acquired', 'template_not_approved')],
+        assignments: [
+          { scope: 'product', scope_ref: '11', template_id: 21 },
+          { scope: 'product', scope_ref: '12', template_id: 99 },
+        ],
+        templates: [
+          { id: 21, ...APPROVED },
+          { id: 99, ...APPROVED, status: 'PAUSED' },
+        ],
+      });
+      await listener.restore({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+      expect(rows.get('product_acquired')).toMatchObject({ needs_attention: true, attention_reason: 'template_not_approved' });
     });
 
     it('reconexión con la plantilla todavía rechazada: sigue en atención con el motivo pendiente', async () => {

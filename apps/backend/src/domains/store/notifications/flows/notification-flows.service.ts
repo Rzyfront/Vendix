@@ -109,6 +109,8 @@ export interface NotificationFlowView {
   module_keys: readonly string[];
   /** The store may pick its own email (and WhatsApp) template. */
   templates: boolean;
+  /** `product`: each product sheet picks its templates; here only the switches (r5 H1). */
+  template_source: 'flow' | 'product';
   /** Why its email is not configurable here (Vendix mails the organization, mandatory content). */
   email_note: string | null;
   /** Variables its templates may use, with preview samples. */
@@ -522,6 +524,10 @@ export class NotificationFlowsService {
 
   /** WhatsApp of the flow goes out while the flow is on (same rule the view shows). */
   private whatsappOn(flow: NotificationFlowDefinition, state: FlowsState): boolean {
+    // Product templates: only the store switch; each send checks its template (r5 H1).
+    if (flow.template_source === 'product') {
+      return flow.channels.whatsapp && state.overrides.get(flow.key)?.whatsapp_enabled !== false;
+    }
     const binding = notificationFlowTemplateScope(flow);
     const row = binding ? state.assignments.get(assignmentKey(binding, 'whatsapp')) : undefined;
     const override = state.overrides.get(flow.key);
@@ -963,6 +969,12 @@ export class NotificationFlowsService {
     binding: NotificationFlowTemplateBinding | null,
     dto: UpdateNotificationFlowDto,
   ): Promise<{ template_id: number | null; enabled: boolean }> {
+    if (flow.template_source === 'product' && flow.channels.whatsapp) {
+      // Each product picks its template: here WhatsApp is only switched (r5 H1).
+      if (dto.whatsapp_template_id !== undefined || dto.whatsapp_enabled === undefined) this.unavailable();
+      if (dto.whatsapp_enabled) await this.assertWhatsappConnected(store_id);
+      return { template_id: null, enabled: dto.whatsapp_enabled };
+    }
     if (!flow.channels.whatsapp || !binding) this.unavailable();
     const [current, override] = await Promise.all([
       this.currentAssignment(binding, 'whatsapp'),
@@ -985,6 +997,14 @@ export class NotificationFlowsService {
       else await this.assertWhatsappTemplateExists(template_id);
     }
     return { template_id, enabled };
+  }
+
+  private async assertWhatsappConnected(store_id: number): Promise<void> {
+    const channel = await this.prisma.social_channels.findFirst({
+      where: connectedWhatsappChannelWhere(store_id),
+      select: { id: true },
+    });
+    if (!channel) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED);
   }
 
   private async assertWhatsappTemplateExists(template_id: number): Promise<void> {
@@ -1101,6 +1121,7 @@ export class NotificationFlowsService {
       lock: flow.lock,
       module_keys,
       templates: binding !== null,
+      template_source: flow.template_source,
       email_note: flow.email_note,
       variables: getNotificationFlowVariables(flow),
       required_tokens: flow.required_variables.map((v) => v.token),

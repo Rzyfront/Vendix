@@ -49,6 +49,11 @@ export interface CustomerFlowSendRequest {
    * the flows.
    */
   manual?: boolean;
+  /**
+   * Product whose own templates go out (`product:<id>`), for the flow whose
+   * templates each product assigns (`template_source: 'product'`, r5 H1).
+   */
+  product_id?: number;
 }
 
 export interface CustomerFlowSendResult {
@@ -86,6 +91,9 @@ export interface CustomerFlowSendResult {
  * or under `notification_flow:<key>`. Never throws: a business flow must not
  * fail because a message could not go out.
  */
+/** Meta statuses of a template that was never approved yet: skipped without warning (D70). */
+const WA_TEMPLATE_IN_REVIEW = new Set(['PENDING', 'IN_APPEAL']);
+
 @Injectable()
 export class CustomerFlowSenderService {
   private readonly logger = new Logger(CustomerFlowSenderService.name);
@@ -121,7 +129,7 @@ export class CustomerFlowSenderService {
     }
     if (!effective.enabled && !request.manual) return result;
 
-    const binding = customerFlowTemplateScope(flow);
+    const binding = this.binding(flow, request);
     const required_tokens = [
       ...flow.required_variables.map((variable) => variable.token),
       ...(request.required_tokens ?? []),
@@ -132,15 +140,31 @@ export class CustomerFlowSenderService {
     };
     if (effective.email_enabled || request.manual) {
       result.email = binding ? await this.sendEmailTemplate(templated, binding) : null;
-      result.send_default_email = !result.email?.sent;
+      // A product message only exists as the templates of the product: no default email.
+      result.send_default_email = flow.template_source === 'flow' && !result.email?.sent;
     }
-    const whatsapp = effective.enabled
-      ? effective.whatsapp_enabled
-      : this.manualWhatsappAllowed(flow, effective);
+    const whatsapp = !effective.enabled
+      ? this.manualWhatsappAllowed(flow, effective)
+      : flow.template_source === 'product'
+        ? // One product template with a problem must not stop the rest: each
+          // send checks its own template below; «Requiere atención» only warns.
+          flow.channels.whatsapp && effective.whatsapp_switch !== false
+        : effective.whatsapp_enabled;
     if (binding && whatsapp) {
       result.whatsapp = await this.sendWhatsapp(templated, binding, flow, effective);
     }
     return result;
+  }
+
+  /** Where the templates of this send live: the flow, or the product of the request. */
+  private binding(
+    flow: NotificationFlowDefinition,
+    request: CustomerFlowSendRequest,
+  ): NotificationFlowTemplateBinding | null {
+    if (flow.template_source === 'product') {
+      return request.product_id ? { scope: 'product', scope_ref: String(request.product_id) } : null;
+    }
+    return customerFlowTemplateScope(flow);
   }
 
   /**
@@ -197,18 +221,22 @@ export class CustomerFlowSenderService {
       });
       if (!assignment) return null;
 
-      // Skipped silently, as before (D70): a template still in review or a
-      // number briefly offline must not switch the flow off. «Requiere
-      // atención» comes from the template status change (webhook, sync) and
-      // the disconnection itself, which know the template WAS approved.
-      // Variables emptied after the store turned WhatsApp on from the screen
-      // are known to be a regression: that one is announced (r3 H3).
-      const problem = await this.whatsappProblem(request.storeId, assignment.template_id, flow, effective);
-      if (problem === 'template_variables_unassigned') {
+      // A send that cannot go out tells the store (r5 H8): the Meta webhook
+      // or the disconnection event may have been lost. Only a template still
+      // in review (never approved) is skipped silently, as before (D70). The
+      // listener marks each flow and reason once.
+      const { problem, announce } = await this.whatsappProblem(
+        request.storeId,
+        assignment.template_id,
+        flow,
+        effective,
+      );
+      if (problem && announce) {
         this.events.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
           store_id: request.storeId,
           reason: problem,
           flow_keys: [flow.key],
+          ...(problem !== 'whatsapp_disconnected' && { template_ids: [assignment.template_id] }),
         } satisfies NotificationFlowWhatsappDegradedEvent);
       }
       if (problem) return { sent: false, channel: 'whatsapp', reason: problem };
@@ -241,7 +269,7 @@ export class CustomerFlowSenderService {
     template_id: number,
     flow: NotificationFlowDefinition,
     effective: EffectiveNotificationFlow,
-  ): Promise<NotificationFlowAttentionReason | null> {
+  ): Promise<{ problem: NotificationFlowAttentionReason | null; announce: boolean }> {
     const [channel, template] = await Promise.all([
       this.prisma.social_channels.findFirst({
         where: connectedWhatsappChannelWhere(store_id),
@@ -252,6 +280,10 @@ export class CustomerFlowSenderService {
         select: { status: true, components: true, variable_bindings: true },
       }),
     ]);
-    return waFlowProblem(flow, !!channel, template, effective.whatsapp_switch === true);
+    // Product templates take the variables their product sheet assigned, not the flow's.
+    const check_variables = flow.template_source === 'flow' && effective.whatsapp_switch === true;
+    const problem = waFlowProblem(flow, !!channel, template, check_variables);
+    const in_review = !!template && WA_TEMPLATE_IN_REVIEW.has(template.status ?? '');
+    return { problem, announce: !(problem === 'template_not_approved' && in_review) };
   }
 }

@@ -77,6 +77,8 @@ export function whatsappEnableBlocker(
   usableTemplateIds: ReadonlySet<number>,
   templatesLoaded = true,
 ): string | null {
+  // Each product picks its own template: only the connection matters here (r5 H1).
+  if (flow.template_source === 'product') return null;
   const templateId = flow.whatsapp_template?.template_id ?? null;
   if (templateId === null) return 'Elige una plantilla aprobada para activar WhatsApp.';
   // Without the list nothing can be said about the template (r3 H13).

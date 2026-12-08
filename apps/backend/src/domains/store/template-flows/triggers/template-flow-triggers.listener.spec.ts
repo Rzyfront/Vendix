@@ -16,7 +16,7 @@ function build(opts: {
   orderPaid?: boolean;
   body?: string;
   /** `store_notification_flows` rows of the store (QUI-1196). */
-  flows?: Array<{ flow_key: string; enabled: boolean }>;
+  flows?: Array<{ flow_key: string; enabled: boolean; email_enabled?: boolean }>;
 }) {
   const sendEmail = jest.fn().mockResolvedValue({ success: true, messageId: 'm1' });
   const rows = opts.assignments.map((a, i) => ({
@@ -150,7 +150,7 @@ function build(opts: {
   const redis: any = { get: jest.fn(async () => null), set: jest.fn(async () => 'OK') };
   const policy = new NotificationFlowPolicyService(globalPrisma, redis);
   const customerFlows = new CustomerFlowSenderService(policy, dispatch, globalPrisma, { emit: jest.fn() } as any);
-  const listener = new TemplateFlowTriggersListener(globalPrisma, dispatch, customerFlows);
+  const listener = new TemplateFlowTriggersListener(globalPrisma, customerFlows);
   return { listener, sendEmail, globalPrisma };
 }
 
@@ -180,6 +180,24 @@ describe('TemplateFlowTriggersListener', () => {
     const none = build({ assignments: [] });
     await none.listener.onOrderPaid(ref);
     expect(none.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1196 r5 H1: the store switched «Producto o servicio adquirido» off: the product template is not sent', async () => {
+    const { listener, sendEmail } = build({
+      assignments: [{ store_id: STORE, scope: 'product', scope_ref: '11', enabled: true }],
+      flows: [{ flow_key: 'product_acquired', enabled: false }],
+    });
+    await listener.onOrderPaid(ref);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1196 r5 H1: its email switched off keeps the product email from going out', async () => {
+    const { listener, sendEmail } = build({
+      assignments: [{ store_id: STORE, scope: 'product', scope_ref: '11', enabled: true }],
+      flows: [{ flow_key: 'product_acquired', enabled: true, email_enabled: false }],
+    });
+    await listener.onOrderPaid(ref);
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it('sends the delivered order template once even when the event repeats', async () => {

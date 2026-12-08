@@ -3,9 +3,9 @@ import { OnEvent } from '@nestjs/event-emitter';
 import type Redis from 'ioredis';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
-import { TemplateDispatchService } from '../template-dispatch.service';
 import { CustomerFlowSenderService } from '../customer-flow-sender.service';
 import { OrderTemplateEvent } from '../template-flows.types';
+import { PRODUCT_TEMPLATES_FLOW } from '../../notifications/flows/notification-flow-catalog';
 
 const IDEMPOTENCY_TTL_SECONDS = 30 * 24 * 60 * 60;
 const SKIP_SOURCES = new Set(['kitchen_bridge']);
@@ -53,7 +53,6 @@ export class TemplateFlowTriggersListener {
 
   constructor(
     private readonly prisma: GlobalPrismaService,
-    private readonly dispatch: TemplateDispatchService,
     private readonly customerFlows: CustomerFlowSenderService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
@@ -142,10 +141,12 @@ export class TemplateFlowTriggersListener {
       if (!(await this.hasEnabled(event.store_id, 'product', String(productId)))) continue;
       const key = `tpl-flow:${event.store_id}:${event.order_id}:product:${productId}`;
       if (!(await this.claim(key))) continue;
-      await this.dispatch.dispatchAssigned({
+      // Through the flow «Producto o servicio adquirido» (r5 H1): the store can
+      // switch it, its email or its WhatsApp off, and WhatsApp is checked.
+      await this.customerFlows.send({
         storeId: event.store_id,
-        scope: 'product',
-        scopeRef: productId,
+        flow_key: PRODUCT_TEMPLATES_FLOW.key,
+        product_id: productId,
         recipient: this.recipient(order),
         context: {
           order_id: event.order_id,

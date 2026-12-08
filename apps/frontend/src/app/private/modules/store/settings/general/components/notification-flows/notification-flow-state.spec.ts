@@ -29,6 +29,7 @@ function flow(overrides: Partial<NotificationFlow> = {}): NotificationFlow {
     lock: null,
     module_keys: [],
     templates: true,
+    template_source: 'flow',
     email_note: null,
     variables: [],
     required_tokens: [],
@@ -135,6 +136,12 @@ describe('notification flow state (QUI-1196 r2)', () => {
 
     it('without template', () => {
       expect(whatsappEnableBlocker(customer({ whatsapp_template: null }), usable)).toContain('Elige una plantilla');
+    });
+
+    it('a flow whose templates each product picks only needs the connection (r5 H1)', () => {
+      expect(
+        whatsappEnableBlocker(customer({ template_source: 'product', whatsapp_template: null }), usable),
+      ).toBeNull();
     });
 
     it('template no longer approved', () => {

@@ -339,11 +339,11 @@ describe('CustomerFlowSenderService', () => {
   });
 
   describe('S1.9: WhatsApp que deja de servir', () => {
-    // QUI-1196 r2 H2 (D70): sending never switches a flow off. It skips
-    // WhatsApp silently, as before; «Requiere atención» comes from the
-    // template status change and the disconnection, which know the history.
-    it('plantilla que dejó de estar aprobada: no sale WhatsApp, el correo sigue y no se apaga el flujo', async () => {
-      const { sender, dispatch } = build({
+    // QUI-1196 r5 H8: a send that cannot go out asks for «Requiere atención»
+    // (the webhook or the disconnection event may have been lost); only a
+    // template still in review is skipped silently (D70).
+    it('plantilla que dejó de estar aprobada: no sale WhatsApp, el correo sigue y pide atención', async () => {
+      const { sender, dispatch, events } = build({
         whatsappAssignment: { store_id: STORE, template_id: 21 },
         templateStatus: 'PAUSED',
         emailAssignment: { template_id: 9 },
@@ -352,6 +352,12 @@ describe('CustomerFlowSenderService', () => {
       expect(result.whatsapp).toEqual({ sent: false, channel: 'whatsapp', reason: 'template_not_approved' });
       expect(result.email).toEqual({ sent: true, channel: 'email' });
       expect(dispatch.dispatch).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: STORE,
+        reason: 'template_not_approved',
+        flow_keys: ['order_shipped'],
+        template_ids: [21],
+      });
     });
 
     it('plantilla aún en revisión (PENDING): se salta en silencio y vuelve a salir cuando Meta la aprueba', async () => {
@@ -361,6 +367,7 @@ describe('CustomerFlowSenderService', () => {
       });
       expect((await send(pending.sender, 'order_shipped')).whatsapp).toMatchObject({ sent: false });
       expect(pending.dispatch.dispatch).not.toHaveBeenCalled();
+      expect(pending.events.emit).not.toHaveBeenCalled();
 
       const approved = build({ whatsappAssignment: { store_id: STORE, template_id: 21 } });
       expect((await send(approved.sender, 'order_shipped')).whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
@@ -388,6 +395,7 @@ describe('CustomerFlowSenderService', () => {
           store_id: STORE,
           reason: 'template_variables_unassigned',
           flow_keys: ['order_shipped'],
+          template_ids: [21],
         });
       });
 
@@ -430,6 +438,79 @@ describe('CustomerFlowSenderService', () => {
       expect(result.send_default_email).toBe(true);
       expect(result.whatsapp).toMatchObject({ sent: false, reason: 'whatsapp_disconnected' });
       expect(dispatch.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('número desconectado sin que llegara el evento: pide atención sin plantillas (r5 H8)', async () => {
+      const { sender, events } = build({
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+        channelConnected: false,
+      });
+      await send(sender, 'customer_updated');
+      expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: STORE,
+        reason: 'whatsapp_disconnected',
+        flow_keys: ['customer_updated'],
+      });
+    });
+
+    describe('«Producto o servicio adquirido» (r5 H1)', () => {
+      const product = (sender: CustomerFlowSenderService) =>
+        sender.send({
+          storeId: STORE,
+          flow_key: 'product_acquired',
+          product_id: 11,
+          recipient: { customer_id: 3 },
+          context: { product_id: 11, order_id: 40 },
+        });
+
+      it('envía las plantillas del producto, sin correo por defecto', async () => {
+        const { sender, dispatch } = build({
+          emailAssignment: { template_id: 9 },
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+        });
+        const result = await product(sender);
+        expect(dispatch.resolve).toHaveBeenCalledWith(STORE, 'product', '11', 'email');
+        expect(dispatch.dispatch).toHaveBeenCalledWith(expect.objectContaining({ channel: 'email', source: 'product:11' }));
+        expect(dispatch.dispatch).toHaveBeenCalledWith(expect.objectContaining({ channel: 'whatsapp', templateId: 21 }));
+        expect(result.send_default_email).toBe(false);
+      });
+
+      it('apagado por la tienda: no sale nada', async () => {
+        const { sender, dispatch } = build({
+          flows: [{ flow_key: 'product_acquired', enabled: false }],
+          emailAssignment: { template_id: 9 },
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+        });
+        await product(sender);
+        expect(dispatch.dispatch).not.toHaveBeenCalled();
+      });
+
+      it('su WhatsApp apagado: sale solo el correo; una plantilla pausada no sale y pide atención', async () => {
+        const off = build({
+          flows: [{ flow_key: 'product_acquired', whatsapp_enabled: false }],
+          emailAssignment: { template_id: 9 },
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+        });
+        await product(off.sender);
+        expect(off.dispatch.dispatch).toHaveBeenCalledTimes(1);
+        expect(off.dispatch.dispatch).toHaveBeenCalledWith(expect.objectContaining({ channel: 'email' }));
+
+        const paused = build({ whatsappAssignment: { store_id: STORE, template_id: 21 }, templateStatus: 'PAUSED' });
+        expect((await product(paused.sender)).whatsapp).toMatchObject({ sent: false, reason: 'template_not_approved' });
+        expect(paused.events.emit).toHaveBeenCalledWith(
+          'notification_flows.whatsapp_degraded',
+          expect.objectContaining({ flow_keys: ['product_acquired'], template_ids: [21] }),
+        );
+      });
+
+      it('con «Requiere atención» los demás productos siguen enviando su WhatsApp', async () => {
+        const { sender, dispatch } = build({
+          flows: [{ flow_key: 'product_acquired', needs_attention: true }],
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+        });
+        await product(sender);
+        expect(dispatch.dispatch).toHaveBeenCalledWith(expect.objectContaining({ channel: 'whatsapp' }));
+      });
     });
 
     it('flujo en «Requiere atención»: no envía WhatsApp mientras siga marcado (D70)', async () => {

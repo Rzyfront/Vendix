@@ -168,13 +168,24 @@ export class NotificationFlowAttentionListener {
     const problems = new Map<string, NotificationFlowAttentionReason | null>();
     for (const row of rows) {
       const flow = getNotificationFlow(row.flow_key);
-      const binding = flow ? customerFlowTemplateScope(flow) : null;
-      const template_id = binding ? templateOf.get(`${binding.scope}:${binding.scope_ref}`) : undefined;
+      if (!flow) {
+        problems.set(row.flow_key, null);
+        continue;
+      }
+      // «Producto o servicio adquirido» sends the template of each product:
+      // its attention stays while any of them still cannot go out (r5 H1).
+      const template_ids =
+        flow.template_source === 'product'
+          ? assignments.filter((a) => a.scope === 'product').map((a) => a.template_id)
+          : [customerFlowTemplateScope(flow)]
+              .flatMap((binding) => (binding ? [templateOf.get(`${binding.scope}:${binding.scope_ref}`)] : []))
+              .filter((id): id is number => id !== undefined);
+      const check_variables = flow.template_source === 'flow' && row.whatsapp_enabled === true;
       problems.set(
         row.flow_key,
-        flow && template_id !== undefined
-          ? waFlowProblem(flow, !!channel, byId.get(template_id) ?? null, row.whatsapp_enabled === true)
-          : null,
+        template_ids
+          .map((id) => waFlowProblem(flow, !!channel, byId.get(id) ?? null, check_variables))
+          .find((problem) => problem !== null) ?? null,
       );
     }
     return problems;

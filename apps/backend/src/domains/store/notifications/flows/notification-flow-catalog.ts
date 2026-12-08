@@ -156,6 +156,7 @@ function admin(
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
     templates: !options.vendix_email && (options.email_sender ?? 'hub') === 'hub',
+    template_source: 'flow',
     email_note: options.vendix_email ? VENDIX_ACCOUNT_EMAIL_NOTE : (options.email_note ?? null),
     required_variables: [],
     module_keys: options.module_keys,
@@ -192,6 +193,8 @@ interface CustomerFlowOptions {
   required_variables?: readonly NotificationFlowVariable[];
   /** See `NotificationFlowDefinition.email_note`. */
   email_note?: string;
+  /** See `NotificationFlowDefinition.template_source`. */
+  template_source?: 'product';
 }
 
 function customer(
@@ -224,10 +227,13 @@ function customer(
     enabled_binding: options.enabled_binding,
     template_binding: options.template_binding,
     templates:
-      options.templates ??
-      (options.lock === undefined ||
-        options.template_binding !== undefined ||
-        (options.required_variables?.length ?? 0) > 0),
+      options.template_source === 'product'
+        ? false
+        : (options.templates ??
+          (options.lock === undefined ||
+            options.template_binding !== undefined ||
+            (options.required_variables?.length ?? 0) > 0)),
+    template_source: options.template_source ?? 'flow',
     email_note: options.email_note ?? null,
     required_variables: options.required_variables ?? [],
     module_keys: options.module_keys,
@@ -1001,6 +1007,20 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     template_binding: orderEvent('paid'),
     variable_groups: ORDER_VARS,
   }),
+  customer(
+    'product_acquired',
+    'customer_orders',
+    'Producto o servicio adquirido',
+    'Cuando el cliente paga un pedido con un producto, o confirma la reserva de un servicio, que tiene plantillas asignadas en su ficha. Las plantillas se eligen en cada producto; aquí se encienden o apagan el aviso, su correo y su WhatsApp.',
+    {
+      keywords: ['producto', 'servicio', 'compra', 'adquirido', 'reserva', 'plantilla'],
+      channels: { email: true, whatsapp: true },
+      template_source: 'product',
+      email_note:
+        'Las plantillas de correo y de WhatsApp se eligen en la ficha de cada producto o servicio; sin plantilla asignada no sale ningún mensaje.',
+      variable_groups: ['customer', 'order', 'booking', 'product', 'store', 'extra'],
+    },
+  ),
   customer('order_shipped', 'customer_orders', 'Pedido enviado', 'Cuando el pedido sale para entrega. Hoy solo sale si el flujo tiene una plantilla asignada.', {
     keywords: ['envío', 'despacho', 'pedido', 'domicilio'],
     channels: { email: true, whatsapp: true },
@@ -1417,11 +1437,17 @@ for (const flow of NOTIFICATION_FLOWS) {
   if (binding) CUSTOMER_FLOWS_BY_TEMPLATE_SCOPE.set(`${binding.scope}:${binding.scope_ref}`, flow);
 }
 
+/** Customer flow whose templates each product assigns (`product:<id>`, r5 H1). */
+export const PRODUCT_TEMPLATES_FLOW = NOTIFICATION_FLOWS.find(
+  (flow) => flow.template_source === 'product',
+) as NotificationFlowDefinition;
+
 /** Customer flow that sends the templates assigned to `scope:scope_ref`. */
 export function findCustomerFlowByTemplateScope(
   scope: string,
   scope_ref: string,
 ): NotificationFlowDefinition | undefined {
+  if (scope === 'product') return PRODUCT_TEMPLATES_FLOW;
   return CUSTOMER_FLOWS_BY_TEMPLATE_SCOPE.get(`${scope}:${scope_ref}`);
 }
 

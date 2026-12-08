@@ -73,6 +73,8 @@ export interface NotificationFlow {
   module_keys: string[];
   /** The store may pick its own email (and WhatsApp) template. */
   templates: boolean;
+  /** `product`: each product sheet picks its templates; here only the switches (r5 H1). */
+  template_source: 'flow' | 'product';
   /** Why its email is not configurable here (Vendix mails the organization, mandatory content). */
   email_note: string | null;
   variables: NotificationFlowVariable[];

@@ -594,6 +594,27 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       });
     });
 
+    describe('«Producto o servicio adquirido»: cada producto elige sus plantillas (r5 H1)', () => {
+      it('solo enciende o apaga WhatsApp, sin tocar asignaciones', async () => {
+        const view = await service.update('product_acquired', { whatsapp_enabled: false });
+        expect(assignments.upsert).not.toHaveBeenCalled();
+        expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ create: expect.objectContaining({ whatsapp_enabled: false }) }),
+        );
+        expect(view).toMatchObject({ template_source: 'product', templates: false });
+      });
+
+      it('no admite una plantilla aquí y pide el número conectado para encenderlo', async () => {
+        await expect(service.update('product_acquired', { whatsapp_template_id: 30 })).rejects.toEqual(
+          reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'),
+        );
+        storePrisma.social_channels.findFirst.mockResolvedValue(null);
+        await expect(service.update('product_acquired', { whatsapp_enabled: true })).rejects.toEqual(
+          reject('NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED'),
+        );
+      });
+    });
+
     describe('WhatsApp (S1.8)', () => {
       const scope = () => notificationFlowTemplateScope(WA_FLOW)!;
 

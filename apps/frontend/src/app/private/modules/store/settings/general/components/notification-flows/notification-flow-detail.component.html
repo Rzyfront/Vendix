@@ -207,84 +207,91 @@
               <span>{{ blocker }}</span>
             </p>
           }
-          <app-selector
-            label="Plantilla de WhatsApp"
-            size="sm"
-            [options]="whatsappOptions()"
-            [value]="whatsappTemplateId() ?? 0"
-            [disabled]="busy()"
-            helpText="Solo plantillas aprobadas. Sin plantilla, WhatsApp no se puede activar."
-            (valueChange)="setWhatsappTemplate($event)"
-          />
-          @if (whatsappVariables().length) {
-            <div class="flex flex-col gap-2">
-              <span class="text-xs font-medium text-text-primary">Qué dato del aviso va en cada variable</span>
-              @for (variable of whatsappVariables(); track variable.key) {
-                <div class="flex items-end gap-2">
-                  <app-icon
-                    [name]="variable.assigned ? 'check' : 'alert-triangle'"
-                    [size]="14"
-                    class="mb-2.5 shrink-0"
-                    [class]="variable.assigned ? 'text-success' : 'text-warning'"
-                  />
-                  <app-selector
-                    class="min-w-0 flex-1"
-                    size="sm"
-                    [label]="'Variable ' + variable.position"
-                    [options]="variable.options"
-                    [value]="variable.token"
-                    [disabled]="busy()"
-                    (valueChange)="setVariable(variable.key, $event)"
-                  />
-                </div>
-              }
-              <p class="text-xs text-text-secondary">
-                La asignación se guarda en la plantilla: también la usan los demás avisos con esta plantilla,
-                y no se puede quitar un dato que otro aviso con WhatsApp activo necesita.
-                Una variable con texto fijo no deja activar WhatsApp.
-              </p>
-              @if (variablesDirty() && variablesSaveBlocker(); as blocker) {
-                <p class="flex items-start gap-1.5 text-xs text-warning">
-                  <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0" />
-                  <span>{{ blocker }}</span>
-                </p>
-              }
-              <div class="flex justify-end">
-                <app-button
-                  variant="primary"
-                  size="sm"
-                  [disabled]="busy() || !variablesDirty() || !!variablesSaveBlocker()"
-                  (clicked)="saveVariables()"
-                >
-                  <app-icon name="save" [size]="14" slot="icon" />
-                  Guardar variables
-                </app-button>
-              </div>
-            </div>
-          }
-          @if (unusableWhatsappTemplates().length) {
-            <div class="flex flex-col gap-1">
-              <span class="text-xs font-medium text-text-primary">No disponibles</span>
-              <ul class="flex flex-col gap-1">
-                @for (template of unusableWhatsappTemplates(); track template.id) {
-                  <li class="flex flex-wrap items-center gap-2 text-xs text-text-secondary opacity-70">
-                    <span>{{ template.name }}</span>
-                    <app-badge variant="neutral" size="xs" badgeStyle="outline">{{ template.state }}</app-badge>
-                    @if (template.detail) {
-                      <span>{{ template.detail }}</span>
-                    }
-                  </li>
+          @if (f.template_source === 'product') {
+            <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+              <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+              <span>La plantilla de WhatsApp se elige en la ficha de cada producto o servicio.</span>
+            </p>
+          } @else {
+            <app-selector
+              label="Plantilla de WhatsApp"
+              size="sm"
+              [options]="whatsappOptions()"
+              [value]="whatsappTemplateId() ?? 0"
+              [disabled]="busy()"
+              helpText="Solo plantillas aprobadas. Sin plantilla, WhatsApp no se puede activar."
+              (valueChange)="setWhatsappTemplate($event)"
+            />
+            @if (whatsappVariables().length) {
+              <div class="flex flex-col gap-2">
+                <span class="text-xs font-medium text-text-primary">Qué dato del aviso va en cada variable</span>
+                @for (variable of whatsappVariables(); track variable.key) {
+                  <div class="flex items-end gap-2">
+                    <app-icon
+                      [name]="variable.assigned ? 'check' : 'alert-triangle'"
+                      [size]="14"
+                      class="mb-2.5 shrink-0"
+                      [class]="variable.assigned ? 'text-success' : 'text-warning'"
+                    />
+                    <app-selector
+                      class="min-w-0 flex-1"
+                      size="sm"
+                      [label]="'Variable ' + variable.position"
+                      [options]="variable.options"
+                      [value]="variable.token"
+                      [disabled]="busy()"
+                      (valueChange)="setVariable(variable.key, $event)"
+                    />
+                  </div>
                 }
-              </ul>
-            </div>
+                <p class="text-xs text-text-secondary">
+                  La asignación se guarda en la plantilla: también la usan los demás avisos con esta plantilla,
+                  y no se puede quitar un dato que otro aviso con WhatsApp activo necesita.
+                  Una variable con texto fijo no deja activar WhatsApp.
+                </p>
+                @if (variablesDirty() && variablesSaveBlocker(); as blocker) {
+                  <p class="flex items-start gap-1.5 text-xs text-warning">
+                    <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0" />
+                    <span>{{ blocker }}</span>
+                  </p>
+                }
+                <div class="flex justify-end">
+                  <app-button
+                    variant="primary"
+                    size="sm"
+                    [disabled]="busy() || !variablesDirty() || !!variablesSaveBlocker()"
+                    (clicked)="saveVariables()"
+                  >
+                    <app-icon name="save" [size]="14" slot="icon" />
+                    Guardar variables
+                  </app-button>
+                </div>
+              </div>
+            }
+            @if (unusableWhatsappTemplates().length) {
+              <div class="flex flex-col gap-1">
+                <span class="text-xs font-medium text-text-primary">No disponibles</span>
+                <ul class="flex flex-col gap-1">
+                  @for (template of unusableWhatsappTemplates(); track template.id) {
+                    <li class="flex flex-wrap items-center gap-2 text-xs text-text-secondary opacity-70">
+                      <span>{{ template.name }}</span>
+                      <app-badge variant="neutral" size="xs" badgeStyle="outline">{{ template.state }}</app-badge>
+                      @if (template.detail) {
+                        <span>{{ template.detail }}</span>
+                      }
+                    </li>
+                  }
+                </ul>
+              </div>
+            }
+            <a
+              class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary hover:underline"
+              routerLink="/admin/customers/whatsapp-templates"
+            >
+              <app-icon name="external-link" [size]="12" />
+              Crear o editar plantillas de WhatsApp
+            </a>
           }
-          <a
-            class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary hover:underline"
-            routerLink="/admin/customers/whatsapp-templates"
-          >
-            <app-icon name="external-link" [size]="12" />
-            Crear o editar plantillas de WhatsApp
-          </a>
         }
       </section>
     }
