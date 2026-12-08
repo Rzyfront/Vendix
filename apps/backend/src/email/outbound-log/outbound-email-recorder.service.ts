@@ -470,9 +470,16 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
               ),
             }
           : {}),
-        ...(reason ? { status_reason_code: reason } : {}),
       },
     });
+    if (reason) {
+      // r7 H3: the capture of a failed attempt may finish after the worker's
+      // retry already sent it: a sent row never takes a failure reason.
+      await this.prisma.crm_messages.updateMany({
+        where: { id: existing.id, status: { in: ['queued', 'sending', 'failed'] } },
+        data: { status_reason_code: reason },
+      });
+    }
     await this.recordSendEvent(snapshot, result, existing.id, reason, now);
     assertInTime(deadline);
     // A worker retry sends the same message again: store its content once.

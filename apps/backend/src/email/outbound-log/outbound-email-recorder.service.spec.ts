@@ -36,6 +36,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       crm_messages: {
         create: jest.fn().mockResolvedValue({ id: 21 }),
         update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findFirst: jest.fn().mockResolvedValue(null),
       },
       crm_message_events: { create: jest.fn().mockResolvedValue({}) },
@@ -581,6 +582,22 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       expect(update.data).not.toHaveProperty('template_key');
       expect(update.data).not.toHaveProperty('email_template_id');
       expect(s3.uploadFile.mock.calls[0][1]).toMatch(/\/50\/body\.html\.gz$/);
+    });
+
+    it('r7 H3: a failed attempt writes its reason only while the row is not sent (a late capture never marks a sent email)', async () => {
+      const prisma = prismaMock();
+      prisma.crm_messages.findFirst.mockResolvedValue({ id: 50, html_s3_key: null, _count: { attachments: 0 } });
+      const { recorder } = build(prisma);
+      await recorder.capture(crmSnapshot(), { success: false, error: 'SES 500' });
+      expect(prisma.crm_messages.update.mock.calls[0][0].data).not.toHaveProperty('status_reason_code');
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: { id: 50, status: { in: ['queued', 'sending', 'failed'] } },
+        data: { status_reason_code: 'provider_error' },
+      });
+
+      prisma.crm_messages.updateMany.mockClear();
+      await recorder.capture(crmSnapshot(), SENT);
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
     });
 
     it('a message of another store is not touched', async () => {

@@ -133,6 +133,7 @@ describe('CrmOutboundProcessor', () => {
         sent_at: expect.any(Date),
         error_code: null,
         error_message: null,
+        status_reason_code: null,
       }),
     });
   });
