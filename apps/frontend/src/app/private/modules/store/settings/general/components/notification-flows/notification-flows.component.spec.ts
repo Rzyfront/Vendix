@@ -38,6 +38,7 @@ function makeFlow(overrides: Partial<NotificationFlow> = {}): NotificationFlow {
     templates: true,
     template_source: 'flow',
     email_note: null,
+    default_email: true,
     variables: [],
     required_tokens: [],
     params: [],
@@ -86,9 +87,11 @@ describe('NotificationFlowsComponent', () => {
   };
   let toast: jasmine.SpyObj<ToastService>;
   let activeKeys: Set<string>;
+  let savedNotifications: ReturnType<typeof signal<{ sound_id: string | null; sound_muted?: boolean }>>;
 
   function setup(initialView: NotificationFlowsView) {
     activeKeys = new Set(['sales', 'inventory']);
+    savedNotifications = signal<{ sound_id: string | null; sound_muted?: boolean }>({ sound_id: 'chime' });
     api = jasmine.createSpyObj<NotificationFlowsService>('NotificationFlowsService', [
       'list',
       'update',
@@ -124,7 +127,7 @@ describe('NotificationFlowsComponent', () => {
         },
         {
           provide: StoreSettingsFacade,
-          useValue: { notifications: signal({ sound_id: 'chime' }) },
+          useValue: { notifications: savedNotifications },
         },
         { provide: ToastService, useValue: toast },
         {
@@ -353,5 +356,77 @@ describe('NotificationFlowsComponent', () => {
     expect(component.groups().length).toBe(0);
     expect(component.flowDraft('new_order')).toEqual(draft);
     expect(component.hasUnsavedDraft(f1)).toBe(true);
+  });
+  it('a failed save of recipients keeps what the person typed', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { component } = setup(makeView([flow]));
+    const draft = { recipients: { savedKey: savedRecipientsKey(flow), role_ids: [4], user_ids: [] } };
+    component.setFlowDraft(flow.key, draft);
+
+    api.update.and.returnValue(throwError(() => ({ error: { message: 'Fallo al guardar' } })));
+    api.list.and.returnValue(of(makeView([flow])));
+    component.save(flow, { recipients: { role_ids: [4], user_ids: [] } });
+
+    expect(toast.error).toHaveBeenCalled();
+    expect(component.flowDraft(flow.key)).toEqual(draft);
+    expect(component.hasUnsavedDraft(flow)).toBeTrue();
+  });
+
+  it('a failed save keeps the draft even when the server cannot be read again', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { component } = setup(makeView([flow]));
+    const draft = { recipients: { savedKey: savedRecipientsKey(flow), role_ids: [4], user_ids: [] } };
+    component.setFlowDraft(flow.key, draft);
+
+    api.update.and.returnValue(throwError(() => new Error('boom')));
+    api.list.and.returnValue(throwError(() => new Error('offline')));
+    component.save(flow, { recipients: { role_ids: [4], user_ids: [] } });
+
+    expect(component.stale()).toBeTrue();
+    expect(component.flowDraft(flow.key)).toEqual(draft);
+  });
+
+  it('a successful save drops the draft it saved', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { component } = setup(makeView([flow]));
+    component.setFlowDraft(flow.key, {
+      recipients: { savedKey: savedRecipientsKey(flow), role_ids: [4], user_ids: [] },
+    });
+    const saved = makeFlow({ key: 'new_order', module: 'sales', recipients: { role_ids: [4], user_ids: [] } });
+    api.update.and.returnValue(of(saved));
+    component.save(flow, { recipients: { role_ids: [4], user_ids: [] } });
+    expect(component.flowDraft(flow.key)).toBeNull();
+  });
+
+  it('«Sin sonido» follows the saved mute, not an unsaved switch of the page', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { component } = setup(makeView([flow]));
+    settingsStore.settings.set({ notifications: { sound_volume: 70, sound_muted: true } });
+    expect(component.silent(flow)).toBeFalse();
+    expect(component.inAppTooltip(flow)).toBe('Campana con sonido');
+
+    savedNotifications.set({ sound_id: 'chime', sound_muted: true });
+    expect(component.silent(flow)).toBeTrue();
+    expect(component.inAppTooltip(flow)).toBe('Campana, sin sonido');
+  });
+
+  it('the WhatsApp indicator says why it is off', () => {
+    const on = makeFlow({
+      key: 'order_created',
+      channels: { in_app: false, email: true, whatsapp: true },
+      whatsapp_enabled: true,
+    });
+    const off = makeFlow({
+      key: 'order_paid',
+      channels: { in_app: false, email: true, whatsapp: true },
+      whatsapp_enabled: false,
+    });
+    const disconnected = setup(makeView([on, off], { audience: 'customer', whatsapp_connected: false }));
+    expect(disconnected.component.whatsappTooltip(on)).toBe('WhatsApp no conectado');
+    expect(disconnected.component.whatsappTooltip(off)).toBe('WhatsApp apagado');
+    TestBed.resetTestingModule();
+
+    const connected = setup(makeView([on], { audience: 'customer', whatsapp_connected: true }));
+    expect(connected.component.whatsappTooltip(on)).toBe('WhatsApp activo');
   });
 });

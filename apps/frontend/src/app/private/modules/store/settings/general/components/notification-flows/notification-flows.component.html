@@ -211,7 +211,7 @@
                       }
                       @if (flow.channels.whatsapp) {
                         <app-tooltip
-                          [content]="channelOn(flow, 'whatsapp') ? 'WhatsApp activo' : 'WhatsApp apagado'"
+                          [content]="whatsappTooltip(flow)"
                           position="top"
                           color="default"
                         >

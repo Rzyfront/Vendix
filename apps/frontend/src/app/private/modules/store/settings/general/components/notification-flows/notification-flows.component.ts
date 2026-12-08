@@ -1,4 +1,4 @@
-import { Component, DestroyRef, OnInit, computed, effect, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, effect, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Observable, finalize, map } from 'rxjs';
 
@@ -123,14 +123,9 @@ const TEST_REASON_TEXT: Readonly<Record<string, string>> = {
   missing_required_token: 'a la plantilla le falta un dato obligatorio del aviso',
   media_unavailable: 'no se pudo cargar el archivo del encabezado',
   channel_unavailable: 'el canal no está disponible',
+  no_default_email: 'este aviso no tiene correo por defecto; elige una plantilla',
 };
 
-/**
- * QUI-1196 · One section of Configuración → Notificaciones (administrativas
- * or a clientes): search and filters, groups by module with counter and
- * group actions, and one row per flow that opens its configuration. Every
- * change is saved at once through `store/notification-flows`.
- */
 /** Highlighted name, description and matching keywords of a shown flow. */
 interface FlowSearchMarks {
   name: HighlightPart[];
@@ -138,8 +133,15 @@ interface FlowSearchMarks {
   keywords: { keyword: string; parts: HighlightPart[] }[];
 }
 
+/**
+ * QUI-1196 · One section of Configuración → Notificaciones (administrativas
+ * or a clientes): search and filters, groups by module with counter and
+ * group actions, and one row per flow that opens its configuration. Every
+ * change is saved at once through `store/notification-flows`.
+ */
 @Component({
   selector: 'app-notification-flows',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   standalone: true,
   imports: [
     AlertBannerComponent,
@@ -226,7 +228,11 @@ export class NotificationFlowsComponent implements OnInit {
     () => this.storeSettings.notifications()?.sound_id ?? this.view()?.default_sound_id ?? null,
   );
   readonly soundVolume = computed(() => this.notificationSettings()?.sound_volume ?? 70);
-  readonly soundsMuted = computed(() => !!this.notificationSettings()?.sound_muted);
+  /**
+   * «Silenciar» as SAVED: the row says «Sin sonido» only when the bell
+   * really stays silent, not for an unsaved switch of Preferencias generales.
+   */
+  readonly soundsMuted = computed(() => !!this.storeSettings.notifications()?.sound_muted);
 
   // ── Visible flows ──
   /** Module the store has active (store panel and industry; never the person's own panel). */
@@ -508,12 +514,19 @@ export class NotificationFlowsComponent implements OnInit {
     return this.silent(flow) ? 'Campana, sin sonido' : 'Campana con sonido';
   }
 
+  /** Why the WhatsApp indicator of the row is off, when the flow has it on. */
+  whatsappTooltip(flow: NotificationFlow): string {
+    if (this.channelOn(flow, 'whatsapp')) return 'WhatsApp activo';
+    if (flow.enabled && flow.whatsapp_enabled && !this.whatsappConnected()) return 'WhatsApp no conectado';
+    return 'WhatsApp apagado';
+  }
+
   /** One summary of the row's channel indicators for assistive technology. */
   indicatorsSummary(flow: NotificationFlow): string {
     const parts: string[] = [];
     if (flow.channels.in_app) parts.push(this.inAppTooltip(flow));
     if (flow.channels.email) parts.push(this.channelOn(flow, 'email') ? 'Correo activo' : 'Correo apagado');
-    if (flow.channels.whatsapp) parts.push(this.channelOn(flow, 'whatsapp') ? 'WhatsApp activo' : 'WhatsApp apagado');
+    if (flow.channels.whatsapp) parts.push(this.whatsappTooltip(flow));
     if (flow.lock) parts.push(`No se puede apagar: ${flow.lock.reason}`);
     return parts.join('. ');
   }
@@ -559,6 +572,8 @@ export class NotificationFlowsComponent implements OnInit {
       this.busyFlows.update((set) => withoutKey(set, flow.key));
       this.settingsStore.endFlowSave();
     };
+    // What the person typed and has not saved: if this save fails it comes back.
+    const draft = this.flowDrafts()[flow.key] ?? null;
     this.replaceFlow(shown);
     // A write is never cancelled by leaving the page: it finishes and syncs the
     // page settings; only reads are cancelled on destroy.
@@ -572,13 +587,21 @@ export class NotificationFlowsComponent implements OnInit {
       },
       error: (error) => {
         this.toast.error(parseApiError(error).userMessage);
-        this.refreshFlow(flow, release);
+        this.refreshFlow(flow, release, draft);
       },
     });
   }
 
-  /** The flow as the server has it; if it cannot be read, the screen says so. */
-  private refreshFlow(previous: NotificationFlow, done: () => void): void {
+  /**
+   * The flow as the server has it; if it cannot be read, the screen says so.
+   * `draft` (the unsaved edits before a failed save) is put back over it,
+   * minus what the server already has.
+   */
+  private refreshFlow(
+    previous: NotificationFlow,
+    done: () => void,
+    draft: NotificationFlowDraft | null = null,
+  ): void {
     this.api
       .list(this.audience())
       .pipe(
@@ -589,14 +612,21 @@ export class NotificationFlowsComponent implements OnInit {
         next: (view) => {
           const fresh = view.flows.find((f) => f.key === previous.key);
           this.replaceFlow(fresh ?? previous);
+          this.restoreFlowDraft(fresh ?? previous, draft);
           // The save may have landed although it answered an error.
           if (fresh) this.syncBoundSettings(fresh);
         },
         error: () => {
           this.replaceFlow(previous);
+          this.restoreFlowDraft(previous, draft);
           this.stale.set(true);
         },
       });
+  }
+
+  private restoreFlowDraft(flow: NotificationFlow, draft: NotificationFlowDraft | null): void {
+    const kept = pruneFlowDraft(draft, flow);
+    if (kept) this.setFlowDraft(flow.key, kept);
   }
 
   sendTest(flow: NotificationFlow, channel: NotificationFlowTestChannel): void {
