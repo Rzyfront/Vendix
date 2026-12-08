@@ -948,9 +948,20 @@ export class PrintFormatsService {
   }
 
   /**
+   * r5 H22 · quien gestiona plantillas de la ORGANIZACIÓN (las ven y las
+   * imprimen todas las tiendas): permiso de organización o superadministrador.
+   * El permiso de tienda (`store:templates:manage`) solo alcanza a la tienda.
+   */
+  canManageOrganizationTemplates(): boolean {
+    const context = RequestContextService.getContext();
+    return !!context?.is_super_admin || (context?.permissions ?? []).includes('organization:settings:update');
+  }
+
+  /**
    * Quién puede editar o borrar una plantilla (D5): nunca las de sistema; las
    * de la tienda, quien gestiona plantillas de la tienda; las de la
-   * organización, quien las creó o quien tiene permiso de organización.
+   * organización, solo quien tiene permiso de organización (r5 H22: haber sido
+   * su autor con un permiso de tienda ya no basta, porque afecta a otras tiendas).
    */
   canEditLibraryTemplate(
     template: { is_system: boolean; store_id: number | null; created_by: number | null },
@@ -958,12 +969,7 @@ export class PrintFormatsService {
   ): boolean {
     if (template.is_system) return false;
     if (template.store_id !== null) return template.store_id === storeId;
-    const context = RequestContextService.getContext();
-    return (
-      !!context?.is_super_admin ||
-      (context?.user_id !== undefined && template.created_by === context.user_id) ||
-      (context?.permissions ?? []).includes('organization:settings:update')
-    );
+    return this.canManageOrganizationTemplates();
   }
 
   private async getEditableLibraryTemplate(storeId: number, organizationId: number, templateId: number) {

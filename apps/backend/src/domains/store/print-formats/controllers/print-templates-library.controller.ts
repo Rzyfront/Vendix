@@ -79,6 +79,16 @@ export class PrintTemplatesLibraryController {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_002);
     }
 
+    // r5 H22 · «configuración por tienda, nunca por organización»: una plantilla
+    // de la organización la ven y la imprimen todas las tiendas, así que solo la
+    // crea quien tiene permiso de organización. Con permiso de tienda se crea como
+    // plantilla de la tienda (privada, la ven solo ellos).
+    if (!this.printFormatsService.canManageOrganizationTemplates()) {
+      const storeId = context?.store_id;
+      if (!storeId) throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
+      const own = await this.printFormatsService.createStoreTemplate(storeId, orgId, userId, dto);
+      return this.responseService.success(own, 'Plantilla creada en tu tienda.');
+    }
     const template = await this.printFormatsService.createLibraryTemplate(
       orgId,
       userId,

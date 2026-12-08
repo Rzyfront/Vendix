@@ -266,9 +266,11 @@ describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
       expect(error.getStatus?.()).toBe(403);
     });
 
-    it('una de la organización se edita si la creaste o tienes permiso de organización', async () => {
+    it('r5 H22 · una de la organización que creaste con permiso de tienda ya no se edita; con permiso de organización sí', async () => {
       const mine = await build(row({ store_id: null, created_by: USER }));
-      await expect(mine.controller.updateTemplate(4, { name: 'x' })).resolves.toBeDefined();
+      expect((await failure(mine.controller.updateTemplate(4, { name: 'x' }))).errorCode).toBe(
+        'PRINT_TEMPLATE_NOT_EDITABLE_001',
+      );
 
       context(['store:templates:manage', 'organization:settings:update']);
       const org = await build(row({ store_id: null, created_by: 99 }));
@@ -296,6 +298,33 @@ describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
         },
       });
       expect(update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('crear (POST, r5 H22)', () => {
+    const dto = { format_type: 'quotation', name: 'Mi diseño', definition: DEFINITION } as never;
+
+    it('con permiso de tienda la plantilla se crea de la tienda, privada y no de la organización', async () => {
+      const { controller, printTemplates, orgPrintTemplates } = await build(null);
+      await controller.createTemplate(dto);
+      expect(printTemplates.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ organization_id: ORG, store_id: STORE, is_shared: false }),
+      });
+      expect(orgPrintTemplates.update).not.toHaveBeenCalled();
+    });
+
+    it('con permiso de organización se crea de la organización, sin tienda', async () => {
+      context(['store:templates:manage', 'organization:settings:update']);
+      const { controller, printTemplates } = await build(null);
+      // Creating at organization scope goes through the organization client.
+      const orgCreate = jest.fn(async ({ data }) => row({ ...data, id: 31 }));
+      (controller as unknown as { printFormatsService: { orgPrisma: { print_templates: unknown } } }).printFormatsService.orgPrisma = {
+        print_templates: { create: orgCreate },
+      } as never;
+      await controller.createTemplate(dto);
+      expect(orgCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ organization_id: ORG, is_shared: true }) });
+      expect(orgCreate.mock.calls[0][0].data.store_id).toBeUndefined();
+      expect(printTemplates.create).not.toHaveBeenCalled();
     });
   });
 
@@ -327,7 +356,12 @@ describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
       expect(orgPrintTemplates.update).not.toHaveBeenCalled();
     });
 
-    it('una de la organización que creaste se comparte y se deja de compartir', async () => {
+    it('r5 H22 · una de la organización se comparte y se deja de compartir solo con permiso de organización', async () => {
+      const denied = await build(row({ store_id: null, created_by: USER }), [], true);
+      expect((await failure(denied.controller.updateShare(4, { is_shared: true }))).errorCode).toBe(
+        'PRINT_TEMPLATE_NOT_EDITABLE_001',
+      );
+      context(['store:templates:manage', 'organization:settings:update']);
       const { controller, orgPrintTemplates } = await build(row({ store_id: null, created_by: USER }), [], true);
       await controller.updateShare(4, { is_shared: true });
       expect(orgPrintTemplates.update).toHaveBeenCalledWith({
