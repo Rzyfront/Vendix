@@ -144,6 +144,66 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
         expect(persisted.notifications).toMatchObject({ low_stock_alerts: false, ap_due_soon_days: 7 });
         expect(persisted.pos.cash_register.enabled).toBe(false);
       });
+
+      // The flows screen also writes `inventory.low_stock_threshold` and
+      // `hospitality.guest_email_*` under the lock (r11 H2).
+      const staleSections = {
+        store_id: STORE_ID,
+        settings: {
+          inventory: { low_stock_threshold: 10, costing_method: 'cpp' },
+          hospitality: { guest_email_pre_arrival: true, guest_email_pre_arrival_hours: 48, rnt_number: 'A' },
+        },
+      };
+      const freshSections = {
+        store_id: STORE_ID,
+        settings: {
+          inventory: { low_stock_threshold: 3, costing_method: 'cpp' },
+          hospitality: { guest_email_pre_arrival: false, guest_email_pre_arrival_hours: 24, rnt_number: 'A' },
+        },
+      };
+
+      it('una sección enviada sin las claves de los flujos conserva las guardadas desde la pantalla de avisos', async () => {
+        prisma.store_settings.findUnique.mockResolvedValueOnce(staleSections).mockResolvedValue(freshSections);
+        await service.updateSettings({
+          inventory: { low_stock_threshold: 10, costing_method: 'fifo' },
+          hospitality: { guest_email_pre_arrival: true, guest_email_pre_arrival_hours: 48, rnt_number: 'B' },
+        } as any);
+
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        // What the PATCH sends explicitly wins, also for the flow keys.
+        expect(persisted.inventory).toMatchObject({ low_stock_threshold: 10, costing_method: 'fifo' });
+        expect(persisted.hospitality).toMatchObject({
+          guest_email_pre_arrival: true,
+          guest_email_pre_arrival_hours: 48,
+          rnt_number: 'B',
+        });
+      });
+
+      it('una sección vieja que no trae las claves de los flujos no las devuelve a su valor anterior', async () => {
+        prisma.store_settings.findUnique.mockResolvedValueOnce(staleSections).mockResolvedValue(freshSections);
+        await service.updateSettings({
+          inventory: { costing_method: 'fifo' },
+          hospitality: { rnt_number: 'B' },
+        } as any);
+
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        expect(persisted.inventory).toMatchObject({ low_stock_threshold: 3, costing_method: 'fifo' });
+        expect(persisted.hospitality).toMatchObject({
+          guest_email_pre_arrival: false,
+          guest_email_pre_arrival_hours: 24,
+          rnt_number: 'B',
+        });
+      });
+
+      it('un PATCH sin esas secciones conserva lo guardado desde la pantalla de avisos', async () => {
+        sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+        prisma.store_settings.findUnique.mockResolvedValueOnce(staleSections).mockResolvedValue(freshSections);
+        await service.updateSettings(disablePayload);
+
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        expect(persisted.inventory.low_stock_threshold).toBe(3);
+        expect(persisted.hospitality).toMatchObject({ guest_email_pre_arrival: false, guest_email_pre_arrival_hours: 24 });
+      });
     });
 
     it('permite el apagado cuando no hay sesiones abiertas', async () => {

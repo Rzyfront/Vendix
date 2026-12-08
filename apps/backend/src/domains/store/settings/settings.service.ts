@@ -10,6 +10,7 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { NOTIFICATION_FLOW_SETTING_PATHS } from '../notifications/flows/notification-flow-catalog';
 import { ModuleRef } from '@nestjs/core';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import {
@@ -152,6 +153,31 @@ export const KNOWN_SECTIONS = [
   // afterwards. The legacy alias should not break update calls.
   'app',
 ] as const;
+
+/**
+ * QUI-1196 — the notification flows screen also writes single keys outside
+ * `notifications` (`inventory.low_stock_threshold`,
+ * `hospitality.guest_email_*`) under the same row lock. A PATCH replaces
+ * whole sections from a copy read before the lock, so for each of those keys
+ * the PATCH did not send, the value stored now (read under the lock) wins.
+ */
+function keepFlowSettingsNotSent(
+  settings: StoreSettings,
+  stored: unknown,
+  sent: Record<string, unknown>,
+): void {
+  const target = settings as unknown as Record<string, Record<string, unknown> | undefined>;
+  const source = (stored ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  for (const path of NOTIFICATION_FLOW_SETTING_PATHS) {
+    const [section, key] = path.split('.');
+    const sentSection = sent[section] as Record<string, unknown> | undefined;
+    if (sentSection?.[key] !== undefined) continue;
+    // Only a value really stored (not a default) is carried over.
+    const value = source[section]?.[key];
+    if (value === undefined) continue;
+    target[section] = { ...(target[section] ?? {}), [key]: value };
+  }
+}
 
 @Injectable()
 export class SettingsService {
@@ -638,6 +664,7 @@ export class SettingsService {
     merged: StoreSettings,
     notifications: Record<string, unknown> | undefined,
     change: StoreSlugChange | null,
+    sent: Record<string, unknown> = {},
   ) {
     try {
       return await this.prisma.$transaction(async (tx: any) => {
@@ -655,13 +682,15 @@ export class SettingsService {
               Object.entries(notifications).filter(([, value]) => value !== undefined),
             )
           : {};
+        const stored = mergeStoreSettingsWithDefaults(fresh?.settings);
         const settings = {
           ...merged,
           notifications: {
-            ...mergeStoreSettingsWithDefaults(fresh?.settings).notifications,
+            ...stored.notifications,
             ...definedNotifications,
           },
         } as StoreSettings;
+        keepFlowSettingsNotSent(settings, fresh?.settings, sent);
         if (change) {
           await assertStoreSlugAvailable(tx.stores, {
             organization_id: change.organization_id,
@@ -1279,6 +1308,7 @@ export class SettingsService {
       updatedSettings,
       dto.notifications as Record<string, unknown> | undefined,
       slugChange,
+      dto as Record<string, unknown>,
     );
     if (slugChange) {
       await this.auditStoreSlugChange(store_id, user_id, slugChange);

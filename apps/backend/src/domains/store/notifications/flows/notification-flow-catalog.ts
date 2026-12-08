@@ -1717,6 +1717,21 @@ for (const flow of NOTIFICATION_FLOWS) {
   for (const m of flow.match) FLOWS_BY_MATCH.set(matchId(m.type, m.variant), flow);
 }
 
+/**
+ * Store settings the notification flows screen writes outside `notifications`
+ * (switches bound with `enabled_binding` and params), as `section.key`. A
+ * settings PATCH that does not send one of them keeps the value stored under
+ * the row lock, so it never reverts a flow save made meanwhile.
+ */
+export const NOTIFICATION_FLOW_SETTING_PATHS: readonly string[] = [
+  ...new Set(
+    NOTIFICATION_FLOWS.flatMap((flow) => [
+      ...(flow.enabled_binding ? [flow.enabled_binding.path] : []),
+      ...flow.params.map((param) => param.binding),
+    ]).filter((path) => !path.startsWith('notifications.')),
+  ),
+];
+
 /** Flow by key; keys are unique across both audiences. */
 export function getNotificationFlow(
   key: string,

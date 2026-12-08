@@ -10,6 +10,7 @@ import {
 import { DINER_TABLE_ECHO_TYPES } from '../notification-bell-stream.filter';
 import {
   NOTIFICATION_FLOWS,
+  NOTIFICATION_FLOW_SETTING_PATHS,
   NOTIFICATION_FLOW_MODULES,
   VENDIX_ACCOUNT_EMAIL_NOTE,
   LIVE_NOTICE_EMAIL_NOTE,
@@ -918,6 +919,18 @@ describe('notification flow catalog', () => {
       for (const event of ORDER_TEMPLATE_EVENTS) {
         expect(findCustomerFlowByTemplateScope('order_event', event)?.key).toBe(`order_${event}`);
       }
+    });
+  });
+
+  describe('settings written by the flows screen (r11 H2)', () => {
+    it('lists every key outside notifications that a flow switch or param writes', () => {
+      expect([...NOTIFICATION_FLOW_SETTING_PATHS].sort()).toEqual([
+        'hospitality.guest_email_confirmation',
+        'hospitality.guest_email_post_stay',
+        'hospitality.guest_email_pre_arrival',
+        'hospitality.guest_email_pre_arrival_hours',
+        'inventory.low_stock_threshold',
+      ]);
     });
   });
 
