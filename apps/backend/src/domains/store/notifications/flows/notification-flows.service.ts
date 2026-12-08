@@ -24,6 +24,7 @@ import type {
 import type { EmailResult } from '../../../../email/interfaces/email.interface';
 import { NotificationEmailService } from '../notification-email.service';
 import { NotificationRecipientsService } from '../notification-recipients.service';
+import { AuditAction, AuditService } from '../../../../common/audit/audit.service';
 import { acquireDailyWhatsappTest, acquireNotificationTestSlot } from '../notification-test-cooldown';
 import { maskEmail } from '../my-notifications.service';
 import {
@@ -44,6 +45,7 @@ import {
   notificationFlowSettingsSnapshot,
   notificationFlowParamValue,
   parseNotificationFlowRecipients,
+  takesCopies,
   type NotificationFlowRecipientsOverride,
   type NotificationFlowSettingsSnapshot,
 } from './notification-flow-policy.service';
@@ -110,7 +112,7 @@ export interface NotificationFlowView {
   module_keys: readonly string[];
   /** The store may pick its own email (and WhatsApp) template. */
   templates: boolean;
-  /** `product`: each product sheet picks its templates; here only the switches (r5 H1). */
+  /** `product`: each product sheet picks its templates; here only the switches. */
   template_source: 'flow' | 'product';
   /** Why its email is not configurable here (Vendix mails the organization, mandatory content). */
   email_note: string | null;
@@ -137,10 +139,14 @@ export interface NotificationFlowView {
   /**
    * Variables of the WhatsApp template of the flow, in the order the sender
    * fills them, with the data bound to each (`assigned`: data of this flow).
-   * `null` without a WhatsApp template (r2 H6).
+   * `null` without a WhatsApp template.
    */
   whatsapp_variables: NotificationFlowWhatsappVariableView[] | null;
-  /** Only broadcast flows; `null` = today's recipients. */
+  /**
+   * Broadcast staff flows: who receives the notice (`null` = today's
+   * recipients). Targeted staff flows: roles and people that also get a copy
+   * (`null` = no copies, S8.4). Other flows: always `null`.
+   */
   recipients: NotificationFlowRecipientsOverride | null;
   needs_attention: boolean;
   attention_reason: string | null;
@@ -206,7 +212,7 @@ type TestPlan =
   | { kind: 'whatsapp'; template_id: number }
   | { kind: 'customer_email'; template_id: number }
   | { kind: 'staff_email'; template_id: number | null | undefined }
-  /** Default email of the flow, rendered as a sample with the data of its variables (r4 H2). */
+  /** Default email of the flow, rendered as a sample with the data of its variables. */
   | { kind: 'default_sample'; behind_store_master: boolean };
 type AssignmentRow = { scope: string; scope_ref: string; channel: string; template_id: number; enabled: boolean };
 type FlowsState = {
@@ -242,7 +248,7 @@ const TEMPLATE_SCOPES = [
 
 /**
  * Admin bell sound applies only to staff flows whose bell notice goes through
- * the staff stream; a bell row its emitter writes itself never sounds (r3 H8).
+ * the staff stream; a bell row its emitter writes itself never sounds.
  */
 function takesSound(flow: NotificationFlowDefinition): boolean {
   return flow.audience === 'admin' && flow.channels.in_app && flow.bell_sound;
@@ -278,7 +284,7 @@ function sampleData(variables: readonly NotificationFlowVariable[]): EmailTempla
 }
 
 /**
- * Body of the default-email sample (r4 H2): the default email of a customer
+ * Body of the default-email sample: the default email of a customer
  * notice and the staff email an emitter writes are built by each module with
  * the real data of the case, so the test sends the Vendix default layout with
  * what the notice is about and the sample data of its variables.
@@ -314,7 +320,7 @@ export class NotificationFlowsService {
   private readonly logger = new Logger(NotificationFlowsService.name);
   /** Fallback of the test cooldown when Redis does not answer. */
   private readonly lastTest = new Map<string, number>();
-  /** WhatsApp tests per store and day when Redis is unreachable (r6 H4). */
+  /** WhatsApp tests per store and day when Redis is unreachable. */
   private readonly whatsappTestsToday = new Map<string, number>();
 
   constructor(
@@ -327,6 +333,7 @@ export class NotificationFlowsService {
     private readonly email_service: NotificationEmailService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly events: EventEmitter2,
+    private readonly audit: AuditService,
   ) {}
 
   async list(audience: NotificationFlowAudience): Promise<NotificationFlowsView> {
@@ -375,12 +382,12 @@ export class NotificationFlowsService {
       changes.email_enabled = dto.email_enabled;
     }
     if (dto.recipients !== undefined) {
-      if (flow.delivery !== 'broadcast') this.unavailable();
+      if (flow.delivery !== 'broadcast' && !takesCopies(flow)) this.unavailable();
       changes.recipients = dto.recipients
         ? await this.validRecipients(store_id, organization_id, dto.recipients)
         : Prisma.DbNull;
       // A locked notice reaches everyone it reaches today: narrowing it to a
-      // role nobody holds would switch it off (S1.13, r3 H1).
+      // role nobody holds would switch it off (S1.13).
       if (flow.lock && changes.recipients !== Prisma.DbNull) {
         throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_LOCKED);
       }
@@ -440,14 +447,14 @@ export class NotificationFlowsService {
 
   /**
    * «Qué dato del aviso va en cada variable» of its WhatsApp template (ticket
-   * §4.3, r2 H6). Only the template the flow uses, only its variables, and
+   * §4.3). Only the template the flow uses, only its variables, and
    * only data of this flow or fixed text. The binding lives on the template
    * (D5); Meta never sees it, so an approved template stays approved.
    *
    * - While WhatsApp of the flow is on, every variable must keep data of the
-   *   flow (r3 H2): «No se puede guardar con variables sin asignar».
+   *   flow: «No se puede guardar con variables sin asignar».
    * - Another flow whose WhatsApp is on with the same template must not lose
-   *   data it had (r3 H3): the change is refused and names those flows.
+   *   data it had: the change is refused and names those flows.
    * Flows waiting for this reason are checked again afterwards.
    */
   async assignWhatsappVariables(
@@ -487,7 +494,15 @@ export class NotificationFlowsService {
         flows: broken.map((other) => other.name),
       });
     }
-    // Only over the bindings read above (r5 H16): a change saved meanwhile by
+    const outside = await this.templateUsesOutsideFlows(dto.template_id);
+    if (outside.length) {
+      throw new VendixHttpException(
+        ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED,
+        `Esta plantilla también la usan: ${outside.join(', ')}. Cambiar sus variables desde aquí cambiaría también esos mensajes: elige otra plantilla para este aviso.`,
+        { uses: outside },
+      );
+    }
+    // Only over the bindings read above: a change saved meanwhile by
     // someone else was not checked against the other flows, so it wins and
     // this one is refused instead of overwriting it.
     const { count } = await this.prisma.crm_message_templates.updateMany({
@@ -508,6 +523,58 @@ export class NotificationFlowsService {
       template_ids: [dto.template_id],
     } satisfies NotificationFlowWhatsappRestoredEvent);
     return this.toView(flow, await this.loadState());
+  }
+
+  /**
+   * Campaigns, products and automations that still send this WhatsApp
+   * template (S8.6). Its variables live on the template, so changing them
+   * from a notice would change those messages too: the change is refused
+   * naming them. A campaign already sent or cancelled and an archived
+   * automation send nothing more, so they do not count.
+   */
+  private async templateUsesOutsideFlows(template_id: number): Promise<string[]> {
+    const rows: { scope: string; scope_ref: string }[] = await this.prisma.template_assignments.findMany({
+      where: {
+        channel: 'whatsapp',
+        template_id,
+        enabled: true,
+        scope: { in: ['campaign', 'product', 'workflow_node'] },
+      },
+      select: { scope: true, scope_ref: true },
+    });
+    // `workflow_node` refs are `<definition_id>:<node_key>`.
+    const ids = (scope: string) => [
+      ...new Set(
+        rows
+          .filter((row) => row.scope === scope)
+          .map((row) => Number.parseInt(row.scope_ref, 10))
+          .filter((id) => Number.isInteger(id) && id > 0),
+      ),
+    ];
+    const [campaign_ids, product_ids, workflow_ids] = [ids('campaign'), ids('product'), ids('workflow_node')];
+    const none = Promise.resolve([] as { name: string }[]);
+    const [campaigns, products, workflows] = await Promise.all([
+      campaign_ids.length
+        ? this.prisma.crm_campaigns.findMany({
+            where: { id: { in: campaign_ids }, status: { notIn: ['sent', 'cancelled'] } },
+            select: { name: true },
+          })
+        : none,
+      product_ids.length
+        ? this.prisma.products.findMany({ where: { id: { in: product_ids } }, select: { name: true } })
+        : none,
+      workflow_ids.length
+        ? this.prisma.workflow_definitions.findMany({
+            where: { id: { in: workflow_ids }, status: { not: 'archived' } },
+            select: { name: true },
+          })
+        : none,
+    ]);
+    return [
+      ...campaigns.map((row: { name: string }) => `la campaña «${row.name}»`),
+      ...products.map((row: { name: string }) => `el producto «${row.name}»`),
+      ...workflows.map((row: { name: string }) => `la automatización «${row.name}»`),
+    ];
   }
 
   /**
@@ -538,7 +605,7 @@ export class NotificationFlowsService {
 
   /** WhatsApp of the flow goes out while the flow is on (same rule the view shows). */
   private whatsappOn(flow: NotificationFlowDefinition, state: FlowsState): boolean {
-    // Product templates: only the store switch; each send checks its template (r5 H1).
+    // Product templates: only the store switch; each send checks its template.
     if (flow.template_source === 'product') {
       return flow.channels.whatsapp && state.overrides.get(flow.key)?.whatsapp_enabled !== false;
     }
@@ -557,7 +624,7 @@ export class NotificationFlowsService {
    * Switching a customer flow on while its WhatsApp cannot go out (number
    * disconnected, template not approved, variables without data) marks it
    * «Requiere atención» with that reason instead of sending nothing silently
-   * (r3 H4). Nothing when WhatsApp is off, unassigned or already marked.
+   *. Nothing when WhatsApp is off, unassigned or already marked.
    */
   private async attentionOnEnable(
     store_id: number,
@@ -569,7 +636,7 @@ export class NotificationFlowsService {
   /**
    * Reads once what «Requiere atención» needs for these flows (their WhatsApp
    * assignments and rows, the number, the templates) and answers per flow
-   * from memory: a group action does not query per flow (r5 H10).
+   * from memory: a group action does not query per flow.
    */
   private async attentionChecker(
     store_id: number,
@@ -637,7 +704,8 @@ export class NotificationFlowsService {
       patch.enabled === undefined &&
       patch.in_app === undefined &&
       patch.sound === undefined &&
-      patch.email_enabled === undefined
+      patch.email_enabled === undefined &&
+      patch.whatsapp_enabled === undefined
     ) {
       throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_BULK_EMPTY);
     }
@@ -651,7 +719,7 @@ export class NotificationFlowsService {
       (flow) =>
         flow.audience === dto.audience &&
         flow.module === dto.module &&
-        // The screen sends the flows it shows: hidden modules keep their config (r4 H6).
+        // The screen sends the flows it shows: hidden modules keep their config.
         (!only || only.has(flow.key)),
     );
     const attention = patch.enabled ? await this.attentionChecker(store_id, group) : () => ({});
@@ -670,6 +738,15 @@ export class NotificationFlowsService {
       const emailLocked = flow.lock !== null && flow.audience === 'customer';
       if (patch.email_enabled !== undefined && flow.channels.email && (patch.email_enabled || !emailLocked)) {
         changes.email_enabled = patch.email_enabled;
+      }
+      if (patch.whatsapp_enabled === false && flow.channels.whatsapp) {
+        // As switching it off one flow at a time: a person reviewed WhatsApp (D37, D70).
+        Object.assign(changes, {
+          whatsapp_enabled: false,
+          needs_attention: false,
+          attention_reason: null,
+          attention_since: null,
+        });
       }
 
       if (!Object.keys(changes).length && !Object.keys(writes).length) {
@@ -695,7 +772,7 @@ export class NotificationFlowsService {
 
   /**
    * Default e-mail of the flow with the sample data of its variables, as the
-   * test would send it (r5 H9): the screen previews it without sending.
+   * test would send it: the screen previews it without sending.
    */
   async defaultEmailPreview(flow_key: string): Promise<{ subject: string; html: string }> {
     const { store_id, user_id } = this.context();
@@ -731,7 +808,7 @@ export class NotificationFlowsService {
       where: { id: user_id },
       select: { email: true, phone: true, first_name: true },
     });
-    // Without an address nothing is sent, so the 30 s slot is not spent (r5 H16).
+    // Without an address nothing is sent, so the 30 s slot is not spent.
     const channel = plan.kind === 'whatsapp' ? 'whatsapp' : 'email';
     if (!(channel === 'whatsapp' ? user?.phone : user?.email)?.trim()) {
       return { channel, status: 'no_address', to: null };
@@ -753,7 +830,7 @@ export class NotificationFlowsService {
       const phone = user?.phone?.trim();
       if (!phone) return { channel: 'whatsapp', status: 'no_address', to: null };
       // The phone is the profile's, not verified: a daily cap per store bounds
-      // what a test can send on the store's number and Meta bill (r6 H4).
+      // what a test can send on the store's number and Meta bill.
       if (!(await acquireDailyWhatsappTest(this.redis, this.whatsappTestsToday, this.logger, store_id, now))) {
         throw new VendixHttpException(ErrorCodes.NOTIFICATION_TEST_DAILY_LIMIT);
       }
@@ -766,6 +843,15 @@ export class NotificationFlowsService {
         // Each test is its own send: the 24 h duplicate guard must not swallow it.
         source: `notification_flow_test:${flow.key}:${now}`,
         test: true,
+      });
+      // The number is whatever the profile says: the audit log keeps who sent
+      // a test to which number, billed to the store (S8.7). Never throws.
+      await this.audit.log({
+        userId: user_id,
+        storeId: store_id,
+        action: AuditAction.CUSTOM,
+        resource: 'notification_flow_whatsapp_test',
+        newValues: { flow_key: flow.key, template_id: plan.template_id, to: phone, sent: sent.sent },
       });
       return this.testResult(sent, maskPhone(phone));
     }
@@ -855,7 +941,7 @@ export class NotificationFlowsService {
   /**
    * The variables live on the CRM template (D5): changing them also needs the
    * permission the CRM asks to edit templates, on top of the route's
-   * `store:settings:update` (r3 H6). Same pattern as `requireActionPermission`.
+   * `store:settings:update`. Same pattern as `requireActionPermission`.
    */
   private requireTemplatePermission(): void {
     const context = RequestContextService.getContext();
@@ -883,7 +969,7 @@ export class NotificationFlowsService {
    * - WhatsApp: the template of the request or the saved one, with every
    *   requirement of S1.8 (a test never reaches Meta with a broken template).
    * - Customer email: a store template (request or enabled assignment); with
-   *   none, the sample of its default email (r4 H2), which every emitter
+   *   none, the sample of its default email, which every emitter
    *   builds with real data.
    * - Staff email the hub sends: the template of the request, the default
    *   (`null`) or what the flow has saved (`undefined`, resolved by
@@ -1008,7 +1094,7 @@ export class NotificationFlowsService {
   /** A library template of the store that uses every required variable of the flow (D39). */
   private async assertEmailTemplate(flow: NotificationFlowDefinition, template_id: number): Promise<void> {
     const template = await this.prisma.email_templates.findFirst({
-      // An inactive template is never sent: saving it would quietly send the default (r5 H11).
+      // An inactive template is never sent: saving it would quietly send the default.
       where: { id: template_id, kind: 'library', is_active: true },
       select: { subject: true, body_html: true },
     });
@@ -1036,7 +1122,7 @@ export class NotificationFlowsService {
     dto: UpdateNotificationFlowDto,
   ): Promise<{ template_id: number | null; enabled: boolean }> {
     if (flow.template_source === 'product' && flow.channels.whatsapp) {
-      // Each product picks its template: here WhatsApp is only switched (r5 H1).
+      // Each product picks its template: here WhatsApp is only switched.
       if (dto.whatsapp_template_id !== undefined || dto.whatsapp_enabled === undefined) this.unavailable();
       if (dto.whatsapp_enabled) await this.assertWhatsappConnected(store_id);
       return { template_id: null, enabled: dto.whatsapp_enabled };
@@ -1052,9 +1138,9 @@ export class NotificationFlowsService {
     const template_id =
       dto.whatsapp_template_id !== undefined ? dto.whatsapp_template_id : (current?.template_id ?? null);
     // «Requiere atención» is not a switch the store turned off: a new template
-    // keeps its intent and, being on, must be ready (D70, r6 H5).
+    // keeps its intent and, being on, must be ready (D70).
     const was_on = !!current?.enabled && override?.whatsapp_enabled !== false;
-    // Removing the template (`null`) without an explicit switch turns WhatsApp off (r5 H11).
+    // Removing the template (`null`) without an explicit switch turns WhatsApp off.
     const enabled = dto.whatsapp_enabled ?? (dto.whatsapp_template_id === null ? false : was_on);
     if (enabled && template_id === null) {
       throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED);
@@ -1207,7 +1293,9 @@ export class NotificationFlowsService {
       whatsapp_template,
       whatsapp_variables: this.whatsappVariables(flow, whatsapp_template, state.whatsapp_templates),
       recipients:
-        flow.delivery === 'broadcast' ? parseNotificationFlowRecipients(override?.recipients) : null,
+        flow.delivery === 'broadcast' || takesCopies(flow)
+          ? parseNotificationFlowRecipients(override?.recipients)
+          : null,
       needs_attention,
       attention_reason: override?.attention_reason ?? null,
       attention_since: override?.attention_since ?? null,

@@ -95,6 +95,16 @@ describe('Notification flow DTOs (QUI-1196)', () => {
       ).toEqual([]);
     });
 
+    it('a group action only switches WhatsApp off, never on (S8.8)', async () => {
+      const group = { audience: 'customer', module: 'sales' };
+      expect(
+        await properties(BulkUpdateNotificationFlowsDto, { ...group, patch: { whatsapp_enabled: false } }),
+      ).toEqual([]);
+      expect(
+        await properties(BulkUpdateNotificationFlowsDto, { ...group, patch: { whatsapp_enabled: true } }),
+      ).toEqual(['patch']);
+    });
+
     it('rejects an unknown module and fields a group action cannot change', async () => {
       expect(
         await properties(BulkUpdateNotificationFlowsDto, { audience: 'admin', module: 'otro', patch: {} }),
@@ -109,7 +119,7 @@ describe('Notification flow DTOs (QUI-1196)', () => {
     });
   });
 
-  describe('BulkUpdateNotificationFlowsDto.flow_keys (r4 H6)', () => {
+  describe('BulkUpdateNotificationFlowsDto.flow_keys', () => {
     it('accepts the visible flows of the group and rejects anything but a list of keys', async () => {
       const base = { audience: 'admin', module: 'sales', patch: { enabled: false } };
       expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: ['new_order'] })).toEqual([]);

@@ -8298,6 +8298,13 @@ export const ErrorCodes = {
       'Otro aviso con WhatsApp activo usa esta plantilla y se quedaría sin datos en sus variables. Asígnale otra plantilla o apaga su WhatsApp antes de cambiarlas.',
     field: 'variables',
   },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Esta plantilla también la usan campañas, productos o automatizaciones. Cambiar sus variables desde aquí cambiaría también esos mensajes: elige otra plantilla para este aviso.',
+    field: 'variables',
+  },
   NOTIFICATION_FLOW_WHATSAPP_VARIABLES_CHANGED: {
     code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_CHANGED',
     httpStatus: 409,

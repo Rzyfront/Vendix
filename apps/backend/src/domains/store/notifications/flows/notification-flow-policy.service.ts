@@ -22,7 +22,7 @@ import type {
 export const NOTIFICATION_FLOWS_CACHE_PREFIX = 'notif-flows:';
 export const NOTIFICATION_FLOWS_CACHE_TTL_SECONDS = 60;
 /**
- * Second drop of the cache after a save (r2 H13): an emission that read the
+ * Second drop of the cache after a save: an emission that read the
  * database just before the save committed may write the old snapshot back
  * after the first drop. This one removes it.
  */
@@ -100,6 +100,12 @@ export interface EffectiveNotificationFlow {
   sound_id: string | null;
   /** Only flows delivered to the whole store; `null` = today's recipients. */
   recipients: NotificationFlowRecipientsOverride | null;
+  /**
+   * Only staff flows delivered to specific people (`targeted`): roles and
+   * people who also get a copy; the person the notice belongs to keeps it.
+   * `null` = no copies.
+   */
+  copies: NotificationFlowRecipientsOverride | null;
 }
 
 const EMPTY_SNAPSHOT: StoreNotificationFlowsSnapshot = {
@@ -119,7 +125,7 @@ const BINDING_PATHS: readonly string[] = [
 /**
  * A staff bell the screen offers no sound for (`bell_sound: false`, D82): its
  * emitter writes the row without the stream, so it never sounded. When it
- * goes to chosen recipients through the dispatcher it stays silent (r6 H12).
+ * goes to chosen recipients through the dispatcher it stays silent.
  */
 export function offersNoSound(flow: NotificationFlowDefinition): boolean {
   return flow.audience === 'admin' && flow.channels.in_app && !flow.bell_sound;
@@ -175,14 +181,24 @@ export function computeEffectiveNotificationFlow(
       enabled && flow.channels.whatsapp && !needs_attention && override?.whatsapp_enabled !== false,
     needs_attention,
     whatsapp_switch: override?.whatsapp_enabled ?? null,
-    // A flow whose bell the screen offers no sound for stays silent on every path (D82, r6 H12).
+    // A flow whose bell the screen offers no sound for stays silent on every path (D82).
     sound_id:
       in_app && !offersNoSound(flow)
         ? resolveSound(override?.sound ?? null, settings.sound_id)
         : null,
     recipients:
       flow.delivery === 'broadcast' ? parseNotificationFlowRecipients(override?.recipients) : null,
+    copies: takesCopies(flow) ? parseNotificationFlowRecipients(override?.recipients) : null,
   };
+}
+
+/**
+ * Staff notices that belong to one person (task owner, waiter of the table,
+ * store administrators): the store may add roles or people who also get a
+ * copy (S8.4). The saved `recipients` of such a flow are those copies.
+ */
+export function takesCopies(flow: NotificationFlowDefinition): boolean {
+  return flow.audience === 'admin' && flow.delivery === 'targeted';
 }
 
 /**
@@ -223,6 +239,7 @@ function uncataloguedFlow(settings: NotificationFlowSettingsSnapshot): Effective
     whatsapp_switch: null,
     sound_id: settings.sound_id,
     recipients: null,
+    copies: null,
   };
 }
 
@@ -310,7 +327,7 @@ export class NotificationFlowPolicyService {
   /** Emissions without a flow already warned about in this process. */
   private readonly warned = new Set<string>();
   /**
-   * Last snapshot read per store (r2 H13): when the database fails, the gate
+   * Last snapshot read per store: when the database fails, the gate
    * keeps what the store configured instead of switching back on what it
    * switched off. Only without any previous read do the catalog defaults apply.
    */
@@ -355,7 +372,7 @@ export class NotificationFlowPolicyService {
    * Drops the cached snapshot of the store; call it after saving its flows or
    * settings. The last good copy is replaced by a fresh read, never dropped:
    * if the database fails right after a save, the gate keeps what was saved
-   * instead of falling back to the catalog defaults (r6 H9).
+   * instead of falling back to the catalog defaults.
    */
   async invalidate(store_id: number): Promise<void> {
     try {

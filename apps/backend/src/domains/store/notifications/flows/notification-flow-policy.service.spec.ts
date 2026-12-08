@@ -73,9 +73,26 @@ describe('NotificationFlowPolicyService', () => {
   afterEach(() => jest.restoreAllMocks());
 
   describe('tienda sin configuración: recibe exactamente lo de hoy (S1.15)', () => {
-    const emissions = NOTIFICATION_FLOWS.flatMap((flow) =>
+    // Notices Vendix already emitted before the flows; the new ones start off (D111).
+    const emissions = NOTIFICATION_FLOWS.filter((flow) => flow.defaults.enabled).flatMap((flow) =>
       flow.match.map((m) => ({ flow, type: m.type, variant: m.variant })),
     );
+
+    it.each(
+      NOTIFICATION_FLOWS.filter((flow) => !flow.defaults.enabled && flow.match.length).map((flow) => [flow.key, flow]),
+    )('%s: aviso nuevo, apagado sin configuración: sin campana, sonido ni correo (D111)', async (_key, flow) => {
+      const { service } = build({ settings: { notifications: { sound_id: SOUND } } });
+      const effective = await service.resolveEmission(STORE_ID, flow.match[0].type, { any: 'data' });
+      expect(effective).toMatchObject({
+        flow_key: flow.key,
+        enabled: false,
+        in_app: false,
+        email_enabled: false,
+        hub_email: false,
+        whatsapp_enabled: false,
+        sound_id: null,
+      });
+    });
 
     it.each(emissions.map((e) => [`${e.type}${e.variant ? `/${e.variant}` : ''}`, e]))(
       '%s: encendido, en la campana, sin destinatarios propios',
@@ -97,9 +114,10 @@ describe('NotificationFlowPolicyService', () => {
           whatsapp_enabled: flow.channels.whatsapp,
           needs_attention: false,
           whatsapp_switch: null,
-          // Bells written without the stream never sounded and offer no sound (D82, r6 H12).
+          // Bells written without the stream never sounded and offer no sound (D82).
           sound_id: offersNoSound(flow) ? null : SOUND,
           recipients: null,
+          copies: null,
         });
       },
     );
@@ -263,11 +281,24 @@ describe('NotificationFlowPolicyService', () => {
       expect((await service.resolveEmission(STORE_ID, 'new_order')).recipients).toBeNull();
     });
 
-    it('un flujo dirigido ignora destinatarios guardados (son informativos)', async () => {
+    it('un flujo dirigido no reemplaza a su destinatario: lo guardado son copias (S8.4)', async () => {
       const { service } = build({
         rows: [{ flow_key: 'crm_task_assigned', recipients: { role_ids: [3], user_ids: [] } }],
       });
-      expect((await service.resolveEmission(STORE_ID, 'crm_task_assigned')).recipients).toBeNull();
+      const effective = await service.resolveEmission(STORE_ID, 'crm_task_assigned');
+      expect(effective.recipients).toBeNull();
+      expect(effective.copies).toEqual({ role_ids: [3], user_ids: [] });
+    });
+
+    it('un flujo difundido no tiene copias, y un flujo a clientes tampoco (S8.4)', async () => {
+      const { service } = build({
+        rows: [
+          { flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [] } },
+          { flow_key: 'order_status_in_app', recipients: { role_ids: [3], user_ids: [] } },
+        ],
+      });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).copies).toBeNull();
+      expect((await service.resolveFlow(STORE_ID, 'order_status_in_app')).copies).toBeNull();
     });
 
     it('la configuración de una tienda no afecta a otra (S1.16)', async () => {
@@ -309,6 +340,7 @@ describe('NotificationFlowPolicyService', () => {
         whatsapp_switch: null,
         sound_id: SOUND,
         recipients: null,
+        copies: null,
       });
       expect(warn.mock.calls.filter(([m]) => String(m).includes('tipo_que_no_existe'))).toHaveLength(1);
     });
@@ -339,12 +371,14 @@ describe('NotificationFlowPolicyService', () => {
       const { service } = build();
       for (const flow of customerFlows) {
         const effective = await service.resolveFlow(STORE_ID, flow.key);
+        // A message Vendix never sent before the flows starts off (§7.2, D111).
+        const on = flow.defaults.enabled;
         expect({ key: flow.key, ...effective }).toMatchObject({
           key: flow.key,
           audience: 'customer',
-          enabled: true,
-          email_enabled: flow.channels.email,
-          whatsapp_enabled: flow.channels.whatsapp,
+          enabled: on,
+          email_enabled: on && flow.channels.email,
+          whatsapp_enabled: on && flow.channels.whatsapp,
           needs_attention: false,
         });
       }
@@ -408,7 +442,7 @@ describe('NotificationFlowPolicyService', () => {
     });
   });
 
-  // r6 H12: «Asientos contables con error» offers no sound, so it never plays the store's.
+  // «Asientos contables con error» offers no sound, so it never plays the store's.
   it('un aviso sin sonido en la pantalla no lleva el sonido de la tienda', async () => {
     const { service } = build({ settings: { notifications: { sound_id: SOUND } } });
     const effective = await service.resolveFlow(STORE_ID, 'accounting_entry_failures');
@@ -442,7 +476,7 @@ describe('NotificationFlowPolicyService', () => {
       expect(redis.del).toHaveBeenCalledWith(`${NOTIFICATION_FLOWS_CACHE_PREFIX}${STORE_ID}`);
     });
 
-    // QUI-1196 r1 H5: guardar las Preferencias generales (sonido por defecto,
+    // QUI-1196: guardar las Preferencias generales (sonido por defecto,
     // low_stock_alerts…) suelta la caché para que el próximo aviso lea lo nuevo.
     it('al guardarse los ajustes de la tienda suelta su caché', async () => {
       const { service, redis } = build();
@@ -462,7 +496,7 @@ describe('NotificationFlowPolicyService', () => {
       expect(findMany).toHaveBeenCalled();
     });
 
-    // r2 H13: a read that raced the save cannot leave the old snapshot for 60 s.
+    // A read that raced the save cannot leave the old snapshot for 60 s.
     it('invalidate vuelve a soltar la caché poco después', async () => {
       jest.useFakeTimers();
       try {
@@ -477,7 +511,7 @@ describe('NotificationFlowPolicyService', () => {
       }
     });
 
-    // r6 H9: saving and then losing the database never falls back to the defaults.
+    // Saving and then losing the database never falls back to the defaults.
     it('invalidate relee la configuración: si la base falla después, sigue lo recién guardado', async () => {
       const { service, findMany } = build({ rows: [{ flow_key: 'new_order', enabled: true }] });
       expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(true);
@@ -495,7 +529,7 @@ describe('NotificationFlowPolicyService', () => {
       expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
     });
 
-    // r2 H13: a database failure never switches back on what the store switched off.
+    // A database failure never switches back on what the store switched off.
     it('base ilegible tras una lectura buena: sigue con la última configuración leída', async () => {
       const { service, findMany } = build({ rows: [{ flow_key: 'new_order', enabled: false }] });
       expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
