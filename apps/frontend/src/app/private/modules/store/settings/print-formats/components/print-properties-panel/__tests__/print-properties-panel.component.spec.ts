@@ -3,8 +3,12 @@ import { Component, ViewChild } from '@angular/core';
 import {
   CanvasRegion,
   PrintFormatDefinition,
+  PrintTokenDefinition,
 } from '../../../../../../../../core/models/print-formats.model';
 import { PrintPropertiesPanelComponent } from '../print-properties-panel.component';
+import { PrintCustomTemplatePanelComponent } from '../custom-template-panel.component';
+import { PrintColumnPanelComponent } from '../column-panel.component';
+import { DocumentPrintService } from '../../../../../../../../shared/services/print/document-print.service';
 
 /**
  * [print-editor-dsk P5] — Property panel shell selection logic.
@@ -29,6 +33,7 @@ import { PrintPropertiesPanelComponent } from '../print-properties-panel.compone
     <app-print-properties-panel
       [definition]="definition"
       [selectedRegion]="region"
+      [availableTokens]="tokens"
       (definitionChanged)="onChange($event)"
     ></app-print-properties-panel>
   `,
@@ -47,6 +52,9 @@ class HostComponent {
   };
 
   region: CanvasRegion | null = null;
+  tokens: PrintTokenDefinition[] = [
+    { token: '{{store.name}}', path: 'store.name', description: 'Nombre de la tienda', example: 'Mi Tienda' },
+  ];
   lastEmitted: PrintFormatDefinition | null = null;
 
   onChange(def: PrintFormatDefinition): void {
@@ -63,6 +71,8 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [HostComponent],
+      // El panel de papel inyecta el servicio de impresión; aquí no se imprime.
+      providers: [{ provide: DocumentPrintService, useValue: {} }],
     }).compileComponents();
 
     fixture = TestBed.createComponent(HostComponent);
@@ -151,5 +161,24 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
     expect(panel.querySelector('app-print-paper-panel')).toBeTruthy();
     expect(panel.querySelector('app-print-styles-panel')).toBeTruthy();
     expect(panel.querySelector('app-print-custom-template-panel')).toBeTruthy();
+  });
+
+  // QUI-1199: las variables del formato llegan a los subpaneles por input
+  // (antes se leían de `definition.available_tokens`, que no existe).
+  it('pasa las variables del formato a la plantilla personalizada y a la columna', () => {
+    const customPanel = fixture.debugElement
+      .query((el) => el.componentInstance instanceof PrintCustomTemplatePanelComponent)
+      .componentInstance as PrintCustomTemplatePanelComponent;
+    expect(customPanel.availableTokens().map((t) => t.path)).toEqual(['store.name']);
+
+    host.region = {
+      id: 'col-c1', kind: 'column', anchorId: 'c1', label: 'Producto',
+      x_mm: 0, y_mm: 0, width_mm: 60, height_mm: 30, zIndex: 2, parentId: 'sec-tbl',
+    };
+    fixture.detectChanges();
+    const columnPanel = fixture.debugElement
+      .query((el) => el.componentInstance instanceof PrintColumnPanelComponent)
+      .componentInstance as PrintColumnPanelComponent;
+    expect(columnPanel.availableTokens().map((t) => t.path)).toEqual(['store.name']);
   });
 });

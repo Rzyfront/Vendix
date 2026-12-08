@@ -18,6 +18,11 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { PrintAnnexValidatorService } from './print-annex-validator.service';
 import { preparePosSaleTicketDraft } from './section-field-catalog';
+import {
+  POS_DISCLAIMER_REQUIRED_MESSAGE,
+  collectDraftSaveBlockers,
+  hasPosDisclaimer,
+} from './draft-save-blockers';
 
 @Injectable({
   providedIn: 'root',
@@ -148,6 +153,18 @@ export class PrintFormatsFacade {
    * Evaluates the current draft definition against DIAN Anexo Técnico 1.9
    * and Colombian fiscal requirements.
    */
+  /**
+   * QUI-1199 (E-P6, E-P8): motivos por los que el borrador no se puede
+   * guardar. El editor los muestra y deshabilita «Guardar» en vez de dejar
+   * que el backend responda un 422 sin explicación.
+   */
+  readonly saveBlockers = computed<string[]>(() => {
+    const detail = this.selectedFormatDetail();
+    const draft = this.draftDefinition();
+    if (!detail || !draft) return [];
+    return collectDraftSaveBlockers(detail.format_type, draft);
+  });
+
   readonly annexValidation = computed<PrintAnnexValidationSummary | null>(() => {
     const detail = this.selectedFormatDetail();
     const draft = this.draftDefinition();
@@ -210,6 +227,10 @@ export class PrintFormatsFacade {
     const current = this.draftDefinition();
     if (!current) return;
     const updated = updater(JSON.parse(JSON.stringify(current)));
+    if (this.hidesPosDisclaimer(current, updated)) {
+      this.toast.info(`${POS_DISCLAIMER_REQUIRED_MESSAGE} No se puede ocultar.`);
+      return;
+    }
     this.draftDefinition.set(updated);
     // Debounced preview — keeps the editor responsive while the user drags
     // margins / toggles sections / edits columns.
@@ -264,11 +285,18 @@ export class PrintFormatsFacade {
       this.previewPrintableWidthMm.set(preview.printable_width_mm ?? null);
       this.previewConfigError.set(null);
     } catch (err: any) {
-      // Papel inválido (400 PRINT_CONFIG_VALIDATION_001): mensaje en línea y se
-      // conserva el último preview bueno. Otros errores: silencio (debounce).
+      // Papel inválido (422 PRINT_CONFIG_VALIDATION_001) o sintaxis de la
+      // plantilla (422 PRINT_TOKEN_SYNTAX_001): mensaje en línea y se conserva
+      // el último preview bueno. Otros errores: silencio (debounce).
       if (generation === this.previewGeneration) {
         const parsed = parseApiError(err);
-        if (parsed.errorCode === 'PRINT_CONFIG_VALIDATION_001') {
+        // QUI-1199 (E-P4): un `{{` sin cerrar en la plantilla personalizada
+        // (PRINT_TOKEN_SYNTAX_001) también se explica en línea; antes la
+        // vista previa se quedaba congelada sin decir por qué.
+        if (
+          parsed.errorCode === 'PRINT_CONFIG_VALIDATION_001' ||
+          parsed.errorCode === 'PRINT_TOKEN_SYNTAX_001'
+        ) {
           this.previewConfigError.set(parsed.userMessage);
         }
       }
@@ -327,6 +355,10 @@ export class PrintFormatsFacade {
     const fieldIndex = sec.fields.findIndex((f) => f.id === fieldId || f.key === fieldId);
     if (fieldIndex >= 0) {
       sec.fields[fieldIndex] = { ...sec.fields[fieldIndex], ...updates };
+      if (this.hidesPosDisclaimer(draft, cloned)) {
+        this.toast.info(`${POS_DISCLAIMER_REQUIRED_MESSAGE} No se puede ocultar.`);
+        return;
+      }
       this.draftDefinition.set(cloned);
       void this.refreshPreview();
     }
@@ -358,10 +390,29 @@ export class PrintFormatsFacade {
     await this.refreshPreview(documentId ?? undefined, true);
   }
 
+  /**
+   * QUI-1199 (E-P8): en el ticket POS estructurado no se permite ocultar la
+   * leyenda no fiscal (ni el pie que la contiene). Solo bloquea cuando el
+   * cambio la quita: un borrador que ya venía sin ella no se congela. Las
+   * plantillas personalizadas se validan al guardar (`saveBlockers`), no al
+   * teclear, para no impedir escribir.
+   */
+  private hidesPosDisclaimer(before: PrintFormatDefinition, after: PrintFormatDefinition): boolean {
+    if (this.selectedFormatDetail()?.format_type !== 'pos_sale_ticket') return false;
+    if (before.custom_template?.trim() || after.custom_template?.trim()) return false;
+    return hasPosDisclaimer(before) && !hasPosDisclaimer(after);
+  }
+
   async saveCurrentFormat(): Promise<boolean> {
     const detail = this.selectedFormatDetail();
     const draft = this.draftDefinition();
     if (!detail || !draft) return false;
+
+    const blockers = this.saveBlockers();
+    if (blockers.length > 0) {
+      this.toast.error(blockers[0]);
+      return false;
+    }
 
     this.isSaving.set(true);
     try {

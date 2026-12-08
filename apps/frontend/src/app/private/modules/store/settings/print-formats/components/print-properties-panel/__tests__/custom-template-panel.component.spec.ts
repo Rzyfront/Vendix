@@ -1,0 +1,94 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import {
+  PrintFormatDefinition,
+  PrintTokenDefinition,
+} from '../../../../../../../../core/models/print-formats.model';
+import {
+  PrintCustomTemplatePanelComponent,
+  findOpenTokenStart,
+} from '../custom-template-panel.component';
+
+/**
+ * QUI-1199 — inserción de variables en la plantilla personalizada.
+ *
+ * E-P1: se insertaba `{{ ruta }}` con espacios y el compilador no la
+ *       reconocía (imprimía la variable literal). Ahora `{{ruta}}`.
+ * E-P4: al escribir `{{` y elegir la variable se anteponía otro `{{`
+ *       (`{{{{ ruta }}`), plantilla desbalanceada que rompía vista previa y
+ *       guardado. Ahora se reemplaza lo ya escrito.
+ * Además las sugerencias salían siempre vacías: leían
+ * `definition.available_tokens`, que no existe.
+ */
+describe('PrintCustomTemplatePanelComponent (QUI-1199 E-P1/E-P4)', () => {
+  let fixture: ComponentFixture<PrintCustomTemplatePanelComponent>;
+  let component: PrintCustomTemplatePanelComponent;
+  let emitted: PrintFormatDefinition[];
+
+  const tokens: PrintTokenDefinition[] = [
+    { token: '{{store.name}}', path: 'store.name', description: 'Nombre de la tienda', example: 'Mi Tienda' },
+    { token: '{{document.number}}', path: 'document.number', description: 'Número', example: 'POS-0001' },
+  ];
+
+  function setTemplate(custom_template: string): void {
+    fixture.componentRef.setInput('definition', {
+      paper: { format: 'thermal_80', width_mm: 80, is_roll: true, copies: 1 },
+      sections: [],
+      custom_template,
+    } satisfies PrintFormatDefinition);
+    fixture.detectChanges();
+  }
+
+  function textarea(): HTMLTextAreaElement {
+    return fixture.nativeElement.querySelector('textarea') as HTMLTextAreaElement;
+  }
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({ imports: [PrintCustomTemplatePanelComponent] }).compileComponents();
+    fixture = TestBed.createComponent(PrintCustomTemplatePanelComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('availableTokens', tokens);
+    emitted = [];
+    component.definitionChanged.subscribe((d) => emitted.push(d));
+  });
+
+  it('reemplaza el `{{` y el prefijo ya escritos por la variable compacta', async () => {
+    setTemplate('<p>Hola {{sto</p>');
+    await fixture.whenStable();
+    const caret = '<p>Hola {{sto'.length;
+    textarea().setSelectionRange(caret, caret);
+
+    component.insertToken(tokens[0]);
+
+    expect(emitted.at(-1)?.custom_template).toBe('<p>Hola {{store.name}}</p>');
+  });
+
+  it('sin `{{` previo inserta la variable compacta en el cursor', async () => {
+    setTemplate('<p>N.º </p>');
+    await fixture.whenStable();
+    const caret = '<p>N.º '.length;
+    textarea().setSelectionRange(caret, caret);
+
+    component.insertToken(tokens[1]);
+
+    expect(emitted.at(-1)?.custom_template).toBe('<p>N.º {{document.number}}</p>');
+  });
+
+  it('un `{{` recién escrito abre las sugerencias con las variables del formato', async () => {
+    setTemplate('<p>{{');
+    await fixture.whenStable();
+    textarea().setSelectionRange(5, 5);
+    component.onKeyUp();
+    fixture.detectChanges();
+
+    expect(component.showSuggestions()).toBeTrue();
+    expect(component.filteredTokens().map((t) => t.path)).toEqual(['store.name', 'document.number']);
+    const buttons = fixture.nativeElement.querySelectorAll('button code');
+    expect(buttons.length).toBe(2);
+  });
+
+  it('findOpenTokenStart ignora variables ya cerradas', () => {
+    expect(findOpenTokenStart('{{store.name}} y {{doc', 22)).toBe(17);
+    expect(findOpenTokenStart('{{store.name}} y ', 17)).toBeNull();
+    expect(findOpenTokenStart('sin llaves', 10)).toBeNull();
+  });
+});

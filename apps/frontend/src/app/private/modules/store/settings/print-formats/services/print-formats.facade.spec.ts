@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { StorePrintFormatDetail } from '../../../../../../core/models/print-formats.model';
@@ -25,7 +26,7 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
 
   beforeEach(() => {
     client = jasmine.createSpyObj<PrintGatewayClientService>('PrintGatewayClientService', [
-      'getFormatDetail', 'previewFormat', 'cloneLibraryTemplate', 'listFormats',
+      'getFormatDetail', 'previewFormat', 'cloneLibraryTemplate', 'listFormats', 'updateFormat',
     ]);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'error', 'success']);
     client.previewFormat.and.returnValue(of({ html: '<p>preview</p>', width_mm: 80, is_roll: true, definition: detail().definition }));
@@ -64,5 +65,61 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     expect(facade.draftDefinition()?.styles?.font_family).toBe('Courier New');
     expect(facade.draftDefinition()?.sections[0].custom_content).toBe('texto preservado');
     expect(toast.info).toHaveBeenCalled();
+  });
+
+  // QUI-1199 E-P8: el ticket POS no deja ocultar la leyenda no fiscal y lo explica.
+  it('bloquea ocultar la leyenda no fiscal del ticket POS con explicación y no cambia el borrador', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    const before = JSON.stringify(facade.draftDefinition());
+    toast.info.calls.reset();
+
+    facade.updateField('sec_footer', 'f_disclaimer', { enabled: false });
+    facade.updateDraftDefinition((def) => {
+      def.sections[0].enabled = false;
+      return def;
+    });
+
+    expect(JSON.stringify(facade.draftDefinition())).toBe(before);
+    expect(toast.info).toHaveBeenCalledTimes(2);
+    expect(toast.info.calls.mostRecent().args[0]).toContain('Leyenda No Fiscal');
+    expect(facade.saveBlockers()).toEqual([]);
+  });
+
+  // QUI-1199 E-P6: guardar con columnas que no suman 100 no llama al API.
+  it('no envía el guardado cuando hay bloqueos y muestra el motivo', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    facade.updateDraftDefinition((def) => {
+      def.columns![0].width_percent = 80;
+      return def;
+    });
+
+    expect(facade.saveBlockers().length).toBe(1);
+    const saved = await facade.saveCurrentFormat();
+
+    expect(saved).toBeFalse();
+    expect(client.updateFormat).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(jasmine.stringContaining('hoy suman 80 %'));
+  });
+
+  // QUI-1199 E-P4: un error de sintaxis de la plantilla se explica en la vista previa.
+  it('muestra en línea el error de sintaxis de la plantilla personalizada', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    client.previewFormat.and.returnValue(
+      throwError(() => new HttpErrorResponse({
+        status: 422,
+        error: {
+          success: false,
+          error_code: 'PRINT_TOKEN_SYNTAX_001',
+          message: 'Errores de sintaxis en plantilla: Etiqueta "{{" abierta no fue cerrada correctamente con "}}"',
+        },
+      })),
+    );
+
+    await facade.refreshPreview(undefined, true);
+
+    expect(facade.previewConfigError()).toContain('Errores de sintaxis en plantilla');
   });
 });

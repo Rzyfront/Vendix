@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { PrintFormatsFacade } from '../../services/print-formats.facade';
 import { PrintColumnDefinition } from '../../../../../../../core/models/print-formats.model';
+import { enabledColumnsWidth } from '../../services/draft-save-blockers';
 
 @Component({
   selector: 'app-print-columns-editor',
@@ -189,7 +190,7 @@ import { PrintColumnDefinition } from '../../../../../../../core/models/print-fo
           class="w-full py-2 px-3 rounded-lg border border-primary-500/30 bg-primary-500/10 text-primary-500 hover:bg-primary-500/20 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
         >
           <app-icon name="scale" [size]="13"></app-icon>
-          <span>Balancear anchos automáticamente al 100%</span>
+          <span>Balancear anchos automáticamente</span>
         </button>
       }
     </div>
@@ -215,10 +216,10 @@ export class PrintColumnsEditorComponent {
     return draft?.sections?.find((s) => s.type === 'items_table' || s.type === 'kitchen_items') || null;
   });
 
+  /** Misma regla que el backend y que el bloqueo de guardado (QUI-1199, E-P6). */
   readonly totalWidth = computed<number>(() => {
-    return this.columns()
-      .filter((c) => c.enabled)
-      .reduce((sum, c) => sum + (c.width_percent || 0), 0);
+    const draft = this.facade.draftDefinition();
+    return draft ? enabledColumnsWidth(draft) ?? 100 : 100;
   });
 
   toggleColumn(columnId: string, event: Event): void {
@@ -268,7 +269,7 @@ export class PrintColumnsEditorComponent {
   autoBalanceColumns(): void {
     this.facade.updateDraftDefinition((def) => {
       if (!def.columns || def.columns.length === 0) return def;
-      const active = def.columns.filter((c) => c.enabled);
+      const active = def.columns.filter((c) => c.enabled !== false);
       if (active.length === 0) return def;
       const baseWidth = Math.floor(100 / active.length);
       const remainder = 100 - baseWidth * active.length;

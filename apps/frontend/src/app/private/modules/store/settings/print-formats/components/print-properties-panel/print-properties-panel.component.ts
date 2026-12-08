@@ -9,6 +9,7 @@ import {
   CanvasRegion,
   PrintFormatDefinition,
   PrintFormatType,
+  PrintTokenDefinition,
 } from '../../../../../../../core/models/print-formats.model';
 import { PrintPaperPanelComponent } from './paper-panel.component';
 import { PrintSectionPanelComponent } from './section-panel.component';
@@ -93,6 +94,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
             <app-print-column-panel
               [definition]="definition()"
               [columnId]="selectedRegion()!.anchorId"
+              [availableTokens]="availableTokens()"
               (definitionChanged)="definitionChanged.emit($event)"
             ></app-print-column-panel>
           }
@@ -127,6 +129,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
             ></app-print-styles-panel>
             <app-print-custom-template-panel
               [definition]="definition()"
+              [availableTokens]="availableTokens()"
               (definitionChanged)="definitionChanged.emit($event)"
             ></app-print-custom-template-panel>
           }
@@ -173,6 +176,9 @@ export class PrintPropertiesPanelComponent {
   /** Live print-format definition being edited. */
   readonly definition = input.required<PrintFormatDefinition>();
   readonly formatType = input<PrintFormatType | null>(null);
+
+  /** Variables del formato (`detail.available_tokens`) para los subpaneles. */
+  readonly availableTokens = input<PrintTokenDefinition[]>([]);
 
   /** Currently selected canvas region, or `null` for the global view. */
   readonly selectedRegion = input<CanvasRegion | null>(null);

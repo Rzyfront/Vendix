@@ -127,6 +127,7 @@ export type WorkbenchTab = 'sections' | 'columns' | 'tokens';
             variant="primary"
             size="sm"
             [loading]="facade.isSaving()"
+            [disabled]="facade.saveBlockers().length > 0"
             (clicked)="save()"
           >
             <app-icon slot="icon" name="save" [size]="14"></app-icon>
@@ -134,6 +135,25 @@ export type WorkbenchTab = 'sections' | 'columns' | 'tokens';
           </app-button>
         </div>
       </header>
+
+      <!-- QUI-1199 (E-P6, E-P8): por qué no se puede guardar, antes de enviar. -->
+      @if (facade.saveBlockers().length > 0) {
+        <div
+          class="mx-4 mt-3 flex items-start gap-2 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-text-primary"
+          role="alert"
+          aria-live="polite"
+        >
+          <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0 text-amber-500"></app-icon>
+          <div>
+            <p class="font-semibold">Corrige esto para poder guardar:</p>
+            <ul class="list-disc pl-4 mt-1 space-y-0.5">
+              @for (blocker of facade.saveBlockers(); track blocker) {
+                <li>{{ blocker }}</li>
+              }
+            </ul>
+          </div>
+        </div>
+      }
 
       <!-- Main Editor Workspace (3-Panel Adaptive Grid) -->
       @if (facade.draftDefinition(); as draft) {
@@ -331,7 +351,7 @@ export type WorkbenchTab = 'sections' | 'columns' | 'tokens';
                 role="alert"
               >
                 <app-icon name="alert-circle" [size]="14" class="mt-0.5 shrink-0 text-text-secondary"></app-icon>
-                <span>Configuración de papel inválida: {{ configError }}</span>
+                <span>{{ configError }}</span>
               </div>
             }
 
@@ -425,6 +445,7 @@ export type WorkbenchTab = 'sections' | 'columns' | 'tokens';
                 <app-print-properties-panel
                   [definition]="draft"
                   [formatType]="detail()?.format_type ?? null"
+                  [availableTokens]="detail()?.available_tokens ?? []"
                   [selectedRegion]="selectedRegion()"
                   (definitionChanged)="onPropertiesChanged($event)"
                   (unselectRequested)="facade.selectElement(null)"

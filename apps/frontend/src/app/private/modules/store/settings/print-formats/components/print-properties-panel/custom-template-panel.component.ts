@@ -20,8 +20,8 @@ import {
  * Textarea bound to `definition.custom_template`. Provides token
  * autocomplete: when the user types `{{` we surface suggestions pulled
  * from `available_tokens` (read from the parent format detail) and
- * clicking a suggestion inserts the full `{{ path }}` token at the
- * cursor position.
+ * clicking a suggestion inserts the compact `{{path}}` token at the
+ * cursor position, replacing the `{{` prefix already typed.
  */
 @Component({
   selector: 'app-print-custom-template-panel',
@@ -70,7 +70,7 @@ import {
           (ngModelChange)="onInput($event)"
           (keyup)="onKeyUp()"
           (blur)="closeSuggestions()"
-          placeholder="{{ '{{ path.to.field }}' }}"
+          placeholder="{{ '{{path.to.field}}' }}"
           class="w-full p-3 font-mono text-xs bg-slate-950 text-emerald-400 border border-slate-800 rounded-lg focus:border-primary-500 focus:outline-none leading-relaxed"
         ></textarea>
 
@@ -106,6 +106,12 @@ import {
 })
 export class PrintCustomTemplatePanelComponent {
   readonly definition = input.required<PrintFormatDefinition>();
+  /**
+   * Variables del formato (`detail.available_tokens`). QUI-1199: antes se
+   * leían de `definition.available_tokens`, que no existe, y el
+   * autocompletado nunca tenía sugerencias.
+   */
+  readonly availableTokens = input<PrintTokenDefinition[]>([]);
   readonly definitionChanged = output<PrintFormatDefinition>();
 
   private readonly editorRef = viewChild<ElementRef<HTMLTextAreaElement>>('editor');
@@ -114,16 +120,16 @@ export class PrintCustomTemplatePanelComponent {
     return this.definition().custom_template ?? '';
   });
 
-  readonly availableTokens = computed<PrintTokenDefinition[]>(() => {
-    return (this.definition() as any)?.available_tokens ?? [];
-  });
-
-  /** Trigger prefix typed by the user; opens the suggestion popover. */
-  readonly suggestionPrefix = signal<string>('');
-  readonly showSuggestions = computed(() => this.suggestionPrefix().length > 0);
+  /**
+   * Texto escrito tras un `{{` sin cerrar junto al cursor; `null` cuando no
+   * hay una variable a medio escribir (popover cerrado). Un `{{` recién
+   * escrito abre el popover con prefijo vacío.
+   */
+  readonly suggestionPrefix = signal<string | null>(null);
+  readonly showSuggestions = computed(() => this.suggestionPrefix() !== null);
 
   readonly filteredTokens = computed<PrintTokenDefinition[]>(() => {
-    const prefix = this.suggestionPrefix().toLowerCase();
+    const prefix = (this.suggestionPrefix() ?? '').toLowerCase();
     if (!prefix) return this.availableTokens();
     return this.availableTokens().filter(
       (t) =>
@@ -147,23 +153,30 @@ export class PrintCustomTemplatePanelComponent {
 
   closeSuggestions(): void {
     // Slight delay so click handlers on the suggestion list still fire.
-    setTimeout(() => this.suggestionPrefix.set(''), 120);
+    setTimeout(() => this.suggestionPrefix.set(null), 120);
   }
 
+  /**
+   * Inserta `{{ruta}}` en el cursor. QUI-1199: si la persona ya escribió
+   * `{{` (y parte del nombre) se reemplaza ese fragmento en vez de anteponer
+   * otro `{{`, que dejaba `{{{{ ruta }}` desbalanceado (E-P4). Se inserta la
+   * forma compacta, la misma que usa todo el editor (E-P1).
+   */
   insertToken(token: PrintTokenDefinition): void {
     const editor = this.editorRef()?.nativeElement;
     const current = this.template();
     const start = editor?.selectionStart ?? current.length;
     const end = editor?.selectionEnd ?? current.length;
-    const snippet = `{{ ${token.path} }}`;
-    const next = current.slice(0, start) + snippet + current.slice(end);
+    const from = findOpenTokenStart(current, start) ?? start;
+    const snippet = `{{${token.path}}}`;
+    const next = current.slice(0, from) + snippet + current.slice(end);
     this.emit({ ...this.definition(), custom_template: next });
-    this.suggestionPrefix.set('');
+    this.suggestionPrefix.set(null);
     // Restore caret just after the inserted token.
     queueMicrotask(() => {
       const el = this.editorRef()?.nativeElement;
       if (!el) return;
-      const caret = start + snippet.length;
+      const caret = from + snippet.length;
       el.focus();
       el.setSelectionRange(caret, caret);
     });
@@ -171,31 +184,32 @@ export class PrintCustomTemplatePanelComponent {
 
   clearTemplate(): void {
     this.emit({ ...this.definition(), custom_template: '' });
-    this.suggestionPrefix.set('');
+    this.suggestionPrefix.set(null);
   }
 
-  /**
-   * Reads the textarea caret neighborhood and updates `suggestionPrefix`.
-   * If the user just typed `{{` we look for the next `}}` — if missing,
-   * we surface the picker with an empty prefix; if present, we hide it.
-   */
   private updateSuggestionState(): void {
     const editor = this.editorRef()?.nativeElement;
     if (!editor) return;
     const caret = editor.selectionStart ?? 0;
     const value = this.template();
-    // Look back at most 80 chars for an unterminated `{{`.
-    const window = value.slice(Math.max(0, caret - 80), caret);
-    const lastOpen = window.lastIndexOf('{{');
-    if (lastOpen < 0) {
-      this.suggestionPrefix.set('');
-      return;
-    }
-    const tail = window.slice(lastOpen + 2);
-    if (tail.includes('}}')) {
-      this.suggestionPrefix.set('');
-      return;
-    }
-    this.suggestionPrefix.set(tail.trim());
+    const open = findOpenTokenStart(value, caret);
+    this.suggestionPrefix.set(open === null ? null : value.slice(open + 2, caret).trim());
   }
+}
+
+/** Ventana máxima hacia atrás para buscar un `{{` sin cerrar. */
+const OPEN_TOKEN_LOOKBACK = 80;
+
+/**
+ * Índice del `{{` sin cerrar que precede a `caret` (a lo sumo
+ * `OPEN_TOKEN_LOOKBACK` caracteres atrás), o `null` si no hay una variable a
+ * medio escribir. Exportada para el spec.
+ */
+export function findOpenTokenStart(value: string, caret: number): number | null {
+  const windowStart = Math.max(0, caret - OPEN_TOKEN_LOOKBACK);
+  const recent = value.slice(windowStart, caret);
+  const lastOpen = recent.lastIndexOf('{{');
+  if (lastOpen < 0) return null;
+  if (recent.slice(lastOpen + 2).includes('}}')) return null;
+  return windowStart + lastOpen;
 }

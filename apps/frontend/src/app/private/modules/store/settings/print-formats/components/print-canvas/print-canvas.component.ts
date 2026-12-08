@@ -409,7 +409,11 @@ export class PrintCanvasComponent {
       }
     }
     if (!tokenPath) {
-      tokenPath = event.dataTransfer?.getData('text/plain') ?? '';
+      // El respaldo `text/plain` trae la variable con llaves (`{{ruta}}`);
+      // se quitan para no anidarlas al construir la sección.
+      tokenPath = (event.dataTransfer?.getData('text/plain') ?? '')
+        .replace(/^\s*\{\{\s*/, '')
+        .replace(/\s*\}\}\s*$/, '');
     }
     if (!tokenPath) return;
     event.preventDefault();
@@ -448,21 +452,24 @@ export class PrintCanvasComponent {
     dropXmm: number,
     dropYmm: number,
   ): PrintFormatDefinition {
-    const sections: PrintSectionDefinition[] = [...(def.sections ?? [])];
+    const sections: PrintSectionDefinition[] = [...(def.sections ?? [])].sort(
+      (a, b) => (a.order ?? 0) - (b.order ?? 0),
+    );
     const anchor = this.regions().find((r) => isInside(r, dropXmm, dropYmm));
+    const anchorIndex = anchor ? sections.findIndex((s) => s.id === anchor.anchorId) : -1;
     const newSection: PrintSectionDefinition = {
       id: `sec_dropped_${Date.now()}`,
       type: 'custom_text',
       title: deriveSectionTitle(tokenPath),
       enabled: true,
-      order: anchor
-        ? (sections.find((s) => s.id === anchor.anchorId)?.order ?? sections.length) + 0.5
-        : sections.length,
-      custom_content: `{{ ${tokenPath} }}`,
+      order: 0,
+      // QUI-1199 (E-P1): forma compacta, la misma que inserta el resto del editor.
+      custom_content: `{{${tokenPath}}}`,
     };
-    sections.push(newSection);
-    sections.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    return { ...def, sections };
+    sections.splice(anchorIndex >= 0 ? anchorIndex + 1 : sections.length, 0, newSection);
+    // QUI-1199 (E-P3): el esquema exige `order` entero; antes se usaba
+    // `ancla + 0.5` y guardar respondía 422. Se renumeran 0..n-1.
+    return { ...def, sections: sections.map((s, index) => ({ ...s, order: index })) };
   }
 
   private clientXToMm(clientX: number): number {

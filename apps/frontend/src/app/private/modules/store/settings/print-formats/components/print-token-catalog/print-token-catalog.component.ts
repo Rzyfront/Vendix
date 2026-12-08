@@ -183,7 +183,7 @@ export class PrintTokenCatalogComponent {
   /**
    * [print-editor-dsk P5.9] — Drag start for the chip. We push a JSON
    * envelope under our private MIME so the canvas drop target can
-   * recover both `token` (rendered as `{{ token }}`) and `path` (the
+   * recover both `token` (rendered as `{{token}}`) and `path` (the
    * dotted address used by the renderer). The canvas previously
    * expected just `path`; we send both for forward compatibility.
    */
@@ -195,7 +195,7 @@ export class PrintTokenCatalogComponent {
         JSON.stringify({ token, path }),
       );
       // Plain-text fallback for hosts that strip custom MIME types.
-      event.dataTransfer.setData('text/plain', `{{ ${path} }}`);
+      event.dataTransfer.setData('text/plain', `{{${path}}}`);
     } catch {
       // Some browsers throw on setData for protected types; swallow.
     }
