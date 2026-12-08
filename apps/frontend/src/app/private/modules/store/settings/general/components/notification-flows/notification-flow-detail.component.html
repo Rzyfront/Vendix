@@ -121,7 +121,6 @@
             <app-button
               variant="outline"
               size="sm"
-              [disabled]="!f.channels.email"
               [title]="emailTemplateValue() === 0 ? 'Ver el correo por defecto con datos de ejemplo' : 'Ver la plantilla con datos de ejemplo'"
               (clicked)="previewOpen.set(true)"
             >

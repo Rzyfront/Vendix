@@ -28,6 +28,8 @@ import {
 } from '../../../../../../../shared/components/badge/badge.component';
 import { TooltipComponent } from '../../../../../../../shared/components/tooltip/tooltip.component';
 import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
+import { ToastService } from '../../../../../../../shared/components/index';
+import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import {
   SelectorComponent,
   SelectorOption,
@@ -165,6 +167,7 @@ export class NotificationsSettingsForm implements OnInit {
   readonly settingsChange = output<NotificationsSettings>();
 
   private notificationsApi = inject(NotificationsApiService);
+  private toast = inject(ToastService);
   pushService = inject(PushSubscriptionService);
   private catalogService = inject(NotificationSoundsCatalogService);
   private soundPlayer = inject(NotificationSoundPlayerService);
@@ -383,7 +386,13 @@ export class NotificationsSettingsForm implements OnInit {
     this.notificationsApi
       .updateSubscription({ type, in_app: nextValue })
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe();
+      .subscribe({
+        // The switch goes back to what the server kept and says why (r6 H16).
+        error: (error) => {
+          this.subscriptions.update((current) => ({ ...current, [type]: !nextValue }));
+          this.toast.error(parseApiError(error).userMessage);
+        },
+      });
   }
 
   async onDevicePushToggle() {

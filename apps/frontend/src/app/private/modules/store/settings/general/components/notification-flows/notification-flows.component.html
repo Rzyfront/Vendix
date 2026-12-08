@@ -279,6 +279,7 @@
     title="Aplicar a todo el grupo"
     [message]="pending.message"
     confirmText="Aplicar"
+    [confirmVariant]="pending.danger ? 'danger' : 'primary'"
     [isOpen]="true"
     (isOpenChange)="!$event && pendingBulk.set(null)"
     (confirm)="applyBulk(pending)"

@@ -172,7 +172,16 @@ export class NotificationFlowDetailComponent {
       },
       { value: FLOW_SOUND_NONE, label: 'Sin sonido' },
       ...this.sounds().map((s) => ({ value: s.id, label: s.name })),
+      // A saved sound no longer in the catalog shows as such, not as an empty selector (r6 H16).
+      ...(this.missingSound() ? [{ value: this.missingSound()!, label: '(ya no existe)' }] : []),
     ];
+  });
+
+  /** The saved sound of the notice when the catalog no longer has it. */
+  private readonly missingSound = computed<string | null>(() => {
+    const sound = this.flow().sound;
+    if (sound === FLOW_SOUND_DEFAULT || sound === FLOW_SOUND_NONE || !this.sounds().length) return null;
+    return this.sounds().some((s) => s.id === sound) ? null : sound;
   });
 
   /** Catalog sound that would play, or `null` when the notice is silent. */

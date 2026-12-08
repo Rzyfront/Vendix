@@ -64,15 +64,10 @@ export class NotificationFlowsService {
       .pipe(map((res) => res.data));
   }
 
-  /** `template_id` tests a choice not saved yet; absent = what the flow has saved. */
-  test(
-    key: string,
-    channel: NotificationFlowTestChannel,
-    template_id?: number | null,
-  ): Observable<NotificationFlowTestResult> {
-    const body = template_id === undefined ? { channel } : { channel, template_id };
+  /** Every choice is saved at once, so the test always uses what the flow has saved. */
+  test(key: string, channel: NotificationFlowTestChannel): Observable<NotificationFlowTestResult> {
     return this.http
-      .post<ApiResponse<NotificationFlowTestResult>>(`${this.url}/${encodeURIComponent(key)}/test`, body)
+      .post<ApiResponse<NotificationFlowTestResult>>(`${this.url}/${encodeURIComponent(key)}/test`, { channel })
       .pipe(map((res) => res.data));
   }
 

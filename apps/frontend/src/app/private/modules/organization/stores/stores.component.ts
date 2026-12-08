@@ -98,6 +98,9 @@ function describePeriod(period: OrganizationPeriod): string {
   return getPeriodPresetLabel(period.preset) || 'Hoy';
 }
 
+/** Configuración → Notificaciones of the store panel (QUI-1196). */
+const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
+
 @Component({
   selector: 'app-stores',
   standalone: true,
@@ -1066,12 +1069,17 @@ openCreateStoreModal(): void {
     this.isSettingsModalOpen.set(true);
   }
 
-  /** The per-flow notices live in the store panel; switch there on request. */
+  /**
+   * The per-flow notices live in the store panel: switch there on request and
+   * open Notificaciones. The modal closes only once the switch is confirmed,
+   * so cancelling leaves the person where they were (r6 H16).
+   */
   openStoreNotifications(): void {
     const store = this.selectedStoreForSettings();
     if (!store) return;
-    this.isSettingsModalOpen.set(false);
-    void this.switchToStoreEnvironment(store);
+    void this.switchToStoreEnvironment(store, STORE_NOTIFICATIONS_PATH, () =>
+      this.isSettingsModalOpen.set(false),
+    );
   }
 
   onSettingsSaved(event?: SettingsSavedEvent): void {
@@ -1117,7 +1125,11 @@ openCreateStoreModal(): void {
     return 'Crea tu primera tienda para empezar.';
   }
 
-  private async switchToStoreEnvironment(store: StoreListItem): Promise<void> {
+  private async switchToStoreEnvironment(
+    store: StoreListItem,
+    redirectPath?: string,
+    onConfirmed?: () => void,
+  ): Promise<void> {
     try {
       const confirmed = await this.dialogService.confirm(
         {
@@ -1132,10 +1144,12 @@ openCreateStoreModal(): void {
       );
 
       if (confirmed) {
+        onConfirmed?.();
         const success =
           await this.environmentSwitchService.performEnvironmentSwitch(
             'STORE_ADMIN',
             store.slug,
+            redirectPath,
           );
 
         if (success) {

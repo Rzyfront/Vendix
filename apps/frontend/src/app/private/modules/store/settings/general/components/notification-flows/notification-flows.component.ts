@@ -96,6 +96,8 @@ interface PendingBulk {
   /** Flows of the group whose module is active (r4 H6). */
   flow_keys: string[];
   message: string;
+  /** Switching notices off is confirmed with the danger button (r6 H16). */
+  danger: boolean;
 }
 
 const TEST_STATUS_TEXT: Record<NotificationFlowTestResult['status'], string> = {
@@ -577,6 +579,7 @@ export class NotificationFlowsComponent implements OnInit {
       module: group.key,
       patch: notificationFlowBulkPatch(action.key, draft.sound),
       flow_keys: scope.flow_keys,
+      danger: action.key === 'disable' || action.key === 'in_app_off' || action.key === 'email_off',
       message:
         `Se aplicará «${action.label}${sound ? `: ${sound}` : ''}» a los ${scope.flow_keys.length} avisos de ` +
         `«${group.label}», también a los que no se ven por la búsqueda o los filtros. ` +
