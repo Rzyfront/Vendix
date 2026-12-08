@@ -27,6 +27,7 @@ import {
   savedRecipientsKey,
   savedWhatsappVariablesKey,
   whatsappEnableBlocker,
+  whatsappVariablesSaveBlocker,
 } from './notification-flow-state';
 import {
   FLOW_SOUND_DEFAULT,
@@ -40,6 +41,8 @@ import {
 export interface FlowTemplateOption {
   id: number;
   name: string;
+  /** Inactive templates are listed only to name the one a flow still has saved. */
+  active?: boolean;
 }
 
 export interface FlowRoleOption {
@@ -55,6 +58,8 @@ const NO_TEMPLATE = 0;
 const ATTENTION_TEXT: Record<string, string> = {
   whatsapp_disconnected: 'Se desconectó el número de WhatsApp de la tienda.',
   template_not_approved: 'La plantilla de WhatsApp dejó de estar aprobada.',
+  template_variables_unassigned:
+    'A la plantilla de WhatsApp le faltan datos del aviso en sus variables (alguien las cambió).',
 };
 
 /**
@@ -97,10 +102,15 @@ export class NotificationFlowDetailComponent {
   readonly emailTemplates = input<FlowTemplateOption[]>([]);
   readonly whatsappTemplates = input<WaTemplateRow[]>([]);
   readonly roles = input<FlowRoleOption[]>([]);
+  /** Lists the parent could not read (r3 H13). */
+  readonly emailTemplatesFailed = input(false);
+  readonly whatsappTemplatesFailed = input(false);
+  readonly rolesFailed = input(false);
 
   readonly patch = output<NotificationFlowPatch>();
   readonly test = output<NotificationFlowTestChannel>();
   readonly assignVariables = output<NotificationFlowWhatsappVariablesPatch>();
+  readonly retryChoices = output<void>();
 
   readonly previewOpen = signal(false);
 
@@ -143,7 +153,8 @@ export class NotificationFlowDetailComponent {
 
   readonly isAdmin = computed(() => this.flow().audience === 'admin');
   readonly locked = computed(() => this.flow().lock !== null);
-  readonly takesSound = computed(() => this.isAdmin() && this.flow().channels.in_app);
+  /** The bell of this notice plays a sound (the server knows which emitters can, r3 H8). */
+  readonly takesSound = computed(() => this.isAdmin() && this.flow().takes_sound);
   /** Customer notices with a lock always go out by email (S1.13). */
   readonly emailLocked = computed(() => this.locked() && !this.isAdmin());
 
@@ -176,10 +187,21 @@ export class NotificationFlowDetailComponent {
     return template?.enabled ? template.template_id : DEFAULT_EMAIL;
   });
 
-  readonly emailTemplateOptions = computed<SelectorOption[]>(() => [
-    { value: DEFAULT_EMAIL, label: 'Notificación por defecto de Vendix' },
-    ...this.emailTemplates().map((t) => ({ value: t.id, label: t.name })),
-  ]);
+  readonly emailTemplateOptions = computed<SelectorOption[]>(() => {
+    const saved = this.emailTemplateValue();
+    const listed = this.emailTemplates().find((t) => t.id === saved);
+    return [
+      { value: DEFAULT_EMAIL, label: 'Notificación por defecto de Vendix' },
+      ...this.emailTemplates()
+        .filter((t) => t.active !== false)
+        .map((t) => ({ value: t.id, label: t.name })),
+      // The saved template is never an empty selector (r3 H13): inactive,
+      // deleted or a list that did not load, it stays visible and disabled.
+      ...(saved !== DEFAULT_EMAIL && listed?.active !== true
+        ? [{ value: saved, label: savedTemplateLabel(listed?.name, this.emailTemplatesFailed()), disabled: true }]
+        : []),
+    ];
+  });
 
   /** Variables every template of this notice must use, with their label. */
   readonly requiredVariables = computed(() => {
@@ -211,8 +233,15 @@ export class NotificationFlowDetailComponent {
 
   readonly recipientsText = computed(() => {
     const flow = this.flow();
+    if (flow.delivery === 'broadcast' && flow.lock) {
+      // r3 H1: a locked notice keeps reaching everyone.
+      return 'Lo recibe todo el personal de la tienda. Es un aviso con candado: no se puede limitar a algunos roles o personas.';
+    }
     if (flow.delivery === 'broadcast') {
       return 'Sin elegir roles ni personas, lo recibe todo el personal de la tienda, como hasta hoy.';
+    }
+    if (flow.default_recipients === 'store_admins') {
+      return 'Les llega a los dueños y administradores de la tienda. No se cambia aquí.';
     }
     return 'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). No se cambia aquí.';
   });
@@ -253,7 +282,9 @@ export class NotificationFlowDetailComponent {
   readonly whatsappTemplateId = computed(() => this.flow().whatsapp_template?.template_id ?? null);
 
   readonly whatsappOptions = computed<SelectorOption[]>(() => {
-    const current = this.unusableWhatsappTemplates().find((t) => t.id === this.whatsappTemplateId());
+    const saved = this.whatsappTemplateId();
+    const current = this.unusableWhatsappTemplates().find((t) => t.id === saved);
+    const missing = saved !== null && !this.whatsappTemplates().some((t) => t.id === saved);
     return [
       { value: NO_TEMPLATE, label: 'Sin plantilla' },
       ...this.usableWhatsappTemplates().map((t) => ({
@@ -264,13 +295,30 @@ export class NotificationFlowDetailComponent {
       ...(current
         ? [{ value: current.id, label: `${current.name} · ${current.state}`, disabled: true }]
         : []),
+      ...(missing && saved !== null
+        ? [{ value: saved, label: savedTemplateLabel(undefined, this.whatsappTemplatesFailed()), disabled: true }]
+        : []),
     ];
   });
 
   /** Why WhatsApp cannot be switched on now (same rules as the server), or `null`. */
   readonly whatsappBlocker = computed(() =>
-    whatsappEnableBlocker(this.flow(), new Set(this.usableWhatsappTemplates().map((t) => t.id))),
+    whatsappEnableBlocker(
+      this.flow(),
+      new Set(this.usableWhatsappTemplates().map((t) => t.id)),
+      !this.whatsappTemplatesFailed(),
+    ),
   );
+
+  /** Lists of this detail that did not load, named for the retry banner. */
+  readonly failedLists = computed(() => {
+    const flow = this.flow();
+    const names: string[] = [];
+    if (this.emailTemplatesFailed() && flow.channels.email && flow.templates) names.push('plantillas de correo');
+    if (this.whatsappTemplatesFailed() && flow.channels.whatsapp) names.push('plantillas de WhatsApp');
+    if (this.rolesFailed() && this.isAdmin() && flow.delivery === 'broadcast' && !flow.lock) names.push('roles');
+    return names;
+  });
 
   /** «Texto fijo» plus every data of the notice, for each variable of the template. */
   readonly variableOptions = computed<SelectorOption[]>(() =>
@@ -301,6 +349,11 @@ export class NotificationFlowDetailComponent {
       };
     });
   });
+
+  /** «Guardar variables» waits while WhatsApp is on and a variable has no data (r3 H2). */
+  readonly variablesSaveBlocker = computed(() =>
+    whatsappVariablesSaveBlocker(this.flow(), this.whatsappVariables()),
+  );
 
   readonly variablesDirty = computed(() =>
     (this.flow().whatsapp_variables ?? []).some(
@@ -387,7 +440,7 @@ export class NotificationFlowDetailComponent {
 
   saveVariables(): void {
     const template_id = this.whatsappTemplateId();
-    if (template_id === null) return;
+    if (template_id === null || this.variablesSaveBlocker()) return;
     const saved = new Map((this.flow().whatsapp_variables ?? []).map((v) => [v.key, v.token]));
     const variables = Object.fromEntries(
       Object.entries(this.variableDraft()).filter(([key, token]) => saved.get(key) !== token),
@@ -400,6 +453,11 @@ export class NotificationFlowDetailComponent {
     if (id === this.whatsappTemplateId()) return;
     this.patch.emit({ whatsapp_template_id: id });
   }
+}
+
+function savedTemplateLabel(name: string | undefined, listFailed: boolean): string {
+  if (name) return `${name} (inactiva)`;
+  return listFailed ? 'Plantilla guardada (no se pudo cargar la lista)' : 'Plantilla guardada (ya no existe)';
 }
 
 function sameIds(a: readonly number[], b: readonly number[]): boolean {

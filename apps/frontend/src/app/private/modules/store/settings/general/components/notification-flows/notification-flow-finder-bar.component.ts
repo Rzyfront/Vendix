@@ -65,7 +65,7 @@ import { NotificationFlowAudience, NotificationFlowModule } from './notification
             class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
             [class]="
               criteria().attention
-                ? 'border-warning bg-warning text-white'
+                ? 'border-warning bg-warning-light font-semibold text-warning ring-1 ring-warning'
                 : 'border-warning bg-warning-light text-warning hover:opacity-80'
             "
             [attr.aria-pressed]="!!criteria().attention"
@@ -93,11 +93,11 @@ import { NotificationFlowAudience, NotificationFlowModule } from './notification
               Limpiar
             </app-button>
           }
-          <app-button variant="ghost" size="sm" (clicked)="expandAll.emit()">
+          <app-button variant="ghost" size="sm" ariaLabel="Expandir todo" (clicked)="expandAll.emit()">
             <app-icon name="folder-open" [size]="14" slot="icon" />
             <span class="hidden sm:inline">Expandir todo</span>
           </app-button>
-          <app-button variant="ghost" size="sm" (clicked)="collapseAll.emit()">
+          <app-button variant="ghost" size="sm" ariaLabel="Colapsar todo" (clicked)="collapseAll.emit()">
             <app-icon name="folder" [size]="14" slot="icon" />
             <span class="hidden sm:inline">Colapsar todo</span>
           </app-button>

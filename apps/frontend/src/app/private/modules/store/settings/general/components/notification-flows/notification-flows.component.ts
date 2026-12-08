@@ -1,6 +1,6 @@
 import { Component, DestroyRef, OnInit, computed, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { Observable, catchError, finalize, map, of } from 'rxjs';
+import { Observable, finalize, map } from 'rxjs';
 
 import {
   AlertBannerComponent,
@@ -37,7 +37,12 @@ import {
   isFlowModuleActive,
 } from './notification-flow-finder';
 import { NotificationFlowFinderBarComponent } from './notification-flow-finder-bar.component';
-import { optimisticFlow } from './notification-flow-state';
+import {
+  NotificationFlowBulkActionKey,
+  mergeReloadedFlows,
+  notificationFlowBulkPatch,
+  optimisticFlow,
+} from './notification-flow-state';
 import {
   FlowRoleOption,
   FlowTemplateOption,
@@ -56,14 +61,8 @@ import {
   NotificationFlowWhatsappVariablesPatch,
 } from './notification-flows.interface';
 
-type BulkActionKey =
-  | 'enable'
-  | 'disable'
-  | 'in_app_on'
-  | 'in_app_off'
-  | 'email_on'
-  | 'email_off'
-  | 'sound';
+type BulkActionKey = NotificationFlowBulkActionKey;
+type ChoiceList = 'email' | 'whatsapp' | 'roles';
 
 interface BulkAction {
   key: BulkActionKey;
@@ -163,6 +162,8 @@ export class NotificationFlowsComponent implements OnInit {
   readonly emailTemplates = signal<FlowTemplateOption[]>([]);
   readonly whatsappTemplates = signal<WaTemplateRow[]>([]);
   readonly roles = signal<FlowRoleOption[]>([]);
+  /** Lists that could not be read: the detail says so and offers to retry (r3 H13). */
+  private readonly failedChoices = signal<ReadonlySet<ChoiceList>>(new Set());
 
   // ── Preferencias generales (store settings being edited on this page) ──
   private readonly notificationSettings = computed(
@@ -237,18 +238,23 @@ export class NotificationFlowsComponent implements OnInit {
       });
   }
 
-  /** Lists the detail picks from. A list the person cannot read stays empty. */
+  /**
+   * Lists the detail picks from. Inactive email templates come too, so a
+   * saved one shows as «(inactiva)» instead of an empty selector (r3 H13).
+   */
   private loadChoices(): void {
     this.choice(
+      'email',
       this.emailTemplatesApi.list().pipe(
-        map((res) => (res.data ?? []).filter((t) => t.is_active).map(({ id, name }) => ({ id, name }))),
+        map((res) => (res.data ?? []).map(({ id, name, is_active }) => ({ id, name, active: is_active }))),
       ),
       (rows) => this.emailTemplates.set(rows),
     );
     if (this.audience() === 'customer') {
-      this.choice(this.whatsappTemplatesApi.list(), (rows) => this.whatsappTemplates.set(rows));
+      this.choice('whatsapp', this.whatsappTemplatesApi.list(), (rows) => this.whatsappTemplates.set(rows));
     } else {
       this.choice(
+        'roles',
         this.rolesApi.getRoles().pipe(
           // Customers never receive staff notices (D44).
           map((rows) => rows.filter((r) => r.name !== 'customer').map(({ id, name }) => ({ id, name }))),
@@ -258,13 +264,24 @@ export class NotificationFlowsComponent implements OnInit {
     }
   }
 
-  private choice<T>(source: Observable<T[]>, apply: (rows: T[]) => void): void {
-    source
-      .pipe(
-        catchError(() => of([] as T[])),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe(apply);
+  private choice<T>(list: ChoiceList, source: Observable<T[]>, apply: (rows: T[]) => void): void {
+    source.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (rows) => {
+        apply(rows);
+        this.failedChoices.update((set) => withoutKey(set, list));
+      },
+      error: () => this.failedChoices.update((set) => withKey(set, list)),
+    });
+  }
+
+  choiceFailed(list: ChoiceList): boolean {
+    return this.failedChoices().has(list);
+  }
+
+  /** «Reintentar» in the detail: reads again only the lists that failed. */
+  retryChoices(): void {
+    if (!this.failedChoices().size) return;
+    this.loadChoices();
   }
 
   // ── Groups and rows ──
@@ -364,7 +381,9 @@ export class NotificationFlowsComponent implements OnInit {
   /**
    * Shows `shown` at once and saves. The server answer replaces it; on error
    * the flow is read again from the server instead of restoring the copy
-   * taken before, which a group action may have made old (r2 H8).
+   * taken before, which a group action may have made old (r2 H8). The row
+   * stays busy until that read ends, so a new change never races an old
+   * read (r3 H12).
    */
   private persist(
     flow: NotificationFlow,
@@ -373,31 +392,31 @@ export class NotificationFlowsComponent implements OnInit {
     success: string,
   ): void {
     if (this.isBusy(flow)) return;
-    this.busyFlows.update((set) => toggled(set, flow.key));
+    this.busyFlows.update((set) => withKey(set, flow.key));
+    const release = () => this.busyFlows.update((set) => withoutKey(set, flow.key));
     this.replaceFlow(shown);
-    request
-      .pipe(
-        finalize(() => this.busyFlows.update((set) => toggled(set, flow.key))),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe({
-        next: (saved) => {
-          this.replaceFlow(saved);
-          this.syncBoundSettings(saved);
-          this.toast.success(success);
-        },
-        error: (error) => {
-          this.toast.error(parseApiError(error).userMessage);
-          this.refreshFlow(flow);
-        },
-      });
+    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (saved) => {
+        this.replaceFlow(saved);
+        this.syncBoundSettings(saved);
+        this.toast.success(success);
+        release();
+      },
+      error: (error) => {
+        this.toast.error(parseApiError(error).userMessage);
+        this.refreshFlow(flow, release);
+      },
+    });
   }
 
   /** The flow as the server has it; if it cannot be read, the screen says so. */
-  private refreshFlow(previous: NotificationFlow): void {
+  private refreshFlow(previous: NotificationFlow, done: () => void): void {
     this.api
       .list(this.audience())
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        finalize(done),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (view) => {
           const fresh = view.flows.find((f) => f.key === previous.key);
@@ -412,11 +431,11 @@ export class NotificationFlowsComponent implements OnInit {
 
   sendTest(flow: NotificationFlow, channel: NotificationFlowTestChannel): void {
     if (this.isTesting(flow)) return;
-    this.testingFlows.update((set) => toggled(set, flow.key));
+    this.testingFlows.update((set) => withKey(set, flow.key));
     this.api
       .test(flow.key, channel)
       .pipe(
-        finalize(() => this.testingFlows.update((set) => toggled(set, flow.key))),
+        finalize(() => this.testingFlows.update((set) => withoutKey(set, flow.key))),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
@@ -477,7 +496,7 @@ export class NotificationFlowsComponent implements OnInit {
         : '';
     this.pendingBulk.set({
       module: group.key,
-      patch: bulkPatch(action.key, draft.sound),
+      patch: notificationFlowBulkPatch(action.key, draft.sound),
       message:
         `Se aplicará «${action.label}${sound ? `: ${sound}` : ''}» a los ${total} avisos de ` +
         `«${group.label}», también a los que no se ven por la búsqueda o los filtros. ` +
@@ -518,7 +537,8 @@ export class NotificationFlowsComponent implements OnInit {
       )
       .subscribe({
         next: (view) => {
-          this.view.set(view);
+          // Flows of other groups still saving keep what the screen shows (r3 H12).
+          this.view.set(mergeReloadedFlows(this.view(), view, this.busyFlows()));
           this.stale.set(false);
           view.flows.filter((f) => updated.has(f.key)).forEach((f) => this.syncBoundSettings(f));
         },
@@ -539,21 +559,12 @@ function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
   return next;
 }
 
-function bulkPatch(action: BulkActionKey, sound: string): NotificationFlowBulkPatch {
-  switch (action) {
-    case 'enable':
-      return { enabled: true };
-    case 'disable':
-      return { enabled: false };
-    case 'in_app_on':
-      return { in_app: true };
-    case 'in_app_off':
-      return { in_app: false };
-    case 'email_on':
-      return { email_enabled: true };
-    case 'email_off':
-      return { email_enabled: false };
-    case 'sound':
-      return { sound };
-  }
+function withKey<T>(set: ReadonlySet<T>, key: T): ReadonlySet<T> {
+  return new Set(set).add(key);
+}
+
+function withoutKey<T>(set: ReadonlySet<T>, key: T): ReadonlySet<T> {
+  const next = new Set(set);
+  next.delete(key);
+  return next;
 }

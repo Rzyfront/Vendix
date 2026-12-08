@@ -9,7 +9,7 @@ export type NotificationFlowAudience = 'admin' | 'customer';
 /** `broadcast` = the whole staff (recipients editable); `targeted` = the person of the event. */
 export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only';
 
-export type NotificationFlowRecipients = 'all_staff' | 'flow_owner' | 'customer';
+export type NotificationFlowRecipients = 'all_staff' | 'store_admins' | 'flow_owner' | 'customer';
 
 export interface NotificationFlowChannels {
   in_app: boolean;
@@ -55,7 +55,8 @@ export interface NotificationFlowRecipientsOverride {
 
 export type NotificationFlowAttentionReason =
   | 'whatsapp_disconnected'
-  | 'template_not_approved';
+  | 'template_not_approved'
+  | 'template_variables_unassigned';
 
 export interface NotificationFlow {
   key: string;
@@ -78,6 +79,8 @@ export interface NotificationFlow {
   params: NotificationFlowParam[];
   /** Store setting that holds the master switch; `null` = the flow row. */
   enabled_setting: string | null;
+  /** The bell of this notice plays a sound (staff notices sent through the stream). */
+  takes_sound: boolean;
   enabled: boolean;
   in_app: boolean;
   /** `default` (store sound), `none` or a catalog sound id. */

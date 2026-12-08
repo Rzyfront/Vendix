@@ -1,12 +1,15 @@
 import {
+  mergeReloadedFlows,
+  notificationFlowBulkPatch,
   optimisticFlow,
   savedParamsKey,
   savedRecipientsKey,
   savedWhatsappVariablesKey,
   whatsappEnableBlocker,
+  whatsappVariablesSaveBlocker,
   withFlowSamples,
 } from './notification-flow-state';
-import { NotificationFlow } from './notification-flows.interface';
+import { NotificationFlow, NotificationFlowsView } from './notification-flows.interface';
 
 function flow(overrides: Partial<NotificationFlow> = {}): NotificationFlow {
   return {
@@ -26,6 +29,7 @@ function flow(overrides: Partial<NotificationFlow> = {}): NotificationFlow {
     required_tokens: [],
     params: [],
     enabled_setting: null,
+    takes_sound: true,
     enabled: true,
     in_app: true,
     sound: 'default',
@@ -174,6 +178,74 @@ describe('notification flow state (QUI-1196 r2)', () => {
       expect(withFlowSamples('<p>Hola {{customer.first_name}}</p>', variables, true)).toBe(
         '<p>Hola Ana &lt;María&gt;</p>',
       );
+    });
+  });
+
+  // r3 H13: without the list nothing can be said about the template.
+  describe('whatsappEnableBlocker sin la lista de plantillas', () => {
+    it('pide reintentar en vez de decir que no está aprobada', () => {
+      const f = flow({ audience: 'customer', whatsapp_template: { template_id: 7, enabled: false } });
+      expect(whatsappEnableBlocker(f, new Set(), false)).toBe(
+        'No se pudieron cargar las plantillas de WhatsApp. Reintenta para activarlo.',
+      );
+      expect(whatsappEnableBlocker(f, new Set(), true)).toBe(
+        'La plantilla no está aprobada o Vendix no puede enviarla. Elige otra.',
+      );
+    });
+  });
+
+  // r3 H2: «No se puede guardar con variables sin asignar».
+  describe('whatsappVariablesSaveBlocker', () => {
+    const slots = (...assigned: boolean[]) => assigned.map((a) => ({ assigned: a }));
+
+    it('con WhatsApp activo no deja guardar variables sin dato', () => {
+      const on = flow({ audience: 'customer', whatsapp_enabled: true });
+      expect(whatsappVariablesSaveBlocker(on, slots(true, false))).toContain('la variable que falta');
+      expect(whatsappVariablesSaveBlocker(on, slots(false, false))).toContain('las 2 variables que faltan');
+      expect(whatsappVariablesSaveBlocker(on, slots(true, true))).toBeNull();
+    });
+
+    it('con WhatsApp apagado deja guardar una asignación parcial', () => {
+      expect(whatsappVariablesSaveBlocker(flow({ whatsapp_enabled: false }), slots(false))).toBeNull();
+    });
+  });
+
+  // r3 H12: a reload never overwrites a flow still being saved.
+  describe('mergeReloadedFlows', () => {
+    const view = (flows: NotificationFlow[]): NotificationFlowsView => ({
+      audience: 'admin',
+      modules: [],
+      flows,
+      whatsapp_connected: false,
+      default_sound_id: null,
+    });
+
+    it('conserva lo que muestra la pantalla para los avisos que se están guardando', () => {
+      const shown = view([flow({ key: 'a', in_app: false }), flow({ key: 'b', in_app: false })]);
+      const reloaded = view([flow({ key: 'a', in_app: true }), flow({ key: 'b', in_app: true })]);
+      const merged = mergeReloadedFlows(shown, reloaded, new Set(['a']));
+      expect(merged.flows.map((f) => [f.key, f.in_app])).toEqual([
+        ['a', false],
+        ['b', true],
+      ]);
+    });
+
+    it('sin guardados en curso usa la lectura nueva tal cual', () => {
+      const reloaded = view([flow({ key: 'a' })]);
+      expect(mergeReloadedFlows(view([]), reloaded, new Set())).toBe(reloaded);
+      expect(mergeReloadedFlows(null, reloaded, new Set(['a']))).toBe(reloaded);
+    });
+  });
+
+  describe('notificationFlowBulkPatch (S1.12)', () => {
+    it('cada acción por grupo envía solo su cambio', () => {
+      expect(notificationFlowBulkPatch('enable', 'x')).toEqual({ enabled: true });
+      expect(notificationFlowBulkPatch('disable', 'x')).toEqual({ enabled: false });
+      expect(notificationFlowBulkPatch('in_app_on', 'x')).toEqual({ in_app: true });
+      expect(notificationFlowBulkPatch('in_app_off', 'x')).toEqual({ in_app: false });
+      expect(notificationFlowBulkPatch('email_on', 'x')).toEqual({ email_enabled: true });
+      expect(notificationFlowBulkPatch('email_off', 'x')).toEqual({ email_enabled: false });
+      expect(notificationFlowBulkPatch('sound', 'none')).toEqual({ sound: 'none' });
     });
   });
 });

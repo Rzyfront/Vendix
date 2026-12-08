@@ -1,4 +1,10 @@
-import { NotificationFlow, NotificationFlowPatch, NotificationFlowVariable } from './notification-flows.interface';
+import {
+  NotificationFlow,
+  NotificationFlowBulkPatch,
+  NotificationFlowPatch,
+  NotificationFlowVariable,
+  NotificationFlowsView,
+} from './notification-flows.interface';
 
 /**
  * QUI-1196 · Pure state rules of Configuración → Notificaciones, kept apart
@@ -69,9 +75,12 @@ export function savedWhatsappVariablesKey(flow: NotificationFlow): string {
 export function whatsappEnableBlocker(
   flow: NotificationFlow,
   usableTemplateIds: ReadonlySet<number>,
+  templatesLoaded = true,
 ): string | null {
   const templateId = flow.whatsapp_template?.template_id ?? null;
   if (templateId === null) return 'Elige una plantilla aprobada para activar WhatsApp.';
+  // Without the list nothing can be said about the template (r3 H13).
+  if (!templatesLoaded) return 'No se pudieron cargar las plantillas de WhatsApp. Reintenta para activarlo.';
   if (!usableTemplateIds.has(templateId)) {
     return 'La plantilla no está aprobada o Vendix no puede enviarla. Elige otra.';
   }
@@ -89,6 +98,74 @@ export function whatsappEnableBlocker(
     return `La plantilla debe llevar: ${labels.join(', ')}.`;
   }
   return null;
+}
+
+/**
+ * Why «Guardar variables» is not allowed with the current choice, or `null`.
+ * While WhatsApp of the notice is on, every variable needs data of the
+ * notice: «No se puede guardar con variables sin asignar» (r3 H2). With
+ * WhatsApp off a partial assignment can be saved and finished later.
+ */
+export function whatsappVariablesSaveBlocker(
+  flow: NotificationFlow,
+  slots: readonly { assigned: boolean }[],
+): string | null {
+  if (!flow.whatsapp_enabled) return null;
+  const unassigned = slots.filter((slot) => !slot.assigned).length;
+  if (!unassigned) return null;
+  return unassigned === 1
+    ? 'WhatsApp está activo: asigna un dato del aviso a la variable que falta, o apaga WhatsApp para guardar.'
+    : `WhatsApp está activo: asigna un dato del aviso a las ${unassigned} variables que faltan, o apaga WhatsApp para guardar.`;
+}
+
+/**
+ * The screen after reading every flow again (a group action): the flows
+ * still being saved keep what the screen shows, so an older read never
+ * overwrites a change on its way (r3 H12). Their own save answer replaces them.
+ */
+export function mergeReloadedFlows(
+  current: NotificationFlowsView | null,
+  reloaded: NotificationFlowsView,
+  saving: ReadonlySet<string>,
+): NotificationFlowsView {
+  if (!current || !saving.size) return reloaded;
+  const shown = new Map(current.flows.map((flow) => [flow.key, flow]));
+  return {
+    ...reloaded,
+    flows: reloaded.flows.map((flow) => (saving.has(flow.key) ? (shown.get(flow.key) ?? flow) : flow)),
+  };
+}
+
+export type NotificationFlowBulkActionKey =
+  | 'enable'
+  | 'disable'
+  | 'in_app_on'
+  | 'in_app_off'
+  | 'email_on'
+  | 'email_off'
+  | 'sound';
+
+/** What a group action sends (S1.12). */
+export function notificationFlowBulkPatch(
+  action: NotificationFlowBulkActionKey,
+  sound: string,
+): NotificationFlowBulkPatch {
+  switch (action) {
+    case 'enable':
+      return { enabled: true };
+    case 'disable':
+      return { enabled: false };
+    case 'in_app_on':
+      return { in_app: true };
+    case 'in_app_off':
+      return { in_app: false };
+    case 'email_on':
+      return { email_enabled: true };
+    case 'email_off':
+      return { email_enabled: false };
+    case 'sound':
+      return { sound };
+  }
 }
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

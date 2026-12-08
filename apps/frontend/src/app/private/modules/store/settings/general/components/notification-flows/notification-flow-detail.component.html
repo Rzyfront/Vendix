@@ -10,8 +10,22 @@
   @if (f.needs_attention) {
     <app-alert-banner variant="warning" icon="alert-triangle" heading="Requiere atención">
       {{ attentionText() }} Este aviso dejó de enviarse por WhatsApp; el correo sigue saliendo.
-      Vuelve solo cuando Meta apruebe de nuevo la plantilla o se reconecte el número; también puedes
-      elegir otra plantilla y volver a activar WhatsApp.
+      Vuelve solo cuando se resuelve la causa (Meta aprueba de nuevo la plantilla, se reconecta el
+      número o se asignan sus variables); también puedes elegir otra plantilla y volver a activar WhatsApp.
+    </app-alert-banner>
+  }
+
+  @if (failedLists().length) {
+    <app-alert-banner variant="warning" icon="alert-triangle">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="min-w-0 flex-1">
+          No se pudieron cargar las {{ failedLists().join(' y ') }}: lo que ves puede estar incompleto.
+        </span>
+        <app-button variant="outline" size="sm" (clicked)="retryChoices.emit()">
+          <app-icon name="refresh-cw" [size]="14" slot="icon" />
+          Reintentar
+        </app-button>
+      </div>
     </app-alert-banner>
   }
 
@@ -209,14 +223,21 @@
                 </div>
               }
               <p class="text-xs text-text-secondary">
-                La asignación se guarda en la plantilla: también la usan los demás avisos con esta plantilla.
+                La asignación se guarda en la plantilla: también la usan los demás avisos con esta plantilla,
+                y no se puede quitar un dato que otro aviso con WhatsApp activo necesita.
                 Una variable con texto fijo no deja activar WhatsApp.
               </p>
+              @if (variablesDirty() && variablesSaveBlocker(); as blocker) {
+                <p class="flex items-start gap-1.5 text-xs text-warning">
+                  <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0" />
+                  <span>{{ blocker }}</span>
+                </p>
+              }
               <div class="flex justify-end">
                 <app-button
                   variant="primary"
                   size="sm"
-                  [disabled]="busy() || !variablesDirty()"
+                  [disabled]="busy() || !variablesDirty() || !!variablesSaveBlocker()"
                   (clicked)="saveVariables()"
                 >
                   <app-icon name="save" [size]="14" slot="icon" />
@@ -260,7 +281,7 @@
           Quién lo recibe
         </h4>
         <p class="text-xs text-text-secondary">{{ recipientsText() }}</p>
-        @if (f.delivery === 'broadcast') {
+        @if (f.delivery === 'broadcast' && !f.lock) {
           <app-multi-selector
             label="Roles"
             size="sm"

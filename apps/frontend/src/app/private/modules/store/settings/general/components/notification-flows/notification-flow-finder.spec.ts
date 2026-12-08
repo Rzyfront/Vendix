@@ -27,6 +27,7 @@ function flow(overrides: Partial<NotificationFlow>): NotificationFlow {
     required_tokens: [],
     params: [],
     enabled_setting: null,
+    takes_sound: true,
     enabled: true,
     in_app: true,
     sound: 'default',

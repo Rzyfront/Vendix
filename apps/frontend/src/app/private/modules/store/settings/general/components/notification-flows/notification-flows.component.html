@@ -64,7 +64,7 @@
         <h3 class="m-0">
           <button
             type="button"
-            class="flex w-full items-center gap-2 rounded-xl bg-[var(--color-surface-secondary)] px-3 py-2.5 text-left md:px-4"
+            class="flex w-full items-center gap-2 rounded-xl bg-surface-secondary px-3 py-2.5 text-left md:px-4"
             [attr.aria-expanded]="isGroupOpen(group.key)"
             [attr.aria-controls]="'flow-group-' + audience() + '-' + group.key"
             (click)="toggleGroup(group.key)"
@@ -105,6 +105,7 @@
                       size="sm"
                       [options]="bulkSoundOptions()"
                       [value]="bulkDraft(group.key).sound"
+                      [disabled]="busyGroup() === group.key"
                       (valueChange)="setBulkSound(group.key, $event)"
                     />
                   </div>
@@ -254,6 +255,10 @@
                         [emailTemplates]="emailTemplates()"
                         [whatsappTemplates]="whatsappTemplates()"
                         [roles]="roles()"
+                        [emailTemplatesFailed]="choiceFailed('email')"
+                        [whatsappTemplatesFailed]="choiceFailed('whatsapp')"
+                        [rolesFailed]="choiceFailed('roles')"
+                        (retryChoices)="retryChoices()"
                         (patch)="save(flow, $event)"
                         (test)="sendTest(flow, $event)"
                         (assignVariables)="assignWhatsappVariables(flow, $event)"
