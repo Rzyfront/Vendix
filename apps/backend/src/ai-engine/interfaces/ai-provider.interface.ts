@@ -85,6 +85,14 @@ export interface AIRequestOptions {
    */
   quotaKey?: string;
   /**
+   * Server-only, stable AI-pool dedup id (QUI-1197 F4, H5). When set, the
+   * pool charge of this `run()` uses exactly this id instead of the
+   * per-call `<request>:<call>:pool` id, so a retried job (or an ai-ingest
+   * repair call) of the same unit of work is charged ONCE. Absent: the pool
+   * is charged per provider call, as before. Never serialized to a provider.
+   */
+  poolDedupId?: string;
+  /**
    * Server-only annotations for the `ai_engine_logs` row of this `run()`;
    * stripped before the provider sees the options. Never changes the call.
    */

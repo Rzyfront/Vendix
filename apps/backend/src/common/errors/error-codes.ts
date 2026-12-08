@@ -7580,6 +7580,10 @@ export const ErrorCodes = {
   PAYVAL_REVERT_UNSUPPORTED: { code: 'PAYVAL_REVERT_UNSUPPORTED', httpStatus: 409, devMessage: 'Los anticipos no se pueden revertir desde Pagos. Usa Solicitudes de pago.' },
   PAYVAL_REVERT_NOT_VALIDATED: { code: 'PAYVAL_REVERT_NOT_VALIDATED', httpStatus: 409, devMessage: 'Este pago no está validado desde Pagos, no hay validación que revertir.' },
   PAYVAL_REVERT_MULTI_LEG: { code: 'PAYVAL_REVERT_MULTI_LEG', httpStatus: 409, devMessage: 'La orden tiene otros pagos. Anula este pago desde la orden.' },
+  // QUI-1197 F4 — IA opcional (odd/tasks/qui-1197-pagos-ia.md).
+  PAYVAL_AI_DISABLED: { code: 'PAYVAL_AI_DISABLED', httpStatus: 409, devMessage: 'Mejorar precisión con IA está apagado en el asistente de validación.' },
+  PAYVAL_AI_NO_RECEIPT: { code: 'PAYVAL_AI_NO_RECEIPT', httpStatus: 409, devMessage: 'Este pago no tiene comprobante para analizar.' },
+  PAYVAL_AI_CONFIRM_REQUIRED: { code: 'PAYVAL_AI_CONFIRM_REQUIRED', httpStatus: 400, devMessage: 'Confirma que quieres volver a analizar: se descontará otra vez de tu saldo de IA.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

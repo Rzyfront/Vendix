@@ -82,6 +82,10 @@ export interface NoticeCandidate {
    * remitente no autorizado). Sirve para validar a mano; nunca valida solo.
    */
   trust_label: string | null;
+  /** QUI-1197 F4 (H4): señales de la IA que movieron el puntaje, en palabras. */
+  ai_signals?: string[];
+  /** QUI-1197 F4 (H10): el aviso lo leyó la IA (formato desconocido): solo sugiere. */
+  ai_read_notice?: boolean;
 }
 
 /** D18: texto de la etiqueta de un aviso no confiable. */
@@ -178,26 +182,176 @@ export const SUPPORTED_BANKS: readonly SupportedBank[] = Object.freeze([
   { key: 'daviplata', name: 'Daviplata', status: 'coming_soon', sender_domains: [] },
 ]);
 
+// ===========================================================================
+// QUI-1197 F4 — IA opcional (odd/tasks/qui-1197-pagos-ia.md, H1-H15).
+// Contratos compartidos entre los adaptadores de IA (ai/adapters) y el
+// orquestador (ai/). Única fuente: no dupliques estos tipos.
+// ===========================================================================
+
+/** Veredicto cerrado del modelo de decisión (H2). */
+export type AiVerdict = 'CONSISTENT' | 'INCONSISTENT' | 'FRAUD_SUSPECTED' | 'INSUFFICIENT_DATA';
+
+export const AI_VERDICTS: readonly AiVerdict[] = Object.freeze([
+  'CONSISTENT',
+  'INCONSISTENT',
+  'FRAUD_SUSPECTED',
+  'INSUFFICIENT_DATA',
+]);
+
+export const AI_VERDICT_LABELS: Readonly<Record<AiVerdict, string>> = Object.freeze({
+  CONSISTENT: 'Consistente',
+  INCONSISTENT: 'Inconsistente',
+  FRAUD_SUSPECTED: 'Sospecha de fraude',
+  INSUFFICIENT_DATA: 'Datos insuficientes',
+});
+
+/** Camino que produjo el resultado (H1, H2, H12). */
+export type AiEnginePath = 'primary' | 'fallback' | 'rules_only';
+
+/** Apps del motor de IA de esta fase (H15). */
+export const PAYMENT_AI_APP_KEYS = Object.freeze({
+  receipt_vision: 'payment_receipt_vision',
+  classifier: 'payment_validation_classifier',
+  classifier_chat: 'payment_validation_classifier_chat',
+  notice_extractor: 'payment_notice_extractor',
+});
+
+/** Tipos de fila de `payment_ai_analyses` y de `payment_assistant_ai_usage`. */
+export type PaymentAiKind = 'receipt_read' | 'classification' | 'notice_parse';
+
+/** Datos leídos del comprobante por el modelo de visión (H1). */
+export interface ReceiptReading {
+  amount: number | null;
+  currency: string | null;
+  /** `YYYY-MM-DDTHH:mm` (hora local de la tienda) o `YYYY-MM-DD`. */
+  occurred_at: string | null;
+  bank: string | null;
+  payer_name: string | null;
+  reference: string | null;
+  destination_account_last4: string | null;
+  scheduled: boolean;
+  edit_signals: string[];
+  /** 0-100: qué tan legible es el comprobante. */
+  confidence: number | null;
+}
+
+/** Datos leídos de un aviso con formato desconocido (H10). */
+export interface NoticeExtraction {
+  is_transfer_received: boolean;
+  amount: number | null;
+  occurred_at: string | null;
+  payer_name: string | null;
+  reference: string | null;
+  destination_account_last4: string | null;
+  confidence: number | null;
+}
+
+/** Resultado del modelo de decisión o de su respaldo. */
+export interface ClassificationResult {
+  verdict: AiVerdict;
+  /** 0-1. */
+  confidence: number;
+  /** Motivo corto del respaldo de chat; null con decisions (H3: lo arman las reglas). */
+  reason: string | null;
+}
+
+/** Traza de UNA llamada a un modelo (auditoría H12). */
+export interface AiCallTrace {
+  app_key: string;
+  /** Modelo que respondió (o el intentado, si falló). */
+  model: string | null;
+  engine_path: 'primary' | 'fallback';
+  ok: boolean;
+  tokens: number;
+  cost_usd: number | null;
+  /** Código del fallo (`timeout`, `provider_error`, `invalid_response`, `not_configured`…). */
+  error_code?: string | null;
+}
+
 /**
- * Contrato de IA del asistente (S9). PR1: la IA va apagada; no hay
- * implementación. Toda implementación futura debe llamar
- * `AiPoolService.assertAvailable` antes y `consume` después de cada uso, y
- * registrar la fila en `payment_assistant_ai_usage`. Sin saldo, el asistente
- * sigue solo con reglas y lo indica (`ai_status: 'no_balance'`).
+ * Resultado de un adaptador. `no_balance`: el ai-pool o el plan no dejan
+ * usar IA (no se llamó o el motor lo rechazó; nunca cobra). `failed`:
+ * primario y respaldo fallaron (o no hay config) → solo reglas.
  */
-export interface PaymentAssistantAiPort {
-  readReceipt(input: { store_id: number; source_type: PaymentSourceType; source_id: number }): Promise<null>;
-  parseUnknownNotice(input: { store_id: number; notice_id: number }): Promise<null>;
+export type PaymentAiOutcome<T> =
+  | { ok: true; data: T; path: 'primary' | 'fallback'; calls: AiCallTrace[] }
+  | { ok: false; reason: 'no_balance' | 'failed'; error_code: string | null; calls: AiCallTrace[] };
+
+/** Archivo del comprobante ya descargado (imagen o PDF). */
+export interface ReceiptFile {
+  buffer: Buffer;
+  mimetype: string;
+  size: number;
+  originalname: string;
 }
 
-export const PAYMENT_ASSISTANT_AI = Symbol('PAYMENT_ASSISTANT_AI');
-
-/** Implementación de PR1: IA apagada, nunca consume saldo. */
-export class DisabledPaymentAssistantAi implements PaymentAssistantAiPort {
-  async readReceipt(): Promise<null> {
-    return null;
-  }
-  async parseUnknownNotice(): Promise<null> {
-    return null;
-  }
+/**
+ * Lector de comprobantes (H1, H4). `dedup_id` es la llave estable de cobro
+ * del ai-pool (H5): misma llave = un solo cobro aunque se reintente.
+ */
+export interface ReceiptVisionPort {
+  read(input: { store_id: number; file: ReceiptFile; dedup_id: string }): Promise<PaymentAiOutcome<ReceiptReading>>;
 }
+
+/** Fila de la comparación campo a campo (H3; también la muestra la UI). */
+export interface AiComparisonRow {
+  field: 'amount' | 'occurred_at' | 'bank' | 'payer_name' | 'reference' | 'destination_account_last4';
+  label: string;
+  receipt: string | number | null;
+  payment: string | number | null;
+  notice: string | number | null;
+  match: 'match' | 'diff' | 'unknown';
+}
+
+/** Entrada estructurada del modelo de decisión (H2, S3). Sin imagen ni texto crudo. */
+export interface ClassificationInput {
+  payment: {
+    amount: number;
+    currency: string;
+    registered_at: string;
+    customer_name: string | null;
+    destination_account_last4: string | null;
+  };
+  receipt: ReceiptReading | null;
+  notice: {
+    bank: string | null;
+    amount: number | null;
+    occurred_at: string | null;
+    payer_name: string | null;
+    reference: string | null;
+    destination_account_last4: string | null;
+    trusted: boolean;
+    ai_read: boolean;
+  } | null;
+  reuse: { reused: boolean; reasons: Array<'same_image' | 'same_reference_amount'>; other_payments: number };
+  rule_comparison: AiComparisonRow[];
+}
+
+/** Modelo de decisión: decisions primario → chat JSON de respaldo (H2). */
+export interface PaymentClassifierPort {
+  classify(input: { store_id: number; data: ClassificationInput; dedup_id: string }): Promise<PaymentAiOutcome<ClassificationResult>>;
+}
+
+/** Lector de avisos con formato desconocido (H10). `text` = texto plano del correo. */
+export interface NoticeExtractorPort {
+  extract(input: { store_id: number; text: string; dedup_id: string }): Promise<PaymentAiOutcome<NoticeExtraction>>;
+}
+
+export const PAYMENT_RECEIPT_VISION = Symbol('PAYMENT_RECEIPT_VISION');
+export const PAYMENT_CLASSIFIER = Symbol('PAYMENT_CLASSIFIER');
+export const PAYMENT_NOTICE_EXTRACTOR = Symbol('PAYMENT_NOTICE_EXTRACTOR');
+
+/** Etiqueta de un candidato cuyo aviso leyó la IA (H10). */
+export const AI_READ_NOTICE_LABEL = 'Leído con IA: solo sugerencia';
+
+/** Cola de la fase (H7). */
+export const PAYMENT_AI_QUEUE = 'payment-ai-analysis';
+
+/** Topes del barrido (H7). */
+export const PAYMENT_AI_LIMITS = Object.freeze({
+  max_jobs_per_store_per_sweep: 20,
+  max_auto_analyses_per_receipt: 3,
+  job_attempts: 3,
+  max_receipt_bytes: 10 * 1024 * 1024,
+  max_receipt_pages: 2,
+});

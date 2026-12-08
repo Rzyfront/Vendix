@@ -10,6 +10,7 @@ import {
   AGENT_SETTINGS_ONLY_APPLICATIONS,
   AGENT_SETTINGS_ONLY_APP_KEYS,
 } from './agent-guardrail.application';
+import { PAYMENT_VALIDATION_AI_APPLICATIONS } from './payment-validation-ai.application';
 
 export interface SeedAIEngineAppsResult {
   appsCreated: number;
@@ -155,6 +156,8 @@ Example D — a line with "IBUA $65/u" in an "Otros imp." column (value per unit
     WORKFLOW_INSIGHTS_SUMMARY_APPLICATION,
     // Vex tie-breaker classifier and agent guardrail: inactive, no config.
     ...AGENT_SETTINGS_ONLY_APPLICATIONS,
+    // QUI-1197 F4 — IA opcional en la validación de pagos.
+    ...PAYMENT_VALIDATION_AI_APPLICATIONS,
     {
       key: 'invoice_ocr_ingredient',
       ai_feature_category: 'async_queue',
@@ -1859,6 +1862,7 @@ Genera el JSON de la landing page por defecto siguiendo el esquema exacto del sy
       'invoice_ocr_revalidate',
       'expense_invoice_ocr',
       'payment_receipt_ocr',
+      'payment_receipt_vision',
       'rut_scanner',
       'dian_resolution_scanner',
       'dian_habilitation_scanner',
@@ -2094,6 +2098,7 @@ async function linkTextAppsWhenNoDefault(
       'invoice_ocr_revalidate',
       'expense_invoice_ocr',
       'payment_receipt_ocr',
+      'payment_receipt_vision',
       'rut_scanner',
       'dian_resolution_scanner',
       'dian_habilitation_scanner',

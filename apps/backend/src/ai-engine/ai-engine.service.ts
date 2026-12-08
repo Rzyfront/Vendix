@@ -789,7 +789,8 @@ export class AIEngineService implements OnModuleInit {
     let logResponse: AIResponse = { success: false, error: 'No attempt made' };
     let resolvedConfigId: number | null = null;
     // Log-only annotations never travel to the provider.
-    const { logContext, ...providerOverride } = optionsOverride ?? {};
+    const { logContext, poolDedupId, ...providerOverride } =
+      optionsOverride ?? {};
 
     try {
       const app = await this.prisma.ai_engine_applications.findUnique({
@@ -913,6 +914,7 @@ export class AIEngineService implements OnModuleInit {
                   (lastResponse.usage?.promptTokens ?? 0) +
                     (lastResponse.usage?.completionTokens ?? 0),
                 poolCallId: callId,
+                poolDedupId,
               },
             );
 
@@ -3116,6 +3118,8 @@ export class AIEngineService implements OnModuleInit {
       poolTokens?: number;
       /** Per-provider-call dedup id of the pool (defaults to `callId`). */
       poolCallId?: string;
+      /** Stable, exact pool dedup id (`AIRequestOptions.poolDedupId`). */
+      poolDedupId?: string;
     } = {},
   ): Promise<void> {
     const storeId = RequestContextService.getStoreId();
@@ -3132,6 +3136,7 @@ export class AIEngineService implements OnModuleInit {
       storeId,
       opts.poolTokens,
       opts.poolCallId ?? opts.callId,
+      opts.poolDedupId,
     );
 
     // Quota unit policy:
@@ -3201,17 +3206,19 @@ export class AIEngineService implements OnModuleInit {
     storeId: number,
     tokens: number | undefined,
     callId?: string,
+    exactDedupId?: string,
   ): Promise<void> {
     const amount = Math.max(0, Math.floor(tokens ?? 0));
     if (!this.aiPool || !(amount > 0)) return;
     try {
       const base =
         RequestContextService.getRequestId() ?? `internal-${randomUUID()}`;
-      await this.aiPool.consume(
-        storeId,
-        amount,
-        `${base}:${callId ?? randomUUID()}:pool`,
-      );
+      // QUI-1197 F4 (H5): a caller-owned stable id charges its unit of work
+      // once across job retries; otherwise one charge per provider call.
+      const dedupId = exactDedupId?.trim()
+        ? exactDedupId.trim()
+        : `${base}:${callId ?? randomUUID()}:pool`;
+      await this.aiPool.consume(storeId, amount, dedupId);
     } catch {
       // consume already logs Redis failures; defensive.
     }

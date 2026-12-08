@@ -90,6 +90,18 @@ export interface ExtractOptions {
    * pass 1 + split depth. Log-only: it never changes the call. Default 1.
    */
   attempt?: number;
+  /**
+   * QUI-1197 F4 (H5): stable AI-pool dedup id of this unit of work. The first
+   * call is charged with it and the repair call with `<id>:repair`, so a
+   * retried job never charges twice. Default: per-call charge, as before.
+   */
+  poolDedupId?: string;
+  /**
+   * Observes every provider response of this `extract` (first and repair),
+   * successful or not, e.g. to record model, tokens and cost. Never changes
+   * the call; if it throws, the error is ignored.
+   */
+  onResponse?: (response: AIResponse) => void;
 }
 
 export interface ExtractBatchesOptions<TItem> {
@@ -241,6 +253,8 @@ export class AiExtractionService {
       options.variables,
       validate,
       attempt,
+      options.poolDedupId,
+      options.onResponse,
     );
     const firstCheck =
       first.check ?? this.check<T>(first.content ?? '', validate);
@@ -273,6 +287,8 @@ export class AiExtractionService {
       options.variables,
       validate,
       attempt + 1,
+      options.poolDedupId ? `${options.poolDedupId}:repair` : undefined,
+      options.onResponse,
     );
     const secondCheck =
       second.check ?? this.check<T>(second.content ?? '', validate);
@@ -374,6 +390,8 @@ export class AiExtractionService {
     variables: Record<string, string> | undefined,
     validate: ValidateFunction,
     attempt: number,
+    poolDedupId?: string,
+    onResponse?: (response: AIResponse) => void,
   ): Promise<{
     content: string | undefined;
     response: AIResponse;
@@ -389,6 +407,7 @@ export class AiExtractionService {
       {
         responseSchema,
         quotaKey,
+        ...(poolDedupId ? { poolDedupId } : {}),
         logContext: {
           attempt,
           validate: (content) => {
@@ -399,6 +418,13 @@ export class AiExtractionService {
         },
       },
     );
+    if (onResponse) {
+      try {
+        onResponse(response);
+      } catch {
+        // Observer only: never changes the extraction.
+      }
+    }
     if (!response.success) {
       throw new AiExtractionError(
         'ai_failed',
