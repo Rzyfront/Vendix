@@ -34,7 +34,7 @@ export interface SessionOrderPayment {
     system_payment_method?: { display_name?: string | null } | null;
   } | null;
   /** Destination account of a transfer (deposits and payments received by transfer). */
-  bank_account?: { name?: string | null; bank_name?: string | null; account_number?: string | null } | null;
+  bank_account?: { name?: string | null; bank_name?: string | null; account_last4?: string | null } | null;
 }
 
 export interface SessionPaymentLine {
@@ -49,9 +49,9 @@ export interface SessionPaymentLine {
 
 function bankAccountLabel(account: SessionOrderPayment['bank_account']): string | null {
   if (!account) return null;
-  const number = typeof account.account_number === 'string' ? account.account_number.trim() : '';
-  // Only the last 4 digits travel to the screen: the full number is not shown on a receipt-like summary.
-  const masked = number ? `****${number.slice(-4)}` : '';
+  const last4 = typeof account.account_last4 === 'string' ? account.account_last4.trim() : '';
+  // The backend only sends the last 4 digits: the full number never reaches the screen.
+  const masked = last4 ? `****${last4.slice(-4)}` : '';
   const parts = [account.bank_name, masked, account.name]
     .map((part) => (typeof part === 'string' ? part.trim() : ''))
     .filter(Boolean);

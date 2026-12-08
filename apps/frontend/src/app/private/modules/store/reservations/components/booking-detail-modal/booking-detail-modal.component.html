@@ -724,6 +724,8 @@
               <app-icon name="play" [size]="15"></app-icon>
               Iniciar
             </button>
+          } @else if (!showStationAccess()) {
+            <span class="station-note" data-testid="station-in-progress-note">En atención en la estación</span>
           }
           @if (canCheckIn()) {
             <button class="btn-footer success-outline" [disabled]="checkingIn()" (click)="checkIn()">
@@ -757,6 +759,8 @@
               <app-icon name="play" [size]="15"></app-icon>
               Iniciar
             </button>
+          } @else if (!showStationAccess()) {
+            <span class="station-note" data-testid="station-in-progress-note">En atención en la estación</span>
           }
         } @else if (f.status === 'in_progress') {
           <button class="btn-footer ghost" (click)="closed.emit()">Cerrar</button>

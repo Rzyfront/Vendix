@@ -5212,6 +5212,27 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(prismaMock.orders.update).not.toHaveBeenCalled();
   });
 
+  it('cancelPayment no anula un anticipo de reserva/atención ya reconocido (pagado con efectivo y método propio)', async () => {
+    const order = cancelableOrder([buildPayment({ state: 'succeeded', transaction_id: 'SVC-12-ADVANCE-1',
+      store_payment_method_id: 7,
+      store_payment_method: { system_payment_method: { type: 'cash', processing_mode: 'DIRECT' } },
+    })]);
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+    await expect(service.cancelPayment(ORDER_ID, { reason: 'QA' }, 'admin')).rejects
+      .toMatchObject({ errorCode: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001' });
+    expect(prismaMock.payments.update).not.toHaveBeenCalled();
+  });
+
+  it('cancelOrder con un anticipo reconocido se comporta como antes: exige reversa', async () => {
+    const order = cancelableOrder([buildPayment({ state: 'succeeded', transaction_id: 'RSV-3-ADVANCE-1',
+      store_payment_method: { system_payment_method: { type: 'cash', processing_mode: 'DIRECT' } },
+    })]);
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+    await expect(service.cancelOrder(ORDER_ID, DTO)).rejects.toMatchObject({
+      response: expect.objectContaining({ error_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001' }),
+    });
+  });
+
   it('relee líneas después de esperar el lock, no usa el snapshot cancelable anterior', async () => {
     const before = cancelableOrder([]);
     const after = { ...before, order_items: [{ inventory_committed: true }] };

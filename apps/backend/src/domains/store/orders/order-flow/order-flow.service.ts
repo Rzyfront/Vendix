@@ -4441,6 +4441,7 @@ export class OrderFlowService {
       orderId,
       undefined,
       (order.payments ?? []) as Array<{ id: number; state?: string | null; transaction_id?: string | null }>,
+      { includeRecognized: true },
     );
 
     // QUI-893 — gate único de caja ANTES de la tx: anular un pago que dejó su

@@ -31,11 +31,14 @@ import {
   planTaskStatusLabel,
   sortPlanTasks,
 } from '../../utils/plan-tasks.util';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { windowMinutes } from '../../../../../../shared/utils/schedule-window.util';
 import { formatItineraryDate, formatPlanEnd } from '../../../../../../shared/utils/plan-itinerary.util';
 
 /** Reading the stations module (sessions) needs this permission; same one the sessions API asks for. */
 const STATIONS_ACCESS_PERMISSION = 'store:reservations:read';
+/** panel_ui key of «Estaciones de Servicio» (/admin/services/stations). */
+const STATIONS_MODULE_KEY = 'orders_service_stations';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -998,11 +1001,13 @@ export class BookingDetailModalComponent {
   private canEnterStations(): boolean {
     const auth = this.injector.get(AuthFacade);
     const roles = auth.userRoles();
-    return (
+    const hasPermission =
       auth.userPermissions().includes(STATIONS_ACCESS_PERMISSION) ||
       roles.includes('super_admin') ||
-      roles.includes('SUPER_ADMIN')
-    );
+      roles.includes('SUPER_ADMIN');
+    if (!hasPermission) return false;
+    // Same visibility the sidebar applies to the stations entry (user/store panel_ui, industry).
+    return this.injector.get(MenuFilterService).canSeeKey(STATIONS_MODULE_KEY, 'sidebar').allowed;
   }
 
   /** Only while the attention is open: a closed or charged one has no session to open. */

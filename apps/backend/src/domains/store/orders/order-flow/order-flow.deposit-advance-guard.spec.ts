@@ -48,6 +48,17 @@ describe('OrderFlowService — assertNoLiveDepositAdvance', () => {
       expect(prisma.payments.findMany).not.toHaveBeenCalled();
     });
 
+    it('includeRecognized: a recognized advance also blocks payment void / refund, without reading the ledger', async () => {
+      await expect(assertNoLiveDepositAdvance(prisma, 900, undefined, [
+        { id: 2, state: 'succeeded', transaction_id: 'SVC-12-ADVANCE-1' },
+      ], { includeRecognized: true })).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001', details: { payment_ids: [2] } }),
+      });
+      await expect(assertNoLiveDepositAdvance(prisma, 900, undefined, [
+        { id: 1, state: 'succeeded', transaction_id: 'PAY-1' },
+      ], { includeRecognized: true })).resolves.toBeUndefined();
+    });
+
     it('a cancelled advance or ordinary payments never block', async () => {
       await expect(assertNoLiveDepositAdvance(prisma, 900, undefined, [
         { id: 1, state: 'succeeded', transaction_id: 'PAY-1' },

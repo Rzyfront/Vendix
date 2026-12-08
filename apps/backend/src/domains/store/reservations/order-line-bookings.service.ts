@@ -499,6 +499,8 @@ export class OrderLineBookingsService {
           paidNow: input.paidNow,
           charges: input.charges ?? { requiredCents: 0 },
           deposit: input.depositEvents ? b.deposit ?? null : null,
+          // Only the POS sale route passes `depositEvents`: any other channel (order editor, drafts) cannot collect it.
+          collectsDeposit: !!input.depositEvents,
         })
       : { quotedCents: null, consumableDeposit: null };
     const quotedCents = cartCharge.quotedCents;
@@ -661,6 +663,7 @@ export class OrderLineBookingsService {
       paidNow: CartPaidNow | undefined;
       charges: { requiredCents: number };
       deposit: PosBookingDepositBlock | null;
+      collectsDeposit: boolean;
     },
   ): Promise<{ quotedCents: number | null; consumableDeposit: PosBookingDepositBlock | null }> {
     const [station, item] = await Promise.all([
@@ -675,7 +678,9 @@ export class OrderLineBookingsService {
       if (!deposit) {
         throw new VendixHttpException(
           ErrorCodes.STATION_BOOKING_023,
-          `Cobra el anticipo de la estación (${formatMoneyEs(charge.min_cents)}) en el POS antes de agendarla.`,
+          args.collectsDeposit
+            ? `Cobra el anticipo de la estación (${formatMoneyEs(charge.min_cents)}) en el POS antes de agendarla.`
+            : `Esta estación exige un anticipo de ${formatMoneyEs(charge.min_cents)} para agendarla: agéndala desde Reservas o ábrela desde Estaciones.`,
           { stage: 'booking_validation' },
         );
       }

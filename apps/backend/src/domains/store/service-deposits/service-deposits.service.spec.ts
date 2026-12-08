@@ -54,10 +54,11 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
   const orderUpdates: any[] = [];
   const payments: any[] = [];
   const bankAccounts = [] as any[];
-  const paymentMethods: Array<{ id: number; store_id: number; type: string }> = [
+  const paymentMethods: Array<{ id: number; store_id: number; type: string; state?: string }> = [
     { id: 4, store_id: 3, type: 'cash' },
     { id: 5, store_id: 3, type: 'card' },
     { id: 6, store_id: 3, type: 'bank_transfer' },
+    { id: 7, store_id: 3, type: 'cash', state: 'disabled' },
   ];
 
   const service_deposits = {
@@ -81,7 +82,7 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
     stores: { findUnique: jest.fn(async () => ({ organization_id: 1 })) },
     store_payment_methods: {
       findFirst: jest.fn(async ({ where }: any) => {
-        const method = paymentMethods.find((m) => m.id === where.id && m.store_id === where.store_id);
+        const method = paymentMethods.find((m) => m.id === where.id && m.store_id === where.store_id && (m.state ?? 'enabled') === (where.state ?? (m.state ?? 'enabled')));
         return method ? { system_payment_method: { type: method.type } } : null;
       }),
     },
@@ -569,10 +570,11 @@ function buildOnOrder(options: { orderGrand?: number } = {}) {
   const rows: any[] = [];
   const payments: any[] = [];
   const bankAccounts: any[] = [];
-  const paymentMethods: Array<{ id: number; store_id: number; type: string }> = [
+  const paymentMethods: Array<{ id: number; store_id: number; type: string; state?: string }> = [
     { id: 4, store_id: 3, type: 'cash' },
     { id: 5, store_id: 3, type: 'card' },
     { id: 6, store_id: 3, type: 'bank_transfer' },
+    { id: 7, store_id: 3, type: 'cash', state: 'disabled' },
   ];
   const order: any = {
     id: 500,
@@ -609,7 +611,7 @@ function buildOnOrder(options: { orderGrand?: number } = {}) {
     stores: { findUnique: jest.fn(async () => ({ organization_id: 1 })) },
     store_payment_methods: {
       findFirst: jest.fn(async ({ where }: any) => {
-        const method = paymentMethods.find((m) => m.id === where.id && m.store_id === where.store_id);
+        const method = paymentMethods.find((m) => m.id === where.id && m.store_id === where.store_id && (m.state ?? 'enabled') === (where.state ?? (m.state ?? 'enabled')));
         return method ? { system_payment_method: { type: method.type } } : null;
       }),
     },
@@ -743,6 +745,33 @@ describe('ServiceDepositsService · deposit as a payment of the account (cierre)
     expect(walletBalance.debitInTransaction).not.toHaveBeenCalled();
     expect(movements.recordModuleCashMovement).toHaveBeenLastCalledWith(tx, expect.objectContaining({ direction: 'out', amount: 400000 }));
     expect(refunded.event).toMatchObject({ amount: 400000 });
+  });
+
+  it('QUI-1194 (P2-1): the advance of the free money takes the method of the deposits still held, not of the ones already returned', async () => {
+    const { service, tx } = buildOnOrder();
+    await receiveOnOrder(service, tx, { amount: 400000, request_id: 'dep-cash' });
+    await receiveOnOrder(service, tx, { amount: 100000, method: 'bank_transfer', store_payment_method_id: 6, request_id: 'dep-trf' });
+    // The $100.000 returned went back through the transfer.
+    await service.refundInTx(tx, { store_id: 3, customer_id: 9, session_id: 11, amount: 100000, request_id: 'ref-trf', user_id: 42, method: 'bank_transfer', store_payment_method_id: 6 });
+    const tenders = await (service as any).advanceTendersInTx(tx, 3, { session_id: 11 }, 10000000);
+    // 400.000 cash are still held, and 400.000 already pay the order: the free 100.000 cannot be labelled transfer.
+    expect(tenders.map((t: any) => t.store_payment_method_id)).not.toContain(6);
+  });
+
+  it('QUI-1194 (P2-1): cash 400k + transfer 100k, the transfer is refunded and detached: a new attach is labelled cash', async () => {
+    const { service, tx, payments } = buildOnOrder();
+    await receiveOnOrder(service, tx, { amount: 400000, request_id: 'dep-cash' });
+    await receiveOnOrder(service, tx, { amount: 100000, method: 'bank_transfer', store_payment_method_id: 6, request_id: 'dep-trf' });
+    await service.refundInTx(tx, { store_id: 3, customer_id: 9, session_id: 11, amount: 100000, request_id: 'ref-trf', user_id: 42, method: 'bank_transfer', store_payment_method_id: 6 });
+    // Free the cash from the order so the whole 400.000 is free again, then label it.
+    payments.forEach((p) => { p.state = 'cancelled'; });
+    const tenders = await (service as any).advanceTendersInTx(tx, 3, { session_id: 11 }, 40000000);
+    expect(tenders).toEqual([{ cents: 40000000, store_payment_method_id: 4, bank_account_id: null }]);
+  });
+
+  it('P3-a: a payment method of the store that is disabled is refused (SERVICE_DEPOSIT_014)', async () => {
+    const { service, tx } = buildOnOrder();
+    await expect(receiveOnOrder(service, tx, { store_payment_method_id: 7 })).rejects.toMatchObject({ errorCode: 'SERVICE_DEPOSIT_014' });
   });
 
   it('S3: a session opened before the change keeps the wallet (compatibility decided at opening)', async () => {

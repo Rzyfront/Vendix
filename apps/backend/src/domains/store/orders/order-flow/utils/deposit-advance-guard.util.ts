@@ -13,6 +13,11 @@ export async function assertNoLiveDepositAdvance(
   message = 'La orden tiene el anticipo de una reserva o de una atención: cancélala desde la reserva (Agenda) o desde la atención (Estaciones) para decidir qué pasa con el anticipo.',
   /** Payments the caller already read (`id`, `state`, `transaction_id`): saves the query. */
   knownPayments?: ReadonlyArray<{ id: number; state?: string | null; transaction_id?: string | null }>,
+  /**
+   * Payment void / refund: a deposit advance is never reversed from Órdenes, recognized or not (voiding a recognized
+   * one reverses its 2805 entry while the ledger keeps its `applied` row: charged again + orphan 2805).
+   */
+  options: { includeRecognized?: boolean } = {},
 ): Promise<void> {
   const advances = knownPayments
     ? knownPayments.filter((payment) => payment.state === 'succeeded')
@@ -24,6 +29,9 @@ export async function assertNoLiveDepositAdvance(
     .filter((payment) => /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(payment.transaction_id ?? ''))
     .map((payment) => payment.id);
   if (ids.length === 0) return;
+  if (options.includeRecognized) {
+    throw new VendixHttpException(ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001, message, { payment_ids: ids });
+  }
   const recognized = await prisma.service_deposits.findMany({
     where: { payment_id: { in: ids }, kind: 'applied' },
     select: { payment_id: true },

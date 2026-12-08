@@ -11,11 +11,14 @@ import { ProductsService } from '../../../products/services/products.service';
 import { ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { Booking } from '../../interfaces/reservation.interface';
 
 /** QUI-1190 — «Ir a la estación» from the booking detail when its station attention is open. */
 describe('BookingDetailModalComponent — Ir a la estación (QUI-1190)', () => {
   let navigate: jasmine.Spy;
+  let stationsVisible = true;
+  beforeEach(() => (stationsVisible = true));
 
   const booking = (extra: Partial<Booking> = {}): Booking =>
     ({
@@ -44,6 +47,7 @@ describe('BookingDetailModalComponent — Ir a la estación (QUI-1190)', () => {
         { provide: ProductsService, useValue: {} },
         { provide: ToastService, useValue: { success: () => undefined, error: () => undefined, warning: () => undefined } },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v), loadCurrency: () => Promise.resolve() } },
+        { provide: MenuFilterService, useValue: { canSeeKey: (key: string) => ({ allowed: key === 'orders_service_stations' && stationsVisible }) } },
         { provide: AuthFacade, useValue: { userPermissions: signal(permissions), userRoles: signal(roles) } },
       ],
     });
@@ -79,6 +83,22 @@ describe('BookingDetailModalComponent — Ir a la estación (QUI-1190)', () => {
   it('is hidden for a user who cannot enter the stations module', () => {
     const { c } = create(booking(), booking({ active_session_id: 412 }), ['store:orders:read']);
     expect(c.showStationAccess()).toBeFalse();
+  });
+
+  it('is hidden when panel_ui hides the stations module even with the permission', () => {
+    stationsVisible = false;
+    const { c } = create(booking(), booking({ active_session_id: 412 }));
+    expect(c.showStationAccess()).toBeFalse();
+  });
+
+  it('shows a non-actionable status instead of «Iniciar» when the session is open and the user cannot see the station', () => {
+    stationsVisible = false;
+    const { fixture } = create(booking({ status: 'confirmed' }), booking({ status: 'confirmed', active_session_id: 412 }), ['store:reservations:read'], [], true);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).not.toContain('Iniciar');
+    expect(el.textContent).not.toContain('Ir a la estación');
+    expect(el.querySelector('[data-testid="station-in-progress-note"]')?.textContent).toContain('En atención en la estación');
   });
 
   it('super admin always sees it', () => {

@@ -40,7 +40,7 @@ describe('QUI-1170 session-summary.util', () => {
           amount: 80000,
           state: 'succeeded',
           store_payment_method: { display_name: 'Transferencia' },
-          bank_account: { name: 'Cuenta caja', bank_name: 'Bancolombia', account_number: '0012345678' },
+          bank_account: { name: 'Cuenta caja', bank_name: 'Bancolombia', account_last4: '5678' },
         },
       ]);
       expect(lines).toEqual([{ id: 9, method: 'Transferencia', amount: 80000, bankAccount: 'Bancolombia · ****5678 · Cuenta caja', inFlight: false }]);

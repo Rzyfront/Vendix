@@ -1585,6 +1585,7 @@ export class OrdersService {
           payments: {
             select: {
               state: true,
+              transaction_id: true,
               store_payment_method: {
                 select: {
                   system_payment_method: {

@@ -70,7 +70,7 @@ import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util'
 // same array) so this guard can never drift from the read-side action list.
 const REFUNDABLE_STATES: ReadonlyArray<string> = REFUNDABLE_ORDER_STATES;
 const LIVE_ADVANCE_REFUND_MESSAGE =
-  'La orden tiene el anticipo de una reserva o de una atención sin reconocer: devuélvelo desde la reserva (Agenda) o desde la atención (Estaciones) para no devolverlo dos veces.';
+  'La orden tiene el anticipo de una reserva o de una atención: devuélvelo desde la reserva (Agenda) o desde la atención (Estaciones) para no devolverlo dos veces.';
 
 /** ADR-12 — prefix of the deterministic `refund_transaction_id` placeholders
  * that `recordCancellationPendingRefunds` stamps on cancellation refunds.
@@ -844,7 +844,7 @@ export class RefundFlowService {
 
     // QUI-1194: the deposit advance of a booking or an attention is returned from there (the deposit ledger still
     // holds it); refunding it as an order payment would return the money twice.
-    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? []);
+    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? [], { includeRecognized: true });
 
     // Release-853 (paso 7): el preview usa el MISMO techo que la creación
     // (`include_pending_states: true`) — un `max_refundable` calculado con
@@ -903,7 +903,7 @@ export class RefundFlowService {
 
     // QUI-1194: the deposit advance of a booking or an attention is returned from there (the deposit ledger still
     // holds it); refunding it as an order payment would return the money twice.
-    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? []);
+    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? [], { includeRecognized: true });
 
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.

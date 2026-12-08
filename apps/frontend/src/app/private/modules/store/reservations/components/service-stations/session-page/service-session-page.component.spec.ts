@@ -134,6 +134,15 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
       expect(api.addItem).toHaveBeenCalledTimes(2);
     });
 
+    it('a «closed» emitted by the programmatic close after a saved recharge does not undo the retry', () => {
+      api.addItem.and.returnValues(exhausted(), of({}));
+      const c = withDepositPanel();
+      c.addItem();
+      c.onDepositRecharged();
+      c.onRechargeClosed();
+      expect(api.addItem).toHaveBeenCalledTimes(2);
+    });
+
     it('forgets the item when the recharge dialog closes without a recharge', () => {
       api.addItem.and.returnValue(exhausted());
       const c = withDepositPanel();

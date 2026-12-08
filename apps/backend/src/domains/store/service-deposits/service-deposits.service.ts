@@ -29,10 +29,8 @@ import {
 
 type Tx = Prisma.TransactionClient;
 
-/** Payment of a consumable deposit registered on an order (`SVC-<session>-ADVANCE-n` / `RSV-<booking>-ADVANCE-n`). */
-export function isDepositAdvancePayment(transaction_id: string | null | undefined): boolean {
-  return !!transaction_id && /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(transaction_id);
-}
+import { isDepositAdvancePayment } from './deposit-advance-payment.util';
+export { isDepositAdvancePayment };
 
 /** `orderLineCartItemId` of order-line-bookings (cannot be imported here: import cycle). */
 const ORDER_LINE_BOOKING_ANCHOR = /^cart-\d+$/;
@@ -878,7 +876,7 @@ export class ServiceDepositsService {
   ): Promise<void> {
     if (input.store_payment_method_id == null || input.skip_bank_account_check) return;
     const found = await tx.store_payment_methods.findFirst({
-      where: { id: input.store_payment_method_id, store_id: input.store_id },
+      where: { id: input.store_payment_method_id, store_id: input.store_id, state: 'enabled' },
       select: { system_payment_method: { select: { type: true } } },
     });
     if (!found || found.system_payment_method?.type !== input.method) {
@@ -954,10 +952,38 @@ export class ServiceDepositsService {
     target: { booking_id?: number | null; session_id?: number | null },
     cents: number,
   ): Promise<Array<{ cents: number; store_payment_method_id: number | null; bank_account_id: number | null }>> {
-    const received = await tx.service_deposits.findMany({
-      where: this.targetWhere(store_id, target, { kind: 'received', status: 'completed', on_order: true }),
-      select: { id: true, amount: true, store_payment_method_id: true, bank_account_id: true },
+    const rows = await tx.service_deposits.findMany({
+      where: this.targetWhere(store_id, target, { kind: { in: ['received', 'refunded', 'released', 'applied'] }, status: 'completed', on_order: true }),
+      select: { id: true, kind: true, amount: true, store_payment_method_id: true, bank_account_id: true },
     });
+    // What already left (refunded, released, applied) is not free money: net it out of the received deposits. A
+    // refund first takes the deposits paid with the method it returned through (the refund row carries it), then
+    // the newest ones (the same order `detachInTx` takes payments off the order); release and applied take the newest.
+    const pools = rows
+      .filter((row) => row.kind === 'received')
+      .sort((a, b) => a.id - b.id)
+      .map((row) => ({ ...row, left: toCents(row.amount) }));
+    for (const out of rows.filter((row) => row.kind !== 'received').sort((a, b) => a.id - b.id)) {
+      let owed = toCents(out.amount);
+      const sameMethod = out.kind === 'refunded' && out.store_payment_method_id != null ? out.store_payment_method_id : null;
+      for (const pass of sameMethod != null ? [true, false] : [false]) {
+        for (const pool of [...pools].reverse()) {
+          if (owed <= 0) break;
+          if (pass && pool.store_payment_method_id !== sameMethod) continue;
+          const take = Math.min(pool.left, owed);
+          pool.left -= take;
+          owed -= take;
+        }
+      }
+    }
+    // Money already paying an order (live advances) is the oldest still held: the free part is the newest.
+    let onOrders = (await this.liveAdvancesInTx(tx, store_id, target)).reduce((sum, row) => sum + row.cents, 0);
+    for (const pool of pools) {
+      const take = Math.min(pool.left, onOrders);
+      pool.left -= take;
+      onOrders -= take;
+    }
+    const received = pools.filter((pool) => pool.left > 0).map((pool) => ({ ...pool, amount: centsToAmount(pool.left) }));
     const chunks: Array<{ cents: number; store_payment_method_id: number | null; bank_account_id: number | null }> = [];
     let left = cents;
     for (const row of [...received].sort((a, b) => b.id - a.id)) {

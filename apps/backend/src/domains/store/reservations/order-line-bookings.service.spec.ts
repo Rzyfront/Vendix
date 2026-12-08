@@ -330,6 +330,19 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
         expect(db.state.orders).toHaveLength(0);
       });
 
+      it('P2-2: fuera del POS (editor de órdenes, borradores) el mensaje manda a Reservas o Estaciones, no al POS', async () => {
+        const db = freeSetup();
+        const { service } = build();
+        const error = await db.$transaction(async (tx) => {
+          const order = await tx.orders.create({ data: { store_id: STORE } });
+          return service.createForOrder(tx, { storeId: STORE, orderId: order.id, customerId: 9, lines: [stationLine], paidNow: 'full' });
+        }).catch((e: any) => e);
+        expect(error).toMatchObject({ errorCode: 'STATION_BOOKING_023' });
+        expect(String(error.message)).toContain('agéndala desde Reservas o ábrela desde Estaciones');
+        expect(String(error.message)).toContain('$');
+        expect(String(error.message)).not.toContain('en el POS');
+      });
+
       it('S2.5: un anticipo por debajo del mínimo dice cuánto falta y no agenda', async () => {
         const db = freeSetup();
         const { service, reservationDeposits } = build();
