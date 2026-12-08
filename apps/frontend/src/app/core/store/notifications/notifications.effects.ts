@@ -29,6 +29,7 @@ import { StoreSettingsFacade } from '../store-settings/store-settings.facade';
 import { StaffScanApprovalService } from '../../../private/modules/store/restaurant-ops/tables/services/staff-scan-approval.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import * as SubscriptionActions from '../subscription/subscription.actions';
+import { isBellNotificationEvent } from './notification-bell-event';
 
 /**
  * Public single-purpose apps (booking, landing, store home, product and
@@ -223,16 +224,10 @@ export class NotificationsEffects {
                   return;
                 }
                 // El hub SSE por tienda es compartido: además de notificaciones
-                // del bell puede multiplexar eventos de otros dominios (p.ej.
-                // 'membership-access' del acceso ambiental de gym). Esos no son
-                // notificaciones — se ignoran para no ensuciar la campana.
-                // CP-853-fix (paso 3): los `order.*` son telemetría, no
-                // notificaciones (defensa en profundidad; el backend ya filtra).
-                if (
-                  !data?.id ||
-                  data.type === 'membership-access' ||
-                  (typeof data.type === 'string' && data.type.startsWith('order.'))
-                ) {
+                // del bell multiplexa eventos de otros dominios ('membership-access',
+                // la telemetría `order.*` y los ecos de mesa para el comensal).
+                // Esos no son notificaciones: no entran a la campana ni suenan.
+                if (!isBellNotificationEvent(data)) {
                   return;
                 }
                 const notification: AppNotification = {

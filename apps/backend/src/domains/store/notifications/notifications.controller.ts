@@ -26,6 +26,7 @@ import {
   PushUnsubscribeDto,
 } from './dto';
 import { SkipSubscriptionGate } from '../subscriptions/decorators/skip-subscription-gate.decorator';
+import { isStaffBellEvent } from './notification-bell-stream.filter';
 
 @Controller('store/notifications')
 export class NotificationsController {
@@ -244,14 +245,9 @@ export class NotificationsController {
     // /store/memberships/access/stream sí filtra su propio 'membership-access'.
     // CP-853-fix (paso 3): los eventos `order.*` son telemetría para el
     // stream de órdenes y los guests, no notificaciones de persona.
+    // QUI-1196: los ecos de mesa para el comensal tampoco entran a la campana.
     const events$ = merged.pipe(
-      filter((payload) => {
-        const type = (payload as { type?: string })?.type;
-        return (
-          type !== 'membership-access' &&
-          !(typeof type === 'string' && type.startsWith('order.'))
-        );
-      }),
+      filter((payload) => isStaffBellEvent(payload)),
       map(
         (payload) =>
           ({
