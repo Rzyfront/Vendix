@@ -25,7 +25,7 @@ describe('Cada plantilla de partida de correo: crear, editar, guardar, previsual
   let rows: Map<number, Record<string, unknown>>;
   let prisma: { email_templates: Record<string, jest.Mock>; template_assignments: { groupBy: jest.Mock } };
   let email: { sendEmail: jest.Mock };
-  let versions: { record: jest.Mock };
+  let versions: { record: jest.Mock; captureOriginal: jest.Mock };
   let service: EmailTemplateLibraryService;
 
   beforeEach(() => {
@@ -48,7 +48,10 @@ describe('Cada plantilla de partida de correo: crear, editar, guardar, previsual
       template_assignments: { groupBy: jest.fn().mockResolvedValue([]) },
     };
     email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
-    versions = { record: jest.fn().mockResolvedValue(undefined) };
+    versions = {
+      record: jest.fn().mockResolvedValue(undefined),
+      captureOriginal: jest.fn().mockResolvedValue(undefined),
+    };
     service = new EmailTemplateLibraryService(
       prisma as never,
       { signUrl: jest.fn(async (key: string) => key), getBucketName: jest.fn().mockReturnValue('bucket') } as never,

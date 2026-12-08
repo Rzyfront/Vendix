@@ -255,11 +255,13 @@ export class EmailTemplateLibraryService {
         : stripEmailPreheader(current.body_html);
     // QUI-1199 (E-C1, D11): only a content change is checked, so switching a
     // template on or off or renaming it never depends on its variables.
+    // D91: a restore writes back content that was already saved, so it skips it.
     if (
-      dto.subject !== undefined ||
-      dto.body_html !== undefined ||
-      dto.body_text !== undefined ||
-      dto.preheader !== undefined
+      !options.skipVariableValidation &&
+      (dto.subject !== undefined ||
+        dto.body_html !== undefined ||
+        dto.body_text !== undefined ||
+        dto.preheader !== undefined)
     ) {
       this.assertVariables(
         subject,
@@ -284,6 +286,8 @@ export class EmailTemplateLibraryService {
           )
         : undefined;
 
+    // H18: the original is stored BEFORE the first overwrite.
+    await this.versions.captureOriginal('email', String(current.id), emailTemplateSnapshot(current));
     const row = await this.prisma.email_templates.update({
       where: { id: current.id },
       data: {
@@ -366,23 +370,27 @@ export class EmailTemplateLibraryService {
     const html = await this.signImageKeys(
       withEmailPreheader(this.normalizeHtml(dto.body_html), preheader),
     );
-    const { data, found } = await this.dataFor(dto.customer_id);
+    const { data, found, orderFound } = await this.dataFor(dto.customer_id, dto.order_id);
     return {
       ...renderEmailTemplate({ subject: dto.subject, body_html: html }, data),
       preheader: preheader ? renderEmailTemplateText(preheader, data) : '',
       customer_found: found,
+      order_found: orderFound,
     };
   }
 
   /**
    * Sends the SAVED template to the e-mail of the current user, rendered with
-   * the data of `customerId` (or sample data), subject prefixed «[Prueba] ».
+   * the data of `customerId` and/or `orderId` (or sample data), subject
+   * prefixed «[Prueba] ».
    */
-  async testSend(id: number, customerId?: number) {
+  async testSend(id: number, customerId?: number, orderId?: number) {
     const row = await this.getOwned(id);
     if (!row.is_active) {
       throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_INACTIVE);
     }
+    // 404 before the hourly quota is spent.
+    if (orderId) await this.tokens.assertOrderOfStore(this.storeId(), orderId);
     const context = RequestContextService.getContext();
     const userId = context?.user_id;
     const user = userId
@@ -397,7 +405,7 @@ export class EmailTemplateLibraryService {
     }
     this.consumeTestQuota(userId as number);
 
-    const { data } = await this.dataFor(customerId);
+    const { data } = await this.dataFor(customerId, orderId);
     const published = this.assets.publishImageKeys(
       row.body_html,
       this.ownKeyPattern(),
@@ -418,17 +426,28 @@ export class EmailTemplateLibraryService {
     return { sent_to: to };
   }
 
-  private async dataFor(customerId?: number) {
-    if (!customerId) {
-      return { data: buildSampleEmailTemplateData(), found: false };
+  /**
+   * Sample data, or the real customer and/or order (D93): the order brings
+   * its items and its customer; an explicit customer wins for the customer
+   * (the resolver reads `customer_id` first). An order of another store is a
+   * 404, never an empty group.
+   */
+  private async dataFor(customerId?: number, orderId?: number) {
+    if (!customerId && !orderId) {
+      return { data: buildSampleEmailTemplateData(), found: false, orderFound: false };
     }
-    const real = await this.tokens.resolve(this.storeId(), {
+    const storeId = this.storeId();
+    if (orderId) await this.tokens.assertOrderOfStore(storeId, orderId);
+    const real = await this.tokens.resolve(storeId, {
       customer_id: customerId,
+      order_id: orderId,
     });
-    const customer = (real.customer ?? {}) as Record<string, unknown>;
+    const filled = (group: unknown) =>
+      !!group && typeof group === 'object' && Object.keys(group).length > 0;
     return {
       data: mergeOverSample(real as Record<string, unknown>),
-      found: Object.keys(customer).length > 0,
+      found: filled(real.customer),
+      orderFound: filled(real.order),
     };
   }
 

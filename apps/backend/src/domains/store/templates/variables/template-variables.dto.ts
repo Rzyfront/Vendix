@@ -4,10 +4,12 @@ import {
   IsArray,
   IsEnum,
   IsIn,
+  IsInt,
   IsObject,
   IsOptional,
   IsString,
   MaxLength,
+  Min,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -76,4 +78,26 @@ export class ValidateTemplateVariablesDto extends QueryTemplateVariablesDto {
   @ValidateNested({ each: true })
   @Type(() => TemplateBindingDto)
   bindings?: TemplateBindingDto[];
+}
+
+/**
+ * QUI-1199 (D93) · What fills the previews of the email and WhatsApp editors:
+ * a customer and/or an order of the store (the order brings its items and its
+ * customer; an explicit customer wins). Without both, the catalog examples.
+ */
+export class SampleTemplateVariablesDto {
+  @IsIn(['whatsapp', 'email'], { message: 'El canal debe ser whatsapp o email.' })
+  channel: 'whatsapp' | 'email';
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'El cliente debe ser un número entero.' })
+  @Min(1)
+  customer_id?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'La orden debe ser un número entero.' })
+  @Min(1)
+  order_id?: number;
 }

@@ -40,11 +40,11 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
   };
   let s3: { signUrl: jest.Mock; getBucketName: jest.Mock };
   let service: EmailTemplateLibraryService;
-  let tokens: { resolve: jest.Mock };
+  let tokens: { resolve: jest.Mock; assertOrderOfStore: jest.Mock };
   let assets: { publishImageKeys: jest.Mock };
   let email: { sendEmail: jest.Mock };
   let globalPrisma: { users: { findFirst: jest.Mock } };
-  let versions: { record: jest.Mock };
+  let versions: { record: jest.Mock; captureOriginal: jest.Mock };
   let usage: { emailUses: jest.Mock; assertNotInUse: jest.Mock };
 
   beforeEach(() => {
@@ -62,13 +62,19 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       signUrl: jest.fn(async (key: string) => `https://signed/${key}`),
       getBucketName: jest.fn().mockReturnValue('vendix-bucket'),
     };
-    tokens = { resolve: jest.fn().mockResolvedValue({}) };
+    tokens = {
+      resolve: jest.fn().mockResolvedValue({}),
+      assertOrderOfStore: jest.fn().mockResolvedValue(undefined),
+    };
     assets = { publishImageKeys: jest.fn((html: string) => html) };
     email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
     globalPrisma = {
       users: { findFirst: jest.fn().mockResolvedValue({ email: 'yo@tienda.co' }) },
     };
-    versions = { record: jest.fn().mockResolvedValue(undefined) };
+    versions = {
+      record: jest.fn().mockResolvedValue(undefined),
+      captureOriginal: jest.fn().mockResolvedValue(undefined),
+    };
     usage = {
       emailUses: jest.fn().mockResolvedValue(new Map()),
       assertNotInUse: jest.fn(),
@@ -148,6 +154,29 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       prisma.email_templates.findFirst.mockResolvedValue(makeRow({ body_html: '<p>{{customer_name}}</p>' }));
       await service.update(7, { is_active: false, name: 'Otra' });
       expect(prisma.email_templates.update).toHaveBeenCalled();
+    });
+
+    it('D91 · restaurar escribe de vuelta una variable fuera del catálogo; editar la sigue rechazando', async () => {
+      const saved = { body_html: '<p>{{order.order_number}}</p>', subject: 'Pedido {{order.order_number}}' };
+      await expect(service.update(7, saved)).rejects.toMatchObject({ errorCode: 'TEMPLATE_VARIABLE_INVALID_001' });
+      expect(prisma.email_templates.update).not.toHaveBeenCalled();
+
+      await service.update(7, saved, { source: 'restore', skipVariableValidation: true });
+      expect(prisma.email_templates.update).toHaveBeenCalledTimes(1);
+      expect(prisma.email_templates.update.mock.calls[0][0].data.body_html).toContain('{{order.order_number}}');
+    });
+
+    it('H18 · la «Original» se guarda antes de pisar el contenido, y si no se puede el guardado no ocurre', async () => {
+      await service.update(7, { subject: 'Nuevo asunto' });
+      expect(versions.captureOriginal).toHaveBeenCalledWith('email', '7', expect.objectContaining({ subject: expect.any(String) }));
+      expect(versions.captureOriginal.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.email_templates.update.mock.invocationCallOrder[0],
+      );
+
+      prisma.email_templates.update.mockClear();
+      versions.captureOriginal.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.update(7, { subject: 'Otro' })).rejects.toThrow('db down');
+      expect(prisma.email_templates.update).not.toHaveBeenCalled();
     });
 
     it('acepta variables del catálogo con texto alternativo', async () => {
@@ -423,6 +452,44 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       expect(result.customer_found).toBe(true);
     });
 
+    it('D93 · a real order fills the order, its items and its customer; an explicit customer wins', async () => {
+      tokens.resolve.mockResolvedValue({
+        customer: { first_name: 'Laura' },
+        order: { number: 'ORD-77', items_summary: '2 × Taza' },
+      });
+      const result = await service.preview({
+        subject: 'Pedido {{order.number}} de {{customer.first_name}}',
+        body_html: '<p>{{order.items_summary}}</p>',
+        order_id: 77,
+      });
+      expect(tokens.assertOrderOfStore).toHaveBeenCalledWith(2, 77);
+      expect(tokens.resolve).toHaveBeenCalledWith(2, { order_id: 77 });
+      expect(result.subject).toBe('Pedido ORD-77 de Laura');
+      expect(result.body_html).toContain('2 × Taza');
+      expect(result).toMatchObject({ order_found: true, customer_found: true });
+
+      await service.preview({ subject: 's', body_html: '<p>x</p>', order_id: 77, customer_id: 31 });
+      // The resolver reads customer_id first, so the chosen customer wins over the order's.
+      expect(tokens.resolve).toHaveBeenLastCalledWith(2, { order_id: 77, customer_id: 31 });
+    });
+
+    it('D93 · an order of another store answers 404 and renders nothing', async () => {
+      tokens.assertOrderOfStore.mockRejectedValue(
+        Object.assign(new Error('Order not found'), { errorCode: 'ORD_FIND_001' }),
+      );
+      await expect(
+        service.preview({ subject: 's', body_html: '<p>x</p>', order_id: 999 }),
+      ).rejects.toMatchObject({ errorCode: 'ORD_FIND_001' });
+      expect(tokens.resolve).not.toHaveBeenCalled();
+    });
+
+    it('without customer or order it renders sample data and reports neither found', async () => {
+      const result = await service.preview({ subject: 'Hola {{customer.first_name}}', body_html: '<p>x</p>' });
+      expect(result).toMatchObject({ subject: 'Hola María', customer_found: false, order_found: false });
+      expect(tokens.assertOrderOfStore).not.toHaveBeenCalled();
+      expect(tokens.resolve).not.toHaveBeenCalled();
+    });
+
     it('falls back to sample data when the customer is not of the store', async () => {
       tokens.resolve.mockResolvedValue({ store: { name: 'Mi tienda' } });
       const result = await service.preview({
@@ -448,6 +515,22 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       expect(subject).toBe('[Prueba] Hola Laura');
       expect(html).toContain('NAVIDAD20');
       expect(result).toEqual({ sent_to: 'yo@tienda.co' });
+    });
+
+    it('D93 · sends with the data of a real order; a foreign order is a 404 that does not spend the quota', async () => {
+      tokens.resolve.mockResolvedValue({ order: { number: 'ORD-77' } });
+      await service.testSend(7, undefined, 77);
+      expect(tokens.assertOrderOfStore).toHaveBeenCalledWith(2, 77);
+      expect(tokens.resolve).toHaveBeenCalledWith(2, { order_id: 77 });
+
+      tokens.assertOrderOfStore.mockRejectedValue(
+        Object.assign(new Error('Order not found'), { errorCode: 'ORD_FIND_001' }),
+      );
+      email.sendEmail.mockClear();
+      for (let i = 0; i < 12; i++) {
+        await expect(service.testSend(7, undefined, 999)).rejects.toMatchObject({ errorCode: 'ORD_FIND_001' });
+      }
+      expect(email.sendEmail).not.toHaveBeenCalled();
     });
 
     it('uses sample data when no customer is chosen', async () => {

@@ -315,6 +315,19 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
     expect(money(closed.balance_due)).toMatch(/0/);
   });
 
+  it('D93 · assertOrderOfStore: an order of the store passes, any other is a 404 ORD_FIND_001', async () => {
+    const found = build({ orders: { findFirst: jest.fn().mockResolvedValue({ id: 8 }) } });
+    await expect(found.resolver.assertOrderOfStore(3, 8)).resolves.toBeUndefined();
+    expect(found.prisma.orders.findFirst).toHaveBeenCalledWith({
+      where: { id: 8, store_id: 3 },
+      select: { id: true },
+    });
+    const foreign = build();
+    await expect(foreign.resolver.assertOrderOfStore(3, 99)).rejects.toMatchObject({
+      errorCode: 'ORD_FIND_001',
+    });
+  });
+
   it('order without schedule, payments or shipping: the new tokens are empty strings', async () => {
     const { resolver } = build({
       orders: {

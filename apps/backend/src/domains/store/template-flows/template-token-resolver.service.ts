@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { EmailBrandingService } from '../../../email/services/email-branding.service';
 import { EmailTemplateData } from '../../../email/services/email-template-variables';
@@ -69,6 +70,19 @@ export class TemplateTokenResolver {
     private readonly branding: EmailBrandingService,
     private readonly assets: EmailAssetUrlService,
   ) {}
+
+  /**
+   * 404 `ORD_FIND_001` unless the order belongs to the store. `resolve` alone
+   * leaves an unknown order's group empty (the dispatch fallbacks rely on it);
+   * the editors' real-data pickers must tell the person instead.
+   */
+  async assertOrderOfStore(storeId: number, orderId: number): Promise<void> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { id: true },
+    });
+    if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+  }
 
   async resolve(storeId: number, refs: TemplateContextRefs = {}): Promise<EmailTemplateData> {
     const store = await this.storeGroup(storeId);

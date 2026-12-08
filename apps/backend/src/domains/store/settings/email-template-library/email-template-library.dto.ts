@@ -113,6 +113,16 @@ export class PreviewEmailTemplateDto {
   @IsInt()
   @Min(1)
   customer_id?: number;
+
+  /**
+   * QUI-1199 (D93) · Real order of the store: its data, its items and its
+   * customer fill the tokens. A `customer_id` wins for the customer.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  order_id?: number;
 }
 
 export class TestSendEmailTemplateDto {
@@ -121,6 +131,13 @@ export class TestSendEmailTemplateDto {
   @IsInt()
   @Min(1)
   customer_id?: number;
+
+  /** Same as in the preview: a real order of the store (D93). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  order_id?: number;
 }
 
 export class QueryEmailTemplatesDto {
