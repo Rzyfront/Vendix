@@ -21,8 +21,42 @@ import type { OutboundEmailOrigin } from '../interfaces/email.interface';
  */
 
 const SRC = join(__dirname, '..', '..');
-const SEND_CALL =
-  /\.(sendEmail|sendEmailWithAttachments|sendVerificationEmail|sendPasswordResetEmail|sendWelcomeEmail|sendOnboardingEmail|sendInvitationEmail)\(/g;
+/**
+ * Public methods of `EmailService` that send an email. r9 H15: the list is
+ * checked against the class itself (see «every public method of
+ * EmailService is a known send or a known non-send»), so a new public method
+ * cannot escape this audit.
+ */
+const SEND_METHODS = [
+  'sendEmail',
+  'sendEmailWithAttachments',
+  'sendVerificationEmail',
+  'sendPasswordResetEmail',
+  'sendWelcomeEmail',
+  'sendOnboardingEmail',
+  'sendInvitationEmail',
+] as const;
+/** Public methods of `EmailService` that never send (configuration and diagnostics). */
+const NON_SEND_METHODS = [
+  'onModuleInit',
+  'switchProvider',
+  'getConfig',
+  'getProviderName',
+  'isConfigured',
+  'testConnection',
+] as const;
+const SEND_CALL = new RegExp(`\\.(${SEND_METHODS.join('|')})\\(`, 'g');
+
+/** Public members of a class source (2-space indentation, not private/protected). */
+function publicMethods(source: string): string[] {
+  return [
+    ...source.matchAll(/^ {2}(?:public\s+)?(?:async\s+)?([A-Za-z_]\w*)\s*(?:<[^>]*>)?\(/gm),
+  ]
+    .map((match) => match[1])
+    .filter((name) => name !== 'constructor' && !STATEMENT_KEYWORDS.has(name));
+}
+/** Statements of top-level helpers (2-space bodies) that look like calls. */
+const STATEMENT_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'function']);
 const CONTEXT_MARK = /outbound_?log|OutboundEmailContext\.run/i;
 /**
  * r5 H12: a REGISTERED call must hand a context, not a literal nothing. The
@@ -121,8 +155,15 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   // (`registerCustomer` only sends the store-branded welcome, pinned below) and
   // only the owner registration page (`/auth/verify-email`) offers the resend:
   // this is the Vendix-branded account email, not a store email.
-  { file: 'domains/auth/auth.service.ts', member: 'sendEmailVerification', calls: 2, reason: 'Verificación y bienvenida de la cuenta Vendix (también vía resendEmailVerification)' },
-  { file: 'domains/organization/users/users.service.ts', member: 'create', calls: 1, reason: 'Verificación de usuario del personal' },
+  // r9 H16 (plan D132): `resendEmailVerification` is public and resolves any
+  // user, so a customer account may also receive it. It is still the Vendix
+  // account email (Vendix brand, no store context), not one the store sent:
+  // it stays out of the store inbox like the rest of the account emails.
+  { file: 'domains/auth/auth.service.ts', member: 'sendEmailVerification', calls: 2, reason: 'Verificación y bienvenida de la cuenta Vendix (también vía resendEmailVerification, que puede llegar a una cuenta cliente): correo de cuenta Vendix, no de la tienda (D132)' },
+  // r9 H16 (D132): an organization admin may create a user with the
+  // `customer` role here; the email verifies that Vendix account, it is not
+  // a message of the store to its customer.
+  { file: 'domains/organization/users/users.service.ts', member: 'create', calls: 1, reason: 'Verificación de la cuenta Vendix del usuario creado desde la organización (personal o rol customer): correo de cuenta Vendix, no de la tienda (D132)' },
   { file: 'domains/organization/users/users.service.ts', member: 'invite', calls: 1, reason: 'Invitación de usuario del personal' },
   { file: 'domains/organization/onboarding/onboarding-wizard.service.ts', member: 'resendVerificationEmail', calls: 1, reason: 'Onboarding: Vendix a la tienda' },
   { file: 'domains/organization/settings/fiscal-scope-events.listener.ts', member: 'handleFiscalScopeChanged', calls: 1, reason: 'Aviso a administradores de la organización' },
@@ -408,6 +449,16 @@ describe('Email send sites audit (QUI-1198)', () => {
     expect(enclosingMember(source.split('\n'), 2)).toBe('notify');
   });
 
+  it('r9 H15: every public method of EmailService is a known send or a known non-send', () => {
+    const source = readFileSync(join(SRC, 'email', 'email.service.ts'), 'utf8');
+    const methods = publicMethods(source);
+    const known = new Set<string>([...SEND_METHODS, ...NON_SEND_METHODS]);
+    expect(methods.filter((name) => !known.has(name))).toEqual([]);
+    // And the lists name real methods (no stale entries).
+    expect([...known].filter((name) => !methods.includes(name))).toEqual([]);
+    expect(publicMethods('  async sendSms(a) {}\n  private x() {}\n  public y() {}\n  if (z) {}')).toEqual(['sendSms', 'y']);
+  });
+
   it('finds the send calls of the backend (sanity)', () => {
     expect(calls.length).toBeGreaterThanOrEqual(60);
   });
@@ -582,6 +633,37 @@ describe('Email send sites audit (QUI-1198)', () => {
     expect('  await dispatcher.dispatch(x);'.match(pattern)).toHaveLength(1);
     expect('  await this.dispatcher?.dispatch(x);'.match(pattern)).toHaveLength(1);
     expect('  await other.dispatcher.dispatch(x);'.match(pattern)).toBeNull();
+  });
+
+  describe('r9 H15 · callers of the internal email wrappers', () => {
+    // `NotificationEmailService.send` and `WorkflowEmailService.send` are
+    // EXCLUDED sends (staff notices); their recipient comes from the caller.
+    // Each caller is pinned here with who receives it, so a new caller that
+    // mails a customer through them fails until it is classified.
+    // `PqrEmailService` has no callers: it only listens to `pqr.*` events.
+    const WRAPPER_CALLERS: Array<Site & { calls: number; type: string; recipient: string }> = [
+      { file: 'domains/store/notifications/notification-deliveries.job.ts', member: 'deliver', calls: 1, type: 'NotificationEmailService', recipient: 'usuario del personal (row.user_id)' },
+      { file: 'domains/store/notifications/my-notifications.service.ts', member: '*', calls: 1, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba de avisos)' },
+      { file: 'domains/store/workflows/engine/workflow-outbox.dispatcher.ts', member: '*', calls: 1, type: 'WorkflowEmailService', recipient: 'usuarios del personal de la etapa' },
+    ];
+    const found = [
+      ...findFieldCalls('NotificationEmailService', 'send', ['domains/store/notifications/notification-email.service.ts']),
+      ...findFieldCalls('WorkflowEmailService', 'send', ['domains/store/workflows/engine/workflow-email.service.ts']),
+    ];
+
+    it('every caller is classified with its recipient and still exists with its exact number of calls', () => {
+      const unclassified = found
+        .filter((call) => !WRAPPER_CALLERS.some((site) => same(call, site)))
+        .map((call) => `${call.file}:${call.line} (${call.member})`);
+      expect(unclassified).toEqual([]);
+      const stale = WRAPPER_CALLERS.map((site) => ({
+        site,
+        n: found.filter((call) => same(call, site)).length,
+      }))
+        .filter(({ site, n }) => n !== site.calls)
+        .map(({ site, n }) => `${site.file} ${site.member}: expected ${site.calls}, found ${n}`);
+      expect(stale).toEqual([]);
+    });
   });
 
   describe('MessagingService callers (r5 H12)', () => {
