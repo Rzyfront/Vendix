@@ -47,6 +47,11 @@ export function fakeSeedClient(initial: { organizations?: Row[] } = {}) {
               (r.store_id ?? null) === where.store_id),
         ) ?? null,
       ),
+      findMany: jest.fn(async ({ where }: Row = {}) =>
+        roles
+          .filter((r) => where?.name?.not === undefined || r.name !== where.name.not)
+          .map((r) => ({ id: r.id, name: r.name })),
+      ),
       create: jest.fn(async ({ data }: Row) => {
         const row = { ...data, id: nextRoleId++ };
         roles.push(row);
@@ -64,6 +69,11 @@ export function fakeSeedClient(initial: { organizations?: Row[] } = {}) {
         }
         return { count };
       }),
+      findMany: jest.fn(async ({ where }: Row) =>
+        [...(grants.get(where.role_id) ?? [])].map((permission_id) => ({
+          permissions: { name: permissions.find((p) => p.id === permission_id)?.name as string },
+        })),
+      ),
       deleteMany: jest.fn(async () => ({ count: 0 })),
     },
   };

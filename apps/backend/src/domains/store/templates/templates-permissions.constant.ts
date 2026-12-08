@@ -5,9 +5,12 @@
  * channel screens (print formats, email library, WhatsApp templates) keeps
  * accepting its old permission OR the new one, so nobody loses access. The
  * new permissions open the three channels, so the migration
- * `20270303090000_templates_unified` and the seed derive them only for roles
- * that already held the old equivalent of ALL THREE channels (D90); any other
- * role keeps reaching its own channel through the old permission.
+ * `20270303090000_templates_unified` derives them only for roles that already
+ * held the old equivalent of ALL THREE channels (D90). The seed assigns its
+ * roles explicit lists and, when it runs again, only ADDS what
+ * `templatesPermissionsImpliedBy` derives for the permissions the role holds
+ * (it never revokes what the migration granted); any other role keeps
+ * reaching its own channel through the old permission.
  */
 export const TEMPLATES_PERMISSIONS = {
   READ: 'store:templates:read',
@@ -28,10 +31,24 @@ export const LEGACY_TEMPLATES_READ_PERMISSIONS = [
   'store:social_sales:read',
 ] as const;
 
+/**
+ * H7 · Other old permissions that already opened the screen of one channel
+ * (print formats API accepted `invoicing:read`, WhatsApp templates accepted
+ * `store:crm_campaigns:send`). They open that channel for READING only, never
+ * manage, and the migration does not derive the new permissions from them.
+ */
+export const LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS = {
+  print: ['invoicing:read'],
+  email: [],
+  whatsapp: ['store:crm_campaigns:send'],
+} as const;
+
 /** Read access to the module: the new permission or any old read one. */
 export const TEMPLATES_READ_ANY_OF = [
   TEMPLATES_PERMISSIONS.READ,
   ...LEGACY_TEMPLATES_READ_PERMISSIONS,
+  ...LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS.print,
+  ...LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS.whatsapp,
 ] as const;
 
 /** Old read-level permissions of each channel (managing a channel also reads it). */
@@ -82,9 +99,12 @@ const CHANNEL_LEGACY_PERMISSIONS: Record<
   'print' | 'email' | 'whatsapp',
   { read: readonly string[]; manage: readonly string[] }
 > = {
-  print: { read: ['store:settings:read'], manage: ['store:settings:update'] },
+  print: { read: ['store:settings:read', ...LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS.print], manage: ['store:settings:update'] },
   email: { read: ['store:email_templates:read'], manage: ['store:email_templates:write'] },
-  whatsapp: { read: ['store:social_sales:read'], manage: ['store:social_sales:manage'] },
+  whatsapp: {
+    read: ['store:social_sales:read', ...LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS.whatsapp],
+    manage: ['store:social_sales:manage'],
+  },
 };
 
 /** Whether `held` permissions open `channel` for reading or managing. */

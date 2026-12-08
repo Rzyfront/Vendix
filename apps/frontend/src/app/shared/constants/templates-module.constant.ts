@@ -47,12 +47,14 @@ export const TEMPLATES_LEGACY_PANEL_PATHS: Readonly<
 
 /**
  * Read permission of each tab (D3, D42): the module permission or the old one
- * of the channel, the same pair its API accepts.
+ * of the channel, the same pair its API accepts. H7: the old print API also
+ * accepted `invoicing:read` and the WhatsApp one `store:crm_campaigns:send`, so
+ * those open the tab for reading too (never for managing).
  */
 export const TEMPLATES_READ_PERMISSIONS: Readonly<Record<TemplatesChannel, readonly string[]>> = {
-  print: ['store:templates:read', 'store:settings:read'],
+  print: ['store:templates:read', 'store:settings:read', 'invoicing:read'],
   email: ['store:templates:read', 'store:email_templates:read'],
-  whatsapp: ['store:templates:read', 'store:social_sales:read'],
+  whatsapp: ['store:templates:read', 'store:social_sales:read', 'store:crm_campaigns:send'],
 };
 
 /** Write permission of each channel (D3, D42). */

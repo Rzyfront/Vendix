@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { seedPermissionsAndRoles } from '../../../../prisma/seeds/permissions-roles.seed';
 import { fakeSeedClient } from '../../../testing/fake-seed-client';
 import {
+  canAccessTemplatesChannel,
   LEGACY_TEMPLATES_MANAGE_PERMISSIONS,
   LEGACY_TEMPLATES_READ_PERMISSIONS,
   TEMPLATES_PERMISSIONS,
@@ -82,7 +83,22 @@ describe('QUI-1199 · templatesPermissionsImpliedBy (D90)', () => {
       'store:settings:read',
       'store:email_templates:read',
       'store:social_sales:read',
+      'invoicing:read',
+      'store:crm_campaigns:send',
     ]);
+  });
+
+  it('H7: invoicing:read opens print and crm_campaigns:send opens WhatsApp, for reading only', () => {
+    expect(canAccessTemplatesChannel(['invoicing:read'], 'print', 'read')).toBe(true);
+    expect(canAccessTemplatesChannel(['invoicing:read'], 'print', 'manage')).toBe(false);
+    expect(canAccessTemplatesChannel(['invoicing:read'], 'email', 'read')).toBe(false);
+    expect(canAccessTemplatesChannel(['store:crm_campaigns:send'], 'whatsapp', 'read')).toBe(true);
+    expect(canAccessTemplatesChannel(['store:crm_campaigns:send'], 'whatsapp', 'manage')).toBe(false);
+    expect(canAccessTemplatesChannel(['store:crm_campaigns:send'], 'print', 'read')).toBe(false);
+  });
+
+  it('H7: those extra read permissions never derive the module permissions', () => {
+    expect(templatesPermissionsImpliedBy(['invoicing:read', 'store:crm_campaigns:send'])).toEqual([]);
   });
 });
 
@@ -212,5 +228,23 @@ describe('seed · permisos de Plantillas', () => {
     expect(templatesOf('cashier')).toEqual([]);
     expect(templatesOf('waiter')).toEqual([]);
     expect(templatesOf('customer')).toEqual([]);
+  });
+
+  it('H26: running the seed again only adds what the held permissions imply and never revokes', async () => {
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as never);
+    const roleId = fake.roles.find((r) => r.name === 'cashier')!.id;
+    const idOf = (name: string) => fake.permissions.find((p) => p.name === name)!.id;
+    // A role that gained the old read permission of every channel after the first run.
+    for (const name of ['store:settings:read', 'store:email_templates:read', 'store:social_sales:read']) {
+      fake.grants.get(roleId)!.add(idOf(name));
+    }
+    const before = new Set(fake.grants.get(roleId));
+    await seedPermissionsAndRoles(fake.client as never);
+    const after = fake.grants.get(roleId)!;
+    expect(fake.permissionNamesOf('cashier').filter((n) => n.startsWith('store:templates:'))).toEqual([
+      'store:templates:read',
+    ]);
+    for (const id of before) expect(after.has(id)).toBe(true);
   });
 });
