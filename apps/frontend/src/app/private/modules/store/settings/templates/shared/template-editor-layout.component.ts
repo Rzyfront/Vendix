@@ -179,7 +179,7 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
 
           <div class="grid grid-cols-1 items-start gap-3 md:gap-4" [class]="gridClass()">
             <section [class]="mainClass()" aria-label="Edición" data-testid="template-editor-main">
-              @if (variableIssues().length; as count) {
+              @if (blockingIssues().length; as count) {
                 <div
                   class="mb-3 flex flex-wrap items-start gap-2 rounded-xl border border-error/25 bg-error/5 px-3 py-2 text-sm text-text-primary"
                   role="alert"
@@ -192,7 +192,7 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
                       Corrígelas para poder guardar.
                     </p>
                     <ul class="mt-1 flex flex-wrap gap-1" aria-label="Variables que no existen">
-                      @for (key of issueKeys(); track key) {
+                      @for (key of blockingKeys(); track key) {
                         <li class="rounded-md bg-surface px-1.5 py-0.5 font-mono text-xs text-error">{{ key }}</li>
                       }
                     </ul>
@@ -202,7 +202,38 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
                       size="sm"
                       variant="outline"
                       data-testid="template-editor-variable-issues-open"
-                      (clicked)="sidePanel.set(variablesPanelId())"
+                      (clicked)="requestSidePanel(variablesPanelId())"
+                    >
+                      <app-icon slot="icon" name="tags" [size]="14" />
+                      Ver variables
+                    </app-button>
+                  }
+                </div>
+              }
+              @if (legacyIssues().length; as count) {
+                <div
+                  class="mb-3 flex flex-wrap items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-text-primary"
+                  role="status"
+                  data-testid="template-editor-variable-legacy"
+                >
+                  <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" />
+                  <div class="min-w-0 flex-1">
+                    <p class="font-medium">
+                      {{ count === 1 ? 'Hay 1 variable heredada que ya no existe.' : 'Hay ' + count + ' variables heredadas que ya no existen.' }}
+                      No impiden guardar; corrígelas cuando puedas.
+                    </p>
+                    <ul class="mt-1 flex flex-wrap gap-1" aria-label="Variables heredadas que ya no existen">
+                      @for (key of legacyKeys(); track key) {
+                        <li class="rounded-md bg-surface px-1.5 py-0.5 font-mono text-xs text-text-secondary">{{ key }}</li>
+                      }
+                    </ul>
+                  </div>
+                  @if (hasVariablesPanel()) {
+                    <app-button
+                      size="sm"
+                      variant="outline"
+                      data-testid="template-editor-variable-legacy-open"
+                      (clicked)="requestSidePanel(variablesPanelId())"
                     >
                       <app-icon slot="icon" name="tags" [size]="14" />
                       Ver variables
@@ -235,7 +266,7 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
                     variant="ghost"
                     [ariaLabel]="'Cerrar ' + (activeSidePanel()?.label ?? 'panel')"
                     data-testid="template-editor-side-close"
-                    (clicked)="sidePanel.set(null)"
+                    (clicked)="requestSidePanel(null)"
                   >
                     <app-icon slot="icon" name="x" [size]="14" />
                   </app-button>
@@ -284,8 +315,14 @@ export class TemplateEditorLayoutComponent {
   /** True while Vex has a proposal waiting for Aplicar / Descartar: Guardar waits (r4 H2). */
   readonly vexProposalPending = input(false);
 
-  /** Open side panel id, or null. */
-  readonly sidePanel = model<string | null>(null);
+  /**
+   * Open side panel id, or null. Controlled by the page (r5 H7): the layout
+   * never writes it, it asks through `sidePanelChange` and the page decides
+   * (a paywalled «Diseñar con Vex» stays closed instead of leaving an empty
+   * panel behind the plan notice).
+   */
+  readonly sidePanel = input<string | null>(null);
+  readonly sidePanelChange = output<string | null>();
   readonly mobileView = model<TemplateEditorMobileView>('edit');
 
   readonly save = output<void>();
@@ -332,15 +369,19 @@ export class TemplateEditorLayoutComponent {
       if (!this.vexProposalPending()) return;
       untracked(() => {
         if (!isPhoneWidth()) return;
-        this.sidePanel.set(null);
+        this.requestSidePanel(null);
         this.mobileView.set('preview');
       });
     });
   }
 
-  protected readonly issueKeys = computed(() => [
-    ...new Set(this.variableIssues().map((issue) => issue.key)),
-  ]);
+  /** New invalid variables: they block Guardar (red alert). */
+  protected readonly blockingIssues = computed(() => this.variableIssues().filter((issue) => !issue.legacy));
+  protected readonly blockingKeys = computed(() => uniqueKeys(this.blockingIssues()));
+
+  /** Variables the saved template already had: they never block (r5 H10), so they get a calm note. */
+  protected readonly legacyIssues = computed(() => this.variableIssues().filter((issue) => issue.legacy));
+  protected readonly legacyKeys = computed(() => uniqueKeys(this.legacyIssues()));
 
   protected readonly hasVariablesPanel = computed(() =>
     this.sidePanels().some((panel) => panel.id === this.variablesPanelId()),
@@ -399,7 +440,7 @@ export class TemplateEditorLayoutComponent {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      this.sidePanel.set(null);
+      this.requestSidePanel(null);
       return;
     }
     if (event.key !== 'Tab') return;
@@ -443,13 +484,22 @@ export class TemplateEditorLayoutComponent {
   }
 
   protected showMobile(view: TemplateEditorMobileView): void {
-    this.sidePanel.set(null);
+    this.requestSidePanel(null);
     this.mobileView.set(view);
   }
 
   protected toggleSidePanel(id: string): void {
-    this.sidePanel.set(this.sidePanel() === id ? null : id);
+    this.requestSidePanel(this.sidePanel() === id ? null : id);
   }
+
+  /** Asks the page to open (or close, with null) a side panel; the page owns the state. */
+  protected requestSidePanel(id: string | null): void {
+    if (id !== this.sidePanel()) this.sidePanelChange.emit(id);
+  }
+}
+
+function uniqueKeys(issues: readonly TemplateVariableIssue[]): string[] {
+  return [...new Set(issues.map((issue) => issue.key))];
 }
 
 /** Below the `lg` breakpoint the editor shows one pane at a time. */

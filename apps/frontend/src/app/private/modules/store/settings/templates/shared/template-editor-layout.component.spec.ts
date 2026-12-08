@@ -24,7 +24,8 @@ import {
       [actions]="[{ id: 'test-print', label: 'Prueba de impresión', variant: 'outline', icon: 'printer' }]"
       [menuActions]="[{ id: 'history', label: 'Historial', icon: 'history' }]"
       [sidePanels]="panels"
-      [(sidePanel)]="sidePanel"
+      [sidePanel]="sidePanel()"
+      (sidePanelChange)="onSidePanel($event)"
       [keepSideMounted]="keepSide()"
       [variableIssues]="issues()"
       [vexProposalPending]="proposal()"
@@ -54,8 +55,14 @@ class HostComponent {
     { id: 'variables', label: 'Variables', icon: 'code' },
     { id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' },
   ];
+  /** Like a page whose plan lacks Vex: it refuses to open that panel. */
+  rejectVex = false;
   saves = 0;
   retries = 0;
+  onSidePanel(id: string | null): void {
+    if (id === 'vex' && this.rejectVex) return;
+    this.sidePanel.set(id);
+  }
   actions: string[] = [];
 }
 
@@ -218,6 +225,42 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     (notice.querySelector('[data-testid="template-editor-variable-issues-open"] button') as HTMLButtonElement).click();
     await settle();
     expect(host().sidePanel()).toBe('variables');
+  });
+
+  it('shows inherited variables apart, as a calm status that does not ask to fix them to save (r5 H10)', async () => {
+    await setup();
+    const legacy: TemplateVariableIssue = {
+      key: 'order.order_number', field: 'body', index: 0, line: 1, column: 1, message: 'No existe', legacy: true,
+    };
+    host().issues.set([legacy]);
+    await settle();
+    expect(root().querySelector('[data-testid="template-editor-variable-issues"]')).toBeNull();
+    const note = root().querySelector('[data-testid="template-editor-variable-legacy"]') as HTMLElement;
+    expect(note.getAttribute('role')).toBe('status');
+    expect(note.textContent).toContain('Hay 1 variable heredada que ya no existe.');
+    expect(note.textContent).toContain('No impiden guardar');
+    expect(note.textContent).not.toContain('Corrígelas para poder guardar');
+
+    host().issues.set([legacy, { ...legacy, key: 'cliente.apodo', index: 5, legacy: false }]);
+    await settle();
+    const alert = root().querySelector('[data-testid="template-editor-variable-issues"]') as HTMLElement;
+    expect(alert.textContent).toContain('Hay 1 variable que no existe.');
+    expect(Array.from(alert.querySelectorAll('li')).map((li) => li.textContent?.trim())).toEqual(['cliente.apodo']);
+    expect(root().querySelector('[data-testid="template-editor-variable-legacy"]')).not.toBeNull();
+  });
+
+  it('never opens a side panel the page refuses: no empty Vex panel behind a plan notice (r5 H7)', async () => {
+    await setup();
+    host().rejectVex = true;
+    buttonByText('Diseñar con Vex')!.click();
+    await settle();
+    expect(host().sidePanel()).toBeNull();
+    expect(root().querySelector('aside')).toBeNull();
+
+    buttonByText('Variables')!.click();
+    await settle();
+    expect(host().sidePanel()).toBe('variables');
+    expect(root().querySelector('aside')).not.toBeNull();
   });
 
   it('switches a phone to Vista previa when Vex proposes, and leaves desktop alone', async () => {
