@@ -418,6 +418,30 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
     expect(chip.querySelector('button')!.getAttribute('aria-label')).toBe('Quitar O-14');
   });
 
+  it('una descripción larga se lee completa en un celular angosto (sin recorte ni tooltip)', () => {
+    // Same length as the real catalog's longest texts (O-47, ~170 chars).
+    const longDescription =
+      'Estás en el régimen SIMPLE: unificas varios impuestos (renta, ICA consolidado y otros) en anticipos bimestrales y una declaración anual, con tarifas según tu actividad.';
+    fixture.componentRef.setInput('catalog', {
+      version: 1,
+      responsibilities: [
+        { code: 'O-14', label: 'Informante de exógena', description: longDescription, effects: [] },
+      ],
+    } satisfies FiscalResponsibilitiesCatalog);
+    fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } satisfies Partial<LegalDataValue>);
+    const host = fixture.nativeElement as HTMLElement;
+    host.style.display = 'block';
+    host.style.width = '320px';
+    fixture.detectChanges();
+
+    const description = host.querySelector(
+      '[data-testid="secondary-responsibility-description"]',
+    ) as HTMLElement;
+    expect(description.textContent?.trim()).toBe(longDescription);
+    // Nothing is clipped: the rendered box holds the whole text.
+    expect(description.scrollHeight).toBeLessThanOrEqual(description.clientHeight + 1);
+  });
+
   it('el botón «Quitar» de cada responsabilidad tiene área táctil de al menos 24 × 24 px (WCAG 2.5.8)', () => {
     fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } satisfies Partial<LegalDataValue>);
     fixture.detectChanges();

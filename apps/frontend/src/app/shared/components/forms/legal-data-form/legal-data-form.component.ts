@@ -693,8 +693,8 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
             </div>
 
             @if (selectedSecondaryCodes().length > 0) {
-              <!-- Compact cards: the description is always visible (touch
-                   screens have no hover), clamped to two lines. -->
+              <!-- Compact cards: the whole description is always visible
+                   (touch screens have no hover, so nothing is clipped). -->
               <ul class="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
                 @for (code of selectedSecondaryCodes(); track code) {
                   <li
@@ -709,7 +709,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                       </span>
                       @if (getResponsibilityDescription(code); as description) {
                         <span
-                          class="mt-0.5 line-clamp-2 text-[11px] leading-snug text-text-secondary"
+                          class="mt-0.5 block text-[11px] leading-snug text-text-secondary"
                           data-testid="secondary-responsibility-description"
                         >
                           {{ description }}
