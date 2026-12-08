@@ -187,6 +187,10 @@ const COUNT_KEYS = new Set([
   'guardrail_strikes',
   'guardrail_tokens',
   'tokens_saved_estimate',
+  // Multi-question classifier calls: answered vs unavailable per call.
+  'classifier_question_count',
+  'classifier_answered_count',
+  'classifier_unavailable_count',
 ]);
 const BOOLEAN_KEYS = new Set([
   'ui_result_known',
@@ -279,6 +283,7 @@ const ENUM_KEYS: Record<string, ReadonlySet<string>> = {
     'exists',
     'missing',
     'unclear',
+    'uncertain',
     'unavailable',
   ]),
   classifier_adapter: new Set(['decisions', 'chat']),

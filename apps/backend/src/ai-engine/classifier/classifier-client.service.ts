@@ -65,9 +65,13 @@ export function supportsDecisions(modelId: string): boolean {
 /**
  * Choice every question may opt into (`allowUncertain`) so the classifier
  * can say «no estoy seguro» instead of forcing a pick. Choosing it means
- * low confidence (the importer treats it as `< 0.5`).
+ * confidence `< 0.5` (plan §2.3): the client caps it at
+ * `UNCERTAIN_MAX_CONFIDENCE` before `min_confidence`, so no consumer has to
+ * remember the rule.
  */
 export const UNCERTAIN_CHOICE = 'uncertain';
+/** Confidence reported for an `uncertain` answer (provisional, one place). */
+export const UNCERTAIN_MAX_CONFIDENCE = 0.49;
 export const UNCERTAIN_CRITERION =
   'No hay datos suficientes para decidir o más de una opción encaja igual de bien.';
 
@@ -198,9 +202,17 @@ export interface ClassifierUsage {
   requests: number;
   prompt_tokens: number | null;
   completion_tokens: number | null;
+  /** Provider total, else prompt + completion of that POST. */
   total_tokens: number | null;
-  /** OpenRouter `usage.cost` (credits, USD). */
+  /**
+   * Cost the provider REPORTED (OpenRouter `usage.cost`, credits ≈ USD).
+   * A POST that timed out, failed (4xx/5xx) or came back without `usage`
+   * may still be billed but is not in this sum: then `partial` is true and
+   * caps should estimate from `requests`.
+   */
   cost_usd: number | null;
+  /** True when at least one of `requests` brought no usage. */
+  partial: boolean;
 }
 
 export interface ClassifierBatchResult<Q extends ClassifierQuestions> {
@@ -277,6 +289,8 @@ type AdapterOutcome =
 
 interface UsageAcc {
   requests: number;
+  /** POSTs whose body carried a usage object. */
+  reported: number;
   prompt: number | null;
   completion: number | null;
   total: number | null;
@@ -362,14 +376,18 @@ function usageNumber(value: unknown): number | null {
 function addUsage(acc: UsageAcc, body: unknown): void {
   const usage = record(record(body)?.usage);
   if (!usage) return;
+  acc.reported += 1;
   const sum = (prev: number | null, next: number | null) =>
     next === null ? prev : (prev ?? 0) + next;
-  acc.prompt = sum(acc.prompt, usageNumber(usage.prompt_tokens ?? usage.input_tokens));
-  acc.completion = sum(
-    acc.completion,
-    usageNumber(usage.completion_tokens ?? usage.output_tokens),
+  const prompt = usageNumber(usage.prompt_tokens ?? usage.input_tokens);
+  const completion = usageNumber(usage.completion_tokens ?? usage.output_tokens);
+  acc.prompt = sum(acc.prompt, prompt);
+  acc.completion = sum(acc.completion, completion);
+  acc.total = sum(
+    acc.total,
+    usageNumber(usage.total_tokens) ??
+      (prompt !== null && completion !== null ? prompt + completion : null),
   );
-  acc.total = sum(acc.total, usageNumber(usage.total_tokens));
   acc.cost = sum(acc.cost, usageNumber(usage.cost));
 }
 
@@ -507,6 +525,7 @@ export class ClassifierClientService {
     const span = this.safeStartSpan(request?.label);
     const usage: UsageAcc = {
       requests: 0,
+      reported: 0,
       prompt: null,
       completion: null,
       total: null,
@@ -556,6 +575,7 @@ export class ClassifierClientService {
       completion_tokens: acc.completion,
       total_tokens: acc.total,
       cost_usd: acc.cost,
+      partial: acc.reported < acc.requests,
     };
   }
 
@@ -617,9 +637,16 @@ export class ClassifierClientService {
           criteria_version: s.criteriaVersion,
           latency_ms,
         };
-      } else if (
+        continue;
+      }
+      // `uncertain` means confidence < 0.5 whatever the provider said.
+      const confidence =
+        answer.value === UNCERTAIN_CHOICE
+          ? Math.min(answer.confidence ?? UNCERTAIN_MAX_CONFIDENCE, UNCERTAIN_MAX_CONFIDENCE)
+          : answer.confidence;
+      if (
         s.minConfidence > 0 &&
-        (answer.confidence === null || answer.confidence < s.minConfidence)
+        (confidence === null || confidence < s.minConfidence)
       ) {
         answers[q.id] = {
           value: 'unavailable',
@@ -630,7 +657,7 @@ export class ClassifierClientService {
       } else {
         answers[q.id] = {
           value: answer.value,
-          confidence: answer.confidence,
+          confidence,
           criteria_version: s.criteriaVersion,
           latency_ms,
         };
@@ -736,6 +763,10 @@ export class ClassifierClientService {
       Object.entries(q.criteria)
         .map(([value, text]) => `- "${value}": ${text}`)
         .join('\n');
+    // Contract: one question and no shared `instructions` → Vex's historical
+    // prompt (the question's instructions are the header). Any caller that
+    // wants the multi-question layout for a single question passes
+    // `instructions`.
     const single = questions.length === 1 && !request.instructions?.trim();
     const sections = single
       ? [
@@ -1026,8 +1057,10 @@ export class ClassifierClientService {
 
   /**
    * Latency, result, degradation reason and token usage only: no text, no
-   * identities. With one question the span carries its verdict; with several
-   * only a whole-call degradation is recorded as `unavailable`.
+   * identities. With one question the span carries its verdict (Vex's span,
+   * unchanged). With several it carries answered/unavailable counts and is
+   * an error when no question got an answer (reason: the whole-call one, or
+   * the per-question one when every question shares it).
    */
   private observe(
     profile: ClassifierProfile,
@@ -1037,10 +1070,22 @@ export class ClassifierClientService {
   ): void {
     const verdicts = Object.values(result.answers ?? {});
     const single = verdicts.length === 1 ? verdicts[0] : undefined;
+    const reasons = [
+      ...new Set(verdicts.flatMap((v) => ('reason' in v ? [v.reason] : []))),
+    ];
+    const unavailable = verdicts.filter((v) => v.value === 'unavailable').length;
+    const multi = verdicts.length > 1;
     const reason =
-      result.reason ?? (single && 'reason' in single ? single.reason : undefined);
+      result.reason ??
+      (single && 'reason' in single ? single.reason : undefined) ??
+      (multi && unavailable === verdicts.length && reasons.length === 1
+        ? reasons[0]
+        : undefined);
     const verdict = single?.value ?? (result.reason ? 'unavailable' : undefined);
-    const degraded = result.reason !== undefined || verdict === 'unavailable';
+    const degraded =
+      result.reason !== undefined ||
+      verdict === 'unavailable' ||
+      (multi && unavailable === verdicts.length);
     const prefix = profile?.errorCodePrefix || 'CLASSIFIER';
     const question = typeof label === 'string' ? label : '-';
     const u = result.usage;
@@ -1056,6 +1101,13 @@ export class ClassifierClientService {
           ...(result.adapter ? { classifier_adapter: result.adapter } : {}),
           ...(result.model ? { classifier_model: result.model } : {}),
           ...(reason ? { classifier_degradation: reason } : {}),
+          ...(multi
+            ? {
+                classifier_question_count: verdicts.length,
+                classifier_answered_count: verdicts.length - unavailable,
+                classifier_unavailable_count: unavailable,
+              }
+            : {}),
         },
         ...(usageKnown
           ? {

@@ -8,6 +8,7 @@ import {
   MAX_QUESTIONS_PER_CALL,
   UNCERTAIN_CHOICE,
   UNCERTAIN_CRITERION,
+  UNCERTAIN_MAX_CONFIDENCE,
 } from './classifier-client.service';
 
 const APP = 'batch_spec_classifier';
@@ -190,6 +191,35 @@ describe('ClassifierClientService', () => {
       const { client } = build(appRow(), http);
       const result = await client.ask(PROFILE, { label: 't', state: STATE, questions: TABLE_QUESTIONS });
       expect(result.answers.module).toMatchObject({ value: UNCERTAIN_CHOICE, confidence: 0.4 });
+    });
+
+    it('uncertain siempre sale con confianza < 0,5 aunque el proveedor diga más (o nada)', async () => {
+      const http = jest.fn().mockResolvedValue(
+        ok({ answers: { module: { type: 'choice', choice: 'uncertain', confidence: 0.92 }, movement: { type: 'choice', choice: 'update', confidence: 0.92 } } }),
+      );
+      const { client } = build(appRow(), http);
+      const result = await client.ask(PROFILE, { label: 't', state: STATE, questions: TABLE_QUESTIONS });
+      expect(UNCERTAIN_MAX_CONFIDENCE).toBeLessThan(0.5);
+      expect(result.answers.module).toMatchObject({ value: UNCERTAIN_CHOICE, confidence: UNCERTAIN_MAX_CONFIDENCE });
+      expect(result.answers.movement).toMatchObject({ value: 'update', confidence: 0.92 });
+
+      const chat = jest.fn().mockResolvedValue(
+        ok({ choices: [{ message: { content: '{"module":"uncertain","movement":"update"}' }, finish_reason: 'stop' }] }),
+      );
+      const viaChat = build(appRow({}, 'openai/gpt-5-mini'), chat).client;
+      const chatResult = await viaChat.ask(PROFILE, { label: 't', state: STATE, questions: TABLE_QUESTIONS });
+      expect(chatResult.answers.module).toMatchObject({ value: UNCERTAIN_CHOICE, confidence: UNCERTAIN_MAX_CONFIDENCE });
+      expect(chatResult.answers.movement).toMatchObject({ value: 'update', confidence: null });
+    });
+
+    it('uncertain no pasa un min_confidence ≥ 0,5', async () => {
+      const http = jest.fn().mockResolvedValue(
+        ok({ answers: { module: { type: 'choice', choice: 'uncertain', confidence: 0.92 }, movement: { type: 'choice', choice: 'update', confidence: 0.92 } } }),
+      );
+      const { client } = build(appRow({ metadata: { min_confidence: 0.5 } }), http);
+      const result = await client.ask(PROFILE, { label: 't', state: STATE, questions: TABLE_QUESTIONS });
+      expect(result.answers.module).toMatchObject({ value: 'unavailable', reason: 'low_confidence' });
+      expect(result.answers.movement).toMatchObject({ value: 'update' });
     });
 
     it('Chat: JSON estricto con todas las claves, confidence null', async () => {
@@ -378,6 +408,7 @@ describe('ClassifierClientService', () => {
         completion_tokens: 30,
         total_tokens: 1270,
         cost_usd: expect.closeTo(0.00025, 10),
+        partial: false,
       });
       const end = trace.endSpan.mock.calls[0][1];
       expect(end.usage).toEqual({ prompt_tokens: 1240, completion_tokens: 30 });
@@ -397,8 +428,10 @@ describe('ClassifierClientService', () => {
         requests: 1,
         prompt_tokens: 900,
         completion_tokens: 12,
-        total_tokens: null,
+        // Derived from input + output when the provider omits the total.
+        total_tokens: 912,
         cost_usd: 0.0001,
+        partial: false,
       });
     });
 
@@ -413,10 +446,73 @@ describe('ClassifierClientService', () => {
         completion_tokens: null,
         total_tokens: null,
         cost_usd: null,
+        partial: true,
       });
       const end = trace.endSpan.mock.calls[0][1];
       expect(end.error_code).toBe('BATCH_SPEC_CLASSIFIER_HTTP_ERROR');
       expect(end).not.toHaveProperty('usage');
+    });
+
+    it('un POST sin usage (timeout) marca el costo como parcial', async () => {
+      const http = jest
+        .fn()
+        .mockImplementationOnce(hanging())
+        .mockResolvedValueOnce(
+          ok({
+            answers: { module: { type: 'choice', choice: 'products' }, movement: { type: 'choice', choice: 'create' } },
+            usage: { prompt_tokens: 500, completion_tokens: 8, total_tokens: 508, cost: 0.0001 },
+          }),
+        );
+      const { client } = build(
+        appRow({ metadata: { timeout_ms: 100, total_timeout_ms: 5_000 }, retry_config: { max_retries: 1 } }),
+        http,
+      );
+      const result = await client.ask(PROFILE, { label: 't', state: STATE, questions: TABLE_QUESTIONS });
+      expect(result.answers.module).toMatchObject({ value: 'products' });
+      expect(result.usage).toEqual({
+        requests: 2,
+        prompt_tokens: 500,
+        completion_tokens: 8,
+        total_tokens: 508,
+        cost_usd: 0.0001,
+        partial: true,
+      });
+    });
+  });
+
+  describe('telemetría con varias preguntas', () => {
+    it('todas unavailable por pregunta → span en error con el motivo común y conteos', async () => {
+      const http = jest.fn().mockResolvedValue(
+        ok({ answers: { module: { type: 'refusal' }, movement: { type: 'refusal' } } }),
+      );
+      const { client, trace } = build(appRow(), http);
+      const result = await client.ask(PROFILE, { label: 'confirmation', state: STATE, questions: TABLE_QUESTIONS });
+      expect(result.reason).toBeUndefined();
+      const end = trace.endSpan.mock.calls[0][1];
+      expect(end.status).toBe('error');
+      expect(end.error_code).toBe('BATCH_SPEC_CLASSIFIER_REFUSAL');
+      expect(end.attributes).toMatchObject({
+        classifier_question_count: 2,
+        classifier_answered_count: 0,
+        classifier_unavailable_count: 2,
+        classifier_degradation: 'refusal',
+      });
+    });
+
+    it('respuesta parcial → span ok con conteos', async () => {
+      const http = jest.fn().mockResolvedValue(
+        ok({ answers: { module: { type: 'choice', choice: 'products' }, movement: { type: 'refusal' } } }),
+      );
+      const { client, trace } = build(appRow(), http);
+      await client.ask(PROFILE, { label: 't', state: STATE, questions: TABLE_QUESTIONS });
+      const end = trace.endSpan.mock.calls[0][1];
+      expect(end.status).toBe('ok');
+      expect(end.error_code).toBeUndefined();
+      expect(end.attributes).toMatchObject({
+        classifier_question_count: 2,
+        classifier_answered_count: 1,
+        classifier_unavailable_count: 1,
+      });
     });
   });
 
