@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { entity_type_enum, order_items, Prisma } from '@prisma/client';
 import { filter } from 'rxjs';
@@ -210,7 +210,7 @@ export class ServiceSessionsService {
     private readonly eventEmitter: EventEmitter2,
     private readonly moduleRef: ModuleRef,
     // QUI-1196: the store may send the access link with its own template.
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   /**

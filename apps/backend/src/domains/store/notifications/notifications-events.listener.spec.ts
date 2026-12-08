@@ -527,7 +527,7 @@ describe('NotificationsEventsListener — comprobante de reserva sin revisar (QU
         route: '/admin/reservations/payment-requests',
         flow_variant: 'receipt_submitted',
       },
-      // QUI-1196 r1 H2: the job runs every hour and dedupes by the bell row;
+      // QUI-1196: the job runs every hour and dedupes by the bell row;
       // with the bell off the stable key keeps the e-mail to one per day.
       { dedupe_key: 'payment_review_reminder:70:2026-12-03T10:00:00.000Z:2' },
     );
@@ -1020,7 +1020,7 @@ describe('NotificationsEventsListener — correos a clientes con su flujo (QUI-1
     expect(emailService.sendEmail.mock.calls[0][2]).toContain('https://tienda.test/form/tok');
   });
 
-  it('formulario de preconsulta: el enlace viaja como variable obligatoria del flujo (r4 H8)', async () => {
+  it('formulario de preconsulta: el enlace viaja como variable obligatoria del flujo', async () => {
     const { listener, customerFlows } = build(true);
     await listener.handleSubmissionCreated(submission);
     expect(customerFlows.send).toHaveBeenCalledWith(

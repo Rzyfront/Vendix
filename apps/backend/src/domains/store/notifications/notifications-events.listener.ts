@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent, EventEmitter2 } from '@nestjs/event-emitter';
 import { NotificationsService } from './notifications.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -78,7 +78,7 @@ export class NotificationsEventsListener {
     private readonly event_emitter: EventEmitter2,
     private readonly invoice_delivery_service: InvoiceDeliveryService,
     // QUI-1196: gate (and template) of the customer emails sent from here.
-    @Optional() private readonly customer_flows?: CustomerFlowSenderService,
+    private readonly customer_flows?: CustomerFlowSenderService,
   ) {}
 
   /**
@@ -509,7 +509,7 @@ export class NotificationsEventsListener {
   @OnEvent('payment_request.review_reminder')
   async handlePaymentRequestReviewReminder(event: PaymentRequestReviewReminderEvent) {
     const subject = event.description ? `de «${event.description}»` : 'de una reserva';
-    // The job counts what went out by this answer (QUI-1196 r6 H13).
+    // The job counts what went out by this answer (QUI-1196).
     return this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',
@@ -530,7 +530,7 @@ export class NotificationsEventsListener {
       },
       // The hourly job finds today's reminder by its bell row; with the bell
       // off and the e-mail on there is none, so this key keeps the e-mail to
-      // one per receipt and day (QUI-1196 r1 H2).
+      // one per receipt and day (QUI-1196).
       {
         dedupe_key: `payment_review_reminder:${event.payment_request_id}:${event.submitted_at}:${event.days}`,
       },
@@ -1591,7 +1591,7 @@ export class NotificationsEventsListener {
         });
 
         // The form link is the required variable of the flow: a store
-        // template that carries it replaces the default email (r4 H8).
+        // template that carries it replaces the default email.
         const formUrl = customer?.email
           ? await this.buildPublicFormUrl(event.store_id, event.token)
           : null;

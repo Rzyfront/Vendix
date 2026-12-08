@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { EmailService } from '../../../../email/email.service';
 import { ScheduledOrderReminderEvent } from '../jobs/scheduled-order-reminders.job';
@@ -15,7 +15,7 @@ export class ScheduledOrderReminderEmailListener {
 
   constructor(
     private readonly email: EmailService,
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   @OnEvent('scheduled_order.reminder', { async: true })

@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { CustomerFlowSenderService } from '../../../template-flows/customer-flow-sender.service';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
@@ -95,7 +95,7 @@ export class LodgingGuestMessagesJob {
     private readonly precheckin: LodgingPrecheckinService,
     private readonly stayReview: LodgingStayReviewService,
     private readonly storeContextRunner: StoreContextRunner,
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)

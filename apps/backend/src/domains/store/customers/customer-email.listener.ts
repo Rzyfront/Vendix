@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { EmailService } from '../../../email/email.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -30,7 +30,7 @@ export class CustomerEmailListener {
   constructor(
     private readonly emailService: EmailService,
     private readonly prisma: StorePrismaService,
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   @OnEvent('customer.updated')

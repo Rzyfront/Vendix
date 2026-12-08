@@ -31,8 +31,8 @@ export class PqrEmailService {
     // Reserved for future use (e.g. fetching requester preferences).
     private readonly globalPrisma: GlobalPrismaService,
     // QUI-1196: the store can switch off (or template) «PQR resuelta o cerrada».
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
-    // QUI-1196 r2 H4: the email to the store address is the email of «Nueva PQR».
+    private readonly customerFlows?: CustomerFlowSenderService,
+    // QUI-1196: the email to the store address is the email of «Nueva PQR».
     @Optional() private readonly flowPolicy?: NotificationFlowPolicyService,
   ) {}
 

@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, NotFoundException } from '@nestjs/common';
 import { CustomerFlowSenderService } from '../template-flows/customer-flow-sender.service';
 import { Cron } from '@nestjs/schedule';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -92,7 +92,7 @@ export class ServiceRemindersService {
     private readonly storeContextRunner: StoreContextRunner,
     private readonly notifications: NotificationsService,
     private readonly email: EmailService,
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   private requireStoreId(): number {

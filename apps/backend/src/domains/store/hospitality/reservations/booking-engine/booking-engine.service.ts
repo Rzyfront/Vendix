@@ -1,4 +1,4 @@
-import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { CustomerFlowSenderService } from '../../../template-flows/customer-flow-sender.service';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
@@ -180,7 +180,7 @@ export class LodgingBookingEngineService {
     private readonly email: EmailService,
     private readonly eventEmitter: EventEmitter2,
     private readonly storeContextRunner: StoreContextRunner,
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   // ------------------------------------------------------------------ hotel

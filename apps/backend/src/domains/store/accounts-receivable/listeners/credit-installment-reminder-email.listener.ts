@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { EmailService } from '../../../../email/email.service';
 import { CreditInstallmentReminderEvent } from '../jobs/credit-installment-reminders.job';
@@ -16,7 +16,7 @@ export class CreditInstallmentReminderEmailListener {
 
   constructor(
     private readonly email: EmailService,
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   @OnEvent('credit_installment.reminder', { async: true })
