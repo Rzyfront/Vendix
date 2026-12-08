@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
@@ -129,6 +129,8 @@ const str = (value: unknown): string =>
  */
 @Injectable()
 export class WhatsappTemplatesService {
+  private readonly logger = new Logger(WhatsappTemplatesService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly messaging: MessagingService,
@@ -185,12 +187,17 @@ export class WhatsappTemplatesService {
       },
       select: TEMPLATE_SELECT,
     });
-    await this.versions.record({
-      channel: 'whatsapp',
-      ref: String(row.id),
-      after: this.snapshotOf(row),
-      label: 'Creada',
-    });
+    // QUI-1199 (H8 · D106): version 1 is the starting point, stored as `original`,
+    // so «Volver a la primera versión» returns to what the template was created
+    // with. A failure here is not fatal: the first edit captures the original
+    // again from the stored row (`update`).
+    try {
+      await this.versions.captureOriginal('whatsapp', String(row.id), this.snapshotOf(row));
+    } catch (error) {
+      this.logger.warn(
+        `WhatsApp template ${row.id}: starting version not stored (${(error as Error)?.message})`,
+      );
+    }
     return this.present(row);
   }
 

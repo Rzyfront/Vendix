@@ -161,6 +161,25 @@ describe('WhatsappTemplatesService', () => {
       expect(result.design.name).toBe('promo_verano');
     });
 
+    // QUI-1199 (H8 · D106): the starting content is version 1 `original`.
+    it('H8 · stores the starting content as the original version, and still creates if that fails', async () => {
+      const { service, templates, versions } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      await asStore(() => service.create({ design: design(), variable_bindings: ['{first_name}'] }));
+      expect(versions.captureOriginal).toHaveBeenCalledWith(
+        'whatsapp',
+        expect.any(String),
+        expect.objectContaining({ design: expect.objectContaining({ name: 'promo_verano' }) }),
+      );
+      expect(versions.record).not.toHaveBeenCalled();
+
+      templates.findFirst.mockResolvedValueOnce(null);
+      versions.captureOriginal.mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        asStore(() => service.create({ design: design(), variable_bindings: ['{first_name}'] })),
+      ).resolves.toMatchObject({ name: 'promo_verano' });
+    });
+
     it('saves which business data fills the header, each variable and each button', async () => {
       const { service, templates } = setup();
       templates.findFirst.mockResolvedValueOnce(null);
