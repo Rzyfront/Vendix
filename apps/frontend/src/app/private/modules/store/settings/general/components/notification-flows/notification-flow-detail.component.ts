@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { Component, computed, inject, input, model, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
@@ -27,6 +27,8 @@ import {
   flowRecipientsResetLabel,
   flowRecipientsText,
   lockedFlowHint,
+  NotificationFlowDraft,
+  pruneFlowDraft,
   savedParamsKey,
   savedRecipientsKey,
   savedTemplateLabel,
@@ -120,14 +122,10 @@ export class NotificationFlowDetailComponent {
   readonly test = output<NotificationFlowTestChannel>();
   readonly assignVariables = output<NotificationFlowWhatsappVariablesPatch>();
   readonly retryChoices = output<void>();
+  /** Unsaved edits lifted to the parent so collapsing or filtering preserves them. */
+  readonly draft = model<NotificationFlowDraft | null>(null);
 
   readonly previewOpen = signal(false);
-
-  // ── Drafts saved with their own button (several clicks make one change) ──
-  readonly roleDraft = signal<number[]>([]);
-  readonly userDraft = signal<number[]>([]);
-  readonly paramDraft = signal<Record<string, number>>({});
-  readonly variableDraft = signal<Record<string, string>>({});
 
   // Saved values as comparable keys: a new copy of the flow (another field
   // saved, a group reload) does not wipe what the person is choosing.
@@ -135,29 +133,38 @@ export class NotificationFlowDetailComponent {
   private readonly paramsKey = computed(() => savedParamsKey(this.flow()));
   private readonly variablesKey = computed(() => savedWhatsappVariablesKey(this.flow()));
 
-  constructor() {
-    effect(() => {
-      this.recipientsKey();
-      untracked(() => {
-        const flow = this.flow();
-        this.roleDraft.set([...(flow.recipients?.role_ids ?? [])]);
-        this.userDraft.set([...(flow.recipients?.user_ids ?? [])]);
-      });
-    });
-    effect(() => {
-      this.paramsKey();
-      untracked(() =>
-        this.paramDraft.set(Object.fromEntries(this.flow().params.map((p) => [p.key, p.value]))),
-      );
-    });
-    effect(() => {
-      this.variablesKey();
-      untracked(() =>
-        this.variableDraft.set(
-          Object.fromEntries((this.flow().whatsapp_variables ?? []).map((v) => [v.key, v.token])),
-        ),
-      );
-    });
+  // ── Drafts saved with their own button (several clicks make one change) ──
+  readonly roleDraft = computed<number[]>(() => {
+    const saved = this.draft()?.recipients;
+    return saved && saved.savedKey === this.recipientsKey()
+      ? saved.role_ids
+      : [...(this.flow().recipients?.role_ids ?? [])];
+  });
+
+  readonly userDraft = computed<number[]>(() => {
+    const saved = this.draft()?.recipients;
+    return saved && saved.savedKey === this.recipientsKey()
+      ? saved.user_ids
+      : [...(this.flow().recipients?.user_ids ?? [])];
+  });
+
+  readonly paramDraft = computed<Record<string, number>>(() => {
+    const saved = this.draft()?.params;
+    return saved && saved.savedKey === this.paramsKey()
+      ? saved.values
+      : Object.fromEntries(this.flow().params.map((p) => [p.key, p.value]));
+  });
+
+  readonly variableDraft = computed<Record<string, string>>(() => {
+    const saved = this.draft()?.variables;
+    return saved && saved.savedKey === this.variablesKey()
+      ? saved.values
+      : Object.fromEntries((this.flow().whatsapp_variables ?? []).map((v) => [v.key, v.token]));
+  });
+
+  private updateDraft(change: Partial<NotificationFlowDraft>): void {
+    const current = pruneFlowDraft(this.draft(), this.flow()) ?? {};
+    this.draft.set(pruneFlowDraft({ ...current, ...change }, this.flow()));
   }
 
   readonly isAdmin = computed(() => this.flow().audience === 'admin');
@@ -411,11 +418,23 @@ export class NotificationFlowDetailComponent {
   }
 
   setRoles(value: (string | number)[]): void {
-    this.roleDraft.set(value.map(Number));
+    this.updateDraft({
+      recipients: {
+        savedKey: this.recipientsKey(),
+        role_ids: value.map(Number),
+        user_ids: [...this.userDraft()],
+      },
+    });
   }
 
   setUsers(value: number[] | null): void {
-    this.userDraft.set(value ?? []);
+    this.updateDraft({
+      recipients: {
+        savedKey: this.recipientsKey(),
+        role_ids: [...this.roleDraft()],
+        user_ids: [...(value ?? [])],
+      },
+    });
   }
 
   saveRecipients(): void {
@@ -427,12 +446,18 @@ export class NotificationFlowDetailComponent {
   }
 
   resetRecipients(): void {
+    this.updateDraft({ recipients: undefined });
     this.patch.emit({ recipients: null });
   }
 
   setParam(key: string, value: unknown): void {
     const number = value === '' || value === null ? Number.NaN : Number(value);
-    this.paramDraft.update((draft) => ({ ...draft, [key]: number }));
+    this.updateDraft({
+      params: {
+        savedKey: this.paramsKey(),
+        values: { ...this.paramDraft(), [key]: number },
+      },
+    });
   }
 
   saveParams(): void {
@@ -450,7 +475,12 @@ export class NotificationFlowDetailComponent {
   }
 
   setVariable(key: string, value: string | number | null): void {
-    this.variableDraft.update((draft) => ({ ...draft, [key]: String(value ?? '') }));
+    this.updateDraft({
+      variables: {
+        savedKey: this.variablesKey(),
+        values: { ...this.variableDraft(), [key]: String(value ?? '') },
+      },
+    });
   }
 
   saveVariables(): void {

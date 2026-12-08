@@ -347,7 +347,7 @@ const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
         [storeId]="selectedStoreForSettings()?.id || null"
         [storeName]="selectedStoreForSettings()?.name || ''"
         (settingsSaved)="onSettingsSaved($event)"
-        (openStoreNotifications)="openStoreNotifications()"
+        (openStoreNotifications)="openStoreNotifications($event)"
       ></app-store-configuration-modal>
 
       <!-- Delete Store Confirmation Modal -->
@@ -1074,12 +1074,13 @@ openCreateStoreModal(): void {
    * open Notificaciones. The modal closes only once the switch is confirmed,
    * so cancelling leaves the person where they were.
    */
-  openStoreNotifications(): void {
+  openStoreNotifications(onConfirmed?: () => void): void {
     const store = this.selectedStoreForSettings();
     if (!store) return;
-    void this.switchToStoreEnvironment(store, STORE_NOTIFICATIONS_PATH, () =>
-      this.isSettingsModalOpen.set(false),
-    );
+    void this.switchToStoreEnvironment(store, STORE_NOTIFICATIONS_PATH, () => {
+      onConfirmed?.();
+      this.isSettingsModalOpen.set(false);
+    });
   }
 
   onSettingsSaved(event?: SettingsSavedEvent): void {

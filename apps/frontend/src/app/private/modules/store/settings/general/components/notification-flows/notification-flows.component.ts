@@ -41,12 +41,17 @@ import {
   applyReloadedFlows,
   BoundSettingWrite,
   boundSettingWrites,
+  bulkConfirmMessage,
   bulkFlowScope,
+  bulkResultMessage,
+  hasFlowDraft,
   NotificationFlowBulkActionKey,
+  NotificationFlowDraft,
   mergeReloadedFlows,
   notificationFlowBulkPatch,
   optimisticFlow,
   protectedFlowKeys,
+  pruneFlowDraft,
 } from './notification-flow-state';
 import {
   FlowRoleOption,
@@ -163,6 +168,7 @@ export class NotificationFlowsComponent implements OnInit {
   private readonly busyFlows = signal<ReadonlySet<string>>(new Set());
   readonly busyGroup = signal<string | null>(null);
   readonly bulkDrafts = signal<Record<string, BulkDraft>>({});
+  readonly flowDrafts = signal<Record<string, NotificationFlowDraft>>({});
   readonly pendingBulk = signal<PendingBulk | null>(null);
 
   // ── Choices the detail offers ──
@@ -390,6 +396,25 @@ export class NotificationFlowsComponent implements OnInit {
     return this.openFlows().has(key);
   }
 
+  flowDraft(key: string): NotificationFlowDraft | null {
+    return this.flowDrafts()[key] ?? null;
+  }
+
+  setFlowDraft(key: string, draft: NotificationFlowDraft | null): void {
+    this.flowDrafts.update((drafts) => {
+      if (!draft) {
+        if (!(key in drafts)) return drafts;
+        const { [key]: _removed, ...rest } = drafts;
+        return rest;
+      }
+      return { ...drafts, [key]: draft };
+    });
+  }
+
+  hasUnsavedDraft(flow: NotificationFlow): boolean {
+    return hasFlowDraft(this.flowDrafts()[flow.key], flow);
+  }
+
   toggleFlow(flow: NotificationFlow): void {
     if (!this.isFlowActiveInStore(flow)) return;
     this.openFlows.update((set) => toggled(set, flow.key));
@@ -546,6 +571,8 @@ export class NotificationFlowsComponent implements OnInit {
     this.view.update((view) =>
       view ? { ...view, flows: view.flows.map((f) => (f.key === flow.key ? flow : f)) } : view,
     );
+    const existing = this.flowDrafts()[flow.key];
+    if (existing) this.setFlowDraft(flow.key, pruneFlowDraft(existing, flow));
   }
 
   /**
@@ -589,6 +616,8 @@ export class NotificationFlowsComponent implements OnInit {
       action.key === 'sound'
         ? this.bulkSoundOptions().find((o) => o.value === draft.sound)?.label ?? ''
         : '';
+    const visibleActiveCount = group.flows.filter(this.isFlowActiveInStore).length;
+    const hiddenActiveCount = Math.max(0, scope.flow_keys.length - visibleActiveCount);
     this.pendingBulk.set({
       module: group.key,
       patch: notificationFlowBulkPatch(action.key, draft.sound),
@@ -597,13 +626,14 @@ export class NotificationFlowsComponent implements OnInit {
         action.key === 'in_app_off' ||
         action.key === 'email_off' ||
         action.key === 'whatsapp_off',
-      message:
-        `Se aplicará «${action.label}${sound ? `: ${sound}` : ''}» a los ${scope.flow_keys.length} avisos de ` +
-        `«${group.label}», también a los que no se ven por la búsqueda o los filtros. ` +
-        'Los avisos con candado no se apagan y los que no tienen ese canal no cambian.' +
-        (scope.inactive
-          ? ` Los ${scope.inactive} avisos de módulos no activos en la tienda no cambian.`
-          : ''),
+      message: bulkConfirmMessage({
+        actionLabel: action.label,
+        soundLabel: sound || undefined,
+        groupLabel: group.label,
+        activeCount: scope.flow_keys.length,
+        hiddenActiveCount,
+        inactiveCount: scope.inactive,
+      }),
     });
   }
 
@@ -615,11 +645,7 @@ export class NotificationFlowsComponent implements OnInit {
       .subscribe({
         next: (result) => {
           this.markSaved(result.updated);
-          this.toast.success(
-            result.skipped.length
-              ? `${result.updated.length} avisos actualizados; ${result.skipped.length} sin cambio (candado o sin ese canal)`
-              : `${result.updated.length} avisos actualizados`,
-          );
+          this.toast.success(bulkResultMessage(result.updated.length, result.skipped.length));
           this.setBulkDraft(pending.module, { action: '' });
           this.reloadAfterBulk(pending.module, new Set(result.updated));
         },

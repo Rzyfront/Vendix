@@ -166,6 +166,11 @@
 
                     <!-- Short indicators -->
                     <div class="flex shrink-0 items-center gap-1.5 pt-0.5">
+                      @if (hasUnsavedDraft(flow)) {
+                        <app-tooltip content="Tienes cambios sin guardar en este aviso" position="top" color="warning">
+                          <app-badge variant="warning" size="xs">Sin guardar</app-badge>
+                        </app-tooltip>
+                      }
                       @if (flow.needs_attention) {
                         <app-tooltip content="WhatsApp dejó de enviarse: revisa la plantilla o la conexión" position="top" color="warning">
                           <app-badge variant="warning" size="xs">
@@ -259,6 +264,8 @@
                         [emailTemplatesLoaded]="choiceLoaded('email')"
                         [whatsappTemplatesLoaded]="choiceLoaded('whatsapp')"
                         [rolesFailed]="choiceFailed('roles')"
+                        [draft]="flowDraft(flow.key)"
+                        (draftChange)="setFlowDraft(flow.key, $event)"
                         (retryChoices)="retryChoices()"
                         (patch)="save(flow, $event)"
                         (test)="sendTest(flow, $event)"

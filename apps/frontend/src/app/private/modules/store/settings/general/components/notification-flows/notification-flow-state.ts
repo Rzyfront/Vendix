@@ -67,6 +67,66 @@ export function savedWhatsappVariablesKey(flow: NotificationFlow): string {
 }
 
 /**
+ * Unsaved edits of one flow that have their own save button (recipients,
+ * params, WhatsApp variables). Kept in the parent so folding a row,
+ * collapsing all groups or filtering never wipes them; each slice carries
+ * the saved key it started from so a server update clears it automatically.
+ */
+export interface NotificationFlowDraft {
+  recipients?: { savedKey: string; role_ids: number[]; user_ids: number[] };
+  params?: { savedKey: string; values: Record<string, number> };
+  variables?: { savedKey: string; values: Record<string, string> };
+}
+
+function sameNumberIds(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  const set = new Set(b);
+  return a.every((id) => set.has(id));
+}
+
+/** Drops draft slices that already match the saved flow or belong to an older saved version. */
+export function pruneFlowDraft(
+  draft: NotificationFlowDraft | null | undefined,
+  flow: NotificationFlow,
+): NotificationFlowDraft | null {
+  if (!draft) return null;
+  const next: NotificationFlowDraft = {};
+  if (draft.recipients && draft.recipients.savedKey === savedRecipientsKey(flow)) {
+    const savedRoles = flow.recipients?.role_ids ?? [];
+    const savedUsers = flow.recipients?.user_ids ?? [];
+    if (
+      !sameNumberIds(draft.recipients.role_ids, savedRoles) ||
+      !sameNumberIds(draft.recipients.user_ids, savedUsers)
+    ) {
+      next.recipients = draft.recipients;
+    }
+  }
+  if (draft.params && draft.params.savedKey === savedParamsKey(flow)) {
+    if (flow.params.some((p) => draft.params!.values[p.key] !== p.value)) {
+      next.params = draft.params;
+    }
+  }
+  if (draft.variables && draft.variables.savedKey === savedWhatsappVariablesKey(flow)) {
+    if (
+      (flow.whatsapp_variables ?? []).some(
+        (slot) => (draft.variables!.values[slot.key] ?? slot.token) !== slot.token,
+      )
+    ) {
+      next.variables = draft.variables;
+    }
+  }
+  return next.recipients || next.params || next.variables ? next : null;
+}
+
+/** Whether the flow currently has any unsaved draft differing from the server state. */
+export function hasFlowDraft(
+  draft: NotificationFlowDraft | null | undefined,
+  flow: NotificationFlow,
+): boolean {
+  return pruneFlowDraft(draft, flow) !== null;
+}
+
+/**
  * Why WhatsApp of a customer flow cannot be switched on now, or `null` when
  * it can. Same requirements the server checks (S1.8): an approved template
  * Vendix can send, every variable bound to data of the notice and the
@@ -339,7 +399,9 @@ export function flowRecipientsText(
     return 'Sin elegir roles ni personas, lo recibe todo el personal de la tienda, como hasta hoy.';
   }
   if (flow.default_recipients === 'store_admins') {
-    return 'Les llega a los dueños y administradores de la tienda. No se cambia aquí.';
+    return flow.lock
+      ? 'Les llega a los dueños y administradores de la tienda. No se cambia aquí.'
+      : 'Les llega a los dueños y administradores de la tienda. Además, puedes enviar una copia a estos roles o personas:';
   }
   if (flow.lock) {
     return 'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). No se cambia aquí.';
@@ -361,4 +423,41 @@ export function pageSaveBlocker(flowsStale: boolean, flowSavesInFlight: number):
     return 'Espera a que termine de guardarse el aviso que acabas de cambiar y vuelve a pulsar «Guardar Cambios».';
   }
   return null;
+}
+
+/** Confirmation text for a group action (singular/plural; mentions hidden flows only when any are hidden). */
+export function bulkConfirmMessage(opts: {
+  actionLabel: string;
+  soundLabel?: string;
+  groupLabel: string;
+  activeCount: number;
+  hiddenActiveCount: number;
+  inactiveCount: number;
+}): string {
+  const action = `${opts.actionLabel}${opts.soundLabel ? `: ${opts.soundLabel}` : ''}`;
+  const target =
+    opts.activeCount === 1
+      ? `al único aviso de «${opts.groupLabel}»`
+      : `a los ${opts.activeCount} avisos de «${opts.groupLabel}»`;
+  const hidden =
+    opts.hiddenActiveCount > 0 ? ', también a los que no se ven por la búsqueda o los filtros' : '';
+  const inactive =
+    opts.inactiveCount === 1
+      ? ' El aviso de un módulo no activo en la tienda no cambia.'
+      : opts.inactiveCount > 1
+        ? ` Los ${opts.inactiveCount} avisos de módulos no activos en la tienda no cambian.`
+        : '';
+  return (
+    `Se aplicará «${action}» ${target}${hidden}. ` +
+    'Los avisos con candado no se apagan y los que no tienen ese canal no cambian.' +
+    inactive
+  );
+}
+
+/** Toast summary after a group action (singular/plural). */
+export function bulkResultMessage(updatedCount: number, skippedCount: number): string {
+  const updated = updatedCount === 1 ? '1 aviso actualizado' : `${updatedCount} avisos actualizados`;
+  return skippedCount > 0
+    ? `${updated}; ${skippedCount} sin cambio (candado o sin ese canal)`
+    : updated;
 }

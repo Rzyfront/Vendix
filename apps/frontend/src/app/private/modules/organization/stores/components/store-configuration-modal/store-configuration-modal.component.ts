@@ -407,7 +407,7 @@ export class StoreConfigurationModalComponent
   readonly isOpenChange = output<boolean>();
   readonly settingsSaved = output<SettingsSavedEvent>();
   /** Asks the parent to open the store panel, where per-flow notices live. */
-  readonly openStoreNotifications = output<void>();
+  readonly openStoreNotifications = output<() => void>();
 
   private settings_service = inject(OrganizationStoreSettingsService);
   private toast_service = inject(ToastService);
@@ -777,10 +777,11 @@ export class StoreConfigurationModalComponent
       );
       if (!confirmed) return;
     }
-    this.activeTabId.set('general');
-    this.hasUnsavedChanges.set(false);
-    this.lastSaved.set(null);
-    this.openStoreNotifications.emit();
+    this.openStoreNotifications.emit(() => {
+      this.activeTabId.set('general');
+      this.hasUnsavedChanges.set(false);
+      this.lastSaved.set(null);
+    });
   }
 
 }
