@@ -2038,6 +2038,10 @@ export class NotificationsEventsListener {
               origin_key: 'booking_reschedule_approved',
               customer_id: event.customer_id,
               business_ref: { type: 'booking', id: event.booking_id },
+              // r6 H3: an advisor decided it, so it is not «Automático».
+              ...(event.decided_by_user_id
+                ? { sent_by_user_id: event.decided_by_user_id }
+                : {}),
             },
           },
         );
@@ -2119,6 +2123,10 @@ export class NotificationsEventsListener {
               origin_key: 'booking_reschedule_rejected',
               customer_id: event.customer_id,
               business_ref: { type: 'booking', id: event.booking_id },
+              // r6 H3: an advisor decided it, so it is not «Automático».
+              ...(event.decided_by_user_id
+                ? { sent_by_user_id: event.decided_by_user_id }
+                : {}),
             },
           },
         );
