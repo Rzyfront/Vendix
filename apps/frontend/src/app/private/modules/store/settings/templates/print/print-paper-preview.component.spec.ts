@@ -154,6 +154,28 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
     expect(iframe.title).toBe('Vista previa del documento');
   });
 
+  it('r4 H12 · regla, guías y resaltado usan los colores del tema, no colores fijos', async () => {
+    const css = ((PrintPaperPreviewComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles ?? []).join('\n');
+    expect(css).toContain('var(--color-border)');
+    expect(css).toContain('var(--color-primary-rgb)');
+    for (const fixed of ['#cbd5e1', '#94a3b8', '#3b82f6', '59, 130, 246', '100, 116, 139']) {
+      expect(css).not.toContain(fixed);
+    }
+
+    root().style.setProperty('--color-primary', 'rgb(1, 2, 3)');
+    const sanitizer = TestBed.inject(DomSanitizer);
+    facade.safePreviewHtml.set(sanitizer.bypassSecurityTrustHtml('<p data-section-id="a">Ticket</p>'));
+    await settle();
+    const iframe = byTestId('print-preview-iframe') as HTMLIFrameElement;
+    await new Promise<void>((resolve) => {
+      if (iframe.contentDocument?.readyState === 'complete' && iframe.contentDocument.body?.childElementCount) resolve();
+      else iframe.addEventListener('load', () => resolve(), { once: true });
+    });
+    (fixture.componentInstance as unknown as { onIframeLoad(event: Event): void }).onIframeLoad({ target: iframe } as unknown as Event);
+    const injected = Array.from(iframe.contentDocument!.querySelectorAll('style')).map((style) => style.textContent).join('');
+    expect(injected).toContain('outline: 1.5px dashed rgb(1, 2, 3)');
+  });
+
   it('un error de configuración se avisa y se mantiene el último estado válido', async () => {
     facade.previewConfigError.set('El margen supera el papel.');
     await settle();

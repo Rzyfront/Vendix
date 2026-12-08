@@ -213,8 +213,12 @@ const MM_PER_PX = 25.4 / 96;
         height: 18px;
         margin-bottom: 4px;
         background-image:
-          repeating-linear-gradient(to right, rgba(100, 116, 139, 0.9) 0 1px, transparent 1px 10mm),
-          repeating-linear-gradient(to right, rgba(100, 116, 139, 0.5) 0 1px, transparent 1px 1mm);
+          repeating-linear-gradient(to right, var(--color-text-secondary) 0 1px, transparent 1px 10mm),
+          repeating-linear-gradient(
+            to right,
+            color-mix(in srgb, var(--color-text-secondary) 50%, transparent) 0 1px,
+            transparent 1px 1mm
+          );
         background-size:
           100% 10px,
           100% 5px;
@@ -229,7 +233,7 @@ const MM_PER_PX = 25.4 / 96;
         transform: translateX(2px);
         font-size: 9px;
         line-height: 1;
-        color: var(--color-text-secondary, #64748b);
+        color: var(--color-text-secondary);
       }
       .paper {
         position: relative;
@@ -237,17 +241,17 @@ const MM_PER_PX = 25.4 / 96;
         box-shadow:
           0 10px 25px -5px rgba(0, 0, 0, 0.2),
           0 8px 10px -6px rgba(0, 0, 0, 0.1);
-        border: 1px solid #cbd5e1;
+        border: 1px solid var(--color-border);
       }
       .paper.is-roll {
-        border-top: 3px solid #cbd5e1;
-        border-bottom: 3px dashed #94a3b8;
+        border-top: 3px solid var(--color-border);
+        border-bottom: 3px dashed var(--color-text-muted);
       }
       .margin-guide {
         position: absolute;
         pointer-events: none;
         z-index: 2;
-        border: 1px dashed rgba(59, 130, 246, 0.55);
+        border: 1px dashed rgba(var(--color-primary-rgb), 0.55);
       }
       .nonprintable {
         position: absolute;
@@ -257,10 +261,10 @@ const MM_PER_PX = 25.4 / 96;
         pointer-events: none;
         background: repeating-linear-gradient(
           135deg,
-          rgba(100, 116, 139, 0.22) 0,
-          rgba(100, 116, 139, 0.22) 3px,
-          rgba(100, 116, 139, 0.1) 3px,
-          rgba(100, 116, 139, 0.1) 6px
+          color-mix(in srgb, var(--color-text-secondary) 22%, transparent) 0,
+          color-mix(in srgb, var(--color-text-secondary) 22%, transparent) 3px,
+          color-mix(in srgb, var(--color-text-secondary) 10%, transparent) 3px,
+          color-mix(in srgb, var(--color-text-secondary) 10%, transparent) 6px
         );
       }
       .nonprintable.left {
@@ -273,17 +277,17 @@ const MM_PER_PX = 25.4 / 96;
         display: inline-block;
         width: 12px;
         height: 12px;
-        border: 1px dashed rgba(59, 130, 246, 0.8);
+        border: 1px dashed rgba(var(--color-primary-rgb), 0.8);
       }
       .legend-nonprintable {
         display: inline-block;
         width: 12px;
         height: 12px;
-        border: 1px solid #94a3b8;
+        border: 1px solid var(--color-text-muted);
         background: repeating-linear-gradient(
           135deg,
-          rgba(100, 116, 139, 0.45) 0,
-          rgba(100, 116, 139, 0.45) 2px,
+          color-mix(in srgb, var(--color-text-secondary) 45%, transparent) 0,
+          color-mix(in srgb, var(--color-text-secondary) 45%, transparent) 2px,
           transparent 2px,
           transparent 4px
         );
@@ -297,6 +301,7 @@ export class PrintPaperPreviewComponent {
   /** A block of the paper was clicked (the editor opens its properties). */
   readonly blockSelected = output<void>();
 
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
   /** `openToken` the zoom was last fitted for (r3 H15): once per editor that opens. */
   private fittedToken = 0;
@@ -413,11 +418,14 @@ export class PrintPaperPreviewComponent {
     const height = Math.max(contentHeight, sheetContentHeight);
     if (height > 0) iframe.style.height = `${Math.ceil(height)}px`;
 
+    // The iframe does not inherit the app's CSS variables: the hover outline
+    // takes the brand's primary color from the host (r4 H12).
+    const primary = getComputedStyle(this.host.nativeElement).getPropertyValue('--color-primary').trim() || 'currentColor';
     const style = doc.createElement('style');
     style.textContent = `
       [data-element-id], [data-section-id], [data-column-id] { cursor: pointer; transition: outline 0.15s ease; }
       [data-element-id]:hover, [data-section-id]:hover, [data-column-id]:hover {
-        outline: 1.5px dashed #3b82f6; outline-offset: 2px;
+        outline: 1.5px dashed ${primary}; outline-offset: 2px;
       }
     `;
     doc.head.appendChild(style);
