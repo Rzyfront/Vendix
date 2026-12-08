@@ -17384,7 +17384,7 @@ model crm_message_templates {
 /// kept. Only the latest 50 versions are kept per template, plus its first one
 /// (the `original`, or the creation), which is never pruned (D110).
 /// `channel` and `source` are guarded by CHECK constraints in the migration
-/// `20270303090000_templates_unified`.
+/// `20270303090100_templates_unified`.
 model template_versions {
   id           Int      @id @default(autoincrement())
   store_id     Int

@@ -106,7 +106,7 @@ VALUES
    '/api/store/templates', 'GET', 'active', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
   ('store:templates:manage', 'Gestionar plantillas de impresión, correo y WhatsApp',
    '/api/store/templates', 'POST', 'active', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-ON CONFLICT DO NOTHING;
+ON CONFLICT ("name") DO NOTHING;
 
 -- 5. Permisos del módulo derivados (D90). El permiso nuevo abre los tres canales, así que solo se
 --    deriva para roles que ya tenían el equivalente viejo de LOS TRES canales (impresión, correo y

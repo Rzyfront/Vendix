@@ -1875,7 +1875,7 @@ export async function seedPermissionsAndRoles(
       method: 'PUT',
     },
     // QUI-1199 D3: Configuración → Plantillas (impresión, correo y WhatsApp).
-    // La migración 20270303090000_templates_unified los otorga a todo rol que
+    // La migración 20270303090100_templates_unified los otorga a todo rol que
     // ya tenía los permisos viejos de los TRES canales (D90); el seed agrega, al
     // final y solo de forma aditiva, lo que `templatesPermissionsImpliedBy` deriva.
     {

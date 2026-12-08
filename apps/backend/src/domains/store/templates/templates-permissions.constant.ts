@@ -5,7 +5,7 @@
  * channel screens (print formats, email library, WhatsApp templates) keeps
  * accepting its old permission OR the new one, so nobody loses access. The
  * new permissions open the three channels, so the migration
- * `20270303090000_templates_unified` derives them only for roles that already
+ * `20270303090100_templates_unified` derives them only for roles that already
  * held the old equivalent of ALL THREE channels (D90). The seed assigns its
  * roles explicit lists and, when it runs again, only ADDS what
  * `templatesPermissionsImpliedBy` derives for the permissions the role holds
