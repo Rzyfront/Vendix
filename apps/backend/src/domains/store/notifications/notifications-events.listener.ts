@@ -509,7 +509,8 @@ export class NotificationsEventsListener {
   @OnEvent('payment_request.review_reminder')
   async handlePaymentRequestReviewReminder(event: PaymentRequestReviewReminderEvent) {
     const subject = event.description ? `de «${event.description}»` : 'de una reserva';
-    await this.notifications_service.createAndBroadcast(
+    // The job counts what went out by this answer (QUI-1196 r6 H13).
+    return this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',
       'Comprobante sin revisar',

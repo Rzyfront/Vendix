@@ -29,7 +29,8 @@ function build(
     },
   };
   const prisma = { withoutScope: () => db };
-  const events = { emitAsync: jest.fn(async () => []) };
+  // The listener answers with the bell row it created (null when the flow is off).
+  const events = { emitAsync: jest.fn(async (): Promise<unknown[]> => [{ id: 1 }]) };
   const job = new BookingReviewReminderJob(prisma as any, events as any);
   return { job, db, events };
 }
@@ -57,6 +58,14 @@ describe('BookingReviewReminderJob (QUI-1063c, decisión 8)', () => {
         },
       }),
     );
+  });
+
+  // r6 H13: with the flow off nothing went out, so nothing is counted as sent.
+  it('con el flujo apagado no cuenta un recordatorio que no salió', async () => {
+    const { job, events } = build([request(24.5)]);
+    events.emitAsync.mockResolvedValueOnce([null]);
+    expect(await job.run(NOW)).toBe(0);
+    expect(events.emitAsync).toHaveBeenCalledTimes(1);
   });
 
   it('a las 24 h avisa a la tienda con el día 1', async () => {
