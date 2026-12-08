@@ -45,6 +45,12 @@ export function buildTemplateOutboundLog(
     : context?.booking_id
       ? { type: 'booking' as const, id: context.booking_id }
       : undefined;
+  // r7 H5 (refuted, D123): the customer owns the copy because every caller
+  // sends to one of the customer's own addresses, the same rule as invoices
+  // (D86): the account email (reservations, guest messages, reminders,
+  // quotations) or the address on the document (an order's `contact_email`).
+  // A send to any other address comes from a flow, whose context sets
+  // `customer_id: null` so the recorder resolves it by address.
   const customerId = context?.customer_id ?? request.recipient.customer_id ?? undefined;
   return {
     origin: 'notification',
