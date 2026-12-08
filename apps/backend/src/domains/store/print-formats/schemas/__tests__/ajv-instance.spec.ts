@@ -216,6 +216,12 @@ describe('AJV instance — PrintFormatDefinition v2', () => {
     );
   });
 
+  it('4b. a lone }} (CSS inside a <style>) is text, not an unbalanced tag (QUI-1199 r4 H1)', () => {
+    const def = JSON.parse(JSON.stringify(validDefinition));
+    def.custom_template = '<style>@media print{body{margin:0}}</style>{{ name }}';
+    expect(validatePrintFormatDefinition(def).valid).toBe(true);
+  });
+
   it('5. accepts a minimal v2 definition (only v + paper.format required)', () => {
     const minimal = {
       v: 2,

@@ -49,19 +49,17 @@ export class PrintTemplateCompilerService {
     const errors: string[] = [];
     if (!template) return { valid: true, errors: [] };
 
-    // Verificar balance de llaves
+    // Verificar balance de llaves. Solo cuenta el `}}` que cierra un `{{`
+    // abierto: un `}}` suelto es texto (p. ej. el CSS `@media print{body{margin:0}}`
+    // de un `<style>`) y el compilador lo deja tal cual (QUI-1199 r4 H1).
     let openCount = 0;
     for (let i = 0; i < template.length; i++) {
       if (template[i] === '{' && template[i + 1] === '{') {
         openCount++;
         i++;
-      } else if (template[i] === '}' && template[i + 1] === '}') {
+      } else if (openCount > 0 && template[i] === '}' && template[i + 1] === '}') {
         openCount--;
         i++;
-        if (openCount < 0) {
-          errors.push('Llave de cierre "}}" encontrada sin etiqueta de apertura correspondiente');
-          openCount = 0;
-        }
       }
     }
     if (openCount > 0) {

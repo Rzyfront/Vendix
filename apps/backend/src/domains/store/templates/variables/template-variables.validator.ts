@@ -141,6 +141,30 @@ function eachScope(index: PrintIndex, scopes: PrintScope[], list: string): Print
   return { fields: scopes.length ? null : new Set() };
 }
 
+export function unclosedBlockMessage(kind: 'if' | 'each', tag: string): string {
+  return `El bloque «${tag}» no está cerrado: agrega {{/${kind}}} donde termina.`;
+}
+
+export function strayCloseMessage(kind: 'if' | 'each'): string {
+  return `Sobra un {{/${kind}}}: no hay un {{#${kind}}} abierto que cierre.`;
+}
+
+export const UNTERMINATED_TAG_MESSAGE = 'Hay una etiqueta «{{» sin cerrar: termínala con }}.';
+
+/** `{{` that no tag closes (between two tags or after the last one): printing rejects it. */
+function reportUnterminatedTags(
+  field: string,
+  text: string,
+  from: number,
+  to: number,
+  issues: TemplateVariableIssue[],
+): void {
+  const at = text.slice(from, to).indexOf('{{');
+  if (at === -1) return;
+  const start = from + at;
+  issues.push(issue(field, text, start, text.slice(start, Math.min(to, start + 20)), UNTERMINATED_TAG_MESSAGE));
+}
+
 /** Invalid variables of one print text (`custom_template`, a section's `custom_content`). */
 export function findInvalidPrintVariables(
   catalog: TemplateVariableCatalog,
@@ -154,15 +178,29 @@ export function findInvalidPrintVariables(
   // H27 · the compiler resolves blocks with non-greedy regexes: `{{#each}}` inside
   // `{{#each}}` and `{{#if}}` inside `{{#if}}` do not nest. An `{{#if}}` inside an
   // `{{#each}}` (or the other way round) is supported.
-  const openIfs: number[] = [0];
+  // r4 H1 · every block must be closed in order, as `validateSyntax` demands at
+  // print time: what saves here always compiles.
+  const blocks: { kind: 'if' | 'each'; at: number; tag: string }[] = [];
+  const ifOpenInCurrentEach = (): boolean => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i].kind === 'each') return false;
+      if (blocks[i].kind === 'if') return true;
+    }
+    return false;
+  };
+  const unclosed = (block: { kind: 'if' | 'each'; at: number; tag: string }) =>
+    issues.push(issue(field, text, block.at, block.tag, unclosedBlockMessage(block.kind, block.tag)));
   const check = (path: string, at: number): boolean => {
     if (PATH.test(path) && isPrintPathInScope(index, scopes, path)) return true;
     issues.push(issue(field, text, at, path, unknownVariableMessage('print', path)));
     return false;
   };
 
+  let cursor = 0;
   for (const match of text.matchAll(TAG)) {
     const at = match.index ?? 0;
+    reportUnterminatedTags(field, text, cursor, at, issues);
+    cursor = at + match[0].length;
     const triple = match[1] === '{';
     const body = match[2].trim();
     if (triple) {
@@ -171,12 +209,20 @@ export function findInvalidPrintVariables(
     }
     if (body === 'else') continue;
     if (body === '/if') {
-      openIfs[openIfs.length - 1] = Math.max(0, openIfs[openIfs.length - 1] - 1);
+      if (blocks[blocks.length - 1]?.kind === 'if') blocks.pop();
+      else issues.push(issue(field, text, at, match[0], strayCloseMessage('if')));
       continue;
     }
     if (body === '/each') {
+      if (!blocks.some((block) => block.kind === 'each')) {
+        issues.push(issue(field, text, at, match[0], strayCloseMessage('each')));
+        continue;
+      }
+      // An `{{#if}}` still open inside the list closes with it in the compiler's
+      // eyes: report it so the person closes it where they meant to.
+      while (blocks[blocks.length - 1].kind === 'if') unclosed(blocks.pop()!);
+      blocks.pop();
       scopes.pop();
-      if (openIfs.length > 1) openIfs.pop();
       continue;
     }
     const each = /^#each\s+(\S+)$/.exec(body);
@@ -185,18 +231,18 @@ export function findInvalidPrintVariables(
       if (scopes.length > 0) {
         issues.push(issue(field, text, at, match[0], NESTED_EACH_MESSAGE));
       }
-      openIfs.push(0);
       const valid = PATH.test(list) && isPrintPathInScope(index, scopes, list);
       if (!valid) issues.push(issue(field, text, at, list, unknownVariableMessage('print', list)));
       scopes.push(eachScope(index, scopes, list));
+      blocks.push({ kind: 'each', at, tag: match[0] });
       continue;
     }
     const condition = /^#if\s+!?\s*(\S+)$/.exec(body);
     if (condition) {
-      if (openIfs[openIfs.length - 1] > 0) {
+      if (ifOpenInCurrentEach()) {
         issues.push(issue(field, text, at, match[0], NESTED_IF_MESSAGE));
       }
-      openIfs[openIfs.length - 1] += 1;
+      blocks.push({ kind: 'if', at, tag: match[0] });
       check(condition[1], at);
       continue;
     }
@@ -215,6 +261,8 @@ export function findInvalidPrintVariables(
       issue(field, text, at, match[0], `La etiqueta «${match[0]}» no es una variable válida: escribe {{ruta}} con una variable del catálogo.`),
     );
   }
+  reportUnterminatedTags(field, text, cursor, text.length, issues);
+  blocks.forEach(unclosed);
   return issues;
 }
 

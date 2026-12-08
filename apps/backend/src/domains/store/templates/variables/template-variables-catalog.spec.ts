@@ -25,7 +25,11 @@ import {
   markLegacyIssues,
   NESTED_EACH_MESSAGE,
   NESTED_IF_MESSAGE,
+  strayCloseMessage,
+  unclosedBlockMessage,
+  UNTERMINATED_TAG_MESSAGE,
 } from './template-variables.validator';
+import { PrintTemplateCompilerService } from '../../print-formats/services/print-template-compiler.service';
 import type { TemplateVariable, TemplateVariableCatalog } from './template-variables.types';
 
 const POS_TOKENS: PrintTokenDefinition[] = [
@@ -126,6 +130,32 @@ describe('Validación de variables de impresión', () => {
     expect(invalid('{{#if store.name}}{{#each items}}{{product_name}}{{/each}}{{/if}}')).toEqual([]);
     expect(invalid('{{#if store.name}}a{{/if}}{{#if customer.name}}b{{/if}}')).toEqual([]);
     expect(invalid('{{#each items}}{{#if product_name}}a{{/if}}{{#if quantity}}b{{/if}}{{/each}}')).toEqual([]);
+  });
+
+  it('r4 H1 · un {{#if}}/{{#each}} sin cerrar, un cierre que sobra o un {{ sin cerrar se marcan con su posición', () => {
+    expect(invalid('Hola\n{{#if store.name}}x')).toEqual([
+      expect.objectContaining({ key: '{{#if store.name}}', line: 2, column: 1, message: unclosedBlockMessage('if', '{{#if store.name}}') }),
+    ]);
+    expect(invalid('{{#each items}}{{product_name}}').map((i) => i.message)).toEqual([
+      unclosedBlockMessage('each', '{{#each items}}'),
+    ]);
+    expect(invalid('{{#each items}}{{#if product_name}}a{{/each}}').map((i) => i.message)).toEqual([
+      unclosedBlockMessage('if', '{{#if product_name}}'),
+    ]);
+    expect(invalid('a{{/if}}{{/each}}').map((i) => i.message)).toEqual([strayCloseMessage('if'), strayCloseMessage('each')]);
+    expect(invalid('{{store.name}} y {{customer.name').map((i) => i.message)).toEqual([UNTERMINATED_TAG_MESSAGE]);
+  });
+
+  it('r4 H1 · lo que el validador acepta compila: el CSS con }} guarda e imprime; lo que rechaza no compilaría', () => {
+    const compiler = new PrintTemplateCompilerService();
+    const css = '<style>@media print{body{margin:0}}</style>{{store.name}}';
+    expect(invalid(css)).toEqual([]);
+    expect(compiler.validateSyntax(css)).toEqual({ valid: true, errors: [] });
+    expect(compiler.compile(css, { store: { name: 'Tienda' } }).compiled).toBe('<style>@media print{body{margin:0}}</style>Tienda');
+    for (const broken of ['{{#if store.name}}x', '{{#each items}}x', 'x{{/if}}', '{{store.name']) {
+      expect(invalid(broken).length).toBeGreaterThan(0);
+      expect(compiler.validateSyntax(broken).valid).toBe(false);
+    }
   });
 
   it('marca la variable que no existe con su mensaje y su posición', () => {

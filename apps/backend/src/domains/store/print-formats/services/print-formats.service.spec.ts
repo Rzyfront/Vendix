@@ -431,6 +431,25 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(prisma.store_print_format_configs.create).toHaveBeenCalledTimes(1);
     });
 
+    it('r4 H1 · un {{#if}} sin cerrar responde 422 al guardar; el CSS con }} de un <style> guarda', async () => {
+      const { prisma, service } = await buildForSave();
+      await expect(
+        service.updateStoreFormat(10, 3, 'quotation', quotationOverrides('<p>{{#if document.number}}N.{{document.number}}</p>')),
+      ).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+        response: { details: { issues: [expect.objectContaining({ field: 'custom_template', key: '{{#if document.number}}', index: 3 })] } },
+      });
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+
+      await service.updateStoreFormat(
+        10,
+        3,
+        'quotation',
+        quotationOverrides('<style>@media print{body{margin:0}}</style><p>{{document.number}}</p>'),
+      );
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalledTimes(1);
+    });
+
     it('también revisa el contenido libre de una sección', async () => {
       const { service } = await buildForSave();
       await expect(

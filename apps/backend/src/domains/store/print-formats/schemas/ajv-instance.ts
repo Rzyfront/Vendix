@@ -187,13 +187,25 @@ function checkPrintableWidthRange(definition: any): unknown | null {
 /**
  * Custom invariant #2 — balanced Handlebars braces in `custom_template`.
  *
- * Skips when `custom_template` is absent or not a string. Counts `{{` and
- * `}}` literal occurrences.
+ * Skips when `custom_template` is absent or not a string. Counts every `{{`
+ * and only the `}}` that close an open one, like the print compiler's
+ * `validateSyntax`: a lone `}}` is text (the CSS `@media print{body{margin:0}}`
+ * of a `<style>`) and prints as is (QUI-1199 r4 H1).
  */
 function checkCustomTemplateBalanced(definition: any): unknown | null {
   if (typeof definition?.custom_template !== 'string') return null;
-  const opens = (definition.custom_template.match(/\{\{/g) || []).length;
-  const closes = (definition.custom_template.match(/\}\}/g) || []).length;
+  const template: string = definition.custom_template;
+  let opens = 0;
+  let closes = 0;
+  for (let i = 0; i < template.length - 1; i++) {
+    if (template[i] === '{' && template[i + 1] === '{') {
+      opens++;
+      i++;
+    } else if (opens > closes && template[i] === '}' && template[i + 1] === '}') {
+      closes++;
+      i++;
+    }
+  }
   if (opens === closes) return null;
   return {
     keyword: 'customTemplateBalanced',
