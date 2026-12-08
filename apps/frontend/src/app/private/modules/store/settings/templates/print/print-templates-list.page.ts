@@ -63,6 +63,12 @@ type PrintCard =
   | { kind: 'format'; ref: string; row: TemplatesPrintFormatRow }
   | { kind: 'template'; ref: string; row: TemplatesPrintTemplateRow };
 
+/** A switch-off that waits for confirmation (r2 H17). */
+type PendingOff =
+  | { kind: 'deactivate'; format: TemplatesPrintFormatRow }
+  | { kind: 'gateway'; format: TemplatesPrintFormatRow }
+  | { kind: 'bulk-gateway'; formats: TemplatesPrintFormatRow[] };
+
 type Origin = 'factory' | 'custom' | 'organization';
 
 const STATUS_FILTER: FilterConfig = {
@@ -258,6 +264,16 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
     <app-template-removal (removed)="load(true)" />
 
     <app-confirmation-modal
+      [isOpen]="!!pendingOff()"
+      (isOpenChange)="onPendingOffOpenChange($event)"
+      [title]="pendingOffTitle()"
+      [message]="pendingOffMessage()"
+      [confirmText]="pendingOffConfirmText()"
+      confirmVariant="danger"
+      (confirm)="confirmPendingOff()"
+    />
+
+    <app-confirmation-modal
       [isOpen]="!!assigning()"
       (isOpenChange)="onAssignOpenChange($event)"
       title="Usar esta plantilla"
@@ -318,11 +334,39 @@ export class PrintTemplatesListPage {
   protected readonly previewOpen = signal(false);
   protected readonly previewRequest = signal<TemplatePreviewRequest | null>(null);
   protected readonly assigning = signal<TemplatesPrintTemplateRow | null>(null);
+  /** A switch-off waiting for the person to confirm: it changes what the cash register prints (r2 H17). */
+  protected readonly pendingOff = signal<PendingOff | null>(null);
   protected readonly createOpen = signal(false);
   protected readonly createFormat = signal<PrintFormatType | null>(null);
   protected readonly creating = signal(false);
   protected readonly directPrintGuideOpen = signal(false);
   protected readonly bulkBusy = signal(false);
+
+  protected readonly pendingOffTitle = computed(() => {
+    const pending = this.pendingOff();
+    return pending?.kind === 'deactivate' ? 'Desactivar formato' : 'Desactivar Print Gateway';
+  });
+
+  protected readonly pendingOffConfirmText = computed(() =>
+    this.pendingOff()?.kind === 'deactivate' ? 'Desactivar' : 'Desactivar Print Gateway',
+  );
+
+  protected readonly pendingOffMessage = computed(() => {
+    const pending = this.pendingOff();
+    if (!pending) return '';
+    switch (pending.kind) {
+      case 'deactivate':
+        return pending.format.format_type.startsWith('pos_')
+          ? `La caja dejará de imprimir con «${pending.format.name}». Puedes volver a activarlo cuando quieras.`
+          : `Los documentos de tipo «${pending.format.name}» dejarán de imprimirse con este formato. Puedes volver a activarlo cuando quieras.`;
+      case 'gateway':
+        return `«${pending.format.name}» dejará de imprimir con el Print Gateway y volverá al emisor estándar, también en la caja.`;
+      case 'bulk-gateway':
+        return pending.formats.length === 1
+          ? `«${pending.formats[0].name}» dejará de imprimir con el Print Gateway y volverá al emisor estándar.`
+          : `${pending.formats.length} formatos de la lista dejarán de imprimir con el Print Gateway y volverán al emisor estándar, la caja incluida.`;
+    }
+  });
 
   protected readonly stats = computed(() => ({
     active: this.formats().filter((format) => format.is_active).length,
@@ -467,9 +511,20 @@ export class PrintTemplatesListPage {
 
   protected async runBulkAction(action: string): Promise<void> {
     if ((action !== 'gateway-on' && action !== 'gateway-off') || this.bulkBusy()) return;
+    if (action === 'gateway-off') {
+      // Turning it off changes what every listed format prints: confirm first (r2 H17).
+      const formats = this.gatewayTargets().filter((format) => format.gateway_enabled);
+      if (formats.length > 0) this.pendingOff.set({ kind: 'bulk-gateway', formats });
+      return;
+    }
+    await this.applyBulkGateway(true);
+  }
+
+  private async applyBulkGateway(enable: boolean): Promise<void> {
+    if (this.bulkBusy()) return;
     this.bulkBusy.set(true);
     try {
-      await this.facade.bulkToggleGateway(this.gatewayTargets(), action === 'gateway-on');
+      await this.facade.bulkToggleGateway(this.gatewayTargets(), enable);
       await this.load(true);
     } finally {
       this.bulkBusy.set(false);
@@ -582,15 +637,16 @@ export class PrintTemplatesListPage {
         void this.duplicate(card);
         return;
       case 'activate':
+        void this.setActive(card, true);
+        return;
       case 'deactivate':
-        void this.setActive(card, id === 'activate');
+        if (card.kind === 'format') this.pendingOff.set({ kind: 'deactivate', format: card.row });
+        else void this.setActive(card, false);
         return;
       case 'gateway':
-        if (card.kind === 'format') {
-          void this.facade
-            .toggleGateway(card.row.format_type, card.row.gateway_enabled)
-            .then(() => this.load(true));
-        }
+        if (card.kind !== 'format') return;
+        if (card.row.gateway_enabled) this.pendingOff.set({ kind: 'gateway', format: card.row });
+        else void this.toggleGateway(card.row);
         return;
       case 'assign':
         if (card.kind === 'template') this.assigning.set(card.row);
@@ -643,6 +699,32 @@ export class PrintTemplatesListPage {
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     }
+  }
+
+  protected onPendingOffOpenChange(open: boolean): void {
+    if (!open) this.pendingOff.set(null);
+  }
+
+  protected async confirmPendingOff(): Promise<void> {
+    const pending = this.pendingOff();
+    this.pendingOff.set(null);
+    if (!pending) return;
+    switch (pending.kind) {
+      case 'deactivate':
+        await this.setActive({ kind: 'format', ref: pending.format.format_type, row: pending.format }, false);
+        return;
+      case 'gateway':
+        await this.toggleGateway(pending.format);
+        return;
+      case 'bulk-gateway':
+        await this.applyBulkGateway(false);
+        return;
+    }
+  }
+
+  private async toggleGateway(row: TemplatesPrintFormatRow): Promise<void> {
+    await this.facade.toggleGateway(row.format_type, row.gateway_enabled);
+    await this.load(true);
   }
 
   private async setActive(card: PrintCard, isActive: boolean): Promise<void> {

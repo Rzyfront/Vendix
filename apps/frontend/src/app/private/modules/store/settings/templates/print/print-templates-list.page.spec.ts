@@ -198,6 +198,15 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     button!.click();
   }
 
+  /** The confirmation modal comes after the cards: its button is the last one with that label. */
+  function clickModalButton(label: string): void {
+    const matches = Array.from(document.body.querySelectorAll('button')).filter(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+    expect(matches.length).withContext(label).toBeGreaterThan(0);
+    matches[matches.length - 1].click();
+  }
+
   beforeEach(() => {
     permissions = ['store:templates:read', 'store:templates:manage'];
   });
@@ -324,7 +333,55 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     await menuAction('quotation', 'activate');
     expect(api.setActive).toHaveBeenCalledWith('print', 'quotation', true);
     await menuAction('pos_sale_ticket', 'deactivate');
+    clickModalButton('Desactivar');
+    await settle();
     expect(api.setActive).toHaveBeenCalledWith('print', 'pos_sale_ticket', false);
+  });
+
+  it('r2 H17: desactivar un formato (el ticket POS incluido) no hace nada hasta confirmar, y cancelar lo deja activo', async () => {
+    await setup();
+    api.setActive.calls.reset();
+
+    await menuAction('pos_sale_ticket', 'deactivate');
+    expect(text()).toContain('La caja dejará de imprimir con');
+    expect(api.setActive).not.toHaveBeenCalled();
+
+    clickModalButton('Cancelar');
+    await settle();
+    expect(api.setActive).not.toHaveBeenCalled();
+    expect(text()).not.toContain('La caja dejará de imprimir con');
+  });
+
+  it('r2 H17: apagar el Print Gateway (de uno o de la lista) también pide confirmación', async () => {
+    const withGateway = {
+      ...RESPONSE,
+      print: {
+        ...RESPONSE.print!,
+        formats: RESPONSE.print!.formats.map((row) =>
+          row.format_type === 'quotation' ? { ...row, gateway_enabled: true } : row,
+        ),
+      },
+    };
+    await setup(of(withGateway));
+    facade.toggleGateway.calls.reset();
+    facade.bulkToggleGateway.calls.reset();
+
+    page()['filterValues'].set({ use: 'Comercial' });
+    await settle();
+    await page()['runBulkAction']('gateway-off');
+    await settle();
+    expect(facade.bulkToggleGateway).not.toHaveBeenCalled();
+    expect(text()).toContain('dejará de imprimir con el Print Gateway');
+
+    clickModalButton('Cancelar');
+    await settle();
+    expect(facade.bulkToggleGateway).not.toHaveBeenCalled();
+
+    await page()['runBulkAction']('gateway-off');
+    await settle();
+    clickModalButton('Desactivar Print Gateway');
+    await settle();
+    expect(facade.bulkToggleGateway).toHaveBeenCalledWith([withGateway.print.formats[1]], false);
   });
 
   it('«Usar en el formato» confirma y asigna la plantilla con el mecanismo de siempre', async () => {
