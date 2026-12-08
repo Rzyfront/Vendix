@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { EmailService } from '../../../email/email.service';
@@ -33,7 +33,7 @@ export class PqrEmailService {
     // QUI-1196: the store can switch off (or template) «PQR resuelta o cerrada».
     private readonly customerFlows: CustomerFlowSenderService,
     // QUI-1196: the email to the store address is the email of «Nueva PQR».
-    @Optional() private readonly flowPolicy?: NotificationFlowPolicyService,
+    private readonly flowPolicy: NotificationFlowPolicyService,
   ) {}
 
   @OnEvent('pqr.created')
@@ -118,7 +118,7 @@ export class PqrEmailService {
   ) {
     // «Nueva PQR» of a store: its email (on by default, as today) goes to the
     // store address and follows the flow. Platform tickets keep going out.
-    if (ticket.store_id && this.flowPolicy) {
+    if (ticket.store_id) {
       try {
         const flow = await this.flowPolicy.resolveFlow(ticket.store_id, 'pqr_new');
         if (!flow.email_enabled) return;

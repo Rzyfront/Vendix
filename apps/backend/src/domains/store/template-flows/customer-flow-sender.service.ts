@@ -113,8 +113,9 @@ export class CustomerFlowSenderService {
     };
     const flow = getNotificationFlow(request.flow_key);
     if (!flow || flow.audience !== 'customer') {
-      this.logger.error(`"${request.flow_key}" is not a customer flow; the default email goes out.`);
-      return { ...result, send_default_email: true };
+      // A programming error: fail closed, nothing leaves without its flow.
+      this.logger.error(`"${request.flow_key}" is not a customer flow; nothing is sent.`);
+      return result;
     }
     if (!request.storeId) return { ...result, send_default_email: flow.channels.email };
 

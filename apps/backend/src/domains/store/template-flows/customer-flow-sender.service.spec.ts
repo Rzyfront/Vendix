@@ -157,6 +157,17 @@ describe('CustomerFlowSenderService', () => {
   });
 
   describe('S1.6: la tienda decide cada flujo', () => {
+    it.each([['clave desconocida', 'no_such_flow'], ['flujo administrativo', 'new_order']])(
+      '%s: falla cerrado, no sale nada y queda en el log de errores',
+      async (_label, key) => {
+        const { sender, dispatch } = build();
+        const result = await send(sender, key);
+        expect(result).toEqual({ send_default_email: false, email: null, whatsapp: null });
+        expect(dispatch.dispatch).not.toHaveBeenCalled();
+        expect(Logger.prototype.error).toHaveBeenCalledWith(expect.stringContaining(key));
+      },
+    );
+
     it('flujo apagado: ni plantilla, ni correo de siempre, ni WhatsApp', async () => {
       const { sender, dispatch, prisma } = build({
         flows: [{ flow_key: 'order_created', enabled: false }],
@@ -532,12 +543,5 @@ describe('CustomerFlowSenderService', () => {
       expect(result.email).toEqual({ sent: true, channel: 'email' });
       expect(result.whatsapp).toMatchObject({ sent: false, reason: 'db down' });
     });
-  });
-
-  it('una clave que no es un flujo a clientes deja salir el correo de siempre (nunca bloquea)', async () => {
-    const { sender, dispatch } = build();
-    expect((await send(sender, 'new_order')).send_default_email).toBe(true);
-    expect((await send(sender, 'no_existe')).send_default_email).toBe(true);
-    expect(dispatch.dispatch).not.toHaveBeenCalled();
   });
 });
