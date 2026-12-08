@@ -176,7 +176,9 @@
                           </app-badge>
                         </app-tooltip>
                       }
-                      <div class="flex items-center gap-1.5" role="group" [attr.aria-label]="indicatorsSummary(flow)">
+                      <div class="flex items-center gap-1.5">
+                      <!-- The icons are decorative: their summary is read as text. -->
+                      <span class="sr-only">{{ indicatorsSummary(flow) }}</span>
                       @if (flow.channels.in_app) {
                         <app-tooltip
                           [content]="inAppTooltip(flow)"

@@ -61,7 +61,7 @@
               variant="outline"
               size="sm"
               [disabled]="!effectiveSound()"
-              title="Escuchar el sonido de este aviso"
+              ariaLabel="Escuchar el sonido de este aviso"
               (clicked)="listen()"
             >
               <app-icon name="play" [size]="14" slot="icon" />
@@ -125,7 +125,7 @@
               variant="outline"
               size="sm"
               [disabled]="emailTemplateValue() === 0 && !f.default_email"
-              [title]="emailTemplateValue() === 0 ? 'Ver el correo por defecto con datos de ejemplo' : 'Ver la plantilla con datos de ejemplo'"
+              [ariaLabel]="emailTemplateValue() === 0 ? 'Vista previa del correo por defecto con datos de ejemplo' : 'Vista previa de la plantilla con datos de ejemplo'"
               (clicked)="previewOpen.set(true)"
             >
               <app-icon name="eye" [size]="14" slot="icon" />
@@ -403,7 +403,7 @@
           variant="outline"
           size="sm"
           [disabled]="busy() || testing()"
-          title="Enviar el correo de este aviso a tu correo"
+          ariaLabel="Probar correo: envía el correo de este aviso a tu correo"
           (clicked)="test.emit('email')"
         >
           <app-icon name="send" [size]="14" slot="icon" />
@@ -415,7 +415,7 @@
           variant="outline"
           size="sm"
           [disabled]="busy() || testing() || !whatsappTemplateId()"
-          [title]="whatsappTemplateId() ? 'Enviar el WhatsApp de este aviso a tu teléfono' : 'Elige una plantilla para probar WhatsApp'"
+          [ariaLabel]="whatsappTemplateId() ? 'Probar WhatsApp: envía el WhatsApp de este aviso a tu teléfono' : 'Probar WhatsApp: elige primero una plantilla'"
           (clicked)="test.emit('whatsapp')"
         >
           <app-icon name="send" [size]="14" slot="icon" />

@@ -79,14 +79,15 @@ import { NotificationFlowAudience, NotificationFlowModule } from './notification
         <span class="text-xs text-text-secondary" aria-live="polite">
           {{ resultCount() }} de {{ totalCount() }} avisos
         </span>
-        <label class="inline-flex items-center gap-2 text-xs text-text-secondary">
+        <!-- The toggle names itself (ariaLabel); a <label> around a custom element labels nothing. -->
+        <div class="inline-flex items-center gap-2 text-xs text-text-secondary">
           <app-toggle
             [checked]="showInactive()"
             ariaLabel="Mostrar también módulos no activos"
             (changed)="showInactive.set($event)"
           />
-          Mostrar también módulos no activos
-        </label>
+          <span aria-hidden="true">Mostrar también módulos no activos</span>
+        </div>
         <div class="ml-auto flex items-center gap-1">
           @if (active()) {
             <app-button variant="ghost" size="sm" (clicked)="clear()">
