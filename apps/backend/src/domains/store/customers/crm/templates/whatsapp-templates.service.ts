@@ -586,6 +586,7 @@ export class WhatsappTemplatesService {
     const uses = await this.usage.whatsappUses([current]);
     this.usage.assertNotInUse(uses.get(current.id));
     await this.prisma.crm_message_templates.delete({ where: { id } });
+    await this.versions.forget('whatsapp', String(id));
     return { id };
   }
 

@@ -51,6 +51,7 @@ describe('Cada plantilla de partida de correo: crear, editar, guardar, previsual
     versions = {
       record: jest.fn().mockResolvedValue(undefined),
       captureOriginal: jest.fn().mockResolvedValue(undefined),
+      forget: jest.fn().mockResolvedValue(undefined),
     };
     service = new EmailTemplateLibraryService(
       prisma as never,

@@ -59,6 +59,7 @@ describe('Ticket POS — flujo de edición completo (E-P9)', () => {
         { provide: TemplateVersionsService, useValue: {
             record: jest.fn().mockResolvedValue(undefined),
             captureOriginal: jest.fn().mockResolvedValue(undefined),
+            forget: jest.fn().mockResolvedValue(undefined),
           } },
         {
           provide: TemplatesUsageService,

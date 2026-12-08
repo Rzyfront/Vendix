@@ -373,6 +373,7 @@ export class EmailTemplateLibraryService {
     const uses = await this.usage.emailUses([current.id]);
     this.usage.assertNotInUse(uses.get(current.id));
     await this.prisma.email_templates.delete({ where: { id: current.id } });
+    await this.versions.forget('email', String(current.id));
   }
 
   /** Content as its versions store it (Configuración → Plantillas). */

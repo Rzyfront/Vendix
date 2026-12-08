@@ -82,6 +82,7 @@ async function build(found: ReturnType<typeof row> | null, uses: unknown[] = [],
   const versions = {
     record: jest.fn().mockResolvedValue(undefined),
     captureOriginal: jest.fn().mockResolvedValue(undefined),
+    forget: jest.fn().mockResolvedValue(undefined),
   };
   const usage = {
     printTemplateUses: jest.fn().mockResolvedValue(new Map([[4, uses]])),

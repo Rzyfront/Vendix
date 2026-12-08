@@ -109,6 +109,7 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
   const versions = {
     record: jest.fn().mockResolvedValue(undefined),
     captureOriginal: jest.fn().mockResolvedValue(undefined),
+    forget: jest.fn().mockResolvedValue(undefined),
   };
   const usage = {
     whatsappUses: jest.fn().mockResolvedValue(new Map()),
@@ -944,9 +945,11 @@ describe('WhatsappTemplatesService', () => {
 
   describe('remove', () => {
     it('deletes a never-sent DRAFT', async () => {
-      const { service, templates } = setup();
+      const { service, templates, versions } = setup();
       await asStore(() => service.remove(1));
       expect(templates.delete).toHaveBeenCalledWith({ where: { id: 1 } });
+      // r4 H17 · its history goes with it.
+      expect(versions.forget).toHaveBeenCalledWith('whatsapp', '1');
     });
 
     it.each([

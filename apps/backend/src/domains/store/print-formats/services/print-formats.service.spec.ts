@@ -63,6 +63,7 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
         { provide: TemplateVersionsService, useValue: {
             record: jest.fn().mockResolvedValue(undefined),
             captureOriginal: jest.fn().mockResolvedValue(undefined),
+            forget: jest.fn().mockResolvedValue(undefined),
           } },
         {
           provide: TemplatesUsageService,

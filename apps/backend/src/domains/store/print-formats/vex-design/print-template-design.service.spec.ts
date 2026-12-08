@@ -87,7 +87,7 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
           },
         },
         { provide: OrganizationPrismaService, useValue: {} },
-        { provide: TemplateVersionsService, useValue: { record: jest.fn(), captureOriginal: jest.fn() } },
+        { provide: TemplateVersionsService, useValue: { record: jest.fn(), captureOriginal: jest.fn(), forget: jest.fn().mockResolvedValue(undefined) } },
         { provide: TemplatesUsageService, useValue: {} },
         {
           provide: DocumentDataProviderRegistry,

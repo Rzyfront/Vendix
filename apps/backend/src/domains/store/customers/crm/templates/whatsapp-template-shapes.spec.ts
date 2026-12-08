@@ -217,6 +217,7 @@ function setup() {
   const versions = {
     record: jest.fn().mockResolvedValue(undefined),
     captureOriginal: jest.fn().mockResolvedValue(undefined),
+    forget: jest.fn().mockResolvedValue(undefined),
   };
   const service = new WhatsappTemplatesService(
     prisma as never,

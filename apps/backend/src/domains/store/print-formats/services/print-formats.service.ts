@@ -1010,6 +1010,7 @@ export class PrintFormatsService {
     const uses = await this.usage.printTemplateUses(organizationId, [current.id]);
     this.usage.assertNotInUse(uses.get(current.id));
     await this.storePrisma.withoutScope().print_templates.delete({ where: { id: current.id } });
+    await this.versions.forget('print', printLibraryRef(current.id));
     return { id: current.id };
   }
 

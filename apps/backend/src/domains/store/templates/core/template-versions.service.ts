@@ -212,6 +212,21 @@ export class TemplateVersionsService {
   }
 
   /**
+   * QUI-1199 r4 H17 · The template was deleted: its history goes with it, in
+   * every store that kept one (`template_ref` has no FK, so nothing else would
+   * remove it). Unscoped on purpose: the ref names one template id, and a
+   * deleted template has no history left to show anywhere. Call it AFTER the
+   * delete succeeded; a failure only leaves rows nobody can reach (logged).
+   */
+  async forget(channel: TemplateChannelKey, ref: string): Promise<void> {
+    try {
+      await this.prisma.withoutScope().template_versions.deleteMany({ where: { channel, template_ref: ref } });
+    } catch (error) {
+      this.logger.warn(`Template versions not removed (${channel} ${ref}): ${(error as Error)?.message}`);
+    }
+  }
+
+  /**
    * D110: delete the versions beyond the last `TEMPLATE_VERSIONS_KEPT`, never
    * the first one (the `original`, or the creation when it never had one: it
    * is what «Volver a la primera versión» goes back to). Runs after every

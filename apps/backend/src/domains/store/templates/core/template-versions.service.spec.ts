@@ -64,7 +64,7 @@ function fakePrisma(rows: Row[] = []) {
       return row;
     }),
   };
-  return { prisma: { template_versions }, rows };
+  return { prisma: { template_versions, withoutScope: () => ({ template_versions }) }, rows };
 }
 
 const CONTEXT = { store_id: 10, organization_id: 1, user_id: 7 } as never;
@@ -328,6 +328,20 @@ describe('TemplateVersionsService (QUI-1199 D9)', () => {
 
     expect(await service.first('whatsapp', '9')).toMatchObject({ version: 1, source: 'original', snapshot: { v: 0 } });
     expect(await service.first('whatsapp', '10')).toBeNull();
+  });
+
+  it('r4 H17 · forget borra el historial de esa plantilla en todas las tiendas y nada más', async () => {
+    const { prisma, rows } = fakePrisma();
+    const service = new TemplateVersionsService(prisma as never);
+    await service.record({ channel: 'email', ref: '7', before: { a: 1 }, after: { a: 2 } });
+    await service.record({ channel: 'email', ref: '8', before: { a: 1 }, after: { a: 2 } });
+    rows.push({ ...rows[0], id: 99, store_id: 11 });
+
+    await service.forget('email', '7');
+
+    expect(rows.map((r) => r.template_ref)).toEqual(['8', '8']);
+    prisma.template_versions.deleteMany.mockRejectedValueOnce(new Error('db down'));
+    await expect(service.forget('email', '8')).resolves.toBeUndefined();
   });
 
   it('compara contenidos sin importar el orden de las claves', () => {

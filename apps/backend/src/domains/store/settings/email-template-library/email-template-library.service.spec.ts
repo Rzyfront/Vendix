@@ -43,7 +43,7 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
   let assets: { publishImageKeys: jest.Mock };
   let email: { sendEmail: jest.Mock };
   let globalPrisma: { users: { findFirst: jest.Mock } };
-  let versions: { record: jest.Mock; captureOriginal: jest.Mock };
+  let versions: { record: jest.Mock; captureOriginal: jest.Mock; forget: jest.Mock };
   let usage: { emailUses: jest.Mock; assertNotInUse: jest.Mock };
 
   beforeEach(() => {
@@ -72,6 +72,7 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
     versions = {
       record: jest.fn().mockResolvedValue(undefined),
       captureOriginal: jest.fn().mockResolvedValue(undefined),
+      forget: jest.fn().mockResolvedValue(undefined),
     };
     usage = {
       emailUses: jest.fn().mockResolvedValue(new Map()),
@@ -675,6 +676,11 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
     it('sin usos activos la elimina como antes', async () => {
       await service.remove(7);
       expect(prisma.email_templates.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+      // r4 H17 · its history goes with it, after the delete.
+      expect(versions.forget).toHaveBeenCalledWith('email', '7');
+      expect(versions.forget.mock.invocationCallOrder[0]).toBeGreaterThan(
+        prisma.email_templates.delete.mock.invocationCallOrder[0],
+      );
     });
   });
 });
