@@ -4,6 +4,7 @@ import {
   NOTIFICATION_FLOWS_CACHE_TTL_SECONDS,
   NOTIFICATION_FLOWS_REINVALIDATE_MS,
   NotificationFlowPolicyService,
+  offersNoSound,
 } from './notification-flow-policy.service';
 import { NOTIFICATION_FLOWS, getNotificationFlow } from './notification-flow-catalog';
 import { NOTIFICATION_CATALOG } from '../notification-catalog';
@@ -97,7 +98,7 @@ describe('NotificationFlowPolicyService', () => {
           needs_attention: false,
           whatsapp_switch: null,
           // Bells written without the stream never sounded and offer no sound (D82, r6 H12).
-          sound_id: flow.channels.in_app && !flow.bell_sound ? null : SOUND,
+          sound_id: offersNoSound(flow) ? null : SOUND,
           recipients: null,
         });
       },

@@ -117,6 +117,15 @@ const BINDING_PATHS: readonly string[] = [
 ];
 
 /**
+ * A staff bell the screen offers no sound for (`bell_sound: false`, D82): its
+ * emitter writes the row without the stream, so it never sounded. When it
+ * goes to chosen recipients through the dispatcher it stays silent (r6 H12).
+ */
+export function offersNoSound(flow: NotificationFlowDefinition): boolean {
+  return flow.audience === 'admin' && flow.channels.in_app && !flow.bell_sound;
+}
+
+/**
  * Effective configuration of a flow for a store (S5.3). Without an override
  * row it reproduces what every store receives today (S1.15):
  * - `enabled`: the legacy setting when the flow is bound to one, otherwise the
@@ -168,7 +177,7 @@ export function computeEffectiveNotificationFlow(
     whatsapp_switch: override?.whatsapp_enabled ?? null,
     // A flow whose bell the screen offers no sound for stays silent on every path (D82, r6 H12).
     sound_id:
-      in_app && !(flow.channels.in_app && !flow.bell_sound)
+      in_app && !offersNoSound(flow)
         ? resolveSound(override?.sound ?? null, settings.sound_id)
         : null,
     recipients:
