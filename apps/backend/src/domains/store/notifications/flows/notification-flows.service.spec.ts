@@ -896,6 +896,20 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         expect(storePrisma.social_channels.findFirst).not.toHaveBeenCalled();
       });
 
+      it('switching it off drops a kept template deleted from the library instead of failing', async () => {
+        storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: false });
+        storePrisma.crm_message_templates.findFirst.mockResolvedValue(null);
+        await service.update(WA_FLOW.key, { whatsapp_enabled: false });
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ channel: 'whatsapp', template_id: null, enabled: false }),
+          tx,
+        );
+        // A template named in the request must still exist.
+        await expect(
+          service.update(WA_FLOW.key, { whatsapp_enabled: false, whatsapp_template_id: 31 }),
+        ).rejects.toEqual(reject('CRM_WA_TEMPLATE_001'));
+      });
+
       // The store did not switch it off, so a new template keeps its intent (D70).
       it('changing the template of a flow in «Requiere atención» keeps it on when the new one is ready', async () => {
         storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });

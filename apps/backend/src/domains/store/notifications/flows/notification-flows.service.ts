@@ -1246,7 +1246,10 @@ export class NotificationFlowsService {
     }
     if (template_id !== null) {
       if (enabled) await this.assertWhatsappReady(store_id, flow, template_id);
-      else await this.assertWhatsappTemplateExists(template_id);
+      else if (dto.whatsapp_template_id !== undefined) await this.assertWhatsappTemplateExists(template_id);
+      // The kept template may be a draft since deleted from the WhatsApp
+      // library: switched off, it is simply dropped so the flow can be saved.
+      else if (!(await this.whatsappTemplateExists(template_id))) return { template_id: null, enabled };
     }
     return { template_id, enabled };
   }
@@ -1279,11 +1282,17 @@ export class NotificationFlowsService {
   }
 
   private async assertWhatsappTemplateExists(template_id: number): Promise<void> {
+    if (!(await this.whatsappTemplateExists(template_id))) {
+      throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
+    }
+  }
+
+  private async whatsappTemplateExists(template_id: number): Promise<boolean> {
     const template = await this.prisma.crm_message_templates.findFirst({
       where: { id: template_id },
       select: { id: true },
     });
-    if (!template) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
+    return template !== null;
   }
 
   /** Connected number, approved template Vendix can send, every variable bound to data of the flow. */
