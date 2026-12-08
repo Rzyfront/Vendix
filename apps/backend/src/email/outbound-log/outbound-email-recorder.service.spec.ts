@@ -193,7 +193,9 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
         SENT,
       ),
     );
-    expect(recorder.queuedBytes).toBe(fits * MAX_STORED_ATTACHMENTS_BYTES);
+    // r9 H5: the HTML counts too; the last capture keeps only its HTML.
+    const html = Buffer.byteLength(snapshot().html);
+    expect(recorder.queuedBytes).toBe(fits * (MAX_STORED_ATTACHMENTS_BYTES + html) + html);
     expect(recorder.queuedBytes).toBeLessThanOrEqual(MAX_QUEUED_ATTACHMENT_BYTES);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('queue memory budget reached'));
 
@@ -212,13 +214,55 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     warn.mockRestore();
   });
 
-  it('without store_id touches nothing', async () => {
+  it('r9 H5: the HTML counts in the queue budget; past it the capture waits with a summary and is stored as failed', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const prisma = prismaMock();
+    const releases: Array<() => void> = [];
+    prisma.users.findFirst.mockImplementation(
+      () => new Promise((resolve) => releases.push(() => resolve(null))),
+    );
+    const { recorder, s3 } = build(prisma);
+    const busy = Array.from({ length: MAX_CAPTURES_IN_FLIGHT }, () => recorder.capture(snapshot(), SENT));
+    await new Promise((resolve) => setImmediate(resolve));
+    // Campaign HTML with inline base64 images: 20 MB each.
+    const heavy = `<html><body><p>Oferta especial</p>${'a'.repeat(20 * 1024 * 1024)}</body></html>`;
+    const size = Buffer.byteLength(heavy);
+    const fits = Math.floor(MAX_QUEUED_ATTACHMENT_BYTES / size);
+    const queued = Array.from({ length: fits + 1 }, () => recorder.capture(snapshot({ html: heavy }), SENT));
+    expect(recorder.queuedBytes).toBe(fits * size);
+    expect(recorder.queuedBytes).toBeLessThanOrEqual(MAX_QUEUED_ATTACHMENT_BYTES);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('queued without its HTML'));
+
+    prisma.users.findFirst.mockResolvedValue(null);
+    releases.splice(0).forEach((release) => release());
+    await Promise.all([...busy, ...queued]);
+    expect(recorder.queuedBytes).toBe(0);
+    // Every capture is recorded; the one past the budget keeps its summary, no HTML.
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT + fits + 1);
+    const dropped = prisma.crm_messages.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((data: any) => String(data.body).startsWith('Oferta especial'));
+    expect(dropped).toHaveLength(fits + 1);
+    const htmlUploads = s3.uploadFile.mock.calls.filter(([, key]: [Buffer, string]) => key.endsWith('body.html.gz'));
+    expect(htmlUploads).toHaveLength(MAX_CAPTURES_IN_FLIGHT + fits);
+    expect(prisma.crm_messages.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { html_s3_key: null, storage_status: 'failed' } }),
+    );
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it('without store_id touches nothing and says so in the log (r9 H15)', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const { recorder, prisma, s3 } = build();
     await recorder.capture(snapshot({ context: { origin: 'notification', origin_key: 'x' } as any }), SENT);
     for (const model of Object.values(prisma)) {
       for (const fn of Object.values(model)) expect(fn).not.toHaveBeenCalled();
     }
     expect(s3.uploadFile).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('inbox context without a valid store_id (x)'));
+    warn.mockRestore();
   });
 
   it('creates a closed conversation by normalized address and never reopens an existing one', async () => {

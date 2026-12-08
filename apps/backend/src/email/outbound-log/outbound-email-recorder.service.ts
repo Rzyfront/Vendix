@@ -43,11 +43,13 @@ export const MAX_CAPTURES_IN_FLIGHT = 8;
  */
 export const MAX_CAPTURES_QUEUED = 200;
 /**
- * Attachment bytes all waiting captures may hold together (r3 H3). The count
- * cap alone allowed {@link MAX_CAPTURES_QUEUED} x 10 MB in the heap of the
- * process that sends. A capture that would go past it waits with its
- * attachments' metadata only (the inbox shows them without a download); the
- * send already went out with its attachments.
+ * Content bytes (attachments and HTML, r9 H5) all waiting captures may hold
+ * together (r3 H3). The count cap alone allowed {@link MAX_CAPTURES_QUEUED}
+ * x 10 MB in the heap of the process that sends. A capture that would go past
+ * it first drops its attachments' bytes (the inbox shows them without a
+ * download); if its HTML alone still does not fit, it waits with a bounded
+ * text summary only and is stored with `storage_status = 'failed'`. The send
+ * already went out untouched.
  */
 export const MAX_QUEUED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 /**
@@ -85,6 +87,11 @@ export interface OutboundEmailSnapshot {
   html: string;
   text?: string;
   attachments: OutboundEmailAttachmentSnapshot[];
+  /**
+   * r9 H5: the HTML was dropped to keep the queue within its memory budget;
+   * `text` holds its summary and the stored copy is marked failed.
+   */
+  content_dropped?: boolean;
 }
 
 export interface OutboundEmailAttachmentSnapshot {
@@ -175,7 +182,7 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
   private inFlight = 0;
   private readonly waiting: Array<() => void> = [];
   /** Attachment bytes held by the captures in `waiting` (r3 H3). */
-  private queuedAttachmentBytes = 0;
+  private queuedContentBytes = 0;
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -187,7 +194,13 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     result: EmailResult,
   ): Promise<void> {
     const context = snapshot?.context;
-    if (!context || !Number.isInteger(context.store_id) || context.store_id <= 0) {
+    if (!context) return;
+    if (!Number.isInteger(context.store_id) || context.store_id <= 0) {
+      // r9 H15: a sender asked to record the email but could not name its
+      // store (e.g. no request context): visible in the logs, never silent.
+      this.logger.warn(
+        `Outbound email not recorded: inbox context without a valid store_id (${context.origin_key ?? 'unknown origin'})`,
+      );
       return;
     }
     if (this.inFlight >= MAX_CAPTURES_IN_FLIGHT && this.waiting.length >= MAX_CAPTURES_QUEUED) {
@@ -197,20 +210,34 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     }
     let held = 0;
     if (this.inFlight >= MAX_CAPTURES_IN_FLIGHT) {
-      held = storedAttachmentBytes(snapshot.attachments);
-      if (held > 0 && this.queuedAttachmentBytes + held > MAX_QUEUED_ATTACHMENT_BYTES) {
+      const htmlBytes = Buffer.byteLength(snapshot.html ?? '', 'utf8');
+      const attachmentBytes = storedAttachmentBytes(snapshot.attachments);
+      held = htmlBytes + attachmentBytes;
+      if (attachmentBytes > 0 && this.queuedContentBytes + held > MAX_QUEUED_ATTACHMENT_BYTES) {
         this.logger.warn(
           `Outbound email capture queued without attachment content (store ${context.store_id}, ${context.origin_key}): queue memory budget reached`,
         );
         snapshot = { ...snapshot, attachments: withoutAttachmentContent(snapshot.attachments) };
+        held = htmlBytes;
+      }
+      if (htmlBytes > 0 && this.queuedContentBytes + held > MAX_QUEUED_ATTACHMENT_BYTES) {
+        this.logger.warn(
+          `Outbound email capture queued without its HTML (store ${context.store_id}, ${context.origin_key}): queue memory budget reached`,
+        );
+        snapshot = {
+          ...snapshot,
+          text: summarize(snapshot.text, snapshot.html) ?? '',
+          html: '',
+          content_dropped: true,
+        };
         held = 0;
       }
-      this.queuedAttachmentBytes += held;
+      this.queuedContentBytes += held;
     }
     try {
       await this.acquireSlot();
     } finally {
-      this.queuedAttachmentBytes -= held;
+      this.queuedContentBytes -= held;
     }
     try {
       await this.captureWithTimeout(snapshot, result);
@@ -257,9 +284,9 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     return pending === 0;
   }
 
-  /** Attachment bytes the waiting captures hold now (observability and specs). */
+  /** Attachment and HTML bytes the waiting captures hold now (observability and specs). */
   get queuedBytes(): number {
-    return this.queuedAttachmentBytes;
+    return this.queuedContentBytes;
   }
 
   private acquireSlot(): Promise<void> {
@@ -716,7 +743,16 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     let failed = false;
     let htmlKey: string | null = null;
 
-    if (!isProtected) {
+    if (!isProtected && snapshot.content_dropped) {
+      // r9 H5: the HTML did not fit the queue budget; nothing to upload.
+      failed = true;
+      this.logFailure(
+        'html upload',
+        snapshot.context,
+        snapshot.to,
+        new Error('HTML dropped by the capture queue memory budget'),
+      );
+    } else if (!isProtected) {
       try {
         if (!this.s3) throw new Error('S3 storage not available');
         const html = snapshot.html || textAsHtml(snapshot.text ?? '');
