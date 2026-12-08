@@ -29,6 +29,7 @@ import {
   actionInputs,
   must,
 } from './workflow-action.types';
+import { flowOutboundLog } from './flow-outbound-log';
 
 /** Input rules are permanent: the same input fails again, so no retries. */
 function permanent<T>(fn: () => T): T {
@@ -90,12 +91,22 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
       select: { name: true },
     });
     const html = buildEmailHtml(store?.name ?? 'Vendix', body);
+    // QUI-1198: nothing of the inbox is read before the send (r2 H3); the
+    // recorder leaves out the store's staff afterwards.
+    const outboundLog = flowOutboundLog(this.prisma, ctx);
 
     const failed: string[] = [];
     let firstError = 'Unknown email error';
     let sent = 0;
     for (const to of recipients) {
-      const result = await this.email.sendEmail(to, subject, html, body);
+      const result = await this.email.sendEmail(
+        to,
+        subject,
+        html,
+        body,
+        undefined,
+        { outbound_log: outboundLog },
+      );
       if (result.success) {
         sent += 1;
       } else {
@@ -146,6 +157,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     );
     if (!assignment) return { record_id: null };
     const templateId = assignment.template_id;
+    const { store_id: _storeId, ...outboundLog } = flowOutboundLog(this.prisma, ctx);
 
     const failed: string[] = [];
     let firstReason = 'unknown';
@@ -163,6 +175,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
           booking_id: bookingId ?? null,
         },
         source: `workflow:${ctx.instance.id}`,
+        outbound_log: outboundLog,
       });
       if (result.sent) {
         sent += 1;

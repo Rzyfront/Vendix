@@ -77,6 +77,8 @@ export class TemplateDispatchService {
     recipient: TemplateRecipient;
     context?: TemplateContextRefs;
     required_tokens?: readonly string[];
+    /** Refines the inbox record of every dispatch (see `TemplateDispatchRequest`). */
+    outbound_log?: TemplateDispatchRequest['outbound_log'];
   }): Promise<TemplateDispatchResult[]> {
     const rows = await this.assignments
       .resolveAll(params.storeId, params.scope, params.scopeRef)
@@ -95,6 +97,7 @@ export class TemplateDispatchService {
           context: params.context,
           source: `${params.scope}:${params.scopeRef}`,
           required_tokens: params.required_tokens,
+          ...(params.outbound_log !== undefined ? { outbound_log: params.outbound_log } : {}),
         }),
       );
     }
@@ -124,6 +127,9 @@ export class TemplateDispatchService {
       recipient: params.recipient,
       context: params.context,
       required_tokens: params.required_tokens,
+      // r7 H6: if the template email fails, the caller sends its fixed email,
+      // and that one is what the inbox records.
+      outbound_log: { record_failure: false },
     }).catch(() => [] as TemplateDispatchResult[]);
     return results.some((result) => result.channel === 'email' && result.sent);
   }

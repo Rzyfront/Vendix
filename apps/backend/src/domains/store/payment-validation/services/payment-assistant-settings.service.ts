@@ -1,0 +1,395 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { randomBytes } from 'node:crypto';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { EncryptionService } from '../../../../common/services/encryption.service';
+import { AuditService } from '../../../../common/audit/audit.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
+import { ErrorCodes } from '../../../../common/errors/error-codes';
+import {
+  ASSISTANT_LIMITS,
+  DEFAULT_ASSISTANT_SETTINGS,
+  PAYMENT_MAILBOX_PREFIX,
+  ResolvedAssistantSettings,
+  SUPPORTED_BANKS,
+} from '../payment-validation.types';
+import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
+import { lastDigits } from './payment-matching.service';
+
+/** Mismos dominios aprobados que el buzón de facturas (document-email-inbox.service). */
+const APPROVED_DOMAINS = {
+  production: 'recepcion.vendix.online',
+  staging: 'recepcion-stg.vendix.online',
+} as const;
+
+const STALE_AFTER_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export type AssistantConnectionStatus =
+  | { state: 'disabled' }
+  | { state: 'waiting_first_notice' }
+  | { state: 'receiving'; last_notice_at: string; last_bank: string | null }
+  | { state: 'stale'; last_notice_at: string; days_without_notices: number };
+
+const toIso = (v: unknown): string | null =>
+  v ? (v instanceof Date ? v : new Date(v as string)).toISOString() : null;
+
+/**
+ * Configuración del asistente de validación (S5, S9, S10, S11). Todo apagado
+ * por defecto (D12): modo automático e IA se rechazan con 409 en este PR.
+ */
+@Injectable()
+export class PaymentAssistantSettingsService {
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly encryption: EncryptionService,
+    private readonly audit: AuditService,
+    private readonly config: ConfigService,
+  ) {}
+
+  private getStoreId(): number {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return storeId;
+  }
+
+  // ==================== READ ====================
+
+  private async loadRow(storeId: number): Promise<any | null> {
+    return this.prisma.payment_assistant_settings.findFirst({
+      where: { store_id: storeId },
+      include: {
+        destination_accounts: {
+          include: {
+            bank_account: { select: { id: true, name: true, bank_name: true, account_number: true } },
+          },
+          orderBy: { id: 'asc' },
+        },
+      },
+    });
+  }
+
+  private resolve(row: any | null): ResolvedAssistantSettings {
+    if (!row) return { ...DEFAULT_ASSISTANT_SETTINGS, destination_bank_account_ids: [] };
+    return {
+      exists: true,
+      enabled: !!row.enabled,
+      notices_email_enabled: !!row.notices_email_enabled,
+      ai_enabled: !!row.ai_enabled,
+      mode: row.mode,
+      window_before_minutes: row.window_before_minutes,
+      window_after_minutes: row.window_after_minutes,
+      pos_window_minutes: row.pos_window_minutes,
+      amount_tolerance_abs: Number(row.amount_tolerance_abs),
+      amount_tolerance_pct: Number(row.amount_tolerance_pct),
+      auto_threshold: row.auto_threshold,
+      auto_max_amount: Number(row.auto_max_amount),
+      mailbox_local_part: row.mailbox_local_part ?? null,
+      mailbox_domain: row.mailbox_domain ?? null,
+      authorized_forwarder_email: row.authorized_forwarder_email ?? null,
+      last_notice_at: row.last_notice_at ?? null,
+      destination_bank_account_ids: (row.destination_accounts ?? []).map((d: any) => d.bank_account_id),
+    };
+  }
+
+  async get() {
+    const row = await this.loadRow(this.getStoreId());
+    const s = this.resolve(row);
+    return {
+      exists: s.exists,
+      enabled: s.enabled,
+      notices_email_enabled: s.notices_email_enabled,
+      mode: s.mode,
+      window_before_minutes: s.window_before_minutes,
+      window_after_minutes: s.window_after_minutes,
+      pos_window_minutes: s.pos_window_minutes,
+      amount_tolerance_abs: s.amount_tolerance_abs,
+      amount_tolerance_pct: s.amount_tolerance_pct,
+      auto_threshold: s.auto_threshold,
+      auto_max_amount: s.auto_max_amount,
+      authorized_forwarder_email: s.authorized_forwarder_email,
+      last_notice_at: toIso(s.last_notice_at),
+      destination_bank_account_ids: s.destination_bank_account_ids,
+      destination_accounts: (row?.destination_accounts ?? []).map((d: any) => ({
+        id: d.bank_account.id,
+        name: d.bank_account.name,
+        bank_name: d.bank_account.bank_name,
+        last4: lastDigits(d.bank_account.account_number),
+      })),
+      mailbox: {
+        address:
+          s.mailbox_local_part && s.mailbox_domain ? `${s.mailbox_local_part}@${s.mailbox_domain}` : null,
+        rotated_at: toIso(row?.mailbox_rotated_at),
+      },
+      supported_banks: SUPPORTED_BANKS.map((b) => ({ key: b.key, name: b.name, status: b.status })),
+      // S9: la IA va apagada en este PR; nunca consume saldo.
+      ai: { available: false, enabled: false },
+      mode_options: [
+        { value: 'indicator', label: 'Solo indicador', available: true },
+        {
+          value: 'auto',
+          label: 'Automático',
+          available: false,
+          reason: 'Disponible en una próxima versión.',
+        },
+      ],
+      limits: ASSISTANT_LIMITS,
+    };
+  }
+
+  // ==================== UPDATE ====================
+
+  private assertRange(value: number | undefined, min: number, max: number): void {
+    if (value === undefined) return;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_SETTINGS_INVALID);
+    }
+  }
+
+  private validate(dto: UpdateAssistantSettingsDto): void {
+    const L = ASSISTANT_LIMITS;
+    this.assertRange(dto.window_before_minutes, L.min_window_minutes, L.max_window_before_minutes);
+    this.assertRange(dto.window_after_minutes, L.min_window_minutes, L.max_window_after_minutes);
+    this.assertRange(dto.pos_window_minutes, L.min_window_minutes, L.max_pos_window_minutes);
+    this.assertRange(dto.amount_tolerance_abs, 0, L.max_amount_tolerance_abs);
+    this.assertRange(dto.amount_tolerance_pct, 0, L.max_amount_tolerance_pct);
+    this.assertRange(dto.auto_threshold, L.min_auto_threshold, L.max_auto_threshold);
+    this.assertRange(dto.auto_max_amount, 0, Number.MAX_SAFE_INTEGER);
+    // D12: opciones que aún no existen se rechazan en vez de guardarse sin efecto.
+    if (dto.mode === 'auto') throw new VendixHttpException(ErrorCodes.PAYVAL_MODE_UNAVAILABLE);
+    if (dto.ai_enabled === true) throw new VendixHttpException(ErrorCodes.PAYVAL_AI_UNAVAILABLE);
+  }
+
+  /** Cuentas activas y visibles para la tienda: propias, de la organización o asignadas. */
+  private async assertBankAccounts(storeId: number, ids: number[]): Promise<void> {
+    if (!ids.length) return;
+    const organizationId = RequestContextService.getOrganizationId();
+    const visible = await this.prisma.bank_accounts.findMany({
+      where: {
+        id: { in: ids },
+        status: 'active',
+        OR: [
+          { store_id: storeId },
+          ...(organizationId
+            ? [{ organization_id: organizationId, store_id: null, available_in_all_stores: true }]
+            : []),
+          { store_assignments: { some: { store_id: storeId } } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (visible.length !== ids.length) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_BANK_ACCOUNT_INVALID);
+    }
+  }
+
+  /** Dominio de recepción: mismo criterio que el buzón de facturas. */
+  private mailboxDomain(): string {
+    if (this.config.get<string>('EMAIL_RECEPTION_ENABLED', 'false') !== 'true') {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
+    }
+    const environment = this.config.get<string>('EMAIL_RECEPTION_ENVIRONMENT', 'staging');
+    if (environment !== 'production' && environment !== 'staging') {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
+    }
+    const domain = this.config.get<string>('EMAIL_RECEPTION_DOMAIN', APPROVED_DOMAINS[environment]);
+    if (domain !== APPROVED_DOMAINS[environment]) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
+    }
+    return domain;
+  }
+
+  private newLocalPart(): string {
+    return `${PAYMENT_MAILBOX_PREFIX}${randomBytes(16).toString('hex')}`;
+  }
+
+  /** Valores auditables: nunca el código de Gmail ni la llave cifrada. */
+  private auditSnapshot(s: ResolvedAssistantSettings) {
+    return {
+      enabled: s.enabled,
+      notices_email_enabled: s.notices_email_enabled,
+      ai_enabled: s.ai_enabled,
+      mode: s.mode,
+      window_before_minutes: s.window_before_minutes,
+      window_after_minutes: s.window_after_minutes,
+      pos_window_minutes: s.pos_window_minutes,
+      amount_tolerance_abs: s.amount_tolerance_abs,
+      amount_tolerance_pct: s.amount_tolerance_pct,
+      auto_threshold: s.auto_threshold,
+      auto_max_amount: s.auto_max_amount,
+      authorized_forwarder_email: s.authorized_forwarder_email,
+      destination_bank_account_ids: s.destination_bank_account_ids,
+      has_mailbox: !!s.mailbox_local_part,
+    };
+  }
+
+  async update(dto: UpdateAssistantSettingsDto) {
+    const storeId = this.getStoreId();
+    this.validate(dto);
+    const ids = dto.destination_bank_account_ids
+      ? [...new Set(dto.destination_bank_account_ids)]
+      : undefined;
+    if (ids) await this.assertBankAccounts(storeId, ids);
+
+    const current = await this.loadRow(storeId);
+    const before = this.resolve(current);
+
+    const data: Record<string, unknown> = {};
+    for (const key of [
+      'enabled', 'notices_email_enabled', 'mode', 'window_before_minutes', 'window_after_minutes',
+      'pos_window_minutes', 'amount_tolerance_abs', 'amount_tolerance_pct', 'auto_threshold',
+      'auto_max_amount', 'authorized_forwarder_email',
+    ] as const) {
+      if (dto[key] !== undefined) data[key] = dto[key];
+    }
+    // ai_enabled solo puede ser false en este PR (true se rechazó arriba).
+    if (dto.ai_enabled === false) data.ai_enabled = false;
+    if (data.authorized_forwarder_email) {
+      data.authorized_forwarder_email = String(data.authorized_forwarder_email).trim().toLowerCase();
+    }
+
+    let mailboxGenerated = false;
+    if (dto.notices_email_enabled === true && !before.mailbox_local_part) {
+      data.mailbox_domain = this.mailboxDomain();
+      data.mailbox_local_part = this.newLocalPart();
+      data.mailbox_rotated_at = new Date();
+      mailboxGenerated = true;
+    }
+    data.updated_by_user_id = RequestContextService.getUserId() ?? null;
+
+    const saved = await this.prisma.$transaction(async (tx: any) => {
+      const row = await tx.payment_assistant_settings.upsert({
+        where: { store_id: storeId },
+        create: { store_id: storeId, ...data },
+        update: data,
+      });
+      if (ids) {
+        await tx.payment_assistant_destination_accounts.deleteMany({
+          where: { store_id: storeId, settings_id: row.id },
+        });
+        if (ids.length) {
+          await tx.payment_assistant_destination_accounts.createMany({
+            data: ids.map((bank_account_id) => ({
+              store_id: storeId,
+              settings_id: row.id,
+              bank_account_id,
+            })),
+          });
+        }
+      }
+      return row;
+    });
+
+    const after = this.resolve({
+      ...(current ?? {}),
+      ...saved,
+      destination_accounts: ids
+        ? ids.map((bank_account_id) => ({ bank_account_id }))
+        : (current?.destination_accounts ?? []),
+    });
+    await this.audit.log({
+      userId: RequestContextService.getUserId(),
+      storeId,
+      organizationId: RequestContextService.getOrganizationId(),
+      action: 'payment_assistant.settings_updated',
+      resource: 'payment_assistant_settings',
+      resourceId: saved.id,
+      oldValues: this.auditSnapshot(before),
+      newValues: this.auditSnapshot(after),
+      metadata: { mailbox_generated: mailboxGenerated },
+    });
+    return this.get();
+  }
+
+  // ==================== MAILBOX ====================
+
+  async rotateMailbox() {
+    const storeId = this.getStoreId();
+    const current = await this.loadRow(storeId);
+    if (!current?.mailbox_local_part) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
+    }
+    const domain = this.mailboxDomain();
+    const rotatedAt = new Date();
+    const localPart = this.newLocalPart();
+    await this.prisma.payment_assistant_settings.update({
+      where: { store_id: storeId },
+      data: {
+        mailbox_local_part: localPart,
+        mailbox_domain: domain,
+        mailbox_rotated_at: rotatedAt,
+        // La dirección vieja deja de recibir: su código de Gmail ya no aplica.
+        gmail_code_encrypted: null,
+        gmail_code_received_at: null,
+        gmail_code_expires_at: null,
+        updated_by_user_id: RequestContextService.getUserId() ?? null,
+      },
+    });
+    await this.audit.log({
+      userId: RequestContextService.getUserId(),
+      storeId,
+      organizationId: RequestContextService.getOrganizationId(),
+      action: 'payment_assistant.mailbox_rotated',
+      resource: 'payment_assistant_settings',
+      resourceId: current.id,
+      oldValues: { mailbox: `${current.mailbox_local_part}@${current.mailbox_domain}` },
+      newValues: { mailbox: `${localPart}@${domain}` },
+    });
+    return { address: `${localPart}@${domain}`, rotated_at: rotatedAt.toISOString() };
+  }
+
+  /** Código de confirmación de reenvío de Gmail; solo mientras no venza. */
+  async gmailCode(): Promise<{ available: boolean; code: string | null; expires_at: string | null }> {
+    const empty = { available: false, code: null, expires_at: null };
+    const storeId = this.getStoreId();
+    const row = await this.prisma.payment_assistant_settings.findFirst({
+      where: { store_id: storeId },
+      select: { id: true, gmail_code_encrypted: true, gmail_code_expires_at: true },
+    });
+    if (!row?.gmail_code_encrypted || !row.gmail_code_expires_at) return empty;
+    const expires = new Date(row.gmail_code_expires_at);
+    if (expires.getTime() <= Date.now()) return empty;
+    try {
+      const code = this.encryption.decrypt(row.gmail_code_encrypted);
+      if (!/^\d{6,12}$/.test(code)) return empty;
+      // Revelar un secreto de un solo uso queda auditado (nunca el código).
+      await this.audit.log({
+        userId: RequestContextService.getUserId(),
+        storeId,
+        organizationId: RequestContextService.getOrganizationId(),
+        action: 'payment_assistant.gmail_code_revealed',
+        resource: 'payment_assistant_settings',
+        resourceId: row.id,
+        metadata: { expires_at: expires.toISOString() },
+      });
+      return { available: true, code, expires_at: expires.toISOString() };
+    } catch {
+      return empty;
+    }
+  }
+
+  // ==================== STATUS ====================
+
+  async status(): Promise<AssistantConnectionStatus> {
+    const storeId = this.getStoreId();
+    const row = await this.prisma.payment_assistant_settings.findFirst({
+      where: { store_id: storeId },
+      select: { enabled: true, notices_email_enabled: true, last_notice_at: true },
+    });
+    if (!row?.enabled || !row.notices_email_enabled) return { state: 'disabled' };
+    if (!row.last_notice_at) return { state: 'waiting_first_notice' };
+
+    const last = new Date(row.last_notice_at);
+    const elapsedDays = Math.floor((Date.now() - last.getTime()) / DAY_MS);
+    if (elapsedDays >= STALE_AFTER_DAYS) {
+      return { state: 'stale', last_notice_at: last.toISOString(), days_without_notices: elapsedDays };
+    }
+    const latest = await this.prisma.bank_payment_notices.findFirst({
+      where: { store_id: storeId, status: { not: 'discarded' } },
+      orderBy: [{ received_at: 'desc' }, { id: 'desc' }],
+      select: { bank: true },
+    });
+    return { state: 'receiving', last_notice_at: last.toISOString(), last_bank: latest?.bank ?? null };
+  }
+}

@@ -64,6 +64,8 @@ export const MODULE_ROUTES: Record<string, string> = {
   // `panelUiGuard` cubran la URL en cuanto exista.
   orders_contracts: '/admin/orders/contracts',
   orders_layaway: '/admin/orders/layaway',
+  // QUI-1197: módulo Pagos (pestañas y detalle bajo el mismo prefijo).
+  payments: '/admin/payments',
   orders_reservations: '/admin/reservations',
   orders_scheduled: '/admin/scheduled-orders',
   orders_service_stations: '/admin/services/stations',

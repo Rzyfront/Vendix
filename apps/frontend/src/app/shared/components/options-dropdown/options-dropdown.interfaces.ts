@@ -90,6 +90,10 @@ export interface FilterConfig {
    * reportes) o `'fullPeriod'` (cierre del periodo, para agendas con futuro).
    */
   presetRange?: 'toDate' | 'fullPeriod';
+  /** Zona horaria de la tienda para calcular «Hoy», «Este mes»... */
+  timezone?: string | null;
+  /** Sin fechas aplicadas, el selector queda vacío en vez de «Este Mes». */
+  emptyWhenUnset?: boolean;
 }
 
 /**

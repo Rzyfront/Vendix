@@ -44,6 +44,18 @@ describe('Signature requests (P4.2)', () => {
     expect(k.sent[0].to).toBe('laura@example.com');
     const token = k.tokenOf(k.sent[0].text);
     expect(k.sent[0].text).toContain('https://taller.example.com/firmar/');
+    // QUI-1198: in the store inbox as a notification of the document, without the link.
+    expect((k.email.sendEmail as jest.Mock).mock.calls[0][5]).toEqual({
+      outbound_log: {
+        store_id: 1,
+        origin: 'notification',
+        origin_key: 'signature_link',
+        protected_content: true,
+        // r3 H4: a signer of the store's own team is not a customer.
+        exclude_recipient: expect.any(Function),
+        business_ref: { type: 'document', id: 1 },
+      },
+    });
     // Only the hash of the token is stored.
     const signer = table('signature_signers')[0];
     expect(signer.token_hash).toBe(createHash('sha256').update(token).digest('hex'));

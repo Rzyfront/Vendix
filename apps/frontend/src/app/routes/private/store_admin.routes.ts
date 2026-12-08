@@ -679,6 +679,14 @@ export const storeAdminRoutes: Routes = [
               ),
           },
           // CRM inbox (PLAN-CRM §7); the API is gated by store:crm_inbox:read.
+          // «Correos enviados» is a tab of the inbox (QUI-1198), same gate.
+          {
+            path: 'inbox/emails',
+            loadComponent: () =>
+              import('../../private/modules/store/customers/crm/sent-emails/sent-emails.component').then(
+                (c) => c.SentEmailsComponent,
+              ),
+          },
           {
             path: 'inbox',
             loadComponent: () =>
@@ -1151,6 +1159,15 @@ export const storeAdminRoutes: Routes = [
         loadChildren: () =>
           import('../../private/modules/store/cartera/cartera.routes').then(
             (m) => m.carteraRoutes,
+          ),
+      },
+      {
+        // QUI-1197: módulo Pagos (listado, por validar, bandeja de avisos,
+        // asistente y detalle del pago).
+        path: 'payments',
+        loadChildren: () =>
+          import('../../private/modules/store/payment-center/payment-center.routes').then(
+            (m) => m.PAYMENT_CENTER_ROUTES,
           ),
       },
       // Payroll Routes

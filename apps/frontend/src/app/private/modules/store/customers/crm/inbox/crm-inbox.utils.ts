@@ -1,13 +1,27 @@
-import type { BadgeVariant } from '../../../../../../shared/components';
+import type {
+  BadgeVariant,
+  StickyHeaderTab,
+} from '../../../../../../shared/components';
+import type {
+  FilterConfig,
+  FilterValues,
+} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CrmChannel,
   CrmConversation,
   CrmConversationsQuery,
   CrmConversationStatus,
+  CrmEmailListItem,
+  CrmEmailOrigin,
+  CrmEmailsQuery,
+  CrmEmailStatusFilter,
   CrmMessage,
   CrmMessageStatus,
   CrmPerson,
+  DateFilterPreset,
+  InboxAdvancedFilters,
   InboxFilter,
+  SentEmailsFilters,
 } from './crm-inbox.interface';
 
 export const CHANNEL_META: Record<CrmChannel, { label: string; icon: string }> = {
@@ -31,12 +45,171 @@ export const MESSAGE_STATUS_META: Record<
   { label: string; icon: string }
 > = {
   queued: { label: 'En cola', icon: 'clock' },
+  sending: { label: 'En cola', icon: 'clock' },
   sent: { label: 'Enviado', icon: 'check' },
   delivered: { label: 'Entregado', icon: 'check-check' },
   read: { label: 'Leído', icon: 'check-check' },
+  bounced: { label: 'Rebotado', icon: 'alert-triangle' },
   failed: { label: 'No se entregó', icon: 'circle-alert' },
   received: { label: 'Recibido', icon: 'check' },
 };
+
+// ─── QUI-1198 · Emails ─────────────────────────────────────────────────────
+
+export const EMAIL_ORIGIN_META: Record<
+  CrmEmailOrigin,
+  { label: string; icon: string }
+> = {
+  notification: { label: 'Notificación', icon: 'bell' },
+  direct: { label: 'Mensaje directo', icon: 'user' },
+  campaign: { label: 'Campaña', icon: 'megaphone' },
+  flow: { label: 'Flujo', icon: 'zap' },
+  resend: { label: 'Reenvío', icon: 'repeat' },
+};
+
+export type EmailStatusTone = 'neutral' | 'info' | 'success' | 'error';
+
+/** Delivery state of an email: «Leído» reads «Abierto» for emails. */
+export const EMAIL_STATUS_META: Record<
+  CrmMessageStatus,
+  { label: string; icon: string; tone: EmailStatusTone }
+> = {
+  queued: { label: 'En cola', icon: 'clock', tone: 'neutral' },
+  sending: { label: 'En cola', icon: 'clock', tone: 'neutral' },
+  sent: { label: 'Enviado', icon: 'check', tone: 'info' },
+  delivered: { label: 'Entregado', icon: 'check-check', tone: 'success' },
+  read: { label: 'Abierto', icon: 'eye', tone: 'success' },
+  bounced: { label: 'Rebotado', icon: 'alert-triangle', tone: 'error' },
+  failed: { label: 'Fallido', icon: 'alert-triangle', tone: 'error' },
+  received: { label: 'Recibido', icon: 'mail', tone: 'neutral' },
+};
+
+/** Classes of the status chip by tone (theme tokens only). */
+export const EMAIL_STATUS_TONE_CLASS: Record<EmailStatusTone, string> = {
+  neutral: 'border-border text-text-secondary',
+  info: 'border-primary/25 text-primary',
+  success: 'border-success/25 text-success',
+  error: 'border-error/25 text-error',
+};
+
+export function emailStatusMeta(status: CrmMessageStatus): {
+  label: string;
+  icon: string;
+  tone: EmailStatusTone;
+} {
+  return EMAIL_STATUS_META[status] ?? { label: status, icon: 'clock', tone: 'neutral' };
+}
+
+/** «Campaña · Black Friday», «Notificación»; empty when the origin is unknown. */
+export function emailOriginLabel(
+  origin: CrmEmailOrigin | null | undefined,
+  name?: string | null,
+): string {
+  if (!origin) return '';
+  const label = EMAIL_ORIGIN_META[origin]?.label ?? origin;
+  const detail = name?.trim();
+  return detail ? `${label} · ${detail}` : label;
+}
+
+/**
+ * «Plantilla: factura» when the store template is known; otherwise the fixed
+ * notice it was (QUI-1198 r1 H4), «Aviso: Factura electrónica». Empty when
+ * there is neither (direct messages and campaigns say it in their origin).
+ */
+export function emailTemplateLabel(
+  templateKey: string | null | undefined,
+  noticeLabel: string | null | undefined,
+): string {
+  const template = templateKey?.trim();
+  const notice = noticeLabel?.trim();
+  // A technical key (`order_confirmation`, the event of a template without a
+  // name) never reaches the advisor when the fixed notice has a name (r4 H5).
+  if (template && !(notice && TECHNICAL_KEY.test(template))) {
+    return `Plantilla: ${template}`;
+  }
+  if (notice) return `Aviso: ${notice}`;
+  return template ? `Plantilla: ${template}` : '';
+}
+
+/** `snake_case` identifiers, as stored for templates without a visible name. */
+const TECHNICAL_KEY = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
+
+export function isFailedEmail(status: CrmMessageStatus): boolean {
+  return status === 'failed' || status === 'bounced';
+}
+
+/** Events of the email history (`crm_message_events.event_type`). */
+const EMAIL_EVENT_LABELS: Record<string, string> = {
+  queued: 'En cola',
+  sent: 'Enviado',
+  delivered: 'Entregado',
+  bounced: 'Rebotado',
+  failed: 'Falló el envío',
+  complained: 'Marcado como correo no deseado',
+  opened: 'Abierto',
+  resent: 'Reenviado',
+};
+
+export function emailEventLabel(type: string): string {
+  return EMAIL_EVENT_LABELS[type] ?? type;
+}
+
+/** Why «Reenviar» is unavailable, in plain language. */
+export const RESEND_BLOCK_TEXT: Record<string, string> = {
+  protected:
+    'Este correo tiene información privada (códigos o enlaces de acceso): no se guarda su contenido ni se puede reenviar.',
+  content_unavailable:
+    'El contenido de este correo no quedó guardado, así que no se puede reenviar.',
+  attachment_unavailable:
+    'Uno de los adjuntos no quedó guardado, así que no se puede reenviar.',
+  invalid_address: 'La dirección de este correo no es válida para reenviarlo.',
+  bounced_permanent:
+    'Esta dirección no existe o rechaza los correos. Pide al cliente otra dirección antes de volver a escribirle.',
+  complained:
+    'El cliente marcó un correo de la tienda como no deseado, así que no se le reenvía.',
+  in_progress: 'Este correo todavía se está enviando. Podrás reenviarlo cuando termine.',
+};
+
+export const EMAIL_ORIGIN_OPTIONS: { label: string; value: CrmEmailOrigin }[] = (
+  Object.keys(EMAIL_ORIGIN_META) as CrmEmailOrigin[]
+).map((origin) => ({ label: EMAIL_ORIGIN_META[origin].label, value: origin }));
+
+export const EMAIL_STATUS_FILTER_OPTIONS: {
+  label: string;
+  value: CrmEmailStatusFilter;
+}[] = [
+  { label: 'Fallidos o rebotados', value: 'failed_or_bounced' },
+  { label: 'En cola', value: 'queued' },
+  { label: 'Enviados', value: 'sent' },
+  { label: 'Entregados', value: 'delivered' },
+  // «Abierto» only exists for campaigns (their pixel): SES open tracking would
+  // rewrite the HTML the customer receives (plan S6.5, D7).
+  { label: 'Abiertos (campañas)', value: 'read' },
+  { label: 'Rebotados', value: 'bounced' },
+  { label: 'Fallidos', value: 'failed' },
+];
+
+/** 1.2 MB, 340 KB, 12 B; empty when unknown. */
+export function formatBytes(size: number | null | undefined): string {
+  if (size === null || size === undefined || !Number.isFinite(size) || size < 0) {
+    return '';
+  }
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1).replace('.0', '')} MB`;
+}
+
+/**
+ * Follows a signed download URL. The server signs it with
+ * `Content-Disposition: attachment`, so the browser downloads the file and
+ * stays on the page.
+ */
+export function followDownloadUrl(url: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.rel = 'noopener';
+  link.click();
+}
 
 export function personName(person: CrmPerson | null | undefined): string {
   if (!person) return '';
@@ -132,22 +305,345 @@ export function newClientRequestId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-/** List query for a tab and the search box; a blank search sends no `q`. */
+/**
+ * List query for a tab, the search box and the advanced filters; a blank
+ * search sends no `q` and unset filters send nothing. Email filters (origin,
+ * delivery, dates) only exist for emails: without a channel they pin it to
+ * email, and with another channel they are left out.
+ */
 export function inboxQuery(
   filter: InboxFilter,
   search: string,
+  advanced: InboxAdvancedFilters = {},
 ): CrmConversationsQuery {
-  const q = search.trim() || undefined;
+  const q = searchTerm(search, INBOX_SEARCH_MAX_LENGTH);
+  const query: CrmConversationsQuery = { ...tabQuery(filter), q };
+  // Same rule as `toAdvancedFilters` (r8 H7): another channel wins.
+  if (advanced.channel && advanced.channel !== 'email') {
+    query.channel = advanced.channel;
+    return query;
+  }
+  if (advanced.channel || hasEmailFilters(advanced)) query.channel = 'email';
+  if (advanced.origin) query.origin = advanced.origin;
+  if (advanced.message_status) query.message_status = advanced.message_status;
+  if (advanced.date_from) query.date_from = advanced.date_from;
+  if (advanced.date_to) query.date_to = advanced.date_to;
+  return query;
+}
+
+function tabQuery(filter: InboxFilter): CrmConversationsQuery {
   switch (filter) {
     case 'unassigned':
-      return { assigned: 'unassigned', q };
+      return { assigned: 'unassigned' };
     case 'mine':
-      return { assigned: 'me', q };
+      return { assigned: 'me' };
     case 'open':
-      return { status: 'open', q };
+      return { status: 'open' };
     case 'closed':
-      return { status: 'closed', q };
+      return { status: 'closed' };
     default:
-      return { q };
+      return {};
   }
+}
+
+/**
+ * r8 H5: longest `q` each list accepts (`@MaxLength` of the conversations and
+ * the sent-emails DTOs). A longer search, such as a pasted subject, is cut
+ * instead of failing the whole list with a 400.
+ */
+export const INBOX_SEARCH_MAX_LENGTH = 100;
+export const SENT_EMAILS_SEARCH_MAX_LENGTH = 120;
+
+/** Trimmed search cut to `max` characters; undefined when blank. */
+function searchTerm(search: string, max: number): string | undefined {
+  return search.trim().slice(0, max).trim() || undefined;
+}
+
+export function hasEmailFilters(advanced: InboxAdvancedFilters): boolean {
+  return Boolean(
+    advanced.origin ||
+      advanced.message_status ||
+      advanced.date_from ||
+      advanced.date_to,
+  );
+}
+
+export function countAdvancedFilters(advanced: InboxAdvancedFilters): number {
+  return [
+    advanced.channel,
+    advanced.origin,
+    advanced.message_status,
+    advanced.date_from || advanced.date_to,
+  ].filter(Boolean).length;
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function text(value: string | string[] | null | undefined): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function day(value: string | string[] | null | undefined): string | undefined {
+  const raw = text(value);
+  return raw && DAY.test(raw) ? raw : undefined;
+}
+
+/** Filter dropdown values → typed filters; unknown values are dropped. */
+export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
+  const channel = text(values['channel']);
+  const origin = text(values['origin']);
+  const status = text(values['message_status']);
+  const filters: InboxAdvancedFilters = {};
+  if (channel && Object.prototype.hasOwnProperty.call(CHANNEL_META, channel)) {
+    filters.channel = channel as CrmChannel;
+  }
+  if (origin && EMAIL_ORIGIN_OPTIONS.some((o) => o.value === origin)) {
+    filters.origin = origin as CrmEmailOrigin;
+  }
+  if (status && EMAIL_STATUS_FILTER_OPTIONS.some((o) => o.value === status)) {
+    filters.message_status = status as CrmEmailStatusFilter;
+  }
+  // A reversed range is read as the same days in order (the API rejects it).
+  const [from, to] = orderDays(day(values['date_from']), day(values['date_to']));
+  if (from) filters.date_from = from;
+  if (to) filters.date_to = to;
+  const preset = datePreset(values['date_preset']);
+  if (preset && (from || to)) filters.date_preset = preset;
+  // r8 H7: another channel wins over the email filters (they are disabled
+  // in the dropdown then) instead of being switched to email behind the
+  // user's back. Without a channel, an email filter pins it to email and the
+  // dropdown shows it.
+  if (filters.channel && filters.channel !== 'email') {
+    delete filters.origin;
+    delete filters.message_status;
+    delete filters.date_from;
+    delete filters.date_to;
+    delete filters.date_preset;
+  } else if (hasEmailFilters(filters)) {
+    filters.channel = 'email';
+  }
+  return filters;
+}
+
+const DATE_PRESETS: readonly DateFilterPreset[] = [
+  'today',
+  'yesterday',
+  'day',
+  'thisWeek',
+  'lastWeek',
+  'thisMonth',
+  'lastMonth',
+  'thisYear',
+  'lastYear',
+  'custom',
+];
+
+/** Preset of the date filter (r9 H10); unknown values are dropped. */
+function datePreset(value: string | string[] | null | undefined): DateFilterPreset | undefined {
+  const raw = text(value);
+  return raw && (DATE_PRESETS as readonly string[]).includes(raw)
+    ? (raw as DateFilterPreset)
+    : undefined;
+}
+
+/** Values the dropdown shows again, preset included (r9 H10). */
+export function dateFilterValues(filters: {
+  date_from?: string;
+  date_to?: string;
+  date_preset?: DateFilterPreset;
+}): { date_from: string | null; date_to: string | null; date_preset: string | null } {
+  return {
+    date_from: filters.date_from ?? null,
+    date_to: filters.date_to ?? null,
+    date_preset: filters.date_from || filters.date_to ? filters.date_preset ?? 'custom' : null,
+  };
+}
+
+/**
+ * Date filter of the Bandeja (r9 H10, H11): days of the store, and an empty
+ * selector (not «Este Mes») while no date filter is applied.
+ */
+export function withStoreDateFilter(
+  configs: FilterConfig[],
+  timezone: string | null,
+): FilterConfig[] {
+  return configs.map((config) =>
+    config.type === 'date-range'
+      ? { ...config, presetKey: 'date_preset', timezone, emptyWhenUnset: true }
+      : config,
+  );
+}
+
+function orderDays(
+  from: string | undefined,
+  to: string | undefined,
+): [string | undefined, string | undefined] {
+  return from && to && from > to ? [to, from] : [from, to];
+}
+
+// ─── QUI-1198 · Sent emails view ───────────────────────────────────────────
+
+/** The inbox and its flat list of sent emails are two tabs of one module. */
+export const INBOX_ROUTE = '/admin/customers/inbox';
+export const SENT_EMAILS_ROUTE = '/admin/customers/inbox/emails';
+
+export type InboxTab = 'conversations' | 'emails';
+
+export const INBOX_TABS: StickyHeaderTab[] = [
+  { id: 'conversations', label: 'Conversaciones', icon: 'message-circle' },
+  { id: 'emails', label: 'Correos enviados', shortLabel: 'Correos', icon: 'mail' },
+];
+
+/** Badge colors of the delivery state (failures in red), as theme tokens. */
+export const EMAIL_STATUS_BADGE_COLOR: Record<CrmMessageStatus, string> = {
+  queued: 'var(--color-text-secondary)',
+  sending: 'var(--color-text-secondary)',
+  sent: 'var(--color-info)',
+  delivered: 'var(--color-success)',
+  read: 'var(--color-success)',
+  bounced: 'var(--color-error)',
+  failed: 'var(--color-error)',
+  received: 'var(--color-text-secondary)',
+};
+
+/** «Ana Pérez · ana@correo.com», or the address alone without a customer. */
+export function emailRecipientLabel(
+  item: Pick<CrmEmailListItem, 'to_address' | 'customer'>,
+): string {
+  const name = personName(item.customer);
+  return name ? `${name} · ${item.to_address}` : item.to_address;
+}
+
+/** Filter dropdown values → typed filters of the sent-emails view. */
+export function toSentEmailFilters(values: FilterValues): SentEmailsFilters {
+  const origin = text(values['origin']);
+  const status = text(values['status']);
+  const filters: SentEmailsFilters = {};
+  if (origin && EMAIL_ORIGIN_OPTIONS.some((o) => o.value === origin)) {
+    filters.origin = origin as CrmEmailOrigin;
+  }
+  if (status && EMAIL_STATUS_FILTER_OPTIONS.some((o) => o.value === status)) {
+    filters.status = status as CrmEmailStatusFilter;
+  }
+  const [from, to] = orderDays(day(values['date_from']), day(values['date_to']));
+  if (from) filters.date_from = from;
+  if (to) filters.date_to = to;
+  const preset = datePreset(values['date_preset']);
+  if (preset && (from || to)) filters.date_preset = preset;
+  return filters;
+}
+
+export function countSentEmailFilters(filters: SentEmailsFilters): number {
+  return [
+    filters.origin,
+    filters.status,
+    filters.date_from || filters.date_to,
+  ].filter(Boolean).length;
+}
+
+/** Query of the list, counters and Excel: unset values send nothing. */
+export function sentEmailsQuery(
+  filters: SentEmailsFilters,
+  search: string,
+  customerId: number | null = null,
+): CrmEmailsQuery {
+  // `date_preset` is screen state (r9 H10): the API never receives it.
+  const { date_preset: _preset, ...apiFilters } = filters;
+  const query: CrmEmailsQuery = { ...apiFilters };
+  const q = searchTerm(search, SENT_EMAILS_SEARCH_MAX_LENGTH);
+  if (q) query.q = q;
+  if (customerId) query.customer_id = customerId;
+  return query;
+}
+
+/** Subject of a sent email, or «Sin asunto» when it was sent without one. */
+export function emailSubjectLabel(subject: string | null | undefined): string {
+  return subject?.trim() || 'Sin asunto';
+}
+
+/** «Ver todos» of the customer profile: the sent-emails view filtered by customer. */
+export function customerSentEmailsLink(customerId: number): {
+  path: string;
+  queryParams: { customer: number };
+} {
+  return { path: SENT_EMAILS_ROUTE, queryParams: { customer: customerId } };
+}
+
+/** `customer` query param of the view (link from the customer profile). */
+export function parseCustomerParam(value: string | null): number | null {
+  if (!value || !/^\d+$/.test(value)) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** File name of a `Content-Disposition` header; null when absent. */
+export function filenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1].trim()) || null;
+    } catch {
+      // Malformed encoding: fall back to the plain parameter.
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1].trim() || null : null;
+}
+
+/**
+ * `https://host[:port]` or, like a CSP source with a path, an exact
+ * `https://host/path` (r6 H2: Vendix's public email images); nothing that
+ * could close the policy (`;`, spaces, quotes).
+ */
+const SAFE_ORIGIN = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/[a-z0-9._~/-]*)?$/i;
+
+/**
+ * r2 H11: the email HTML with a Content-Security-Policy that blocks every
+ * remote resource (images, CSS, fonts) except its own inline images, so
+ * opening the preview never tells an outside sender nor leaks the advisor's
+ * IP. The policy goes first in `<head>` (a CSP meta only covers what follows
+ * it) and never before the doctype (that would switch to quirks mode).
+ */
+export function withBlockedRemoteImages(html: string, inlineOrigins: string[]): string {
+  const origins = inlineOrigins.filter((origin) => SAFE_ORIGIN.test(origin));
+  const policy = [
+    "default-src 'none'",
+    ['img-src', 'data:', ...origins].join(' '),
+    "style-src 'unsafe-inline'",
+    'font-src data:',
+  ].join('; ');
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
+  // Always at the very start (after a leading doctype, so the email keeps its
+  // standards mode): searching for the email's own <head> can be fooled by a
+  // `<!-- <head> -->` comment that would swallow the policy (r4 H6). The HTML
+  // parser moves this leading <meta> into the implicit <head> anyway.
+  return insertAfterDoctype(html, meta);
+}
+
+/**
+ * r6 H7: every link of the preview opens in a new tab (`<base target>`;
+ * browsers imply `noopener` for `_blank`) and without a referrer, instead of
+ * loading the outside site inside the iframe, where the image policy does
+ * not apply and there is no way back. Placed like the policy above.
+ */
+export function withLinksInNewTab(html: string): string {
+  const head = '<base target="_blank"><meta name="referrer" content="no-referrer">';
+  return insertAfterDoctype(html, head);
+}
+
+/**
+ * r9 N7: what goes first in the email lands after its doctype, also when
+ * comments or a BOM precede it. Anything before the doctype would switch the
+ * preview to quirks mode and change how the email looks.
+ */
+const LEADING_DOCTYPE = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i;
+
+export function insertAfterDoctype(html: string, value: string): string {
+  const doctype = LEADING_DOCTYPE.exec(html);
+  return doctype ? insertAt(html, doctype[0].length, value) : value + html;
+}
+
+function insertAt(text: string, index: number, value: string): string {
+  return text.slice(0, index) + value + text.slice(index);
 }

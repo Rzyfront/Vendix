@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { EmailService } from '../../../email/email.service';
+import type { EmailSendOptions } from '../../../email/interfaces/email.interface';
 import {
   PqrCreatedEvent,
   PqrResponseSentEvent,
@@ -18,6 +19,43 @@ import {
  * - `pqr.status_changed` → notify the requester when the ticket transitions
  *   to RESOLVED or CLOSED.
  */
+/**
+ * QUI-1198 (D13): a PQR of a store is recorded in that store's inbox; one
+ * without a store is a Vendix lead and stays out (`null`: never recorded).
+ */
+function requesterOutboundLog(
+  storeId: number | null | undefined,
+  originKey: 'pqr_received' | 'pqr_response' | 'pqr_status',
+  ticketId: number | undefined,
+): EmailSendOptions {
+  if (!storeId) return { outbound_log: null };
+  return {
+    outbound_log: {
+      store_id: storeId,
+      origin: 'notification',
+      origin_key: originKey,
+      ...(ticketId ? { business_ref: { type: 'pqr' as const, id: ticketId } } : {}),
+    },
+  };
+}
+
+/**
+ * QUI-1198 r7 H4: a response to the requester is written by a person (a
+ * comment or the resolution summary): a direct message with its author, like
+ * quotations. Without an author (an older emitter) it stays a notification.
+ */
+function responseOutboundLog(
+  storeId: number | null | undefined,
+  ticketId: number | undefined,
+  authorUserId: number | undefined,
+): EmailSendOptions {
+  const options = requesterOutboundLog(storeId, 'pqr_response', ticketId);
+  if (!options.outbound_log || !authorUserId) return options;
+  return {
+    outbound_log: { ...options.outbound_log, origin: 'direct', sent_by_user_id: authorUserId },
+  };
+}
+
 @Injectable()
 export class PqrEmailService {
   private readonly logger = new Logger(PqrEmailService.name);
@@ -249,6 +287,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
+        requesterOutboundLog(ticket.store_id, 'pqr_received', ticket.id),
       );
     } catch (e) {
       this.logger.error(
@@ -266,7 +305,7 @@ export class PqrEmailService {
   ) {
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: { ticket_number: payload.ticket_number },
-      select: { store_id: true, organization_id: true },
+      select: { id: true, store_id: true, organization_id: true },
     });
     const storeInfo = await this.getStoreInfo(
       ticket?.store_id,
@@ -307,6 +346,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
+        responseOutboundLog(ticket?.store_id, ticket?.id, payload.author_user_id),
       );
     } catch (e) {
       this.logger.error(
@@ -322,7 +362,7 @@ export class PqrEmailService {
   ) {
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: { ticket_number: payload.ticket_number },
-      select: { store_id: true, organization_id: true },
+      select: { id: true, store_id: true, organization_id: true },
     });
     const storeInfo = await this.getStoreInfo(
       ticket?.store_id,
@@ -382,6 +422,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
+        requesterOutboundLog(ticket?.store_id, 'pqr_status', ticket?.id),
       );
     } catch (e) {
       this.logger.error(

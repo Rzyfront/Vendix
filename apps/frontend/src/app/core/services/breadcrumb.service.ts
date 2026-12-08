@@ -1150,6 +1150,12 @@ export class BreadcrumbService {
       icon: 'inbox',
     },
     {
+      path: '/admin/customers/inbox/emails',
+      title: 'Correos enviados',
+      parent: 'Bandeja',
+      icon: 'mail',
+    },
+    {
       path: '/admin/customers/pipeline',
       title: 'Pipeline',
       parent: 'Clientes',

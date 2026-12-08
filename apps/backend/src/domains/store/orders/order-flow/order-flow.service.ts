@@ -4021,9 +4021,30 @@ export class OrderFlowService {
     }
   }
 
-  async confirmPayment(orderId: number, opts?: { source?: OrderEventSource }) {
+  /**
+   * Confirma el pago pendiente de una orden.
+   *
+   * QUI-1197 (módulo Pagos): `paymentId` confirma ESE pago exacto (debe estar
+   * `pending` en esta orden; si no, `PAYVAL_PAYMENT_NOT_PENDING`) y
+   * `manualValidation` permite confirmar un pago de confirmación manual
+   * (transferencia con comprobante) que una persona con
+   * `store:payments:validate` ya verificó. Sin estas opciones el
+   * comportamiento es el de siempre. El resto del flujo (historial, cupón,
+   * saldo, `payment.received` → contabilidad/cartera/notificaciones, venta
+   * POS, `order.status_changed`) es el mismo para todos los llamadores.
+   */
+  async confirmPayment(
+    orderId: number,
+    opts?: { source?: OrderEventSource; paymentId?: number; manualValidation?: boolean },
+  ) {
     const initial = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(initial);
+    // QUI-1197: validar una transferencia desde Pagos es cobrar como en
+    // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
+    // valida debe tener SU sesión abierta), antes de cualquier claim.
+    if (opts?.manualValidation) {
+      await this.sessionsService.assertSessionForSales(RequestContextService.getUserId());
+    }
     const afterCommit: Array<() => Promise<void>> = [];
     const result = await this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, orderId, initial.store_id);
@@ -4036,7 +4057,33 @@ export class OrderFlowService {
           confirmedPaymentId: null as number | null,
         };
       }
-      const pendingPayment = order.payments.find((p) => p.state === 'pending');
+      const pendingPayment = opts?.paymentId != null
+        ? order.payments.find((p) => p.id === opts.paymentId && p.state === 'pending')
+        : order.payments.find((p) => p.state === 'pending');
+      if (opts?.paymentId != null && !pendingPayment) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      // QUI-1197 (revisión ronda 3, P3-1/P3-3): validar desde Pagos re-chequea
+      // BAJO el bloqueo de la orden lo que Pagos verificó antes de llamar:
+      // - la transferencia salda la orden y no hay otro pago manual por
+      //   confirmar (pudo aparecer entre el chequeo y este commit);
+      // - el pago no fue rechazado desde su último comprobante (un rechazo
+      //   concurrente toma el mismo bloqueo y deja `payment_rejected`).
+      if (opts?.manualValidation && pendingPayment) {
+        const otherManualPending = order.payments.some(
+          (payment) => payment.id !== pendingPayment.id && isManualConfirmationPending(payment),
+        );
+        const unpaid = getUnpaidBalanceForFinish(order);
+        if (otherManualPending || Number(pendingPayment.amount) < unpaid - 0.01) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PARTIAL_PAYMENT, undefined, {
+            remaining_balance: Math.round(unpaid * 100) / 100,
+            payment_amount: Number(pendingPayment.amount),
+          });
+        }
+        if (await this.rejectedSinceLastReceipt(tx, orderId, pendingPayment)) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+        }
+      }
       if (order.payments.some((payment) =>
         payment.state === 'pending' &&
         payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY',
@@ -4064,6 +4111,7 @@ export class OrderFlowService {
       // Después de los guards de ON_DELIVERY/digital: no cambia su precedencia.
       if (
         opts?.source !== 'webhook' &&
+        !opts?.manualValidation &&
         order.payments.some((payment) => isManualConfirmationPending(payment))
       ) {
         throw new VendixHttpException(ErrorCodes.ORD_MANUAL_PAYMENT_REQUIRES_REGISTER_001);
@@ -4086,10 +4134,15 @@ export class OrderFlowService {
         }
       }
       if (pendingPayment) {
-        await tx.payments.updateMany({
+        const flipped = await tx.payments.updateMany({
           where: { id: pendingPayment.id, state: 'pending' },
           data: { state: 'succeeded', paid_at: new Date(), updated_at: new Date() },
         });
+        // QUI-1197: con un pago explícito, perder la carrera (otro request ya
+        // lo confirmó o anuló) aborta la transacción en vez de seguir.
+        if (opts?.paymentId != null && flipped.count !== 1) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+        }
         await this.orderHistoryService?.record(tx, {
           orderId,
           storeId: order.store_id,
@@ -4359,6 +4412,82 @@ export class OrderFlowService {
         { order_id: orderId, invoice_id: blockingInvoice.id, invoice_status: blockingInvoice.status },
       );
     }
+  }
+
+  /**
+   * QUI-1197: ¿el pago ya fue rechazado desde Pagos después de su último
+   * comprobante? Se llama bajo `lockOrderLifecycle`, el mismo bloqueo que
+   * toman validar y rechazar, así que ve el rechazo de una carrera.
+   */
+  private async rejectedSinceLastReceipt(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    payment: { id: number; receipt_uploaded_at?: Date | null },
+  ): Promise<boolean> {
+    const lastRejection = await tx.order_events.findFirst({
+      where: { order_id: orderId, payment_id: payment.id, event_type: 'payment_rejected' },
+      orderBy: { created_at: 'desc' },
+      select: { created_at: true },
+    });
+    if (!lastRejection) return false;
+    const receiptAt = payment.receipt_uploaded_at ?? null;
+    return !receiptAt || new Date(receiptAt).getTime() <= new Date(lastRejection.created_at).getTime();
+  }
+
+  /**
+   * QUI-1197 (módulo Pagos) — rechaza el comprobante de un pago manual
+   * pendiente de una orden en `pending_payment`.
+   *
+   * El pago NO cambia (sigue `pending`: el cliente puede subir otro
+   * comprobante) y la orden sigue en `pending_payment`. El stock no se toca
+   * (regla vigente: queda reservado hasta que el job de pagos vencidos lo
+   * libere). Deja `payment_rejected` en el historial de la orden y, tras el
+   * commit, emite `payment.rejected` para avisar al cliente.
+   */
+  async rejectManualPayment(orderId: number, paymentId: number, reason: string) {
+    const initial = await this.getOrder(orderId);
+    const afterCommit: Array<() => void> = [];
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockOrderLifecycle(tx, orderId, initial.store_id);
+      const order = await this.getOrder(orderId, tx);
+      if (order.state !== 'pending_payment') {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_ORDER_NOT_PENDING_PAYMENT);
+      }
+      const payment = order.payments.find((p) => p.id === paymentId);
+      if (!payment || !isManualConfirmationPending(payment)) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      // Revisión ronda 4 (P2-2): un segundo rechazo concurrente (doble clic,
+      // dos personas) toma este mismo bloqueo y ve el primero: un solo
+      // `payment_rejected` y un solo aviso al cliente por comprobante.
+      if (await this.rejectedSinceLastReceipt(tx, orderId, payment)) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId: order.store_id,
+        organizationId: order.stores?.organization_id,
+        type: 'payment_rejected',
+        paymentId: payment.id,
+        amount: payment.amount.toString(),
+        payload: { reason },
+        source: 'http',
+      });
+      afterCommit.push(() =>
+        this.eventEmitter.emit('payment.rejected', {
+          store_id: order.store_id,
+          organization_id: order.stores?.organization_id,
+          order_id: orderId,
+          order_number: order.order_number,
+          payment_id: payment.id,
+          amount: Number(payment.amount),
+          reason,
+        }),
+      );
+      return { order_id: orderId, payment_id: payment.id, order_state: order.state };
+    });
+    for (const emit of afterCommit) emit();
+    return result;
   }
 
   /**

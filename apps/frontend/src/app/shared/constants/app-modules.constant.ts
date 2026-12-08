@@ -194,6 +194,11 @@ export const APP_MODULES: {
           description: '\u00d3rdenes de venta',
         },
         {
+          key: 'payments',
+          label: 'Pagos',
+          description: 'Pagos de clientes, validación de transferencias y avisos del banco',
+        },
+        {
           key: 'orders_purchase_orders',
           label: '\u00d3rdenes de Compra',
           description: '\u00d3rdenes de compra a proveedores',

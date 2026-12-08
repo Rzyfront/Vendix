@@ -331,6 +331,14 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/orders/sales',
       },
       {
+        // QUI-1197: módulo Pagos (todas las industrias). La clave explícita
+        // evita el choque de etiqueta con «Analíticas/Reportes > Pagos».
+        label: 'Pagos',
+        icon: 'wallet',
+        route: '/admin/payments',
+        panelUiKey: 'payments',
+      },
+      {
         label: 'Ordenes de Compra',
         icon: 'circle',
         route: '/admin/orders/purchase-orders',

@@ -1,3 +1,8 @@
+// The real EmailService pulls in the provider SDKs (nodemailer); only its
+// class token matters here (the code under test gets a double).
+jest.mock('../../email/email.service', () => ({ EmailService: class {} }));
+jest.mock('@aws-sdk/client-sns', () => ({}), { virtual: true });
+
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { CrmOutboundProcessor } from './crm-outbound.processor';
@@ -96,6 +101,30 @@ describe('CrmOutboundProcessor', () => {
     expect(events.publish).not.toHaveBeenCalled();
   });
 
+  it('r9 H4: an early delivery event keeps its status; the row still gains the provider id and send date', async () => {
+    const { processor, prisma, events } = setup();
+    prisma.crm_messages.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await processor.process(job());
+
+    const backfill = prisma.crm_messages.updateMany.mock.calls[2][0];
+    expect(backfill.where).toEqual({
+      id: 77,
+      status: { in: ['delivered', 'bounced', 'read'] },
+      sent_at: null,
+    });
+    expect(backfill.data).toEqual({
+      provider: 'meta_cloud',
+      provider_message_id: 'wamid.1',
+      sent_at: expect.any(Date),
+    });
+    expect(backfill.data).not.toHaveProperty('status');
+    expect(events.publish).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -117,6 +146,7 @@ describe('CrmOutboundProcessor', () => {
       body: 'Hola',
       last_inbound_at: LAST_INBOUND,
       idempotency_key: '77',
+      crm_message_id: 77,
     });
     expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
       where: { id: 77, status: 'sending' },
@@ -127,6 +157,7 @@ describe('CrmOutboundProcessor', () => {
         sent_at: expect.any(Date),
         error_code: null,
         error_message: null,
+        status_reason_code: null,
       }),
     });
   });
@@ -162,6 +193,7 @@ describe('CrmOutboundProcessor', () => {
       body: 'Hola',
       customer_id: 33,
       idempotency_key: '77',
+      crm_message_id: 77,
     });
     expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
       where: { id: 77, status: 'sending' },
@@ -348,6 +380,7 @@ describe('CrmOutboundProcessor', () => {
         body: 'Promo de octubre',
         subject: 'Hola Ana',
         campaign_id: 12,
+        campaign: { status: 'running', name: 'Promo octubre' },
         provider: 'ses_email',
         conversation: {
           id: 3,
@@ -368,6 +401,9 @@ describe('CrmOutboundProcessor', () => {
         subject: 'Hola Ana',
         customer_id: 41,
         marketing: true,
+        // QUI-1198: the capture links this inbox row and names the campaign.
+        crm_message_id: 77,
+        campaign_name: 'Promo octubre',
       }),
     );
   });

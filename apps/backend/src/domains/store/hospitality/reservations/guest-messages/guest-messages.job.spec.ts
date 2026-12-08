@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { LodgingGuestMessagesJob } from './guest-messages.job';
+import { OutboundEmailContext } from '../../../../../email/outbound-log/outbound-email-context';
 import { guestMessageEmail, guestMessageSettings, preArrivalDue } from './guest-messages-text';
 
 /**
@@ -58,7 +59,7 @@ describe('LodgingGuestMessagesJob', () => {
       getLink: jest.fn(async () => ({ url: 'https://roku.example/pre-registro/tok' })),
       hasGuestDomain: jest.fn(async () => true),
     };
-    const stayReview = { linkFor: jest.fn(async () => 'https://roku.example/calificar-estadia/tok') };
+    const stayReview = { linkFor: jest.fn(async (): Promise<string | null> => 'https://roku.example/calificar-estadia/tok') };
     const runner = { runInStoreContext: jest.fn(async (_id: number, fn: () => Promise<number>) => fn()) };
     const templates = { dispatchAutomaticEmail: jest.fn(async () => opts.templated === true) };
     const job = new LodgingGuestMessagesJob(
@@ -135,6 +136,43 @@ describe('LodgingGuestMessagesJob', () => {
     expect(email.sendEmail).not.toHaveBeenCalled();
   });
 
+  it('r6 H3: el recordatorio del job es una notificación automática, sin asesor', async () => {
+    const { job, email } = build({
+      hospitality: { guest_email_confirmation: false, guest_email_post_stay: false },
+      byStatus: { confirmed: [reservation()] },
+    });
+    await job.run(IN_WINDOW);
+    expect((email.sendEmail.mock.calls[0] as unknown[])[5]).toEqual({
+      // r8 H2: the body carries the check-in link with the guest token.
+      outbound_log: {
+        store_id: 5,
+        origin: 'notification',
+        origin_key: 'lodging_guest_pre_arrival',
+        protected_content: true,
+      },
+    });
+  });
+
+  it('r8 H2: el agradecimiento con el enlace de calificación no guarda el cuerpo; sin enlace sí', async () => {
+    const withLink = build({ byStatus: { checked_out: [reservation()] } });
+    await withLink.job.run(IN_WINDOW);
+    expect((withLink.email.sendEmail.mock.calls[0] as unknown[])[5]).toEqual({
+      outbound_log: expect.objectContaining({
+        origin_key: 'lodging_guest_post_stay',
+        protected_content: true,
+      }),
+    });
+
+    const withoutLink = build({ byStatus: { checked_out: [reservation()] } });
+    withoutLink.stayReview.linkFor.mockResolvedValue(null);
+    await withoutLink.job.run(IN_WINDOW);
+    const options = (withoutLink.email.sendEmail.mock.calls[0] as unknown[])[5] as {
+      outbound_log: Record<string, unknown>;
+    };
+    expect(options.outbound_log.origin_key).toBe('lodging_guest_post_stay');
+    expect(options.outbound_log).not.toHaveProperty('protected_content');
+  });
+
   it('las horas del recordatorio se configuran por tienda', async () => {
     const { job, email } = build({
       hospitality: { guest_email_confirmation: false, guest_email_pre_arrival_hours: 24 },
@@ -152,6 +190,13 @@ describe('LodgingGuestMessagesJob', () => {
       'Gracias por hospedarte en Hotel Roku',
       expect.any(String),
       expect.any(String),
+      undefined,
+      {
+        outbound_log: expect.objectContaining({
+          origin: 'notification',
+          origin_key: 'lodging_guest_post_stay',
+        }),
+      },
     );
   });
 
@@ -310,6 +355,32 @@ describe('LodgingGuestMessagesJob', () => {
       );
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
       expect(email.sendEmail.mock.calls[0][2]).toContain('https://roku.example/pre-registro/tok');
+    });
+
+    it('r6 H3: el envío manual queda en la Bandeja como mensaje directo del asesor, no como automático', async () => {
+      const userSpy = jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(42);
+      try {
+        const { job, email, templates } = build({ byStatus: { confirmed: [reservation({ customer_id: 3 })] } });
+        let templateContext: unknown;
+        templates.dispatchAutomaticEmail.mockImplementation(async () => {
+          templateContext = OutboundEmailContext.current();
+          return false;
+        });
+        await expect(job.sendPrecheckinNow([7])).resolves.toEqual({ sent: ['H-0007'], failed: [] });
+        const expected = {
+          store_id: 5,
+          origin: 'direct',
+          origin_key: 'lodging_guest_pre_arrival',
+          customer_id: 3,
+          sent_by_user_id: 42,
+          protected_content: true,
+        };
+        // The template sender reads this context (buildTemplateOutboundLog).
+        expect(templateContext).toEqual(expected);
+        expect((email.sendEmail.mock.calls[0] as unknown[])[5]).toEqual({ outbound_log: expected });
+      } finally {
+        userSpy.mockRestore();
+      }
     });
 
     it('solo confirmadas sin pre-registro; sin enlace queda como no enviado y libera su log', async () => {

@@ -5,7 +5,13 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { EmailService } from '../../../../email/email.service';
-import { EmailAttachment } from '../../../../email/interfaces/email.interface';
+import {
+  EmailAttachment,
+  EmailSendOptions,
+  OutboundEmailLogContext,
+} from '../../../../email/interfaces/email.interface';
+import { staffRecipientExcluder } from '../../../../email/outbound-log/outbound-email-staff';
+import { normalizeEmail } from '../../../../common/utils/email.util';
 import {
   generateInvoiceEmailHtml,
   generateInvoiceEmailText,
@@ -186,7 +192,27 @@ export class InvoiceDeliveryService {
     private readonly fiscal_pdf_render_service: FiscalInvoicePdfRenderService,
   ) {}
 
-  async deliver(invoice_id: number, dto: DeliverInvoiceDto) {
+  /**
+   * `options.sent_by_staff`: only the «Enviar factura» endpoint sets it. The
+   * automatic delivery after issuing (listener, flows, API) may run inside
+   * the request of whoever issued the invoice, so the user in context alone
+   * does not make it a manual send (QUI-1198 «Automático» badge). A manual
+   * send is a direct message of the advisor (r3 H8), like a quotation.
+   *
+   * `options.outbound_origin`: origin of a caller that is not the invoice
+   * module itself (a flow node passes its «Flujo» origin and name, r3 H2).
+   */
+  async deliver(
+    invoice_id: number,
+    dto: DeliverInvoiceDto,
+    options: {
+      sent_by_staff?: boolean;
+      outbound_origin?: Pick<
+        OutboundEmailLogContext,
+        'origin' | 'origin_name' | 'resolve_origin_name'
+      >;
+    } = {},
+  ) {
     // 1. Lectura alcanzada por tienda — IDOR-safe por construcción.
     //
     // DECISIÓN (E.9): los escalares de `invoices` se leen con `include`
@@ -211,7 +237,7 @@ export class InvoiceDeliveryService {
       where: { id: invoice_id },
       include: {
         customer: {
-          select: { id: true, first_name: true, last_name: true },
+          select: { id: true, first_name: true, last_name: true, email: true },
         },
         organization: {
           select: {
@@ -631,7 +657,36 @@ export class InvoiceDeliveryService {
       }
     }
 
-    // 6. Envío.
+    // 6. Envío. QUI-1198: el correo queda también en la Bandeja del cliente.
+    const created_by_user = options.sent_by_staff
+      ? RequestContextService.getUserId()
+      : undefined;
+    // r3 H1: the invoice's customer owns the copy only when it goes to one of
+    // the customer's own addresses (the account's or the one on the invoice).
+    // A copy to an accountant or a relative is resolved by its address
+    // (`customer_id: null`); one to the store's team is never recorded.
+    // r7 N11: cannot throw before the send: `recipient` is a valid, trimmed
+    // address (checked in step 2) and empty addresses are skipped.
+    const customer_email = invoice.customer?.email;
+    const owns_recipient =
+      invoice.customer_id != null &&
+      [customer_email, invoice.customer_email].some(
+        (address) => !!address && normalizeEmail(address) === normalizeEmail(recipient),
+      );
+    const outbound_log_options: EmailSendOptions = {
+      outbound_log: {
+        store_id: invoice.store_id,
+        origin: options.sent_by_staff ? 'direct' : 'notification',
+        origin_key: 'invoice_delivery',
+        business_ref: { type: 'invoice', id: invoice.id },
+        customer_id: owns_recipient ? invoice.customer_id : null,
+        ...(created_by_user ? { sent_by_user_id: created_by_user } : {}),
+        exclude_recipient: staffRecipientExcluder(this.prisma.withoutScope(), {
+          organization_id: invoice.organization_id,
+        }),
+        ...options.outbound_origin,
+      },
+    };
     const result =
       attachments.length > 0
         ? await this.email_service.sendEmailWithAttachments(
@@ -641,6 +696,7 @@ export class InvoiceDeliveryService {
             attachments,
             text,
             sender,
+            outbound_log_options,
           )
         : await this.email_service.sendEmail(
             recipient,
@@ -648,6 +704,7 @@ export class InvoiceDeliveryService {
             html,
             text,
             sender,
+            outbound_log_options,
           );
 
     // 7. Traza — EXACTAMENTE una fila por intento, éxito o error, ANTES de

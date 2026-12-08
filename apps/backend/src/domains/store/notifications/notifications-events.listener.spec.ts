@@ -928,3 +928,113 @@ describe('NotificationsEventsListener — pago tardío sin cupo («el pago gana 
     );
   });
 });
+
+describe('NotificationsEventsListener — pago rechazado (QUI-1197)', () => {
+  const build = (order: unknown) => {
+    const notificationsService = { sendToUser: jest.fn().mockResolvedValue({}) } as any;
+    const globalPrisma = { orders: { findFirst: jest.fn().mockResolvedValue(order) } } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      globalPrisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+    return { listener, notificationsService, globalPrisma };
+  };
+
+  const event = {
+    store_id: 10,
+    organization_id: 1,
+    order_id: 55,
+    order_number: 'ORD-77',
+    payment_id: 9,
+    amount: 59500,
+    reason: 'Monto no coincide',
+  };
+
+  it('avisa al cliente de la orden con el motivo y la ruta del pedido', async () => {
+    const { listener, notificationsService, globalPrisma } = build({ customer_id: 42 });
+
+    await listener.handlePaymentRejected(event);
+
+    expect(globalPrisma.orders.findFirst).toHaveBeenCalledWith({
+      where: { id: 55, store_id: 10 },
+      select: { customer_id: true },
+    });
+    expect(notificationsService.sendToUser).toHaveBeenCalledWith(
+      10,
+      42,
+      'payment_rejected',
+      'No pudimos confirmar tu pago',
+      'Revisamos el comprobante de tu pedido #ORD-77 y no pudimos confirmarlo. Motivo: Monto no coincide. Puedes subir un nuevo comprobante desde tu pedido.',
+      expect.objectContaining({
+        order_id: 55,
+        payment_id: 9,
+        reason: 'Monto no coincide',
+        audience: 'customer',
+        route: '/account/orders/55',
+      }),
+    );
+  });
+
+  it('orden sin cliente: no notifica', async () => {
+    const { listener, notificationsService } = build({ customer_id: null });
+    await listener.handlePaymentRejected(event);
+    expect(notificationsService.sendToUser).not.toHaveBeenCalled();
+  });
+
+  it('un fallo al notificar no rompe el flujo del personal', async () => {
+    const { listener, notificationsService } = build({ customer_id: 42 });
+    notificationsService.sendToUser.mockRejectedValue(new Error('push caído'));
+    await expect(listener.handlePaymentRejected(event)).resolves.toBeUndefined();
+  });
+});
+
+describe('NotificationsEventsListener.handleSubmissionCreated — preconsulta (QUI-1198 r8 H2)', () => {
+  it('records the email in the inbox without its body: the form link carries the access token', async () => {
+    const globalPrisma = {
+      users: {
+        findUnique: jest.fn().mockResolvedValue({ email: 'cliente@example.com', first_name: 'Ana', last_name: '' }),
+      },
+      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Clínica Sol' }) },
+      domain_settings: { findFirst: jest.fn().mockResolvedValue({ hostname: 'sol.example.com' }) },
+    } as any;
+    const emailService = { sendEmail: jest.fn().mockResolvedValue({ success: true }) } as any;
+    const listener = new NotificationsEventsListener(
+      { createAndBroadcast: jest.fn().mockResolvedValue({}) } as any,
+      globalPrisma,
+      emailService,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+    jest.spyOn(listener as any, 'resolveFromForAction').mockResolvedValue(null);
+
+    await listener.handleSubmissionCreated({
+      store_id: 4,
+      submission_id: 9,
+      token: 'tok-secreto',
+      booking_id: 12,
+      customer_id: 33,
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+    const [to, , html, , , options] = emailService.sendEmail.mock.calls[0];
+    expect(to).toBe('cliente@example.com');
+    expect(html).toContain('https://sol.example.com/preconsulta/tok-secreto');
+    expect(options).toEqual({
+      outbound_log: {
+        store_id: 4,
+        origin: 'notification',
+        origin_key: 'data_collection_form',
+        customer_id: 33,
+        protected_content: true,
+        business_ref: { type: 'booking', id: 12 },
+      },
+    });
+  });
+});

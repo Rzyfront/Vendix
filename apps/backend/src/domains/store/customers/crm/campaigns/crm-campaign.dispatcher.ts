@@ -185,7 +185,9 @@ export class CrmCampaignDispatcher {
         .reduce((sum, row) => sum + row._count._all, 0);
     const queued = count(['queued']);
     const sent = count(['sent', 'delivered', 'read']);
-    const failed = count(['failed']);
+    // A bounce (QUI-1198 delivery events) left the provider but never reached
+    // the recipient: it counts as failed, never silently drops off both totals.
+    const failed = count(['failed', 'bounced']);
 
     const data: Prisma.crm_campaignsUpdateManyMutationInput = {
       recipients_sent: sent,
@@ -274,6 +276,8 @@ export class CrmCampaignDispatcher {
     // QUI-1131: an email campaign with an active library template is rendered
     // per recipient by the outbound worker (HTML footer + open pixel); a
     // template that is gone fails the campaign instead of sending its name.
+    // QUI-1198 r4 H10: the library template is recorded on each inbox row.
+    let emailTemplate: { id: number; name: string | null } | null = null;
     if (channel === 'email') {
       const assignment = await this.prisma.template_assignments.findFirst({
         where: {
@@ -293,12 +297,13 @@ export class CrmCampaignDispatcher {
             kind: 'library',
             is_active: true,
           },
-          select: { id: true },
+          select: { id: true, name: true },
         });
         if (!usable) {
           await this.fail(campaign, 'crm_campaign_template_unavailable');
           return 0;
         }
+        emailTemplate = usable;
       }
     }
     const recipientTokens =
@@ -310,6 +315,7 @@ export class CrmCampaignDispatcher {
       await this.messageFor(campaign, content, channel, recipient, store_name, now, {
         storeTokens: own ? { ...storeTokens, ...own } : storeTokens,
         parts,
+        emailTemplate,
       });
     }
 
@@ -397,7 +403,11 @@ export class CrmCampaignDispatcher {
     recipient: CampaignRecipient,
     storeName: string,
     now: Date,
-    extra: { storeTokens?: Record<string, string>; parts?: CampaignTemplateParts | null } = {},
+    extra: {
+      storeTokens?: Record<string, string>;
+      parts?: CampaignTemplateParts | null;
+      emailTemplate?: { id: number; name: string | null } | null;
+    } = {},
   ): Promise<number | null> {
     const conversation = await this.prisma.crm_conversations.upsert({
       where: {
@@ -466,6 +476,12 @@ export class CrmCampaignDispatcher {
         provider: PROVIDER_BY_CAMPAIGN_CHANNEL[channel],
         sent_by_user_id: campaign.created_by_user_id,
         campaign_id: campaign.id,
+        ...(channel === 'email' && extra.emailTemplate
+          ? {
+              email_template_id: extra.emailTemplate.id,
+              template_key: extra.emailTemplate.name?.slice(0, 120) ?? null,
+            }
+          : {}),
       },
       select: { id: true },
     });

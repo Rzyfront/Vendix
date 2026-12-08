@@ -1,4 +1,9 @@
-import { emailEquals, normalizeEmail } from './email.util';
+import {
+  emailEquals,
+  escapeLikePattern,
+  literalSearchLength,
+  normalizeEmail,
+} from './email.util';
 
 describe('Identity email canonicalization', () => {
   it('normalizes the entire email without changing plus addressing', () => {
@@ -28,5 +33,12 @@ describe('Identity email canonicalization', () => {
       mode: 'insensitive',
     });
     expect(emailEquals('a\\b@example.com').equals).toBe('a\\\\b@example.com');
+  });
+
+  it('r9 H7: escapes LIKE wildcards for searches and counts only literal characters', () => {
+    expect(escapeLikePattern('50%_off\\x')).toBe('50\\%\\_off\\\\x');
+    expect(literalSearchLength('___')).toBe(0);
+    expect(literalSearchLength(' %a_ ')).toBe(1);
+    expect(literalSearchLength('fe-77')).toBe(5);
   });
 });
