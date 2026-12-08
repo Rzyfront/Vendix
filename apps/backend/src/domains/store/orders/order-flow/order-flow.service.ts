@@ -4388,6 +4388,56 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1197 (módulo Pagos) — rechaza el comprobante de un pago manual
+   * pendiente de una orden en `pending_payment`.
+   *
+   * El pago NO cambia (sigue `pending`: el cliente puede subir otro
+   * comprobante) y la orden sigue en `pending_payment`. El stock no se toca
+   * (regla vigente: queda reservado hasta que el job de pagos vencidos lo
+   * libere). Deja `payment_rejected` en el historial de la orden y, tras el
+   * commit, emite `payment.rejected` para avisar al cliente.
+   */
+  async rejectManualPayment(orderId: number, paymentId: number, reason: string) {
+    const initial = await this.getOrder(orderId);
+    const afterCommit: Array<() => void> = [];
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockOrderLifecycle(tx, orderId, initial.store_id);
+      const order = await this.getOrder(orderId, tx);
+      if (order.state !== 'pending_payment') {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_ORDER_NOT_PENDING_PAYMENT);
+      }
+      const payment = order.payments.find((p) => p.id === paymentId);
+      if (!payment || !isManualConfirmationPending(payment)) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId: order.store_id,
+        organizationId: order.stores?.organization_id,
+        type: 'payment_rejected',
+        paymentId: payment.id,
+        amount: payment.amount.toString(),
+        payload: { reason },
+        source: 'http',
+      });
+      afterCommit.push(() =>
+        this.eventEmitter.emit('payment.rejected', {
+          store_id: order.store_id,
+          organization_id: order.stores?.organization_id,
+          order_id: orderId,
+          order_number: order.order_number,
+          payment_id: payment.id,
+          amount: Number(payment.amount),
+          reason,
+        }),
+      );
+      return { order_id: orderId, payment_id: payment.id, order_state: order.state };
+    });
+    for (const emit of afterCommit) emit();
+    return result;
+  }
+
+  /**
    * Cancel payment of an order.
    * - `pending_payment`/`processing` -> `created`. Owner rule: «cancelar el
    *   pago» corrects a wrongly registered payment method so it can be

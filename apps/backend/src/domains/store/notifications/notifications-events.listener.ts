@@ -64,6 +64,17 @@ const CUSTOMER_ORDER_STATE_LABELS: Record<string, string> = {
   refunded: 'Reembolsado',
 };
 
+/** QUI-1197 — payload de `payment.rejected` (OrderFlowService.rejectManualPayment). */
+export interface PaymentRejectedEvent {
+  store_id: number;
+  organization_id?: number | null;
+  order_id: number;
+  order_number: string;
+  payment_id: number;
+  amount: number;
+  reason: string;
+}
+
 @Injectable()
 export class NotificationsEventsListener {
   private readonly logger = new Logger(NotificationsEventsListener.name);
@@ -448,6 +459,28 @@ export class NotificationsEventsListener {
       'Recibimos tu pago',
       `Registramos tu pago de $${event.amount} ${event.currency} para el pedido #${event.order_number}`,
       { order_number: event.order_number },
+    );
+  }
+
+  /**
+   * QUI-1197 — el personal rechazó el comprobante de un pago de una orden
+   * (módulo Pagos). El pago sigue pendiente: el cliente puede subir otro.
+   * Pasa por `sendToUser`, que respeta las preferencias del destinatario.
+   */
+  @OnEvent('payment.rejected')
+  async handlePaymentRejected(event: PaymentRejectedEvent) {
+    await this.notifyOrderCustomer(
+      event.store_id,
+      event.order_id,
+      'payment_rejected',
+      'No pudimos confirmar tu pago',
+      `Revisamos el comprobante de tu pedido #${event.order_number} y no pudimos confirmarlo. Motivo: ${event.reason}. Puedes subir un nuevo comprobante desde tu pedido.`,
+      {
+        order_number: event.order_number,
+        payment_id: event.payment_id,
+        amount: event.amount,
+        reason: event.reason,
+      },
     );
   }
 

@@ -1,0 +1,259 @@
+import { Prisma } from '@prisma/client';
+import { OrderFlowService } from './order-flow.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  createPrismaMock,
+  mockRequestContext,
+  PrismaMock,
+} from 'src/testing/prisma-mock';
+import { buildOrder, buildPayment } from 'src/testing/money-fixtures';
+jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({
+  recordTriggerEvent: jest.fn().mockResolvedValue(false),
+}));
+
+/**
+ * QUI-1197 (módulo Pagos) — `confirmPayment` con `paymentId` +
+ * `manualValidation` y `rejectManualPayment`. Spec: odd/tasks/qui-1197-pagos-validacion.md
+ * (S7, S8, D1, D3).
+ */
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+const ORDER_ID = 9001;
+const grandTotal = new Prisma.Decimal('59.50');
+
+const manualPayment = (overrides: Record<string, unknown> = {}) =>
+  buildPayment({
+    id: 5001,
+    state: 'pending',
+    amount: grandTotal,
+    store_payment_method: {
+      system_payment_method: { type: 'bank_transfer', processing_mode: 'DIRECT' },
+    },
+    ...overrides,
+  });
+
+const pendingOrder = (payments: any[], overrides: Record<string, unknown> = {}) =>
+  buildOrder({
+    id: ORDER_ID,
+    state: 'pending_payment',
+    order_number: 'ORD-77',
+    grand_total: grandTotal,
+    total_paid: new Prisma.Decimal('0'),
+    remaining_balance: grandTotal,
+    stores: { organization_id: 1 },
+    payments,
+    ...overrides,
+  });
+
+describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () => {
+  let prismaMock: PrismaMock;
+
+  const buildHarness = () => {
+    prismaMock = createPrismaMock({
+      orders: ['update', 'updateMany', 'findFirst'],
+      payments: ['update', 'updateMany'],
+    });
+    prismaMock.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'pending_payment' }]);
+    prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
+    prismaMock.orders.update.mockResolvedValue({ id: ORDER_ID, state: 'processing' });
+    prismaMock.orders.findFirst.mockResolvedValue({ id: ORDER_ID, state: 'processing', payments: [] });
+    prismaMock.payments.update.mockResolvedValue({});
+    prismaMock.payments.updateMany.mockResolvedValue({ count: 1 });
+
+    const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
+    const service = new OrderFlowService(
+      prismaMock as unknown as StorePrismaService,
+      { emit: jest.fn() } as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      { log: jest.fn().mockResolvedValue(undefined), logCustom: jest.fn().mockResolvedValue(undefined) } as any,
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      orderHistoryService as any,
+    );
+    jest.spyOn(service as any, 'commitCouponUseForOrder').mockResolvedValue(undefined);
+    return { service, orderHistoryService };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7 });
+  });
+
+  it('con paymentId + manualValidation confirma ese pago manual exacto', async () => {
+    const { service, orderHistoryService } = buildHarness();
+    jest
+      .spyOn(service as any, 'getOrder')
+      .mockResolvedValue(
+        pendingOrder([
+          manualPayment({ id: 5000 }),
+          manualPayment({ id: 5001 }),
+        ]),
+      );
+
+    const result = await service.confirmPayment(ORDER_ID, {
+      source: 'http',
+      paymentId: 5001,
+      manualValidation: true,
+    });
+
+    expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 5001, state: 'pending' },
+        data: expect.objectContaining({ state: 'succeeded' }),
+      }),
+    );
+    expect(orderHistoryService.record).toHaveBeenCalledWith(
+      prismaMock,
+      expect.objectContaining({ type: 'payment_registered', paymentId: 5001, source: 'http' }),
+    );
+    expect((result as any).payment_confirmation_applied).toBe(true);
+  });
+
+  it('sin manualValidation sigue rechazando el pago manual pendiente (comportamiento previo)', async () => {
+    const { service } = buildHarness();
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment()]));
+
+    await expect(
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001 }),
+    ).rejects.toMatchObject({ errorCode: 'ORD_MANUAL_PAYMENT_REQUIRES_REGISTER_001' });
+    await expect(service.confirmPayment(ORDER_ID)).rejects.toMatchObject({
+      errorCode: 'ORD_MANUAL_PAYMENT_REQUIRES_REGISTER_001',
+    });
+    expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('paymentId que no está pendiente en la orden -> PAYVAL_PAYMENT_NOT_PENDING', async () => {
+    const { service } = buildHarness();
+    jest
+      .spyOn(service as any, 'getOrder')
+      .mockResolvedValue(pendingOrder([manualPayment({ id: 5001, state: 'succeeded' })]));
+
+    await expect(
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true }),
+    ).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_NOT_PENDING' });
+    await expect(
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 999, manualValidation: true }),
+    ).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_NOT_PENDING' });
+    expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('carrera perdida (updateMany count 0) -> PAYVAL_PAYMENT_NOT_PENDING', async () => {
+    const { service, orderHistoryService } = buildHarness();
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment()]));
+    prismaMock.payments.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true }),
+    ).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_NOT_PENDING' });
+    expect(orderHistoryService.record).not.toHaveBeenCalled();
+  });
+});
+
+describe('OrderFlowService.rejectManualPayment (QUI-1197)', () => {
+  let prismaMock: PrismaMock;
+  let emit: jest.Mock;
+
+  const buildHarness = (order: any) => {
+    prismaMock = createPrismaMock({
+      orders: ['update', 'updateMany', 'findFirst'],
+      payments: ['update', 'updateMany'],
+    });
+    prismaMock.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID, state: order.state }]);
+    emit = jest.fn();
+    const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
+    const service = new OrderFlowService(
+      prismaMock as unknown as StorePrismaService,
+      { emit } as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      { log: jest.fn().mockResolvedValue(undefined), logCustom: jest.fn().mockResolvedValue(undefined) } as any,
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      orderHistoryService as any,
+    );
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+    return { service, orderHistoryService };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7 });
+  });
+
+  it('registra payment_rejected, emite payment.rejected tras el commit y no toca pago ni orden', async () => {
+    const { service, orderHistoryService } = buildHarness(pendingOrder([manualPayment()]));
+    // El evento solo sale cuando la transacción ya terminó.
+    prismaMock.$transaction.mockImplementationOnce(async (cb: any) => {
+      const out = await cb(prismaMock);
+      expect(emit).not.toHaveBeenCalled();
+      return out;
+    });
+
+    const result = await service.rejectManualPayment(ORDER_ID, 5001, 'Monto no coincide');
+
+    expect(result).toEqual({ order_id: ORDER_ID, payment_id: 5001, order_state: 'pending_payment' });
+    expect(orderHistoryService.record).toHaveBeenCalledWith(
+      prismaMock,
+      expect.objectContaining({
+        orderId: ORDER_ID,
+        storeId: 100,
+        organizationId: 1,
+        type: 'payment_rejected',
+        paymentId: 5001,
+        amount: '59.5',
+        payload: { reason: 'Monto no coincide' },
+        source: 'http',
+      }),
+    );
+    expect(emit).toHaveBeenCalledWith('payment.rejected', {
+      store_id: 100,
+      organization_id: 1,
+      order_id: ORDER_ID,
+      order_number: 'ORD-77',
+      payment_id: 5001,
+      amount: 59.5,
+      reason: 'Monto no coincide',
+    });
+    expect(prismaMock.payments.update).not.toHaveBeenCalled();
+    expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.orders.update).not.toHaveBeenCalled();
+    expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('orden fuera de pending_payment -> PAYVAL_ORDER_NOT_PENDING_PAYMENT, sin historial ni evento', async () => {
+    const { service, orderHistoryService } = buildHarness(
+      pendingOrder([manualPayment()], { state: 'processing' }),
+    );
+
+    await expect(service.rejectManualPayment(ORDER_ID, 5001, 'x motivo')).rejects.toMatchObject({
+      errorCode: 'PAYVAL_ORDER_NOT_PENDING_PAYMENT',
+    });
+    expect(orderHistoryService.record).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('pago que no es de la orden, ya no está pendiente o no es manual -> PAYVAL_PAYMENT_NOT_PENDING', async () => {
+    const cases: any[][] = [
+      [manualPayment({ id: 5001 })], // otro id solicitado abajo
+      [manualPayment({ state: 'succeeded' })],
+      [
+        manualPayment({
+          store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'DIRECT' } },
+        }),
+      ],
+      [
+        manualPayment({
+          store_payment_method: { system_payment_method: { type: 'cash', processing_mode: 'ON_DELIVERY' } },
+        }),
+      ],
+    ];
+    for (const [index, payments] of cases.entries()) {
+      const { service, orderHistoryService } = buildHarness(pendingOrder(payments));
+      const requested = index === 0 ? 777 : 5001;
+      await expect(service.rejectManualPayment(ORDER_ID, requested, 'motivo valido')).rejects.toMatchObject({
+        errorCode: 'PAYVAL_PAYMENT_NOT_PENDING',
+      });
+      expect(orderHistoryService.record).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    }
+  });
+});
