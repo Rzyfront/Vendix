@@ -48,7 +48,7 @@ Criterios observables:
 |---|---|---|---|---|
 | U1 | S6 | inline: endpoint `assistant/test-result` + spec | hecho | 2465ea896 · jest 10/10 |
 | U2 | S1-S8 | inline: página Asistente (servicio, interfaz, componentes, specs) | hecho | b329af6d3, 77f8305c6 · karma página 14/14 |
-| U3 | todos | revisión ciega ≥95 sin P0/P1 (proceso nuevo, Opus) | en curso | R1 89/100 |
+| U3 | todos | revisión ciega ≥95 sin P0/P1 (proceso nuevo, Opus) | hecho | R1 89/100, R2 96/100 PASS sobre `37d41267c` |
 
 ## Log
 
@@ -68,3 +68,10 @@ Criterios observables:
   - P3-8: `pristine` como signal alimentado por `form.events`.
   - P3-9: specs de la guía, del sondeo (error, apagar, destruir), de solo lectura y de los metadatos de permisos del controlador.
   - P3-10 (S9) queda para la descripción del PR.
+- L5 (2026-12-08): revisión ciega R2: 96/100 PASS sin P0/P1/P2. Gate de F3 cumplido. Quedan como notas para después del merge:
+  - P3-1: «Probar» informa el correo más reciente y no prioriza el aviso.
+  - P3-2: el código de Gmail se pide al cargar y queda auditado como revelado aunque no se abra la guía.
+  - P3-3: el código vencido no se oculta sin un nuevo cálculo de la vista.
+  - P3-4: el test de `pristine` no cubre `discard()`.
+  - P3-5: el % se muestra con punto; las etiquetas del modo son fijas.
+  - P3-6 (S9) va en la descripción del PR.
