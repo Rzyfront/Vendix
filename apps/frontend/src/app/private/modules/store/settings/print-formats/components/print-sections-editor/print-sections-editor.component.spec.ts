@@ -105,4 +105,40 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
       ['qr', 3],
     ]);
   });
+
+  it('r1 H21: el título es «Estructura y bloques» y subir/bajar dicen qué bloque mueven', () => {
+    expect(root().textContent).toContain('Estructura y bloques');
+    expect(root().textContent).not.toContain('Estructura &');
+    const up = root().querySelectorAll<HTMLButtonElement>('button[title="Subir sección"]');
+    const down = root().querySelectorAll<HTMLButtonElement>('button[title="Bajar sección"]');
+    expect(up[1].getAttribute('aria-label')).toBe('Subir el bloque Cliente');
+    expect(down[0].getAttribute('aria-label')).toBe('Bajar el bloque Encabezado');
+  });
+
+  describe('solo lectura (r1 H5)', () => {
+    beforeEach(async () => {
+      fixture.componentRef.setInput('readOnly', true);
+      await settle();
+    });
+
+    it('los controles quedan deshabilitados y el cuerpo del bloque abierto es un fieldset deshabilitado', () => {
+      expect(byTestId<HTMLInputElement>('print-section-toggle-customer').disabled).toBeTrue();
+      const up = Array.from(root().querySelectorAll<HTMLButtonElement>('button[title="Subir sección"], button[title="Bajar sección"]'));
+      expect(up.every((button) => button.disabled)).toBeTrue();
+      expect(byTestId<HTMLFieldSetElement>('print-section-body-header').disabled).toBeTrue();
+    });
+
+    it('ningún cambio llega al borrador, ni siquiera llamando a los métodos', async () => {
+      const editor = fixture.componentInstance;
+      editor.toggleSection('customer', { target: { checked: false } } as unknown as Event);
+      editor.updateSectionTitle('customer', 'Otro');
+      editor.updateFieldAlign('header', 'f_name', 'center');
+      editor.addField('header', 'f_doc_number');
+      editor.moveSectionTo(1, 0);
+      await settle();
+
+      expect(updates).toBe(0);
+      expect(draft()).toEqual(definition());
+    });
+  });
 });

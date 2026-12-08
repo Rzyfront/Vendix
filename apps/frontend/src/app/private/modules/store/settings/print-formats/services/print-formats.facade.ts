@@ -26,6 +26,11 @@ import {
   hasPosDisclaimer,
 } from './draft-save-blockers';
 
+/** Removes every `<script>` block of the backend render (its legacy click bridge). */
+export function stripPreviewScripts(html: string): string {
+  return html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -49,14 +54,18 @@ export class PrintFormatsFacade {
   private readonly savedDefinition = signal<string | null>(null);
   readonly draftDefinition = signal<PrintFormatDefinition | null>(null);
   readonly previewHtml = signal<string>('');
+  /**
+   * The backend render without its legacy click bridge (`<script>`): what the
+   * paper shows, and what «Prueba de impresión» sends to the browser dialog, so
+   * neither runs a script in this origin (QUI-1199 r1 H25).
+   */
+  readonly printableHtml = computed<string>(() => stripPreviewScripts(this.previewHtml()));
   /** Trusted only because previewHtml is populated exclusively by the backend render response. */
   readonly safePreviewHtml = computed<SafeHtml | null>(() => {
-    const html = this.previewHtml();
-    if (!html) return null;
-    // Preserve backend-authored CSS/head markup, but discard its legacy click bridge;
-    // sandboxed previews never execute scripts or inline event handlers.
-    const previewMarkup = html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
-    return this.sanitizer.bypassSecurityTrustHtml(previewMarkup);
+    const html = this.printableHtml();
+    // Preserve backend-authored CSS/head markup; sandboxed previews never
+    // execute scripts or inline event handlers.
+    return html ? this.sanitizer.bypassSecurityTrustHtml(html) : null;
   });
   readonly previewWidthMm = signal<number>(80);
   readonly previewIsRoll = signal<boolean>(true);
@@ -297,6 +306,26 @@ export class PrintFormatsFacade {
         this.isPreviewLoading.set(false);
       }
     }
+  }
+
+  /**
+   * QUI-1199 (r1 H6, D92): the PDF file of what the paper shows (same draft,
+   * same sample or real document, same template), drawn by the backend.
+   * Rejects when the backend cannot make it.
+   */
+  async previewPdf(): Promise<Blob> {
+    const formatType = this.editorFormatType();
+    const draft = this.draftDefinition();
+    if (!formatType || !draft) throw new Error('No hay una plantilla abierta.');
+    return firstValueFrom(
+      this.client.previewFormatPdf(
+        formatType,
+        draft,
+        this.previewDocumentId() ?? undefined,
+        this.previewMode(),
+        this.editingTemplate()?.id,
+      ),
+    );
   }
 
   setPreviewMode(mode: PrintPreviewMode): void {

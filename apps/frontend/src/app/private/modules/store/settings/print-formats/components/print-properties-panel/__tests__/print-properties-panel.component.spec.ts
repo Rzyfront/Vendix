@@ -8,6 +8,8 @@ import {
 import { PrintPropertiesPanelComponent } from '../print-properties-panel.component';
 import { PrintCustomTemplatePanelComponent } from '../custom-template-panel.component';
 import { PrintColumnPanelComponent } from '../column-panel.component';
+import { PrintPaperPanelComponent } from '../paper-panel.component';
+import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency/currency.pipe';
 import { DocumentPrintService } from '../../../../../../../../shared/services/print/document-print.service';
 
 /**
@@ -34,6 +36,7 @@ import { DocumentPrintService } from '../../../../../../../../shared/services/pr
       [definition]="definition"
       [selectedRegion]="region"
       [availableTokens]="tokens"
+      [readOnly]="readOnly"
       (definitionChanged)="onChange($event)"
     ></app-print-properties-panel>
   `,
@@ -52,6 +55,7 @@ class HostComponent {
   };
 
   region: CanvasRegion | null = null;
+  readOnly = false;
   tokens: PrintTokenDefinition[] = [
     { token: '{{store.name}}', path: 'store.name', description: 'Nombre de la tienda', example: 'Mi Tienda' },
   ];
@@ -72,7 +76,11 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
     await TestBed.configureTestingModule({
       imports: [HostComponent],
       // El panel de papel inyecta el servicio de impresión; aquí no se imprime.
-      providers: [{ provide: DocumentPrintService, useValue: {} }],
+      providers: [
+        { provide: DocumentPrintService, useValue: {} },
+        // app-input injects the currency service even for text inputs.
+        { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(HostComponent);
@@ -180,5 +188,29 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
       .query((el) => el.componentInstance instanceof PrintColumnPanelComponent)
       .componentInstance as PrintColumnPanelComponent;
     expect(columnPanel.availableTokens().map((t) => t.path)).toEqual(['store.name']);
+  });
+
+  // QUI-1199 r1 H5: a read-only template shows its properties; nothing changes it.
+  it('solo lectura: los controles de todos los subpaneles quedan deshabilitados y no se re-emite ningún cambio', () => {
+    host.readOnly = true;
+    fixture.detectChanges();
+
+    const body = fixture.nativeElement.querySelector('[data-testid="print-properties-body"]') as HTMLFieldSetElement;
+    expect(body.disabled).toBeTrue();
+    const controls = Array.from(body.querySelectorAll<HTMLInputElement>('input, select, textarea, button'));
+    expect(controls.length).toBeGreaterThan(0);
+    expect(controls.filter((control) => !control.matches(':disabled')).length).withContext('controles activos').toBe(0);
+
+    const paper = fixture.debugElement.query((el) => el.componentInstance instanceof PrintPaperPanelComponent)
+      .componentInstance as PrintPaperPanelComponent;
+    paper.setCopies(3);
+    expect(host.lastEmitted).toBeNull();
+  });
+
+  it('editable: un cambio de un subpanel sí llega a quien edita', () => {
+    const paper = fixture.debugElement.query((el) => el.componentInstance instanceof PrintPaperPanelComponent)
+      .componentInstance as PrintPaperPanelComponent;
+    paper.setCopies(3);
+    expect(host.lastEmitted?.paper.copies).toBe(3);
   });
 });

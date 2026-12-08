@@ -80,13 +80,17 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
         }
       </header>
 
-      <div class="vendix-properties-panel__body">
+      <fieldset
+        class="vendix-properties-panel__body"
+        [disabled]="readOnly()"
+        data-testid="print-properties-body"
+      >
         @switch (selectedRegion()?.kind) {
           @case ('section') {
             <app-print-section-panel
               [definition]="definition()"
               [sectionId]="selectedRegion()!.anchorId"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-section-panel>
           }
           @case ('column') {
@@ -94,46 +98,46 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
               [definition]="definition()"
               [columnId]="selectedRegion()!.anchorId"
               [availableTokens]="availableTokens()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-column-panel>
           }
           @case ('logo') {
             <app-print-logo-panel
               [definition]="definition()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-logo-panel>
           }
           @case ('company-field') {
             <app-print-company-panel
               [definition]="definition()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-company-panel>
           }
           @case ('field') {
             <app-print-field-panel
               [definition]="definition()"
               [fieldIdentifier]="selectedRegion()!.anchorId"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-field-panel>
           }
           @default {
             <app-print-paper-panel
               [definition]="definition()"
               [formatType]="formatType()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-paper-panel>
             <app-print-styles-panel
               [definition]="definition()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-styles-panel>
             <app-print-custom-template-panel
               [definition]="definition()"
               [availableTokens]="availableTokens()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-custom-template-panel>
           }
         }
-      </div>
+      </fieldset>
     </aside>
   `,
   styles: [
@@ -160,6 +164,9 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
         background: var(--color-surface-secondary, #f9fafb);
       }
       .vendix-properties-panel__body {
+        margin: 0;
+        border: 0;
+        min-width: 0;
         flex: 1;
         min-height: 0;
         overflow-y: auto;
@@ -181,6 +188,16 @@ export class PrintPropertiesPanelComponent {
 
   /** Currently selected canvas region, or `null` for the global view. */
   readonly selectedRegion = input<CanvasRegion | null>(null);
+
+  /**
+   * QUI-1199 (r1 H5): a read-only template shows its properties but nothing
+   * can be changed (its controls are disabled and no change is re-emitted).
+   */
+  readonly readOnly = input(false);
+
+  protected onDefinitionChanged(definition: PrintFormatDefinition): void {
+    if (!this.readOnly()) this.definitionChanged.emit(definition);
+  }
 
   /** Emitted with the new definition when any subpanel mutates it. */
   readonly definitionChanged = output<PrintFormatDefinition>();

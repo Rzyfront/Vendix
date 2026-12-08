@@ -1,4 +1,4 @@
-import { Component, inject, computed, signal } from '@angular/core';
+import { Component, inject, computed, input, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList } from '@angular/cdk/drag-drop';
@@ -23,9 +23,9 @@ import {
     <div class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-border">
         <div>
-          <h3 class="text-sm font-bold text-text-primary">Estructura & Secciones</h3>
+          <h3 class="text-sm font-bold text-text-primary">Estructura y bloques</h3>
           <p class="text-xs text-text-secondary">
-            Personaliza el orden, activa/desactiva secciones y edita cada dato de la factura o ticket.
+            Cambia el orden, muestra u oculta bloques y edita cada dato de la factura o ticket.
           </p>
         </div>
       </div>
@@ -37,11 +37,13 @@ import {
         cdkDropList
         cdkDropListLockAxis="y"
         aria-label="Bloques del documento"
+        [cdkDropListDisabled]="readOnly()"
         (cdkDropListDropped)="dropSection($event)"
       >
         @for (section of sections(); track section.id || section.type || idx; let idx = $index) {
           <div
             cdkDrag
+            [cdkDragDisabled]="readOnly()"
             [attr.data-testid]="'print-section-' + (section.id || section.type)"
             class="rounded-xl border transition-all duration-200 overflow-hidden shadow-xs"
             [class.bg-surface]="section.enabled"
@@ -58,6 +60,7 @@ import {
                 <button
                   type="button"
                   cdkDragHandle
+                  [disabled]="readOnly()"
                   class="p-0.5 rounded text-text-tertiary hover:text-text-primary cursor-grab active:cursor-grabbing touch-none shrink-0"
                   [attr.aria-label]="'Arrastrar ' + (section.title || sectionName(section.type))"
                   title="Arrastra para cambiar el orden"
@@ -69,7 +72,8 @@ import {
                   <button
                     type="button"
                     (click)="moveSection(idx, -1)"
-                    [disabled]="idx === 0"
+                    [disabled]="readOnly() || idx === 0"
+                    [attr.aria-label]="'Subir el bloque ' + (section.title || sectionName(section.type))"
                     class="p-0.5 rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover disabled:opacity-20 disabled:pointer-events-none transition cursor-pointer"
                     title="Subir sección"
                   >
@@ -78,7 +82,8 @@ import {
                   <button
                     type="button"
                     (click)="moveSection(idx, 1)"
-                    [disabled]="idx === sections().length - 1"
+                    [disabled]="readOnly() || idx === sections().length - 1"
+                    [attr.aria-label]="'Bajar el bloque ' + (section.title || sectionName(section.type))"
                     class="p-0.5 rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover disabled:opacity-20 disabled:pointer-events-none transition cursor-pointer"
                     title="Bajar sección"
                   >
@@ -86,7 +91,7 @@ import {
                   </button>
                 </div>
 
-                <span class="font-mono text-[10px] text-text-tertiary px-1.5 py-0.5 bg-surface rounded border border-border shrink-0">
+                <span class="font-mono text-xs text-text-tertiary px-1.5 py-0.5 bg-surface rounded border border-border shrink-0">
                   #{{ idx + 1 }}
                 </span>
 
@@ -105,7 +110,7 @@ import {
                     <span class="text-xs font-bold text-text-primary block truncate group-hover:text-primary-500 transition">
                       {{ section.title || sectionName(section.type) }}
                     </span>
-                    <span class="text-[10px] text-text-tertiary font-mono block truncate">
+                    <span class="text-xs text-text-tertiary font-mono block truncate">
                       {{ section.type }}
                     </span>
                   </div>
@@ -117,6 +122,7 @@ import {
                 <input
                   type="checkbox"
                   [checked]="section.enabled"
+                  [disabled]="readOnly()"
                   [attr.aria-label]="'Mostrar el bloque ' + (section.title || sectionName(section.type))"
                   [attr.data-testid]="'print-section-toggle-' + section.id"
                   (change)="toggleSection(section.id, $event)"
@@ -128,11 +134,15 @@ import {
 
             <!-- Expanded Section Editor (Fields & Properties) -->
             @if (section.enabled && isExpanded(section.id)) {
-              <div class="p-3.5 border-t border-border bg-surface space-y-3 animate-fade-in">
+              <fieldset
+                class="m-0 min-w-0 p-3.5 border-0 border-t border-border bg-surface space-y-3 animate-fade-in"
+                [disabled]="readOnly()"
+                [attr.data-testid]="'print-section-body-' + (section.id || section.type)"
+              >
                 <!-- Section Title Edit -->
                 <div>
-                  <label class="block text-[11px] font-medium text-text-secondary mb-1">
-                    Título de la Sección
+                  <label class="block text-xs font-medium text-text-secondary mb-1">
+                    Título del bloque
                   </label>
                   <input
                     type="text"
@@ -147,8 +157,8 @@ import {
                 <!-- Fields list -->
                 @if (section.fields && section.fields.length > 0) {
                   <div class="space-y-2 pt-2 border-t border-border/60">
-                    <span class="text-[10px] font-bold text-text-tertiary uppercase tracking-wider block">
-                      Campos y Datos de esta Sección:
+                    <span class="text-xs font-bold text-text-tertiary uppercase tracking-wider block">
+                      Campos y datos de este bloque:
                     </span>
 
                     <div class="space-y-2">
@@ -168,7 +178,7 @@ import {
                               </span>
                             </label>
 
-                            <span class="text-[10px] font-mono text-primary-500 bg-primary-500/10 px-1.5 py-0.5 rounded">
+                            <span class="text-xs font-mono text-primary-500 bg-primary-500/10 px-1.5 py-0.5 rounded">
                               {{ '{{ ' + field.key + ' }}' }}
                             </span>
                           </div>
@@ -177,7 +187,7 @@ import {
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                               <!-- Custom Label Input -->
                               <div>
-                                <label class="block text-[10px] font-medium text-text-secondary mb-0.5">
+                                <label class="block text-xs font-medium text-text-secondary mb-0.5">
                                   Texto / Etiqueta
                                 </label>
                                 <input
@@ -192,7 +202,7 @@ import {
 
                               <!-- Format Selector -->
                               <div>
-                                <label class="block text-[10px] font-medium text-text-secondary mb-0.5">
+                                <label class="block text-xs font-medium text-text-secondary mb-0.5">
                                   Formato
                                 </label>
                                 <select
@@ -212,7 +222,7 @@ import {
 
                             <!-- Alignment Buttons -->
                             <div>
-                              <span class="block text-[10px] font-medium text-text-secondary mb-0.5" aria-hidden="true">
+                              <span class="block text-xs font-medium text-text-secondary mb-0.5" aria-hidden="true">
                                 Alineación
                               </span>
                               <div class="grid grid-cols-4 gap-1" role="group" [attr.aria-label]="'Alineación de ' + (field.label || field.key)">
@@ -228,7 +238,7 @@ import {
                                     [class.text-white]="(field.position || 'left') === pos.value"
                                     [class.bg-surface]="(field.position || 'left') !== pos.value"
                                     [class.text-text-secondary]="(field.position || 'left') !== pos.value"
-                                    class="py-1 text-[11px] font-medium rounded border border-border hover:bg-surface-hover transition flex items-center justify-center gap-1 cursor-pointer"
+                                    class="py-1 text-xs font-medium rounded border border-border hover:bg-surface-hover transition flex items-center justify-center gap-1 cursor-pointer"
                                   >
                                     <app-icon [name]="pos.icon" [size]="11"></app-icon>
                                     <span>{{ pos.label }}</span>
@@ -244,7 +254,7 @@ import {
                 }
                 @if (defaultFields(section).length > 0) {
                   <div class="space-y-2 pt-2 border-t border-border/60">
-                    <span class="text-[10px] font-bold text-text-tertiary uppercase tracking-wider block">
+                    <span class="text-xs font-bold text-text-tertiary uppercase tracking-wider block">
                       Incluidos por defecto en este documento:
                     </span>
                     <div class="space-y-1.5">
@@ -257,7 +267,7 @@ import {
                             class="rounded border-border text-primary-600 focus:ring-primary-500 w-3.5 h-3.5 cursor-pointer"
                           />
                           <span class="text-xs font-semibold text-text-primary flex-1">{{ d.label }}</span>
-                          <span class="text-[10px] font-medium text-text-tertiary bg-surface px-1.5 py-0.5 rounded border border-border">Por defecto</span>
+                          <span class="text-xs font-medium text-text-tertiary bg-surface px-1.5 py-0.5 rounded border border-border">Por defecto</span>
                         </label>
                       }
                     </div>
@@ -265,15 +275,15 @@ import {
                 }
                 @if (availableFields(section).length > 0) {
                   <div class="space-y-2 pt-2">
-                    <span class="text-[10px] font-bold text-text-tertiary uppercase tracking-wider block">
-                      Agregar dato disponible:
+                    <span class="text-xs font-bold text-text-tertiary uppercase tracking-wider block">
+                      Agregar un dato disponible:
                     </span>
                     <div class="flex flex-wrap gap-1.5">
                       @for (opt of availableFields(section); track opt.id) {
                         <button
                           type="button"
                           (click)="addField(section.id, opt.id)"
-                          class="px-2 py-1 text-[11px] font-medium rounded-full border border-dashed border-border text-text-secondary hover:text-primary-500 hover:border-primary-500 transition cursor-pointer"
+                          class="px-2 py-1 text-xs font-medium rounded-full border border-dashed border-border text-text-secondary hover:text-primary-500 hover:border-primary-500 transition cursor-pointer"
                           [title]="opt.key"
                         >
                           + {{ opt.label }}
@@ -282,7 +292,7 @@ import {
                     </div>
                   </div>
                 }
-              </div>
+              </fieldset>
             }
           </div>
         }
@@ -299,6 +309,17 @@ import {
 })
 export class PrintSectionsEditorComponent {
   readonly facade = inject(PrintFormatsFacade);
+
+  /**
+   * QUI-1199 (r1 H5): a read-only template (no permission, or one the store
+   * may not edit) can be read but nothing here changes the draft.
+   */
+  readonly readOnly = input(false);
+
+  private update(updater: Parameters<PrintFormatsFacade['updateDraftDefinition']>[0]): void {
+    if (this.readOnly()) return;
+    this.facade.updateDraftDefinition(updater);
+  }
   readonly expandedSections = signal<Set<string>>(new Set(['sec_header', 'header', 'sec_doc_info', 'document_info']));
 
   readonly alignOptions: Array<{
@@ -369,7 +390,7 @@ export class PrintSectionsEditorComponent {
 
   toggleSection(sectionId: string, event: Event): void {
     const enabled = (event.target as HTMLInputElement).checked;
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s) s.enabled = enabled;
       return def;
@@ -377,7 +398,7 @@ export class PrintSectionsEditorComponent {
   }
 
   updateSectionTitle(sectionId: string, title: string): void {
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s) s.title = title;
       return def;
@@ -386,7 +407,7 @@ export class PrintSectionsEditorComponent {
 
   toggleField(sectionId: string, fieldId: string, event: Event): void {
     const enabled = (event.target as HTMLInputElement).checked;
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s && s.fields) {
         const f = s.fields.find((field) => field.id === fieldId || field.key === fieldId);
@@ -397,7 +418,7 @@ export class PrintSectionsEditorComponent {
   }
 
   updateFieldLabel(sectionId: string, fieldId: string, custom_label: string): void {
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s && s.fields) {
         const f = s.fields.find((field) => field.id === fieldId || field.key === fieldId);
@@ -408,7 +429,7 @@ export class PrintSectionsEditorComponent {
   }
 
   updateFieldFormat(sectionId: string, fieldId: string, format: 'text' | 'currency' | 'date' | 'number' | 'percent'): void {
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s && s.fields) {
         const f = s.fields.find((field) => field.id === fieldId || field.key === fieldId);
@@ -419,7 +440,7 @@ export class PrintSectionsEditorComponent {
   }
 
   updateFieldAlign(sectionId: string, fieldId: string, position: 'left' | 'center' | 'right' | 'full'): void {
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s && s.fields) {
         const f = s.fields.find((field) => field.id === fieldId || field.key === fieldId);
@@ -440,7 +461,7 @@ export class PrintSectionsEditorComponent {
   /** Moves one block and renumbers `order` so the print follows the list. */
   moveSectionTo(from: number, to: number): void {
     if (from === to) return;
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       if (from < 0 || to < 0 || from >= def.sections.length || to >= def.sections.length) return def;
       const [moved] = def.sections.splice(from, 1);
       def.sections.splice(to, 0, moved);
@@ -468,7 +489,7 @@ export class PrintSectionsEditorComponent {
       defaultFieldsForSectionType(sec.type).find((c) => c.id === catalogId) ??
       catalogFieldsForSectionType(sec.type).find((c) => c.id === catalogId);
     if (!opt) return;
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (!s) return def;
       s.fields = s.fields ?? [];
@@ -491,7 +512,7 @@ export class PrintSectionsEditorComponent {
     if (!sec) return;
     const opt = catalogFieldsForSectionType(sec.type).find((c) => c.id === catalogId);
     if (!opt) return;
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (!s) return def;
       s.fields = s.fields ?? [];

@@ -26,7 +26,7 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
 
   beforeEach(() => {
     client = jasmine.createSpyObj<PrintGatewayClientService>('PrintGatewayClientService', [
-      'getFormatDetail', 'previewFormat', 'cloneLibraryTemplate', 'listFormats', 'updateFormat',
+      'getFormatDetail', 'previewFormat', 'previewFormatPdf', 'cloneLibraryTemplate', 'listFormats', 'updateFormat',
       'activateGateway', 'deactivateGateway',
     ]);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'error', 'success']);
@@ -180,5 +180,46 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     await facade.bulkToggleGateway([], false);
     expect(client.deactivateGateway).not.toHaveBeenCalled();
     expect(toast.info).toHaveBeenCalledWith('Los formatos de la lista ya tienen el Print Gateway inactivo.');
+  });
+
+  // QUI-1199 r1 H25: the print test and the paper use the same markup, without the click-bridge script.
+  it('printableHtml quita el <script> del puente de clics del HTML del backend', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    client.previewFormat.and.returnValue(
+      of({
+        html: '<html><body><p>ticket</p><script>window.parent.postMessage({a:1}, "*")</script></body></html>',
+        width_mm: 80,
+        is_roll: true,
+        definition: detail().definition,
+      }),
+    );
+    await facade.selectFormat('pos_sale_ticket');
+
+    expect(facade.previewHtml()).toContain('<script>');
+    expect(facade.printableHtml()).toBe('<html><body><p>ticket</p></body></html>');
+  });
+
+  // QUI-1199 r1 H6 (D92): the PDF is asked for the same draft, document and template the paper shows.
+  it('previewPdf pide el PDF del mismo borrador, documento de ejemplo y modo que la vista previa', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    const pdf = new Blob(['%PDF-1.3'], { type: 'application/pdf' });
+    client.previewFormatPdf.and.returnValue(of(pdf));
+    await facade.selectFormat('pos_sale_ticket');
+    await facade.pickPreviewDocument(55);
+    facade.setPreviewMode('tokenized');
+
+    await expectAsync(facade.previewPdf()).toBeResolvedTo(pdf);
+
+    const [formatType, draft, documentId, mode, templateId] = client.previewFormatPdf.calls.mostRecent().args;
+    expect(formatType).toBe('pos_sale_ticket');
+    expect(draft).toEqual(facade.draftDefinition()!);
+    expect(documentId).toBe(55);
+    expect(mode).toBe('tokenized');
+    expect(templateId).toBeUndefined();
+  });
+
+  it('previewPdf sin plantilla abierta se rechaza (no hay nada que descargar)', async () => {
+    await expectAsync(facade.previewPdf()).toBeRejected();
+    expect(client.previewFormatPdf).not.toHaveBeenCalled();
   });
 });

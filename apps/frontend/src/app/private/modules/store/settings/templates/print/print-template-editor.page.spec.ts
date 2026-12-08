@@ -4,7 +4,8 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
-import { BehaviorSubject, of, throwError } from 'rxjs';
+import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -19,6 +20,7 @@ import { PrintGatewayClientService } from '../../../../../../shared/services/pri
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
+import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.component';
 import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawer.component';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import { TemplateVariablesService } from '../shared/template-variables.service';
@@ -34,8 +36,8 @@ import { PrintTemplateEditorPage } from './print-template-editor.page';
  * lo impreso sea igual a la vista previa.
  *
  * Pasos en pantalla: «Editar» en la tarjeta de Cotización → mover un bloque,
- * ver «Sin guardar» → Guardar; «Prueba de impresión» y «Descargar PDF» abren
- * el diálogo con el mismo documento de la vista previa.
+ * ver «Sin guardar» → Guardar; «Prueba de impresión» abre el diálogo con el mismo
+ * documento de la vista previa y «Descargar PDF» baja el archivo PDF de ese documento.
  */
 function definition(): PrintFormatDefinition {
   return {
@@ -116,6 +118,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       'getFormatDetail',
       'getLibraryTemplate',
       'previewFormat',
+      'previewFormatPdf',
       'updateFormat',
       'updateLibraryTemplate',
       'listFormats',
@@ -125,6 +128,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     client.getFormatDetail.and.callFake(() => of(detail()));
     client.getLibraryTemplate.and.callFake(() => of(libraryTemplate()));
     client.previewFormat.and.returnValue(of(PREVIEW) as never);
+    client.previewFormatPdf.and.returnValue(of(new Blob(['%PDF-1.3'], { type: 'application/pdf' })));
     client.updateFormat.and.callFake(() => of(detail()));
     client.updateLibraryTemplate.and.callFake(() => of(libraryTemplate()));
     client.listFormats.and.returnValue(of([]));
@@ -156,6 +160,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
           useValue: { validate, catalog: () => of({ channel: 'print', groups: [] }) },
         },
         { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled } },
+        { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
         { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: AuthFacade,
@@ -397,17 +402,148 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(facade().zoomLevel()).toBe(200);
   });
 
-  it('«Prueba de impresión» y «Descargar PDF» mandan al diálogo el mismo HTML de la vista previa', async () => {
+  it('«Prueba de impresión» manda al diálogo el mismo HTML de la vista previa, sin el puente de clics', async () => {
     await setup({ formatType: 'quotation' });
+    client.previewFormat.and.returnValue(
+      of({ ...PREVIEW, html: '<html><body><p>cotización</p><script>window.parent.postMessage(1,"*")</script></body></html>' }) as never,
+    );
+    await changeFontSize();
 
     button('Prueba de impresión').click();
     await settle();
-    expect(printer.printGatewayHtml).toHaveBeenCalledWith(PREVIEW.html, 2);
+
+    expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith('<html><body><p>cotización</p></body></html>', 2);
+  });
+
+  it('«Descargar PDF» baja un archivo PDF del mismo borrador, sin abrir el diálogo de impresión (r1 H6)', async () => {
+    await setup({ formatType: 'quotation' });
+    const download = spyOn(HTMLAnchorElement.prototype, 'click').and.stub();
 
     button('Descargar PDF').click();
     await settle();
-    expect(printer.printGatewayHtml).toHaveBeenCalledWith(PREVIEW.html, 1);
-    expect(toast.info).toHaveBeenCalledWith('En el diálogo de impresión elige «Guardar como PDF» como destino.');
+
+    expect(client.previewFormatPdf).toHaveBeenCalledOnceWith('quotation', definition(), undefined, 'dummy', undefined);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(printer.printGatewayHtml).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith('PDF descargado.');
+  });
+
+  it('si el PDF no se puede generar lo dice y no descarga nada', async () => {
+    await setup({ formatType: 'quotation' });
+    const download = spyOn(HTMLAnchorElement.prototype, 'click').and.stub();
+    client.previewFormatPdf.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+
+    button('Descargar PDF').click();
+    await settle();
+
+    expect(download).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('No se pudo generar el PDF. Intenta de nuevo.');
+  });
+
+  it('r1 H5: sin permiso de gestión los editores de bloques y columnas son de solo lectura y no hay «Sin guardar»', async () => {
+    permissions = ['store:templates:read'];
+    await setup({ formatType: 'quotation' });
+    const sections = fixture.debugElement.query(By.directive(PrintSectionsEditorComponent))
+      .componentInstance as PrintSectionsEditorComponent;
+
+    expect(sections.readOnly()).toBeTrue();
+    sections.moveSectionTo(1, 0);
+    sections.toggleSection('sec_header', { target: { checked: false } } as unknown as Event);
+    page()['onDefinitionChanged']({ ...definition(), styles: { font_size_base_pt: 11 } });
+    await settle();
+
+    expect(facade().draftDefinition()).toEqual(definition());
+    expect(page().hasUnsavedChanges()).toBeFalse();
+    expect(text()).not.toContain('Sin guardar');
+    expect(root().querySelector('fieldset[data-testid^="print-section-body-"][disabled]')).not.toBeNull();
+  });
+
+  it('r1 H5: una plantilla de Vendix (solo lectura) tampoco se puede cambiar desde los editores', async () => {
+    await setup({ id: '7' });
+    client.getLibraryTemplate.and.returnValue(of(libraryTemplate({ is_system: true, store_id: null, editable: false })));
+    params.next(convertToParamMap({ id: '7' }));
+    await settle();
+    const sections = fixture.debugElement.query(By.directive(PrintSectionsEditorComponent))
+      .componentInstance as PrintSectionsEditorComponent;
+
+    sections.moveSectionTo(1, 0);
+    await settle();
+
+    expect(sections.readOnly()).toBeTrue();
+    expect(page().hasUnsavedChanges()).toBeFalse();
+  });
+
+  it('r1 H7: las variables que no existen se avisan en la columna de edición, fuera del panel Variables', async () => {
+    await setup({ formatType: 'quotation' });
+    validate.and.returnValue(
+      of({
+        valid: false,
+        issues: [{ key: 'tienda.nombre', field: 'custom_template', index: 0, line: 1, column: 1, message: 'No existe' }],
+      }),
+    );
+    await changeFontSize();
+    await afterValidation();
+
+    const notice = root().querySelector('[data-testid="template-editor-variable-issues"]');
+    expect(notice?.textContent).toContain('Hay 1 variable que no existe.');
+    expect(notice?.textContent).toContain('tienda.nombre');
+  });
+
+  it('r1 H22: Guardar no se apaga mientras se revisan las variables; guardar espera la respuesta y la respeta', async () => {
+    await setup({ formatType: 'quotation' });
+    const answer = new Subject<{ valid: boolean; issues: unknown[] }>();
+    validate.and.returnValue(answer.asObservable());
+    await changeFontSize();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    await settle();
+
+    // The check is still pending: Guardar is not disabled by it.
+    expect(page()['validation'].status()).toBe('checking');
+    expect(button('Guardar').disabled).toBeFalse();
+
+    button('Guardar').click();
+    await settle();
+    expect(client.updateFormat).not.toHaveBeenCalled();
+
+    answer.next({
+      valid: false,
+      issues: [{ key: 'tienda.nombre', field: 'custom_template', index: 0, line: 1, column: 1, message: 'No existe' }],
+    });
+    await settle();
+    expect(client.updateFormat).not.toHaveBeenCalled();
+    expect(button('Guardar').disabled).toBeTrue();
+  });
+
+  it('r1 H22: si la revisión pendiente sale bien, el guardado sigue y guarda', async () => {
+    await setup({ formatType: 'quotation' });
+    const answer = new Subject<{ valid: boolean; issues: unknown[] }>();
+    validate.and.returnValue(answer.asObservable());
+    await changeFontSize();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    await settle();
+
+    button('Guardar').click();
+    await settle();
+    answer.next({ valid: true, issues: [] });
+    await settle();
+
+    expect(client.updateFormat).toHaveBeenCalledTimes(1);
+  });
+
+  it('r1 H20: con una propuesta de Vex pendiente el marco lo sabe (la barra se repite en celular)', async () => {
+    await setup({ formatType: 'quotation' });
+    const layout = fixture.debugElement.query(By.directive(TemplateEditorLayoutComponent))
+      .componentInstance as TemplateEditorLayoutComponent;
+    expect(layout.vexProposalPending()).toBeFalse();
+
+    page()['vex'].preview({
+      document: { definition: { ...definition(), styles: { font_size_base_pt: 13 } } as PrintFormatDefinition },
+      summary: 'Letra más grande',
+      touchedBlockId: null,
+    } as never);
+    await settle();
+
+    expect(layout.vexProposalPending()).toBeTrue();
   });
 
   it('«Más» abre el historial y «Restaurar de fábrica» pasa por su confirmación; al restaurar recarga', async () => {

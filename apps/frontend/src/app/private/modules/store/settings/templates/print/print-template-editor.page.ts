@@ -15,6 +15,7 @@ import { catchError, firstValueFrom, map, of, switchMap } from 'rxjs';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components/sticky-header/sticky-header.component';
+import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
 import { printTemplateEditorUrl, templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
@@ -101,8 +102,8 @@ const BACK_ROUTE = templatesUrl('print');
  * «Más», edit and preview side by side, Editar / Vista previa on a phone,
  * Variables panel) and on the print pieces that already existed (blocks,
  * columns and properties). The paper is the backend render
- * (`PrintPaperPreviewComponent`), so «Prueba de impresión» and «Descargar
- * PDF» send that same HTML to the browser dialog (D13).
+ * (`PrintPaperPreviewComponent`), so «Prueba de impresión» sends that same HTML to the browser dialog (D13)
+ * and «Descargar PDF» downloads the PDF the backend draws from it (D92).
  *
  * «Diseñar con Vex» (S9, P13): the shared chat panel; a proposal shows first
  * on the paper with «Aplicar» / «Descartar», and «Aplicar» saves it as a
@@ -141,6 +142,8 @@ const BACK_ROUTE = templatesUrl('print');
       [saving]="facade.isSaving()"
       [canSave]="canSave()"
       [saveBlockedReason]="saveBlockedReason()"
+      [variableIssues]="validation.issues()"
+      [vexProposalPending]="!!vex.proposal()"
       [loading]="loading()"
       [error]="error()"
       [actions]="headerActions()"
@@ -222,10 +225,10 @@ const BACK_ROUTE = templatesUrl('print');
           @if (facade.draftDefinition(); as draft) {
             @switch (editTab()) {
               @case ('blocks') {
-                <app-print-sections-editor />
+                <app-print-sections-editor [readOnly]="!canEdit()" />
               }
               @case ('columns') {
-                <app-print-columns-editor />
+                <app-print-columns-editor [readOnly]="!canEdit()" />
               }
               @case ('design') {
                 <app-print-properties-panel
@@ -233,6 +236,7 @@ const BACK_ROUTE = templatesUrl('print');
                   [formatType]="facade.editorFormatType()"
                   [availableTokens]="availableTokens()"
                   [selectedRegion]="selectedRegion()"
+                  [readOnly]="!canEdit()"
                   (definitionChanged)="onDefinitionChanged($event)"
                   (unselectRequested)="facade.selectElement(null)"
                 />
@@ -336,6 +340,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly libraryOpen = signal(false);
   protected readonly annexOpen = signal(false);
   private readonly duplicating = signal(false);
+  private readonly pdfDownloading = signal(false);
 
   private readonly history = viewChild(TemplateHistoryDrawerComponent);
   protected readonly vexPanel = viewChild(VexDesignChatPanelComponent);
@@ -444,7 +449,14 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     const reason = noPreview ? 'Espera a que cargue la vista previa.' : '';
     return [
       { id: 'print-test', label: 'Prueba de impresión', variant: 'outline', icon: 'printer', disabled: noPreview, title: reason },
-      { id: 'pdf', label: 'Descargar PDF', variant: 'outline', icon: 'file-down', disabled: noPreview, title: reason },
+      {
+        id: 'pdf',
+        label: 'Descargar PDF',
+        variant: 'outline',
+        icon: 'file-down',
+        disabled: noPreview || this.pdfDownloading(),
+        title: reason,
+      },
     ];
   });
 
@@ -556,6 +568,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   }
 
   protected async save(): Promise<void> {
+    if (!this.canEdit()) return;
+    // A pending variable check does not disable Guardar (it would flicker on
+    // every keystroke): wait for its answer and decide with it (r1 H22).
+    await this.validation.settled();
     if (!this.canSave()) return;
     await this.facade.saveCurrentFormat();
   }
@@ -622,6 +638,8 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   }
 
   protected onDefinitionChanged(definition: PrintFormatDefinition): void {
+    // A read-only template never becomes dirty (r1 H5).
+    if (!this.canEdit()) return;
     this.facade.updateDraftDefinition(() => definition);
   }
 
@@ -645,6 +663,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   }
 
   protected onAutoFix(rule: PrintAnnexValidationRule): void {
+    if (!this.canEdit()) return;
     const draft = this.facade.draftDefinition();
     const formatType = this.facade.editorFormatType();
     if (!draft || !formatType) return;
@@ -671,20 +690,41 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     }
   }
 
-  /** Same HTML as the paper, to the browser dialog (D13). */
+  /** Same HTML as the paper (without its click bridge), to the browser dialog (D13, r1 H25). */
   private async printTest(): Promise<void> {
-    const html = this.facade.previewHtml();
+    const html = this.facade.printableHtml();
     if (!html) return;
     await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1);
   }
 
-  /** The browser dialog with the exact page size (`@page`); its destination «Guardar como PDF». */
-  private async downloadPdf(): Promise<void> {
-    const html = this.facade.previewHtml();
-    if (!html) return;
-    this.toast.info('En el diálogo de impresión elige «Guardar como PDF» como destino.');
-    await this.printService.printGatewayHtml(html, 1);
+  /**
+   * QUI-1199 (r1 H6, D92): a real PDF file of the same draft and sample data
+   * the paper shows, drawn by the backend; no print dialog.
+   */
+  protected async downloadPdf(): Promise<void> {
+    if (this.pdfDownloading()) return;
+    this.pdfDownloading.set(true);
+    try {
+      const pdf = await this.facade.previewPdf();
+      downloadBlob(pdf, `${pdfFileName(this.title())}.pdf`);
+      this.toast.success('PDF descargado.');
+    } catch {
+      this.toast.error('No se pudo generar el PDF. Intenta de nuevo.');
+    } finally {
+      this.pdfDownloading.set(false);
+    }
   }
+}
+
+/** A file name from the template name: no accents, spaces or symbols. */
+function pdfFileName(title: string): string {
+  const name = title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  return name || 'plantilla';
 }
 
 function editorTarget(formatType: string | null, id: string | null): EditorTarget {
