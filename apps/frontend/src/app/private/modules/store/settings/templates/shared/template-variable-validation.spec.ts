@@ -66,8 +66,9 @@ describe('injectTemplateVariableValidation (QUI-1199 P8)', () => {
     service.validate.and.returnValue(of({ valid: false, issues: [ISSUE] }));
     type('<p>{{orden.numero_malo}}</p>');
     expect(state().status()).toBe('checking');
-    expect(state().blocksSave()).toBeTrue();
-    expect(state().saveBlockedReason()).toBe('Revisando las variables…');
+    // A pending check never disables Guardar (no flicker while typing).
+    expect(state().blocksSave()).toBeFalse();
+    expect(state().saveBlockedReason()).toBe('');
 
     jasmine.clock().tick(51);
     expect(service.validate).toHaveBeenCalledOnceWith({

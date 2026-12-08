@@ -19,7 +19,11 @@ export type TemplateVariableValidationStatus = 'idle' | 'checking' | 'valid' | '
 export interface TemplateVariableValidationState {
   status: Signal<TemplateVariableValidationStatus>;
   issues: Signal<TemplateVariableIssue[]>;
-  /** True while checking or with invalid variables: the editor disables Guardar. */
+  /**
+   * True only with invalid variables: the editor disables Guardar. A pending
+   * check does not block (Guardar would flicker on every keystroke); the save
+   * awaits `settled()` and re-checks instead.
+   */
   blocksSave: Signal<boolean>;
   /** Why Guardar is disabled, ready for a tooltip; empty when it is not. */
   saveBlockedReason: Signal<string>;
@@ -79,9 +83,8 @@ export function injectTemplateVariableValidation(
   destroyRef.onDestroy(() => subscription.unsubscribe());
   const status$ = toObservable(status);
 
-  const blocksSave = computed(() => status() === 'checking' || status() === 'invalid');
+  const blocksSave = computed(() => status() === 'invalid');
   const saveBlockedReason = computed(() => {
-    if (status() === 'checking') return 'Revisando las variables…';
     if (status() !== 'invalid') return '';
     const count = issues().length;
     return count === 1

@@ -1,4 +1,6 @@
 import { Component, signal } from '@angular/core';
+import type { TemplateVariableIssue } from './template-variables.model';
+import type { TemplateEditorMobileView } from './template-editor-layout.component';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import {
@@ -24,6 +26,9 @@ import {
       [sidePanels]="panels"
       [(sidePanel)]="sidePanel"
       [keepSideMounted]="keepSide()"
+      [variableIssues]="issues()"
+      [vexProposalPending]="proposal()"
+      [(mobileView)]="mobileView"
       (save)="saves = saves + 1"
       (actionClicked)="actions.push($event)"
       (retry)="retries = retries + 1"
@@ -42,6 +47,9 @@ class HostComponent {
   readonly error = signal<string | null>(null);
   readonly sidePanel = signal<string | null>(null);
   readonly keepSide = signal(false);
+  readonly issues = signal<TemplateVariableIssue[]>([]);
+  readonly proposal = signal(false);
+  readonly mobileView = signal<TemplateEditorMobileView>('edit');
   readonly panels: TemplateEditorSidePanel[] = [
     { id: 'variables', label: 'Variables', icon: 'code' },
     { id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' },
@@ -175,5 +183,54 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     expect(root().textContent).toContain('No pudimos abrir la plantilla');
     buttonByText('Reintentar')!.click();
     expect(host().retries).toBe(1);
+  });
+
+  it('lists the invalid variables above the edit column and opens Variables from the notice', async () => {
+    await setup();
+    expect(root().querySelector('[data-testid="template-editor-variable-issues"]')).toBeNull();
+
+    const issue: TemplateVariableIssue = { key: 'orden.numero', field: 'body', index: 0, line: 1, column: 1, message: 'No existe' };
+    host().issues.set([issue, { ...issue, index: 9 }, { ...issue, key: 'cliente.apodo', index: 20 }]);
+    await settle();
+    const notice = root().querySelector('[data-testid="template-editor-variable-issues"]') as HTMLElement;
+    expect(notice.getAttribute('role')).toBe('alert');
+    expect(notice.textContent).toContain('Hay 3 variables que no existen.');
+    const keys = Array.from(notice.querySelectorAll('li')).map((li) => li.textContent?.trim());
+    expect(keys).toEqual(['orden.numero', 'cliente.apodo']);
+
+    (notice.querySelector('[data-testid="template-editor-variable-issues-open"] button') as HTMLButtonElement).click();
+    await settle();
+    expect(host().sidePanel()).toBe('variables');
+  });
+
+  it('switches a phone to Vista previa when Vex proposes, and leaves desktop alone', async () => {
+    const phone = spyOn(window, 'matchMedia').and.returnValue({ matches: true } as MediaQueryList);
+    await setup();
+    host().sidePanel.set('vex');
+    await settle();
+    host().proposal.set(true);
+    await settle();
+    expect(host().sidePanel()).toBeNull();
+    expect(host().mobileView()).toBe('preview');
+
+    phone.and.returnValue({ matches: false } as MediaQueryList);
+    host().proposal.set(false);
+    host().mobileView.set('edit');
+    host().sidePanel.set('vex');
+    await settle();
+    host().proposal.set(true);
+    await settle();
+    expect(host().sidePanel()).toBe('vex');
+    expect(host().mobileView()).toBe('edit');
+  });
+
+  it('keeps the side panel as a third column only from 1280 px', async () => {
+    await setup();
+    host().sidePanel.set('variables');
+    await settle();
+    const grid = pane('main')!.parentElement!;
+    expect(grid.className).toContain('xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_340px]');
+    expect(grid.className).not.toContain('lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_320px]');
+    expect(pane('side')!.className).toContain('lg:max-xl:fixed');
   });
 });

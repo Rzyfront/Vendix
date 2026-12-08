@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, model, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, input, model, output, untracked } from '@angular/core';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { DropdownComponent } from '../../../../../../shared/components/dropdown/dropdown.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
@@ -9,6 +9,7 @@ import {
   type StickyHeaderBadgeColor,
 } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import type { TemplateCardAction } from './template-card.component';
+import type { TemplateVariableIssue } from './template-variables.model';
 
 /** A side panel the editor can open next to the preview (Variables, Diseñar con Vex). */
 export interface TemplateEditorSidePanel {
@@ -35,7 +36,13 @@ export const TEMPLATE_EDITOR_SAVE_ACTION = 'save';
  * - edit column (`[templateEditorMain]`) and preview (`[templateEditorPreview]`)
  *   side by side from 1024 px; on a phone, «Editar / Vista previa» tabs;
  * - an optional side panel (`[templateEditorSide]`), switched with the
- *   buttons of `sidePanels`: third column on desktop, full width on a phone;
+ *   buttons of `sidePanels`: third column from 1280 px, a drawer over the
+ *   preview between 1024 and 1280 px, full width on a phone;
+ * - a visible notice with the invalid variables above the edit column, with
+ *   «Ver variables» opening the Variables panel (Guardar alone is not enough:
+ *   its tooltip never shows on touch);
+ * - on a phone, a pending Vex proposal switches to Vista previa so the person
+ *   sees it (and its Aplicar / Descartar) before deciding;
  * - loading skeleton and error with «Reintentar» in place of the body.
  *
  * Presentational: the page owns the data, the save and what each action does.
@@ -150,6 +157,37 @@ export const TEMPLATE_EDITOR_SAVE_ACTION = 'save';
 
           <div class="grid grid-cols-1 items-start gap-3 md:gap-4" [class]="gridClass()">
             <section [class]="mainClass()" aria-label="Edición" data-testid="template-editor-main">
+              @if (variableIssues().length; as count) {
+                <div
+                  class="mb-3 flex flex-wrap items-start gap-2 rounded-xl border border-error/40 bg-error/5 px-3 py-2 text-sm text-text-primary"
+                  role="alert"
+                  data-testid="template-editor-variable-issues"
+                >
+                  <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-error" />
+                  <div class="min-w-0 flex-1">
+                    <p class="font-medium">
+                      {{ count === 1 ? 'Hay 1 variable que no existe.' : 'Hay ' + count + ' variables que no existen.' }}
+                      Corrígelas para poder guardar.
+                    </p>
+                    <ul class="mt-1 flex flex-wrap gap-1" aria-label="Variables que no existen">
+                      @for (key of issueKeys(); track key) {
+                        <li class="rounded-md bg-surface px-1.5 py-0.5 font-mono text-xs text-error">{{ key }}</li>
+                      }
+                    </ul>
+                  </div>
+                  @if (hasVariablesPanel()) {
+                    <app-button
+                      size="sm"
+                      variant="outline"
+                      data-testid="template-editor-variable-issues-open"
+                      (clicked)="sidePanel.set(variablesPanelId())"
+                    >
+                      <app-icon slot="icon" name="tags" [size]="14" />
+                      Ver variables
+                    </app-button>
+                  }
+                </div>
+              }
               <ng-content select="[templateEditorMain]" />
             </section>
             <section [class]="previewClass()" aria-label="Vista previa" data-testid="template-editor-preview">
@@ -157,7 +195,7 @@ export const TEMPLATE_EDITOR_SAVE_ACTION = 'save';
             </section>
             @if (activeSidePanel() || keepSideMounted()) {
               <aside
-                class="min-h-0 flex-col gap-2 rounded-2xl border border-border bg-surface p-3 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)]"
+                class="min-h-0 flex-col gap-2 rounded-2xl border border-border bg-surface p-3 lg:max-xl:fixed lg:max-xl:bottom-4 lg:max-xl:right-4 lg:max-xl:top-24 lg:max-xl:z-30 lg:max-xl:w-[min(380px,calc(100vw-2rem))] lg:max-xl:shadow-xl xl:sticky xl:top-24 xl:max-h-[calc(100vh-8rem)]"
                 [class.flex]="!!activeSidePanel()"
                 [class.hidden]="!activeSidePanel()"
                 [attr.aria-label]="activeSidePanel()?.label ?? null"
@@ -195,7 +233,7 @@ export class TemplateEditorLayoutComponent {
   readonly status = input<TemplateEditorStatus | null>(null);
   readonly dirty = input(false);
   readonly saving = input(false);
-  /** False with invalid variables, while checking them or without permission. */
+  /** False with invalid variables or without permission. */
   readonly canSave = input(true);
   /** Why Guardar is disabled; shown as its tooltip. */
   readonly saveBlockedReason = input('');
@@ -212,6 +250,12 @@ export class TemplateEditorLayoutComponent {
    * Vista previa on a phone.
    */
   readonly keepSideMounted = input(false);
+  /** Invalid variables reported by the validator the save uses (S7, B9). */
+  readonly variableIssues = input<TemplateVariableIssue[]>([]);
+  /** Side panel that lists the variables; «Ver variables» opens it. */
+  readonly variablesPanelId = input('variables');
+  /** True while Vex has a proposal waiting for Aplicar / Descartar. */
+  readonly vexProposalPending = input(false);
 
   /** Open side panel id, or null. */
   readonly sidePanel = model<string | null>(null);
@@ -221,6 +265,26 @@ export class TemplateEditorLayoutComponent {
   /** Id of an editor button or a «Más» item. */
   readonly actionClicked = output<string>();
   readonly retry = output<void>();
+
+  constructor() {
+    // On a phone the side panel hides the preview: show the proposal there.
+    effect(() => {
+      if (!this.vexProposalPending()) return;
+      untracked(() => {
+        if (!isPhoneWidth()) return;
+        this.sidePanel.set(null);
+        this.mobileView.set('preview');
+      });
+    });
+  }
+
+  protected readonly issueKeys = computed(() => [
+    ...new Set(this.variableIssues().map((issue) => issue.key)),
+  ]);
+
+  protected readonly hasVariablesPanel = computed(() =>
+    this.sidePanels().some((panel) => panel.id === this.variablesPanelId()),
+  );
 
   protected readonly badge = computed<TemplateEditorStatus>(() => {
     if (this.dirty()) return { text: 'Sin guardar', color: 'yellow' };
@@ -248,9 +312,10 @@ export class TemplateEditorLayoutComponent {
     () => this.sidePanels().find((panel) => panel.id === this.sidePanel()) ?? null,
   );
 
+  /** The side panel takes a third column only from 1280 px; below, it floats. */
   protected readonly gridClass = computed(() =>
     this.activeSidePanel()
-      ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_320px]'
+      ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_340px]'
       : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]',
   );
 
@@ -278,4 +343,9 @@ export class TemplateEditorLayoutComponent {
   protected toggleSidePanel(id: string): void {
     this.sidePanel.set(this.sidePanel() === id ? null : id);
   }
+}
+
+/** Below the `lg` breakpoint the editor shows one pane at a time. */
+function isPhoneWidth(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(max-width: 1023.98px)').matches;
 }
