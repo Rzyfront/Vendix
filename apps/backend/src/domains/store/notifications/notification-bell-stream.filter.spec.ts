@@ -1,4 +1,9 @@
-import { gateLiveBellEvent, isStaffBellEvent, liveBellFlowKey } from './notification-bell-stream.filter';
+import {
+  gateLiveBellEvent,
+  isStaffBellEvent,
+  liveBellFlowKey,
+  memoizeLiveFlows,
+} from './notification-bell-stream.filter';
 import type { EffectiveNotificationFlow } from './flows/notification-flow-policy.service';
 
 function flow(over: Partial<EffectiveNotificationFlow>): EffectiveNotificationFlow {
@@ -99,5 +104,32 @@ describe('gateLiveBellEvent (live signals governed by their flow)', () => {
     const order = { id: 12, type: 'new_order', title: 'Nueva orden', body: '#1' };
     await expect(gateLiveBellEvent(order, resolve)).resolves.toBe(order);
     expect(resolve).not.toHaveBeenCalled();
+  });
+});
+
+// A live signal reaches every open staff panel: the flow is read once.
+describe('memoizeLiveFlows', () => {
+  it('shares one read per store and flow among panels for a short time', async () => {
+    let clock = 0;
+    const resolve = jest.fn(async (_store: number, key: string) => flow({ flow_key: key }));
+    const read = memoizeLiveFlows(resolve, 2_000, () => clock);
+    await Promise.all([read(1, 'table_item_added'), read(1, 'table_item_added'), read(1, 'table_item_added')]);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    await read(2, 'table_item_added');
+    expect(resolve).toHaveBeenCalledTimes(2);
+    clock = 2_000;
+    await read(1, 'table_item_added');
+    expect(resolve).toHaveBeenCalledTimes(3);
+  });
+
+  it('a failed read is not reused', async () => {
+    const resolve = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('redis down'))
+      .mockResolvedValue(flow({}));
+    const read = memoizeLiveFlows(resolve, 2_000, () => 0);
+    await expect(read(1, 'table_item_added')).rejects.toThrow('redis down');
+    await expect(read(1, 'table_item_added')).resolves.toMatchObject({ in_app: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
   });
 });

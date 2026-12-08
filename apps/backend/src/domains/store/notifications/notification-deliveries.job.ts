@@ -7,7 +7,10 @@ import { NotificationPreferencesService } from './notification-preferences.servi
 import { NotificationEmailService } from './notification-email.service';
 import { NotificationDeliveryPayload } from './notification-dispatcher.service';
 import { getNotificationCatalogEntry } from './notification-catalog';
-import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
+import {
+  EffectiveNotificationFlow,
+  NotificationFlowPolicyService,
+} from './flows/notification-flow-policy.service';
 import { getNotificationFlow } from './flows/notification-flow-catalog';
 
 export const DELIVERY_BATCH = 20;
@@ -119,11 +122,12 @@ export class NotificationDeliveriesJob {
       retried: 0,
       failed: buried,
     };
-    // The store master is read once per store and batch, not per row.
+    // The store master and each flow are read once per store and batch, not per row.
     const masters = new Map<number, Promise<boolean>>();
+    const flows = new Map<string, Promise<EffectiveNotificationFlow>>();
     for (const row of rows) {
       try {
-        const outcome = await this.deliver(row, masters);
+        const outcome = await this.deliver(row, masters, flows);
         await this.finish(row, outcome);
         summary[outcome.status]++;
       } catch (error) {
@@ -178,6 +182,7 @@ export class NotificationDeliveriesJob {
   private async deliver(
     row: ClaimedDelivery,
     masters: Map<number, Promise<boolean>>,
+    flows: Map<string, Promise<EffectiveNotificationFlow>> = new Map(),
   ): Promise<DeliveryOutcome> {
     const recipient = (
       await this.recipients.classify(row.store_id, [row.user_id])
@@ -195,9 +200,18 @@ export class NotificationDeliveriesJob {
       }
     }
     const payload = parsePayload(row.payload);
-    const flow = payload.flow_key && getNotificationFlow(payload.flow_key)
-      ? await this.flow_policy.resolveFlow(row.store_id, payload.flow_key)
-      : await this.flow_policy.resolveEmission(row.store_id, row.type);
+    const by_key = !!payload.flow_key && !!getNotificationFlow(payload.flow_key);
+    const flow_id = `${row.store_id}|${by_key ? `flow:${payload.flow_key}` : `type:${row.type}`}`;
+    let pending = flows.get(flow_id);
+    if (!pending) {
+      pending = by_key
+        ? this.flow_policy.resolveFlow(row.store_id, payload.flow_key!)
+        : this.flow_policy.resolveEmission(row.store_id, row.type);
+      // A failed read is not remembered: the next row of the batch tries again.
+      pending.catch(() => flows.delete(flow_id));
+      flows.set(flow_id, pending);
+    }
+    const flow = await pending;
     if (!flow.hub_email) {
       return { status: 'skipped', reason: 'Flow e-mail is off in the store' };
     }

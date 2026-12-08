@@ -23,7 +23,11 @@ const batch = (id: number, store_id: number, days = 10) => ({
 });
 
 describe('BatchExpiryNotifierJob', () => {
-  const make = (rows: any[], flows: Record<number, boolean>, existing: Set<number> = new Set()) => {
+  const make = (
+    rows: any[],
+    flows: Record<number, boolean | { in_app: boolean; hub_email: boolean }>,
+    existing: Set<number> = new Set(),
+  ) => {
     const findMany = jest.fn().mockResolvedValue(rows);
     const findFirst = jest.fn(async ({ where }: any) => {
       const batch_id = where.AND[0].data.equals;
@@ -34,9 +38,14 @@ describe('BatchExpiryNotifierJob', () => {
     };
     const notifications: any = { createAndBroadcast: jest.fn().mockResolvedValue({ id: 1 }) };
     const policy: any = {
-      resolveFlow: jest.fn(async (store_id: number) => ({ enabled: flows[store_id] ?? false, flow_key: 'batch_expiring' })),
+      resolveFlow: jest.fn(async (store_id: number) => {
+        const config = flows[store_id] ?? false;
+        return typeof config === 'boolean'
+          ? { enabled: config, in_app: config, hub_email: false, flow_key: 'batch_expiring' }
+          : { enabled: true, ...config, flow_key: 'batch_expiring' };
+      }),
     };
-    return { job: new BatchExpiryNotifierJob(prisma, notifications, policy), findMany, notifications, policy };
+    return { job: new BatchExpiryNotifierJob(prisma, notifications, policy), findMany, findFirst, notifications, policy };
   };
 
   it('notifies one batch expiring within 30 days with a stable dedupe key and the resolved flow', async () => {
@@ -70,6 +79,21 @@ describe('BatchExpiryNotifierJob', () => {
     expect(await job.run(NOW)).toBe(2);
     expect(policy.resolveFlow).toHaveBeenCalledTimes(2);
     expect(notifications.createAndBroadcast.mock.calls.map((c: any[]) => c[0])).toEqual([7, 7]);
+  });
+
+  it('flow on without bell nor email: nothing to send, no lookup per batch', async () => {
+    const { job, notifications, findFirst } = make([batch(1, 7), batch(2, 7)], {
+      7: { in_app: false, hub_email: false },
+    });
+    expect(await job.run(NOW)).toBe(0);
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('flow on with email only still sends', async () => {
+    const { job, notifications } = make([batch(1, 7)], { 7: { in_app: false, hub_email: true } });
+    expect(await job.run(NOW)).toBe(1);
+    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
 
   it('keeps going when one batch fails', async () => {

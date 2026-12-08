@@ -67,3 +67,32 @@ export async function gateLiveBellEvent<T extends object>(
   }
   return flow.in_app ? { ...payload, sound: { id: flow.sound_id } } : null;
 }
+
+/** How long a live signal reuses the flow read for another open panel (ms). */
+export const LIVE_FLOW_MEMO_MS = 2_000;
+
+/**
+ * Shares one flow read among every staff panel connected to the store: a
+ * live signal goes to N open panels and each would read the same flow. The
+ * read is reused for `ttl_ms`; a failed read is not reused.
+ */
+export function memoizeLiveFlows(
+  resolve: (store_id: number, flow_key: string) => Promise<EffectiveNotificationFlow>,
+  ttl_ms = LIVE_FLOW_MEMO_MS,
+  now: () => number = Date.now,
+): (store_id: number, flow_key: string) => Promise<EffectiveNotificationFlow> {
+  const reads = new Map<string, { at: number; flow: Promise<EffectiveNotificationFlow> }>();
+  return (store_id, flow_key) => {
+    const id = `${store_id}|${flow_key}`;
+    const at = now();
+    const hit = reads.get(id);
+    if (hit && at - hit.at < ttl_ms) return hit.flow;
+    for (const [key, read] of reads) if (at - read.at >= ttl_ms) reads.delete(key);
+    const flow = resolve(store_id, flow_key);
+    flow.catch(() => {
+      if (reads.get(id)?.flow === flow) reads.delete(id);
+    });
+    reads.set(id, { at, flow });
+    return flow;
+  };
+}

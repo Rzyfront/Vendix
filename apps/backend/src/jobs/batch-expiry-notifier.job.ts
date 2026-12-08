@@ -137,7 +137,7 @@ export class BatchExpiryNotifierJob {
     return notified;
   }
 
-  /** The flow of a store, read once per run; `null` when the store has it off. */
+  /** The flow of a store, read once per run; `null` when it would send nothing there. */
   private async flowOf(
     cache: Map<number, EffectiveNotificationFlow | null>,
     store_id: number,
@@ -146,7 +146,8 @@ export class BatchExpiryNotifierJob {
     let flow: EffectiveNotificationFlow | null = null;
     try {
       const resolved = await this.flow_policy.resolveFlow(store_id, FLOW_KEY);
-      flow = resolved.enabled ? resolved : null;
+      // Without bell nor email there is nothing to send: skip the dedupe lookups too.
+      flow = resolved.enabled && (resolved.in_app || resolved.hub_email) ? resolved : null;
     } catch (err: any) {
       this.logger.warn(`Flow ${FLOW_KEY} of store ${store_id} not resolved: ${err?.message ?? err}`);
     }

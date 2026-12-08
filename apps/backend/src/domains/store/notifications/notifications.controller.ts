@@ -26,7 +26,7 @@ import {
   PushUnsubscribeDto,
 } from './dto';
 import { SkipSubscriptionGate } from '../subscriptions/decorators/skip-subscription-gate.decorator';
-import { gateLiveBellEvent, isStaffBellEvent } from './notification-bell-stream.filter';
+import { gateLiveBellEvent, isStaffBellEvent, memoizeLiveFlows } from './notification-bell-stream.filter';
 import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
 
 @Controller('store/notifications')
@@ -39,6 +39,11 @@ export class NotificationsController {
     private readonly response_service: ResponseService,
     private readonly flow_policy: NotificationFlowPolicyService,
   ) {}
+
+  /** One flow read per live signal and store, shared by every open staff panel. */
+  private readonly liveFlows = memoizeLiveFlows((store_id, flow_key) =>
+    this.flow_policy.resolveFlow(store_id, flow_key),
+  );
 
   @Get()
   async findAll(@Query() query_dto: NotificationQueryDto) {
@@ -255,7 +260,7 @@ export class NotificationsController {
     const events$ = merged.pipe(
       filter((payload) => isStaffBellEvent(payload)),
       concatMap((payload) =>
-        gateLiveBellEvent(payload, (flow_key) => this.flow_policy.resolveFlow(store_id, flow_key)),
+        gateLiveBellEvent(payload, (flow_key) => this.liveFlows(store_id, flow_key)),
       ),
       filter((payload) => payload !== null),
       map(

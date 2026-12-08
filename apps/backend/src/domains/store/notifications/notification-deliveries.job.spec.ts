@@ -173,6 +173,15 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
     expect(resolveEmission).not.toHaveBeenCalled();
   });
 
+  it('lee cada flujo una vez por tienda y lote, no por fila', async () => {
+    const { job, resolveFlow, send } = build({
+      rows: [row({ id: 1 }), row({ id: 2, user_id: 5 }), row({ id: 3 })],
+    });
+    await job.dispatchBatch(20, NOW);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(resolveFlow).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['encolada antes del módulo de flujos', { title: 'Tarea', body: 'x', url: null }],
     ['flujo que ya no existe en el catálogo', { title: 'Tarea', body: 'x', url: null, flow_key: 'old_flow' }],
