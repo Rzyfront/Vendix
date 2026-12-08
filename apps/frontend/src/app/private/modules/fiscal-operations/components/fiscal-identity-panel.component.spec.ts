@@ -371,6 +371,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     const summary = el.querySelector('[data-testid="fiscal-identity-summary"]')!.textContent!;
     expect(summary).toContain('Persona jurídica');
     expect(summary).toContain('3 responsabilidades');
+    expect(summary).toContain('Volver a escanear RUT');
     for (const id of [
       'legal-section-identification',
       'legal-section-activity',
@@ -467,7 +468,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     const { el } = await mount();
     expect(el.querySelector('[data-testid="fiscal-identity-empty"]')).not.toBeNull();
     expect(el.textContent).toContain('Escanear RUT');
-    expect(el.textContent).not.toContain('Re-escanear RUT');
+    expect(el.textContent).not.toContain('Volver a escanear RUT');
   });
 
   it('si la carga falla muestra el error con «Reintentar» y reintenta', async () => {

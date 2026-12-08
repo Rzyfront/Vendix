@@ -79,6 +79,9 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
             >
               <span
                 class="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full text-text-secondary hover:text-text-primary"
+                tabindex="0"
+                role="img"
+                aria-label="Más información"
               >
                 <app-icon name="help-circle" [size]="15" />
               </span>
@@ -132,12 +135,12 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
                     <button
                       type="button"
                       [class]="checklistItemClass(item)"
-                      [attr.aria-label]="item.label + ': pendiente'"
                       (click)="goToChecklistItem(item)"
                     >
                       <app-icon name="alert-circle" [size]="18" class="shrink-0 text-warning" />
                       <span class="min-w-0 flex-1">
                         <span class="block text-xs font-semibold text-text-primary">
+                          <span class="sr-only">Pendiente: </span>
                           {{ item.label }}
                         </span>
                         <span class="mt-0.5 block text-[11px] leading-snug text-text-secondary">
@@ -436,7 +439,7 @@ export class FiscalDashboardComponent {
         },
         error: () => {
           this.checklistError.set(
-            'No se pudo cargar el checklist de configuración fiscal.',
+            'No se pudo cargar la configuración fiscal.',
           );
           this.checklistLoading.set(false);
         },

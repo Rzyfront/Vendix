@@ -474,6 +474,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
               >
                 <span
                   class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                  tabindex="0"
+                  role="img"
+                  aria-label="Más información"
                 >
                   <app-icon name="help-circle" [size]="12"></app-icon>
                 </span>
@@ -513,17 +516,17 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         selector de periodicidad de IVA debajo del toggle.
       -->
       @if (showResponsibilities()) {
-      @if (sectioned()) {
-        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-responsibilities" data-testid="legal-section-responsibilities">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
-            <app-icon name="list-checks" [size]="16"></app-icon>
-          </span>
-          <div class="min-w-0">
-            <h3 class="text-sm font-semibold text-text-primary">Responsabilidades y tributos</h3>
-            <p class="text-xs text-text-secondary">Casilla 53 del RUT: lo que declaras y cómo facturas.</p>
+        @if (sectioned()) {
+          <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-responsibilities" data-testid="legal-section-responsibilities">
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+              <app-icon name="list-checks" [size]="16"></app-icon>
+            </span>
+            <div class="min-w-0">
+              <h3 class="text-sm font-semibold text-text-primary">Responsabilidades y tributos</h3>
+              <p class="text-xs text-text-secondary">Casilla 53 del RUT: lo que declaras y cómo facturas.</p>
+            </div>
           </div>
-        </div>
-      }
+        }
         <fieldset
           class="space-y-3 rounded-lg border border-border p-3 md:p-4"
         >
@@ -560,7 +563,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
           <div class="space-y-2">
             @for (entry of frequentResponsibilityEntries(); track entry.code) {
               <div
-                class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-gray-50"
+                class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-[var(--color-surface-secondary)]"
               >
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0 flex-1">
@@ -581,6 +584,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                         >
                           <span
                             class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                            tabindex="0"
+                            role="img"
+                            aria-label="Más información"
                           >
                             <app-icon name="help-circle" [size]="12"></app-icon>
                           </span>
@@ -620,6 +626,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                       >
                         <span
                           class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                          tabindex="0"
+                          role="img"
+                          aria-label="Más información"
                         >
                           <app-icon name="help-circle" [size]="12"></app-icon>
                         </span>
@@ -731,7 +740,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         </p>
 
         <div
-          class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-gray-50"
+          class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-[var(--color-surface-secondary)]"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
@@ -746,6 +755,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 >
                   <span
                     class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                    tabindex="0"
+                    role="img"
+                    aria-label="Más información"
                   >
                     <app-icon name="help-circle" [size]="12"></app-icon>
                   </span>
@@ -766,7 +778,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         </div>
 
         <div
-          class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-gray-50"
+          class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-[var(--color-surface-secondary)]"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
@@ -781,6 +793,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 >
                   <span
                     class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                    tabindex="0"
+                    role="img"
+                    aria-label="Más información"
                   >
                     <app-icon name="help-circle" [size]="12"></app-icon>
                   </span>

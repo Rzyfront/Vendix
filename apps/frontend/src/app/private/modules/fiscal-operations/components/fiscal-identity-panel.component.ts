@@ -129,7 +129,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
       } @else if (loadError()) {
         <app-card>
           <div class="flex flex-col items-center gap-3 py-10 text-center" data-testid="fiscal-identity-error">
-            <app-icon name="alert-triangle" [size]="32" class="text-warning"></app-icon>
+            <app-icon name="alert-triangle" [size]="32" class="text-error"></app-icon>
             <p class="text-sm font-medium text-text-primary">
               No pudimos cargar tu identidad fiscal
             </p>
@@ -178,7 +178,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             >
               <span class="inline-flex items-center gap-2">
                 <app-icon name="sparkles" [size]="14"></app-icon>
-                {{ isEmpty() ? 'Escanear RUT' : 'Re-escanear RUT' }}
+                {{ isEmpty() ? 'Escanear RUT' : 'Volver a escanear RUT' }}
               </span>
             </app-button>
           </div>
@@ -245,7 +245,11 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
           class="sticky bottom-0 z-10 -mx-1 flex flex-col gap-2 rounded-xl border border-border bg-[var(--color-surface)] px-3 py-2.5 shadow-[0_-2px_8px_rgba(0,0,0,0.06)] sm:flex-row sm:items-center"
           data-testid="fiscal-identity-savebar"
         >
-          <span class="flex min-w-0 flex-1 items-center gap-1.5 text-xs" data-testid="fiscal-identity-save-state">
+          <span
+            class="flex min-w-0 flex-1 items-center gap-1.5 text-xs"
+            aria-live="polite"
+            data-testid="fiscal-identity-save-state"
+          >
             @if (saving()) {
               <app-icon name="loader-2" [size]="14" class="animate-spin text-text-secondary"></app-icon>
               <span class="text-text-secondary">Guardando…</span>
