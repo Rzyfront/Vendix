@@ -799,11 +799,43 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         expect(storePrisma.social_channels.findFirst).not.toHaveBeenCalled();
       });
 
-      it('a flow in «Requiere atención» stays off until the person turns it on again (D9)', async () => {
+      // r6 H5: the store did not switch it off, so a new template keeps its intent (D70).
+      it('changing the template of a flow in «Requiere atención» keeps it on when the new one is ready', async () => {
         storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
         storePrisma.store_notification_flows.findFirst.mockResolvedValueOnce({
           whatsapp_enabled: null,
           needs_attention: true,
+        });
+        await service.update(WA_FLOW.key, { whatsapp_template_id: 31 });
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ template_id: 31, enabled: true }),
+          tx,
+        );
+        expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            create: expect.objectContaining({ whatsapp_enabled: true, needs_attention: false }),
+          }),
+        );
+      });
+
+      it('changing the template of a flow in «Requiere atención» to one not ready is rejected, not saved off', async () => {
+        storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+        storePrisma.store_notification_flows.findFirst.mockResolvedValueOnce({
+          whatsapp_enabled: null,
+          needs_attention: true,
+        });
+        storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status: 'PAUSED' });
+        await expect(service.update(WA_FLOW.key, { whatsapp_template_id: 31 })).rejects.toEqual(
+          reject('NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED'),
+        );
+        expect(assignments.upsert).not.toHaveBeenCalled();
+      });
+
+      it('a flow the store switched off stays off when only its template changes', async () => {
+        storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: false });
+        storePrisma.store_notification_flows.findFirst.mockResolvedValueOnce({
+          whatsapp_enabled: false,
+          needs_attention: false,
         });
         await service.update(WA_FLOW.key, { whatsapp_template_id: 31 });
         expect(assignments.upsert).toHaveBeenCalledWith(

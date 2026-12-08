@@ -1038,13 +1038,14 @@ export class NotificationFlowsService {
       this.currentAssignment(binding, 'whatsapp'),
       this.prisma.store_notification_flows.findFirst({
         where: { flow_key: flow.key },
-        select: { whatsapp_enabled: true, needs_attention: true },
+        select: { whatsapp_enabled: true },
       }),
     ]);
     const template_id =
       dto.whatsapp_template_id !== undefined ? dto.whatsapp_template_id : (current?.template_id ?? null);
-    const was_on =
-      !!current?.enabled && override?.whatsapp_enabled !== false && !override?.needs_attention;
+    // «Requiere atención» is not a switch the store turned off: a new template
+    // keeps its intent and, being on, must be ready (D70, r6 H5).
+    const was_on = !!current?.enabled && override?.whatsapp_enabled !== false;
     // Removing the template (`null`) without an explicit switch turns WhatsApp off (r5 H11).
     const enabled = dto.whatsapp_enabled ?? (dto.whatsapp_template_id === null ? false : was_on);
     if (enabled && template_id === null) {
