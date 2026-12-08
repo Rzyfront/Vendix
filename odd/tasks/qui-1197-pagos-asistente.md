@@ -48,10 +48,23 @@ Criterios observables:
 |---|---|---|---|---|
 | U1 | S6 | inline: endpoint `assistant/test-result` + spec | hecho | 2465ea896 · jest 10/10 |
 | U2 | S1-S8 | inline: página Asistente (servicio, interfaz, componentes, specs) | hecho | b329af6d3, 77f8305c6 · karma página 14/14 |
-| U3 | todos | revisión ciega ≥95 sin P0/P1 (proceso nuevo, Opus) | pendiente | |
+| U3 | todos | revisión ciega ≥95 sin P0/P1 (proceso nuevo, Opus) | en curso | R1 89/100 |
 
 ## Log
 
 - L1 (2026-12-08, pedido original): brief `QUI-1197 · Fases 2 y 3 — módulo Pagos USABLE en la web + asistente y configuración`, sección «Fase 3 — Asistente y configuración (sección C del ticket, sin IA)», citada en las Specs.
 - L2 (2026-12-08): exploración de la API del PR1. `assistant/settings` GET/PATCH, `mailbox/rotate`, `gmail-code`, `status`. Hay 5 bancos en `SUPPORTED_BANKS`. La recepción guarda los descartes como `bank_payment_notices` con `status=discarded` y `status_reason`. Los avisos no reconocidos quedan con `parse_status=unrecognized`.
 - L3 (2026-12-08): F3 rebasada sobre la punta de F2 tras la ronda 2 de F2 (9f4e864a2). Arreglo del spec: `Validators.email` rechaza un correo con espacios, el test usa 'Pagos@Tienda.co'. Specs de `payment-center` con `--aot` sobre la rama rebasada: 56/56. Siguiente: revisión ciega R1.
+- L4 (2026-12-08): revisión ciega R1, 89/100 sin P0/P1. Se corrigen:
+  - P2-1: «Probar» ya no usa el reloj del navegador. La primera consulta va sin `since`; el servidor arranca en su hora menos 30 s y devuelve el `since` que usó, que las consultas siguientes reenvían.
+  - P2-2: las cuentas de destino se cargan también para quien solo puede ver, y las opciones unen las cuentas de la tienda con las configuradas.
+  - P3-1: `trusted` sale del veredicto de recepción (`status_reason`), no del estado actual; texto del descarte `manual`.
+  - P3-2: el texto de no confiable depende de la causa (`unsigned` o `forwarder_not_authorized`).
+  - P3-3: «Probar» tolera fallos de red y muestra el error tras 3 seguidos.
+  - P3-4: cada prueba lleva su propio estado (`since`, fallos, en vuelo).
+  - P3-5: abrir la guía de Gmail busca el código; un código vencido se oculta.
+  - P3-6: el tope por defecto se formatea con la moneda de la tienda.
+  - P3-7: el modo es una lista informativa, sin roles de radio.
+  - P3-8: `pristine` como signal alimentado por `form.events`.
+  - P3-9: specs de la guía, del sondeo (error, apagar, destruir), de solo lectura y de los metadatos de permisos del controlador.
+  - P3-10 (S9) queda para la descripción del PR.

@@ -88,6 +88,21 @@ describe('payment assistant texts (QUI-1197 F3)', () => {
     expect(text).toContain('remitente autorizado');
   });
 
+  it('an unsigned notice blames the missing bank signature, not the sender', () => {
+    const text = testResultText(
+      { state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: false, untrusted_reason: 'unsigned', received_at: '2026-12-08T15:04:00.000Z' },
+      TZ,
+    );
+    expect(text).toContain('firma del banco');
+    expect(text).not.toContain('remitente autorizado');
+  });
+
+  it('a mail discarded by hand says so', () => {
+    expect(testResultText({ state: 'discarded', reason: 'manual', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain(
+      'una persona lo descartó',
+    );
+  });
+
   it('a discarded mail explains why, and the Gmail code points to the guide', () => {
     expect(testResultText({ state: 'discarded', reason: 'not_payment_notice', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain(
       'no es un aviso de transferencia recibida',
@@ -180,7 +195,9 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
 
     expect(page.form.disabled).toBeTrue();
     expect(page.enabledCtrl.disabled).toBeTrue();
-    expect(center.bankAccounts).not.toHaveBeenCalled();
+    // The configured destination accounts are visible read-only.
+    expect(center.bankAccounts).toHaveBeenCalled();
+    expect(page.accountOptions()).toEqual([{ value: 3, label: 'Principal · Bancolombia · ••4321' }]);
     expect(api.gmailCode).not.toHaveBeenCalled();
     await page.onToggle('enabled', false);
     page.startTest();
@@ -280,17 +297,19 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       trusted: true,
       received_at: '2026-12-08T15:00:20.000Z',
     };
-    const results: AssistantTestResult[] = [{ state: 'waiting' }, notice];
+    const results: AssistantTestResult[] = [{ state: 'waiting', since: '2026-12-08T14:57:00.000Z' }, notice];
     api.testResult.and.callFake(() => of(results.shift() ?? notice));
 
     page.startTest();
     jasmine.clock().tick(1);
     await flush();
     expect(page.test().phase).toBe('waiting');
-    expect(api.testResult.calls.first().args[0]).toBe('2026-12-08T14:59:30.000Z');
+    // The first poll lets the server pick the start; later polls reuse it (browser clock ignored).
+    expect(api.testResult.calls.first().args[0]).toBeUndefined();
 
     jasmine.clock().tick(5_000);
     await flush();
+    expect(api.testResult.calls.mostRecent().args[0]).toBe('2026-12-08T14:57:00.000Z');
     expect(page.test()).toEqual({ phase: 'done', result: notice });
     expect(page.testText()).toBe('Recibimos tu aviso de Bancolombia (08/12/2026 10:00).');
 
@@ -315,6 +334,73 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     }
 
     expect(page.test().phase).toBe('timeout');
+  });
+
+  it('«Probar» survives a network blip and shows the error only after several failures in a row', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
+    const fixture = setup(settings({ enabled: true, notices_email_enabled: true }));
+    await flush();
+    const page = fixture.componentInstance;
+    api.testResult.and.returnValue(throwError(() => ({ status: 502 })));
+
+    page.startTest();
+    jasmine.clock().tick(1);
+    await flush();
+    jasmine.clock().tick(5_000);
+    await flush();
+    expect(page.test().phase).toBe('waiting');
+
+    jasmine.clock().tick(5_000);
+    await flush();
+    expect(page.test().phase).toBe('error');
+    const calls = api.testResult.calls.count();
+    jasmine.clock().tick(20_000);
+    await flush();
+    expect(api.testResult.calls.count()).toBe(calls);
+  });
+
+  it('«Probar» stops polling when the page is destroyed or the mailbox is turned off', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
+    const fixture = setup(settings({ enabled: true, notices_email_enabled: true }));
+    await flush();
+    const page = fixture.componentInstance;
+    api.testResult.and.returnValue(of({ state: 'waiting', since: '2026-12-08T14:59:30.000Z' }));
+    api.update.and.returnValue(of(settings({ enabled: true, notices_email_enabled: false })));
+
+    page.startTest();
+    jasmine.clock().tick(1);
+    await flush();
+    await page.onToggle('notices_email_enabled', false);
+    expect(page.test().phase).toBe('idle');
+    let calls = api.testResult.calls.count();
+    jasmine.clock().tick(20_000);
+    await flush();
+    expect(api.testResult.calls.count()).toBe(calls);
+
+    page.settings.set(settings({ enabled: true, notices_email_enabled: true }));
+    page.startTest();
+    jasmine.clock().tick(1);
+    await flush();
+    calls = api.testResult.calls.count();
+    fixture.destroy();
+    jasmine.clock().tick(20_000);
+    await flush();
+    expect(api.testResult.calls.count()).toBe(calls);
+  });
+
+  it('editing the form enables «Guardar cambios» through the pristine signal', async () => {
+    const fixture = setup(settings({ enabled: true }));
+    await flush();
+    const page = fixture.componentInstance;
+    expect(page.pristine()).toBeTrue();
+    page.form.controls.window_before_minutes.setValue(30);
+    page.form.markAsDirty();
+    expect(page.pristine()).toBeFalse();
+    page.discard();
+    page.form.markAsPristine();
+    expect(page.pristine()).toBeTrue();
   });
 
   it('rotating the address asks first and clears the Gmail code', async () => {

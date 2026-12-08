@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 import {
   AlertBannerComponent,
   ButtonComponent,
@@ -87,12 +87,12 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
             </div>
             @if (!canEdit()) {
               <p class="mt-1 text-xs text-text-secondary">Solo quien puede validar pagos ve el código.</p>
-            } @else if (loadingCode() && !gmailCode()) {
+            } @else if (loadingCode() && !visibleCode()) {
               <div class="mt-2"><app-spinner size="sm" /></div>
-            } @else if (gmailCode()?.available && gmailCode()?.code) {
-              <p class="mt-2 font-mono text-2xl font-bold tracking-widest text-primary">{{ gmailCode()!.code }}</p>
-              @if (gmailCode()!.expires_at) {
-                <p class="mt-1 text-xs text-text-secondary">Vigente hasta {{ formatDate(gmailCode()!.expires_at!) }}.</p>
+            } @else if (visibleCode(); as code) {
+              <p class="mt-2 font-mono text-2xl font-bold tracking-widest text-primary">{{ code.code }}</p>
+              @if (code.expires_at) {
+                <p class="mt-1 text-xs text-text-secondary">Vigente hasta {{ formatDate(code.expires_at) }}.</p>
               }
             } @else {
               <p class="mt-1 text-xs text-text-secondary">
@@ -144,8 +144,19 @@ export class AssistantGuideComponent {
   ];
   readonly active = signal<AssistantGuideTab>('bancolombia');
 
+  /** The Gmail code only while it is valid. */
+  readonly visibleCode = computed(() => {
+    const code = this.gmailCode();
+    if (!code?.available || !code.code) return null;
+    if (code.expires_at && new Date(code.expires_at).getTime() <= Date.now()) return null;
+    return code;
+  });
+
   select(id: string): void {
-    if (id === 'bancolombia' || id === 'gmail' || id === 'outlook') this.active.set(id);
+    if (id !== 'bancolombia' && id !== 'gmail' && id !== 'outlook') return;
+    this.active.set(id);
+    // Opening the Gmail guide looks for the code, so nobody has to press «Buscar código» first.
+    if (id === 'gmail' && this.canEdit() && !this.visibleCode() && !this.loadingCode()) this.refreshCode.emit();
   }
 
   formatDate(value: string): string {

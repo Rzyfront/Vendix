@@ -31,19 +31,19 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       settings: { enabled: true, notices_email_enabled: false, gmail_code_received_at: null },
     });
 
-    await expect(service.result(SINCE)).resolves.toEqual({ state: 'disabled' });
+    await expect(service.result(SINCE)).resolves.toEqual({ state: 'disabled', since: SINCE });
     expect(prisma.bank_payment_notices.findFirst).not.toHaveBeenCalled();
   });
 
   it('returns disabled when the store has no settings row', async () => {
     const { service } = build({ settings: null });
-    await expect(service.result(SINCE)).resolves.toEqual({ state: 'disabled' });
+    await expect(service.result(SINCE)).resolves.toEqual({ state: 'disabled', since: SINCE });
   });
 
   it('waits while nothing arrived after `since`, scoping the lookup to the store', async () => {
     const { service, prisma } = build();
 
-    await expect(service.result(SINCE)).resolves.toEqual({ state: 'waiting' });
+    await expect(service.result(SINCE)).resolves.toEqual({ state: 'waiting', since: SINCE });
     const args = prisma.bank_payment_notices.findFirst.mock.calls[0][0];
     expect(args.where).toEqual({ store_id: 100, received_at: { gte: new Date(SINCE) } });
     expect(args.orderBy).toEqual([{ received_at: 'desc' }, { id: 'desc' }]);
@@ -69,7 +69,9 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       bank_name: 'Bancolombia',
       readable: true,
       trusted: true,
+      untrusted_reason: null,
       received_at: '2026-12-08T14:58:00.000Z',
+      since: SINCE,
     });
   });
 
@@ -80,7 +82,7 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
         status: 'untrusted',
         bank: 'bancolombia',
         parse_status: 'unrecognized',
-        status_reason: null,
+        status_reason: 'unsigned',
         received_at: new Date('2026-12-08T14:58:00.000Z'),
       },
     });
@@ -89,6 +91,26 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       state: 'notice',
       readable: false,
       trusted: false,
+      untrusted_reason: 'unsigned',
+    });
+  });
+
+  it('an untrusted notice linked by hand during the test still reads as untrusted', async () => {
+    const { service } = build({
+      notice: {
+        id: 10,
+        status: 'assigned',
+        bank: 'bancolombia',
+        parse_status: 'template',
+        status_reason: 'forwarder_not_authorized',
+        received_at: new Date('2026-12-08T14:58:00.000Z'),
+      },
+    });
+
+    await expect(service.result(SINCE)).resolves.toMatchObject({
+      state: 'notice',
+      trusted: false,
+      untrusted_reason: 'forwarder_not_authorized',
     });
   });
 
@@ -108,6 +130,7 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       state: 'discarded',
       reason: 'not_bank_sender',
       received_at: '2026-12-08T14:59:00.000Z',
+      since: SINCE,
     });
   });
 
@@ -131,6 +154,7 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
     await expect(service.result(SINCE)).resolves.toEqual({
       state: 'gmail_code',
       received_at: '2026-12-08T14:59:30.000Z',
+      since: SINCE,
     });
   });
 
@@ -143,7 +167,18 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       },
     });
 
-    await expect(service.result(SINCE)).resolves.toEqual({ state: 'waiting' });
+    await expect(service.result(SINCE)).resolves.toEqual({ state: 'waiting', since: SINCE });
+  });
+
+  it('first poll without `since` starts from the server clock (30 s of grace) and returns it for the next polls', async () => {
+    const { service, prisma } = build();
+
+    const first = await service.result();
+
+    expect(first).toEqual({ state: 'waiting', since: '2026-12-08T14:59:30.000Z' });
+    expect(prisma.bank_payment_notices.findFirst.mock.calls[0][0].where.received_at.gte).toEqual(
+      new Date('2026-12-08T14:59:30.000Z'),
+    );
   });
 
   it('clamps `since` to the last 24 hours and to now', async () => {

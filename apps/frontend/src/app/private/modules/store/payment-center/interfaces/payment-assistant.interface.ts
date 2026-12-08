@@ -85,7 +85,7 @@ export interface AssistantGmailCode {
   expires_at: string | null;
 }
 
-export type AssistantTestResult =
+export type AssistantTestState =
   | { state: 'disabled' }
   | { state: 'waiting' }
   | {
@@ -95,10 +95,23 @@ export type AssistantTestResult =
       bank_name: string | null;
       readable: boolean;
       trusted: boolean;
+      /** `unsigned` (no bank signature) or `forwarder_not_authorized`. */
+      untrusted_reason?: string | null;
       received_at: string;
     }
   | { state: 'gmail_code'; received_at: string }
   | { state: 'discarded'; reason: string | null; received_at: string };
+
+/** `since` is the server-side start of the test; later polls send it back. */
+export type AssistantTestResult = AssistantTestState & { since?: string };
+
+/** Why a received notice is not trusted (receiver `status_reason`). */
+export function untrustedReasonText(reason: string | null | undefined): string {
+  if (reason === 'unsigned') {
+    return 'Quedó como no confiable porque el correo no trae la firma del banco: revisa que lo reenvíes sin modificarlo desde el correo donde llegó.';
+  }
+  return 'Quedó como no confiable: revisa que el reenvío salga desde el remitente autorizado.';
+}
 
 /** Why a mail that reached the mailbox was discarded (receiver `status_reason`). */
 export const DISCARD_REASON_TEXT: Record<string, string> = {
@@ -108,6 +121,7 @@ export const DISCARD_REASON_TEXT: Record<string, string> = {
   too_large: 'el correo es demasiado grande',
   virus: 'el correo traía un archivo sospechoso',
   spam: 'el correo fue marcado como spam',
+  manual: 'una persona lo descartó desde la Bandeja de avisos',
 };
 
 export function discardReasonText(reason: string | null): string {
@@ -117,3 +131,5 @@ export function discardReasonText(reason: string | null): string {
 /** Polling of «Probar»: every 5 s, at most 10 minutes. */
 export const ASSISTANT_TEST_POLL_MS = 5_000;
 export const ASSISTANT_TEST_MAX_MS = 10 * 60_000;
+/** Consecutive failed polls tolerated before «Probar» shows the error (a blip on the network). */
+export const ASSISTANT_TEST_MAX_FAILURES = 3;

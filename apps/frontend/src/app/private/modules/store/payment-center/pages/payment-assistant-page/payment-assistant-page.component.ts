@@ -30,6 +30,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import {
+  ASSISTANT_TEST_MAX_FAILURES,
   ASSISTANT_TEST_MAX_MS,
   ASSISTANT_TEST_POLL_MS,
   AssistantConnectionStatus,
@@ -38,16 +39,26 @@ import {
   AssistantSettingsUpdate,
   AssistantTestResult,
   discardReasonText,
+  untrustedReasonText,
 } from '../../interfaces/payment-assistant.interface';
 import { PAYMENTS_VALIDATE_PERMISSION, StoreBankAccount } from '../../interfaces/payment-center.interface';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { AssistantGuideComponent } from '../../components/assistant-guide/assistant-guide.component';
 
+/** One «Probar» run: its own server `since`, failures and in-flight flag. */
+interface TestRun {
+  id: number;
+  since: string | undefined;
+  startedAt: number;
+  failures: number;
+  checking: boolean;
+}
+
 /** Live state of the «Probar» button. */
 export type AssistantTestView =
   | { phase: 'idle' }
-  | { phase: 'waiting'; since: string }
+  | { phase: 'waiting'; run: number }
   | { phase: 'done'; result: AssistantTestResult }
   | { phase: 'timeout' }
   | { phase: 'error'; message: string };
@@ -61,9 +72,7 @@ export function testResultText(result: AssistantTestResult, timezone: string): s
         return 'Llegó un correo pero no lo pudimos leer; quedó guardado para revisión en la Bandeja de avisos.';
       }
       const bank = result.bank_name ?? 'tu banco';
-      const trust = result.trusted
-        ? ''
-        : ' Quedó como no confiable: revisa que el reenvío salga desde el remitente autorizado.';
+      const trust = result.trusted ? '' : ` ${untrustedReasonText(result.untrusted_reason)}`;
       return `Recibimos tu aviso de ${bank} (${when}).${trust}`;
     }
     case 'gmail_code':
@@ -175,12 +184,16 @@ export class PaymentAssistantPageComponent {
     return 'warning' as const;
   });
 
-  readonly accountOptions = computed<MultiSelectorOption[]>(() =>
-    this.accounts().map((a) => ({
+  /** Store accounts plus the configured ones (an inactive account still configured stays visible). */
+  readonly accountOptions = computed<MultiSelectorOption[]>(() => {
+    const byId = new Map<number, { id: number; name: string; bank_name: string | null; last4: string | null }>();
+    for (const a of this.settings()?.destination_accounts ?? []) byId.set(a.id, a);
+    for (const a of this.accounts()) byId.set(a.id, a);
+    return [...byId.values()].map((a) => ({
       value: a.id,
       label: [a.name, a.bank_name, a.last4 ? `••${a.last4}` : null].filter(Boolean).join(' · '),
-    })),
-  );
+    }));
+  });
 
   readonly enabledCtrl = new FormControl(false, { nonNullable: true });
   readonly emailCtrl = new FormControl(false, { nonNullable: true });
@@ -201,9 +214,14 @@ export class PaymentAssistantPageComponent {
     auto_max_amount: new FormControl<number | null>(null),
   });
 
+  /** Form pristine state as a signal (zoneless templates read signals only). */
+  readonly pristine = signal(true);
+
   private poll: Subscription | null = null;
+  private testRun = 0;
 
   constructor() {
+    this.form.events.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.pristine.set(this.form.pristine));
     this.destroyRef.onDestroy(() => this.stopTest());
     void this.load();
   }
@@ -215,10 +233,9 @@ export class PaymentAssistantPageComponent {
       const settings = await firstValueFrom(this.api.settings());
       this.apply(settings);
       void this.refreshStatus();
-      if (this.canEdit()) {
-        void this.loadAccounts();
-        if (settings.notices_email_enabled) void this.refreshGmailCode();
-      }
+      // Read-only users see the configured accounts too (the lookup only needs the view permission).
+      void this.loadAccounts();
+      if (this.canEdit() && settings.notices_email_enabled) void this.refreshGmailCode();
     } catch (error) {
       this.error.set(extractApiErrorMessage(error) || 'No pudimos cargar la configuración del asistente.');
     } finally {
@@ -378,13 +395,13 @@ export class PaymentAssistantPageComponent {
   startTest(): void {
     if (!this.canEdit() || !this.emailOn()) return;
     this.stopTest();
-    // A few seconds back so a mail forwarded right before pressing still counts.
-    const since = new Date(Date.now() - 30_000).toISOString();
-    this.test.set({ phase: 'waiting', since });
-    const startedAt = Date.now();
+    // The server decides where the test starts (first poll without `since`),
+    // so a browser clock out of sync never hides the mail.
+    const run: TestRun = { id: ++this.testRun, since: undefined, startedAt: Date.now(), failures: 0, checking: false };
+    this.test.set({ phase: 'waiting', run: run.id });
     this.poll = timer(0, ASSISTANT_TEST_POLL_MS)
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => void this.checkTest(since, startedAt));
+      .subscribe(() => void this.checkTest(run));
   }
 
   stopTest(): void {
@@ -393,21 +410,25 @@ export class PaymentAssistantPageComponent {
     if (this.test().phase === 'waiting') this.test.set({ phase: 'idle' });
   }
 
-  private checking = false;
+  private isCurrent(run: TestRun): boolean {
+    const view = this.test();
+    return view.phase === 'waiting' && view.run === run.id;
+  }
 
-  private async checkTest(since: string, startedAt: number): Promise<void> {
-    if (this.checking) return;
-    if (Date.now() - startedAt >= ASSISTANT_TEST_MAX_MS) {
+  private async checkTest(run: TestRun): Promise<void> {
+    if (run.checking || !this.isCurrent(run)) return;
+    if (Date.now() - run.startedAt >= ASSISTANT_TEST_MAX_MS) {
       this.poll?.unsubscribe();
       this.poll = null;
       this.test.set({ phase: 'timeout' });
       return;
     }
-    this.checking = true;
+    run.checking = true;
     try {
-      const result = await firstValueFrom(this.api.testResult(since));
-      const view = this.test();
-      if (view.phase !== 'waiting' || view.since !== since) return;
+      const result = await firstValueFrom(this.api.testResult(run.since));
+      if (!this.isCurrent(run)) return;
+      run.failures = 0;
+      run.since ??= result.since;
       if (result.state === 'waiting') return;
       this.poll?.unsubscribe();
       this.poll = null;
@@ -415,6 +436,10 @@ export class PaymentAssistantPageComponent {
       if (result.state === 'gmail_code') void this.refreshGmailCode();
       void this.refreshStatus();
     } catch (error) {
+      if (!this.isCurrent(run)) return;
+      // A network blip during a demo should not end the test: give up after a few in a row.
+      run.failures += 1;
+      if (run.failures < ASSISTANT_TEST_MAX_FAILURES) return;
       this.poll?.unsubscribe();
       this.poll = null;
       this.test.set({
@@ -422,7 +447,7 @@ export class PaymentAssistantPageComponent {
         message: extractApiErrorMessage(error) || 'No pudimos consultar la prueba. Inténtalo de nuevo.',
       });
     } finally {
-      this.checking = false;
+      run.checking = false;
     }
   }
 

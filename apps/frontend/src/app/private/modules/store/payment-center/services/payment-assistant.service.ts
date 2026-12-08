@@ -46,9 +46,11 @@ export class PaymentAssistantService {
       .pipe(map((r) => r.data));
   }
 
-  testResult(since: string): Observable<AssistantTestResult> {
+  /** First poll without `since`; later polls send back the `since` the server returned. */
+  testResult(since?: string): Observable<AssistantTestResult> {
+    const params: Record<string, string> = since ? { since } : {};
     return this.http
-      .get<Envelope<AssistantTestResult>>(`${this.base}/test-result`, { params: { since } })
+      .get<Envelope<AssistantTestResult>>(`${this.base}/test-result`, { params })
       .pipe(map((r) => r.data));
   }
 }
