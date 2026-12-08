@@ -1,13 +1,19 @@
+import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { normalizeEmail } from '../../common/utils/email.util';
+import { maskEmail } from './outbound-email-address';
+
+const logger = new Logger('OutboundEmailConversation');
 
 /**
  * QUI-1198: finds or creates the email conversation of an address for an
  * automatic outbound email. A new conversation is created closed, unassigned
  * and without unread messages (like campaigns), so automatic emails never
  * flood the inbox; an existing one only moves its `last_message_at`: it is
- * never reopened nor marked unread.
+ * never reopened nor marked unread. An unlinked conversation is linked to the
+ * store customer with that address, even one who became a customer while
+ * this email was being recorded (r7 H12).
  */
 export async function resolveOutboundEmailConversation(
   prisma: GlobalPrismaService,
@@ -51,16 +57,41 @@ export async function resolveOutboundEmailConversation(
     }
   }
 
-  if (!conversation.customer_id && input.customer_id) {
+  // r7 H12: the caller looked the customer up before this upsert. A guest who
+  // registered in between (`customer.created` found no conversation yet), or
+  // a user who joined the store without that event, is looked up again now.
+  const customerId =
+    conversation.customer_id || input.customer_id
+      ? input.customer_id
+      : await lateCustomerLookup(prisma, input.store_id, input.address);
+  if (!conversation.customer_id && customerId) {
     // A contact recorded before being a customer: link it now. Never
     // reassigns a conversation that already belongs to a customer.
     await prisma.crm_conversations.updateMany({
       where: { id: conversation.id, customer_id: null },
-      data: { customer_id: input.customer_id },
+      data: { customer_id: customerId },
     });
-    conversation = { ...conversation, customer_id: input.customer_id };
+    conversation = { ...conversation, customer_id: customerId };
   }
   return conversation;
+}
+
+/** Best effort: a failure leaves the contact grouped by address, as before. */
+async function lateCustomerLookup(
+  prisma: GlobalPrismaService,
+  storeId: number,
+  address: string,
+): Promise<number | null> {
+  try {
+    return await findStoreCustomerIdByEmail(prisma, storeId, address);
+  } catch (error) {
+    logger.warn(
+      `Customer lookup after recording failed (store ${storeId}, ${maskEmail(address)}): ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return null;
+  }
 }
 
 /**

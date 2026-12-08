@@ -72,6 +72,8 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     prisma.users.findFirst.mockImplementation(
       () => new Promise((resolve) => releases.push(() => resolve(null))),
     );
+    // The customer lookup is the gate: a linked conversation needs no second one (r7 H12).
+    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4 });
     const { recorder } = build(prisma);
     const total = MAX_CAPTURES_IN_FLIGHT + MAX_CAPTURES_QUEUED + 1;
     const captures = Array.from({ length: total }, () => recorder.capture(snapshot(), SENT));
@@ -104,6 +106,8 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     prisma.users.findFirst.mockImplementation(
       () => new Promise((resolve) => releases.push(() => resolve(null))),
     );
+    // The customer lookup is the gate: a linked conversation needs no second one (r7 H12).
+    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4 });
     const { recorder } = build(prisma);
     const captures = Array.from({ length: MAX_CAPTURES_IN_FLIGHT + 2 }, () => recorder.capture(snapshot(), SENT));
     await new Promise((resolve) => setImmediate(resolve));
@@ -247,6 +251,41 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       where: { id: 11, customer_id: null },
       data: { customer_id: 99 },
     });
+  });
+
+  it('r7 H12: a guest who registers while the email is recorded is linked by a second lookup after the upsert', async () => {
+    const prisma = prismaMock();
+    // First lookup (before the conversation exists): not a customer yet.
+    // `customer.created` arrives here and finds no conversation to link.
+    prisma.users.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 77 });
+    const { recorder } = build(prisma);
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.users.findFirst).toHaveBeenCalledTimes(2);
+    expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+      where: { id: 11, customer_id: null },
+      data: { customer_id: 77 },
+    });
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('r7 H12: a contact that is still not a customer stays grouped by address; a failed late lookup still records the email', async () => {
+    const prisma = prismaMock();
+    const { recorder } = build(prisma);
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+
+    prisma.users.findFirst.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('db down'));
+    prisma.crm_messages.create.mockClear();
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('r7 H12: a conversation already linked needs no second lookup', async () => {
+    const prisma = prismaMock();
+    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4 });
+    const { recorder } = build(prisma);
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.users.findFirst).toHaveBeenCalledTimes(1);
   });
 
   it('customer_id null (a flow with several recipients): each copy resolves its own customer by address (r2 H2)', async () => {
