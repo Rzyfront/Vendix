@@ -1,3 +1,7 @@
+// The real EmailService pulls in the provider SDKs (nodemailer); only its
+// class token matters here (the code under test gets a double).
+jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
+
 import { InvoiceDeliveryService } from './invoice-delivery.service';
 
 /**
@@ -226,6 +230,15 @@ describe('InvoiceDeliveryService', () => {
     // cuando el zip queda completamente vacío — no es el caso aquí desde E.5.
     expect(emailService.sendEmailWithAttachments).toHaveBeenCalledTimes(1);
     expect(emailService.sendEmail).not.toHaveBeenCalled();
+    // QUI-1198: el mismo envío queda en la Bandeja como notificación de la factura.
+    expect((emailService.sendEmailWithAttachments as jest.Mock).mock.calls[0][6]).toEqual({
+      outbound_log: {
+        store_id: 10,
+        origin: 'notification',
+        origin_key: 'invoice_delivery',
+        business_ref: { type: 'invoice', id: 12 },
+      },
+    });
     expect(deliveryEventsCreate).toHaveBeenCalledTimes(1);
     expect(deliveryEventsCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -658,6 +671,12 @@ describe('InvoiceDeliveryService', () => {
         expect.any(String),
         expect.any(String),
         { name: 'Vendix Demo SAS', email: 'facturas@demo.test' },
+        {
+          outbound_log: expect.objectContaining({
+            store_id: 10,
+            origin_key: 'invoice_delivery',
+          }),
+        },
       );
     });
 

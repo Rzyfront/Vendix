@@ -151,6 +151,18 @@ export class WorkflowTrackingLinksService {
         `Sigue tu solicitud ${input.reference}`,
         `<p>${greeting}</p><p>${escapeHtml(message)}</p><p><a href="${url}">Ver el seguimiento</a></p>`,
         `${message}\n\n${url}`,
+        undefined,
+        {
+          // QUI-1198: recorded as «Flujo»; the magic link is never stored.
+          outbound_log: {
+            store_id: input.store_id,
+            origin: 'flow',
+            origin_key: 'workflow_tracking_link',
+            ...(input.flow_name ? { origin_name: input.flow_name } : {}),
+            business_ref: { type: 'workflow_instance' as const, id: input.instance_id },
+            protected_content: true,
+          },
+        },
       );
       if (!result.success) {
         this.logger.warn(`Tracking e-mail of instance ${input.instance_id} failed: ${result.error}`);

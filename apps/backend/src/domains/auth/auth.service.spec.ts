@@ -1221,7 +1221,17 @@ describe('AuthService Login Flow', () => {
         'cliente@x.com',
         expect.any(String),
         'Luis',
-        expect.objectContaining({ storeName: 'Mi Tienda' }),
+        expect.objectContaining({
+          storeName: 'Mi Tienda',
+          // QUI-1198: store customer → inbox record without the token.
+          outbound_log: {
+            store_id: 22,
+            origin: 'notification',
+            origin_key: 'account_password_reset',
+            customer_id: 77,
+            protected_content: true,
+          },
+        }),
       );
       expect(mockAuditService.logAuth).toHaveBeenCalledWith(
         77,

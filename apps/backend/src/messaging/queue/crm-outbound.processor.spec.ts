@@ -1,3 +1,8 @@
+// The real EmailService pulls in the provider SDKs (nodemailer); only its
+// class token matters here (the code under test gets a double).
+jest.mock('../../email/email.service', () => ({ EmailService: class {} }));
+jest.mock('@aws-sdk/client-sns', () => ({}), { virtual: true });
+
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { CrmOutboundProcessor } from './crm-outbound.processor';
@@ -117,6 +122,7 @@ describe('CrmOutboundProcessor', () => {
       body: 'Hola',
       last_inbound_at: LAST_INBOUND,
       idempotency_key: '77',
+      crm_message_id: 77,
     });
     expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
       where: { id: 77, status: 'sending' },
@@ -162,6 +168,7 @@ describe('CrmOutboundProcessor', () => {
       body: 'Hola',
       customer_id: 33,
       idempotency_key: '77',
+      crm_message_id: 77,
     });
     expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
       where: { id: 77, status: 'sending' },
@@ -348,6 +355,7 @@ describe('CrmOutboundProcessor', () => {
         body: 'Promo de octubre',
         subject: 'Hola Ana',
         campaign_id: 12,
+        campaign: { status: 'running', name: 'Promo octubre' },
         provider: 'ses_email',
         conversation: {
           id: 3,
@@ -368,6 +376,9 @@ describe('CrmOutboundProcessor', () => {
         subject: 'Hola Ana',
         customer_id: 41,
         marketing: true,
+        // QUI-1198: the capture links this inbox row and names the campaign.
+        crm_message_id: 77,
+        campaign_name: 'Promo octubre',
       }),
     );
   });

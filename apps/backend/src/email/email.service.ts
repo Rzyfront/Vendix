@@ -418,9 +418,9 @@ export class EmailService implements OnModuleInit {
 
   /** Explicit context wins over the implicit one; never throws. */
   private resolveOutboundLog(
-    explicit: OutboundEmailLogContext | undefined,
+    explicit: OutboundEmailLogContext | null | undefined,
   ): OutboundEmailLogContext | undefined {
-    if (!this.outboundRecorder) return undefined;
+    if (!this.outboundRecorder || explicit === null) return undefined;
     try {
       return explicit ?? OutboundEmailContext.current();
     } catch (error) {

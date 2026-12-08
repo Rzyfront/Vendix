@@ -5,7 +5,10 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { EmailService } from '../../../../email/email.service';
-import { EmailAttachment } from '../../../../email/interfaces/email.interface';
+import {
+  EmailAttachment,
+  EmailSendOptions,
+} from '../../../../email/interfaces/email.interface';
 import {
   generateInvoiceEmailHtml,
   generateInvoiceEmailText,
@@ -631,7 +634,18 @@ export class InvoiceDeliveryService {
       }
     }
 
-    // 6. Envío.
+    // 6. Envío. QUI-1198: el correo queda también en la Bandeja del cliente.
+    const created_by_user = RequestContextService.getUserId();
+    const outbound_log_options: EmailSendOptions = {
+      outbound_log: {
+        store_id: invoice.store_id,
+        origin: 'notification',
+        origin_key: 'invoice_delivery',
+        business_ref: { type: 'invoice', id: invoice.id },
+        ...(invoice.customer_id ? { customer_id: invoice.customer_id } : {}),
+        ...(created_by_user ? { sent_by_user_id: created_by_user } : {}),
+      },
+    };
     const result =
       attachments.length > 0
         ? await this.email_service.sendEmailWithAttachments(
@@ -641,6 +655,7 @@ export class InvoiceDeliveryService {
             attachments,
             text,
             sender,
+            outbound_log_options,
           )
         : await this.email_service.sendEmail(
             recipient,
@@ -648,6 +663,7 @@ export class InvoiceDeliveryService {
             html,
             text,
             sender,
+            outbound_log_options,
           );
 
     // 7. Traza — EXACTAMENTE una fila por intento, éxito o error, ANTES de

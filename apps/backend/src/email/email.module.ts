@@ -6,6 +6,7 @@ import { EmailBrandingService } from './services/email-branding.service';
 import { EmailTemplateService } from './services/email-template.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { OutboundEmailRecorderService } from './outbound-log/outbound-email-recorder.service';
+import { OutboundEmailCustomerLinkListener } from './outbound-log/outbound-email-customer-link.listener';
 
 @Module({
   imports: [ConfigModule, PrismaModule],
@@ -15,6 +16,7 @@ import { OutboundEmailRecorderService } from './outbound-log/outbound-email-reco
     EmailBrandingService,
     EmailTemplateService,
     OutboundEmailRecorderService,
+    OutboundEmailCustomerLinkListener,
   ],
   exports: [EmailService, EmailBrandingService, EmailTemplateService],
 })

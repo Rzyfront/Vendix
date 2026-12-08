@@ -152,6 +152,13 @@ describe('LodgingGuestMessagesJob', () => {
       'Gracias por hospedarte en Hotel Roku',
       expect.any(String),
       expect.any(String),
+      undefined,
+      {
+        outbound_log: expect.objectContaining({
+          origin: 'notification',
+          origin_key: 'lodging_guest_post_stay',
+        }),
+      },
     );
   });
 

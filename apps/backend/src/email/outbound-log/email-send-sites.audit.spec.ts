@@ -1,0 +1,329 @@
+import { readdirSync, readFileSync } from 'fs';
+import { join, relative, sep } from 'path';
+
+/**
+ * QUI-1198 (S3, S4.3): audit of every email send of the backend. Each call to
+ * a send method of `EmailService` must be classified here:
+ *
+ * - REGISTERED: an email to a store customer. Its call carries the inbox
+ *   context (`outbound_log`, or a helper / `OutboundEmailContext.run` whose
+ *   name says so) or, when `contextIn` is given, that member of the same file
+ *   builds it and hands it to the call.
+ * - EXCLUDED: internal (store staff), Vendix to the store, platform or
+ *   diagnostics. They must NOT carry the inbox context.
+ * - WRAPPERS: a class calling its own private `sendEmail` (the real send is
+ *   classified in that private member).
+ *
+ * A new send that is in none of the lists fails this spec: decide whether a
+ * customer of the store receives it (then pass `outbound_log`) or not (then
+ * add it to EXCLUDED with the reason).
+ */
+
+const SRC = join(__dirname, '..', '..');
+const SEND_CALL =
+  /\.(sendEmail|sendEmailWithAttachments|sendVerificationEmail|sendPasswordResetEmail|sendWelcomeEmail|sendOnboardingEmail|sendInvitationEmail)\(/g;
+const CONTEXT_MARK = /outbound_?log|OutboundEmailContext\.run/i;
+
+/** The send layer itself: providers and EmailService internals. */
+const INTERNAL_PREFIXES = ['email/providers/', 'email/email.service.ts'];
+
+interface Site {
+  file: string;
+  member: string;
+}
+interface RegisteredSite extends Site {
+  /** Number of sends of the member (all of them must be recorded). */
+  calls: number;
+  /** Member of the same file that builds the inbox context for the call. */
+  contextIn?: string;
+}
+interface ExcludedSite extends Site {
+  calls: number;
+  reason: string;
+}
+
+const REGISTERED_SEND_SITES: RegisteredSite[] = [
+  { file: 'domains/store/invoicing/delivery/invoice-delivery.service.ts', member: 'deliver', calls: 2 },
+  { file: 'domains/store/quotations/quotations.service.ts', member: 'sendQuotationEmail', calls: 1 },
+  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleSubmissionCreated', calls: 1 },
+  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleApproved', calls: 1 },
+  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleRejected', calls: 1 },
+  { file: 'domains/store/customers/customer-email.listener.ts', member: 'handleCustomerUpdated', calls: 1 },
+  { file: 'domains/store/template-flows/email-template.sender.ts', member: 'send', calls: 1 },
+  { file: 'domains/store/accounts-receivable/listeners/credit-installment-reminder-email.listener.ts', member: 'handle', calls: 1 },
+  { file: 'domains/store/scheduled-orders/listeners/reminder-email.listener.ts', member: 'handle', calls: 1 },
+  { file: 'domains/store/service-reminders/service-reminders.service.ts', member: 'deliverEmail', calls: 1 },
+  { file: 'domains/store/service-sessions/service-sessions.service.ts', member: 'sendAccessEmailAttempt', calls: 1 },
+  { file: 'domains/store/hospitality/reservations/guest-messages/guest-messages.job.ts', member: 'send', calls: 1 },
+  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendReceiptRejected', calls: 1 },
+  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendConfirmation', calls: 1 },
+  { file: 'domains/store/membership-access/membership-access.service.ts', member: 'sendCredentialEmail', calls: 3 },
+  { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: 'sendLink', calls: 1 },
+  { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: 'sendOtp', calls: 1 },
+  { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'sendEmail', calls: 1 },
+  { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendEmail', calls: 1 },
+  { file: 'messaging/providers/ses-email.provider.ts', member: 'send', calls: 1 },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequester', calls: 1 },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterResponse', calls: 1 },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterStatusUpdate', calls: 1 },
+  { file: 'domains/auth/auth.service.ts', member: 'registerCustomer', calls: 1 },
+  // Shared by staff (excluded) and customers: only `forgotPasswordCustomer` passes the context.
+  {
+    file: 'domains/auth/auth.service.ts',
+    member: 'deliverPasswordResetEmail',
+    calls: 1,
+    contextIn: 'forgotPasswordCustomer',
+  },
+];
+
+const EXCLUDED_SEND_SITES: ExcludedSite[] = [
+  { file: 'domains/auth/auth.service.ts', member: 'registerOwner', calls: 1, reason: 'Verificación del dueño: Vendix a la tienda' },
+  { file: 'domains/auth/auth.service.ts', member: 'registerStaff', calls: 1, reason: 'Bienvenida de personal (interno)' },
+  { file: 'domains/auth/auth.service.ts', member: 'sendEmailVerification', calls: 2, reason: 'Verificación y bienvenida de la cuenta Vendix' },
+  { file: 'domains/organization/users/users.service.ts', member: 'create', calls: 1, reason: 'Verificación de usuario del personal' },
+  { file: 'domains/organization/users/users.service.ts', member: 'invite', calls: 1, reason: 'Invitación de usuario del personal' },
+  { file: 'domains/organization/onboarding/onboarding-wizard.service.ts', member: 'resendVerificationEmail', calls: 1, reason: 'Onboarding: Vendix a la tienda' },
+  { file: 'domains/organization/settings/fiscal-scope-events.listener.ts', member: 'handleFiscalScopeChanged', calls: 1, reason: 'Aviso a administradores de la organización' },
+  { file: 'domains/store/workflows/engine/workflow-email.service.ts', member: 'send', calls: 1, reason: 'Aviso de etapa a usuario del personal' },
+  { file: 'domains/store/notifications/notification-email.service.ts', member: 'send', calls: 1, reason: 'Avisos internos y resumen al personal' },
+  { file: 'domains/store/reminders/user-reminder-due.job.ts', member: 'sendEmail', calls: 1, reason: 'Recordatorio personal del usuario' },
+  { file: 'domains/store/print-formats/listeners/cash-session-blind-close-email.listener.ts', member: 'send', calls: 1, reason: 'Cierre ciego de caja a los dueños' },
+  { file: 'domains/store/customers/crm/campaigns/crm-campaign-email.service.ts', member: 'sendTest', calls: 1, reason: 'Prueba de campaña al asesor' },
+  { file: 'domains/store/settings/email-template-library/email-template-library.service.ts', member: 'testSend', calls: 1, reason: 'Prueba de plantilla al asesor' },
+  { file: 'domains/store/workflows/connectors/connectors.service.ts', member: 'testEmail', calls: 1, reason: 'Prueba del conector' },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyAdmin', calls: 1, reason: 'Aviso de PQR al administrador' },
+  { file: 'domains/support/notifications/support-notifications.service.ts', member: '*', calls: 5, reason: 'Soporte Vendix y tienda' },
+  { file: 'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts', member: '*', calls: 2, reason: 'Factura de Vendix a la tienda' },
+  { file: 'domains/superadmin/workflows-ops/workflows-ops-alerts.service.ts', member: '*', calls: 1, reason: 'Alertas operativas de la plataforma' },
+  { file: 'jobs/email-notifications.processor.ts', member: '*', calls: 1, reason: 'Correos de suscripción de Vendix a la tienda' },
+  { file: 'jobs/payment-confirmed-email.job.ts', member: '*', calls: 1, reason: 'Pago de suscripción de Vendix' },
+  { file: 'common/incidents/platform-incident.service.ts', member: '*', calls: 1, reason: 'Incidentes de la plataforma' },
+  { file: 'email/email.controller.ts', member: '*', calls: 4, reason: 'Diagnóstico de plantillas del sistema' },
+  { file: 'test/test.controller.ts', member: '*', calls: 3, reason: 'Endpoints de diagnóstico' },
+];
+
+/** Calls to a method of the app named like a send (the real send is classified above). */
+const WRAPPERS: Array<Site & { calls: number; target: string }> = [
+  { file: 'domains/store/reminders/user-reminder-due.job.ts', member: 'notifyDue', calls: 1, target: 'own sendEmail (excluded)' },
+  { file: 'domains/store/service-reminders/service-reminders.controller.ts', member: 'sendEmail', calls: 1, target: 'ServiceRemindersService.deliverEmail (registered)' },
+  { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'handlers', calls: 1, target: 'own sendEmail (registered)' },
+  { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'createForSubmit', calls: 1, target: 'own sendEmail (registered)' },
+  { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'reissue', calls: 1, target: 'own sendEmail (registered)' },
+  { file: 'messaging/messaging.service.ts', member: 'send', calls: 1, target: 'own sendEmail → SesEmailMessagingProvider (registered)' },
+];
+
+/** Only these files may talk to an email SDK directly (grep 2 of S3). */
+const DIRECT_PROVIDER_CLIENTS = [
+  'email/email.service.ts',
+  'email/providers/resend.provider.ts',
+  'email/providers/sendgrid.provider.ts',
+  'email/providers/ses.provider.ts',
+];
+
+interface FoundCall {
+  file: string;
+  member: string;
+  line: number;
+  text: string;
+}
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules') walk(path, out);
+    } else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.spec.ts')) {
+      out.push(path);
+    }
+  }
+  return out;
+}
+
+/** Index just after the parenthesis that closes the one opened at `open`. */
+function closingParen(source: string, open: number): number {
+  let depth = 0;
+  const templates: number[] = [];
+  for (let i = open; i < source.length; i++) {
+    const c = source[i];
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    if (templates.length > 0 && templates[templates.length - 1] === -1) {
+      // Inside a template literal string part.
+      if (c === '`') templates.pop();
+      else if (c === '$' && source[i + 1] === '{') {
+        templates.push(depth);
+        i++;
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < source.length && source[j] !== c) j += source[j] === '\\' ? 2 : 1;
+      i = j;
+      continue;
+    }
+    if (c === '/' && source[i + 1] === '/') {
+      const end = source.indexOf('\n', i);
+      i = end < 0 ? source.length : end;
+      continue;
+    }
+    if (c === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      i = end < 0 ? source.length : end + 1;
+      continue;
+    }
+    if (c === '`') {
+      templates.push(-1);
+      continue;
+    }
+    if (c === '}' && templates.length > 0 && templates[templates.length - 1] === depth) {
+      // End of a `${...}`: back to the template literal string part below it.
+      templates.pop();
+      continue;
+    }
+    if (c === '(') depth++;
+    else if (c === ')') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return source.length;
+}
+
+const NOT_A_MEMBER = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'await', 'new', 'constructor']);
+const MEMBER_DECL =
+  /^ {2}(?:(?:public|private|protected|static|readonly|async|override)\s+)*([A-Za-z_$][\w$]*)\s*(?:[(<=:])/;
+const FUNCTION_DECL = /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/;
+
+/** Class member (2-space indentation) or top-level function around a line. */
+function enclosingMember(lines: string[], index: number): string {
+  for (let i = index; i >= 0; i--) {
+    const fn = lines[i].match(FUNCTION_DECL);
+    if (fn) return fn[1];
+    const member = lines[i].match(MEMBER_DECL);
+    if (member && !NOT_A_MEMBER.has(member[1])) return member[1];
+  }
+  return '?';
+}
+
+function findSendCalls(): FoundCall[] {
+  const calls: FoundCall[] = [];
+  for (const path of walk(SRC)) {
+    const file = relative(SRC, path).split(sep).join('/');
+    if (INTERNAL_PREFIXES.some((prefix) => file.startsWith(prefix))) continue;
+    const source = readFileSync(path, 'utf8');
+    if (!SEND_CALL.test(source)) continue;
+    SEND_CALL.lastIndex = 0;
+    const lines = source.split('\n');
+    for (const match of source.matchAll(SEND_CALL)) {
+      const start = match.index ?? 0;
+      const open = start + match[0].length - 1;
+      const line = source.slice(0, start).split('\n').length - 1;
+      calls.push({
+        file,
+        member: enclosingMember(lines, line),
+        line: line + 1,
+        text: source.slice(start, closingParen(source, open)),
+      });
+    }
+  }
+  return calls;
+}
+
+function memberSource(file: string, member: string): string {
+  const lines = readFileSync(join(SRC, file), 'utf8').split('\n');
+  const start = lines.findIndex((line) => {
+    const decl = line.match(MEMBER_DECL);
+    return decl?.[1] === member;
+  });
+  if (start < 0) return '';
+  const end = lines.findIndex((line, i) => i > start && /^ {2}\}/.test(line));
+  return lines.slice(start, end < 0 ? undefined : end + 1).join('\n');
+}
+
+const same = (call: FoundCall, site: Site) =>
+  call.file === site.file && (site.member === '*' || call.member === site.member);
+
+describe('Email send sites audit (QUI-1198)', () => {
+  const calls = findSendCalls();
+
+  it('the scanner reads a whole call (strings, template literals, comments) and its member', () => {
+    const source = [
+      'export class X {',
+      '  private async notify(a: string) {',
+      '    await this.email.sendEmail(a, `Hola ${a.trim()} (x)`, \'<p>)</p>\', // a ) b',
+      '      "q)", { outbound_log: ctx });',
+      '    return 1;',
+      '  }',
+      '}',
+    ].join('\n');
+    const start = source.indexOf('.sendEmail(');
+    const open = start + '.sendEmail('.length - 1;
+    expect(source.slice(start, closingParen(source, open))).toMatch(/outbound_log: ctx \}\)$/);
+    expect(enclosingMember(source.split('\n'), 2)).toBe('notify');
+  });
+
+  it('finds the send calls of the backend (sanity)', () => {
+    expect(calls.length).toBeGreaterThanOrEqual(60);
+  });
+
+  it('every send is registered, excluded with a reason, or a wrapper', () => {
+    const unclassified = calls.filter(
+      (call) =>
+        !REGISTERED_SEND_SITES.some((site) => same(call, site)) &&
+        !EXCLUDED_SEND_SITES.some((site) => same(call, site)) &&
+        !WRAPPERS.some((site) => same(call, site)),
+    );
+    expect(unclassified.map((c) => `${c.file}:${c.line} (${c.member})`)).toEqual([]);
+  });
+
+  it('each listed site still exists with its exact number of sends (no stale entries)', () => {
+    const stale = [...REGISTERED_SEND_SITES, ...EXCLUDED_SEND_SITES, ...WRAPPERS]
+      .map((site) => ({ site, found: calls.filter((call) => same(call, site)).length }))
+      .filter(({ site, found }) => found !== site.calls)
+      .map(({ site, found }) => `${site.file} ${site.member}: expected ${site.calls}, found ${found}`);
+    expect(stale).toEqual([]);
+  });
+
+  it('every customer send carries the inbox context', () => {
+    const missing = REGISTERED_SEND_SITES.flatMap((site) => {
+      if (site.contextIn) {
+        return CONTEXT_MARK.test(memberSource(site.file, site.contextIn))
+          ? []
+          : [`${site.file} ${site.contextIn} (context for ${site.member})`];
+      }
+      return calls
+        .filter((call) => same(call, site) && !CONTEXT_MARK.test(call.text))
+        .map((call) => `${call.file}:${call.line} (${call.member})`);
+    });
+    expect(missing).toEqual([]);
+  });
+
+  it('internal, Vendix and diagnostic sends never carry the inbox context', () => {
+    const leaking = calls
+      .filter((call) => EXCLUDED_SEND_SITES.some((site) => same(call, site)))
+      .filter((call) => CONTEXT_MARK.test(call.text))
+      .map((call) => `${call.file}:${call.line} (${call.member})`);
+    expect(leaking).toEqual([]);
+  });
+
+  it('the staff password reset never gets the inbox context (only the customer flow does)', () => {
+    const staffFlow = memberSource('domains/auth/auth.service.ts', 'forgotPassword');
+    expect(staffFlow).toContain('deliverPasswordResetEmail(');
+    expect(CONTEXT_MARK.test(staffFlow)).toBe(false);
+  });
+
+  it('no other file talks to an email SDK directly (every email goes through EmailService)', () => {
+    const direct = walk(SRC)
+      .filter((path) =>
+        /nodemailer|SESClient|SendEmailCommand|SendRawEmailCommand|@sendgrid|new Resend/.test(
+          readFileSync(path, 'utf8'),
+        ),
+      )
+      .map((path) => relative(SRC, path).split(sep).join('/'))
+      .sort();
+    expect(direct).toEqual(DIRECT_PROVIDER_CLIENTS);
+  });
+});

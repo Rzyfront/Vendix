@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { EmailService } from '../../../email/email.service';
+import type { OutboundEmailLogContext } from '../../../email/interfaces/email.interface';
+import { OutboundEmailContext } from '../../../email/outbound-log/outbound-email-context';
 import {
   extractEmailTemplateVariables,
   renderEmailTemplate,
@@ -15,6 +17,47 @@ import {
 } from './template-flows.types';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * QUI-1198: inbox context of a template email, derived from where the send
+ * comes from (`order_event:paid` → `order_paid`, `automatic_email:<key>` →
+ * `<key>`, `product:<id>` → `product_template`). A wrapping sender
+ * (`OutboundEmailContext.run`) and then the request itself may refine it;
+ * the store is always the one of the request. `outbound_log: false` → `null` (internal, never recorded).
+ */
+export function buildTemplateOutboundLog(
+  request: TemplateDispatchRequest,
+  templateName?: string,
+): OutboundEmailLogContext | null {
+  if (request.outbound_log === false) return null;
+  const [scope, ref] = (request.source ?? '').split(':');
+  const originKey =
+    scope === 'order_event' && ref
+      ? `order_${ref}`
+      : scope === 'automatic_email' && ref
+        ? ref
+        : scope === 'product'
+          ? 'product_template'
+          : 'email_template';
+  const context = request.context;
+  const businessRef = context?.order_id
+    ? { type: 'order' as const, id: context.order_id }
+    : context?.booking_id
+      ? { type: 'booking' as const, id: context.booking_id }
+      : undefined;
+  const customerId = context?.customer_id ?? request.recipient.customer_id ?? undefined;
+  return {
+    origin: 'notification',
+    origin_key: originKey,
+    template_key: templateName,
+    email_template_id: request.templateId,
+    ...(customerId ? { customer_id: customerId } : {}),
+    ...(businessRef ? { business_ref: businessRef } : {}),
+    ...OutboundEmailContext.current(),
+    ...request.outbound_log,
+    store_id: request.storeId,
+  };
+}
 
 /**
  * QUI-1131 · Email channel of {@link TemplateDispatchService}: renders a
@@ -48,6 +91,7 @@ export class EmailTemplateSender implements TemplateSender {
       rendered.html,
       rendered.text,
       rendered.from,
+      { outbound_log: buildTemplateOutboundLog(request, rendered.template_name) },
     );
     return result.success
       ? { sent: true, channel: 'email', provider_message_id: result.messageId }
@@ -67,6 +111,8 @@ export class EmailTemplateSender implements TemplateSender {
         html: string;
         text?: string;
         from?: { name: string; email: string };
+        /** Library name of the template (inbox label of the sent email). */
+        template_name: string;
       }
   > {
     const template = await this.prisma.email_templates.findFirst({
@@ -108,6 +154,7 @@ export class EmailTemplateSender implements TemplateSender {
       subject: rendered.subject,
       html: rendered.body_html,
       text: rendered.body_text,
+      template_name: template.name ?? template.event_type,
       from:
         store?.name && store.organizations?.email
           ? { name: store.name, email: store.organizations.email }

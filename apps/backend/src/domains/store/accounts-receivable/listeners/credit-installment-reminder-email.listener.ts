@@ -43,6 +43,15 @@ export class CreditInstallmentReminderEmailListener {
         subject,
         html,
         text,
+        undefined,
+        {
+          outbound_log: {
+            store_id: event.store_id,
+            origin: 'notification',
+            origin_key: 'credit_installment_reminder',
+            business_ref: { type: 'order', id: event.order_id },
+          },
+        },
       );
       if (!result?.success) {
         this.logger.warn(

@@ -1398,6 +1398,13 @@ export class AuthService {
             storeName,
             organizationName,
             organizationSlug,
+            // QUI-1198: welcome of a store customer → recorded in the inbox.
+            outbound_log: {
+              store_id,
+              origin: 'notification',
+              origin_key: 'account_welcome',
+              customer_id: userWithRoles.id,
+            },
           },
         );
       }
@@ -3332,7 +3339,19 @@ export class AuthService {
       user,
       token,
       'forgotPasswordCustomer',
-      { resetUrl, branding, storeName: store.name },
+      {
+        resetUrl,
+        branding,
+        storeName: store.name,
+        // QUI-1198: store customer → recorded in the inbox, without the token.
+        outbound_log: {
+          store_id,
+          origin: 'notification',
+          origin_key: 'account_password_reset',
+          customer_id: user.id,
+          protected_content: true,
+        },
+      },
     );
 
     // 8. Registrar auditoría de solicitud de recuperación

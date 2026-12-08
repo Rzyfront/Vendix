@@ -351,7 +351,14 @@ export class LodgingGuestMessagesJob {
         review_url,
         rnt_number: settings.rnt_number,
       });
-      const result = await this.email.sendEmail(to, message.subject, message.html, message.text);
+      const result = await this.email.sendEmail(to, message.subject, message.html, message.text, undefined, {
+        outbound_log: {
+          store_id,
+          origin: 'notification',
+          origin_key: `lodging_guest_${key}`,
+          ...(reservation.customer_id ? { customer_id: reservation.customer_id } : {}),
+        },
+      });
       if (result.success) return 1;
       this.logger.error(`Guest ${key} email for reservation ${reservation.id} not sent: ${result.error}`);
     } catch (err: unknown) {

@@ -16,16 +16,21 @@ import { WorkflowInstanceRow } from '../workflow-engine.types';
 const STORE_ID = 5;
 const ORG_ID = 2;
 
-function build(overrides: { channel?: unknown; order?: unknown; assignment?: unknown; dispatch?: unknown } = {}) {
+function build(
+  overrides: { channel?: unknown; order?: unknown; assignment?: unknown; dispatch?: unknown; staff?: unknown } = {},
+) {
+  const base = {
+    stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda <Uno>' }) },
+    social_channels: {
+      findFirst: jest
+        .fn()
+        .mockResolvedValue('channel' in overrides ? overrides.channel : { id: 3 }),
+    },
+    workflow_definitions: { findFirst: jest.fn().mockResolvedValue({ name: 'Alta de clientes' }) },
+    users: { findMany: jest.fn().mockResolvedValue('staff' in overrides ? overrides.staff : []) },
+  };
   const prisma = {
-    withoutScope: () => ({
-      stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda <Uno>' }) },
-      social_channels: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValue('channel' in overrides ? overrides.channel : { id: 3 }),
-      },
-    }),
+    withoutScope: () => base,
     orders: {
       findFirst: jest
         .fn()
@@ -61,12 +66,18 @@ function build(overrides: { channel?: unknown; order?: unknown; assignment?: unk
     moduleRef as never,
     templates as never,
   );
-  return { actions, prisma, email, messaging, oneShot, moduleRef, templates };
+  return { actions, prisma, base, email, messaging, oneShot, moduleRef, templates };
 }
 
 function ctx(map: Record<string, unknown>): WorkflowActionContext {
   return {
-    instance: { id: 70, store_id: STORE_ID, organization_id: ORG_ID, definition_id: 31 } as WorkflowInstanceRow,
+    instance: {
+      id: 70,
+      store_id: STORE_ID,
+      organization_id: ORG_ID,
+      definition_id: 31,
+      title: 'Solicitud 70',
+    } as WorkflowInstanceRow,
     map,
     actingUserId: 9,
     permissions: [],
@@ -82,6 +93,21 @@ describe('WorkflowConnectorsActions', () => {
   describe('vendix.email.send_template', () => {
     const run = (k: ReturnType<typeof build>, map: Record<string, unknown>) =>
       k.actions.handlers['vendix.email.send_template']!(ctx(map));
+
+    it('dispatches customer copies with the «Flujo» inbox context and staff copies unrecorded (QUI-1198)', async () => {
+      const k = build({ staff: [{ email: 'equipo@tienda.co' }] });
+      await run(k, { node_key: 'n_ab12', to: 'cliente@b.co, equipo@tienda.co', customer_id: '4' });
+      const [customerCall, staffCall] = k.templates.dispatch.mock.calls.map(([request]) => request);
+      expect(customerCall.outbound_log).toEqual({
+        store_id: STORE_ID,
+        origin: 'flow',
+        origin_key: 'workflow_email',
+        origin_name: 'Alta de clientes',
+        business_ref: { type: 'workflow_instance', id: 70 },
+        customer_id: 4,
+      });
+      expect(staffCall.outbound_log).toBe(false);
+    });
 
     it('resolves the workflow_node assignment of the node and dispatches its template', async () => {
       const k = build();
@@ -164,6 +190,50 @@ describe('WorkflowConnectorsActions', () => {
       expect(html).toContain('Otro &quot;párrafo&quot; &amp; más');
       expect(html).not.toContain('<script>');
       expect(text).toContain('<script>'); // plain text part stays literal
+    });
+
+    const FLOW_LOG = {
+      store_id: STORE_ID,
+      origin: 'flow',
+      origin_key: 'workflow_email',
+      origin_name: 'Alta de clientes',
+      business_ref: { type: 'workflow_instance', id: 70 },
+    };
+
+    it('records customer copies in the inbox as «Flujo» and leaves the store staff out (QUI-1198)', async () => {
+      const k = build({ staff: [{ email: 'Equipo@Tienda.co' }] });
+      await run(k, { to: 'cliente@b.co, equipo@tienda.co', subject: 's', body: 'b' });
+      expect(k.base.users.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ organization_id: ORG_ID, state: 'active' }),
+        }),
+      );
+      const [customerCall, staffCall] = k.email.sendEmail.mock.calls;
+      expect(customerCall[0]).toBe('cliente@b.co');
+      expect(customerCall[5]).toEqual({ outbound_log: FLOW_LOG });
+      expect(staffCall[0]).toBe('equipo@tienda.co');
+      expect(staffCall[5]).toEqual({ outbound_log: null });
+      // The send itself is the same as before: same address, subject, html and text.
+      expect(staffCall.slice(1, 4)).toEqual(customerCall.slice(1, 4));
+    });
+
+    it('still sends, unrecorded, when the staff lookup fails (QUI-1198)', async () => {
+      const k = build();
+      k.base.users.findMany.mockRejectedValue(new Error('db down'));
+      await expect(run(k, { to: 'cliente@b.co', subject: 's', body: 'b' })).resolves.toEqual({
+        record_id: null,
+      });
+      expect(k.email.sendEmail).toHaveBeenCalledTimes(1);
+      expect(k.email.sendEmail.mock.calls[0][5]).toEqual({ outbound_log: null });
+    });
+
+    it('falls back to the instance title when the flow name cannot be read (QUI-1198)', async () => {
+      const k = build();
+      k.base.workflow_definitions.findFirst.mockRejectedValue(new Error('db down'));
+      await run(k, { to: 'cliente@b.co', subject: 's', body: 'b' });
+      expect(k.email.sendEmail.mock.calls[0][5]).toEqual({
+        outbound_log: { ...FLOW_LOG, origin_name: 'Solicitud 70' },
+      });
     });
 
     it.each([

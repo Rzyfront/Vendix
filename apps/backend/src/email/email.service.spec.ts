@@ -229,6 +229,17 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
     expect(capture.mock.calls[1][0].context).toEqual(explicit);
   });
 
+  it('outbound_log: null marks an internal email: never recorded, even inside an implicit context', async () => {
+    const capture = jest.fn().mockResolvedValue(undefined);
+    const { service, provider } = build({ capture });
+    const result = await OutboundEmailContext.run(ctx, () =>
+      service.sendEmail('equipo@x.co', 's', '<p/>', undefined, undefined, { outbound_log: null }),
+    );
+    expect(capture).not.toHaveBeenCalled();
+    expect(provider.sendEmail).toHaveBeenCalledWith('equipo@x.co', 's', '<p/>', undefined, undefined);
+    expect(result).toEqual(SENT);
+  });
+
   it('a sender transaction that rolls back does not affect the record (the recorder gets no client)', async () => {
     const capture = jest.fn().mockResolvedValue(undefined);
     const { service } = build({ capture });
