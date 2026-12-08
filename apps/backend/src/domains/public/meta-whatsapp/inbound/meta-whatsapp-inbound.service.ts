@@ -530,9 +530,7 @@ export class MetaWhatsappInboundService {
       let previous: { id: number; status: string }[] = [];
       let count = 0;
       if (metaId) {
-        const where = { ...scope, meta_template_id: metaId };
-        previous = await this.templateStatuses(where);
-        count = (await this.prisma.crm_message_templates.updateMany({ where, data })).count;
+        ({ previous, count } = await this.updateTemplates({ ...scope, meta_template_id: metaId }, data));
       }
       if (count === 0 && typeof name === 'string' && typeof language === 'string') {
         // A local draft never sent to Meta only shares the name: keep it.
@@ -544,13 +542,10 @@ export class MetaWhatsappInboundService {
           language,
           NOT: { status: 'DRAFT', submitted_at: null },
         };
-        previous = await this.templateStatuses(where);
-        count = (
-          await this.prisma.crm_message_templates.updateMany({
-            where,
-            data: { ...data, ...(metaId && { meta_template_id: metaId }) },
-          })
-        ).count;
+        ({ previous, count } = await this.updateTemplates(where, {
+          ...data,
+          ...(metaId && { meta_template_id: metaId }),
+        }));
       }
       matched += count;
       if (count > 0) this.announceTemplateStatus(channel.store_id, status, previous);
@@ -563,17 +558,33 @@ export class MetaWhatsappInboundService {
     return { handled: true };
   }
 
-  private async templateStatuses(
+  /**
+   * Updates the templates and returns the status each had just before, read
+   * under a row lock in the same transaction (QUI-1196 r6 H15): two webhooks
+   * of the same template out of order never both read the old status, so a
+   * flow is not degraded or restored twice. If that fails the status update
+   * still stands, without announcing anything.
+   */
+  private async updateTemplates(
     where: Prisma.crm_message_templatesWhereInput,
-  ): Promise<{ id: number; status: string }[]> {
+    data: Prisma.crm_message_templatesUpdateManyMutationInput,
+  ): Promise<{ previous: { id: number; status: string }[]; count: number }> {
     try {
-      return await this.prisma.crm_message_templates.findMany({
-        where,
-        select: { id: true, status: true },
+      return await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const ids = (await tx.crm_message_templates.findMany({ where, select: { id: true } })).map(
+          (row) => row.id,
+        );
+        const previous = ids.length
+          ? await tx.$queryRaw<{ id: number; status: string }[]>`
+              SELECT id, status FROM crm_message_templates WHERE id IN (${Prisma.join(ids)}) FOR UPDATE`
+          : [];
+        const { count } = await tx.crm_message_templates.updateMany({ where, data });
+        return { previous, count };
       });
     } catch (error) {
       this.logger.warn(`Template statuses not read: ${(error as Error)?.message}`);
-      return [];
+      const { count } = await this.prisma.crm_message_templates.updateMany({ where, data });
+      return { previous: [], count };
     }
   }
 
