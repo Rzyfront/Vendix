@@ -13,8 +13,8 @@ import {
   type NotificationFlowWhatsappDegradedEvent,
 } from './notification-flow-attention.events';
 
-/** Screen where the store reviews its flows. */
-export const NOTIFICATION_FLOWS_ROUTE = '/admin/settings/general/notificaciones';
+/** Screen where the store reviews its flows, open on «Notificaciones a clientes» (WhatsApp). */
+export const NOTIFICATION_FLOWS_ROUTE = '/admin/settings/general/notificaciones?seccion=clientes';
 
 /** Flow names listed in the notice before summarizing the rest. */
 const NAMES_IN_NOTICE = 3;

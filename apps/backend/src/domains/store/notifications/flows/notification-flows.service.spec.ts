@@ -156,11 +156,17 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         settings: { notifications: { low_stock_alerts: false, ap_due_soon_days: 9 } },
       });
       const view = await service.list('admin');
-      expect(view.flows.find((f) => f.key === LOW_STOCK.key)?.enabled).toBe(false);
+      const lowStock = view.flows.find((f) => f.key === LOW_STOCK.key);
+      expect(lowStock?.enabled).toBe(false);
+      // The screen keeps its copy of the store settings in step with what the flow writes.
+      expect(lowStock?.enabled_setting).toBe('notifications.low_stock_alerts');
+      expect(view.flows.find((f) => f.key === AP_PARAM_FLOW.key)?.enabled_setting).toBeNull();
       const param = view.flows
         .find((f) => f.key === AP_PARAM_FLOW.key)
         ?.params.find((p) => p.key === 'ap_due_soon_days');
-      expect(param).toEqual(expect.objectContaining({ value: 9 }));
+      expect(param).toEqual(
+        expect.objectContaining({ value: 9, setting: 'notifications.ap_due_soon_days' }),
+      );
       expect(param).not.toHaveProperty('binding');
     });
 

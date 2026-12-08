@@ -77,6 +77,8 @@ export interface NotificationFlowTemplateView {
 
 export interface NotificationFlowParamView extends Omit<NotificationFlowParam, 'binding'> {
   value: number;
+  /** Store setting (`<section>.<field>`) the value is read from and written to. */
+  setting: string;
 }
 
 /** One flow as the settings screen shows it (S7.1). */
@@ -101,6 +103,8 @@ export interface NotificationFlowView {
   /** Variables every template of the flow must use (access link, PQR response). */
   required_tokens: string[];
   params: NotificationFlowParamView[];
+  /** Store setting that holds the master switch (`<section>.<field>`), `null` = the flow row. */
+  enabled_setting: string | null;
   /** Master switch, effective (bound settings included). */
   enabled: boolean;
   /** Bell, as configured (applies while the flow is on). */
@@ -813,8 +817,13 @@ export class NotificationFlowsService {
       required_tokens: flow.required_variables.map((v) => v.token),
       params: flow.params.map(({ binding: path, ...param }) => {
         const value = readSettingsPath(state.settings, path);
-        return { ...param, value: Number.isInteger(value) ? (value as number) : param.default };
+        return {
+          ...param,
+          value: Number.isInteger(value) ? (value as number) : param.default,
+          setting: path,
+        };
       }),
+      enabled_setting: flow.enabled_binding?.path ?? null,
       enabled: effective.enabled,
       in_app: configured.in_app,
       sound: override?.sound ?? NOTIFICATION_FLOW_SOUND_DEFAULT,
