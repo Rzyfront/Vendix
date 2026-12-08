@@ -543,7 +543,7 @@ export class EcommerceReservationsController {
       }
     }
 
-    const booking = await this.reservationsService.create({
+    const book = () => this.reservationsService.create({
       customer_id: customerId,
       product_id: dto.product_id,
       product_variant_id: dto.product_variant_id,
@@ -560,6 +560,8 @@ export class EcommerceReservationsController {
       pax_children: dto.pax_children,
       departure_id: dto.departure_id,
     }, { storefrontDirect: true, ...(createCustomer ? { createCustomer } : {}) });
+    // QUI-1095: a booking that creates a new guest waits for any other new guest of the store.
+    const booking = createCustomer ? await this.guestBooking.withNewGuestLock(book) : await book();
     if (isGuest) await this.guestBooking.recordContact(booking.id, dto.guest);
 
     return {
@@ -579,7 +581,7 @@ export class EcommerceReservationsController {
       dto.guest,
     );
 
-    const hold = await this.reservationsService.hold({
+    const holdSlot = () => this.reservationsService.hold({
       customer_id: customerId,
       product_id: dto.product_id,
       product_variant_id: dto.product_variant_id,
@@ -594,6 +596,7 @@ export class EcommerceReservationsController {
       departure_id: dto.departure_id,
       prepay_amount: dto.prepay_amount,
     }, createCustomer ? { createCustomer } : {});
+    const hold = createCustomer ? await this.guestBooking.withNewGuestLock(holdSlot) : await holdSlot();
     if (isGuest) await this.guestBooking.recordContact(hold.id, dto.guest);
 
     return { success: true, data: isGuest ? toGuestBookingView(hold) : hold };

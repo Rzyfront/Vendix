@@ -11,6 +11,15 @@ import { GuestBookingDto } from './dto/guest-booking.dto';
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
+ * Advisory-lock namespace (QUI-1095) that serializes, per store, the storefront
+ * bookings that create a NEW guest customer: `pg_advisory_xact_lock(KEY, store_id)`.
+ */
+export const GUEST_BOOKING_LOCK_KEY = 109501;
+
+/** Longest wait for another new guest of the same store before answering 409. */
+const GUEST_BOOKING_LOCK_TIMEOUT = '10s';
+
+/**
  * Resolves who owns a booking made without a session (switch
  * `ecommerce.checkout.allow_guest_booking`). The store ALWAYS comes from the
  * request's domain context: nothing the visitor sends can pick a store or a
@@ -74,6 +83,48 @@ export class GuestBookingService {
     return resolved.customer_id;
   }
 
+  /**
+   * Runs a booking that will create a NEW guest customer while this transaction
+   * holds `pg_advisory_xact_lock(GUEST_BOOKING_LOCK_KEY, store_id)` (QUI-1095).
+   * Two new guests of the same store are served one after the other: the second
+   * runs its slot checks once the first booking is committed, so it is refused
+   * BEFORE creating its customer instead of leaving it behind with no booking.
+   * The booking writes on its own connections and completes before this
+   * transaction ends, so the lock covers it (same pattern as the payroll run).
+   *
+   * - The wait is bounded (`lock_timeout`): past it, 409
+   *   `SERVICE_BOOKING_CONCURRENCY_001` and nothing is written.
+   * - Once `run` succeeded its booking is committed: a failure closing this
+   *   transaction (e.g. its timeout) does not turn it into an error.
+   */
+  async withNewGuestLock<T>(run: () => Promise<T>): Promise<T> {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_013);
+
+    let locked = false;
+    let finished = false;
+    let result: T | undefined;
+    try {
+      await this.globalPrisma.$transaction(
+        async (tx: { $executeRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<number> }) => {
+          await tx.$executeRaw`SELECT set_config('lock_timeout', ${GUEST_BOOKING_LOCK_TIMEOUT}, true)`;
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${GUEST_BOOKING_LOCK_KEY}::integer, ${storeId}::integer)`;
+          locked = true;
+          result = await run();
+          finished = true;
+        },
+        { maxWait: 10_000, timeout: 60_000 },
+      );
+    } catch (err) {
+      if (finished) return result as T;
+      if (!locked && isLockTimeout(err)) {
+        throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_CONCURRENCY_001);
+      }
+      throw err;
+    }
+    return result as T;
+  }
+
   /** Store switch (403 `STATION_BOOKING_013`) and contact data (400 `STATION_BOOKING_014`). */
   private async assertGuest(guest?: GuestBookingDto | null) {
     const storeId = RequestContextService.getContext()?.store_id;
@@ -115,4 +166,10 @@ export class GuestBookingService {
     const settings = (row?.settings as any) ?? {};
     return settings.ecommerce?.checkout?.allow_guest_booking === true;
   }
+}
+
+/** Postgres `lock_not_available` (55P03): the advisory lock was not obtained in time. */
+function isLockTimeout(err: unknown): boolean {
+  const e = err as { code?: string; meta?: { code?: string }; message?: string } | null;
+  return e?.meta?.code === '55P03' || e?.code === '55P03' || /lock timeout/i.test(e?.message ?? '');
 }

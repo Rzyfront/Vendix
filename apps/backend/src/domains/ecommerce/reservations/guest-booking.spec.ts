@@ -1,7 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { EcommerceReservationsController } from './ecommerce-reservations.controller';
-import { GuestBookingService } from './guest-booking.service';
+import { GUEST_BOOKING_LOCK_KEY, GuestBookingService } from './guest-booking.service';
 
 const guestDto = (extra: Record<string, unknown> = {}) =>
   ({
@@ -19,6 +19,8 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
   let reservations: { create: jest.Mock; hold: jest.Mock };
   let controller: EcommerceReservationsController;
   let settings: Record<string, unknown>;
+  let advisoryLocks: Map<string, Promise<void>>;
+  let lockTransactions: Array<{ $executeRaw: jest.Mock }>;
 
   const rawBooking = {
     id: 70,
@@ -43,7 +45,30 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       bookings: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      // Like Postgres: `pg_advisory_xact_lock` waits for the holder's transaction to end.
+      $transaction: jest.fn(async (run: (tx: any) => Promise<unknown>) => {
+        let release = () => {};
+        const tx = {
+          $executeRaw: jest.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+            if (!sql.join('?').includes('pg_advisory_xact_lock')) return 0;
+            const key = values.join(':');
+            const previous = advisoryLocks.get(key) ?? Promise.resolve();
+            const held = new Promise<void>((resolve) => (release = resolve));
+            advisoryLocks.set(key, previous.then(() => held));
+            await previous;
+            return 1;
+          }),
+        };
+        lockTransactions.push(tx);
+        try {
+          return await run(tx);
+        } finally {
+          release();
+        }
+      }),
     };
+    advisoryLocks = new Map();
+    lockTransactions = [];
     customers = {
       resolveGuestCustomerForCheckout: jest
         .fn()
@@ -324,5 +349,111 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
     expect(reservations.hold).toHaveBeenCalledWith(expect.objectContaining({ customer_id: 12 }), {});
     expect(res.data.customer).toBeDefined();
     expect(globalPrisma.store_settings.findFirst).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1095: dos invitados nuevos piden el mismo horario a la vez', () => {
+    /**
+     * Same shape as the real `ReservationsService`: the slot is checked first, the
+     * new guest is created, and the booking transaction re-checks the slot (the
+     * loser of a race gets its 409 there, after its guest already exists).
+     */
+    const racingBooking = () => {
+      const taken = new Set<string>();
+      return jest.fn(async (dto: any, options?: { createCustomer?: () => Promise<number> }) => {
+        const slot = `${dto.date} ${dto.start_time}`;
+        if (taken.has(slot)) throw new ConflictException('El horario solicitado no está disponible. Elige otra hora.');
+        if (dto.customer_id == null && options?.createCustomer) {
+          dto.customer_id = await options.createCustomer();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (taken.has(slot)) throw new ConflictException('Muchas reservas se están creando al mismo tiempo para este horario: vuelve a intentar.');
+        taken.add(slot);
+        return { ...rawBooking, customer_id: dto.customer_id };
+      });
+    };
+
+    it('reserva directa: una sola reserva y un solo invitado creado; el otro recibe 409 sin dejar nada', async () => {
+      reservations.create = racingBooking();
+      const other = guestDto({ guest: { name: 'Luis Gómez', email: 'luis@mail.com', phone: '300 999 0000' } });
+
+      const results = await Promise.allSettled([
+        controller.createBooking({ store_id: 5 }, guestDto()),
+        controller.createBooking({ store_id: 5 }, other),
+      ]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(refused.reason).toBeInstanceOf(ConflictException);
+      expect(customers.resolveGuestCustomerForCheckout).toHaveBeenCalledTimes(1);
+      expect(globalPrisma.users.update).toHaveBeenCalledTimes(1);
+      expect(globalPrisma.bookings.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('pago con apartado (hold): tampoco deja al invitado perdedor creado', async () => {
+      reservations.hold = racingBooking();
+      const other = guestDto({ guest: { name: 'Luis Gómez', email: 'luis@mail.com', phone: '300 999 0000' } });
+
+      const results = await Promise.allSettled([
+        controller.holdBooking({}, guestDto()),
+        controller.holdBooking({}, other),
+      ]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(customers.resolveGuestCustomerForCheckout).toHaveBeenCalledTimes(1);
+    });
+
+    it('el lock es por tienda y lo toma solo el invitado nuevo', async () => {
+      await controller.createBooking({ store_id: 5 }, guestDto());
+
+      expect(lockTransactions).toHaveLength(1);
+      const [sql, ...values] = lockTransactions[0].$executeRaw.mock.calls.find((call: any[]) =>
+        (call[0] as string[]).join('?').includes('pg_advisory_xact_lock'),
+      )!;
+      expect((sql as string[]).join('?')).toContain('pg_advisory_xact_lock');
+      expect(values).toEqual([GUEST_BOOKING_LOCK_KEY, 5]);
+    });
+
+    it('con sesión o con correo de un cliente existente no se espera ningún lock (no crea nada)', async () => {
+      await controller.createBooking({ user: { id: 12 }, store_id: 5 }, guestDto({ guest: undefined }));
+      globalPrisma.users.findFirst.mockResolvedValueOnce({ id: 41 });
+      await controller.createBooking({ store_id: 5 }, guestDto());
+      await controller.holdBooking({ user: { id: 12 } }, guestDto({ guest: undefined }));
+
+      expect(globalPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('si el lock no se obtiene a tiempo: 409 SERVICE_BOOKING_CONCURRENCY_001 sin reservar ni crear invitado', async () => {
+      globalPrisma.$transaction.mockImplementationOnce(async (run: (tx: any) => Promise<unknown>) =>
+        run({
+          $executeRaw: jest.fn(async (sql: TemplateStringsArray) => {
+            if (sql.join('?').includes('pg_advisory_xact_lock')) {
+              throw Object.assign(new Error('canceling statement due to lock timeout'), {
+                code: 'P2010',
+                meta: { code: '55P03' },
+              });
+            }
+            return 0;
+          }),
+        }),
+      );
+
+      await expect(controller.createBooking({ store_id: 5 }, guestDto())).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_CONCURRENCY_001',
+        status: 409,
+      });
+      expect(reservations.create).not.toHaveBeenCalled();
+      expect(customers.resolveGuestCustomerForCheckout).not.toHaveBeenCalled();
+    });
+
+    it('si la reserva ya quedó escrita y el cierre del lock falla, devuelve la reserva', async () => {
+      globalPrisma.$transaction.mockImplementationOnce(async (run: (tx: any) => Promise<unknown>) => {
+        await run({ $executeRaw: jest.fn().mockResolvedValue(1) });
+        throw new Error('Transaction already closed');
+      });
+
+      const res: any = await controller.createBooking({ store_id: 5 }, guestDto());
+
+      expect(res.data.booking_number).toBe('BK-70');
+    });
   });
 });
