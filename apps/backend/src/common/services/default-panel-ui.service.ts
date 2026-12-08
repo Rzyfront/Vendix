@@ -286,6 +286,9 @@ export class DefaultPanelUIService {
         // cualquier guardado de `panel_ui` de un usuario que tuviera ese árbol completo
         // disparara `SYS_VALIDATION_001` desde `PanelUiKeysWhitelist`.
         settings_print_formats: true,
+        // Importador universal (T0.2). Tiendas previas a la clave la ven por el
+        // respaldo del frontend (`settings_general`), sin migración de datos.
+        settings_imports: true,
         settings_fiscal_management: true,
         accounting_withholding_tax: true,
         accounting_exogenous: true,
