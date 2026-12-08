@@ -11,6 +11,7 @@ jest.mock('../../../../../ai-engine/decisions/decisions-choice.client', () => ({
 import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { ClassificationInput } from '../../payment-validation.types';
 import { PaymentClassifierAdapter } from './payment-classifier.adapter';
+import { PROMPT_INJECTION_GUARD } from './payment-ai.schemas';
 
 const DATA = {
   payment: { amount: 1000, currency: 'COP', registered_at: '2026-12-08T10:00', customer_name: 'A', destination_account_last4: null },
@@ -74,7 +75,7 @@ describe('PaymentClassifierAdapter', () => {
     expect(extraction.extract).not.toHaveBeenCalled();
     const call = decisions.askChoice.mock.calls[0][0];
     expect(call.timeoutMs).toBe(10000);
-    expect(call.instructions).toBe('INSTR');
+    expect(call.instructions).toBe(`INSTR\n\n${PROMPT_INJECTION_GUARD}`);
     expect(Object.keys(call.criteria).sort()).toEqual(
       ['CONSISTENT', 'FRAUD_SUSPECTED', 'INCONSISTENT', 'INSUFFICIENT_DATA'],
     );
@@ -98,6 +99,8 @@ describe('PaymentClassifierAdapter', () => {
       appKey: 'payment_validation_classifier_chat',
       poolDedupId: 'cls:1:chat',
     });
+    const content: string = extraction.extract.mock.calls[0][0].messages[0].content;
+    expect(content).toBe(`${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(DATA)}\n</data>`);
     expect(aiPool.consume).not.toHaveBeenCalled();
     expect((res as { calls: Array<{ app_key: string; ok: boolean }> }).calls.map((c) => [c.app_key, c.ok])).toEqual([
       ['payment_validation_classifier', false],

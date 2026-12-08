@@ -18,6 +18,7 @@ import {
   isAiVerdict,
   normalizeClassification,
   traceFromResponse,
+  PROMPT_INJECTION_GUARD,
 } from './payment-ai.schemas';
 import { loadAppModels } from './receipt-vision.adapter';
 
@@ -102,7 +103,7 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
     const result = await this.decisions.askChoice({
       target,
       state: JSON.stringify(data),
-      instructions: app.system_prompt?.trim() || DEFAULT_INSTRUCTIONS,
+      instructions: `${app.system_prompt?.trim() || DEFAULT_INSTRUCTIONS}\n\n${PROMPT_INJECTION_GUARD}`,
       criteria,
       timeoutMs,
     });
@@ -134,7 +135,7 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
       const raw = await this.extraction.extract<Record<string, unknown>>({
         appKey,
         schema: PAYMENT_CLASSIFICATION_SCHEMA,
-        messages: [{ role: 'user', content: JSON.stringify(data) }],
+        messages: [{ role: 'user', content: `${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(data)}\n</data>` }],
         poolDedupId: `${dedupId}:chat`,
         onResponse: (response) => calls.push(traceFromResponse(appKey, response, models)),
       });

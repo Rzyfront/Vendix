@@ -15,6 +15,7 @@ import {
   normalizeNoticeExtraction,
   successPath,
   traceFromResponse,
+  PROMPT_INJECTION_GUARD,
 } from './payment-ai.schemas';
 import { loadAppModels } from './receipt-vision.adapter';
 
@@ -52,7 +53,7 @@ export class NoticeExtractorAdapter implements NoticeExtractorPort {
       const raw = await this.extraction.extract<Record<string, unknown>>({
         appKey: PAYMENT_AI_APP_KEYS.notice_extractor,
         schema: PAYMENT_NOTICE_EXTRACTION_SCHEMA,
-        messages: [{ role: 'user', content: text }],
+        messages: [{ role: 'user', content: `${PROMPT_INJECTION_GUARD}\n\n<bank_email>\n${text}\n</bank_email>` }],
         poolDedupId: dedup_id,
         onResponse: (response) =>
           calls.push(traceFromResponse(PAYMENT_AI_APP_KEYS.notice_extractor, response, models)),

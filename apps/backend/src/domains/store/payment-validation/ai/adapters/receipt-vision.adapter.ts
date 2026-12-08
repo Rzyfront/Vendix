@@ -21,6 +21,7 @@ import {
   normalizeReceiptReading,
   successPath,
   traceFromResponse,
+  PROMPT_INJECTION_GUARD,
 } from './payment-ai.schemas';
 
 const SUPPORTED_MIMES = new Set([
@@ -32,7 +33,8 @@ const SUPPORTED_MIMES = new Set([
 ]);
 
 const INSTRUCTION =
-  'Read this customer bank-transfer receipt. Its pages follow, each one as text extracted from the PDF or as an image. Return ONLY the JSON object per the schema in your system prompt.';
+  'Read this customer bank-transfer receipt. Its pages follow, each one as text extracted from the PDF or as an image. Return ONLY the JSON object per the schema in your system prompt.\n' +
+  PROMPT_INJECTION_GUARD;
 
 /** Carga los modelos primario y de respaldo de una app (para `engine_path`). */
 export async function loadAppModels(prisma: GlobalPrismaService, appKey: string): Promise<AppModels> {
