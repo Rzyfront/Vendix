@@ -2,18 +2,12 @@ import { of } from 'rxjs';
 import { signal } from '@angular/core';
 import { PosPaymentStepComponent } from './pos-payment-step.component';
 
-describe('PosPaymentStepComponent — cobro múltiple no salta validaciones', () => {
-  const makeStep = (valid: boolean) => {
+describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque en «Cobrar»)', () => {
+  const makeStep = (canSubmit: boolean) => {
     const collector = {
-      subSteps: () => [{ label: 'Forma' }, { label: 'Método' }, { label: 'Monto' }],
-      subStep: () => 1,
-      modoOffset: () => 1,
-      montoIndex: () => 2,
-      multiEnabled: () => true,
-      isMultiValid: () => valid,
-      selectedMethod: () => ({ id: '1', type: 'cash' }),
+      canSubmit: () => canSubmit,
       flashValidation: jasmine.createSpy('flashValidation'),
-      goToSubStep: jasmine.createSpy('goToSubStep'),
+      triggerSubmit: jasmine.createSpy('triggerSubmit'),
     };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
       collector: () => collector,
@@ -21,18 +15,167 @@ describe('PosPaymentStepComponent — cobro múltiple no salta validaciones', ()
     return { step, collector };
   };
 
-  it('mantiene al cajero en Método y explica un tramo inválido', () => {
+  it('with a valid cobro the footer driver does NOT swallow the click: it returns false so the shell charges right away', () => {
+    const { step, collector } = makeStep(true);
+    expect(step.advanceSubStepOrConfirm()).toBeFalse();
+    // Second press moments later (no 450 ms in-flight window any more) behaves the same.
+    expect(step.advanceSubStepOrConfirm()).toBeFalse();
+    expect(collector.flashValidation).not.toHaveBeenCalled();
+  });
+
+  it('with a closed gate it names what is missing and keeps the cashier in the cobro', () => {
     const { step, collector } = makeStep(false);
     expect(step.advanceSubStepOrConfirm()).toBeTrue();
     expect(collector.flashValidation).toHaveBeenCalledTimes(1);
-    expect(collector.goToSubStep).not.toHaveBeenCalled();
   });
 
-  it('permite llegar a Monto cuando todos los tramos son válidos', () => {
+  it('requestSubmit charges through the collector on the first call', () => {
     const { step, collector } = makeStep(true);
-    expect(step.advanceSubStepOrConfirm()).toBeTrue();
-    expect(collector.goToSubStep).toHaveBeenCalledWith(2);
-    expect(collector.flashValidation).not.toHaveBeenCalled();
+    step.requestSubmit();
+    expect(collector.triggerSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('requestSubmit with a closed gate flashes the missing data instead of submitting', () => {
+    const { step, collector } = makeStep(false);
+    step.requestSubmit();
+    expect(collector.triggerSubmit).not.toHaveBeenCalled();
+    expect(collector.flashValidation).toHaveBeenCalledTimes(1);
+  });
+
+  it('the double-submit protection is processing(): a second submit while charging is ignored', () => {
+    const charge = jasmine.createSpy('charge');
+    const step = {
+      processing: signal(true),
+      cartState: () => ({ summary: { total: 1000 }, customer: null }),
+      paymentService: { processSaleWithPayment: charge },
+    };
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step as any, {
+      mode: 'contado',
+      method: { id: '1', type: 'cash' },
+    } as any);
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it('the sub-wizard no longer exists: nothing pending and no previous sub-step', () => {
+    const step = Object.create(PosPaymentStepComponent.prototype);
+    expect(step.attemptPrevSubStep()).toBeFalse();
+  });
+});
+
+describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => {
+  const originalRegister = localStorage.getItem('pos_register_id');
+  beforeAll(() => localStorage.setItem('pos_register_id', 'TEST-POS'));
+  afterAll(() => {
+    if (originalRegister === null) localStorage.removeItem('pos_register_id');
+    else localStorage.setItem('pos_register_id', originalRegister);
+  });
+
+  const makeStep = (overrides: Record<string, unknown> = {}) => {
+    const charge = jasmine.createSpy('charge').and.returnValue(of({
+      success: true,
+      order: { id: 9, payment_status: 'pending', is_partial: true, amount_paid: 400 },
+      payment: { id: 1 },
+    }));
+    const completed = jasmine.createSpy('completed');
+    const step: any = {
+      cartState: () => ({ summary: { total: 1000 }, customer: null, items: [] }),
+      settingsFacade: { tipPolicy: () => ({ manualEnabled: false, suggested: null }), pos: () => null },
+      authFacade: { isRestaurant: () => false },
+      autoExecute: () => true,
+      checkoutIntent: () => 'pickup',
+      reservationContext: () => null,
+      collector: () => ({ effectiveTotal: () => 1000 }),
+      effectiveAmount: () => 1000,
+      collectSerialsBeforeCharge: () => false,
+      needsImmediateSerialCapture: () => false,
+      cartWithConfirmedSerials: () => ({ summary: { total: 1000 }, customer: null, items: [] }),
+      gateStationDeposit: () => false,
+      isAlias: () => false,
+      isAnonymous: () => true,
+      isWithinBusinessHours: () => true,
+      processing: signal(false),
+      submittedWompiSubMethod: { set: jasmine.createSpy('submethod') },
+      editingOrderId: () => null,
+      paymentService: { processSaleWithPayment: charge },
+      toastService: { warning: jasmine.createSpy('w'), info: jasmine.createSpy('i'), show: jasmine.createSpy('show'), error: jasmine.createSpy('e') },
+      paymentCompleted: { emit: completed },
+      resolveTicketPayments: () => undefined,
+      announceStationDeposits: () => {},
+      resolveChargeRoute: () => ({ route: 'pos_payments', immediateSerials: false, walletMultiInExistingOrder: false }),
+      destroyRef: { onDestroy: () => {} },
+      sessionId: () => null,
+      tableId: () => null,
+      deliveryType: () => null,
+      takeawayOrder: () => false,
+      fulfillment: () => 'entrega',
+      partialDialogOpen: signal(false),
+      partialTotal: signal(0),
+      partialPaid: signal(0),
+      pendingPartialSubmit: null,
+      cashRegisterEnabled: () => false,
+      autoCreateDefaultRegister: () => true,
+      ...overrides,
+    };
+    return { step, charge, completed };
+  };
+
+  const partialSubmit = () => ({
+    mode: 'contado',
+    method: { id: '1', type: 'cash', name: 'Efectivo' },
+    partial: true,
+    paidAmount: 400,
+    legs: [{ storePaymentMethodId: 1, methodType: 'cash', amount: 400, amountReceived: 400 }],
+  }) as any;
+
+  it('an abono opens the confirmation dialog with Total / Abono / Saldo and does not charge yet', () => {
+    const { step, charge } = makeStep();
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, partialSubmit());
+    expect(step.partialDialogOpen()).toBeTrue();
+    expect(step.partialTotal()).toBe(1000);
+    expect(step.partialPaid()).toBe(400);
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it('«Verificar pago» closes the dialog without charging', () => {
+    const { step, charge } = makeStep();
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, partialSubmit());
+    PosPaymentStepComponent.prototype.onPartialVerify.call(step);
+    expect(step.partialDialogOpen()).toBeFalse();
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it('«Crear orden abonada» sends is_partial_payment with the payments[] legs', () => {
+    const { step, charge, completed } = makeStep();
+    step.onCollectorSubmit = (s: unknown, confirmed?: boolean) =>
+      PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, s as any, confirmed);
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, partialSubmit());
+    PosPaymentStepComponent.prototype.onPartialConfirm.call(step);
+    expect(charge).toHaveBeenCalledTimes(1);
+    const request = charge.calls.mostRecent().args[1];
+    expect(request.is_partial_payment).toBeTrue();
+    expect(request.payments).toEqual([
+      { store_payment_method_id: 1, amount: 400, amount_received: 400 },
+    ]);
+    expect(completed).toHaveBeenCalledTimes(1);
+    expect(completed.calls.mostRecent().args[0].order.is_partial).toBeTrue();
+  });
+
+  it('a reservation cart skips the abono dialog (a deposit below the total is expected)', () => {
+    const { step, charge } = makeStep({ reservationContext: () => ({ hasBooking: true }) });
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, partialSubmit());
+    expect(step.partialDialogOpen()).toBeFalse();
+    expect(charge).toHaveBeenCalledTimes(1);
+  });
+
+  it('a normal exact-total sale charges directly with no abono flag', () => {
+    const { step, charge } = makeStep();
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, {
+      mode: 'contado',
+      method: { id: '1', type: 'cash' },
+    } as any);
+    expect(step.partialDialogOpen()).toBeFalse();
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect('is_partial_payment' in charge.calls.mostRecent().args[1]).toBeFalse();
   });
 });
 

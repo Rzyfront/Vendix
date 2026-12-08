@@ -44,6 +44,7 @@ import {
   type ManualPaymentMethod,
   type PaymentCollectorConfig,
   type PaymentCollectorLayout,
+  type PaymentCollectorVariant,
   type PaymentContext,
   type PaymentLeg,
   type PaymentMode,
@@ -176,6 +177,22 @@ export class PaymentCollectorComponent implements OnInit {
    * (mode → method → amount) with the keypad docked to the right.
    */
   readonly layout = input<PaymentCollectorLayout>('flat');
+
+  /**
+   * Visual variant. `default` keeps today's rendering for every context.
+   * `pos-flat` (POS only) renders the single-section cobro: segmented
+   * Contado/Crédito + Pago único/Multimétodo + Propina chip, every enabled
+   * method in ONE full-width row, one amount input (no quick amounts) and the
+   * partial-payment (abono) rules. The collector has no submit/back buttons of
+   * its own, so the parent drives the CTA through `triggerSubmit()`.
+   */
+  readonly variant = input<PaymentCollectorVariant>('default');
+  /**
+   * `pos-flat` only: allow a contado payment below the total (abono). The
+   * submit then carries `partial: true`, `paidAmount` and `legs`. Default
+   * false keeps the exact-total rule.
+   */
+  readonly allowPartial = input<boolean>(false);
 
   // ── Capability inputs (undefined → context default) ────────────────────
   // NOTE: signal inputs cannot be `private` (NG1053), and because a parent
@@ -485,6 +502,33 @@ export class PaymentCollectorComponent implements OnInit {
     };
   });
 
+  /** True when the POS single-section cobro is rendered. */
+  readonly isPosFlat = computed<boolean>(() => this.variant() === 'pos-flat');
+  /** In POS the payment reference is always optional (never blocks the gate). */
+  readonly referenceOptional = computed<boolean>(() => this.context() === 'pos');
+  /** Abono (payment below the total) is offered in this collector. */
+  readonly partialAllowed = computed<boolean>(
+    () => this.isPosFlat() && this.allowPartial() && this.mode() === 'contado' && !this.noChargeActive(),
+  );
+  /** Methods whose amount is typed by the cashier in `pos-flat` (single mode). */
+  private isAmountEditableMethod(method: PaymentMethod | null): boolean {
+    if (!method) return false;
+    switch (method.type) {
+      case PaymentMethodType.CASH:
+      case PaymentMethodType.CARD:
+      case PaymentMethodType.BANK_TRANSFER:
+      case PaymentMethodType.VOUCHER:
+      case PaymentMethodType.PAYPAL:
+        return !this.isManual(method);
+      default:
+        return false;
+    }
+  }
+  /** `pos-flat` single mode with an editable amount input. */
+  readonly amountEditable = computed<boolean>(
+    () => this.isPosFlat() && !this.multiEnabled() && this.isAmountEditableMethod(this.selectedMethod()),
+  );
+
   // ── Stepped sub-wizard (presentation only; drives `layout==='stepped'`) ──
   /**
    * QUI-1160: nothing to charge (allowed by the parent and a $0 total, tip
@@ -641,6 +685,44 @@ export class PaymentCollectorComponent implements OnInit {
     this.isCashInsufficient() ? this.effectiveTotal() - (this.cashReceived() || 0) : 0,
   );
 
+  /**
+   * Amount actually collected now. Single editable method: the typed amount
+   * capped at the total (cash may be tendered above it: that is change).
+   * Multi: Σ legs. Otherwise the whole total.
+   */
+  readonly paidAmount = computed<number>(() => {
+    const total = this.effectiveTotal();
+    if (this.multiEnabled()) return Math.min(this.legsTotal(), total);
+    if (this.amountEditable()) return Math.min(this.cashReceived() || 0, total);
+    return total;
+  });
+  /** Abono: contado payment above zero and below the total. */
+  readonly isPartialPayment = computed<boolean>(
+    () =>
+      this.partialAllowed() &&
+      (this.multiEnabled() || this.amountEditable()) &&
+      this.paidAmount() > 0 &&
+      this.toCents(this.paidAmount()) < this.toCents(this.effectiveTotal()),
+  );
+  /** Non-cash direct method typed above the total (only cash may exceed it). */
+  readonly nonCashOverTotal = computed<boolean>(
+    () =>
+      this.amountEditable() &&
+      !this.isCashSelected() &&
+      this.toCents(this.cashReceived() || 0) > this.toCents(this.effectiveTotal()),
+  );
+  /**
+   * Short hint naming why the cobro is blocked by the transfer destination
+   * account (the one requirement the CTA must explain next to the button).
+   */
+  readonly bankAccountHint = computed<string | null>(() => {
+    if (this.mode() !== 'contado' || this.noChargeActive()) return null;
+    const missing = this.multiEnabled()
+      ? this.legs().some((l) => l.methodType === PaymentMethodType.BANK_TRANSFER && l.bankAccountId == null)
+      : this.isBankTransferSelected() && this.selectedBankAccountKey() == null;
+    return missing ? 'Elige la cuenta de destino de la transferencia' : null;
+  });
+
   /** True when the selected method needs a manual reference string. */
   readonly needsReference = computed<boolean>(() => {
     const method = this.selectedMethod();
@@ -651,6 +733,11 @@ export class PaymentCollectorComponent implements OnInit {
     if (method.type === PaymentMethodType.CASH_ON_DELIVERY) return false;
     return method.requiresReference ?? requiresReferenceFor(String(method.type));
   });
+
+  /** The reference blocks the gate only outside POS (optional there). */
+  readonly referenceRequired = computed<boolean>(
+    () => this.needsReference() && !this.referenceOptional(),
+  );
 
   readonly referenceLabel = computed<string>(() => {
     const method = this.selectedMethod();
@@ -747,7 +834,12 @@ export class PaymentCollectorComponent implements OnInit {
   readonly isMultiValid = computed<boolean>(() => {
     const legs = this.legs();
     if (legs.length === 0 || legs.length > this.maxMultiLegs) return false;
-    if (this.remaining() !== 0) return false;
+    if (this.remaining() < 0) return false;
+    if (this.remaining() > 0) {
+      // Abono across several methods: only direct methods, never wallet.
+      if (!this.partialAllowed() || this.legsTotal() <= 0) return false;
+      if (legs.some((l) => l.methodType === PaymentMethodType.WALLET)) return false;
+    }
     if (legs.filter((l) => l.methodType === PaymentMethodType.CASH).length > 1) return false;
     if (!this.multiWalletSufficient()) return false;
     return legs.every((leg) => this.isLegValid(leg));
@@ -885,7 +977,16 @@ export class PaymentCollectorComponent implements OnInit {
       return this.wompiSlice() != null;
     }
 
-    if (type === PaymentMethodType.CASH) {
+    if (this.amountEditable()) {
+      // `pos-flat`: one amount input for every direct method. Below the total
+      // it is an abono (only when the parent allows it); above it only cash
+      // (change). Transfer still needs its destination account (below).
+      const typed = this.toCents(this.cashReceived() || 0);
+      const total = this.toCents(this.effectiveTotal());
+      if (typed <= 0) return false;
+      if (typed < total && !this.partialAllowed()) return false;
+      if (typed > total && type !== PaymentMethodType.CASH) return false;
+    } else if (type === PaymentMethodType.CASH) {
       return (this.cashReceived() || 0) >= this.effectiveTotal();
     }
 
@@ -903,7 +1004,7 @@ export class PaymentCollectorComponent implements OnInit {
       if (this.selectedBankAccountKey() == null) return false;
     }
 
-    if (this.needsReference()) {
+    if (this.referenceRequired()) {
       return this.referenceValue().trim().length >= 1;
     }
 
@@ -944,7 +1045,7 @@ export class PaymentCollectorComponent implements OnInit {
     effect(() => {
       const total = this.effectiveTotal();
       untracked(() => {
-        if (this.selectedMethod()?.type !== PaymentMethodType.CASH) return;
+        if (this.selectedMethod()?.type !== PaymentMethodType.CASH && !this.amountEditable()) return;
         if (this.manuallyEditedCash()) return;
         if ((this.cashReceivedControl.value ?? 0) !== total) {
           this.setCashProgrammatic(total);
@@ -1209,7 +1310,9 @@ export class PaymentCollectorComponent implements OnInit {
     this.selectedMethod.set(method);
     this.methodSelected.emit(method);
 
-    if (method.type === PaymentMethodType.CASH) {
+    if (method.type === PaymentMethodType.CASH || (this.isPosFlat() && this.isAmountEditableMethod(method))) {
+      // `pos-flat`: the single amount input is prefilled with the total for
+      // every direct method; the cashier lowers it deliberately (abono).
       this.setCashProgrammatic(this.effectiveTotal());
     } else {
       this.setCashProgrammatic(0);
@@ -1248,12 +1351,12 @@ export class PaymentCollectorComponent implements OnInit {
   }
 
   /** Append a leg pre-filled with the remaining balance (no-op at the cap). */
-  addLeg(): void {
+  addLeg(preferred?: PaymentMethod): void {
     if (!this.multiEnabled()) return;
     if (this.legsForm.length >= this.maxMultiLegs) return;
     const options = this.directMethods();
     if (options.length === 0) return;
-    const method = options[0];
+    const method = preferred ?? options[0];
     const rowId = this.methodRowId(method);
     if (rowId == null) return;
     const amount = Math.max(0, this.remaining());
@@ -1274,6 +1377,37 @@ export class PaymentCollectorComponent implements OnInit {
         amountReceived: method.type === PaymentMethodType.CASH ? amount : null,
       }),
     );
+  }
+
+  /** Index of the leg that uses `method` (catalog row id), or -1. */
+  legIndexForMethod(method: PaymentMethod): number {
+    const rowId = this.methodRowId(method);
+    if (rowId == null) return -1;
+    return this.legs().findIndex((l) => l.storePaymentMethodId === rowId);
+  }
+
+  /** `pos-flat` multi: a method can be a leg (direct methods with a row id). */
+  isLegCapable(method: PaymentMethod): boolean {
+    if (this.methodRowId(method) == null) return false;
+    return (
+      this.legIndexForMethod(method) >= 0 ||
+      this.directMethods().some((m) => this.methodRowId(m) === this.methodRowId(method))
+    );
+  }
+
+  /**
+   * `pos-flat` multi: tapping a method adds its leg (prefilled with the
+   * remaining amount) or removes it. The last remaining leg stays (switch to
+   * "Pago único" instead); the cap is {@link maxMultiLegs}.
+   */
+  toggleLegMethod(method: PaymentMethod): void {
+    if (!this.multiEnabled()) return;
+    const idx = this.legIndexForMethod(method);
+    if (idx >= 0) {
+      this.removeLeg(idx);
+      return;
+    }
+    this.addLeg(method);
   }
 
   /** Drop leg `index`. The last leg cannot be removed (toggle multi off). */
@@ -1511,6 +1645,53 @@ export class PaymentCollectorComponent implements OnInit {
     return parts.length ? parts.join(' · ') : 'Cuenta bancaria';
   }
 
+  /** Short label for narrow widths (never truncated with an ellipsis). */
+  shortLabel(method: PaymentMethod): string {
+    switch (method.type) {
+      case PaymentMethodType.BANK_TRANSFER:
+        return 'Transf.';
+      case PaymentMethodType.CARD:
+        return 'Datáfono';
+      case PaymentMethodType.CASH_ON_DELIVERY:
+        return 'Contra ent.';
+      case PaymentMethodType.WOMPI:
+        return 'Wompi';
+      default:
+        return method.name;
+    }
+  }
+
+  /** `pos-flat`: the Propina chip toggles its panel (or the suggested tip). */
+  readonly tipPanelOpen = signal<boolean>(false);
+  toggleTipChip(): void {
+    if (this.tipPolicy()?.suggested && !this.showManualTip()) {
+      this.onSuggestedTipToggle(!this.suggestedTipAccepted());
+      return;
+    }
+    const open = !this.tipPanelOpen();
+    this.tipPanelOpen.set(open);
+    if (open) this.tipExpanded.set(true);
+  }
+
+  /** `pos-flat`: pick the method in single mode, toggle its leg in multi. */
+  onFlatMethodTap(method: PaymentMethod): void {
+    if (this.multiEnabled()) {
+      if (this.isLegCapable(method)) this.toggleLegMethod(method);
+      return;
+    }
+    this.selectMethod(method, { advance: false });
+  }
+
+  /** A method card is "on" in `pos-flat` (selected, or has a leg in multi). */
+  isFlatMethodOn(method: PaymentMethod): boolean {
+    return this.multiEnabled() ? this.legIndexForMethod(method) >= 0 : this.isSelected(method);
+  }
+
+  /** Multi mode: methods that cannot be a leg (Wompi, contra entrega…) are disabled. */
+  isFlatMethodDisabled(method: PaymentMethod): boolean {
+    return this.multiEnabled() && !this.isLegCapable(method);
+  }
+
   iconFor(method: PaymentMethod): IconName {
     return (method.icon as IconName) || (resolvePaymentIcon(String(method.type)) as IconName);
   }
@@ -1683,7 +1864,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (leg.methodType === PaymentMethodType.BANK_TRANSFER && leg.bankAccountId == null) {
       return false;
     }
-    if (this.legNeedsReference(leg) && !leg.reference?.trim()) return false;
+    if (this.legNeedsReference(leg) && !this.referenceOptional() && !leg.reference?.trim()) return false;
     return true;
   }
 
@@ -1824,7 +2005,7 @@ export class PaymentCollectorComponent implements OnInit {
       }
     }
 
-    if (this.needsReference() && this.referenceValue().trim().length < 1) {
+    if (this.referenceRequired() && this.referenceValue().trim().length < 1) {
       return { section: 'reference', message: 'Ingresa la referencia del pago' };
     }
 
@@ -1977,6 +2158,7 @@ export class PaymentCollectorComponent implements OnInit {
     // 5a2 — multi-tender contado.
     if (this.multiEnabled() && this.legs().length > 0) {
       const legs = this.legs();
+      if (this.isPartialPayment()) return this.buildPartialSubmit(legs, base, customerId);
       if (legs.length === 1) {
         // Un tramo: payload clásico, sin `legs` (valor por valor idéntico al
         // que emitiría la rama single para el mismo método).
@@ -2004,6 +2186,25 @@ export class PaymentCollectorComponent implements OnInit {
     }
 
     const method = this.selectedMethod()!;
+    if (this.isPartialPayment() && this.amountEditable()) {
+      const paid = this.paidAmount();
+      const leg: PaymentLeg = {
+        storePaymentMethodId: Number(method.id) || 0,
+        methodType: String(method.type),
+        amount: paid,
+        method: { label: method.name },
+      };
+      if (method.type === PaymentMethodType.CASH) {
+        leg.amountReceived = paid;
+        leg.change = 0;
+      }
+      const ref = this.referenceValue().trim();
+      if (this.needsReference() && ref) leg.reference = ref;
+      if (method.type === PaymentMethodType.BANK_TRANSFER) {
+        leg.bankAccountId = this.selectedBankAccountId() ?? undefined;
+      }
+      return this.buildPartialSubmit([leg], base, customerId);
+    }
     const manual = this.isManual(method);
     const out: PaymentSubmit = {
       storePaymentMethodId: manual ? null : Number(method.id) || null,
@@ -2019,7 +2220,11 @@ export class PaymentCollectorComponent implements OnInit {
       out.amountReceived = this.cashReceived() || 0;
       out.change = this.change();
     }
-    if (this.needsReference()) out.reference = this.referenceValue().trim();
+    if (this.needsReference()) {
+      const ref = this.referenceValue().trim();
+      // POS: the reference is optional, so an empty one is simply not sent.
+      if (ref || !this.referenceOptional()) out.reference = ref;
+    }
     // QUI-728 — cuenta bancaria de destino (bank_transfer). El padre lo traduce
     // a `CreatePosPaymentDto.bank_account_id` / `CreatePaymentDto.bank_account_id`.
     if (method.type === PaymentMethodType.BANK_TRANSFER) {
@@ -2033,6 +2238,32 @@ export class PaymentCollectorComponent implements OnInit {
     }
     if (this.selectedInstallmentId() != null) out.installmentId = this.selectedInstallmentId()!;
 
+    return out;
+  }
+
+  /**
+   * Abono: the submit carries `partial: true`, the amount collected now
+   * (`paidAmount`) and the legs that add up to it, so the parent can send
+   * `is_partial_payment` with `payments[]` for a contado sale.
+   */
+  private buildPartialSubmit(
+    legs: PaymentLeg[],
+    base: number,
+    customerId: number | string | null,
+  ): PaymentSubmit {
+    const first = legs[0];
+    const out: PaymentSubmit = {
+      storePaymentMethodId: first.storePaymentMethodId,
+      methodType: first.methodType,
+      amount: base,
+      mode: 'contado',
+      customerId,
+      method: this.legMethodById(first.storePaymentMethodId) ?? this.syntheticLegMethod(first),
+      legs,
+      partial: true,
+      paidAmount: legs.reduce((sum, l) => sum + (Number(l.amount) || 0), 0),
+    };
+    this.applyTip(out);
     return out;
   }
 
@@ -2060,7 +2291,9 @@ export class PaymentCollectorComponent implements OnInit {
       out.amountReceived = leg.amountReceived ?? 0;
       out.change = leg.change ?? 0;
     }
-    if (this.legNeedsReference(leg)) out.reference = leg.reference ?? '';
+    if (this.legNeedsReference(leg)) {
+      if (leg.reference || !this.referenceOptional()) out.reference = leg.reference ?? '';
+    }
     if (leg.methodType === PaymentMethodType.BANK_TRANSFER) {
       out.bankAccountId = leg.bankAccountId ?? undefined;
     }

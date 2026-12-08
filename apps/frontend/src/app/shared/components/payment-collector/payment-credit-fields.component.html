@@ -137,11 +137,19 @@
       <label>Número de cuotas</label>
       <input
         type="number"
+        inputmode="numeric"
         min="1"
+        [attr.max]="maxInstallments"
+        step="1"
         class="credit-input"
-        [value]="numInstallments()"
+        [class.error]="numInstallmentsError()"
+        aria-label="Número de cuotas"
+        [value]="numInstallments() || ''"
         (input)="onNumInstallments($any($event.target).value)"
       />
+      @if (numInstallmentsError(); as err) {
+        <span class="credit-field-error" role="alert">{{ err }}</span>
+      }
     </div>
 
     <!-- Frequency -->

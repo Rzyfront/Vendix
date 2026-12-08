@@ -87,6 +87,15 @@ export class PaymentCreditFieldsComponent implements OnInit {
    */
   readonly creditType = signal<'installments' | 'free'>('installments');
   readonly numInstallments = signal<number>(3);
+  /** Backend cap (`PosInstallmentTermsDto.num_installments` `@Max(60)`). */
+  readonly maxInstallments = 60;
+  /** Inline validation of the typed installment count (null = valid). */
+  readonly numInstallmentsError = computed<string | null>(() => {
+    const n = this.numInstallments();
+    if (!Number.isInteger(n) || n < 1) return 'Ingresa un número entero de cuotas, mínimo 1';
+    if (n > this.maxInstallments) return `El máximo es ${this.maxInstallments} cuotas`;
+    return null;
+  });
   readonly frequency = signal<Frequency>('monthly');
   readonly firstDate = signal<string>(this.defaultFirstDate());
   readonly interestRate = signal<number>(0);
@@ -183,7 +192,7 @@ export class PaymentCreditFieldsComponent implements OnInit {
   readonly installmentsPreview = computed<InstallmentPreview[]>(() => {
     const total = this.remainingToFinance();
     const n = this.numInstallments();
-    if (n <= 0 || total <= 0) return [];
+    if (this.numInstallmentsError() || total <= 0) return [];
 
     const freqDays: Record<Frequency, number> = { weekly: 7, biweekly: 14, monthly: 30 };
     const periodsPerYear: Record<Frequency, number> = { weekly: 52, biweekly: 26, monthly: 12 };
@@ -253,7 +262,7 @@ export class PaymentCreditFieldsComponent implements OnInit {
     }
 
     const n = this.numInstallments();
-    if (!n || n <= 0) return null;
+    if (this.numInstallmentsError()) return null;
     return {
       type: 'installments',
       numInstallments: n,
@@ -290,8 +299,10 @@ export class PaymentCreditFieldsComponent implements OnInit {
   }
 
   onNumInstallments(value: string): void {
-    const n = Math.max(1, Math.floor(Number(value) || 0));
-    this.numInstallments.set(n);
+    // Keep what the cashier typed (no silent clamping): the inline message
+    // names the problem and the terms stay null until the count is valid.
+    const raw = String(value ?? '').trim();
+    this.numInstallments.set(raw === '' ? 0 : Number(raw));
   }
 
   onInterestRate(value: string): void {

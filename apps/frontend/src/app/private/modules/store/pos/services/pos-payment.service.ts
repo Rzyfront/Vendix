@@ -650,8 +650,14 @@ export class PosPaymentService {
     const multiPayments = (
       paymentRequest as { payments?: PosPaymentLeg[] }
     ).payments;
+    // Abono (`is_partial_payment`): contado below the total. `payments[]` then
+    // carries the legs that add up to what is collected now, even with one leg.
+    const isPartialPayment =
+      (paymentRequest as { is_partial_payment?: boolean }).is_partial_payment === true &&
+      Array.isArray(multiPayments) &&
+      multiPayments.length >= 1;
     const hasMultiPayments =
-      Array.isArray(multiPayments) && multiPayments.length >= 2;
+      Array.isArray(multiPayments) && (multiPayments.length >= 2 || isPartialPayment);
     const sale_data: any = {
       store_id: this.getStoreId(),
       ...(usePosOrderTransaction && cartState.linkedOrderId != null
@@ -689,7 +695,10 @@ export class PosPaymentService {
       collect_net_of_withholding: true,
       // QUI-1160: a $0 sale with nothing of value sends no method at all.
       ...(hasMultiPayments
-        ? { payments: multiPayments }
+        ? {
+            payments: multiPayments,
+            ...(isPartialPayment ? { is_partial_payment: true } : {}),
+          }
         : paymentRequest.noCharge === true
         ? {}
         : {

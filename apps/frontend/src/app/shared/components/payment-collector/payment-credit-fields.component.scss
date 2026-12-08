@@ -85,19 +85,20 @@
 
 .credit-methods {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
   margin-top: 8px;
 }
 
 .credit-method-btn {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  flex: 1 1 auto;
+  gap: 4px;
+  flex: 1 1 0;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 8px 4px;
   border: 2px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-surface);
@@ -110,8 +111,11 @@
 
 .credit-method-btn span {
   min-width: 0;
-  overflow-wrap: break-word;
+  white-space: nowrap;
   text-align: center;
+}
+.credit-input.error {
+  border-color: var(--color-error);
 }
 
 .credit-method-btn app-icon {
