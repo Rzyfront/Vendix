@@ -430,7 +430,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   });
 
   /** Primary color of the store: the gallery bases and the designer blocks take it. */
-  private readonly brandColor = computed(
+  protected readonly brandColor = computed(
     () => (this.settingsFacade.branding()?.['primary_color'] as string | undefined) ?? null,
   );
 
