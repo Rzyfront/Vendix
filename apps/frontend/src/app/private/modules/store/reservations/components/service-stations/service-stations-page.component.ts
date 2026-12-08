@@ -1,16 +1,18 @@
-import { CommonModule, DecimalPipe } from '@angular/common';
+import { CommonModule } from '@angular/common';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
+import { Actions } from '@ngrx/effects';
 import { debounceTime, distinctUntilChanged, firstValueFrom, interval, Subject } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import {
   BadgeComponent,
   ButtonComponent,
   CardComponent,
+  EmptyStateComponent,
   ConfirmationModalComponent,
   CustomerSelectComponent,
   CustomerSelectOption,
@@ -47,6 +49,7 @@ import {
   StationType,
 } from './service-stations.service';
 import { SessionIntakeFormComponent } from './session-intake-form/session-intake-form.component';
+import { LIVE_EVENT_DEBOUNCE_MS, serviceSessionProgress$ } from './service-session-progress.util';
 import {
   buildIntakeEntries,
   flattenIntakeSections,
@@ -134,6 +137,8 @@ export interface ServiceSessionRow {
   order?: {
     id: number;
     order_number: string;
+    /** D9: `cancelled` when the account was cancelled from Órdenes and the deposit is still to decide. */
+    state?: string;
     grand_total: number;
     subtotal_amount: number;
     tax_amount?: number;
@@ -298,7 +303,6 @@ export type StatusFilterId = 'all' | 'occupied' | 'free' | 'paused';
   standalone: true,
   imports: [
     CommonModule,
-    DecimalPipe,
     CurrencyPipe,
     FormsModule,
     StickyHeaderComponent,
@@ -309,6 +313,7 @@ export type StatusFilterId = 'all' | 'occupied' | 'free' | 'paused';
     ConfirmationModalComponent,
     IconComponent,
     BadgeComponent,
+    EmptyStateComponent,
     ModalComponent,
     InputComponent,
     SelectorComponent,
@@ -505,6 +510,7 @@ export class ServiceStationsPageComponent implements OnInit {
   readonly checkinIntakeLoading = signal(false);
   readonly checkinIntakeValues = signal<Record<number, unknown>>({});
   private readonly destroyRef = inject(DestroyRef);
+  private readonly actions = inject(Actions);
 
   /** Prellenado del alta de cliente con lo ya digitado en el check-in. */
   readonly checkinCustomerInitialValues = computed(() => {
@@ -927,6 +933,10 @@ export class ServiceStationsPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadData();
+    // D9: an attention cancelled from Órdenes (or changed elsewhere) frees or updates its card live.
+    serviceSessionProgress$(this.actions)
+      .pipe(debounceTime(LIVE_EVENT_DEBOUNCE_MS), takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.loadActiveSessions());
     this.initCheckinProductSearch();
     interval(1000)
       .pipe(takeUntilDestroyed(this.destroyRef))

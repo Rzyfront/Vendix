@@ -929,6 +929,8 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
     // (`tx.order_items.updateMany`, `orderHistoryService.record(tx, ...)`)
     // siguen viendo `prismaMock` — igual que afirma este test más abajo.
     prismaMock.$transaction = jest.fn((cb: any) => cb(prismaMock));
+    // QUI-1192 r8: the delivery takes the order lifecycle lock (order row + payments).
+    prismaMock.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'processing' }]);
     const orderStockCommit = {
       commitOrderLines: jest.fn().mockResolvedValue(undefined),
     };

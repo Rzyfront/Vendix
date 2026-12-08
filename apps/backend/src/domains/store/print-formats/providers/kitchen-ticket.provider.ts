@@ -73,6 +73,10 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
             delivery_type: true,
             customer_alias: true,
             users: { select: { first_name: true, last_name: true } },
+            // QUI-1192: same origin label as the KDS card for a station attention.
+            service_session: {
+              select: { station: { select: { name: true } } },
+            },
           },
         },
       },
@@ -126,9 +130,11 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
 
     const order: any = ticket.order;
     const deliveryType: string | undefined = order?.delivery_type;
+    // QUI-1192: a station attention is served in place like a table.
+    const stationName: string = order?.service_session?.station?.name || '';
     const hasTable = ticket.table_id != null || !!table;
     // `isTableTicket` de la tarjeta virtual.
-    const isTableTicket = hasTable || deliveryType === 'dine_in';
+    const isTableTicket = hasTable || !!stationName || deliveryType === 'dine_in';
 
     const customerName =
       (order?.customer_alias || '').trim() ||
@@ -137,6 +143,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     let serviceTypeLabel = '';
     if (deliveryType === 'home_delivery') serviceTypeLabel = 'Domicilio';
     else if (tableName) serviceTypeLabel = tableName;
+    else if (stationName) serviceTypeLabel = `Estación ${stationName}`;
     else if (
       !hasTable &&
       (deliveryType === 'pickup' || deliveryType === 'direct_delivery')
