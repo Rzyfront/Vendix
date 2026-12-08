@@ -1256,7 +1256,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         storeId: STORE,
         action: 'CUSTOM',
         resource: 'notification_flow_whatsapp_test',
-        newValues: { flow_key: WA_FLOW.key, template_id: 30, to: '+57 300 123 4567', sent: true },
+        newValues: { flow_key: WA_FLOW.key, template_id: 30, to: '***4567', sent: true },
       });
     });
 

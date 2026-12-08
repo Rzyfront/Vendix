@@ -847,13 +847,14 @@ export class NotificationFlowsService {
         test: true,
       });
       // The number is whatever the profile says: the audit log keeps who sent
-      // a test to which number, billed to the store (S8.7). Never throws.
+      // a test, billed to the store (S8.7), with the number masked as the
+      // screen shows it (personal data). Never throws.
       await this.audit.log({
         userId: user_id,
         storeId: store_id,
         action: AuditAction.CUSTOM,
         resource: 'notification_flow_whatsapp_test',
-        newValues: { flow_key: flow.key, template_id: plan.template_id, to: phone, sent: sent.sent },
+        newValues: { flow_key: flow.key, template_id: plan.template_id, to: maskPhone(phone), sent: sent.sent },
       });
       return this.testResult(sent, maskPhone(phone));
     }
