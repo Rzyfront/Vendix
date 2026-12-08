@@ -182,8 +182,8 @@ export class NotificationsService {
 
   /**
    * Create a notification and deliver it to ONE user (not the whole store).
-   * Uses `booking_check_in` enum + `data.kind = 'provider_turn'` to flag the
-   * provider-turn alert so the frontend can apply a distinctive sound + route.
+   * The provider-turn alert reaches here as `booking_attending` (flow
+   * `booking_provider_turn`) so the frontend can apply its own sound + route.
    *
    * Delegates to `NotificationDispatcher` (odd/tasks/recordatorios-notificaciones.md
    * §3.1a), so every targeted notice now honours the user's preferences: the
