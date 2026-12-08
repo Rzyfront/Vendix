@@ -402,6 +402,15 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(detector.recordPrintDuration).not.toHaveBeenCalled();
     });
 
+    it('does not feed the reading when the caller asks for detectDialog: false (editor prints, r3 H1)', async () => {
+      spyOn(detector, 'recordPrintDuration');
+
+      await service.printGatewayHtml(rollHtml, 1, { detectDialog: false });
+
+      expect(view.print).toHaveBeenCalledTimes(1);
+      expect(detector.recordPrintDuration).not.toHaveBeenCalled();
+    });
+
     it('does not read sheet documents, whose layout can block print() without a dialog', async () => {
       spyOn(detector, 'recordPrintDuration');
 

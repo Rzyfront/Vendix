@@ -693,9 +693,21 @@ export class DocumentPrintService {
   /**
    * Imprime directamente un HTML completo compilado por el Print Gateway (ej: preview o render directo)
    */
-  async printGatewayHtml(documentHtml: string, copies = 1): Promise<void> {
+  async printGatewayHtml(
+    documentHtml: string,
+    copies = 1,
+    options: { detectDialog?: boolean } = {},
+  ): Promise<void> {
     const normalizedCopies = this.normalizeGatewayCopies(copies);
-    await this.sendToPrinter(this.prepareGatewayHtml(documentHtml, normalizedCopies));
+    const prepared = this.prepareGatewayHtml(documentHtml, normalizedCopies);
+    // `detectDialog: false` (QUI-1199 r3 H1): a print launched from the template
+    // editor (test print, «Guardar como PDF») is not a cashier's reading of how
+    // this device prints, so it must not feed `printDialogDetector`.
+    if (options.detectDialog === false) {
+      await this.sendToPrinter(prepared, { detectDialog: false });
+      return;
+    }
+    await this.sendToPrinter(prepared);
   }
 
   /**
