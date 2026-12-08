@@ -37,7 +37,7 @@ const BACKOFF_MS = 5_000;
  * (emails that are not recorded, such as staff emails, also produce events).
  * 6 minutes covers the recorder's worst case: 200 captures waiting, 8 at a
  * time, 10 s each (about 4 min) (r5 H6). With the 60 s visibility timeout the
- * queue's DLQ needs maxReceiveCount >= 8 (runbook in the plan, S6.5).
+ * queue's DLQ needs maxReceiveCount >= 8 (deploy checklist, plan S6.2).
  */
 export const EARLY_EVENT_RETRY_WINDOW_MS = 6 * 60_000;
 
