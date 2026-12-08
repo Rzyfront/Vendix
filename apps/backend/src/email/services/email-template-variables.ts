@@ -160,7 +160,7 @@ const VARIABLE_INDEX: ReadonlyMap<string, EmailTemplateVariable> = new Map(
  * `{{ key }}` or `{{ key | fallback }}`. Keys are lowercase snake_case
  * segments joined by dots; flat legacy keys (`{{customer_name}}`) also match.
  */
-const VARIABLE_PATTERN =
+export const VARIABLE_PATTERN =
   /\{\{\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\s*(?:\|([^{}]*))?\}\}/gi;
 
 export type EmailTemplateData = Record<string, unknown>;
