@@ -1,7 +1,7 @@
-import { Location } from '@angular/common';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
+import { Router } from '@angular/router';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import type { WaTemplateRow } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
@@ -51,7 +51,7 @@ describe('WhatsappTemplateDraftStore (QUI-1199 H14)', () => {
   let store: WhatsappTemplateDraftStore;
   let api: jasmine.SpyObj<WhatsappTemplatesService>;
   let toast: jasmine.SpyObj<ToastService>;
-  let replaceState: jasmine.Spy;
+  let navigate: jasmine.Spy;
   let permissions: string[];
 
   function setup(): void {
@@ -83,7 +83,7 @@ describe('WhatsappTemplateDraftStore (QUI-1199 H14)', () => {
         },
       ],
     });
-    replaceState = spyOn(TestBed.inject(Location), 'replaceState');
+    navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
     store = TestBed.inject(WhatsappTemplateDraftStore);
   }
 
@@ -135,7 +135,7 @@ describe('WhatsappTemplateDraftStore (QUI-1199 H14)', () => {
     expect(api.create).toHaveBeenCalledTimes(1);
     expect(api.update).not.toHaveBeenCalled();
     expect(api.submit).not.toHaveBeenCalled();
-    expect(replaceState).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9');
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9', { replaceUrl: true });
     expect(store.routeId).toBe('9');
     expect(toast.success).toHaveBeenCalledWith('Plantilla guardada como borrador.');
   });

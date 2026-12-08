@@ -1,4 +1,3 @@
-import { Location } from '@angular/common';
 import { Component, afterNextRender, forwardRef, input, output } from '@angular/core';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
@@ -124,7 +123,6 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   let permissions: string[];
   let vexEnabled: boolean;
   let requireFeature: jasmine.Spy;
-  let location: jasmine.SpyObj<Location>;
   let branding: Record<string, unknown> | null;
 
   // Protected members are read through this view, as the old editor spec did.
@@ -175,7 +173,6 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     dialog.confirm.and.resolveTo(true);
-    location = jasmine.createSpyObj<Location>('Location', ['replaceState']);
     requireFeature = jasmine.createSpy('requireFeature').and.returnValue(true);
     validate = jasmine.createSpy('validate').and.returnValue(of({ valid: true, issues: [] }));
 
@@ -197,7 +194,6 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
           provide: TemplateVariablesService,
           useValue: { validate, catalog: () => of({ channel: 'email', groups: [] }) },
         },
-        { provide: Location, useValue: location },
         { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled, branding: () => branding } },
         { provide: PlanPaywallService, useValue: { requireFeature } },
         {
@@ -462,8 +458,45 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(service.create).toHaveBeenCalledWith(
       jasmine.objectContaining({ name: 'Promo', preheader: '', design_json: { mjml: promo.mjml } }),
     );
-    expect(location.replaceState).toHaveBeenCalledWith('/admin/settings/templates/email/9');
-    expect(navigate).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/email/9', { replaceUrl: true });
+  });
+
+  it('H10 · la validacion lleva como baseline el contenido guardado que abrio el editor', async () => {
+    await setup({ id: '5' });
+    page().onSubject('Hola {{customer.apodo}}');
+    await afterDebounce();
+    const request = validate.calls.mostRecent().args[0];
+    expect(request.texts[0]).toEqual({ field: 'subject', text: 'Hola {{customer.apodo}}' });
+    expect(request.baseline).toEqual({
+      texts: [
+        { field: 'subject', text: 'Hola' },
+        { field: 'preheader', text: 'Solo hoy' },
+        { field: 'body_html', text: '<html><body><p>Hola</p></body></html>' },
+      ],
+    });
+  });
+
+  it('H10 · una plantilla nueva no tiene baseline', async () => {
+    await setup({ id: 'new' });
+    page().onName('Promo');
+    page().onSubject('Hola');
+    await afterDebounce();
+    const request = validate.calls.mostRecent()?.args[0];
+    expect(request?.baseline).toBeUndefined();
+  });
+
+  it('H19 · /email/new sin permiso de gestionar muestra el mismo aviso que WhatsApp y no abre la galería', async () => {
+    permissions = ['store:templates:read'];
+    await setup({ id: 'new' });
+    expect(service.get).not.toHaveBeenCalled();
+    expect(page().error()).toBe('No tienes permiso para crear plantillas de correo.');
+    expect(page().galleryOpen()).toBeFalse();
+  });
+
+  it('H18 · la ruta new es la ruta :id: abre la galeria como una plantilla nueva', async () => {
+    await setup({ id: 'new' });
+    expect(service.get).not.toHaveBeenCalled();
+    expect(page().galleryOpen()).toBeTrue();
   });
 
   it('H23 (D100): el primer guardado pone la URL con el id sin recrear el diseñador ni la conversación con Vex', async () => {
@@ -484,7 +517,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     await settle();
 
     expect(page().templateId()).toBe(9);
-    expect(location.replaceState).toHaveBeenCalledWith('/admin/settings/templates/email/9');
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/email/9', { replaceUrl: true });
     expect(FakeDesignerComponent.last).toBe(designer);
     expect(root().querySelector('app-vex-design-chat-panel')).toBe(vexPanel);
     expect(page().vexKind()).toBe('new');

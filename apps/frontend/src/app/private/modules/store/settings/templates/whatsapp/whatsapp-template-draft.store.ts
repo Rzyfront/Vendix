@@ -1,4 +1,4 @@
-import { Location } from '@angular/common';
+import { Router } from '@angular/router';
 import { ApplicationRef, Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -74,7 +74,7 @@ export type Busy = 'save' | 'submit' | null;
 export class WhatsappTemplateDraftStore {
   private readonly api = inject(WhatsappTemplatesService);
   private readonly toast = inject(ToastService);
-  private readonly location = inject(Location);
+  private readonly router = inject(Router);
   private readonly appRef = inject(ApplicationRef);
 
   /** Meta's body variable limit, the same one the API enforces (QUI-1199 · E-W4). */
@@ -267,10 +267,19 @@ export class WhatsappTemplateDraftStore {
   readonly issues = computed(() => [...validateWaTemplate(this.design()), ...this.offerIssues()]);
 
   /** Business data of each parameter against the single catalog (D11, S7). */
+  /** Bindings of the saved row the editor opened (H10); null for a new template. */
+  private readonly savedBindings = signal<WaTemplateBindings | null>(null);
+
   readonly validation = injectTemplateVariableValidation(() =>
     this.loading() || this.loadError() || this.readOnly()
       ? null
-      : { channel: 'whatsapp', bindings: waTemplateBindingFields(this.bindingsPayload()) },
+      : {
+          channel: 'whatsapp',
+          bindings: waTemplateBindingFields(this.bindingsPayload()),
+          baseline: this.savedBindings()
+            ? { bindings: waTemplateBindingFields(this.savedBindings()!) }
+            : undefined,
+        },
   );
 
   readonly fieldLabels = computed<Record<string, string>>(() =>
@@ -587,10 +596,13 @@ export class WhatsappTemplateDraftStore {
       : await firstValueFrom(this.api.create(payload));
     this.template.set(row);
     this.savedSnapshot.set(this.snapshot());
-    // The first save gives the new template its address without recreating the editor (D100).
+    this.savedBindings.set(this.bindingsPayload());
+    // `whatsapp/new` and `whatsapp/:id` are one route: the editor is reused (no
+    // recreation, the Vex conversation stays) while the URL, the title and the
+    // breadcrumb move to the saved template (D100, H18).
     if (!id) {
       this.routeId = String(row.id);
-      this.location.replaceState(templatesUrl('whatsapp', row.id));
+      void this.router.navigateByUrl(templatesUrl('whatsapp', row.id), { replaceUrl: true });
     }
     return row;
   }
@@ -663,6 +675,7 @@ export class WhatsappTemplateDraftStore {
   reset(row: WaTemplateRow | null): void {
     this.template.set(row);
     this.applyDesign(row?.design ?? null, normalizeWaTemplateBindings(row?.variable_bindings), row?.name, row?.language);
+    this.savedBindings.set(row ? this.bindingsPayload() : null);
     this.busy.set(null);
     this.saveError.set(null);
     this.serverIssues.set([]);

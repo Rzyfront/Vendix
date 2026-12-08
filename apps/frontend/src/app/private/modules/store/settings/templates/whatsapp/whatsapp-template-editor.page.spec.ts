@@ -1,4 +1,3 @@
-import { Location } from '@angular/common';
 import { Component, input, output } from '@angular/core';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
@@ -96,7 +95,6 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let validate: jasmine.Spy;
   let sample: jasmine.Spy;
-  let replaceState: jasmine.Spy;
   let navigate: jasmine.Spy;
   let requireFeature: jasmine.Spy;
   let params: BehaviorSubject<ParamMap>;
@@ -189,7 +187,6 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       .compileComponents();
 
     navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
-    replaceState = spyOn(TestBed.inject(Location), 'replaceState');
     fixture = TestBed.createComponent(WhatsappTemplateEditorPage);
     await settle();
     await settle();
@@ -315,6 +312,8 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
           { field: 'variable_bindings.body.0', token: 'customer.first_name' },
           { field: 'variable_bindings.body.1', token: 'customer.apodo' },
         ],
+        // H10: what the editor opened (the saved row) is the baseline.
+        baseline: { bindings: [{ field: 'variable_bindings.body.0', token: 'customer.first_name' }] },
       });
       expect(page().fieldError('variable_bindings.body.1')).toContain('customer.apodo no existe');
       expect(page().canSave()).toBeFalse();
@@ -358,9 +357,8 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
         design: jasmine.objectContaining({ name: 'aviso_pedido', body: { text: 'Hola {{1}}', examples: ['Laura'] } }),
         variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
       });
-      // D100: the address changes in place, the editor is not recreated.
-      expect(replaceState).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9');
-      expect(navigate).not.toHaveBeenCalled();
+      // D100/H18: the address is replaced (same route config, the editor is reused).
+      expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9', { replaceUrl: true });
       expect(toast.success).toHaveBeenCalledWith('Plantilla guardada como borrador.');
       params.next(convertToParamMap({ id: '9' }));
       await settle();
@@ -374,7 +372,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       expect(await page().saveDraft()).toBeTrue();
       expect(api.create).toHaveBeenCalledTimes(1);
       expect(api.update).toHaveBeenCalledWith(9, jasmine.anything());
-      expect(replaceState).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledTimes(1);
     });
 
     it('Guardar espera la revisión de variables en curso y no guarda si resulta inválida (H22)', async () => {
@@ -590,7 +588,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
         await page().onVexApply(proposal('Hola {{1}}, gracias.', ['customer.first_name'], 'promo_vex'));
         expect(api.create).toHaveBeenCalledTimes(1);
         expect(api.update).not.toHaveBeenCalled();
-        expect(replaceState).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9');
+        expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9', { replaceUrl: true });
         expect(page().dirty()).toBeFalse();
         expect(api.submit).not.toHaveBeenCalled();
       });

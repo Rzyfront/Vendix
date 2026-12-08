@@ -58,9 +58,9 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
 
     it('cada pestaña acepta el permiso del módulo o el viejo de su canal y hereda el panel de su entrada vieja (grupo y entrada)', () => {
       expect(TEMPLATES_TABS.map((tab) => [tab.id, tab.permissionAnyOf, tab.panelUiPath])).toEqual([
-        ['print', ['store:templates:read', 'store:settings:read'], [['settings_print_formats', 'settings_general', 'settings']]],
+        ['print', ['store:templates:read', 'store:settings:read', 'invoicing:read'], [['settings_print_formats', 'settings_general', 'settings']]],
         ['email', ['store:templates:read', 'store:email_templates:read'], [['marketing'], ['marketing_email_templates']]],
-        ['whatsapp', ['store:templates:read', 'store:social_sales:read'], [['customers'], ['customers_segments']]],
+        ['whatsapp', ['store:templates:read', 'store:social_sales:read', 'store:crm_campaigns:send'], [['customers'], ['customers_segments']]],
       ]);
     });
 
@@ -94,7 +94,7 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
     });
 
     it('P11 · el editor de WhatsApp es una página fuera del shell, con guard de pestaña y de cambios sin guardar', async () => {
-      for (const path of ['whatsapp/new', 'whatsapp/:id']) {
+      for (const path of ['whatsapp/:id']) {
         const route = TEMPLATES_ROUTES.find((candidate) => candidate.path === path)!;
         expect(route.component).withContext(path).toBeUndefined();
         expect(route.canActivateChild).withContext(path).toEqual([moduleTabPermissionGuard]);
@@ -104,7 +104,7 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
         expect(await (page.loadComponent as () => Promise<unknown>)()).withContext(path).toBe(WhatsappTemplateEditorPage);
       }
       const order = TEMPLATES_ROUTES.map((route) => route.path);
-      expect(order.indexOf('whatsapp/new')).toBeLessThan(order.indexOf(''));
+      expect(order).not.toContain('whatsapp/new');
       expect(order.indexOf('whatsapp/:id')).toBeLessThan(order.indexOf(''));
     });
 
@@ -124,17 +124,30 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       expect(order.indexOf('print/:formatType')).toBeLessThan(order.indexOf(''));
     });
 
+    it('H18 · el titulo de la ventana sigue al id: nueva antes del primer guardado, plantilla despues', () => {
+      for (const [path, whenNew, whenSaved] of [
+        ['email/:id', 'Nueva plantilla de correo - Vendix', 'Plantilla de correo - Vendix'],
+        ['whatsapp/:id', 'Nueva plantilla de WhatsApp - Vendix', 'Plantilla de WhatsApp - Vendix'],
+      ]) {
+        const route = TEMPLATES_ROUTES.find((candidate) => candidate.path === path)!;
+        const resolve = route.title as (snapshot: unknown) => string;
+        const snapshot = (id: string) => ({ paramMap: { get: () => id } });
+        expect(resolve(snapshot('new'))).withContext(path).toBe(whenNew);
+        expect(resolve(snapshot('12'))).withContext(path).toBe(whenSaved);
+      }
+    });
+
     it('el editor de correo vive fuera del shell (una sola cabecera), con su guard y aviso de cambios sin guardar', () => {
-      for (const path of ['email/new', 'email/:id']) {
+      for (const path of ['email/:id']) {
         const route = TEMPLATES_ROUTES.find((candidate) => candidate.path === path)!;
         expect(route.component).withContext(path).toBeUndefined();
         expect(route.canActivateChild).withContext(path).toEqual([moduleTabPermissionGuard]);
         expect(route.data?.['moduleTabs']).withContext(path).toBe(TEMPLATES_TABS);
         expect(route.children?.[0].canDeactivate?.length).withContext(path).toBe(1);
       }
-      // Literal `email/new` and `email/:id` must win over the shell route.
+      // `new` is the `:id` route (H18): one route config, so the first save reuses the editor.
       const order = TEMPLATES_ROUTES.map((route) => route.path);
-      expect(order.indexOf('email/new')).toBeLessThan(order.indexOf(''));
+      expect(order).not.toContain('email/new');
       expect(order.indexOf('email/:id')).toBeLessThan(order.indexOf(''));
     });
   });

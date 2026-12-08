@@ -1,4 +1,4 @@
-import { Routes } from '@angular/router';
+import { ResolveFn, Routes } from '@angular/router';
 import { ModuleTabsShellComponent } from '../../../../../shared/components/module-tabs-shell/module-tabs-shell.component';
 import { moduleTabPermissionGuard } from '../../../../../shared/components/module-tabs-shell/module-tab-permission.guard';
 import type { ModuleTab } from '../../../../../shared/components/module-tabs-shell/module-tab.model';
@@ -45,6 +45,17 @@ export const TEMPLATES_TABS: ModuleTab[] = [
   },
 ];
 
+/**
+ * `email/new` and `whatsapp/new` are the `:id` route with the id `new`, not a
+ * sibling route: the first save moves the URL to the new id with `replaceUrl`
+ * and Angular reuses the editor (same route config), so the designer and the
+ * Vex conversation survive while the title follows the id (H18, D100).
+ */
+const editorTitle =
+  (whenNew: string, whenSaved: string): ResolveFn<string> =>
+  (route) =>
+    route.paramMap.get('id') === 'new' ? whenNew : whenSaved;
+
 const loadEmailEditor = () =>
   import('./email/email-template-editor.page').then((c) => c.EmailTemplateEditorPage);
 
@@ -73,29 +84,15 @@ export const TEMPLATES_ROUTES: Routes = [
     children: [{ path: '', loadComponent: loadPrintEditor, canDeactivate: [unsavedChangesGuard] }],
   },
   {
-    path: 'email/new',
-    title: 'Nueva plantilla de correo - Vendix',
-    data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
-    canActivateChild: [moduleTabPermissionGuard],
-    children: [{ path: '', loadComponent: loadEmailEditor, canDeactivate: [unsavedChangesGuard] }],
-  },
-  {
     path: 'email/:id',
-    title: 'Plantilla de correo - Vendix',
+    title: editorTitle('Nueva plantilla de correo - Vendix', 'Plantilla de correo - Vendix'),
     data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
     canActivateChild: [moduleTabPermissionGuard],
     children: [{ path: '', loadComponent: loadEmailEditor, canDeactivate: [unsavedChangesGuard] }],
-  },
-  {
-    path: 'whatsapp/new',
-    title: 'Nueva plantilla de WhatsApp - Vendix',
-    data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
-    canActivateChild: [moduleTabPermissionGuard],
-    children: [{ path: '', loadComponent: loadWhatsappEditor, canDeactivate: [unsavedChangesGuard] }],
   },
   {
     path: 'whatsapp/:id',
-    title: 'Plantilla de WhatsApp - Vendix',
+    title: editorTitle('Nueva plantilla de WhatsApp - Vendix', 'Plantilla de WhatsApp - Vendix'),
     data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
     canActivateChild: [moduleTabPermissionGuard],
     children: [{ path: '', loadComponent: loadWhatsappEditor, canDeactivate: [unsavedChangesGuard] }],

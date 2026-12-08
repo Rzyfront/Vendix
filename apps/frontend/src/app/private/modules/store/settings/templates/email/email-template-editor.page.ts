@@ -10,7 +10,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { DOCUMENT, Location } from '@angular/common';
+import { DOCUMENT } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DomSanitizer } from '@angular/platform-browser';
@@ -481,7 +481,6 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   private readonly registry = inject(TemplateVariableTargetRegistry);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly paywall = inject(PlanPaywallService);
-  private readonly location = inject(Location);
 
   private readonly designer = viewChild(EmailDesignerComponent);
   private readonly previewBox = viewChild<ElementRef<HTMLElement>>('previewBox');
@@ -566,6 +565,9 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     ...(this.canUseVex() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
   ]);
 
+  /** Saved content the editor opened (H10): its already-legacy variables do not block saving. */
+  private readonly savedTexts = signal<{ field: string; text: string }[] | null>(null);
+
   protected readonly validation = injectTemplateVariableValidation(() =>
     this.loading() || this.error()
       ? null
@@ -576,6 +578,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
             { field: 'preheader', text: this.preheader() },
             { field: 'body_html', text: this.html() },
           ],
+          baseline: this.savedTexts() ? { texts: this.savedTexts()! } : undefined,
         },
   );
 
@@ -757,11 +760,21 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     // The id the editor already has (the first save writes it to the URL) is
     // not a navigation to follow: reloading would recreate the designer.
     this.route.paramMap.pipe(takeUntilDestroyed()).subscribe((params) => {
-      const id = params.get('id');
+      // `email/new` is the `:id` route with the id `new` (H18).
+      const raw = params.get('id');
+      const id = raw === 'new' ? null : raw;
       if (id !== null && id === this.routeId) return;
       this.routeId = id;
       void this.load();
     });
+  }
+
+  private textsOf(subject: string, preheader: string, bodyHtml: string): { field: string; text: string }[] {
+    return [
+      { field: 'subject', text: subject },
+      { field: 'preheader', text: preheader },
+      { field: 'body_html', text: bodyHtml },
+    ];
   }
 
   /** `unsavedChangesGuard`: leaving with unsaved changes asks first. */
@@ -775,6 +788,13 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     this.error.set(null);
     if (id === null) {
       this.vexKind.set(emailTemplateDesignKind(null));
+      this.savedTexts.set(null);
+      if (!this.canManage()) {
+        // Same control and message as the WhatsApp editor (H19).
+        this.error.set('No tienes permiso para crear plantillas de correo.');
+        this.loading.set(false);
+        return;
+      }
       this.galleryOpen.set(true);
       this.loading.set(false);
       return;
@@ -792,6 +812,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.subject.set(data.subject);
       this.preheader.set(data.preheader ?? '');
       this.html.set(data.body_html);
+      this.savedTexts.set(this.textsOf(data.subject, data.preheader ?? '', data.body_html));
       this.isActive.set(data.is_active);
       const mjml = data.design_json?.mjml;
       this.hasDesign.set(!!mjml);
@@ -980,8 +1001,12 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
         // designer and the Vex conversation stay as they are (D100).
         this.templateId.set(response.data.id);
         this.routeId = String(response.data.id);
-        this.location.replaceState(templatesUrl('email', response.data.id));
+        // `email/new` and `email/:id` are one route: the editor is reused, so the
+        // designer and the Vex conversation stay while the URL, the title and the
+        // breadcrumb move to the saved template (D100, H18).
+        void this.router.navigateByUrl(templatesUrl('email', response.data.id), { replaceUrl: true });
       }
+      this.savedTexts.set(this.textsOf(payload.subject, payload.preheader ?? '', payload.body_html));
       return true;
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
