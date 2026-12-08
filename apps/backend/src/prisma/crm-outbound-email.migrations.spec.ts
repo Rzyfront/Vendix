@@ -239,3 +239,17 @@ describe('QUI-1198 r2 H1 · migración del remitente verificado de las respuesta
     expect(guard).toContain("'crm_messages.sender_verified'");
   });
 });
+
+describe('QUI-1198 r2 H6 · índice de users.email', () => {
+  const schema = readFileSync(join(PRISMA_DIR, 'schema.prisma'), 'utf8');
+  const DIR = '20270304090310_users_email_index';
+  const sql = sqlOf(DIR);
+
+  it('una sola sentencia CONCURRENTLY e idempotente, con DATA IMPACT, y declarada en schema.prisma', () => {
+    expect(sql).toMatch(/-- DATA IMPACT:/);
+    expect(statementsOf(sql)).toEqual([
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "users_email_idx" ON "users"("email");',
+    ]);
+    expect(modelBlock(schema, 'users')).toMatch(/\n\s+@@index\(\[email\]\)\n/);
+  });
+});

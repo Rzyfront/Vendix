@@ -110,13 +110,15 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     expect(Object.keys(arg.update)).toEqual(['last_message_at']);
   });
 
-  it('resolves the customer among THIS store customers only', async () => {
+  it('resolves the customer among THIS store customers only, by the exact normalized address (indexed, r2 H6)', async () => {
     const prisma = prismaMock();
     prisma.users.findFirst.mockResolvedValue({ id: 99 });
     const { recorder } = build(prisma);
     await recorder.capture(snapshot(), SENT);
     expect(prisma.users.findFirst.mock.calls[0][0].where).toEqual({
-      email: { equals: 'cliente@x.co', mode: 'insensitive' },
+      // `users.email` is stored lower-cased: equality uses users_email_idx, and
+      // `_` / `%` can never act as ILIKE wildcards.
+      email: 'cliente@x.co',
       store_users: { some: { store_id: 7 } },
       user_roles: { some: { roles: { name: 'customer' } } },
     });

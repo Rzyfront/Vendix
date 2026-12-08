@@ -100,7 +100,7 @@ function setup(mail: Partial<{ sender: string; subject: string; text: string; th
     store_users: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     users: {
       findFirst: jest.fn(async ({ where }: Row) =>
-        where.email.equals === 'nuevo-cliente@correo.co' && where.store_users.some.store_id === STORE_A ? { id: 55 } : null,
+        where.email === 'nuevo-cliente@correo.co' && where.store_users.some.store_id === STORE_A ? { id: 55 } : null,
       ),
     },
     crm_message_attachments: {

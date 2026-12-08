@@ -347,6 +347,8 @@ model users {
   @@index([state])
   @@index([document_number])
   @@index([requires_terms_update])
+  /// QUI-1198 r2 H6: cliente de la tienda por su correo (ya normalizado a minúsculas).
+  @@index([email])
   // Pedidos programados
   order_fulfillment_schedules_created order_fulfillment_schedules[] @relation("order_fulfillment_schedules_created_by")
   order_fulfillment_changes_made      order_fulfillment_changes[]   @relation("order_fulfillment_changes_changed_by")

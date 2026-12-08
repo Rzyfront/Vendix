@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { normalizeEmail } from '../../common/utils/email.util';
 
 /**
  * QUI-1198: finds or creates the email conversation of an address for an
@@ -63,9 +64,14 @@ export async function resolveOutboundEmailConversation(
 }
 
 /**
- * Customer of the store whose account email is `address` (case-insensitive),
- * or `null`. Only users with the `customer` role and a membership in that
- * store: staff and other stores' customers never match.
+ * Customer of the store whose account email is `address`, or `null`. Only
+ * users with the `customer` role and a membership in that store: staff and
+ * other stores' customers never match.
+ *
+ * r2 H6: `users.email` is stored lower-cased (backfill
+ * 20260707232555_backfill_user_store_invariants and `normalizeEmail` on
+ * create), so the lookup is an exact match on the normalized address and
+ * uses `users_email_idx`; a case-insensitive filter would scan `users`.
  */
 export async function findStoreCustomerIdByEmail(
   prisma: GlobalPrismaService,
@@ -74,7 +80,7 @@ export async function findStoreCustomerIdByEmail(
 ): Promise<number | null> {
   const user = await prisma.users.findFirst({
     where: {
-      email: { equals: address, mode: 'insensitive' },
+      email: normalizeEmail(address),
       store_users: { some: { store_id: storeId } },
       user_roles: { some: { roles: { name: 'customer' } } },
     },
