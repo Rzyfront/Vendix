@@ -46,6 +46,10 @@ function build(opts: {
               ...row,
             })),
       ),
+      findFirst: jest.fn(async ({ where }: { where: { store_id: number; flow_key: string } }) => {
+        const row = where.store_id === STORE ? opts.flows?.find((f) => f.flow_key === where.flow_key) : undefined;
+        return row ? { whatsapp_enabled: row.whatsapp_enabled ?? null } : null;
+      }),
     },
     store_settings: {
       findFirst: jest.fn(async () => (opts.settings ? { settings: opts.settings } : null)),
@@ -183,16 +187,31 @@ describe('CustomerFlowSenderService', () => {
         expect(dispatch.dispatch).not.toHaveBeenCalled();
       });
 
-      it('recordatorio automático apagado con plantilla: sale la plantilla de correo, nunca WhatsApp', async () => {
+      it('recordatorio automático apagado con plantillas: sale la de correo y el WhatsApp asignado, como antes', async () => {
         const { sender, dispatch } = build({
           settings: reminderOff,
           emailAssignment: { template_id: 9 },
           whatsappAssignment: { store_id: STORE, template_id: 21 },
         });
         const result = await sender.send(request);
-        expect(result).toMatchObject({ send_default_email: false, whatsapp: null });
-        expect(dispatch.dispatch).toHaveBeenCalledTimes(1);
-        expect(dispatch.dispatch.mock.calls[0][0]).toMatchObject({ channel: 'email', templateId: 9 });
+        expect(result).toMatchObject({ send_default_email: false, whatsapp: { sent: true, channel: 'whatsapp' } });
+        expect(dispatch.dispatch.mock.calls.map((c) => c[0])).toEqual([
+          expect.objectContaining({ channel: 'email', templateId: 9 }),
+          expect.objectContaining({ channel: 'whatsapp', templateId: 21 }),
+        ]);
+      });
+
+      it.each([
+        ['la tienda apagó el WhatsApp del flujo', { whatsapp_enabled: false }],
+        ['el flujo requiere atención', { needs_attention: true }],
+      ])('recordatorio automático apagado y %s: sale el correo, sin WhatsApp', async (_label, row) => {
+        const { sender, dispatch } = build({
+          settings: reminderOff,
+          flows: [{ flow_key: 'lodging_guest_pre_arrival', ...row }],
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+        });
+        expect(await sender.send(request)).toEqual({ send_default_email: true, email: null, whatsapp: null });
+        expect(dispatch.dispatch).not.toHaveBeenCalled();
       });
 
       it('correo del flujo apagado: el envío manual igual sale por correo', async () => {

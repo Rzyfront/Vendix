@@ -14,7 +14,10 @@ import {
   type NotificationFlowAttentionReason,
   type NotificationFlowWhatsappDegradedEvent,
 } from '../notifications/flows/notification-flow-attention.events';
-import type { NotificationFlowTemplateBinding } from '../notifications/flows/notification-flow.types';
+import type {
+  NotificationFlowDefinition,
+  NotificationFlowTemplateBinding,
+} from '../notifications/flows/notification-flow.types';
 import { connectedWhatsappChannelWhere } from '../notifications/flows/notification-flow-whatsapp';
 import { TemplateDispatchService } from './template-dispatch.service';
 import type {
@@ -39,7 +42,8 @@ export interface CustomerFlowSendRequest {
    * A person asked for this message right now (the desk's «Enviar
    * pre-check-in»). The flow switches only govern automatic sends, so the
    * email (store template or default) goes out even with the flow or its
-   * email off, as before the flows. WhatsApp still needs the flow on.
+   * email off, and WhatsApp too unless the store switched it off, as before
+   * the flows.
    */
   manual?: boolean;
 }
@@ -125,10 +129,38 @@ export class CustomerFlowSenderService {
       result.email = binding ? await this.sendEmailTemplate(templated, binding) : null;
       result.send_default_email = !result.email?.sent;
     }
-    if (binding && effective.whatsapp_enabled) {
+    const whatsapp = effective.enabled
+      ? effective.whatsapp_enabled
+      : await this.manualWhatsappAllowed(request.storeId, flow, effective);
+    if (binding && whatsapp) {
       result.whatsapp = await this.sendWhatsapp(templated, binding);
     }
     return result;
+  }
+
+  /**
+   * A manual send of a flow the store switched off (the automatic reminder
+   * setting) keeps the WhatsApp its assignment sent before the flows, unless
+   * the store switched the flow WhatsApp off or it needs attention.
+   */
+  private async manualWhatsappAllowed(
+    store_id: number,
+    flow: NotificationFlowDefinition,
+    effective: EffectiveNotificationFlow,
+  ): Promise<boolean> {
+    if (!flow.channels.whatsapp || effective.needs_attention) return false;
+    try {
+      const row = await this.prisma.store_notification_flows.findFirst({
+        where: { store_id, flow_key: flow.key },
+        select: { whatsapp_enabled: true },
+      });
+      return row?.whatsapp_enabled !== false;
+    } catch (error) {
+      this.logger.error(
+        `Flow ${flow.key} of store ${store_id} unreadable; manual WhatsApp skipped: ${(error as Error)?.message}`,
+      );
+      return false;
+    }
   }
 
   private async sendEmailTemplate(
