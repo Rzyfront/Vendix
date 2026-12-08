@@ -318,14 +318,12 @@ describe('EmailTemplateEditorPageComponent (QUI-1131)', () => {
     expect(component().subject()).toBe('Hola');
   });
 
-  it('asks before leaving with unsaved changes', async () => {
+  it('reports unsaved changes to the leave guard', async () => {
     await setup('5');
-    expect(await component().canLeave()).toBeTrue();
-    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(component().hasUnsavedChanges()).toBeFalse();
 
     component().onName('Cambio');
-    expect(await component().canLeave()).toBeFalse();
-    expect(dialog.confirm).toHaveBeenCalled();
+    expect(component().hasUnsavedChanges()).toBeTrue();
   });
 
   it('keeps VexEmailChatPanelComponent importable by the editor', () => {

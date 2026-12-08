@@ -1,5 +1,4 @@
-import { CanDeactivateFn, Routes } from '@angular/router';
-import type { EmailTemplateEditorPageComponent } from '../../marketing/email-templates/pages/email-template-editor-page.component';
+import { Routes } from '@angular/router';
 import { ModuleTabsShellComponent } from '../../../../../shared/components/module-tabs-shell/module-tabs-shell.component';
 import { moduleTabPermissionGuard } from '../../../../../shared/components/module-tabs-shell/module-tab-permission.guard';
 import type { ModuleTab } from '../../../../../shared/components/module-tabs-shell/module-tab.model';
@@ -8,10 +7,7 @@ import {
   TEMPLATES_READ_PERMISSIONS,
   templatesUrl,
 } from '../../../../../shared/constants/templates-module.constant';
-
-/** Leaving the email editor with unsaved changes asks for confirmation. */
-const confirmUnsavedEmail: CanDeactivateFn<EmailTemplateEditorPageComponent> = (editor) =>
-  editor.canLeave();
+import { unsavedChangesGuard } from './shared/unsaved-changes.guard';
 
 /**
  * QUI-1199 (S4.1): the three tabs, in this order. Each one opens with the
@@ -66,14 +62,14 @@ export const TEMPLATES_ROUTES: Routes = [
     title: 'Nueva plantilla de correo - Vendix',
     data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
     canActivateChild: [moduleTabPermissionGuard],
-    children: [{ path: '', loadComponent: loadEmailEditor, canDeactivate: [confirmUnsavedEmail] }],
+    children: [{ path: '', loadComponent: loadEmailEditor, canDeactivate: [unsavedChangesGuard] }],
   },
   {
     path: 'email/:id',
     title: 'Plantilla de correo - Vendix',
     data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
     canActivateChild: [moduleTabPermissionGuard],
-    children: [{ path: '', loadComponent: loadEmailEditor, canDeactivate: [confirmUnsavedEmail] }],
+    children: [{ path: '', loadComponent: loadEmailEditor, canDeactivate: [unsavedChangesGuard] }],
   },
   {
     path: '',

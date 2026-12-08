@@ -80,3 +80,15 @@ export interface TemplatesListResponse {
   email?: TemplatesEmailRow[];
   whatsapp?: TemplatesWhatsappRow[];
 }
+
+/** Same values as `template_versions.source` (D39). */
+export type TemplateVersionSource = 'original' | 'manual' | 'vex' | 'restore' | 'factory';
+
+export interface TemplateVersionSummary {
+  id: number;
+  version: number;
+  source: TemplateVersionSource;
+  label: string | null;
+  created_at: string;
+  author: { id: number; name: string } | null;
+}

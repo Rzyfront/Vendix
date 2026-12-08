@@ -57,6 +57,11 @@ const PREVIEW_DEBOUNCE_MS = 400;
  * real customer of the store).
  */
 import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
+import {
+  type UnsavedChangesAware,
+  warnOnUnload,
+} from '../../../settings/templates/shared/unsaved-changes.guard';
+
 @Component({
   selector: 'app-email-template-editor-page',
   standalone: true,
@@ -393,7 +398,7 @@ import { templatesUrl } from '../../../../../../shared/constants/templates-modul
     </div>
   `,
 })
-export class EmailTemplateEditorPageComponent {
+export class EmailTemplateEditorPageComponent implements UnsavedChangesAware {
   /** Correo tab of Configuración → Plantillas (QUI-1199). */
   protected readonly listRoute = templatesUrl('email');
   private readonly route = inject(ActivatedRoute);
@@ -505,6 +510,7 @@ export class EmailTemplateEditorPageComponent {
   private previewRequest = 0;
 
   constructor() {
+    warnOnUnload(this.dirty);
     // Vista previa: render in the backend, debounced while typing.
     effect((onCleanup) => {
       if (this.view() !== 'preview') return;
@@ -664,16 +670,9 @@ export class EmailTemplateEditorPageComponent {
     }
   }
 
-  /** Route guard: leaving with unsaved changes asks first. */
-  async canLeave(): Promise<boolean> {
-    if (!this.dirty()) return true;
-    return this.dialog.confirm({
-      title: 'Salir sin guardar',
-      message: 'Hay cambios sin guardar en la plantilla. Si sales, se perderán.',
-      confirmText: 'Salir sin guardar',
-      cancelText: 'Seguir editando',
-      confirmVariant: 'danger',
-    });
+  /** `unsavedChangesGuard`: leaving with unsaved changes asks first. */
+  hasUnsavedChanges(): boolean {
+    return this.dirty();
   }
 
   private async save(): Promise<boolean> {

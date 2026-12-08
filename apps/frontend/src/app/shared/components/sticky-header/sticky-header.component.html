@@ -197,6 +197,7 @@
               [disabled]="!!action.disabled"
               [ariaLabel]="action.label"
               [attr.data-action-id]="action.id"
+              [attr.title]="action.title || null"
               (clicked)="onActionClick(action.id)"
               size="xsm"
               [iconOnlyMobile]="!!action.icon"

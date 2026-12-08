@@ -42,6 +42,18 @@ describe('StickyHeaderComponent action identity and accessibility', () => {
     expect(button.querySelector('svg.animate-spin')).not.toBeNull();
   });
 
+  it('shows the action title as a tooltip only when the action has one', async () => {
+    fixture.componentRef.setInput('actions', [
+      { id: 'save', label: 'Guardar', variant: 'primary', disabled: true, title: 'No hay cambios por guardar.' },
+      { id: 'test', label: 'Probar', variant: 'outline' },
+    ]);
+    await render();
+
+    const hosts = fixture.debugElement.queryAll(By.css('app-button')).map((el) => el.nativeElement as HTMLElement);
+    expect(hosts[0].getAttribute('title')).toBe('No hay cambios por guardar.');
+    expect(hosts[1].hasAttribute('title')).toBeFalse();
+  });
+
   it('exposes the back button accessible name on the native button', async () => {
     fixture.componentRef.setInput('showBackButton', true);
     await render();

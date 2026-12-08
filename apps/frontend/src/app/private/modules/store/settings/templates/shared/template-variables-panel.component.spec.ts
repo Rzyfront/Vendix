@@ -1,0 +1,222 @@
+import { Component, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
+import type { PrintFormatType } from '../../../../../../core/models/print-formats.model';
+import type { TemplatesChannel } from '../../../../../../shared/constants/templates-module.constant';
+import { TemplateVariablesPanelComponent } from './template-variables-panel.component';
+import {
+  TemplateVariableTargetDirective,
+  TemplateVariableTargetRegistry,
+} from './template-variable-target';
+import type {
+  TemplateVariableCatalog,
+  TemplateVariableIssue,
+  TemplateVariableSelection,
+} from './template-variables.model';
+import { TemplateVariablesService } from './template-variables.service';
+
+const PRINT_CATALOG: TemplateVariableCatalog = {
+  channel: 'print',
+  format_type: 'pos_sale_ticket',
+  groups: [
+    {
+      key: 'store',
+      label: 'Tienda',
+      variables: [{ key: 'store.name', label: 'Nombre de la tienda', description: 'Como aparece en el ticket', group: 'store', sample: 'Tienda Demo' }],
+    },
+    {
+      key: 'order',
+      label: 'Orden',
+      variables: [
+        { key: 'document_number', label: 'Número del documento', description: '', group: 'order', sample: 'POS-001' },
+        { key: 'table_number', label: 'Número de mesa', description: 'Mesa del pedido', group: 'order', sample: '12' },
+      ],
+    },
+    {
+      key: 'products',
+      label: 'Productos',
+      variables: [{ key: 'items', label: 'Productos vendidos', description: 'Repite una fila por producto', group: 'products', sample: '', kind: 'list' }],
+    },
+  ],
+};
+
+const EMAIL_CATALOG: TemplateVariableCatalog = {
+  channel: 'email',
+  groups: [
+    {
+      key: 'customer',
+      label: 'Cliente',
+      variables: [
+        { key: 'customer.segment', label: 'Segmento', description: 'Segmento del cliente', group: 'customer', sample: 'VIP', requires_context: 'campaign' },
+      ],
+    },
+  ],
+};
+
+@Component({
+  standalone: true,
+  imports: [TemplateVariablesPanelComponent, TemplateVariableTargetDirective],
+  providers: [TemplateVariableTargetRegistry],
+  template: `
+    <textarea appTemplateVariableTarget data-testid="field" [value]="text()" (input)="text.set($any($event.target).value)"></textarea>
+    <app-template-variables-panel
+      [channel]="channel()"
+      [formatType]="formatType()"
+      [issues]="issues()"
+      [fieldLabels]="{ subject: 'Asunto' }"
+      (selected)="selected.push($event)"
+      (issueSelected)="picked.push($event)"
+    />
+  `,
+})
+class HostComponent {
+  readonly channel = signal<TemplatesChannel>('print');
+  readonly formatType = signal<PrintFormatType | null>('pos_sale_ticket');
+  readonly issues = signal<TemplateVariableIssue[]>([]);
+  readonly text = signal('Mesa: ');
+  readonly selected: TemplateVariableSelection[] = [];
+  readonly picked: TemplateVariableIssue[] = [];
+}
+
+describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
+  let fixture: ComponentFixture<HostComponent>;
+  let service: jasmine.SpyObj<TemplateVariablesService>;
+
+  async function setup(catalog: unknown = of(PRINT_CATALOG)) {
+    service = jasmine.createSpyObj<TemplateVariablesService>('TemplateVariablesService', ['catalog', 'validate']);
+    service.catalog.and.returnValue(catalog as never);
+    await TestBed.configureTestingModule({
+      imports: [HostComponent],
+      providers: [{ provide: TemplateVariablesService, useValue: service }],
+    }).compileComponents();
+    fixture = TestBed.createComponent(HostComponent);
+    await settle();
+  }
+
+  async function settle(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  async function typeSearch(term: string): Promise<void> {
+    const input = root().querySelector('app-inputsearch input') as HTMLInputElement;
+    input.value = term;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await settle();
+  }
+
+  const host = () => fixture.componentInstance;
+  const root = () => fixture.nativeElement as HTMLElement;
+  const field = () => root().querySelector('[data-testid="field"]') as HTMLTextAreaElement;
+  const variableButton = (key: string) =>
+    root().querySelector(`[data-testid="template-variable-${key}"]`) as HTMLButtonElement | null;
+
+  it('loads the catalog of the format and opens the first group', async () => {
+    await setup();
+    expect(service.catalog).toHaveBeenCalledWith({ channel: 'print', formatType: 'pos_sale_ticket', scope: null });
+    expect(root().textContent).toContain('Tienda');
+    expect(variableButton('store.name')).not.toBeNull();
+    expect(variableButton('table_number')).toBeNull();
+
+    (root().querySelector('[data-testid="template-variables-group-order"]') as HTMLButtonElement).click();
+    await settle();
+    expect(variableButton('table_number')?.textContent).toContain('{{table_number}}');
+    expect(variableButton('table_number')?.textContent).toContain('Ejemplo: 12');
+  });
+
+  it('inserts a variable with one click at the cursor of the active field', async () => {
+    await setup();
+    const textarea = field();
+    textarea.focus();
+    textarea.setSelectionRange(6, 6);
+    (root().querySelector('[data-testid="template-variables-group-order"]') as HTMLButtonElement).click();
+    await settle();
+
+    variableButton('table_number')!.click();
+    await settle();
+
+    expect(host().text()).toBe('Mesa: {{table_number}}');
+    expect(textarea.value).toBe('Mesa: {{table_number}}');
+    expect(textarea.selectionStart).toBe('Mesa: {{table_number}}'.length);
+    expect(host().selected.map((s) => s.token)).toEqual(['{{table_number}}']);
+    expect(root().querySelector('[data-testid="template-variables-hint"]')).toBeNull();
+  });
+
+  it('opens a list block with the caret inside it', async () => {
+    await setup();
+    const textarea = field();
+    textarea.focus();
+    textarea.setSelectionRange(0, 6);
+    (root().querySelector('[data-testid="template-variables-group-products"]') as HTMLButtonElement).click();
+    await settle();
+
+    variableButton('items')!.click();
+    await settle();
+
+    expect(textarea.value).toBe('{{#each items}}{{/each}}');
+    expect(textarea.selectionStart).toBe('{{#each items}}'.length);
+  });
+
+  it('asks to click a field first when none was focused, and still emits the variable', async () => {
+    await setup();
+    variableButton('store.name')!.click();
+    await settle();
+
+    expect(host().text()).toBe('Mesa: ');
+    expect(root().querySelector('[data-testid="template-variables-hint"]')?.textContent).toContain(
+      'Haz clic primero en el texto donde va la variable',
+    );
+    expect(host().selected[0].variable.key).toBe('store.name');
+  });
+
+  it('filters by label, key or description', async () => {
+    await setup();
+    await typeSearch('mesa');
+    expect(variableButton('table_number')).not.toBeNull();
+    expect(variableButton('store.name')).toBeNull();
+
+    await typeSearch('zzz');
+    expect(root().textContent).toContain('Ninguna variable coincide');
+  });
+
+  it('marks the invalid variables with their message and place', async () => {
+    await setup();
+    host().issues.set([
+      { key: 'orden.numero_malo', field: 'subject', index: 0, line: 1, column: 1, message: 'La variable «orden.numero_malo» no existe para este formato.' },
+    ]);
+    await settle();
+
+    const issues = root().querySelector('[data-testid="template-variables-issues"]') as HTMLElement;
+    expect(issues.textContent).toContain('Hay 1 variable que no existe');
+    expect(issues.textContent).toContain('La variable «orden.numero_malo» no existe para este formato.');
+    expect(issues.textContent).toContain('Asunto · línea 1, columna 1');
+
+    (root().querySelector('[data-testid="template-variable-issue-orden.numero_malo"]') as HTMLButtonElement).click();
+    expect(host().picked[0].key).toBe('orden.numero_malo');
+  });
+
+  it('explains the variables that need the data of the send', async () => {
+    await setup(of(EMAIL_CATALOG));
+    host().channel.set('email');
+    host().formatType.set(null);
+    await settle();
+
+    expect(service.catalog).toHaveBeenCalledWith({ channel: 'email', formatType: null, scope: null });
+    expect(variableButton('customer.segment')?.textContent).toContain('Solo se llena en campañas.');
+    expect(root().textContent).toContain('Al enviar se reemplaza por el dato real');
+  });
+
+  it('shows the error with a retry that asks again', async () => {
+    await setup(throwError(() => ({ status: 500, error: { message: 'Falló' } })));
+    expect(root().textContent).toContain('No pudimos cargar las variables');
+
+    service.catalog.and.returnValue(of(PRINT_CATALOG));
+    const retry = Array.from(root().querySelectorAll('button')).find((b) => /Reintentar/i.test(b.textContent ?? ''));
+    expect(retry).toBeDefined();
+    retry!.click();
+    await settle();
+    expect(variableButton('store.name')).not.toBeNull();
+  });
+});

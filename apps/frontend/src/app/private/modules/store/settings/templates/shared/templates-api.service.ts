@@ -3,7 +3,11 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import type { TemplatesChannel } from '../../../../../../shared/constants/templates-module.constant';
-import type { TemplateUsage, TemplatesListResponse } from './templates.model';
+import type {
+  TemplateUsage,
+  TemplateVersionSummary,
+  TemplatesListResponse,
+} from './templates.model';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -51,6 +55,27 @@ export class TemplatesApiService {
   remove(channel: TemplatesChannel, ref: string): Observable<unknown> {
     return this.http
       .delete<ApiResponse<unknown>>(this.target(channel, ref))
+      .pipe(map((response) => response.data));
+  }
+
+  /** Versions of a template, newest first; the first one is what it has now. */
+  versions(channel: TemplatesChannel, ref: string): Observable<TemplateVersionSummary[]> {
+    return this.http
+      .get<ApiResponse<TemplateVersionSummary[]>>(`${this.target(channel, ref)}/versions`)
+      .pipe(map((response) => response.data));
+  }
+
+  /** Puts a version back; what the template had becomes a new version. */
+  restoreVersion(channel: TemplatesChannel, ref: string, versionId: number): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(`${this.target(channel, ref)}/versions/${versionId}/restore`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  /** Print format: the Vendix standard. Others: their first version (D46). */
+  restoreFactory(channel: TemplatesChannel, ref: string): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(`${this.target(channel, ref)}/factory`, {})
       .pipe(map((response) => response.data));
   }
 
