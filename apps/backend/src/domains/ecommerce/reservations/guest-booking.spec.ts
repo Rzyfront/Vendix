@@ -1,7 +1,11 @@
 import { ConflictException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { EcommerceReservationsController } from './ecommerce-reservations.controller';
-import { GUEST_BOOKING_LOCK_KEY, GuestBookingService } from './guest-booking.service';
+import {
+  GUEST_BOOKING_BUSY_MESSAGE,
+  GUEST_BOOKING_LOCK_KEY,
+  GuestBookingService,
+} from './guest-booking.service';
 
 const guestDto = (extra: Record<string, unknown> = {}) =>
   ({
@@ -437,10 +441,11 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
         }),
       );
 
-      await expect(controller.createBooking({ store_id: 5 }, guestDto())).rejects.toMatchObject({
-        errorCode: 'SERVICE_BOOKING_CONCURRENCY_001',
-        status: 409,
-      });
+      const refused: any = await controller.createBooking({ store_id: 5 }, guestDto()).catch((e) => e);
+      expect(refused).toMatchObject({ errorCode: 'SERVICE_BOOKING_CONCURRENCY_001', status: 409 });
+      // The lock is per store, not per slot: the visitor is told to retry, not to pick another time.
+      expect(refused.getResponse().message).toBe(GUEST_BOOKING_BUSY_MESSAGE);
+      expect(refused.getResponse().message).not.toMatch(/horario/);
       expect(reservations.create).not.toHaveBeenCalled();
       expect(customers.resolveGuestCustomerForCheckout).not.toHaveBeenCalled();
     });

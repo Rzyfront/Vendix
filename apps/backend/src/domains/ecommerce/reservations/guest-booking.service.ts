@@ -16,6 +16,14 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  */
 export const GUEST_BOOKING_LOCK_KEY = 109501;
 
+/**
+ * Text of the 409 when the per-store lock is busy (QUI-1095). The lock serializes
+ * every new guest of the store, whatever their slot, so the visitor is told to
+ * retry, not that their time is taken.
+ */
+export const GUEST_BOOKING_BUSY_MESSAGE =
+  'Estamos procesando otras reservas en este momento: vuelve a intentar en unos segundos.';
+
 /** Longest wait for another new guest of the same store before answering 409. */
 const GUEST_BOOKING_LOCK_TIMEOUT = '10s';
 
@@ -118,7 +126,10 @@ export class GuestBookingService {
     } catch (err) {
       if (finished) return result as T;
       if (!locked && isLockUnavailable(err)) {
-        throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_CONCURRENCY_001);
+        throw new VendixHttpException(
+          ErrorCodes.SERVICE_BOOKING_CONCURRENCY_001,
+          GUEST_BOOKING_BUSY_MESSAGE,
+        );
       }
       throw err;
     }
