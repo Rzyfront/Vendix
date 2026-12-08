@@ -13,6 +13,7 @@ function build(opts: {
   store_id: number | null;
   sendDefault: boolean | null;
   templateSent?: boolean;
+  pqrNewEmail?: boolean;
 }) {
   const emailService = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
   const globalPrisma = {
@@ -37,12 +38,16 @@ function build(opts: {
             whatsapp: null,
           }),
         };
+  const flowPolicy = {
+    resolveFlow: jest.fn().mockResolvedValue({ email_enabled: opts.pqrNewEmail ?? true }),
+  };
   const service = new PqrEmailService(
     emailService as never,
     globalPrisma as never,
     customerFlows as never,
+    flowPolicy as never,
   );
-  return { service, emailService, customerFlows };
+  return { service, emailService, customerFlows, flowPolicy };
 }
 
 const resolved = {
@@ -162,5 +167,32 @@ describe('PqrEmailService — acuse y respuesta con plantilla de la tienda (QUI-
     await service.handlePqrResponseSent(response as never);
     expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
     expect(emailService.sendEmail.mock.calls[0][2]).toContain('Ya hicimos el reembolso.');
+  });
+});
+
+// QUI-1196 r2 H4: the email to the store address is the email of «Nueva PQR».
+describe('PqrEmailService — «Nueva PQR» al correo de la tienda', () => {
+  const toStore = (emailService: { sendEmail: jest.Mock }) =>
+    emailService.sendEmail.mock.calls.filter(([to]) => to !== 'ana@shop.co');
+
+  it('con el flujo (y su correo) encendido sale como hoy', async () => {
+    const { service, emailService, flowPolicy } = build({ store_id: 7, sendDefault: true });
+    await service.handlePqrCreated(created as never);
+    expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(7, 'pqr_new');
+    expect(toStore(emailService)).toHaveLength(1);
+  });
+
+  it('con «Nueva PQR» apagado o sin correo no sale; el acuse al cliente sigue', async () => {
+    const { service, emailService } = build({ store_id: 7, sendDefault: true, pqrNewEmail: false });
+    await service.handlePqrCreated(created as never);
+    expect(toStore(emailService)).toHaveLength(0);
+    expect(toRequester(emailService)).toHaveLength(1);
+  });
+
+  it('ticket de plataforma: no consulta el flujo y el correo sale', async () => {
+    const { service, emailService, flowPolicy } = build({ store_id: null, sendDefault: false, pqrNewEmail: false });
+    await service.handlePqrCreated({ ...created, ticket: { ...created.ticket, store_id: null } } as never);
+    expect(flowPolicy.resolveFlow).not.toHaveBeenCalled();
+    expect(toStore(emailService)).toHaveLength(1);
   });
 });

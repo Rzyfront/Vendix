@@ -114,7 +114,9 @@ export class PqrNotificationsListener {
 
       if (ticket.store_id) {
         const flow = await this.flowPolicy.resolveEmission(ticket.store_id, 'pqr_new');
-        if (!flow.in_app && !flow.hub_email) return;
+        // The email of «Nueva PQR» goes to the store address from
+        // `PqrEmailService` (r2 H4): here only the bell.
+        if (!flow.in_app) return;
         // Store PQR: Notify store admins, owners, managers of this store
         const storeAdmins = await this.globalPrisma.users.findMany({
           where: {
@@ -189,33 +191,25 @@ export class PqrNotificationsListener {
 
         const title = `Nueva ${typeLabel}: ${ticket.ticket_number}`;
         const body = `${ticket.title} — de ${payload.contact.name} (${payload.contact.email}).`;
-        if (flow.in_app) {
-          await this.globalPrisma.notifications.createMany({
-            data: storeAdmins.map((u) => ({
+        await this.globalPrisma.notifications.createMany({
+          data: storeAdmins.map((u) => ({
+            store_id: ticket.store_id,
+            type: 'pqr_new' as any,
+            severity: 'info' as any,
+            title,
+            body,
+            data: {
+              kind: 'pqr.created',
+              ticket_id: ticket.id,
+              ticket_number: ticket.ticket_number,
+              organization_id: ticket.organization_id,
               store_id: ticket.store_id,
-              type: 'pqr_new' as any,
-              severity: 'info' as any,
-              title,
-              body,
-              data: {
-                kind: 'pqr.created',
-                ticket_id: ticket.id,
-                ticket_number: ticket.ticket_number,
-                organization_id: ticket.organization_id,
-                store_id: ticket.store_id,
-                pqr_type: pqrType,
-                target_user_id: u.id,
-              },
-            })),
-            skipDuplicates: false,
-          });
-        }
-        await this.queueFlowEmail(
-          ticket.store_id,
-          flow,
-          { type: 'pqr_new', title, body },
-          storeAdmins.map((u) => u.id),
-        );
+              pqr_type: pqrType,
+              target_user_id: u.id,
+            },
+          })),
+          skipDuplicates: false,
+        });
 
         this.logger.log(
           `pqr.created: notified ${storeAdmins.length} store/org admin(s) for store PQR ${ticket.ticket_number}`,

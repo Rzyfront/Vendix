@@ -222,7 +222,9 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       expect(dispatcher.queueBroadcastEmail).not.toHaveBeenCalled();
     });
 
-    it('pqr_new con el correo encendido: campana y correo a los mismos administradores (S1.3)', async () => {
+    // r2 H4: the email of «Nueva PQR» is the one PqrEmailService sends to
+    // the store address; the hub never queues a second one.
+    it('pqr_new con el correo encendido: solo la campana, el hub no encola otro correo', async () => {
       const prisma: any = makePrisma();
       prisma.users.findMany.mockResolvedValue([{ id: 21 }, { id: 22 }]);
       const dispatcher = makeDispatcher();
@@ -237,16 +239,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
         contact: { pqr_type: 'PETITION', name: 'Leo', email: 'leo@x.co' },
       } as any);
       expect(prisma.notifications.createMany).toHaveBeenCalledTimes(1);
-      expect(dispatcher.queueBroadcastEmail).toHaveBeenCalledWith({
-        store_id: 10,
-        type: 'pqr_new',
-        title: 'Nueva Petición: PQR-4',
-        body: 'Consulta — de Leo (leo@x.co).',
-        data: null,
-        flow_key: 'pqr_new',
-        notification: null,
-        user_ids: [21, 22],
-      });
+      expect(dispatcher.queueBroadcastEmail).not.toHaveBeenCalled();
     });
 
     it('pqr_update con la campana apagada y el correo encendido: sin filas, sale el correo', async () => {

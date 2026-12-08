@@ -203,6 +203,8 @@ describe('notification flow catalog', () => {
       'dispatch_route_overdue',
       'fiscal_scope_changed',
       'cash_blind_close_email',
+      // The PQR module mails the store address on every new PQR (r2 H4).
+      'pqr_new',
     ];
 
     it('every staff flow is on, in the bell (unless email only) and without WhatsApp', () => {
@@ -220,7 +222,7 @@ describe('notification flow catalog', () => {
     it('emitters that send their own email are marked, so the hub never sends it twice', () => {
       expect(
         adminFlows.filter((f) => f.email_sender === 'emitter').map((f) => f.key).sort(),
-      ).toEqual(['cash_blind_close_email', 'fiscal_scope_changed', 'reminder_due', 'workflow_step_notice']);
+      ).toEqual(['cash_blind_close_email', 'fiscal_scope_changed', 'pqr_new', 'reminder_due', 'workflow_step_notice']);
       for (const flow of customerFlows) {
         expect([flow.key, flow.email_sender]).toEqual([flow.key, 'emitter']);
       }

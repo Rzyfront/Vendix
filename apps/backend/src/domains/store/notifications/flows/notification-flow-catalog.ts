@@ -579,9 +579,12 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     keywords: ['reseña', 'calificación', 'opinión', 'estrellas'],
     user_preference: { group: 'customers', kind: 'broadcast' },
   }),
-  admin('pqr_new', 'customers_crm', 'Nueva PQR', 'Cuando un cliente radica una petición, queja o reclamo. Llega a los administradores de la tienda.', {
+  admin('pqr_new', 'customers_crm', 'Nueva PQR', 'Cuando un cliente radica una petición, queja o reclamo. Llega a los administradores de la tienda y al correo de la tienda.', {
     keywords: ['pqr', 'queja', 'reclamo', 'petición', 'soporte'],
     delivery: 'targeted',
+    // The PQR module mails the store address itself, as today (r2 H4).
+    email_default: true,
+    email_sender: 'emitter',
   }),
   admin('pqr_update', 'customers_crm', 'PQR actualizada', 'Cuando se responde una PQR. Llega a las personas que la siguen.', {
     keywords: ['pqr', 'queja', 'reclamo', 'respuesta'],
