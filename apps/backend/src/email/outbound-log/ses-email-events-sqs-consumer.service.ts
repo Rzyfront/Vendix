@@ -40,6 +40,22 @@ const BACKOFF_MS = 5_000;
  * queue's DLQ needs maxReceiveCount >= 8 (deploy checklist, plan S6.2).
  */
 export const EARLY_EVENT_RETRY_WINDOW_MS = 6 * 60_000;
+/**
+ * r7 H13: the bulk of the events of unrecorded emails (staff, platform) are
+ * deliveries. A delivery or an open only tells how far the email got, so it
+ * is retried for the recorder's usual delay only; a bounce, a rejection, a
+ * rendering failure or a complaint (it blocks resending, D93) keeps the full
+ * window. Past this one, an early delivery under a recorder backlog leaves
+ * the email «Enviado» instead of «Entregado» (D122).
+ */
+export const EARLY_PROGRESS_EVENT_RETRY_WINDOW_MS = 2 * 60_000;
+
+/** How long an unmatched event of this type may wait for its inbox row. */
+export function earlyEventRetryWindowMs(type: EmailDeliveryEvent['type']): number {
+  return type === 'delivered' || type === 'opened'
+    ? EARLY_PROGRESS_EVENT_RETRY_WINDOW_MS
+    : EARLY_EVENT_RETRY_WINDOW_MS;
+}
 
 /** An event that may belong to a row still being recorded: retried by SQS. */
 export class EarlyEmailEventError extends Error {
@@ -159,7 +175,7 @@ export class SesEmailEventsSqsConsumer implements OnModuleInit, OnModuleDestroy 
    * Applies one SQS message body. Resolves for applied, duplicated, ignored,
    * invalid and old unmatched notifications (all deletable); rejects when the
    * database failed or when a recent event matched no row yet
-   * ({@link EARLY_EVENT_RETRY_WINDOW_MS}), so the queue retries it.
+   * ({@link earlyEventRetryWindowMs}), so the queue retries it.
    */
   async handleMessage(body: string, now: Date = new Date()): Promise<SesEmailEventHandling> {
     const parsed = parseSesEmailEvent(body, this.binding()?.topicArn ?? null);
@@ -173,7 +189,7 @@ export class SesEmailEventsSqsConsumer implements OnModuleInit, OnModuleDestroy 
       outcomes.every((outcome) => outcome === 'missing') &&
       Math.abs(
         now.getTime() - (parsed.event.mail_sent_at ?? parsed.event.occurred_at).getTime(),
-      ) < EARLY_EVENT_RETRY_WINDOW_MS
+      ) < earlyEventRetryWindowMs(parsed.event.type)
     ) {
       throw new EarlyEmailEventError(parsed.event.type);
     }

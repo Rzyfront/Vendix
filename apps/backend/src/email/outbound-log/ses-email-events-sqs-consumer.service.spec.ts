@@ -16,7 +16,9 @@ jest.mock(
 import { SQSClient } from '@aws-sdk/client-sqs';
 import {
   EARLY_EVENT_RETRY_WINDOW_MS,
+  EARLY_PROGRESS_EVENT_RETRY_WINDOW_MS,
   EarlyEmailEventError,
+  earlyEventRetryWindowMs,
   SesEmailEventsSqsConsumer,
   parseSesEmailEvent,
 } from './ses-email-events-sqs-consumer.service';
@@ -289,6 +291,31 @@ describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
       await expect(
         consumer.handleMessage(sns(BOUNCE), new Date('2026-12-08T15:05:01.000Z')),
       ).resolves.toBe('processed');
+    });
+
+    it('r7 H13 · a delivery or an open of an unrecorded email (staff, platform) waits 2 min, not 6', async () => {
+      expect(EARLY_PROGRESS_EVENT_RETRY_WINDOW_MS).toBe(2 * 60_000);
+      expect(earlyEventRetryWindowMs('delivered')).toBe(EARLY_PROGRESS_EVENT_RETRY_WINDOW_MS);
+      expect(earlyEventRetryWindowMs('opened')).toBe(EARLY_PROGRESS_EVENT_RETRY_WINDOW_MS);
+      for (const type of ['bounced', 'failed', 'complained'] as const) {
+        expect(earlyEventRetryWindowMs(type)).toBe(EARLY_EVENT_RETRY_WINDOW_MS);
+      }
+      const { consumer, status } = build(ENABLED);
+      status.apply.mockResolvedValue(['missing']);
+      const delivery = sns(
+        sesEvent('Delivery', { delivery: { timestamp: '2026-12-08T14:59:02.000Z', recipients: ['cliente@x.co'] } }),
+      );
+      // Sent 14:59:00: retried during the recorder's usual delay...
+      await expect(
+        consumer.handleMessage(delivery, new Date('2026-12-08T15:00:50.000Z')),
+      ).rejects.toBeInstanceOf(EarlyEmailEventError);
+      // ...and dropped after 2 min, while a bounce of the same age is still retried.
+      await expect(
+        consumer.handleMessage(delivery, new Date('2026-12-08T15:01:01.000Z')),
+      ).resolves.toBe('processed');
+      await expect(
+        consumer.handleMessage(sns(BOUNCE), new Date('2026-12-08T15:01:01.000Z')),
+      ).rejects.toBeInstanceOf(EarlyEmailEventError);
     });
 
     it('handleMessage: a recent unmatched event rejects with EarlyEmailEventError; a matched one resolves', async () => {
