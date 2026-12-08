@@ -1276,6 +1276,7 @@ model stores {
   booking_reschedule_requests booking_reschedule_requests[]
   email_templates             email_templates[]
   template_assignments        template_assignments[]
+  store_notification_flows    store_notification_flows[]
   messaging_channels          messaging_channels[]
   social_channels             social_channels[]
   social_webhook_events       social_webhook_events[]
@@ -5560,6 +5561,8 @@ enum notification_type_enum {
   certificate_expiry_fiscal
   resolution_range_low_fiscal
   onboarding_stale_fiscal
+  /// QUI-1196: un flujo dejó de enviar por WhatsApp (plantilla no aprobada o canal desconectado).
+  notification_flow_attention
 }
 
 model notifications {
@@ -6266,6 +6269,8 @@ enum template_assignment_scope_enum {
   campaign
   workflow_node
   automatic_email
+  /// QUI-1196: plantilla de un flujo de notificación (`scope_ref` = clave del flujo).
+  notification_flow
 }
 
 enum template_channel_enum {
@@ -6293,6 +6298,39 @@ model template_assignments {
 
   @@unique([store_id, scope, scope_ref, channel])
   @@index([store_id, channel, template_id])
+}
+
+/// QUI-1196 · Configuración de un flujo de notificación por tienda. Solo guarda
+/// lo que la tienda cambió: un campo nulo (o la ausencia de fila) toma el
+/// default del catálogo (`notification-flow-catalog.ts`), que reproduce lo que
+/// la tienda recibía antes del módulo.
+model store_notification_flows {
+  id                 Int       @id @default(autoincrement())
+  store_id           Int
+  flow_key           String    @db.VarChar(100)
+  enabled            Boolean?
+  in_app             Boolean?
+  /// null o 'default' = sonido por defecto de la tienda; 'none' = sin sonido; o el id de `notification_sounds`.
+  sound              String?   @db.VarChar(64)
+  email_enabled      Boolean?
+  whatsapp_enabled   Boolean?
+  /// `{ roles: string[], user_ids: number[] }`; solo flujos que hoy van a toda la tienda.
+  recipients         Json?
+  /// Parámetros del flujo sin setting propio.
+  params             Json?
+  /// Lo escribe el sistema cuando el flujo deja de poder enviar por WhatsApp.
+  needs_attention    Boolean   @default(false)
+  /// whatsapp_disconnected | template_not_approved | template_missing_variables
+  attention_reason   String?   @db.VarChar(60)
+  attention_since    DateTime? @db.Timestamp(6)
+  updated_by_user_id Int?
+  created_at         DateTime  @default(now()) @db.Timestamp(6)
+  updated_at         DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([store_id, flow_key])
+  @@index([store_id, needs_attention])
 }
 
 model memberships {
