@@ -2,20 +2,16 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
-  ElementRef,
   Injector,
   afterNextRender,
   computed,
   effect,
   inject,
   signal,
-  untracked,
   viewChild,
 } from '@angular/core';
-import { DOCUMENT } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { DomSanitizer } from '@angular/platform-browser';
 import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -84,15 +80,9 @@ import { TemplateVariablesPanelComponent } from '../shared/template-variables-pa
 import { TemplatesApiService } from '../shared/templates-api.service';
 import { injectCanManageTemplates } from '../shared/templates-ui';
 import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
+import { EmailPreviewPaneComponent } from './email-preview-pane.component';
 
 type EditView = 'design' | 'code';
-export type EmailPreviewDevice = 'desktop' | 'mobile';
-
-/** Widths of the preview: a desktop client renders 600 px, a phone 375 px (S6). */
-export const EMAIL_PREVIEW_WIDTH: Readonly<Record<EmailPreviewDevice, number>> = {
-  desktop: 600,
-  mobile: 375,
-};
 
 export const EMAIL_PREVIEW_DEBOUNCE_MS = 400;
 export const EMAIL_PREHEADER_MAX_LENGTH = 255;
@@ -105,21 +95,6 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
 };
 
 const BACK_ROUTE = templatesUrl('email');
-
-/** Logical height of the preview frame; it is scaled together with its width. */
-const PREVIEW_FRAME_MIN_HEIGHT = 480;
-const PREVIEW_FRAME_VIEWPORT_RATIO = 0.7;
-
-/**
- * Scale that makes a preview `width` px wide fit the `available` px of its
- * column (H4, D104): never enlarges, rounds down to whole percent so the
- * scaled frame never overflows by a fraction, and stays at 1 until the column
- * has been measured.
- */
-export function emailPreviewScale(available: number, width: number): number {
-  if (!(available > 0) || !(width > 0)) return 1;
-  return Math.min(1, Math.floor((available / width) * 100) / 100);
-}
 
 /**
  * QUI-1199 (S6, P10) · Email editor of Configuración → Plantillas
@@ -138,6 +113,7 @@ export function emailPreviewScale(available: number, width: number): number {
   imports: [
     ButtonComponent,
     EmailDesignerComponent,
+    EmailPreviewPaneComponent,
     FormsModule,
     IconComponent,
     InputComponent,
@@ -340,88 +316,14 @@ export function emailPreviewScale(available: number, width: number): number {
             (discard)="vexHost()?.discardPendingProposal()"
           />
         }
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs font-medium text-text-secondary">
-            Vista previa
-            <span class="font-normal" data-testid="email-preview-size">· {{ previewSizeLabel() }}</span>
-          </span>
-          <div class="flex rounded-xl border border-border p-0.5" role="group" aria-label="Tamaño de la vista previa">
-            @for (option of devices; track option.id) {
-              <app-button
-                size="sm"
-                [variant]="device() === option.id ? 'primary' : 'ghost'"
-                [ariaPressed]="device() === option.id"
-                [attr.data-testid]="'email-preview-' + option.id"
-                (clicked)="device.set(option.id)"
-              >
-                <app-icon slot="icon" [name]="option.icon" [size]="14" />
-                {{ option.label }}
-              </app-button>
-            }
-          </div>
-        </div>
-
-        <div class="flex flex-col overflow-hidden rounded-2xl border border-border bg-surface-secondary">
-          <div class="flex items-start gap-3 border-b border-border bg-surface px-3 py-2.5" data-testid="email-preview-inbox">
-            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary" aria-hidden="true">
-              <app-icon name="mail" [size]="15" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <p class="truncate text-sm font-semibold text-text-primary" data-testid="email-preview-subject">
-                {{ preview()?.subject || 'Sin asunto' }}
-              </p>
-              <p class="truncate text-xs text-text-secondary" data-testid="email-preview-preheader">
-                {{ preview()?.preheader || 'Sin prevista: la bandeja mostrará el comienzo del correo.' }}
-              </p>
-            </div>
-          </div>
-
-          @if (previewError(); as message) {
-            <div class="flex flex-col items-center gap-2 p-6 text-center text-sm text-text-secondary" role="alert" data-testid="email-preview-error">
-              <app-icon name="alert-triangle" [size]="20" class="text-warning" />
-              <p>{{ message }}</p>
-              <app-button size="sm" variant="outline" (clicked)="refreshPreview()">
-                <app-icon slot="icon" name="refresh-cw" [size]="14" />
-                Reintentar
-              </app-button>
-            </div>
-          } @else if (!html().trim()) {
-            <div class="flex flex-col items-center gap-2 p-6 text-center text-sm text-text-secondary" data-testid="email-preview-empty">
-              <app-icon name="layout-template" [size]="20" />
-              <p>{{ galleryOpen() ? 'Elige un punto de partida para ver cómo se verá el correo.' : 'El correo aún no tiene contenido.' }}</p>
-            </div>
-          } @else if (!preview()) {
-            <div class="flex h-[60vh] items-center justify-center text-text-secondary" role="status" aria-label="Cargando la vista previa">
-              <app-icon name="loader-2" [size]="22" [spin]="true" />
-            </div>
-          } @else {
-            <div #previewBox class="relative overflow-hidden p-3" data-testid="email-preview-box">
-              <!-- Takes the scaled size, so nothing overlaps and nothing scrolls sideways. -->
-              <div
-                class="mx-auto"
-                [style.width.px]="scaledWidth()"
-                [style.height.px]="scaledHeight()"
-                data-testid="email-preview-scaled"
-              >
-                <iframe
-                  title="Vista previa del correo"
-                  sandbox=""
-                  class="block origin-top-left rounded-xl border border-border bg-white"
-                  data-testid="email-preview-frame"
-                  [style.width.px]="previewWidth()"
-                  [style.height.px]="frameHeight()"
-                  [style.transform]="'scale(' + previewScale() + ')'"
-                  [srcdoc]="previewDocument()"
-                ></iframe>
-              </div>
-              @if (previewLoading()) {
-                <span class="absolute right-5 top-5 text-text-secondary" role="status" aria-label="Actualizando la vista previa">
-                  <app-icon name="loader-2" [size]="16" [spin]="true" />
-                </span>
-              }
-            </div>
-          }
-        </div>
+        <app-email-preview-pane
+          [preview]="preview()"
+          [loading]="previewLoading()"
+          [error]="previewError()"
+          [hasContent]="!!html().trim()"
+          [emptyMessage]="galleryOpen() ? 'Elige un punto de partida para ver cómo se verá el correo.' : 'El correo aún no tiene contenido.'"
+          (retry)="refreshPreview()"
+        />
         @if (customerNotFound()) {
           <p class="flex items-start gap-1.5 text-xs text-text-primary" data-testid="customer-not-found">
             <app-icon name="alert-triangle" [size]="14" class="mt-px shrink-0 text-warning" />
@@ -481,23 +383,16 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   private readonly api = inject(TemplatesApiService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
-  private readonly sanitizer = inject(DomSanitizer);
   private readonly registry = inject(TemplateVariableTargetRegistry);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly paywall = inject(PlanPaywallService);
 
   private readonly designer = viewChild(EmailDesignerComponent);
-  private readonly previewBox = viewChild<ElementRef<HTMLElement>>('previewBox');
-  private readonly document = inject(DOCUMENT);
 
   protected readonly backRoute = BACK_ROUTE;
   protected readonly fieldLabels = FIELD_LABELS;
   protected readonly preheaderMax = EMAIL_PREHEADER_MAX_LENGTH;
   protected readonly subjectPlaceholder = 'Ej.: {{customer.first_name}}, tenemos algo para ti';
-  protected readonly devices: ReadonlyArray<{ id: EmailPreviewDevice; label: string; icon: string }> = [
-    { id: 'desktop', label: 'Escritorio', icon: 'monitor' },
-    { id: 'mobile', label: 'Celular', icon: 'smartphone' },
-  ];
 
   protected readonly canManage = injectCanManageTemplates('email');
   /**
@@ -529,7 +424,6 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected readonly isActive = signal(true);
   protected readonly galleryOpen = signal(false);
   protected readonly editView = signal<EditView>('design');
-  protected readonly device = signal<EmailPreviewDevice>('desktop');
   protected readonly sampleData = signal<TemplateSampleData>(DEMO_SAMPLE_DATA);
   protected readonly sidePanel = signal<string | null>(null);
   protected readonly mobileView = signal<TemplateEditorMobileView>('edit');
@@ -655,25 +549,6 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     return actions;
   });
 
-  protected readonly previewWidth = computed(() => EMAIL_PREVIEW_WIDTH[this.device()]);
-  /** Width of the preview column (measured), 0 until the first measure. */
-  protected readonly availableWidth = signal(0);
-  private readonly viewportHeight = signal(0);
-  protected readonly previewScale = computed(() => emailPreviewScale(this.availableWidth(), this.previewWidth()));
-  protected readonly frameHeight = computed(() =>
-    Math.max(PREVIEW_FRAME_MIN_HEIGHT, Math.round(this.viewportHeight() * PREVIEW_FRAME_VIEWPORT_RATIO)),
-  );
-  protected readonly scaledWidth = computed(() => Math.round(this.previewWidth() * this.previewScale()));
-  protected readonly scaledHeight = computed(() => Math.round(this.frameHeight() * this.previewScale()));
-  /** «600 px» and, only when the column is narrower, «600 px al 80 %». */
-  protected readonly previewSizeLabel = computed(() => {
-    const scale = this.previewScale();
-    const width = `${this.previewWidth()} px`;
-    return scale < 1 ? `${width} al ${Math.round(scale * 100)} %` : width;
-  });
-  protected readonly previewDocument = computed(() =>
-    this.sanitizer.bypassSecurityTrustHtml(this.preview()?.body_html ?? ''),
-  );
   protected readonly customerNotFound = computed(
     () => sampleCustomerId(this.sampleData()) !== null && this.preview()?.customer_found === false,
   );
@@ -746,27 +621,6 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       onCleanup(() => clearTimeout(timer));
     });
     inject(DestroyRef).onDestroy(() => this.registry.release(this.designerTarget));
-    // H4 (D104): the preview scales to the width of its column; the observer
-    // follows the box (it only exists once there is a preview) and is released
-    // with it and with the page.
-    effect((onCleanup) => {
-      const box = this.previewBox()?.nativeElement;
-      if (!box || typeof ResizeObserver === 'undefined') return;
-      const measure = (width: number) => {
-        this.availableWidth.set(width);
-        this.viewportHeight.set(this.document.defaultView?.innerHeight ?? 0);
-      };
-      const style = this.document.defaultView?.getComputedStyle(box);
-      untracked(() =>
-        measure(box.clientWidth - (parseFloat(style?.paddingLeft ?? '0') || 0) - (parseFloat(style?.paddingRight ?? '0') || 0)),
-      );
-      const observer = new ResizeObserver((entries) => {
-        const width = entries[0]?.contentRect.width;
-        if (width !== undefined) measure(width);
-      });
-      observer.observe(box);
-      onCleanup(() => observer.disconnect());
-    });
     // «Duplicar» opens the copy on the same route: reload on every other id.
     // The id the editor already has (the first save writes it to the URL) is
     // not a navigation to follow: reloading would recreate the designer.

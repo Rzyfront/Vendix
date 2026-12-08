@@ -27,7 +27,8 @@ import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.
 import { TemplateVariableTargetRegistry } from '../shared/template-variable-target';
 import { TemplateVariablesService } from '../shared/template-variables.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
-import { EmailTemplateEditorPage, emailPreviewScale } from './email-template-editor.page';
+import { EmailTemplateEditorPage } from './email-template-editor.page';
+import { EmailPreviewPaneComponent, emailPreviewScale } from './email-preview-pane.component';
 
 /**
  * QUI-1199 (P10) · Editor de correo.
@@ -128,6 +129,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   // Protected members are read through this view, as the old editor spec did.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const page = () => fixture.componentInstance as any;
+  const pane = () => fixture.debugElement.query(By.directive(EmailPreviewPaneComponent)).componentInstance as EmailPreviewPaneComponent;
   const root = () => fixture.nativeElement as HTMLElement;
   const byTestId = (id: string) => root().querySelector<HTMLElement>(`[data-testid="${id}"]`);
   /** The text field inside a shared `app-input`. */
@@ -277,7 +279,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   });
 
   describe('H4 · vista previa a escala (D104)', () => {
-    const widthOf = () => page().previewWidth();
+    const widthOf = () => pane().previewWidth();
 
     it('emailPreviewScale: cabe = 1, no cabe = ancho disponible entre ancho real, redondeado hacia abajo', () => {
       expect(emailPreviewScale(800, 600)).toBe(1);
@@ -308,7 +310,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       expect(byTestId('email-preview-size')?.textContent).not.toContain('al ');
 
       await narrowColumn(400);
-      const scale = page().previewScale() as number;
+      const scale = pane().previewScale() as number;
       expect(scale).toBeLessThan(1);
       const frame = byTestId('email-preview-frame') as HTMLIFrameElement;
       expect(frame.style.width).toBe('600px');
@@ -324,7 +326,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       await setup();
       await afterDebounce();
       await narrowColumn(450);
-      expect(page().previewScale()).toBeLessThan(1);
+      expect(pane().previewScale()).toBeLessThan(1);
 
       byTestId('email-preview-mobile')!.querySelector('button')!.click();
       await settle();
@@ -334,7 +336,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       await narrowColumn(1000);
       byTestId('email-preview-desktop')!.querySelector('button')!.click();
       await settle();
-      expect(page().previewScale()).toBe(1);
+      expect(pane().previewScale()).toBe(1);
       expect((byTestId('email-preview-frame') as HTMLIFrameElement).style.transform).toBe('scale(1)');
     });
 
