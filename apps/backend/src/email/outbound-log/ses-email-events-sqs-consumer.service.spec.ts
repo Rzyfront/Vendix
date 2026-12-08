@@ -131,6 +131,27 @@ describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
       });
     });
 
+    it('r6 H1 · normalizes an open of a one-recipient email; ignores it with several recipients', () => {
+      expect(
+        parseSesEmailEvent(sns(sesEvent('Open', { open: { timestamp: '2026-12-08T16:00:00.000Z' } })), null),
+      ).toMatchObject({
+        kind: 'event',
+        event: {
+          type: 'opened',
+          recipients: ['cliente@x.co'],
+          reason_code: null,
+          occurred_at: new Date('2026-12-08T16:00:00.000Z'),
+          raw: null,
+        },
+      });
+      const several = sesEvent('Open', { open: { timestamp: '2026-12-08T16:00:00.000Z' } });
+      (several.mail as { destination: string[] }).destination = ['a@x.co', 'b@x.co'];
+      expect(parseSesEmailEvent(sns(several), null)).toEqual({
+        kind: 'ignored',
+        reason: 'SES Open of a multi-recipient email',
+      });
+    });
+
     it('accepts raw delivery (no SNS envelope) with a deterministic event id', () => {
       const first = parseSesEmailEvent(JSON.stringify(BOUNCE), null);
       const second = parseSesEmailEvent(JSON.stringify(BOUNCE), null);
@@ -139,7 +160,7 @@ describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
       expect(first.kind === 'event' && first.event.event_id).toMatch(/^[a-f0-9]{64}$/);
     });
 
-    it.each(['Send', 'DeliveryDelay', 'Open', 'Click'])('ignores %s events', (type) => {
+    it.each(['Send', 'DeliveryDelay', 'Click'])('ignores %s events', (type) => {
       expect(parseSesEmailEvent(sns(sesEvent(type)), null)).toEqual({ kind: 'ignored', reason: `SES ${type}` });
     });
 

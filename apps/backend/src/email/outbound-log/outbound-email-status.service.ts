@@ -38,7 +38,8 @@ export type EmailDeliveryEventType =
   | 'delivered'
   | 'bounced'
   | 'failed'
-  | 'complained';
+  | 'complained'
+  | 'opened';
 
 export type EmailDeliveryOutcome =
   | 'applied'
@@ -46,7 +47,7 @@ export type EmailDeliveryOutcome =
   | 'duplicate'
   | 'missing';
 
-type StatusTarget = 'delivered' | 'bounced' | 'failed';
+type StatusTarget = 'delivered' | 'bounced' | 'failed' | 'read';
 
 /**
  * Forward-only lifecycle, like WhatsApp (`meta-whatsapp-inbound.service.ts`):
@@ -55,18 +56,25 @@ type StatusTarget = 'delivered' | 'bounced' | 'failed';
  * overwrites a permanent bounce. The one exception: a transient (soft)
  * bounce ({@link TRANSIENT_BOUNCE_REASON_CODES}) followed by a Delivery
  * means the server accepted it on a later attempt, so it becomes delivered.
- * A complaint only adds an event.
+ * A complaint only adds an event. An open (r6 H1, SES open tracking of the
+ * configuration set) moves a sent or delivered email to `read`, the same
+ * state the campaign pixel sets; it never touches a bounced or failed one.
  */
 export const EMAIL_STATUS_PREDECESSORS: Record<StatusTarget, crm_message_status_enum[]> = {
   delivered: ['queued', 'sending', 'sent'],
   bounced: ['queued', 'sending', 'sent'],
   failed: ['queued', 'sending', 'sent'],
+  read: ['sent', 'delivered'],
 };
 
-const STATUS_TIMESTAMP: Record<StatusTarget, 'delivered_at' | 'bounced_at' | 'failed_at'> = {
+const STATUS_TIMESTAMP: Record<
+  StatusTarget,
+  'delivered_at' | 'bounced_at' | 'failed_at' | 'read_at'
+> = {
   delivered: 'delivered_at',
   bounced: 'bounced_at',
   failed: 'failed_at',
+  read: 'read_at',
 };
 
 /** Upper bound of rows one notification may touch (SES: 50 recipients). */
@@ -208,7 +216,9 @@ export class OutboundEmailStatusService {
             data: {
               status: target,
               [STATUS_TIMESTAMP[target]]: event.occurred_at,
-              ...(target === 'delivered'
+              ...(target === 'read'
+                ? {}
+                : target === 'delivered'
                 ? // Clears the reason of a soft bounce it overcame (null otherwise).
                   { status_reason_code: null, error_code: null, error_message: null }
                 : {
@@ -257,7 +267,8 @@ export class OutboundEmailStatusService {
 }
 
 function statusTarget(type: EmailDeliveryEventType): StatusTarget | null {
-  return type === 'complained' ? null : type;
+  if (type === 'complained') return null;
+  return type === 'opened' ? 'read' : type;
 }
 
 /** `<id@host>` and `id@host`: the SMTP result and SES differ on the brackets. */

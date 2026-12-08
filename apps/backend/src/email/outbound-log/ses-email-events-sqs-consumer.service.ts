@@ -354,8 +354,24 @@ export function parseSesEmailEvent(
         }),
       };
       break;
+    case 'Open': {
+      // r6 H1: needs open tracking enabled on the SES configuration set (plan
+      // S6.2). SES reports the open per email, not per recipient, so an open
+      // of a send with several recipients cannot name the reader: ignored.
+      if (destination.length !== 1) {
+        return { kind: 'ignored', reason: 'SES Open of a multi-recipient email' };
+      }
+      built = {
+        type: 'opened',
+        recipients: destination,
+        reason_code: null,
+        occurred_at: eventDate(asObject(payload.open)?.timestamp, mail.timestamp),
+        raw: null,
+      };
+      break;
+    }
     default:
-      // Send, DeliveryDelay, Open, Click, Subscription: no status change.
+      // Send, DeliveryDelay, Click, Subscription: no status change.
       return { kind: 'ignored', reason: `SES ${eventType}` };
   }
   if (!built.recipients.length) {

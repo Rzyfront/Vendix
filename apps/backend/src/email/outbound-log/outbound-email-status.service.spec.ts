@@ -170,6 +170,33 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
     });
   });
 
+  it('r6 H1 · an open moves a sent or delivered email to read with read_at, keeping its reason fields', async () => {
+    expect(EMAIL_STATUS_PREDECESSORS.read).toEqual(['sent', 'delivered']);
+    const { service, tx, events } = build();
+
+    await expect(
+      service.apply(event({ type: 'opened', reason_code: null, raw: null })),
+    ).resolves.toEqual(['applied']);
+
+    expect(tx.crm_message_events.create.mock.calls[0][0].data).toMatchObject({
+      event_type: 'opened',
+      reason_code: null,
+    });
+    expect(tx.crm_messages.updateMany).toHaveBeenCalledWith({
+      where: { id: 21, status: { in: ['sent', 'delivered'] } },
+      data: { status: 'read', read_at: AT },
+    });
+    expect(events.publish).toHaveBeenCalledWith(expect.objectContaining({ status: 'read' }));
+  });
+
+  it('r6 H1 · an open never revives a bounced or failed email (nothing matches)', async () => {
+    const { service, tx } = build([row()], 0);
+    await expect(
+      service.apply(event({ type: 'opened', reason_code: null, raw: null })),
+    ).resolves.toEqual(['unchanged']);
+    expect(tx.crm_message_events.create).toHaveBeenCalledTimes(1);
+  });
+
   it('a complaint only adds an event and keeps the status', async () => {
     const { service, tx, events } = build();
 
