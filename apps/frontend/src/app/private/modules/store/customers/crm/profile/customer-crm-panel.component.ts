@@ -395,6 +395,11 @@ const EMAIL_STATUS_CHIP =
                     Reintentar
                   </app-button>
                 </div>
+              } @else if (!emails().length) {
+                <app-customer-section-empty
+                  icon="mail"
+                  text="Aún no le has enviado correos."
+                ></app-customer-section-empty>
               } @else {
                 <ul class="flex flex-col gap-2" role="list">
                   @for (email of emails(); track email.id) {
@@ -442,11 +447,6 @@ const EMAIL_STATUS_CHIP =
                         }
                       </a>
                     </li>
-                  } @empty {
-                    <app-customer-section-empty
-                      icon="mail"
-                      text="Aún no le has enviado correos."
-                    ></app-customer-section-empty>
                   }
                 </ul>
                 @if (emailsTotal() > 0) {
