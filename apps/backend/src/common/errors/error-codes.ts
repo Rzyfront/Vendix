@@ -7566,7 +7566,7 @@ export const ErrorCodes = {
   PAYVAL_NOTICE_ALREADY_USED: { code: 'PAYVAL_NOTICE_ALREADY_USED', httpStatus: 409, devMessage: 'Este aviso del banco ya se usó para validar otro pago.' },
   PAYVAL_PAYMENT_ALREADY_HAS_NOTICE: { code: 'PAYVAL_PAYMENT_ALREADY_HAS_NOTICE', httpStatus: 409, devMessage: 'Este pago ya tiene un aviso del banco asignado.' },
   PAYVAL_NOTICE_NOT_USABLE: { code: 'PAYVAL_NOTICE_NOT_USABLE', httpStatus: 409, devMessage: 'Este aviso no se puede usar para validar (descartado o sin datos).' },
-  PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso no es confiable: confirma que verificaste el pago en tu banco para usarlo.' },
+  PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso no es confiable o no se pudo leer con seguridad: confirma que verificaste el pago en tu banco para usarlo.' },
   PAYVAL_MODE_UNAVAILABLE: { code: 'PAYVAL_MODE_UNAVAILABLE', httpStatus: 409, devMessage: 'La validación automática estará disponible en una próxima versión.' },
   PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },
   PAYVAL_SETTINGS_INVALID: { code: 'PAYVAL_SETTINGS_INVALID', httpStatus: 400, devMessage: 'La configuración del asistente tiene un valor fuera de rango.' },
@@ -7574,6 +7574,8 @@ export const ErrorCodes = {
   PAYVAL_PARTIAL_PAYMENT: { code: 'PAYVAL_PARTIAL_PAYMENT', httpStatus: 409, devMessage: 'Esta transferencia no cubre el saldo de la orden o la orden tiene otro pago por confirmar. Usa «Registrar pago» en la orden.' },
   PAYVAL_NOTICE_MISMATCH: { code: 'PAYVAL_NOTICE_MISMATCH', httpStatus: 409, devMessage: 'El aviso no corresponde a este pago: el valor o la cuenta de destino no coinciden.' },
   PAYVAL_MAILBOX_UNAVAILABLE: { code: 'PAYVAL_MAILBOX_UNAVAILABLE', httpStatus: 409, devMessage: 'La recepción de correos no está habilitada en este entorno.' },
+  PAYVAL_NOTICE_RAW_UNAVAILABLE: { code: 'PAYVAL_NOTICE_RAW_UNAVAILABLE', httpStatus: 410, devMessage: 'El correo original de este aviso ya no está disponible (venció o el aviso fue descartado).' },
+  PAYVAL_NOTICE_RAW_STORAGE_ERROR: { code: 'PAYVAL_NOTICE_RAW_STORAGE_ERROR', httpStatus: 503, devMessage: 'No pudimos leer el correo original en este momento. Intenta de nuevo.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

@@ -501,7 +501,9 @@ export class PaymentValidationActionsService {
           throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_NOT_USABLE);
         }
         if (
-          (notice.status === 'untrusted' || notice.parse_status === 'unrecognized') &&
+          // D18: a notice read with doubts (`unrecognized`, `partial`) or not
+          // trusted only validates when a person checked the bank by hand.
+          (notice.status === 'untrusted' || notice.parse_status !== 'template') &&
           !acknowledgeUntrusted
         ) {
           throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED);

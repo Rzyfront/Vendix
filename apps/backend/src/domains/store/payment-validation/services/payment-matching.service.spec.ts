@@ -198,6 +198,7 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
       band: 'verified',
       ambiguous: false,
       trusted: true,
+      trust_label: null,
     });
   });
 
@@ -231,7 +232,11 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
     const { prisma, service } = build();
     arrange(prisma, [orderPaymentRow(10)], [noticeRow(1, { status: 'untrusted' })]);
     const { candidates } = await service.candidatesForPayment('order_payment:10');
-    expect(candidates[0]).toMatchObject({ trusted: false, band: 'review' });
+    expect(candidates[0]).toMatchObject({
+      trusted: false,
+      band: 'review',
+      trust_label: 'No confiable: verifica en tu banco antes de validar',
+    });
   });
 
   it('dos pagos pendientes con el mismo valor en la ventana: ambiguo, nunca verified', async () => {

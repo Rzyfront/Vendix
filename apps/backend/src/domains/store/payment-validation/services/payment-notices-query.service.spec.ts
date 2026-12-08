@@ -71,12 +71,13 @@ describe('PaymentNoticesQueryService', () => {
     expect(notices.count).toHaveBeenCalledWith({ where: args.where });
   });
 
-  it('nunca selecciona ni expone raw_bucket, raw_key ni contenido del correo', async () => {
-    notices.findMany.mockResolvedValue([row({ raw_bucket: 'b', raw_key: 'k', subject: 's' })]);
+  it('nunca selecciona raw_bucket ni contenido del correo, y nunca expone la llave del original', async () => {
+    const future = new Date(Date.now() + 5 * 24 * 3_600_000);
+    notices.findMany.mockResolvedValue([row({ raw_bucket: 'b', raw_key: 'k', raw_expires_at: future, subject: 's' })]);
     notices.count.mockResolvedValue(1);
     const out = await run(() => service.list({}));
     const select = notices.findMany.mock.calls[0][0].select;
-    for (const key of ['raw_bucket', 'raw_key', 'content_hash', 'ses_message_id', 'signing_domain']) {
+    for (const key of ['raw_bucket', 'content_hash', 'ses_message_id', 'signing_domain']) {
       expect(select).not.toHaveProperty(key);
     }
     const json = JSON.stringify(out);
@@ -93,10 +94,45 @@ describe('PaymentNoticesQueryService', () => {
       reference: 'REF1',
       parse_status: 'template',
       suggestion_only: false,
+      review: { needed: false, label: null, reason: null },
       trust: { signature_method: 'dkim', signature_verified: true, forwarder_authorized: true, reason: null },
       received_at: '2027-03-01T09:31:00.000Z',
+      raw: { available: true, expires_at: future.toISOString() },
       used_by: null,
     });
+  });
+
+  it('D18: formato desconocido y cuenta dudosa quedan «Sin leer / revisar»', async () => {
+    notices.findFirst.mockResolvedValueOnce(row({ parse_status: 'unrecognized', amount: null }));
+    notices.findFirst.mockResolvedValueOnce(row({ parse_status: 'partial', destination_account_last4: null }));
+    const unknown: any = await run(() => service.detail(1));
+    const partial: any = await run(() => service.detail(2));
+    expect(unknown.review).toEqual({ needed: true, label: 'Sin leer / revisar', reason: 'No se pudo leer el aviso con seguridad' });
+    expect(partial.review).toEqual({
+      needed: true,
+      label: 'Sin leer / revisar',
+      reason: 'No se pudo leer la cuenta de destino con seguridad',
+    });
+    expect(partial.suggestion_only).toBe(false);
+  });
+
+  it('D18: filtro needs_review = lectura incompleta y no descartado (respeta el filtro de estado)', async () => {
+    await run(() => service.list({ needs_review: true }));
+    expect(notices.findMany.mock.calls[0][0].where).toMatchObject({
+      store_id: STORE_ID,
+      status: { not: 'discarded' },
+      parse_status: { not: 'template' },
+    });
+    await run(() => service.list({ needs_review: true, status: ['untrusted', 'discarded'] }));
+    expect(notices.findMany.mock.calls[1][0].where.status).toEqual({ in: ['untrusted'] });
+  });
+
+  it('D18: el original vencido o sin llave se muestra no disponible con su vencimiento', async () => {
+    const past = new Date(Date.now() - 1000);
+    notices.findFirst.mockResolvedValueOnce(row({ raw_key: 'k', raw_expires_at: past }));
+    notices.findFirst.mockResolvedValueOnce(row({ raw_key: null, raw_expires_at: null }));
+    expect(((await run(() => service.detail(1))) as any).raw).toEqual({ available: false, expires_at: past.toISOString() });
+    expect(((await run(() => service.detail(2))) as any).raw).toEqual({ available: false, expires_at: null });
   });
 
   it('un formato no reconocido es solo sugerencia y un aviso usado muestra con qué pago', async () => {

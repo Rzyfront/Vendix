@@ -16,6 +16,7 @@ import { PaymentMatchingService } from './services/payment-matching.service';
 import { PaymentValidationActionsService } from './services/payment-validation-actions.service';
 import { PaymentCenterQueryService } from './services/payment-center-query.service';
 import { PaymentNoticesQueryService } from './services/payment-notices-query.service';
+import { PaymentNoticeRawService } from './services/payment-notice-raw.service';
 import { PaymentAssistantSettingsService } from './services/payment-assistant-settings.service';
 import { PaymentCenterController } from './controllers/payment-center.controller';
 import { PaymentCenterActionsController } from './controllers/payment-center-actions.controller';
@@ -42,6 +43,7 @@ import { PaymentCenterActionsController } from './controllers/payment-center-act
     PaymentValidationActionsService,
     PaymentCenterQueryService,
     PaymentNoticesQueryService,
+    PaymentNoticeRawService,
     PaymentAssistantSettingsService,
     { provide: PAYMENT_ASSISTANT_AI, useClass: DisabledPaymentAssistantAi },
   ],

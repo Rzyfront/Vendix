@@ -19389,8 +19389,9 @@ model bank_payment_notices {
   destination_account_last4 String?                         @db.VarChar(8)
   payer_name                String?                         @db.VarChar(200)
   reference                 String?                         @db.VarChar(120)
-  /// `template` (plantilla del banco) | `unrecognized` (formato desconocido:
-  /// solo sugerencia, queda para la IA) | `none` (descartado).
+  /// `template` (lectura completa) | `partial` (valor y fecha leídos, cuenta
+  /// ausente o dudosa: «Sin leer / revisar», D18) | `unrecognized` (formato
+  /// desconocido o ambiguo: solo sugerencia, queda para la IA) | `none` (descartado).
   parse_status              String                          @db.VarChar(20)
   /// `dkim` | `arc` | `none`
   signature_method          String                          @default("none") @db.VarChar(10)

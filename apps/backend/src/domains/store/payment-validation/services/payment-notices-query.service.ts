@@ -13,8 +13,9 @@ const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
 
 /**
- * Campos que se leen de un aviso. Nunca `raw_bucket`, `raw_key` ni contenido
- * del correo (asunto, cuerpo, remitente): no se seleccionan.
+ * Campos que se leen de un aviso. Nunca `raw_bucket` ni contenido del correo
+ * (asunto, cuerpo, remitente); `raw_key` solo se lee para calcular si el
+ * original sigue disponible y nunca sale en la respuesta.
  */
 const NOTICE_SELECT = {
   id: true,
@@ -32,11 +33,30 @@ const NOTICE_SELECT = {
   forwarder_authorized: true,
   status_reason: true,
   received_at: true,
+  // Solo para saber si el original sigue disponible; la llave nunca se expone.
+  raw_key: true,
+  raw_expires_at: true,
   use: { select: { source_type: true, source_id: true, used_at: true } },
 } as const;
 
 const toIso = (v: unknown): string | null =>
   v ? (v instanceof Date ? v : new Date(v as string)).toISOString() : null;
+
+/**
+ * D18: un aviso que no se leyó con seguridad queda «Sin leer / revisar»:
+ * `unrecognized` (formato desconocido o datos ambiguos: sin valor) y `partial`
+ * (valor y fecha leídos, cuenta de destino ausente o dudosa). Nunca es
+ * candidato automático y validar con él exige la confirmación manual.
+ */
+function reviewOf(parseStatus: string): { needed: boolean; label: string | null; reason: string | null } {
+  if (parseStatus === 'unrecognized') {
+    return { needed: true, label: 'Sin leer / revisar', reason: 'No se pudo leer el aviso con seguridad' };
+  }
+  if (parseStatus === 'partial') {
+    return { needed: true, label: 'Sin leer / revisar', reason: 'No se pudo leer la cuenta de destino con seguridad' };
+  }
+  return { needed: false, label: null, reason: null };
+}
 
 /** Bandeja de avisos del banco (solo lectura). */
 @Injectable()
@@ -57,6 +77,13 @@ export class PaymentNoticesQueryService {
     const where: Record<string, unknown> = { store_id: storeId };
     if (query.status?.length) where.status = { in: query.status };
     if (query.bank?.length) where.bank = { in: query.bank };
+    // D18: «Sin leer / revisar» = aviso no descartado cuya lectura no es completa.
+    if (query.needs_review === true) {
+      where.status = query.status?.length
+        ? { in: query.status.filter((s) => s !== 'discarded') }
+        : { not: 'discarded' };
+      where.parse_status = { not: 'template' };
+    }
 
     if (query.date_from || query.date_to) {
       const tz = await resolveStoreTimezone(this.prisma, storeId);
@@ -129,6 +156,7 @@ export class PaymentNoticesQueryService {
       parse_status: r.parse_status,
       // Formato desconocido: solo sugerencia, nunca valida solo.
       suggestion_only: r.parse_status === 'unrecognized',
+      review: reviewOf(r.parse_status),
       trust: {
         signature_method: r.signature_method,
         signature_verified: !!r.signature_verified,
@@ -136,6 +164,11 @@ export class PaymentNoticesQueryService {
         reason: r.status_reason ?? null,
       },
       received_at: toIso(r.received_at),
+      // D18: el correo original se puede descargar mientras exista.
+      raw: {
+        available: !!r.raw_key && !!r.raw_expires_at && new Date(r.raw_expires_at).getTime() > Date.now(),
+        expires_at: toIso(r.raw_expires_at),
+      },
       used_by: r.use
         ? { payment_ref: `${r.use.source_type}:${r.use.source_id}`, used_at: toIso(r.use.used_at) }
         : null,

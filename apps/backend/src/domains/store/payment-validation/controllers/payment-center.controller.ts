@@ -7,14 +7,18 @@ import {
   Patch,
   Post,
   Query,
+  Res,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { PaymentCenterQueryService } from '../services/payment-center-query.service';
 import { PaymentNoticesQueryService } from '../services/payment-notices-query.service';
 import { PaymentAssistantSettingsService } from '../services/payment-assistant-settings.service';
+import { PaymentNoticeRawService } from '../services/payment-notice-raw.service';
 import {
   PaymentCenterQueryDto,
   PaymentNoticesQueryDto,
@@ -34,6 +38,7 @@ export class PaymentCenterController {
     private readonly payments: PaymentCenterQueryService,
     private readonly notices: PaymentNoticesQueryService,
     private readonly settings: PaymentAssistantSettingsService,
+    private readonly raw: PaymentNoticeRawService,
     private readonly responseService: ResponseService,
   ) {}
 
@@ -102,6 +107,27 @@ export class PaymentCenterController {
       await this.notices.detail(id),
       'Aviso del banco obtenido',
     );
+  }
+
+  /**
+   * D18: descarga el correo original (.eml) del aviso mientras exista, para
+   * ajustar el lector con avisos reales. Contiene datos del pagador: exige
+   * el permiso de validar, solo avisos de la tienda y queda auditado.
+   */
+  @Get('notices/:id/raw')
+  @Permissions('store:payments:validate')
+  async noticeRaw(
+    @Param('id', ParseIntPipe) id: number,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const file = await this.raw.download(id);
+    response.setHeader('Content-Type', 'message/rfc822');
+    response.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    response.setHeader('Content-Length', String(file.contents.length));
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Cache-Control', 'private, no-store');
+    response.setHeader('X-Raw-Expires-At', file.expires_at);
+    return new StreamableFile(file.contents);
   }
 
   @Get('assistant/settings')

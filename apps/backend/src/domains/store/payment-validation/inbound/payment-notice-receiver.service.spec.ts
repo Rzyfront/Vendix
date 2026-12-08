@@ -176,6 +176,24 @@ describe('PaymentNoticeReceiverService', () => {
     expect(h.created[0]).toMatchObject({ status: 'unassigned', amount: 150000, parse_status: 'template', payer_name: 'JUAN PEREZ' });
   });
 
+  it('D18: reads the HTML part when the text part is a stub (multipart, quoted-printable, table layout)', async () => {
+    const h = build();
+    await h.service.receive(delivery(readFixture('bancolombia-d-multipart-stub.eml')));
+    expect(h.created[0]).toMatchObject({
+      status: 'unassigned', parse_status: 'template', amount: 1234567.89,
+      occurred_at: new Date('2026-12-08T19:32:00.000Z'), destination_account_last4: '1234', payer_name: 'ANA RUIZ',
+    });
+  });
+
+  it('D18: a notice without a readable destination account is kept as partial for manual review, with its original', async () => {
+    const h = build();
+    expect(await h.service.receive(delivery(readFixture('bancolombia-e-no-account.eml')))).toMatchObject({ status: 'accepted' });
+    expect(h.created[0]).toMatchObject({
+      status: 'unassigned', parse_status: 'partial', amount: 150000, destination_account_last4: null,
+      raw_bucket: 'bucket', raw_key: 'raw/ses-1', raw_expires_at: new Date(RECEIVED.getTime() + 30 * 86_400_000),
+    });
+  });
+
   it('marks an unsigned notice as untrusted with reason unsigned', async () => {
     const verify = jest.fn(async () => ({ method: 'none', verified: false, signing_domain: null, reason: 'no_signature' }));
     const h = build({ verify });

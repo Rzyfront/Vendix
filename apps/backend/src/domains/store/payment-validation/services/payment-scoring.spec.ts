@@ -49,6 +49,7 @@ describe('scoreCandidate (tickets 31-33)', () => {
       explanation: 'Valor exacto, 3 minutos de diferencia, nombre coincide',
       ambiguous: false,
       trusted: true,
+      trust_label: null,
     });
   });
 

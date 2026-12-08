@@ -16,7 +16,12 @@ import {
   type SupportedBank,
 } from '../payment-validation.types';
 import { addressDomain, addressOf } from './email-headers.util';
-import { looksLikeTransferNotice, parseBancolombiaNotice, type ParsedBankNotice } from './bancolombia-notice.parser';
+import {
+  htmlToText,
+  looksLikeTransferNotice,
+  readBancolombiaNotice,
+  type ParsedBankNotice,
+} from './bancolombia-notice.parser';
 import { EmailSignatureVerifierService } from './email-signature-verifier.service';
 import type {
   PaymentNoticeDelivery,
@@ -76,14 +81,6 @@ function bankFor(fromDomain: string | null): SupportedBank | null {
         bank.sender_domains.some((d) => fromDomain === d || fromDomain.endsWith('.' + d)),
     ) ?? null
   );
-}
-
-function stripHtml(html: string): string {
-  return html
-    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&');
 }
 
 /**
@@ -176,7 +173,9 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
       return this.discard(settings, delivery, 'unreadable');
     }
     const html = typeof parsedMail.html === 'string' ? parsedMail.html : '';
-    const text = (parsedMail.text || stripHtml(html)).toString();
+    const htmlText = htmlToText(html);
+    const subject = typeof parsedMail.subject === 'string' ? parsedMail.subject : '';
+    const text = (parsedMail.text || htmlText).toString();
 
     // Remitente autorizado (ticket 21): el remitente de SOBRE del reenvío
     // automático debe ser el correo configurado y SES debe haberlo validado
@@ -188,12 +187,16 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
       delivery.spf_status === 'PASS' &&
       normalizeForwarder(delivery.envelope_sender) === forwarderSetting;
 
-    const parsed: ParsedBankNotice | null = bank.key === 'bancolombia' ? parseBancolombiaNotice(text) : null;
+    // D18: tolerant reading of text and HTML; anything unsafe is `null`
+    // (stored `unrecognized`, «sin leer / revisar») and an unsure account is
+    // `partial`: both are kept for manual review and never auto-confirm.
+    const parsed: ParsedBankNotice | null =
+      bank.key === 'bancolombia' ? readBancolombiaNotice({ subject, text: parsedMail.text, html }) : null;
     // Ticket 30: mail from the bank's domain that is not a money movement
     // (marketing, security alerts) is discarded without keeping the original.
     // An unknown notice FORMAT (amount + transfer wording) is kept as
     // `unrecognized` for manual review.
-    if (!parsed && !looksLikeTransferNotice(text)) {
+    if (!parsed && !looksLikeTransferNotice(`${subject}\n${text}\n${htmlText}`)) {
       return this.discard(settings, delivery, 'not_payment_notice');
     }
     const trusted = signature.verified && forwarderAuthorized;
@@ -220,7 +223,7 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
           destination_account_last4: parsed?.destination_account_last4 ?? null,
           payer_name: parsed?.payer_name ?? null,
           reference: parsed?.reference ?? null,
-          parse_status: parsed ? 'template' : 'unrecognized',
+          parse_status: !parsed ? 'unrecognized' : parsed.issues.length ? 'partial' : 'template',
           signature_method: signature.method,
           signature_verified: signature.verified,
           signing_domain: signature.signing_domain,
@@ -251,7 +254,7 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     let text = '';
     try {
       const parsed = await simpleParser(raw, { skipImageLinks: true, skipTextToHtml: true, skipTextLinks: true });
-      text = parsed.text || stripHtml(typeof parsed.html === 'string' ? parsed.html : '');
+      text = parsed.text || htmlToText(typeof parsed.html === 'string' ? parsed.html : '');
     } catch {
       return this.discard(settings, delivery, 'unreadable');
     }

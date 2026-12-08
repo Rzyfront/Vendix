@@ -1,4 +1,10 @@
-import { looksLikeTransferNotice, parseBancolombiaNotice, parseMoney } from './bancolombia-notice.parser';
+import {
+  htmlToText,
+  looksLikeTransferNotice,
+  parseBancolombiaNotice,
+  parseMoney,
+  readBancolombiaNotice,
+} from './bancolombia-notice.parser';
 import { fixtureText } from './__tests__/fixtures';
 
 // Every fixture is RECONSTRUCTED pending 5-10 real Bancolombia emails (D10).
@@ -33,6 +39,7 @@ describe('parseBancolombiaNotice (reconstructed templates)', () => {
       destination_account_last4: '1234',
       payer_name: 'JUAN PEREZ GOMEZ',
       reference: null,
+      issues: [],
     });
   });
 
@@ -46,6 +53,7 @@ describe('parseBancolombiaNotice (reconstructed templates)', () => {
       destination_account_last4: '1234',
       payer_name: 'JUAN PEREZ',
       reference: null,
+      issues: [],
     });
   });
 
@@ -57,6 +65,7 @@ describe('parseBancolombiaNotice (reconstructed templates)', () => {
       destination_account_last4: '5678',
       payer_name: 'MARIA LOPEZ',
       reference: 'M1234567',
+      issues: [],
     });
   });
 
@@ -75,7 +84,13 @@ describe('parseBancolombiaNotice (reconstructed templates)', () => {
 
   it('leaves optional fields null when absent', () => {
     const parsed = parseBancolombiaNotice('Recibiste $50.000 por Bre-B. 08/12/2026 09:10');
-    expect(parsed).toMatchObject({ amount: 50000, destination_account_last4: null, payer_name: null, reference: null });
+    expect(parsed).toMatchObject({
+      amount: 50000,
+      destination_account_last4: null,
+      payer_name: null,
+      reference: null,
+      issues: ['account_missing'],
+    });
   });
 });
 
@@ -116,7 +131,7 @@ describe('parseBancolombiaNotice rejections', () => {
 
   it('is not fooled by a text with the same amount twice and two different last4', () => {
     const parsed = parseBancolombiaNotice('Transferencia recibida por $150.000 en su cuenta *1111 y $150.000 en su cuenta *2222. 08/12/2026 14:32');
-    expect(parsed).toMatchObject({ amount: 150000, destination_account_last4: null });
+    expect(parsed).toMatchObject({ amount: 150000, destination_account_last4: null, issues: ['account_ambiguous'] });
   });
 
   it('handles adversarial input without hanging or throwing', () => {
@@ -134,5 +149,142 @@ describe('parseBancolombiaNotice rejections', () => {
     expect(parseBancolombiaNotice('x'.repeat(70_000))).toBeNull();
     expect(Date.now() - started).toBeLessThan(2000);
     expect(parseBancolombiaNotice(undefined as unknown as string)).toBeNull();
+  });
+});
+
+// D18 (Rafael, 2026-12-08): no real Bancolombia mail yet; the reader must
+// tolerate the plausible variants and never guess. Variants are RECONSTRUCTED.
+describe('D18 · tolerant reading of variants', () => {
+  const wrap = (amount: string, when = '08/12/2026 a las 14:32', account = 'en tu cuenta *1234') =>
+    `Bancolombia te informa: Recibiste una transferencia por ${amount} de JUAN PEREZ ${account}, el ${when}.`;
+  const at1432 = at('2026-12-08T19:32:00.000Z');
+
+  it.each([
+    ['$1.234.567,89', 1234567.89],
+    ['$1,234,567.89', 1234567.89],
+    ['$1.234.567', 1234567],
+    ['$ 1234567', 1234567],
+    ['$150.000,00 COP', 150000],
+    ['COP 150.000', 150000],
+    ['COP$150.000', 150000],
+    ['150.000 COP', 150000],
+    ['150.000 pesos', 150000],
+  ])('amount %s', (amount, expected) => {
+    expect(parseBancolombiaNotice(wrap(amount))).toMatchObject({ amount: expected, occurred_at: at1432, issues: [] });
+  });
+
+  it.each([
+    ['08/12/2026 a las 14:32'],
+    ['8/12/2026 14:32'],
+    ['08-12-2026 14:32'],
+    ['08/12/26 14:32'],
+    ['2026-12-08 14:32'],
+    ['2026/12/08 14:32:59'],
+    ['8 de diciembre de 2026 a las 2:32 p.m.'],
+    ['08 dic 2026 02:32 p. m.'],
+    ['08 dic. 2026 2:32PM'],
+    ['08/12/2026 a las 02:32 PM'],
+  ])('date/time %s', (when) => {
+    expect(parseBancolombiaNotice(wrap('$150.000', when))?.occurred_at).toEqual(at1432);
+  });
+
+  it('date and time apart («Fecha: … Hora: …»)', () => {
+    const text = 'Transferencia recibida. Valor: $150.000. Fecha: 08/12/2026. Hora: 14:32. Cuenta destino: *1234';
+    expect(parseBancolombiaNotice(text)).toMatchObject({ amount: 150000, occurred_at: at1432, destination_account_last4: '1234' });
+  });
+
+  it.each([
+    ['en tu cuenta *1234'],
+    ['en su cuenta **1234'],
+    ['en tu cuenta ****1234'],
+    ['en tu cuenta xxxx1234'],
+    ['en tu cuenta •••• 1234'],
+    ['en tu Cuenta de Ahorros No. *1234'],
+    ['en tu cuenta corriente terminada en 1234'],
+    ['en la cta. *1234'],
+    ['en tu cuenta: ***1234'],
+  ])('masked account %s', (account) => {
+    expect(parseBancolombiaNotice(wrap('$150.000', undefined, account))).toMatchObject({
+      destination_account_last4: '1234',
+      issues: [],
+    });
+  });
+
+  it.each([
+    ['Te transfirieron $150.000 a tu cuenta *1234 el 08/12/2026 14:32'],
+    ['Has recibido $150.000 en tu cuenta *1234. 08/12/2026 14:32'],
+    ['Recepción de transferencia por $150.000 en tu cuenta *1234. 08/12/2026 14:32'],
+    ['Abono a tu cuenta *1234 por $150.000. 08/12/2026 14:32'],
+    ['Recibiste un pago de $150.000 en tu cuenta *1234. 08/12/2026 14:32'],
+  ])('wording: %s', (text) => {
+    expect(parseBancolombiaNotice(text)).toMatchObject({ amount: 150000, occurred_at: at1432, destination_account_last4: '1234' });
+  });
+
+  it('wording only in the subject', () => {
+    const body = 'Valor: $150.000. Cuenta *1234. 08/12/2026 14:32.';
+    expect(parseBancolombiaNotice(body)).toBeNull();
+    expect(parseBancolombiaNotice(body, { subject: 'Transferencia recibida' })).toMatchObject({ amount: 150000 });
+  });
+
+  it('payer and reference by label', () => {
+    const parsed = parseBancolombiaNotice(
+      'Transferencia recibida. Remitente: Ana Ruiz. Valor: $150.000. Cuenta *1234. 08/12/2026 14:32. Comprobante No. 0012345',
+    );
+    expect(parsed).toMatchObject({ payer_name: 'ANA RUIZ', reference: '0012345' });
+  });
+
+  it.each([
+    ['word amount', 'Recibiste una transferencia por 150 mil pesos en tu cuenta *1234. 08/12/2026 14:32'],
+    ['amount in millions', 'Recibiste una transferencia por $1,5 millones en tu cuenta *1234. 08/12/2026 14:32'],
+    ['two different amounts in different notations', 'Recibiste $150.000 en tu cuenta *1234. Saldo COP 900.000. 08/12/2026 14:32'],
+    ['two different times', 'Recibiste $150.000 en tu cuenta *1234. 08/12/2026 14:32. Enviado 15:01'],
+    ['time with meridiem out of range', 'Recibiste $150.000 en tu cuenta *1234. 08/12/2026 14:32 p.m.'],
+    ['invalid named date', 'Recibiste $150.000 en tu cuenta *1234. 31 de febrero de 2026 14:32'],
+    ['no time', 'Recibiste $150.000 en tu cuenta *1234 el 8 de diciembre de 2026'],
+    ['outgoing wording', 'Realizaste una transferencia y recibiste $150.000 en tu cuenta *1234. 08/12/2026 14:32'],
+  ])('never guesses: %s', (_name, text) => expect(parseBancolombiaNotice(text)).toBeNull());
+});
+
+describe('D18 · readBancolombiaNotice (text and HTML parts)', () => {
+  const html =
+    '<html><head><style>p{}</style></head><body><table><tr><td>Recibiste una transferencia por &#36;150.000</td></tr>' +
+    '<tr><td>de JUAN P&Eacute;REZ en tu cuenta&nbsp;**1234</td></tr><tr><td>08/12/2026 a las 02:32&nbsp;p.m.</td></tr></table></body></html>';
+
+  it('decodes entities and tags', () => {
+    expect(htmlToText(html)).toContain('$150.000');
+    expect(htmlToText(html)).toContain('JUAN PÉREZ');
+    expect(htmlToText('<p>a&#x24;b &amp; c</p>')).toContain('a$b & c');
+  });
+
+  it('reads the HTML part when the text part is a «ver en el navegador» stub', () => {
+    expect(readBancolombiaNotice({ subject: 'Alertas', text: 'Si no ves este correo, ábrelo en tu navegador.', html })).toMatchObject({
+      amount: 150000,
+      occurred_at: at('2026-12-08T19:32:00.000Z'),
+      destination_account_last4: '1234',
+      issues: [],
+    });
+  });
+
+  it('text and HTML agree: one reading', () => {
+    const text = 'Recibiste una transferencia por $150.000 de JUAN PEREZ en tu cuenta **1234, el 08/12/2026 a las 14:32';
+    expect(readBancolombiaNotice({ text, html })).toMatchObject({ amount: 150000, issues: [] });
+  });
+
+  it('prefers the complete reading when one part lacks the account', () => {
+    const text = 'Recibiste una transferencia por $150.000 el 08/12/2026 a las 14:32';
+    expect(readBancolombiaNotice({ text, html })).toMatchObject({ destination_account_last4: '1234', issues: [] });
+  });
+
+  it.each([
+    ['amount', 'Recibiste una transferencia por $151.000 en tu cuenta **1234, el 08/12/2026 a las 14:32'],
+    ['time', 'Recibiste una transferencia por $150.000 en tu cuenta **1234, el 08/12/2026 a las 14:33'],
+    ['account', 'Recibiste una transferencia por $150.000 en tu cuenta **9999, el 08/12/2026 a las 14:32'],
+  ])('text and HTML disagree on %s: null (manual review)', (_name, text) => {
+    expect(readBancolombiaNotice({ text, html })).toBeNull();
+  });
+
+  it('nothing readable: null', () => {
+    expect(readBancolombiaNotice({ text: '', html: '' })).toBeNull();
+    expect(readBancolombiaNotice({})).toBeNull();
   });
 });

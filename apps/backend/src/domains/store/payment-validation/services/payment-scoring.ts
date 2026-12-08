@@ -9,6 +9,7 @@ import {
   MatchBand,
   NoticeCandidate,
   ResolvedAssistantSettings,
+  UNTRUSTED_NOTICE_LABEL,
 } from '../payment-validation.types';
 
 export interface ScorablePayment extends MatchablePayment {
@@ -243,5 +244,6 @@ export function scoreCandidate(input: {
     explanation: text.charAt(0).toUpperCase() + text.slice(1),
     ambiguous,
     trusted: notice.trusted,
+    trust_label: notice.trusted ? null : UNTRUSTED_NOTICE_LABEL,
   };
 }

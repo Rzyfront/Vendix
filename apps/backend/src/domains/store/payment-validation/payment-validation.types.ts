@@ -77,7 +77,15 @@ export interface NoticeCandidate {
   ambiguous: boolean;
   /** El aviso es confiable (firma verificada + remitente autorizado). */
   trusted: boolean;
+  /**
+   * D18: etiqueta visible de un candidato no confiable (sin firma del banco o
+   * remitente no autorizado). Sirve para validar a mano; nunca valida solo.
+   */
+  trust_label: string | null;
 }
+
+/** D18: texto de la etiqueta de un aviso no confiable. */
+export const UNTRUSTED_NOTICE_LABEL = 'No confiable: verifica en tu banco antes de validar';
 
 /** Datos mínimos de un pago para cruzarlo con avisos. */
 export interface MatchablePayment {

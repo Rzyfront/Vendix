@@ -169,6 +169,12 @@ export class PaymentNoticesQueryDto extends PaymentCenterPageDto {
   @IsString()
   @MaxLength(120)
   search?: string;
+
+  /** D18: solo avisos «Sin leer / revisar» (lectura incompleta, no descartados). */
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  needs_review?: boolean;
 }
 
 export type PaymentMethodTypeFilter = payment_methods_type_enum;

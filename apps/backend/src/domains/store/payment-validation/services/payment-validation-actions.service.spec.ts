@@ -370,6 +370,16 @@ describe('PaymentValidationActionsService.validate', () => {
     });
   });
 
+  it('D18: aviso leído con dudas (cuenta sin leer) exige confirmación aunque sea confiable', async () => {
+    const { service, orderFlow } = build({
+      notices: { 1: noticeRow({ status: 'unassigned', parse_status: 'partial', destination_account_last4: null }) },
+    });
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED',
+    });
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+  });
+
   it('aviso descartado o ya asignado: PAYVAL_NOTICE_NOT_USABLE', async () => {
     for (const status of ['discarded', 'assigned']) {
       const { service, orderFlow } = build({ notices: { 1: noticeRow({ status }) } });
