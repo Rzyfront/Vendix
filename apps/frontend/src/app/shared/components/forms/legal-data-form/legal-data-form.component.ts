@@ -330,13 +330,13 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         keep both fields as before.
       -->
       <app-input
-        label="Código CIIU (Actividad económica)"
+        [label]="sectioned() ? 'Código CIIU' : 'Código CIIU (Actividad económica)'"
         formControlName="ciiu"
-        [placeholder]="sectioned() ? 'Ej: 4711 (Comercio al por menor)' : 'Ej: 4711'"
+        placeholder="Ej: 4711"
         [maxlength]="sectioned() ? 10 : null"
         [helperText]="
           sectioned()
-            ? '4 dígitos; con él se calcula la tarifa de ICA.'
+            ? '4 dígitos (ej. 4711, comercio al por menor); con él se calcula la tarifa de ICA.'
             : 'Clasificación Industrial Internacional Uniforme'
         "
       ></app-input>

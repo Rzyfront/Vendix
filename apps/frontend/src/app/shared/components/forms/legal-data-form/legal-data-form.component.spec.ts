@@ -442,6 +442,14 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       expect(inputs[0].getAttribute('formcontrolname')).toBe('ciiu');
     });
 
+    it('el campo se llama «Código CIIU» (sin repetir el título de la sección) y su ejemplo es solo el código', () => {
+      fixture.componentRef.setInput('sectioned', true);
+      fixture.detectChanges();
+      const field = ciiuInputs()[0];
+      expect(field.querySelector('label')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Código CIIU');
+      expect(field.querySelector('input')!.getAttribute('placeholder')).toBe('Ej: 4711');
+    });
+
     it('prellena con el CIIU dedicado (ciiu_code) y guarda el mismo valor en ciiu y ciiu_code', () => {
       fixture.componentRef.setInput('sectioned', true);
       fixture.componentRef.setInput('initialValue', {
