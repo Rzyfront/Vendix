@@ -32,6 +32,7 @@ import { PrintGatewayClientService } from '../../../../../../shared/services/pri
 import { MmToPxService } from '../../../../../../shared/services/print/mm-to-px.service';
 import { printTemplateEditorUrl } from '../../../../../../shared/constants/templates-module.constant';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { PrintFormatType } from '../../../../../../core/models/print-formats.model';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
@@ -55,6 +56,7 @@ import {
 import { describeUseKinds } from '../shared/template-uses';
 import {
   formatTemplateDate,
+  injectTemplateTimezone,
   injectCanManageTemplates,
   matchesSearch,
 } from '../shared/templates-ui';
@@ -93,6 +95,16 @@ const ORIGIN_FILTER: FilterConfig = {
     { value: 'organization', label: 'De la organización' },
   ],
 };
+
+/** Store settings that change what a rendered document prints (logo, legal and fiscal data). */
+const PRINT_CONFIG_KEYS = ['branding', 'receipts', 'general', 'fiscal', 'fiscal_data'] as const;
+
+/** Small non-cryptographic hash (djb2) for cache keys. */
+function hashText(text: string): string {
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
+  return (hash >>> 0).toString(36);
+}
 
 /** D17: why a format is listed but not edited here. */
 const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string> = {
@@ -249,7 +261,7 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
                   <app-template-thumbnail
                     cardThumbnail
                     fallbackIcon="printer"
-                    [cacheKey]="'print:' + card.ref + ':' + card.row.updated_at"
+                    [cacheKey]="thumbnailKey(card)"
                     [render]="thumbnailOf(card)"
                   />
                 </app-template-card>
@@ -319,6 +331,16 @@ export class PrintTemplatesListPage {
   private readonly toast = inject(ToastService);
   private readonly shellActions = inject(ModuleShellActionsService);
   private readonly menuFilter = inject(MenuFilterService);
+  private readonly storeSettings = inject(StoreSettingsFacade);
+  private readonly timezone = injectTemplateTimezone();
+
+  /** Version of the store print config (branding, receipts, fiscal data) from data already loaded. */
+  private readonly printConfigVersion = computed(() => {
+    const settings = this.storeSettings.settings() as Record<string, unknown> | null;
+    if (!settings) return '0';
+    const picked = PRINT_CONFIG_KEYS.map((key) => settings[key] ?? null);
+    return hashText(JSON.stringify(picked));
+  });
   private readonly removal = viewChild(TemplateRemovalComponent);
   private readonly searchBar = viewChild(ListSearchBarComponent);
 
@@ -547,10 +569,10 @@ export class PrintTemplatesListPage {
 
   protected footerOf(card: PrintCard): string {
     if (card.kind === 'format') {
-      const updated = formatTemplateDate(card.row.updated_at);
+      const updated = formatTemplateDate(card.row.updated_at, this.timezone());
       return updated ? `Actualizado ${updated}` : 'Sin cambios de la tienda';
     }
-    const updated = formatTemplateDate(card.row.updated_at);
+    const updated = formatTemplateDate(card.row.updated_at, this.timezone());
     return [card.row.author && `Por ${card.row.author}`, updated].filter(Boolean).join(' · ');
   }
 
@@ -666,6 +688,16 @@ export class PrintTemplatesListPage {
       this.printClient.previewFormat(card.row.format_type, undefined, undefined, undefined, templateId),
     );
     return { html: preview.html, widthMm: preview.width_mm };
+  }
+
+  /**
+   * Cache key of a thumbnail: the template's own version plus a fingerprint of
+   * the store data every render prints (logo, fiscal data), so changing them
+   * refreshes the thumbnails of the session and a null `updated_at` (a factory
+   * format) does not freeze them (QUI-1199 r3 H22).
+   */
+  protected thumbnailKey(card: PrintCard): string {
+    return `print:${card.ref}:${card.row.updated_at ?? 'sin-version'}:${this.printConfigVersion()}`;
   }
 
   protected thumbnailOf(card: PrintCard): () => Promise<TemplateThumbnailContent> {

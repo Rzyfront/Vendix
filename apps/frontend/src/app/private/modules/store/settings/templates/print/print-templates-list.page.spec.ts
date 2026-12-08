@@ -1,3 +1,5 @@
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
@@ -103,6 +105,9 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
   };
   let navigate: jasmine.Spy;
   let permissions: string[];
+  const storeSettings = signal<Record<string, unknown> | null>(null);
+
+  afterEach(() => storeSettings.set(null));
 
   async function setup(listResult: unknown = of(RESPONSE)) {
     api = jasmine.createSpyObj<TemplatesApiService>('TemplatesApiService', [
@@ -138,6 +143,7 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
         { provide: PrintGatewayClientService, useValue: printClient },
         { provide: ToastService, useValue: toast },
         { provide: PrintFormatsFacade, useValue: facade },
+        { provide: StoreSettingsFacade, useValue: { settings: storeSettings } },
         {
           provide: AuthFacade,
           useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
@@ -240,6 +246,20 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     expect(printClient.previewFormat).toHaveBeenCalledOnceWith('pos_sale_ticket', undefined, undefined, undefined, 3);
     expect(thumbnail.html).toBe('<p>ticket</p>');
     expect(Math.round(thumbnail.widthPx)).toBe(302); // 80 mm a 96 ppp
+  });
+
+  it('la clave de la miniatura cambia con el logo o los datos fiscales de la tienda, aunque updated_at sea null', async () => {
+    storeSettings.set({ branding: { logo_url: 'a.png' } });
+    await setup();
+    const card = { kind: 'format', ref: 'quotation', row: { ...RESPONSE.print!.formats[1], updated_at: null } } as never;
+    const before = page()['thumbnailKey'](card);
+    expect(before).toContain('sin-version');
+
+    storeSettings.set({ branding: { logo_url: 'b.png' } });
+    expect(page()['thumbnailKey'](card)).not.toBe(before);
+
+    storeSettings.set({ branding: { logo_url: 'a.png' } });
+    expect(page()['thumbnailKey'](card)).toBe(before);
   });
 
   it('busca sin distinguir tildes ni mayúsculas', async () => {
