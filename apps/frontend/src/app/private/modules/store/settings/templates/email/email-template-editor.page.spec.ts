@@ -693,6 +693,18 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(page().html()).not.toContain('no debe cambiar');
   });
 
+  it('r4 H21 · volver al diseño refresca el lienzo después del render (afterNextRender, sin setTimeout)', async () => {
+    await setup();
+    page().setEditView('code');
+    await settle();
+    page().setEditView('design');
+    const designer = FakeDesignerComponent.last!;
+    const refresh = spyOn(designer, 'refresh');
+    expect(refresh).not.toHaveBeenCalled();
+    await settle();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('las variables del panel van al campo enfocado o al cursor del diseñador', async () => {
     await setup();
     const registry = fixture.debugElement.injector.get(TemplateVariableTargetRegistry);

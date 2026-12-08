@@ -44,6 +44,7 @@ import {
   CAMPAIGN_PLACEHOLDERS,
   formatUsd,
 } from './segments.utils';
+import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 
 type WizardStep = 'content' | 'review';
 
@@ -67,7 +68,6 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
  * the content is saved, "ready to launch"; segments, schedule and cost are
  * chosen on each launch from its detail.
  */
-import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 @Component({
   selector: 'app-crm-campaign-wizard-modal',
   standalone: true,

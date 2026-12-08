@@ -468,7 +468,8 @@ describe('TemplateTokenResolver · customerTokens (QUI-1199)', () => {
       expect.objectContaining({ where: { store_id: 3, user_id: { in: [1, 2, 9] } } }),
     );
     expect(prisma.wallets.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { store_id: 3, customer_id: { in: [1, 2, 9] } } }),
+      // r4 H21 · always the same wallet for a customer with more than one.
+      expect.objectContaining({ where: { store_id: 3, customer_id: { in: [1, 2, 9] } }, orderBy: { id: 'asc' } }),
     );
     expect(tokens.get(1)).toMatchObject({
       'customer.full_name': 'Ana Gil',

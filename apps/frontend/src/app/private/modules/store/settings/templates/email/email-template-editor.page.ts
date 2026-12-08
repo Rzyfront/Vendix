@@ -3,6 +3,8 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -472,6 +474,7 @@ export function emailPreviewScale(available: number, width: number): number {
   `,
 })
 export class EmailTemplateEditorPage implements UnsavedChangesAware {
+  private readonly injector = inject(Injector);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly service = inject(EmailTemplatesService);
@@ -838,7 +841,8 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
 
   protected setEditView(view: EditView): void {
     this.editView.set(view);
-    if (view === 'design') setTimeout(() => this.designer()?.refresh());
+    // The designer is back in the DOM after the next render: refresh its canvas then.
+    if (view === 'design') afterNextRender(() => this.designer()?.refresh(), { injector: this.injector });
   }
 
   protected onName(value: string): void {

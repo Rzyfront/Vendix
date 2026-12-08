@@ -206,6 +206,8 @@ export class TemplateTokenResolver {
         .findMany({
           where: { store_id: storeId, customer_id: { in: ids } },
           select: { customer_id: true, balance: true },
+          // r4 H21 · a customer with more than one wallet always gets the same one (the first created).
+          orderBy: { id: 'asc' },
         })
         .catch(() => []),
     ]);
@@ -233,7 +235,11 @@ export class TemplateTokenResolver {
     const user = link?.user;
     if (!user) return {};
     const wallet = await this.prisma.wallets
-      .findFirst({ where: { store_id: storeId, customer_id: customerId }, select: { balance: true } })
+      .findFirst({
+        where: { store_id: storeId, customer_id: customerId },
+        select: { balance: true },
+        orderBy: { id: 'asc' },
+      })
       .catch(() => null);
     return customerGroupOf(user, wallet?.balance, currency);
   }
