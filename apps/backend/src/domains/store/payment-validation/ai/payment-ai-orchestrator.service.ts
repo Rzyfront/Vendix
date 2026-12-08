@@ -188,7 +188,10 @@ export class PaymentAiOrchestratorService {
     const read = await this.ensureRead(ctx);
     const retryRead = read.row.status === 'failed' && read.row.attempts < PAYMENT_AI_LIMITS.job_attempts;
     if (read.row.status === 'pending' || read.row.status === 'running') {
-      return { status: 'pending', classification: null, retryable: false };
+      // H4 r2: otra ejecución la tiene. Se reintenta con backoff: si este trabajo
+      // terminara sin lanzar, BullMQ guardaría su jobId 1 h y el barrido no
+      // podría volver a encolar el análisis que falta.
+      return { status: 'pending', classification: null, retryable: true };
     }
     if (read.row.status === 'no_balance') return { status: 'no_balance', classification: null, retryable: false };
     if (read.row.status !== 'done' || !read.reading) {
@@ -500,7 +503,8 @@ export class PaymentAiOrchestratorService {
       case 'skipped':
         return { state: 'skipped', retryable: false };
       default:
-        return { state: 'pending', retryable: false };
+        // Reclamado por otra ejecución (H4 r2): reintentar, no darlo por terminado.
+        return { state: 'pending', retryable: true };
     }
   }
 

@@ -473,7 +473,17 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       await t.analyses.create({ data: { store_id: STORE, kind: 'receipt_read', dedup_key: `read:order_payment:10:${SHA}`, status: 'running', attempts: 1 } });
       const out = await t.service.analyzePayment('order_payment:10');
       expect(out.status).toBe('pending');
+      // H4 r2: se reintenta con backoff en vez de terminar y bloquear el jobId 1 h.
+      expect(out.retryable).toBe(true);
       expect(t.vision.read).not.toHaveBeenCalled();
+    });
+
+    it('H4 r2: un análisis reclamado por otra ejecución también se reintenta', async () => {
+      const t = build();
+      await t.analyses.create({ data: { store_id: STORE, kind: 'classification', dedup_key: `cls:order_payment:10:${SHA}:none`, status: 'running', attempts: 1, receipt_sha256: SHA, source_type: 'order_payment', source_id: 10, manual: false } });
+      const out = await t.service.analyzePayment('order_payment:10');
+      expect(out).toEqual({ status: 'done', classification: 'pending', retryable: true });
+      expect(t.classifier.classify).not.toHaveBeenCalled();
     });
   });
 
