@@ -4021,7 +4021,22 @@ export class OrderFlowService {
     }
   }
 
-  async confirmPayment(orderId: number, opts?: { source?: OrderEventSource }) {
+  /**
+   * Confirma el pago pendiente de una orden.
+   *
+   * QUI-1197 (módulo Pagos): `paymentId` confirma ESE pago exacto (debe estar
+   * `pending` en esta orden; si no, `PAYVAL_PAYMENT_NOT_PENDING`) y
+   * `manualValidation` permite confirmar un pago de confirmación manual
+   * (transferencia con comprobante) que una persona con
+   * `store:payments:validate` ya verificó. Sin estas opciones el
+   * comportamiento es el de siempre. El resto del flujo (historial, cupón,
+   * saldo, `payment.received` → contabilidad/cartera/notificaciones, venta
+   * POS, `order.status_changed`) es el mismo para todos los llamadores.
+   */
+  async confirmPayment(
+    orderId: number,
+    opts?: { source?: OrderEventSource; paymentId?: number; manualValidation?: boolean },
+  ) {
     const initial = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(initial);
     const afterCommit: Array<() => Promise<void>> = [];
@@ -4036,7 +4051,12 @@ export class OrderFlowService {
           confirmedPaymentId: null as number | null,
         };
       }
-      const pendingPayment = order.payments.find((p) => p.state === 'pending');
+      const pendingPayment = opts?.paymentId != null
+        ? order.payments.find((p) => p.id === opts.paymentId && p.state === 'pending')
+        : order.payments.find((p) => p.state === 'pending');
+      if (opts?.paymentId != null && !pendingPayment) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
       if (order.payments.some((payment) =>
         payment.state === 'pending' &&
         payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY',
@@ -4064,6 +4084,7 @@ export class OrderFlowService {
       // Después de los guards de ON_DELIVERY/digital: no cambia su precedencia.
       if (
         opts?.source !== 'webhook' &&
+        !opts?.manualValidation &&
         order.payments.some((payment) => isManualConfirmationPending(payment))
       ) {
         throw new VendixHttpException(ErrorCodes.ORD_MANUAL_PAYMENT_REQUIRES_REGISTER_001);
@@ -4086,10 +4107,15 @@ export class OrderFlowService {
         }
       }
       if (pendingPayment) {
-        await tx.payments.updateMany({
+        const flipped = await tx.payments.updateMany({
           where: { id: pendingPayment.id, state: 'pending' },
           data: { state: 'succeeded', paid_at: new Date(), updated_at: new Date() },
         });
+        // QUI-1197: con un pago explícito, perder la carrera (otro request ya
+        // lo confirmó o anuló) aborta la transacción en vez de seguir.
+        if (opts?.paymentId != null && flipped.count !== 1) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+        }
         await this.orderHistoryService?.record(tx, {
           orderId,
           storeId: order.store_id,

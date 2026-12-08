@@ -348,6 +348,15 @@ export class StorePrismaService extends BasePrismaService {
     'crm_tasks',
     'crm_task_assignees',
     'user_reminders',
+    // QUI-1197 — módulo Pagos / asistente de validación (todas con store_id
+    // propio NOT NULL).
+    'payment_assistant_settings',
+    'payment_assistant_destination_accounts',
+    'bank_payment_notices',
+    'bank_payment_notice_uses',
+    'payment_validation_records',
+    'payment_validation_events',
+    'payment_assistant_ai_usage',
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',

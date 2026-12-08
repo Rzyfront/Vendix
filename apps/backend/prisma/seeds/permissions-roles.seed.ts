@@ -5136,6 +5136,25 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/payment-requests/:id/confirm',
       method: 'POST',
     },
+    // QUI-1197 — módulo Pagos (listado unificado, validación y asistente).
+    // No dependen de `store:settings:*`. owner/admin/manager los heredan por
+    // el prefijo `store:`; la migración 20270303090000 los otorga en bases
+    // existentes. Nombres distintos de `store:payments:read|process` a
+    // propósito: el seed filtra supervisor/cajero con `includes()` de esos.
+    {
+      name: 'store:payments:view',
+      description:
+        'Ver el módulo Pagos: listado unificado, detalle, cola por validar y bandeja de avisos del banco',
+      path: '/api/store/payment-center',
+      method: 'GET',
+    },
+    {
+      name: 'store:payments:validate',
+      description:
+        'Validar o rechazar pagos recibidos, enlazar avisos del banco y configurar el asistente de validación',
+      path: '/api/store/payment-center',
+      method: 'POST',
+    },
     // Vendix Platform · enlace prospecto CRM ↔ organización cliente
     // (odd/tasks/vendix-platform-crm-enlace.md). Prefijo `platform:` = permiso
     // de SISTEMA (`isPlatformPermission` abajo): ninguna organización puede
