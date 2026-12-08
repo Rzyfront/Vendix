@@ -222,6 +222,17 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
       expect(c.showCancelModal()).toBeFalse();
     });
 
+    it('con algo servido «Cancelar atención» se ve deshabilitado con el motivo; sin motivo, activo (revisión r8)', () => {
+      const reason = 'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.';
+      const c = withAccount('draft', [], reason);
+      spyOn(c, 'canCancelSession').and.returnValue(true);
+      spyOn(c, 'isClosed').and.returnValue(false);
+      const cancel = () => c.headerActions().find((action) => action.id === 'cancel-session');
+      expect(cancel()).toEqual(jasmine.objectContaining({ disabled: true, title: reason }));
+      c.session.set({ id: 30, void_blocked_reason: null } as never);
+      expect(cancel()?.disabled).toBeFalsy();
+    });
+
     it('con la cuenta cancelada desde la orden (anticipo por decidir) abre el diálogo y lo avisa', () => {
       const c = withAccount('cancelled', [{ id: 1, product_name: 'Gaseosa', delivered_at: '2026-12-08T15:00:00Z' }]);
       expect(c.accountCancelledFromOrder()).toBeTrue();

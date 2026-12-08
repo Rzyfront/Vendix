@@ -2950,6 +2950,8 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(async (callback: any) => callback(prismaMock)),
+      // QUI-1192 r8: the delivery takes the order lifecycle lock (order row + payments).
+      $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: orderView.state }]),
       // kitchen_mode (modo cocina fisica): sin ajustes => 'virtual'.
       store_settings: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -3057,6 +3059,31 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     expect(commitOrderLines.mock.invocationCallOrder[0]).toBeLessThan(
       prismaMock.order_items.updateMany.mock.invocationCallOrder[0],
     );
+  });
+
+  it('QUI-1192 r8: bajo el lock de la orden, si otra operación la anuló entre la lectura y la entrega, no se estampa ni se consume stock', async () => {
+    const { service, prismaMock, commitOrderLines } = buildService({});
+    prismaMock.$queryRaw.mockResolvedValue([{ id: ORDER_ID, state: 'cancelled' }]);
+
+    await expect(service.deliverOrderItem(ORDER_ID, ITEM_ID)).rejects.toMatchObject({
+      message: "No se puede marcar como entregado un ítem de una orden en estado 'cancelled'.",
+    });
+    expect(commitOrderLines).not.toHaveBeenCalled();
+    expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1192 r8: bajo el lock, una línea cancelada entre la lectura y la entrega no se entrega', async () => {
+    const { service, prismaMock, commitOrderLines } = buildService({});
+    // First read (outside): live; re-read under the lock: cancelled meanwhile.
+    prismaMock.order_items.findFirst
+      .mockResolvedValueOnce(readyItem())
+      .mockResolvedValueOnce({ cancelled_at: new Date() });
+
+    await expect(service.deliverOrderItem(ORDER_ID, ITEM_ID)).rejects.toMatchObject({
+      message: '"Pollo asado" se canceló; ya no se puede entregar.',
+    });
+    expect(commitOrderLines).not.toHaveBeenCalled();
+    expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
   });
 
   it('(a) ticket ready mono-ítem no-takeaway → estampa, cierra ticket y evalúa la regla única de entrega', async () => {

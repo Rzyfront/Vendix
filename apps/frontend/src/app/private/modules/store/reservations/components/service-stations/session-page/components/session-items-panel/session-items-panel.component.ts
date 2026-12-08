@@ -51,6 +51,8 @@ import { ServiceStationsService } from '../../../service-stations.service';
 /** A line of the attention account as `GET /service-sessions/:id` returns it (QUI-1192 fields included). */
 export interface StationServiceLine {
   id: number;
+  /** Production line whose production order already produced (the API refuses to remove it). */
+  produced?: boolean;
   product_id: number | null;
   product_name: string;
   quantity: number | string;
@@ -310,6 +312,7 @@ export class SessionItemsPanelComponent {
     if (this.isCancelled(item)) return 'Se canceló: no se cobra y queda como registro.';
     if (this.isDelivered(item)) return 'Ya se entregó al cliente; no se puede quitar de la cuenta.';
     if (this.isFired(item)) return 'Ya se envió a cocina; no se puede quitar de la cuenta.';
+    if (item.produced) return 'Ya se produjo; no se puede quitar de la cuenta.';
     return null;
   }
 

@@ -184,6 +184,17 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(removed).toEqual([9]);
   });
 
+  it('producción: una línea ya producida no se puede quitar y lo dice (revisión r8)', () => {
+    const removed: number[] = [];
+    fixture.componentInstance.removeRequested.subscribe((id) => removed.push(id));
+    const el = render([line({ id: 9, produced: true })]);
+    const button = (q(el, 'remove-9') as HTMLElement).querySelector('button')!;
+    expect(button.disabled).toBeTrue();
+    expect(button.getAttribute('aria-label')).toBe('Ya se produjo; no se puede quitar de la cuenta.');
+    button.click();
+    expect(removed).toEqual([]);
+  });
+
   it('S1.5: el resumen separa sin enviar, en cocina, por entregar y entregados; el tiempo de estación no cuenta', () => {
     const el = render([
       line({ id: 1 }),

@@ -445,6 +445,12 @@ export class ServiceSessionPageComponent {
     return deposit && !deposit.settled_at ? Number(deposit.balance) || 0 : 0;
   });
 
+  /** D9 (review r8): with something served, «Cancelar atención» shows disabled with the API's reason. */
+  private cancelSessionAction(): StickyHeaderActionButton {
+    const reason = this.session()?.void_blocked_reason ?? null;
+    return reason ? { ...CANCEL_SESSION_ACTION, disabled: true, title: reason } : CANCEL_SESSION_ACTION;
+  }
+
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     if (!this.session() || this.isClosed()) return [];
     return [
@@ -454,7 +460,7 @@ export class ServiceSessionPageComponent {
         : { id: 'pause', label: 'Pausar', variant: 'outline', icon: 'pause', loading: this.saving() },
       { id: 'precuenta', label: 'Imprimir precuenta', variant: 'outline', icon: 'printer' },
       { id: 'charge', label: 'Cobrar', variant: 'primary', icon: 'credit-card', loading: this.preparingCharge() },
-      ...(this.canCancelSession() ? [CANCEL_SESSION_ACTION] : []),
+      ...(this.canCancelSession() ? [this.cancelSessionAction()] : []),
       { id: 'close', label: 'Cerrar', variant: 'danger', icon: 'check-circle', loading: this.saving() },
     ];
   });

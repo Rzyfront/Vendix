@@ -412,7 +412,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       const tx = removeSetup({ fulfillment_destination: 'production' });
       await expect(service.removeItem(30, 7)).resolves.toEqual({ deleted: true, itemId: 7, grand_total: 0 });
       expect(tx.production_orders.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { order_id: 200, product_id: 5, status: { in: ['completed', 'partially_completed'] } } }),
+        expect.objectContaining({ where: { order_id: 200, product_id: 5, product_variant_id: null, status: { in: ['completed', 'partially_completed'] } } }),
       );
       expect(emitter.emitAsync).toHaveBeenCalledWith('production.sale_sync', { order_id: 200 });
     });
@@ -501,7 +501,8 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
         service_allocations: { updateMany: jest.fn() },
         service_session_tokens: { updateMany: jest.fn() },
         order_items: { findFirst: jest.fn() },
-        orders: { findFirst: jest.fn(), updateMany: jest.fn() },
+        // The void re-checks «nothing served» under the lock: the account is already cancelled, so it lets it through.
+        orders: { findFirst: jest.fn().mockResolvedValue({ state: 'cancelled' }), updateMany: jest.fn() },
         bookings: { updateMany: jest.fn() },
       };
       const release = jest.fn();

@@ -1467,7 +1467,7 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
       // D9: findOne reads why the station cannot void the account (`void_blocked_reason`); nothing served here.
       order_items: { findFirst: jest.fn().mockResolvedValue(null) },
-      production_orders: { findFirst: jest.fn().mockResolvedValue(null) },
+      production_orders: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(),
     };
     service = new ServiceSessionsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
@@ -1519,6 +1519,28 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       expect(((await service.findOne(21)) as any).void_blocked_reason).toBeNull();
       prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'cancelled', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [line], payments: [] });
       expect(((await service.findOne(21)) as any).void_blocked_reason).toBeNull();
+    });
+
+    it('producción (revisión r8): marca la línea ya producida (por producto y variante) y lo da como motivo; sin líneas de producción no consulta', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: 200, booking_id: null, status: 'open', opened_at: start });
+      const base = { cancelled_at: null, service_line_kind: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [] };
+      const lines = [
+        { ...base, id: 1, product_name: 'Torta', product_id: 5, product_variant_id: null, fulfillment_destination: 'production' },
+        { ...base, id: 2, product_name: 'Torta grande', product_id: 5, product_variant_id: 8, fulfillment_destination: 'production' },
+      ];
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: lines, payments: [] });
+      prisma.production_orders.findMany.mockResolvedValue([{ product_id: 5, product_variant_id: null }]);
+      jest.spyOn(service as any, 'buildDepositSummary').mockResolvedValue(null);
+      jest.spyOn(service as any, 'buildChargeSummary').mockResolvedValue(null);
+      const result: any = await service.findOne(21);
+      expect(result.order.order_items.map((line: any) => line.produced)).toEqual([true, false]);
+      expect(result.void_blocked_reason).toBe('Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.');
+      expect(prisma.production_orders.findFirst).not.toHaveBeenCalled();
+
+      prisma.production_orders.findMany.mockClear();
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [{ ...lines[0], fulfillment_destination: null }], payments: [] });
+      expect(((await service.findOne(21)) as any).void_blocked_reason).toBeNull();
+      expect(prisma.production_orders.findMany).not.toHaveBeenCalled();
     });
 
     it('expone opened_at, planned_end_at y la próxima reserva de la misma estación (sin la propia)', async () => {

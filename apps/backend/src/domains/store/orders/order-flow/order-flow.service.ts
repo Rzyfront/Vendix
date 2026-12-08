@@ -5760,6 +5760,28 @@ export class OrderFlowService {
       const stockEvents: Array<() => void> = [];
 
       await this.prisma.$transaction(async (tx) => {
+        // QUI-1192 (review r8): the delivery serializes with the order
+        // lifecycle (cancel, a station voiding its account) on the same row
+        // lock; under it the order must still accept deliveries and the line
+        // must still be live, so a void that won the race is never followed
+        // by a delivery stamp and a void that lost it sees the delivery.
+        const locked = await lockOrderLifecycle(tx, orderId, order.store_id);
+        if (!canDeliverItem({ order_state: locked.state, delivered_at: null, item_type: null }).enabled) {
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `No se puede marcar como entregado un ítem de una orden en estado '${locked.state}'.`,
+          );
+        }
+        const live = await tx.order_items.findFirst({
+          where: { id: orderItemId, order_id: orderId },
+          select: { cancelled_at: true },
+        });
+        if (!live || live.cancelled_at) {
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `"${item.product_name}" se canceló; ya no se puede entregar.`,
+          );
+        }
         const policy = await this.stockValidator?.resolveInventoryPolicy(
           (order as any).store_id,
           tx,

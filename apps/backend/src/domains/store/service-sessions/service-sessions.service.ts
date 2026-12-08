@@ -79,8 +79,7 @@ import { ALLOCATION_OF_OCCUPYING_BOOKING, BOOKING_ORDER_NOT_CANCELLED } from '..
 
 const ACTIVE_ALLOCATIONS = ACTIVE_ALLOCATION_STATES;
 const ACTIVE_SESSION_STATUSES = ACTIVE_SERVICE_SESSION_STATUSES;
-/** D9: progress texts of an attention whose account was cancelled from Órdenes. */
-export /** What the «nothing served» rule reads of an account line (in memory, from `findOne`). */
+/** What the «nothing served» rule reads of an account line (in memory, from `findOne`). */
 type ServedLineCandidate = {
   product_name: string;
   cancelled_at: Date | null;
@@ -90,10 +89,14 @@ type ServedLineCandidate = {
   kitchen_ticket_items?: unknown[] | null;
 };
 
+/** Key of a production order of a sale: one per product + variant (`@@unique([order_id, product_id, product_variant_id])`). */
+const productionKey = (productId: number | null, variantId: number | null | undefined) => `${productId ?? ''}:${variantId ?? ''}`;
+
 /** The retained part of a cancelled attention's deposit, invoiced after the commit. */
 type RetainedDeposit = { orderId: number; paymentsReceived: ServiceDepositPaymentReceived[] };
 
-const ORDER_CANCELLED_TEXT = 'La cuenta se canceló desde la orden.';
+/** D9: progress texts of an attention whose account was cancelled from Órdenes. */
+export const ORDER_CANCELLED_TEXT = 'La cuenta se canceló desde la orden.';
 export const ORDER_CANCELLED_DEPOSIT_CREDIT_TEXT = 'La cuenta se canceló desde la orden; el anticipo quedó como saldo a favor del cliente.';
 export const ORDER_CANCELLED_DEPOSIT_PENDING_TEXT = 'La cuenta se canceló desde la orden; identifica al cliente y decide el anticipo con «Cancelar atención».';
 /** Rental-order states that can still be cancelled with the session (nothing shipped, nothing finished). */
@@ -1441,6 +1444,15 @@ export class ServiceSessionsService {
     await this.assertNothingServedBeforeVoid(tx, orderId);
   }
 
+  /** Product + variant keys of the account's production orders that already produced (finished goods for it). */
+  private async producedProductionKeys(client: Prisma.TransactionClient | StorePrismaService, orderId: number): Promise<Set<string>> {
+    const rows = await client.production_orders.findMany({
+      where: { order_id: orderId, status: { in: ['completed', 'partially_completed'] } },
+      select: { product_id: true, product_variant_id: true },
+    });
+    return new Set(rows.map((row) => productionKey(row.product_id, row.product_variant_id)));
+  }
+
   /**
    * Why the station cannot cancel / mark no-show this account (the rule of `assertNothingServedBeforeVoid`), or
    * null. `findOne` returns it as `void_blocked_reason` so the attention page shows the backend's own reason
@@ -1450,7 +1462,7 @@ export class ServiceSessionsService {
   private async servedVoidBlockReason(
     client: Prisma.TransactionClient | StorePrismaService,
     orderId: number | null | undefined,
-    loaded?: { state: string; order_items: ServedLineCandidate[] },
+    loaded?: { state: string; order_items: ServedLineCandidate[]; produced_keys: Set<string> },
   ): Promise<string | null> {
     if (!orderId) return null;
     const state = loaded ? loaded.state : (await client.orders.findFirst({ where: { id: orderId }, select: { state: true } }))?.state;
@@ -1480,10 +1492,12 @@ export class ServiceSessionsService {
     }
     // A production order that already produced for this account holds finished goods for it (same as served).
     // Orders not started yet are cancelled with the account (PRODUCTION_SALE_CANCELLED after the transition).
-    const produced = await client.production_orders.findFirst({
-      where: { order_id: orderId, status: { in: ['completed', 'partially_completed'] } },
-      select: { id: true },
-    });
+    const produced = loaded
+      ? loaded.produced_keys.size > 0
+      : !!(await client.production_orders.findFirst({
+          where: { order_id: orderId, status: { in: ['completed', 'partially_completed'] } },
+          select: { id: true },
+        }));
     if (produced) {
       return 'Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.';
     }
@@ -1556,10 +1570,10 @@ export class ServiceSessionsService {
     let voidedOrderId: number | null = null;
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (settleDepositInTx) {
-        await this.lockAndAssertNothingServed(tx, storeId, existing.order_id);
-        await settleDepositInTx(tx);
-      }
+      // D9 (reviews r7-r8): voiding re-checks «nothing served» under the order lock whatever the order state
+      // (deliveries take the same lock), and a held deposit moves only after that, in this same transaction.
+      if (dto.action === 'cancel' || dto.action === 'no_show') await this.lockAndAssertNothingServed(tx, storeId, existing.order_id);
+      if (settleDepositInTx) await settleDepositInTx(tx);
       // Regla de negocio: la estación no se libera hasta cobrar la cuenta.
       // Cerrar con saldo pendiente se rechaza (409); el cobro vive en la orden.
       if (dto.action === 'close' && (existing.order_id || rentalOrderId)) {
@@ -2401,9 +2415,18 @@ export class ServiceSessionsService {
     const eventsHaveOlder = recentEvents.length > 100;
     const progressEvents = recentEvents.slice(0, 100).reverse();
     // The order keeps the `payments` shape QUI-1170 exposes; the extra columns only feed the charge summary.
+    // QUI-995 / review r8: which production lines already produced (their trash is disabled with the reason, and
+    // the account cannot be voided from the station); read only when the account has production lines.
+    const producedKeys = order?.order_items.some((line) => line.fulfillment_destination === 'production')
+      ? await this.producedProductionKeys(this.prisma, order.id)
+      : new Set<string>();
     const normalizedOrder = order
       ? (({ users, payments, ...orderData }) => ({
           ...orderData,
+          order_items: orderData.order_items.map((line) => ({
+            ...line,
+            produced: line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id)),
+          })),
           payments: payments?.map((payment) => ({
             id: payment.id,
             amount: payment.amount,
@@ -2488,7 +2511,7 @@ export class ServiceSessionsService {
       kitchen_enabled: storeIsRestaurant(store?.industries),
       // D9: why «Cancelar atención» / no-show is refused (something served), from the same rule the API applies.
       void_blocked_reason: ACTIVE_SESSION_STATUSES.includes(session.status)
-        ? await this.servedVoidBlockReason(this.prisma, session.order_id, order ?? undefined)
+        ? await this.servedVoidBlockReason(this.prisma, session.order_id, order ? { ...order, produced_keys: producedKeys } : undefined)
         : null,
     };
   }
@@ -3003,10 +3026,16 @@ export class ServiceSessionsService {
       if (item.inventory_consumed_at_fire || item.kitchen_ticket_items.length > 0) {
         throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se envió a cocina; no se puede quitar de la cuenta.`);
       }
-      // A production line whose production order already produced holds finished goods for this account.
+      // A production line whose production order already produced holds finished goods for this account. The sale
+      // has one production order per product + variant (model), so lines of the same product + variant share it.
       if (item.fulfillment_destination === 'production' && item.product_id) {
         const produced = await tx.production_orders.findFirst({
-          where: { order_id: session.order_id!, product_id: item.product_id, status: { in: ['completed', 'partially_completed'] } },
+          where: {
+            order_id: session.order_id!,
+            product_id: item.product_id,
+            product_variant_id: item.product_variant_id ?? null,
+            status: { in: ['completed', 'partially_completed'] },
+          },
           select: { id: true },
         });
         if (produced) {
