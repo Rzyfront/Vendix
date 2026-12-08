@@ -1,28 +1,492 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
-import { CardComponent, EmptyStateComponent } from '../../../../../../shared/components';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { firstValueFrom, Subscription, timer } from 'rxjs';
+import {
+  AlertBannerComponent,
+  BadgeComponent,
+  ButtonComponent,
+  CardComponent,
+  EmptyStateComponent,
+  IconComponent,
+  InputComponent,
+  MultiSelectorComponent,
+  type MultiSelectorOption,
+  SettingToggleComponent,
+  SpinnerComponent,
+} from '../../../../../../shared/components';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import {
+  ASSISTANT_TEST_MAX_MS,
+  ASSISTANT_TEST_POLL_MS,
+  AssistantConnectionStatus,
+  AssistantGmailCode,
+  AssistantSettings,
+  AssistantSettingsUpdate,
+  AssistantTestResult,
+  discardReasonText,
+} from '../../interfaces/payment-assistant.interface';
+import { PAYMENTS_VALIDATE_PERMISSION, StoreBankAccount } from '../../interfaces/payment-center.interface';
+import { PaymentAssistantService } from '../../services/payment-assistant.service';
+import { PaymentCenterService } from '../../services/payment-center.service';
+import { AssistantGuideComponent } from '../../components/assistant-guide/assistant-guide.component';
+
+/** Live state of the «Probar» button. */
+export type AssistantTestView =
+  | { phase: 'idle' }
+  | { phase: 'waiting'; since: string }
+  | { phase: 'done'; result: AssistantTestResult }
+  | { phase: 'timeout' }
+  | { phase: 'error'; message: string };
+
+/** One-line text for a «Probar» result, in the store time zone. */
+export function testResultText(result: AssistantTestResult, timezone: string): string {
+  switch (result.state) {
+    case 'notice': {
+      const when = formatStoreDateTime(result.received_at, timezone);
+      if (!result.readable) {
+        return 'Llegó un correo pero no lo pudimos leer; quedó guardado para revisión en la Bandeja de avisos.';
+      }
+      const bank = result.bank_name ?? 'tu banco';
+      const trust = result.trusted
+        ? ''
+        : ' Quedó como no confiable: revisa que el reenvío salga desde el remitente autorizado.';
+      return `Recibimos tu aviso de ${bank} (${when}).${trust}`;
+    }
+    case 'gmail_code':
+      return 'Llegó el código de confirmación de Gmail. Cópialo de la guía de Gmail y escríbelo en Gmail para terminar el reenvío.';
+    case 'discarded':
+      return `Llegó un correo, pero se descartó porque ${discardReasonText(result.reason)}. No se guardó su contenido.`;
+    case 'disabled':
+      return 'El correo de avisos está apagado: actívalo para poder probar.';
+    case 'waiting':
+      return 'Esperando el correo…';
+  }
+}
+
+/** Text of the connection status (ticket 18). */
+export function connectionText(
+  status: AssistantConnectionStatus | null,
+  timezone: string,
+  bankName: (key: string | null) => string,
+): string {
+  if (!status) return 'Consultando el estado…';
+  switch (status.state) {
+    case 'disabled':
+      return 'Apagado: no se reciben avisos.';
+    case 'waiting_first_notice':
+      return 'Esperando el primer correo.';
+    case 'receiving':
+      return `Recibiendo avisos. Último aviso de ${bankName(status.last_bank)}: ${formatStoreDateTime(status.last_notice_at, timezone)}.`;
+    case 'stale':
+      return `No recibimos avisos en ${status.days_without_notices} días. Revisa el reenvío de tu correo.`;
+  }
+}
 
 /**
- * Pestaña «Asistente de validación» (QUI-1197, E8). En esta fase solo explica
- * qué hará; la configuración (correo de avisos, guía y «Probar») llega en F3.
+ * Pestaña «Asistente de validación» (QUI-1197 F3). Configura el asistente sin
+ * IA: interruptor general, correo de avisos con su dirección opaca, guía por
+ * banco y por correo, cuentas de destino, remitente autorizado, ventana,
+ * tolerancia, modo (automático aún no disponible, G1), «Probar» en vivo (G2)
+ * y estado de la conexión. Plan: odd/tasks/qui-1197-pagos-asistente.md.
  */
 @Component({
   selector: 'app-payment-assistant-page',
   standalone: true,
-  imports: [CardComponent, EmptyStateComponent],
+  imports: [
+    ReactiveFormsModule,
+    AlertBannerComponent,
+    AssistantGuideComponent,
+    BadgeComponent,
+    ButtonComponent,
+    CardComponent,
+    EmptyStateComponent,
+    IconComponent,
+    InputComponent,
+    MultiSelectorComponent,
+    SettingToggleComponent,
+    SpinnerComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `
-    <div class="w-full">
-      <app-card [responsive]="true">
-        <app-empty-state
-          icon="sparkles"
-          title="Asistente de validación"
-          description="Muy pronto podrás reenviar los avisos de transferencias de tu banco a una dirección de Vendix para que cada pago se cruce solo con su aviso, con puntaje y explicación. Mientras tanto, valida las transferencias a mano desde «Por validar»."
-          linkLabel="Ir a Por validar"
-          [linkRoute]="['/admin/payments/queue']"
-          [showActionButton]="false"
-        />
-      </app-card>
-    </div>
-  `,
+  templateUrl: './payment-assistant-page.component.html',
 })
-export class PaymentAssistantPageComponent {}
+export class PaymentAssistantPageComponent {
+  private readonly api = inject(PaymentAssistantService);
+  private readonly center = inject(PaymentCenterService);
+  private readonly dialog = inject(DialogService);
+  private readonly toast = inject(ToastService);
+  private readonly auth = inject(AuthFacade);
+  private readonly storeSettings = inject(StoreSettingsFacade);
+  private readonly currency = inject(CurrencyFormatService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly loading = signal(true);
+  readonly error = signal<string | null>(null);
+  readonly settings = signal<AssistantSettings | null>(null);
+  readonly status = signal<AssistantConnectionStatus | null>(null);
+  readonly gmailCode = signal<AssistantGmailCode | null>(null);
+  readonly accounts = signal<StoreBankAccount[]>([]);
+  readonly savingToggle = signal(false);
+  readonly saving = signal(false);
+  readonly rotating = signal(false);
+  readonly loadingCode = signal(false);
+  readonly test = signal<AssistantTestView>({ phase: 'idle' });
+
+  readonly canEdit = computed(() => this.auth.hasPermission(PAYMENTS_VALIDATE_PERMISSION));
+  readonly timezone = computed(() => this.storeSettings.timezone());
+  readonly mailboxAddress = computed(() => this.settings()?.mailbox.address ?? null);
+  readonly emailOn = computed(() => !!this.settings()?.enabled && !!this.settings()?.notices_email_enabled);
+  readonly autoOption = computed(() => this.settings()?.mode_options.find((o) => o.value === 'auto') ?? null);
+  readonly limits = computed(() => this.settings()?.limits ?? null);
+
+  readonly connection = computed(() =>
+    connectionText(this.status(), this.timezone(), (key) => this.bankName(key)),
+  );
+  readonly connectionVariant = computed(() => {
+    const state = this.status()?.state;
+    if (state === 'receiving') return 'success' as const;
+    if (state === 'stale') return 'warning' as const;
+    if (state === 'waiting_first_notice') return 'info' as const;
+    return 'neutral' as const;
+  });
+  readonly testText = computed(() => {
+    const view = this.test();
+    return view.phase === 'done' ? testResultText(view.result, this.timezone()) : '';
+  });
+  readonly testVariant = computed(() => {
+    const view = this.test();
+    if (view.phase !== 'done') return 'info' as const;
+    const r = view.result;
+    if (r.state === 'notice') return r.readable && r.trusted ? ('success' as const) : ('warning' as const);
+    if (r.state === 'gmail_code') return 'success' as const;
+    return 'warning' as const;
+  });
+
+  readonly accountOptions = computed<MultiSelectorOption[]>(() =>
+    this.accounts().map((a) => ({
+      value: a.id,
+      label: [a.name, a.bank_name, a.last4 ? `••${a.last4}` : null].filter(Boolean).join(' · '),
+    })),
+  );
+
+  readonly enabledCtrl = new FormControl(false, { nonNullable: true });
+  readonly emailCtrl = new FormControl(false, { nonNullable: true });
+  readonly aiCtrl = new FormControl({ value: false, disabled: true }, { nonNullable: true });
+
+  readonly form = new FormGroup({
+    destination_bank_account_ids: new FormControl<number[]>([], { nonNullable: true }),
+    authorized_forwarder_email: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.email, Validators.maxLength(254)],
+    }),
+    window_before_minutes: new FormControl<number | null>(null),
+    window_after_hours: new FormControl<number | null>(null),
+    pos_window_minutes: new FormControl<number | null>(null),
+    amount_tolerance_abs: new FormControl<number | null>(null),
+    amount_tolerance_pct: new FormControl<number | null>(null),
+    auto_threshold: new FormControl<number | null>(null),
+    auto_max_amount: new FormControl<number | null>(null),
+  });
+
+  private poll: Subscription | null = null;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => this.stopTest());
+    void this.load();
+  }
+
+  async load(): Promise<void> {
+    this.loading.set(true);
+    this.error.set(null);
+    try {
+      const settings = await firstValueFrom(this.api.settings());
+      this.apply(settings);
+      void this.refreshStatus();
+      if (this.canEdit()) {
+        void this.loadAccounts();
+        if (settings.notices_email_enabled) void this.refreshGmailCode();
+      }
+    } catch (error) {
+      this.error.set(extractApiErrorMessage(error) || 'No pudimos cargar la configuración del asistente.');
+    } finally {
+      this.loading.set(false);
+    }
+  }
+
+  bankName(key: string | null): string {
+    if (!key) return 'tu banco';
+    return this.settings()?.supported_banks.find((b) => b.key === key)?.name ?? key;
+  }
+
+  formatMoney(value: number): string {
+    return this.currency.format(value);
+  }
+
+  // ---------- switches (saved at once, G4) ----------
+
+  async onToggle(field: 'enabled' | 'notices_email_enabled', value: boolean): Promise<void> {
+    const ctrl = field === 'enabled' ? this.enabledCtrl : this.emailCtrl;
+    if (!this.canEdit() || this.savingToggle()) {
+      ctrl.setValue(!value, { emitEvent: false });
+      return;
+    }
+    const changes: AssistantSettingsUpdate = { [field]: value };
+    // Turning the assistant off also stops the mailbox, so nothing keeps arriving silently.
+    if (field === 'enabled' && !value && this.settings()?.notices_email_enabled) {
+      changes.notices_email_enabled = false;
+    }
+    // The mailbox only works with the assistant on: switch both on together.
+    if (field === 'notices_email_enabled' && value && !this.settings()?.enabled) {
+      changes.enabled = true;
+    }
+    this.savingToggle.set(true);
+    try {
+      const saved = await firstValueFrom(this.api.update(changes));
+      this.apply(saved, { keepForm: true });
+      void this.refreshStatus();
+      if (saved.notices_email_enabled) void this.refreshGmailCode();
+      if (!saved.notices_email_enabled) this.stopTest();
+      this.toast.success(this.toggleMessage(field, value));
+    } catch (error) {
+      ctrl.setValue(!value, { emitEvent: false });
+      this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar el cambio.');
+    } finally {
+      this.savingToggle.set(false);
+    }
+  }
+
+  private toggleMessage(field: 'enabled' | 'notices_email_enabled', value: boolean): string {
+    if (field === 'enabled') return value ? 'Asistente activado' : 'Asistente apagado';
+    return value ? 'Correo de avisos activado' : 'Correo de avisos apagado';
+  }
+
+  // ---------- mailbox ----------
+
+  async copyAddress(): Promise<void> {
+    const address = this.mailboxAddress();
+    if (!address) return;
+    try {
+      await navigator.clipboard.writeText(address);
+      this.toast.success('Dirección copiada');
+    } catch {
+      this.toast.error('No se pudo copiar. Selecciona la dirección y cópiala a mano.');
+    }
+  }
+
+  async rotate(): Promise<void> {
+    if (!this.canEdit() || this.rotating()) return;
+    const ok = await this.dialog.confirm({
+      title: 'Cambiar la dirección',
+      message:
+        'La dirección actual dejará de recibir avisos en este momento. Tendrás que actualizar el reenvío en tu correo (y confirmarlo de nuevo en Gmail) con la nueva dirección.',
+      confirmText: 'Cambiar dirección',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (!ok) return;
+    this.rotating.set(true);
+    try {
+      const result = await firstValueFrom(this.api.rotateMailbox());
+      const current = this.settings();
+      if (current) {
+        this.settings.set({ ...current, mailbox: { address: result.address, rotated_at: result.rotated_at } });
+      }
+      this.gmailCode.set(null);
+      this.stopTest();
+      this.toast.success('Dirección cambiada. Actualiza el reenvío en tu correo.');
+    } catch (error) {
+      this.toast.error(extractApiErrorMessage(error) || 'No se pudo cambiar la dirección.');
+    } finally {
+      this.rotating.set(false);
+    }
+  }
+
+  async refreshGmailCode(): Promise<void> {
+    if (!this.canEdit()) return;
+    this.loadingCode.set(true);
+    try {
+      this.gmailCode.set(await firstValueFrom(this.api.gmailCode()));
+    } catch {
+      this.gmailCode.set(null);
+    } finally {
+      this.loadingCode.set(false);
+    }
+  }
+
+  async refreshStatus(): Promise<void> {
+    try {
+      this.status.set(await firstValueFrom(this.api.status()));
+    } catch {
+      this.status.set(null);
+    }
+  }
+
+  // ---------- configuration form (saved with a button, G4) ----------
+
+  async save(): Promise<void> {
+    if (!this.canEdit() || this.saving()) return;
+    this.form.markAllAsTouched();
+    if (this.form.invalid) {
+      this.toast.error('Revisa los campos marcados.');
+      return;
+    }
+    const v = this.form.getRawValue();
+    const email = v.authorized_forwarder_email.trim();
+    const changes: AssistantSettingsUpdate = {
+      destination_bank_account_ids: v.destination_bank_account_ids.map(Number),
+      authorized_forwarder_email: email ? email.toLowerCase() : null,
+      window_before_minutes: toInt(v.window_before_minutes),
+      window_after_minutes: toInt(v.window_after_hours) * 60,
+      pos_window_minutes: toInt(v.pos_window_minutes),
+      amount_tolerance_abs: toNumber(v.amount_tolerance_abs),
+      amount_tolerance_pct: toNumber(v.amount_tolerance_pct),
+      auto_threshold: toInt(v.auto_threshold),
+      auto_max_amount: toNumber(v.auto_max_amount),
+    };
+    this.saving.set(true);
+    try {
+      const saved = await firstValueFrom(this.api.update(changes));
+      this.apply(saved);
+      this.toast.success('Configuración guardada');
+    } catch (error) {
+      this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar la configuración.');
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  discard(): void {
+    const current = this.settings();
+    if (current) this.fillForm(current);
+  }
+
+  // ---------- «Probar» (G2, G3) ----------
+
+  startTest(): void {
+    if (!this.canEdit() || !this.emailOn()) return;
+    this.stopTest();
+    // A few seconds back so a mail forwarded right before pressing still counts.
+    const since = new Date(Date.now() - 30_000).toISOString();
+    this.test.set({ phase: 'waiting', since });
+    const startedAt = Date.now();
+    this.poll = timer(0, ASSISTANT_TEST_POLL_MS)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => void this.checkTest(since, startedAt));
+  }
+
+  stopTest(): void {
+    this.poll?.unsubscribe();
+    this.poll = null;
+    if (this.test().phase === 'waiting') this.test.set({ phase: 'idle' });
+  }
+
+  private checking = false;
+
+  private async checkTest(since: string, startedAt: number): Promise<void> {
+    if (this.checking) return;
+    if (Date.now() - startedAt >= ASSISTANT_TEST_MAX_MS) {
+      this.poll?.unsubscribe();
+      this.poll = null;
+      this.test.set({ phase: 'timeout' });
+      return;
+    }
+    this.checking = true;
+    try {
+      const result = await firstValueFrom(this.api.testResult(since));
+      const view = this.test();
+      if (view.phase !== 'waiting' || view.since !== since) return;
+      if (result.state === 'waiting') return;
+      this.poll?.unsubscribe();
+      this.poll = null;
+      this.test.set({ phase: 'done', result });
+      if (result.state === 'gmail_code') void this.refreshGmailCode();
+      void this.refreshStatus();
+    } catch (error) {
+      this.poll?.unsubscribe();
+      this.poll = null;
+      this.test.set({
+        phase: 'error',
+        message: extractApiErrorMessage(error) || 'No pudimos consultar la prueba. Inténtalo de nuevo.',
+      });
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  // ---------- helpers ----------
+
+  private async loadAccounts(): Promise<void> {
+    try {
+      this.accounts.set(await firstValueFrom(this.center.bankAccounts()));
+    } catch {
+      this.accounts.set([]);
+    }
+  }
+
+  private apply(settings: AssistantSettings, opts: { keepForm?: boolean } = {}): void {
+    this.settings.set(settings);
+    this.enabledCtrl.setValue(settings.enabled, { emitEvent: false });
+    this.emailCtrl.setValue(settings.notices_email_enabled, { emitEvent: false });
+    if (this.canEdit()) {
+      this.enabledCtrl.enable({ emitEvent: false });
+      this.emailCtrl.enable({ emitEvent: false });
+    } else {
+      this.enabledCtrl.disable({ emitEvent: false });
+      this.emailCtrl.disable({ emitEvent: false });
+    }
+    if (!opts.keepForm || this.form.pristine) this.fillForm(settings);
+  }
+
+  private fillForm(s: AssistantSettings): void {
+    const L = s.limits;
+    const c = this.form.controls;
+    c.window_before_minutes.setValidators(rangeValidators(L.min_window_minutes, L.max_window_before_minutes));
+    c.window_after_hours.setValidators(
+      rangeValidators(Math.ceil(L.min_window_minutes / 60), Math.floor(L.max_window_after_minutes / 60)),
+    );
+    c.pos_window_minutes.setValidators(rangeValidators(L.min_window_minutes, L.max_pos_window_minutes));
+    c.amount_tolerance_abs.setValidators(rangeValidators(0, L.max_amount_tolerance_abs));
+    c.amount_tolerance_pct.setValidators(rangeValidators(0, L.max_amount_tolerance_pct));
+    c.auto_threshold.setValidators(rangeValidators(L.min_auto_threshold, L.max_auto_threshold));
+    c.auto_max_amount.setValidators(rangeValidators(0, Number.MAX_SAFE_INTEGER));
+    this.form.reset({
+      destination_bank_account_ids: [...s.destination_bank_account_ids],
+      authorized_forwarder_email: s.authorized_forwarder_email ?? '',
+      window_before_minutes: s.window_before_minutes,
+      window_after_hours: Math.round(s.window_after_minutes / 60),
+      pos_window_minutes: s.pos_window_minutes,
+      amount_tolerance_abs: s.amount_tolerance_abs,
+      amount_tolerance_pct: s.amount_tolerance_pct,
+      auto_threshold: s.auto_threshold,
+      auto_max_amount: s.auto_max_amount,
+    });
+    if (this.canEdit()) this.form.enable({ emitEvent: false });
+    else this.form.disable({ emitEvent: false });
+  }
+}
+
+function rangeValidators(min: number, max: number) {
+  return [Validators.required, Validators.min(min), Validators.max(max)];
+}
+
+function toNumber(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function toInt(value: unknown): number {
+  return Math.round(toNumber(value));
+}

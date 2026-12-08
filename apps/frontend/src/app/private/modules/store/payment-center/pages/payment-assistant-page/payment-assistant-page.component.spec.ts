@@ -1,0 +1,340 @@
+import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { AssistantSettings, AssistantTestResult } from '../../interfaces/payment-assistant.interface';
+import { PaymentAssistantService } from '../../services/payment-assistant.service';
+import { PaymentCenterService } from '../../services/payment-center.service';
+import {
+  PaymentAssistantPageComponent,
+  connectionText,
+  testResultText,
+} from './payment-assistant-page.component';
+
+const TZ = 'America/Bogota';
+
+const settings = (overrides: Partial<AssistantSettings> = {}): AssistantSettings => ({
+  exists: true,
+  enabled: false,
+  notices_email_enabled: false,
+  mode: 'indicator',
+  window_before_minutes: 10,
+  window_after_minutes: 72 * 60,
+  pos_window_minutes: 15,
+  amount_tolerance_abs: 0,
+  amount_tolerance_pct: 0,
+  auto_threshold: 80,
+  auto_max_amount: 2_000_000,
+  authorized_forwarder_email: null,
+  last_notice_at: null,
+  destination_bank_account_ids: [],
+  destination_accounts: [],
+  mailbox: { address: null, rotated_at: null },
+  supported_banks: [
+    { key: 'bancolombia', name: 'Bancolombia', status: 'active' },
+    { key: 'bbva', name: 'BBVA', status: 'coming_soon' },
+    { key: 'davivienda', name: 'Davivienda', status: 'coming_soon' },
+  ],
+  ai: { available: false, enabled: false },
+  mode_options: [
+    { value: 'indicator', label: 'Solo indicador', available: true },
+    { value: 'auto', label: 'Automático', available: false, reason: 'Disponible en una próxima versión.' },
+  ],
+  limits: {
+    max_amount_tolerance_abs: 100,
+    max_amount_tolerance_pct: 0.5,
+    min_window_minutes: 0,
+    max_window_before_minutes: 1440,
+    max_window_after_minutes: 43200,
+    max_pos_window_minutes: 1440,
+    min_auto_threshold: 50,
+    max_auto_threshold: 100,
+  },
+  ...overrides,
+});
+
+async function flush(times = 6): Promise<void> {
+  for (let i = 0; i < times; i++) await Promise.resolve();
+}
+
+describe('payment assistant texts (QUI-1197 F3)', () => {
+  it('a read notice says which bank and when, in the store time zone', () => {
+    const text = testResultText(
+      { state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: true, received_at: '2026-12-08T15:04:00.000Z' },
+      TZ,
+    );
+    expect(text).toBe('Recibimos tu aviso de Bancolombia (08/12/2026 10:04).');
+  });
+
+  it('an unreadable notice uses the message of the brief', () => {
+    const text = testResultText(
+      { state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: false, trusted: true, received_at: '2026-12-08T15:04:00.000Z' },
+      TZ,
+    );
+    expect(text).toContain('Llegó un correo pero no lo pudimos leer; quedó guardado para revisión');
+  });
+
+  it('an untrusted notice explains the authorized sender', () => {
+    const text = testResultText(
+      { state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: false, received_at: '2026-12-08T15:04:00.000Z' },
+      TZ,
+    );
+    expect(text).toContain('no confiable');
+    expect(text).toContain('remitente autorizado');
+  });
+
+  it('a discarded mail explains why, and the Gmail code points to the guide', () => {
+    expect(testResultText({ state: 'discarded', reason: 'not_payment_notice', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain(
+      'no es un aviso de transferencia recibida',
+    );
+    expect(testResultText({ state: 'discarded', reason: null, received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain('se descartó');
+    expect(testResultText({ state: 'gmail_code', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain('código de confirmación de Gmail');
+  });
+
+  it('connection status texts (ticket 18)', () => {
+    const name = (key: string | null) => (key === 'bancolombia' ? 'Bancolombia' : 'tu banco');
+    expect(connectionText({ state: 'waiting_first_notice' }, TZ, name)).toBe('Esperando el primer correo.');
+    expect(connectionText({ state: 'receiving', last_notice_at: '2026-12-08T15:04:00.000Z', last_bank: 'bancolombia' }, TZ, name)).toBe(
+      'Recibiendo avisos. Último aviso de Bancolombia: 08/12/2026 10:04.',
+    );
+    expect(connectionText({ state: 'stale', last_notice_at: '2026-12-01T15:04:00.000Z', days_without_notices: 7 }, TZ, name)).toContain('7 días');
+    expect(connectionText({ state: 'disabled' }, TZ, name)).toContain('Apagado');
+  });
+});
+
+describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
+  let api: jasmine.SpyObj<PaymentAssistantService>;
+  let center: jasmine.SpyObj<PaymentCenterService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  let permissions: string[];
+
+  function setup(initial: AssistantSettings) {
+    api = jasmine.createSpyObj<PaymentAssistantService>('PaymentAssistantService', [
+      'settings',
+      'update',
+      'rotateMailbox',
+      'gmailCode',
+      'status',
+      'testResult',
+    ]);
+    api.settings.and.returnValue(of(initial));
+    api.status.and.returnValue(of({ state: 'waiting_first_notice' }));
+    api.gmailCode.and.returnValue(of({ available: false, code: null, expires_at: null }));
+    center = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['bankAccounts']);
+    center.bankAccounts.and.returnValue(of([{ id: 3, name: 'Principal', bank_name: 'Bancolombia', last4: '4321' }]));
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
+    TestBed.configureTestingModule({
+      imports: [PaymentAssistantPageComponent],
+      providers: [
+        { provide: PaymentAssistantService, useValue: api },
+        { provide: PaymentCenterService, useValue: center },
+        { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: dialog },
+        { provide: AuthFacade, useValue: { hasPermission: (p: string) => permissions.includes(p) } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => TZ } },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$ ${v}` } },
+      ],
+    }).overrideComponent(PaymentAssistantPageComponent, { set: { imports: [IconComponent], schemas: [NO_ERRORS_SCHEMA] } });
+    const fixture = TestBed.createComponent(PaymentAssistantPageComponent);
+    return fixture;
+  }
+
+  beforeEach(() => {
+    permissions = ['store:payments:view', 'store:payments:validate'];
+  });
+
+  afterEach(() => {
+    try {
+      jasmine.clock().uninstall();
+    } catch {
+      /* not installed */
+    }
+  });
+
+  it('starts off by default, loads accounts and shows the limits in the form (hours for the after window)', async () => {
+    const fixture = setup(settings());
+    await flush();
+    const page = fixture.componentInstance;
+
+    expect(page.enabledCtrl.value).toBeFalse();
+    expect(page.emailCtrl.value).toBeFalse();
+    expect(page.aiCtrl.disabled).toBeTrue();
+    expect(page.form.controls.window_after_hours.value).toBe(72);
+    expect(page.accountOptions()).toEqual([{ value: 3, label: 'Principal · Bancolombia · ••4321' }]);
+    expect(page.autoOption()?.available).toBeFalse();
+    expect(api.gmailCode).not.toHaveBeenCalled();
+  });
+
+  it('without the validate permission everything is read-only and no edit endpoints are called', async () => {
+    permissions = ['store:payments:view'];
+    const fixture = setup(settings({ enabled: true, notices_email_enabled: true, mailbox: { address: 'pagos-abc@in.vendix.com', rotated_at: null } }));
+    await flush();
+    const page = fixture.componentInstance;
+
+    expect(page.form.disabled).toBeTrue();
+    expect(page.enabledCtrl.disabled).toBeTrue();
+    expect(center.bankAccounts).not.toHaveBeenCalled();
+    expect(api.gmailCode).not.toHaveBeenCalled();
+    await page.onToggle('enabled', false);
+    page.startTest();
+    expect(api.update).not.toHaveBeenCalled();
+    expect(page.test().phase).toBe('idle');
+  });
+
+  it('turning the mailbox on also turns the assistant on and shows the new address', async () => {
+    const fixture = setup(settings());
+    await flush();
+    const page = fixture.componentInstance;
+    api.update.and.returnValue(
+      of(settings({ enabled: true, notices_email_enabled: true, mailbox: { address: 'pagos-abc@in.vendix.com', rotated_at: null } })),
+    );
+
+    await page.onToggle('notices_email_enabled', true);
+
+    expect(api.update).toHaveBeenCalledWith({ notices_email_enabled: true, enabled: true });
+    expect(page.mailboxAddress()).toBe('pagos-abc@in.vendix.com');
+    expect(page.emailOn()).toBeTrue();
+    expect(toast.success).toHaveBeenCalledWith('Correo de avisos activado');
+  });
+
+  it('turning the assistant off also stops the mailbox; a failed save restores the switch', async () => {
+    const fixture = setup(settings({ enabled: true, notices_email_enabled: true }));
+    await flush();
+    const page = fixture.componentInstance;
+    api.update.and.returnValue(throwError(() => ({ error: { message: 'Sin conexión' } })));
+    page.enabledCtrl.setValue(false);
+
+    await page.onToggle('enabled', false);
+
+    expect(api.update).toHaveBeenCalledWith({ enabled: false, notices_email_enabled: false });
+    expect(page.enabledCtrl.value).toBeTrue();
+    expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('saving sends minutes for the after window, a lower-case sender and null for an empty sender', async () => {
+    const fixture = setup(settings({ enabled: true }));
+    await flush();
+    const page = fixture.componentInstance;
+    api.update.and.callFake((changes) => of(settings({ enabled: true, ...(changes as Partial<AssistantSettings>) })));
+
+    page.form.patchValue({
+      destination_bank_account_ids: [3],
+      authorized_forwarder_email: ' Pagos@Tienda.co ',
+      window_after_hours: 48,
+      amount_tolerance_abs: 100,
+    });
+    page.form.markAsDirty();
+    await page.save();
+
+    expect(api.update).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        destination_bank_account_ids: [3],
+        authorized_forwarder_email: 'pagos@tienda.co',
+        window_after_minutes: 2880,
+        window_before_minutes: 10,
+        pos_window_minutes: 15,
+        amount_tolerance_abs: 100,
+        auto_threshold: 80,
+        auto_max_amount: 2_000_000,
+      }),
+    );
+
+    page.form.patchValue({ authorized_forwarder_email: '' });
+    await page.save();
+    expect(api.update.calls.mostRecent().args[0].authorized_forwarder_email).toBeNull();
+  });
+
+  it('an out-of-range value blocks saving', async () => {
+    const fixture = setup(settings({ enabled: true }));
+    await flush();
+    const page = fixture.componentInstance;
+
+    page.form.patchValue({ amount_tolerance_abs: 500 });
+    await page.save();
+
+    expect(api.update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Revisa los campos marcados.');
+  });
+
+  it('«Probar» polls until a notice arrives, then stops and shows it', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
+    const fixture = setup(
+      settings({ enabled: true, notices_email_enabled: true, mailbox: { address: 'pagos-abc@in.vendix.com', rotated_at: null } }),
+    );
+    await flush();
+    const page = fixture.componentInstance;
+    const notice: AssistantTestResult = {
+      state: 'notice',
+      notice_id: 5,
+      bank: 'bancolombia',
+      bank_name: 'Bancolombia',
+      readable: true,
+      trusted: true,
+      received_at: '2026-12-08T15:00:20.000Z',
+    };
+    const results: AssistantTestResult[] = [{ state: 'waiting' }, notice];
+    api.testResult.and.callFake(() => of(results.shift() ?? notice));
+
+    page.startTest();
+    jasmine.clock().tick(1);
+    await flush();
+    expect(page.test().phase).toBe('waiting');
+    expect(api.testResult.calls.first().args[0]).toBe('2026-12-08T14:59:30.000Z');
+
+    jasmine.clock().tick(5_000);
+    await flush();
+    expect(page.test()).toEqual({ phase: 'done', result: notice });
+    expect(page.testText()).toBe('Recibimos tu aviso de Bancolombia (08/12/2026 10:00).');
+
+    const calls = api.testResult.calls.count();
+    jasmine.clock().tick(20_000);
+    await flush();
+    expect(api.testResult.calls.count()).toBe(calls);
+  });
+
+  it('«Probar» gives up after 10 minutes with a clear message', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
+    const fixture = setup(settings({ enabled: true, notices_email_enabled: true }));
+    await flush();
+    const page = fixture.componentInstance;
+    api.testResult.and.returnValue(of({ state: 'waiting' }));
+
+    page.startTest();
+    for (let i = 0; i <= 121; i++) {
+      jasmine.clock().tick(5_000);
+      await flush();
+    }
+
+    expect(page.test().phase).toBe('timeout');
+  });
+
+  it('rotating the address asks first and clears the Gmail code', async () => {
+    const fixture = setup(
+      settings({ enabled: true, notices_email_enabled: true, mailbox: { address: 'pagos-old@in.vendix.com', rotated_at: null } }),
+    );
+    await flush();
+    const page = fixture.componentInstance;
+    dialog.confirm.and.resolveTo(true);
+    api.rotateMailbox.and.returnValue(of({ address: 'pagos-new@in.vendix.com', rotated_at: '2026-12-08T15:00:00.000Z' }));
+    page.gmailCode.set({ available: true, code: '123456', expires_at: '2026-12-09T15:00:00.000Z' });
+
+    await page.rotate();
+
+    expect(dialog.confirm).toHaveBeenCalled();
+    expect(page.mailboxAddress()).toBe('pagos-new@in.vendix.com');
+    expect(page.gmailCode()).toBeNull();
+
+    dialog.confirm.and.resolveTo(false);
+    await page.rotate();
+    expect(api.rotateMailbox).toHaveBeenCalledTimes(1);
+  });
+});
