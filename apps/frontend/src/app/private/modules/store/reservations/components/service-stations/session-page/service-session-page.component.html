@@ -37,6 +37,13 @@
         </div>
       }
 
+      @if (accountCancelledFromOrder()) {
+        <div class="p-3 rounded-xl border border-warning/25 bg-warning/10 text-sm text-text-primary flex items-start gap-2" role="status" data-testid="account-cancelled-from-order">
+          <app-icon name="alert-triangle" [size]="16" class="shrink-0 mt-0.5 text-warning" />
+          <span class="min-w-0 break-words">La cuenta se canceló desde la orden. Decide el anticipo con «Cancelar atención».</span>
+        </div>
+      }
+
       @if (nextReservationWarning(); as warning) {
         <div class="p-3 rounded-xl border border-warning/25 bg-warning/10 text-sm text-text-primary flex items-start gap-2" role="status">
           <app-icon name="alert-triangle" [size]="16" class="shrink-0 mt-0.5 text-warning" />
@@ -263,7 +270,7 @@
                 [orderId]="order()!.id"
                 [items]="order()!.order_items!"
                 [kitchenEnabled]="!!session()?.kitchen_enabled"
-                [serviceActive]="!isClosed()"
+                [serviceActive]="!isClosed() && !accountCancelledFromOrder()"
                 [editable]="!isClosed() && !accountLocked()"
                 [timezone]="timezone()"
                 (sessionChanged)="onItemsSessionChanged($event)"

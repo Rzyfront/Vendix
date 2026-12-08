@@ -469,11 +469,15 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it('con un anticipo sin decidir la atención queda abierta para decidirlo en la estación', async () => {
-      cancelledFromOrder();
+    it('con un anticipo sin decidir la atención queda abierta y su línea de tiempo y el tablero lo avisan', async () => {
+      const { tx } = cancelledFromOrder();
       (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: { settled_at: null, balance: 50000 }, booking_id: null });
-      await expect(service.voidForCancelledOrder(200)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_010' }) });
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      await expect(service.voidForCancelledOrder(200)).resolves.toBeNull();
+      expect(tx.service_sessions.updateMany).not.toHaveBeenCalled();
+      expect((service as any).writeProgress).toHaveBeenCalledWith(
+        tx, 1, 30, 'order_cancelled', 9, 'La cuenta se canceló desde la orden; falta decidir el anticipo con «Cancelar atención».',
+      );
+      expect((service as any).emit).toHaveBeenCalledWith(1, 30, 'order_cancelled', { order_id: 200, deposit_pending: true });
     });
   });
 });

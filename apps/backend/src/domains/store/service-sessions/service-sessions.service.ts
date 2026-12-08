@@ -78,6 +78,8 @@ import { ALLOCATION_OF_OCCUPYING_BOOKING, BOOKING_ORDER_NOT_CANCELLED } from '..
 
 const ACTIVE_ALLOCATIONS = ACTIVE_ALLOCATION_STATES;
 const ACTIVE_SESSION_STATUSES = ['open', 'paused'];
+/** D9: the order was cancelled from Órdenes but the attention still holds a deposit the station must decide. */
+export const ORDER_CANCELLED_DEPOSIT_PENDING_TEXT = 'La cuenta se canceló desde la orden; falta decidir el anticipo con «Cancelar atención».';
 /** Rental-order states that can still be cancelled with the session (nothing shipped, nothing finished). */
 const OPEN_RENTAL_ORDER_STATES = ['draft', 'created', 'pending_payment'] as const;
 /**
@@ -1321,11 +1323,12 @@ export class ServiceSessionsService {
    * attention: the attention is cancelled and the station released, even when something was served (the order
    * already decided its inventory with the table rules; `assertNothingServedBeforeVoid` lets a cancelled account
    * through). Same transition as «Cancelar» (allocations, tokens, booking, rental order, progress, live event).
-   * An attention holding an undecided deposit stays open: the station decides the money with «Cancelar atención».
-   * Called after the order commit (`order.status_changed`); returns the attention id it cancelled, if any.
+   * An attention holding an undecided deposit stays open: the station decides the money with «Cancelar atención»;
+   * its timeline and the live board say so. Called after the order commit (`order.status_changed`); returns the
+   * attention id it cancelled, if any.
    */
   async voidForCancelledOrder(orderId: number): Promise<number | null> {
-    const { storeId } = this.requireContext();
+    const { storeId, userId } = this.requireContext();
     const session = await this.prisma.service_sessions.findFirst({
       where: { store_id: storeId, order_id: orderId, status: { in: ACTIVE_SESSION_STATUSES } },
       select: { id: true },
@@ -1333,6 +1336,14 @@ export class ServiceSessionsService {
     if (!session) return null;
     const account = await this.prisma.orders.findFirst({ where: { id: orderId, store_id: storeId }, select: { state: true } });
     if (account?.state !== 'cancelled') return null;
+    const detail = await this.findOne(session.id);
+    if (detail.deposit && !detail.deposit.settled_at && toCents(detail.deposit.balance) > 0) {
+      await this.prisma.$transaction((tx) =>
+        this.writeProgress(tx, storeId, session.id, 'order_cancelled', userId ?? null, ORDER_CANCELLED_DEPOSIT_PENDING_TEXT),
+      );
+      this.emit(storeId, session.id, 'order_cancelled', { order_id: orderId, deposit_pending: true });
+      return null;
+    }
     await this.runTransition(session.id, { action: 'cancel', public_text: 'La cuenta se canceló desde la orden.' } as ServiceSessionTransitionDto, false);
     return session.id;
   }

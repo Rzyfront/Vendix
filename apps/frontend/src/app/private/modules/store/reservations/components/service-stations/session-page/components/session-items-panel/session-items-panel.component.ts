@@ -79,7 +79,8 @@ const PHASE_LABEL: Record<LineServicePhase, string> = {
   in_kitchen: 'En cocina',
   to_deliver: 'Por entregar',
   delivered: 'Entregado',
-  cancelled: 'Cancelado en cocina',
+  // Kitchen or order (D9): both cancel the KDS row too, so the origin is not told apart.
+  cancelled: 'Cancelado',
 };
 
 const PHASE_VARIANT: Record<LineServicePhase, BadgeVariant> = {
@@ -210,15 +211,23 @@ export class SessionItemsPanelComponent {
       untracked(() => {
         const relevant = tickets.filter((ticket) => ticket.order_id === orderId);
         if (!relevant.length) return;
+        const liveIds = new Set(this.items().filter((item) => item.cancelled_at == null).map((item) => item.id));
+        let cancelledLive = false;
         this.liveKitchenState.update((prev) => {
           const next = new Map(prev);
           for (const ticket of relevant) {
             for (const row of ticket.items ?? []) {
+              if (row.status === 'cancelled' && prev.get(row.order_item_id) !== 'cancelled' && liveIds.has(row.order_item_id)) {
+                cancelledLive = true;
+              }
               next.set(row.order_item_id, row.status as KitchenTicketItemRefStatus);
             }
           }
           return next;
         });
+        // D9: a line cancelled by the kitchen or from the order leaves the account; reload so the amount and the
+        // totals follow the badge (the row's `cancelled_at` comes with the attention).
+        if (cancelledLive) this.refreshRequested.emit();
       });
     });
   }

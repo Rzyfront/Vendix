@@ -221,6 +221,35 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(q(el, 'summary-to-deliver')?.textContent).toContain('Por entregar 0');
   });
 
+  it('D9: un ítem entregado cancelado desde la orden se ve «Cancelado», no se cobra y sin acciones', () => {
+    const el = render([
+      line({ id: 9, delivered_at: '2026-12-08T15:00:00Z', cancelled_at: '2026-12-08T15:05:00Z', cancellation_reason: 'Cliente lo devolvió' }),
+    ]);
+    const badge = (q(el, 'session-item-9') as HTMLElement).querySelector('[data-phase]');
+    expect(badge?.getAttribute('data-phase')).toBe('cancelled');
+    expect(badge?.textContent?.trim()).toBe('Cancelado');
+    expect(q(el, 'item-not-charged')?.textContent).toContain('No se cobra · Cliente lo devolvió');
+    expect(q(el, 'deliver-9')).toBeNull();
+  });
+
+  it('D9: si el KDS informa que se canceló una línea viva de esta cuenta, pide recargar la atención (una vez)', () => {
+    render([dish({ id: 8, kitchen_ticket_items: [kdsRow('pending')] })]);
+    const refresh = jasmine.createSpy('refresh');
+    fixture.componentInstance.refreshRequested.subscribe(refresh);
+    sse.tickets.set([{ id: 4, order_id: 999, items: [{ order_item_id: 8, status: 'cancelled' }] }]);
+    fixture.detectChanges();
+    expect(refresh).not.toHaveBeenCalled();
+    sse.tickets.set([{ id: 4, order_id: 200, items: [{ order_item_id: 8, status: 'in_preparation' }] }]);
+    fixture.detectChanges();
+    expect(refresh).not.toHaveBeenCalled();
+    sse.tickets.set([{ id: 4, order_id: 200, items: [{ order_item_id: 8, status: 'cancelled' }] }]);
+    fixture.detectChanges();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    sse.tickets.set([{ id: 4, order_id: 200, items: [{ order_item_id: 8, status: 'cancelled' }] }]);
+    fixture.detectChanges();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('una atención cerrada no ofrece enviar ni entregar', () => {
     const el = render([line(), dish()], { active: false, editable: false });
     expect(q(el, 'deliver-7')).toBeNull();

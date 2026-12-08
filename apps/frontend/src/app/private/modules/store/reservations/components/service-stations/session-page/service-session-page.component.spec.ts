@@ -215,6 +215,14 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
       expect(c.showCancelModal()).toBeFalse();
     });
 
+    it('con la cuenta cancelada desde la orden (anticipo por decidir) abre el diálogo y lo avisa', () => {
+      const c = withAccount('cancelled', [{ id: 1, product_name: 'Gaseosa', delivered_at: '2026-12-08T15:00:00Z' }]);
+      expect(c.accountCancelledFromOrder()).toBeTrue();
+      c.onHeaderAction('cancel-session');
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(c.showCancelModal()).toBeTrue();
+    });
+
     it('sin nada servido (o con lo servido ya cancelado desde la orden) abre el diálogo', () => {
       const c = withAccount('draft', [
         { id: 1, product_name: 'Gaseosa' },

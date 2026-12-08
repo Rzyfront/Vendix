@@ -4,7 +4,7 @@ import { Component, computed, DestroyRef, inject, signal, viewChild } from '@ang
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { catchError, debounceTime, distinctUntilChanged, interval, of, Subject, switchMap } from 'rxjs';
+import { catchError, debounceTime, distinctUntilChanged, filter, fromEvent, interval, of, Subject, switchMap } from 'rxjs';
 import {
   BadgeComponent,
   ButtonComponent,
@@ -307,6 +307,8 @@ export class ServiceSessionPageComponent {
     return !!status && CLOSED_STATUSES.includes(status);
   });
   readonly isPaused = computed(() => this.session()?.status === 'paused');
+  /** D9: the account was cancelled from Órdenes while the attention is still open (a deposit left to decide). */
+  readonly accountCancelledFromOrder = computed(() => !this.isClosed() && this.order()?.state === 'cancelled');
   /** Once the order leaves draft (it was paid) the backend rejects adding or removing items (STATION_006). */
   readonly accountLocked = computed(() => {
     const state = this.order()?.state;
@@ -585,6 +587,16 @@ export class ServiceSessionPageComponent {
     interval(1000)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.now.set(Date.now()));
+
+    // D9: lines or the whole account can be cancelled from Órdenes (another tab); coming back reloads the attention.
+    if (typeof document !== 'undefined') {
+      fromEvent(document, 'visibilitychange')
+        .pipe(
+          filter(() => document.visibilityState === 'visible'),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe(() => this.refreshSession());
+    }
 
     // The overview hands over the tracking link it still holds in memory right after check-in.
     const handoff = this.router.getCurrentNavigation()?.extras.state as { accessUrl?: string | null } | undefined;
