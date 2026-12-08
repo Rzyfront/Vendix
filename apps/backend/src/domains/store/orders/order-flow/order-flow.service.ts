@@ -4429,13 +4429,8 @@ export class OrderFlowService {
     // Cheap read-side guards before taking the lifecycle lock; re-checked
     // again inside the transaction against the freshly-locked row. Same
     // pair for every cancelable state (`canCancelPayment` mirrors it).
-    if (hasNonDirectSettledPayment(order.payments)) {
-      throw new VendixHttpException(
-        ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
-      );
-    }
-    await this.assertNoIssuedSalesInvoiceForPaymentCancel(orderId);
     // QUI-1194: a live deposit advance is released from its booking or attention, never voided as a payment.
+    // Runs BEFORE the generic reversal check (which also flags advances) so the specific message is the one shown.
     await assertNoLiveDepositAdvanceOf(
       this.prisma,
       orderId,
@@ -4443,6 +4438,12 @@ export class OrderFlowService {
       (order.payments ?? []) as Array<{ id: number; state?: string | null; transaction_id?: string | null }>,
       { includeRecognized: true },
     );
+    if (hasNonDirectSettledPayment(order.payments)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
+      );
+    }
+    await this.assertNoIssuedSalesInvoiceForPaymentCancel(orderId);
 
     // QUI-893 — gate único de caja ANTES de la tx: anular un pago que dejó su
     // `sale` en caja escribe el contra-movimiento en la sesión de quien anula.

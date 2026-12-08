@@ -51,6 +51,7 @@ import {
   WompiPaymentStatusUpdate,
 } from '../../../../../../../shared/services/wompi.service';
 import { CartState } from '../../../models/cart.model';
+import { PosCartService } from '../../../services/pos-cart.service';
 import { extractApiError } from '../../../../../../../shared/utils/http-error.util';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
@@ -64,11 +65,15 @@ import type { DepositPaymentInput } from '../../../../reservations/components/se
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import {
   STATION_DEPOSIT_CUSTOMER_MESSAGE,
+  STATION_QUOTE_RETRY_MESSAGE,
   consumableDepositLines,
   rentalMinimumBlocker,
   rentalMinimumTotal,
   salePaidNow,
   stationDepositSignature,
+  stationDepositRejection,
+  isStationQuoteMissingError,
+  linesMissingStationCharge,
   stationDepositSkippedMessage,
   withStationDeposits,
 } from '../../../utils/pos-station-deposit.util';
@@ -401,6 +406,33 @@ export class PosPaymentStepComponent implements OnInit {
     }
   }
 
+  /**
+   * The backend refused the deposit we sent (or its quote): drop the stored deposits of the
+   * consumable lines so the next «Cobrar» opens the modal again. A missing quote
+   * (STATION_BOOKING_023) is re-read first; the backend message toast stays.
+   */
+  private handleStationDepositRejection(error: unknown): void {
+    if (stationDepositRejection(error) !== 'rejected') return;
+    for (const { item } of consumableDepositLines(this.cartState())) {
+      this.stationDeposits.delete(item.id);
+      this.stationDepositSignatures.delete(item.id);
+    }
+    if (
+      isStationQuoteMissingError(error) &&
+      linesMissingStationCharge(this.cartState()).length > 0
+    ) {
+      this.cartService
+        .refreshMissingStationCharges()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (stillMissing) => {
+            if (stillMissing > 0) this.toastService.error(STATION_QUOTE_RETRY_MESSAGE);
+          },
+          error: () => this.toastService.error(STATION_QUOTE_RETRY_MESSAGE),
+        });
+    }
+  }
+
   /** The sale went through: the deposits it carried are registered with the reservation. */
   private announceStationDeposits(): void {
     if (this.stationDeposits.size === 0) return;
@@ -533,6 +565,7 @@ export class PosPaymentStepComponent implements OnInit {
   // shared between create-payment (processSaleWithPayment) and edit-then-
   // cobrar (flowPayOrder) flows, so we inject both and branch in onSubmit.
   private readonly ordersService = inject(StoreOrdersService);
+  private readonly cartService = inject(PosCartService);
   private readonly toastService = inject(ToastService);
   private readonly walletService = inject(PosWalletService);
   private readonly wompiService = inject(WompiService);
@@ -1337,6 +1370,7 @@ export class PosPaymentStepComponent implements OnInit {
         error: (error: any) => {
           this.processing.set(false);
           console.error('Payment error:', error);
+          this.handleStationDepositRejection(error);
           // Multimétodo: ambas vías (`processSaleWithPayment` y `flowPayOrder`)
           // dejan el `errorCode` en superficie; se traduce al copy en español.
           const surfaceCode: string | undefined =
@@ -1481,6 +1515,7 @@ export class PosPaymentStepComponent implements OnInit {
       },
       error: (error) => {
         this.processing.set(false);
+        this.handleStationDepositRejection(error);
         this.toastService.show({
           variant: 'error',
           title: 'Error',

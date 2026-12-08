@@ -958,14 +958,15 @@ export class ServiceDepositsService {
       where: this.targetWhere(store_id, target, { kind: { in: ['received', 'refunded', 'released', 'applied'] }, status: 'completed', on_order: true }),
       select: { id: true, kind: true, amount: true, store_payment_method_id: true, bank_account_id: true },
     });
-    // What already left (refunded, released, applied) is not free money: net it out of the received deposits. A
-    // refund first takes the deposits paid with the method it returned through (the refund row carries it), then
-    // the newest ones (the same order `detachInTx` takes payments off the order); release and applied take the newest.
+    // Invariant: the payments of the deposit on the order are created oldest deposit first and everything that
+    // leaves the order (`detachInTx`: refund, release) takes the NEWEST payment first, so the free money is always
+    // the newest deposits. What already left (refunded, released) is netted from the newest received deposits; a
+    // refund first takes the deposits paid with the method it returned through (the refund row carries it).
     const pools = rows
       .filter((row) => row.kind === 'received')
       .sort((a, b) => a.id - b.id)
       .map((row) => ({ ...row, left: toCents(row.amount) }));
-    for (const out of rows.filter((row) => row.kind !== 'received').sort((a, b) => a.id - b.id)) {
+    for (const out of rows.filter((row) => row.kind === 'refunded' || row.kind === 'released').sort((a, b) => a.id - b.id)) {
       let owed = toCents(out.amount);
       const sameMethod = out.kind === 'refunded' && out.store_payment_method_id != null ? out.store_payment_method_id : null;
       for (const pass of sameMethod != null ? [true, false] : [false]) {
@@ -978,8 +979,11 @@ export class ServiceDepositsService {
         }
       }
     }
-    // Money already paying an order (live advances) is the oldest still held: the free part is the newest.
-    let onOrders = (await this.liveAdvancesInTx(tx, store_id, target)).reduce((sum, row) => sum + row.cents, 0);
+    // Recognized money (`applied` rows of payments that stay on the order) and live advances are the money that
+    // still pays the order: its payments are the OLDEST ones, never removed by `detachInTx`, so they hold the
+    // oldest deposits and the free part is the newest.
+    const recognized = rows.filter((row) => row.kind === 'applied').reduce((sum, row) => sum + toCents(row.amount), 0);
+    let onOrders = recognized + (await this.liveAdvancesInTx(tx, store_id, target)).reduce((sum, row) => sum + row.cents, 0);
     for (const pool of pools) {
       const take = Math.min(pool.left, onOrders);
       pool.left -= take;
@@ -1063,7 +1067,13 @@ export class ServiceDepositsService {
     return payment;
   }
 
-  /** Takes `cents` of the deposit off its orders, newest payment first. Returns what was taken. */
+  /**
+   * Takes `cents` of the deposit off its orders, newest payment first. Returns what was taken.
+   * Advance payments may carry a transfer method + bank account, but bank reconciliation never matches payments
+   * to bank movements: `reconciliation-matching` works on bank transactions and journal lines, and the only
+   * payment matcher (`DigitalPaymentMatcherService`) is restricted to wompi/nequi/pse and is not wired to any
+   * request. Reducing or cancelling an advance here therefore cannot orphan a reconciliation match.
+   */
   private async detachInTx(tx: Tx, advances: Array<{ id: number; order_id: number; cents: number }>, cents: number): Promise<number> {
     let left = cents;
     const touched = new Set<number>();

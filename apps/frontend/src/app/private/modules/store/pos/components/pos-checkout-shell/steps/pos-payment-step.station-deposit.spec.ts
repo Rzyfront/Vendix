@@ -181,6 +181,64 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     expect(charge).toHaveBeenCalledTimes(1);
   });
 
+  describe('deposit rejected by the backend (P2-1)', () => {
+    const rejection = (code: string, details?: object) =>
+      throwError(() => ({ status: 400, error: { error_code: code, message: 'msg backend', ...(details ? { details } : {}) } }));
+
+    for (const code of ['SERVICE_DEPOSIT_012', 'SERVICE_DEPOSIT_013', 'SERVICE_DEPOSIT_014', 'SERVICE_DEPOSIT_004']) {
+      it(`${code}: drops the deposit and the next submit reopens the modal`, () => {
+        const { step, charge, toastService } = makeStep([freeLine]);
+        charge.and.returnValue(rejection(code));
+        step.onCollectorSubmit(cash);
+        step.onStationDepositConfirmed(deposit);
+        expect(step.stationDeposits.size).toBe(0);
+        expect(step.stationDepositSignatures.size).toBe(0);
+        expect(toastService.show).toHaveBeenCalledWith(jasmine.objectContaining({ description: 'msg backend' }));
+        step.processing.set(false);
+        step.onCollectorSubmit(cash);
+        expect(step.depositModalOpen()).toBeTrue();
+      });
+    }
+
+    it('POS_BOOKING_INVALID at booking_validation drops the deposit', () => {
+      const { step, charge } = makeStep([freeLine]);
+      charge.and.returnValue(rejection('POS_BOOKING_INVALID', { stage: 'booking_validation' }));
+      step.onCollectorSubmit(cash);
+      step.onStationDepositConfirmed(deposit);
+      expect(step.stationDeposits.size).toBe(0);
+    });
+
+    it('a network error keeps the deposit', () => {
+      const { step, charge } = makeStep([freeLine]);
+      charge.and.returnValue(throwError(() => ({ status: 0, error: new Error('Failed to fetch') })));
+      step.onCollectorSubmit(cash);
+      step.onStationDepositConfirmed(deposit);
+      expect(step.stationDeposits.get('free-1')).toEqual(deposit);
+    });
+  });
+
+  describe('missing station quote (P3-2)', () => {
+    const noQuote = { ...freeLine, booking: { ...freeLine.booking, station_charge: undefined } };
+    const quoteMissing = () =>
+      throwError(() => ({ status: 400, error: { error_code: 'STATION_BOOKING_023', message: 'Cobra el anticipo' } }));
+
+    it('STATION_BOOKING_023 re-reads the quote of the lines without it', () => {
+      const { step, charge } = makeStep([noQuote]);
+      charge.and.returnValue(quoteMissing());
+      step.cartService = { refreshMissingStationCharges: jasmine.createSpy('refresh').and.returnValue(of(0)) };
+      step.onCollectorSubmit(cash);
+      expect(step.cartService.refreshMissingStationCharges).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows a clear message when the quote still fails', () => {
+      const { step, charge, toastService } = makeStep([noQuote]);
+      charge.and.returnValue(quoteMissing());
+      step.cartService = { refreshMissingStationCharges: () => of(1) };
+      step.onCollectorSubmit(cash);
+      expect(toastService.error).toHaveBeenCalledWith('No se pudo consultar el anticipo de la estación. Intenta de nuevo.');
+    });
+  });
+
   describe('stale deposits (P3-4)', () => {
     it('drops the deposit when its line leaves the cart', () => {
       const { step, charge } = makeStep([freeLine]);

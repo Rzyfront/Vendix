@@ -2543,7 +2543,7 @@ export class ServiceSessionsService {
         const figures = await this.depositFiguresNow(
           tx,
           storeId,
-          { ...session, deposit_exhausted_policy: live.deposit_exhausted_policy },
+          { ...session, deposit_policy: live.deposit_policy, deposit_exhausted_policy: live.deposit_exhausted_policy },
           orderId,
           { grand_total: new Prisma.Decimal(totals.grand_total), tip_amount: orderTip?.tip_amount ?? null, total_paid: orderTip?.total_paid ?? null, order_items: lines },
           held,
@@ -2914,12 +2914,13 @@ export class ServiceSessionsService {
    * The deposit figures of a session, one place for the «recargar» check, the budget and the summary (QUI-1189):
    * `receivedCents` = deposits received + the room a booking prepayment leaves after paying its rental (booking
    * sessions in «recargar» mode only) and the plan of what the account still owes. `gateActive` = there is
-   * something to cap against: deposits, or any money paid for the attention.
+   * something to cap against, with the same origin rule as a walk-in of the station: deposits received (> 0), or a
+   * `required` deposit policy (met through the booking prepayment). Optional policy + no deposit = no cap.
    */
   private async depositFiguresNow(
     client: Pick<Prisma.TransactionClient, 'orders' | 'payments' | 'order_items' | 'service_sessions'>,
     storeId: number,
-    session: { id: number; booking_id: number | null; rental_order_id?: number | null; deposit_exhausted_policy?: string | null },
+    session: { id: number; booking_id: number | null; rental_order_id?: number | null; deposit_policy?: string | null; deposit_exhausted_policy?: string | null },
     orderId: number | null,
     order: SettlementOrderInput | null,
     held: { received: number; balance: number },
@@ -2939,7 +2940,7 @@ export class ServiceSessionsService {
       leftover_policy: null,
     });
     const receivedCents = toCents(held.received) + room.excessCents;
-    return { receivedCents, prepaidCents: room.excessCents, gateActive: receivedCents > 0 || room.paidCents > 0, plan };
+    return { receivedCents, prepaidCents: room.excessCents, gateActive: receivedCents > 0 || session.deposit_policy === 'required', plan };
   }
 
   /** S4/S9: top-up of the consumable deposit of an active session (`POST :id/deposits`). */

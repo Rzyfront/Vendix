@@ -8,6 +8,47 @@ import type { DepositPaymentInput } from '../../reservations/components/service-
  *  - `consumable` (free service): a separate deposit collected before the sale is sent.
  */
 
+/** Backend answers that mean the deposit we sent (or the quote behind it) is not usable as is. */
+const DEPOSIT_REJECTED_CODES = new Set([
+  'SERVICE_DEPOSIT_004',
+  'SERVICE_DEPOSIT_012',
+  'SERVICE_DEPOSIT_013',
+  'SERVICE_DEPOSIT_014',
+  'STATION_BOOKING_023',
+]);
+
+/**
+ * What a failed sale says about the station deposit: `rejected` = the stored deposits must be
+ * collected again; null = unrelated error (the deposit and its request_id are kept).
+ */
+export function stationDepositRejection(error: unknown): 'rejected' | null {
+  const body = (error as { error?: { error_code?: unknown; details?: { stage?: unknown } } } | null)
+    ?.error;
+  const code = typeof body?.error_code === 'string' ? body.error_code : undefined;
+  if (code && DEPOSIT_REJECTED_CODES.has(code)) return 'rejected';
+  if (code === 'POS_BOOKING_INVALID' && body?.details?.stage === 'booking_validation') {
+    return 'rejected';
+  }
+  return null;
+}
+
+export function isStationQuoteMissingError(error: unknown): boolean {
+  return (error as { error?: { error_code?: unknown } } | null)?.error?.error_code === 'STATION_BOOKING_023';
+}
+
+/** Station lines of a new schedule whose deposit quote is missing (the quote failed or was never read). */
+export function linesMissingStationCharge(cart: CartState | null | undefined): CartItem[] {
+  return (cart?.items ?? []).filter((item) => {
+    const booking = item.booking;
+    return (
+      !!booking &&
+      !booking.station_charge &&
+      Number(booking.station_id ?? 0) > 0 &&
+      !(Number(booking.booking_id ?? 0) > 0)
+    );
+  });
+}
+
 type MoneyFormatter = (amount: number) => string;
 
 const defaultFormat: MoneyFormatter = (amount) => `$${amount}`;
@@ -91,6 +132,9 @@ export function rentalMinimumBlocker(
 
 export const STATION_DEPOSIT_CUSTOMER_MESSAGE =
   'El anticipo de la estación se recibe de un cliente identificado: busca o crea el cliente antes de cobrar.';
+
+export const STATION_QUOTE_RETRY_MESSAGE =
+  'No se pudo consultar el anticipo de la estación. Intenta de nuevo.';
 
 export function stationDepositSkippedMessage(
   minimum: number,

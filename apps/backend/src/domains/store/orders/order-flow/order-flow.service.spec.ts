@@ -5223,6 +5223,15 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(prismaMock.payments.update).not.toHaveBeenCalled();
   });
 
+  it('cancelPayment de un anticipo muestra el mensaje específico (reserva/atención), no el genérico', async () => {
+    const order = cancelableOrder([buildPayment({ state: 'succeeded', transaction_id: 'RSV-9-ADVANCE-1',
+      store_payment_method: { system_payment_method: { type: 'cash', processing_mode: 'DIRECT' } },
+    })]);
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+    await expect(service.cancelPayment(ORDER_ID, { reason: 'QA' }, 'admin')).rejects
+      .toMatchObject({ response: expect.objectContaining({ message: expect.stringContaining('cancélala desde la reserva') }) });
+  });
+
   it('cancelOrder con un anticipo reconocido se comporta como antes: exige reversa', async () => {
     const order = cancelableOrder([buildPayment({ state: 'succeeded', transaction_id: 'RSV-3-ADVANCE-1',
       store_payment_method: { system_payment_method: { type: 'cash', processing_mode: 'DIRECT' } },

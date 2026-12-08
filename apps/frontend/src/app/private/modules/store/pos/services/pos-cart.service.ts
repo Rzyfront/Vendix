@@ -2,6 +2,7 @@ import { providerDisplayName } from '../../../../../shared/utils/provider-displa
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
+import { linesMissingStationCharge } from '../utils/pos-station-deposit.util';
 import {
   catchError,
   delay,
@@ -1545,6 +1546,49 @@ export class PosCartService {
         );
       }),
     );
+  }
+
+  /**
+   * Re-reads the station deposit quote of the new station schedules that have none (the first
+   * read failed). Emits how many lines still have no quote after the retry.
+   */
+  refreshMissingStationCharges(): Observable<number> {
+    return defer(() => {
+      const missing = linesMissingStationCharge(this.cartState());
+      if (missing.length === 0) return of(0);
+      return forkJoin(
+        missing.map((item) =>
+          this.stationBookings
+            .stationCharge({
+              stationId: Number(item.booking?.station_id ?? 0),
+              productId: Number(item.product?.id ?? 0),
+              variantId: item.variant_id != null ? Number(item.variant_id) : null,
+              date: item.booking?.date ?? '',
+              startTime: item.booking?.start_time ?? '',
+            })
+            .pipe(map((charge) => ({ id: item.id, charge }))),
+        ),
+      ).pipe(
+        map((results) => {
+          const found = new Map(
+            results.filter((r) => !!r.charge).map((r) => [r.id, r.charge!] as const),
+          );
+          if (found.size > 0) {
+            const current = this.cartState();
+            this.cartState.set({
+              ...current,
+              items: current.items.map((item) =>
+                found.has(item.id) && item.booking
+                  ? { ...item, booking: { ...item.booking, station_charge: found.get(item.id)! } }
+                  : item,
+              ),
+              updatedAt: new Date(),
+            });
+          }
+          return missing.length - found.size;
+        }),
+      );
+    });
   }
 
   /** The booking with the station deposit quote (`station_charge`); untouched without a station. */

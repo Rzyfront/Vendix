@@ -2215,6 +2215,16 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       await expect(service.addItem(30, { product_id: 5 } as any)).resolves.toMatchObject({ order_id: 200 });
     });
 
+    it('QUI-1189 (P2-2): booking session at an OPTIONAL-deposit station that only prepaid the rental and received no deposit is not capped, like a walk-in', async () => {
+      const bookingSession = { ...sessionRow, booking_id: 7 };
+      prisma.service_sessions.findFirst.mockResolvedValue(bookingSession);
+      const { tx, order } = buildOrderTx([{ name: 'Alquiler Sala 1', gross: 400000, kind: 'rental' }, { name: 'Cerveza', gross: 50000 }]);
+      tx.service_sessions.findFirst.mockResolvedValue(live({ deposit_policy: 'optional' }));
+      order.total_paid = 400000;
+      deposits.balanceOfInTx.mockResolvedValue(balance(0));
+      await expect(service.addItem(30, { product_id: 5 } as any)).resolves.toMatchObject({ order_id: 200 });
+    });
+
     it('in recharge mode the cap uses the settlement base: rental and extension lines count, the tip does not', async () => {
       const { tx, order } = buildOrderTx([
         { name: 'Extensión +60 min', gross: 100000, kind: 'extension' },

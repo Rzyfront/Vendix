@@ -769,6 +769,14 @@ describe('ServiceDepositsService · deposit as a payment of the account (cierre)
     expect(tenders).toEqual([{ cents: 40000000, store_payment_method_id: 4, bank_account_id: null }]);
   });
 
+  it('P3-3: cash deposit already recognized, then a transfer recharge attached: the new advance carries the transfer method, the recognized payment keeps cash', async () => {
+    const { service, tx, payments } = buildOnOrder({ orderGrand: 400000 });
+    await receiveOnOrder(service, tx, { amount: 400000, request_id: 'dep-cash' });
+    await service.applyToOrderInTx(tx, { store_id: 3, order_id: 500, session_id: 11, user_id: 42 });
+    await receiveOnOrder(service, tx, { amount: 100000, method: 'bank_transfer', store_payment_method_id: 6, request_id: 'dep-trf' });
+    expect(payments.map((p) => [Number(p.amount), p.store_payment_method_id])).toEqual([[400000, 4], [100000, 6]]);
+  });
+
   it('P3-a: a payment method of the store that is disabled is refused (SERVICE_DEPOSIT_014)', async () => {
     const { service, tx } = buildOnOrder();
     await expect(receiveOnOrder(service, tx, { store_payment_method_id: 7 })).rejects.toMatchObject({ errorCode: 'SERVICE_DEPOSIT_014' });
