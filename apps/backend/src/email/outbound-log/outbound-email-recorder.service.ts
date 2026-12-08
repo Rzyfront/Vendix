@@ -40,6 +40,14 @@ export const MAX_CAPTURES_IN_FLIGHT = 8;
  * belongs to already went out and is never affected.
  */
 export const MAX_CAPTURES_QUEUED = 200;
+/**
+ * Attachment bytes all waiting captures may hold together (r3 H3). The count
+ * cap alone allowed {@link MAX_CAPTURES_QUEUED} x 10 MB in the heap of the
+ * process that sends. A capture that would go past it waits with its
+ * attachments' metadata only (the inbox shows them without a download); the
+ * send already went out with its attachments.
+ */
+export const MAX_QUEUED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 /** Attachments above this total keep only their metadata. */
 export const MAX_STORED_ATTACHMENTS_BYTES = 10 * 1024 * 1024;
 /** Plain-text summary kept in `crm_messages.body` (list and search). */
@@ -98,6 +106,19 @@ export function snapshotAttachments(
   }));
 }
 
+function storedAttachmentBytes(attachments: OutboundEmailAttachmentSnapshot[] | undefined): number {
+  return (attachments ?? []).reduce((sum, a) => sum + byteLength(a.content), 0);
+}
+
+function withoutAttachmentContent(
+  attachments: OutboundEmailAttachmentSnapshot[],
+): OutboundEmailAttachmentSnapshot[] {
+  return attachments.map(({ content, ...meta }) => ({
+    ...meta,
+    size: meta.size ?? byteLength(content),
+  }));
+}
+
 /** Maps the configured email provider to the `crm_messages.provider` column. */
 export function outboundProviderColumn(provider: string): string {
   switch (provider) {
@@ -128,6 +149,8 @@ export class OutboundEmailRecorderService {
   private readonly logger = new Logger(OutboundEmailRecorderService.name);
   private inFlight = 0;
   private readonly waiting: Array<() => void> = [];
+  /** Attachment bytes held by the captures in `waiting` (r3 H3). */
+  private queuedAttachmentBytes = 0;
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -146,12 +169,33 @@ export class OutboundEmailRecorderService {
       this.logFailure('capture', context, snapshot.to, new Error('capture queue full; dropped'));
       return;
     }
-    await this.acquireSlot();
+    let held = 0;
+    if (this.inFlight >= MAX_CAPTURES_IN_FLIGHT) {
+      held = storedAttachmentBytes(snapshot.attachments);
+      if (held > 0 && this.queuedAttachmentBytes + held > MAX_QUEUED_ATTACHMENT_BYTES) {
+        this.logger.warn(
+          `Outbound email capture queued without attachment content (store ${context.store_id}, ${context.origin_key}): queue memory budget reached`,
+        );
+        snapshot = { ...snapshot, attachments: withoutAttachmentContent(snapshot.attachments) };
+        held = 0;
+      }
+      this.queuedAttachmentBytes += held;
+    }
+    try {
+      await this.acquireSlot();
+    } finally {
+      this.queuedAttachmentBytes -= held;
+    }
     try {
       await this.captureWithTimeout(snapshot, result);
     } finally {
       this.releaseSlot();
     }
+  }
+
+  /** Attachment bytes the waiting captures hold now (observability and specs). */
+  get queuedBytes(): number {
+    return this.queuedAttachmentBytes;
   }
 
   private acquireSlot(): Promise<void> {

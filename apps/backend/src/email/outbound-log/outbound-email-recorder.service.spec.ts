@@ -5,6 +5,7 @@ import {
   CAPTURE_SLOT_HARD_LIMIT_MS,
   MAX_CAPTURES_IN_FLIGHT,
   MAX_CAPTURES_QUEUED,
+  MAX_QUEUED_ATTACHMENT_BYTES,
   MAX_STORED_ATTACHMENTS_BYTES,
   OutboundEmailRecorderService,
   OutboundEmailSnapshot,
@@ -86,6 +87,44 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     await expect(Promise.all(captures)).resolves.toHaveLength(total);
     expect(prisma.crm_messages.create).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT + MAX_CAPTURES_QUEUED);
     error.mockRestore();
+  });
+
+  it('r3 H3: waiting captures hold at most MAX_QUEUED_ATTACHMENT_BYTES of attachments; past it they wait with metadata only', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const prisma = prismaMock();
+    const releases: Array<() => void> = [];
+    prisma.users.findFirst.mockImplementation(
+      () => new Promise((resolve) => releases.push(() => resolve(null))),
+    );
+    const { recorder, s3 } = build(prisma);
+    const busy = Array.from({ length: MAX_CAPTURES_IN_FLIGHT }, () => recorder.capture(snapshot(), SENT));
+    await new Promise((resolve) => setImmediate(resolve));
+    // One shared 10 MB buffer: each queued snapshot counts it as its own.
+    const pdf = Buffer.alloc(MAX_STORED_ATTACHMENTS_BYTES);
+    const fits = Math.floor(MAX_QUEUED_ATTACHMENT_BYTES / MAX_STORED_ATTACHMENTS_BYTES);
+    const queued = Array.from({ length: fits + 1 }, () =>
+      recorder.capture(
+        snapshot({ attachments: [{ filename: 'f.zip', contentType: 'application/zip', content: pdf, size: pdf.length }] }),
+        SENT,
+      ),
+    );
+    expect(recorder.queuedBytes).toBe(fits * MAX_STORED_ATTACHMENTS_BYTES);
+    expect(recorder.queuedBytes).toBeLessThanOrEqual(MAX_QUEUED_ATTACHMENT_BYTES);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('queue memory budget reached'));
+
+    prisma.users.findFirst.mockResolvedValue(null);
+    releases.splice(0).forEach((release) => release());
+    await Promise.all([...busy, ...queued]);
+    expect(recorder.queuedBytes).toBe(0);
+    // Every capture is recorded; only the ones within the budget upload their bytes.
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT + fits + 1);
+    const attachmentUploads = s3.uploadFile.mock.calls.filter(([, key]: [Buffer, string]) => key.includes('/att-'));
+    expect(attachmentUploads).toHaveLength(fits);
+    const rows = prisma.crm_message_attachments.createMany.mock.calls.map(([arg]: any) => arg.data[0]);
+    expect(rows.filter((r: any) => r.s3_key === null)).toEqual([
+      expect.objectContaining({ filename: 'f.zip', size_bytes: MAX_STORED_ATTACHMENTS_BYTES }),
+    ]);
+    warn.mockRestore();
   });
 
   it('without store_id touches nothing', async () => {
