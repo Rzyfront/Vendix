@@ -7,7 +7,8 @@ import type { StickyHeaderActionButton } from '../../../../../../shared/componen
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmEmailsService } from '../inbox/crm-emails.service';
-import { CrmEmailListItem, CrmEmailsPage } from '../inbox/crm-inbox.interface';
+import { CustomersService } from '../../services/customers.service';
+import { CrmEmailListItem, CrmEmailStats, CrmEmailsPage } from '../inbox/crm-inbox.interface';
 import { SentEmailsComponent } from './sent-emails.component';
 
 /** QUI-1198 r2 H7: «Correos enviados» empty, error and export states. */
@@ -43,12 +44,21 @@ describe('SentEmailsComponent', () => {
     totalPages: 1,
   });
 
-  async function setup(list: ReturnType<CrmEmailsService['list']>) {
+  async function setup(
+    list: ReturnType<CrmEmailsService['list']>,
+    options: { stats?: ReturnType<CrmEmailsService['stats']>; customer?: string } = {},
+  ) {
     const emails = {
       list: jasmine.createSpy('list').and.returnValue(list),
-      stats: jasmine.createSpy('stats').and.returnValue(of(null)),
+      stats: jasmine.createSpy('stats').and.returnValue(options.stats ?? of(null)),
       exportExcel: jasmine.createSpy('exportExcel'),
     };
+    const customers = {
+      getCustomer: jasmine
+        .createSpy('getCustomer')
+        .and.returnValue(of({ id: 5, first_name: 'Carla', last_name: 'Ruiz' })),
+    };
+    const params = convertToParamMap(options.customer ? { customer: options.customer } : {});
     TestBed.configureTestingModule({
       imports: [SentEmailsComponent],
       providers: [
@@ -58,8 +68,9 @@ describe('SentEmailsComponent', () => {
         { provide: Router, useValue: { navigate: () => Promise.resolve(true), navigateByUrl: () => Promise.resolve(true) } },
         {
           provide: ActivatedRoute,
-          useValue: { queryParamMap: of(convertToParamMap({})), snapshot: { queryParamMap: convertToParamMap({}) } },
+          useValue: { queryParamMap: of(params), snapshot: { queryParamMap: params } },
         },
+        { provide: CustomersService, useValue: customers },
         { provide: AuthFacade, useValue: { hasPermission: () => true, isOwner: () => true } },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
       ],
@@ -72,7 +83,9 @@ describe('SentEmailsComponent', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
-    return { fixture, emails, host: fixture.nativeElement as HTMLElement };
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    return { fixture, emails, customers, host: fixture.nativeElement as HTMLElement };
   }
 
   const exportAction = (host: HTMLElement) =>
@@ -105,5 +118,49 @@ describe('SentEmailsComponent', () => {
     const empty = host.querySelector('app-empty-state') as HTMLElement;
     expect(empty.getAttribute('title')).toBe('No pudimos cargar los correos');
     expect(exportAction(host)?.disabled).toBeTrue();
+  });
+
+  type StatsCard = HTMLElement & { value: number | string; smallText: string };
+  const cards = (host: HTMLElement) => Array.from(host.querySelectorAll('app-stats')) as StatsCard[];
+  const stats = {
+    total: 9,
+    queued: 0,
+    sent: 8,
+    delivered: 6,
+    opened: 1,
+    failed_or_bounced: 1,
+  } as CrmEmailStats;
+
+  it('r4 H7: failed counters show «—» and a retry, never a 0 that reads as «no failures»', async () => {
+    const { host, emails, fixture } = await setup(of(page([item])), { stats: throwError(() => new Error('down')) });
+    expect(cards(host).map((card) => card.value)).toEqual(['—', '—', '—', '—']);
+    expect(cards(host)[2].smallText).toBe('No se pudo cargar');
+    const alert = host.querySelector('[role="alert"]') as HTMLElement;
+    expect(alert.textContent).toContain('No pudimos cargar los conteos');
+
+    emails.stats.and.returnValue(of(stats));
+    (alert.querySelector('app-button') as HTMLElement).dispatchEvent(new CustomEvent('clicked'));
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    expect(emails.stats).toHaveBeenCalledTimes(2);
+    expect(cards(host).map((card) => card.value)).toEqual([8, 6, 1, 1]);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('r4 H9: the clickable counters work with the keyboard', async () => {
+    const { host, emails } = await setup(of(page([item])), { stats: of(stats) });
+    const failed = cards(host)[2];
+    expect(failed.getAttribute('role')).toBe('button');
+    expect(failed.getAttribute('tabindex')).toBe('0');
+    failed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(emails.list.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ status: 'failed_or_bounced' }));
+  });
+
+  it('r4 H9: with ?customer= and no rows, the chip still names the customer', async () => {
+    const { host, customers } = await setup(of(page([])), { customer: '5' });
+    expect(customers.getCustomer).toHaveBeenCalledWith(5);
+    expect(host.textContent).toContain('Cliente: Carla Ruiz');
   });
 });

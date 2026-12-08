@@ -11,6 +11,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom, map } from 'rxjs';
 import {
+  ButtonComponent,
   CardComponent,
   EmptyStateComponent,
   IconComponent,
@@ -41,6 +42,7 @@ import {
 import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import { CrmEmailsService } from '../inbox/crm-emails.service';
+import { CustomersService } from '../../services/customers.service';
 import {
   CrmEmailListItem,
   CrmEmailStats,
@@ -100,6 +102,7 @@ const FILTERS: FilterConfig[] = [
   standalone: true,
   imports: [
     FormsModule,
+    ButtonComponent,
     CardComponent,
     EmptyStateComponent,
     IconComponent,
@@ -137,15 +140,15 @@ const FILTERS: FilterConfig[] = [
     >
       <app-stats
         title="Enviados"
-        [value]="stats()?.sent ?? 0"
-        smallText="Aceptados para entrega"
+        [value]="statValue('sent')"
+        [smallText]="statsError() ? statsErrorText : 'Aceptados para entrega'"
         iconName="send"
         [loading]="statsLoading()"
       ></app-stats>
       <app-stats
         title="Entregados"
-        [value]="stats()?.delivered ?? 0"
-        smallText="Llegaron al buzón"
+        [value]="statValue('delivered')"
+        [smallText]="statsError() ? statsErrorText : 'Llegaron al buzón'"
         iconName="mail-check"
         iconBgColor="bg-success/10"
         iconColor="text-success"
@@ -153,25 +156,47 @@ const FILTERS: FilterConfig[] = [
       ></app-stats>
       <app-stats
         title="Fallidos o rebotados"
-        [value]="stats()?.failed_or_bounced ?? 0"
-        smallText="Toca para verlos"
+        [value]="statValue('failed_or_bounced')"
+        [smallText]="statsError() ? statsErrorText : 'Toca para verlos'"
         iconName="alert-triangle"
         iconBgColor="bg-error/10"
         iconColor="text-error"
         [loading]="statsLoading()"
         [clickable]="true"
+        role="button"
+        tabindex="0"
+        aria-label="Ver los correos fallidos o rebotados"
         (click)="setStatus('failed_or_bounced')"
+        (keydown.enter)="setStatus('failed_or_bounced')"
+        (keydown.space)="$event.preventDefault(); setStatus('failed_or_bounced')"
       ></app-stats>
       <app-stats
         title="Abiertos"
-        [value]="stats()?.opened ?? 0"
-        smallText="Solo campañas · toca para verlos"
+        [value]="statValue('opened')"
+        [smallText]="statsError() ? statsErrorText : 'Solo campañas · toca para verlos'"
         iconName="eye"
         [loading]="statsLoading()"
         [clickable]="true"
+        role="button"
+        tabindex="0"
+        aria-label="Ver los correos abiertos de campañas"
         (click)="setStatus('read')"
+        (keydown.enter)="setStatus('read')"
+        (keydown.space)="$event.preventDefault(); setStatus('read')"
       ></app-stats>
     </div>
+    @if (statsError()) {
+      <div
+        class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-error/25 px-4 py-2 text-sm text-error"
+        role="alert"
+      >
+        <span>No pudimos cargar los conteos; la lista de abajo sí está al día.</span>
+        <app-button variant="outline" size="sm" (clicked)="retryStats()">
+          <app-icon slot="icon" name="refresh-cw" [size]="14"></app-icon>
+          Reintentar
+        </app-button>
+      </div>
+    }
 
     <app-card [responsive]="true" [padding]="false">
       <div
@@ -309,6 +334,7 @@ export class SentEmailsComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly auth = inject(AuthFacade);
   private readonly settings = inject(StoreSettingsFacade);
+  private readonly customers = inject(CustomersService);
 
   protected readonly tabs = INBOX_TABS;
   protected readonly filterConfigs = FILTERS;
@@ -333,6 +359,11 @@ export class SentEmailsComponent {
   protected readonly error = signal<string | null>(null);
   protected readonly stats = signal<CrmEmailStats | null>(null);
   protected readonly statsLoading = signal(false);
+  /** The counters failed: the cards show «—», never a 0 that reads as «none» (r4 H7). */
+  protected readonly statsError = signal(false);
+  protected readonly statsErrorText = 'No se pudo cargar';
+  /** Name of the `?customer=` filter when the list has no row to read it from (r4 H9). */
+  private readonly customerName = signal('');
   protected readonly exporting = signal(false);
   protected readonly detailOpen = signal(false);
   protected readonly detailId = signal<number | null>(null);
@@ -340,6 +371,7 @@ export class SentEmailsComponent {
   /** Ignore responses of superseded requests. */
   private listSeq = 0;
   private statsSeq = 0;
+  private customerSeq = 0;
 
   protected readonly canResend = computed(
     () =>
@@ -369,7 +401,7 @@ export class SentEmailsComponent {
 
   protected readonly customerLabel = computed(() => {
     const customer = this.emails()[0]?.customer;
-    const name = customer ? personName(customer) : '';
+    const name = (customer ? personName(customer) : '') || this.customerName();
     return name ? `Cliente: ${name}` : 'Un cliente';
   });
   protected readonly emptyTitle = computed(() =>
@@ -484,6 +516,20 @@ export class SentEmailsComponent {
         void this.loadStats();
       });
     });
+    effect(() => {
+      const id = this.customerId();
+      untracked(() => void this.loadCustomerName(id));
+    });
+  }
+
+  protected statValue(key: keyof CrmEmailStats): number | string {
+    const stats = this.stats();
+    if (stats) return stats[key];
+    return this.statsError() ? '—' : 0;
+  }
+
+  protected retryStats(): void {
+    void this.loadStats();
   }
 
   protected onTab(id: string): void {
@@ -568,12 +614,29 @@ export class SentEmailsComponent {
     this.statsLoading.set(true);
     try {
       const stats = await firstValueFrom(this.emailsApi.stats(this.query()));
-      if (seq === this.statsSeq) this.stats.set(stats);
+      if (seq !== this.statsSeq) return;
+      this.stats.set(stats);
+      this.statsError.set(!stats);
     } catch {
       // Counters are secondary: the list shows its own error.
-      if (seq === this.statsSeq) this.stats.set(null);
+      if (seq !== this.statsSeq) return;
+      this.stats.set(null);
+      this.statsError.set(true);
     } finally {
       if (seq === this.statsSeq) this.statsLoading.set(false);
+    }
+  }
+
+  /** Best effort: without the name (or without access to customers) the chip says «Un cliente». */
+  private async loadCustomerName(id: number | null): Promise<void> {
+    const seq = ++this.customerSeq;
+    this.customerName.set('');
+    if (id === null) return;
+    try {
+      const customer = await firstValueFrom(this.customers.getCustomer(id));
+      if (seq === this.customerSeq) this.customerName.set(personName(customer));
+    } catch {
+      // Keep the generic label.
     }
   }
 

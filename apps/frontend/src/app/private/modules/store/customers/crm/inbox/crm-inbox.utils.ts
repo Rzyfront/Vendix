@@ -410,16 +410,16 @@ export const INBOX_TABS: StickyHeaderTab[] = [
   { id: 'emails', label: 'Correos enviados', shortLabel: 'Correos', icon: 'mail' },
 ];
 
-/** Badge colors of the delivery state (failures in red). */
+/** Badge colors of the delivery state (failures in red), as theme tokens. */
 export const EMAIL_STATUS_BADGE_COLOR: Record<CrmMessageStatus, string> = {
-  queued: '#9ca3af',
-  sending: '#9ca3af',
-  sent: '#3b82f6',
-  delivered: '#22c55e',
-  read: '#16a34a',
-  bounced: '#ef4444',
-  failed: '#ef4444',
-  received: '#9ca3af',
+  queued: 'var(--color-text-secondary)',
+  sending: 'var(--color-text-secondary)',
+  sent: 'var(--color-info)',
+  delivered: 'var(--color-success)',
+  read: 'var(--color-success)',
+  bounced: 'var(--color-error)',
+  failed: 'var(--color-error)',
+  received: 'var(--color-text-secondary)',
 };
 
 /** «Ana Pérez · ana@correo.com», or the address alone without a customer. */
