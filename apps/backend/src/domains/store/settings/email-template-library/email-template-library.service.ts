@@ -20,7 +20,14 @@ import {
   buildSampleEmailTemplateData,
   extractEmailTemplateVariables,
   renderEmailTemplate,
+  renderEmailTemplateText,
 } from '../../../../email/services/email-template-variables';
+import {
+  normalizeEmailPreheader,
+  storedEmailPreheader,
+  stripEmailPreheader,
+  withEmailPreheader,
+} from '../../../../email/services/email-preheader';
 import {
   CreateEmailTemplateDto,
   EMAIL_TEMPLATE_MJML_MAX_LENGTH,
@@ -104,6 +111,30 @@ export interface EmailTemplateDesign {
 }
 
 /**
+ * What `email_templates.design_json` holds: the MJML of a visual design
+ * and/or the preheader (QUI-1199); a template created with HTML and without
+ * preheader keeps `null`.
+ */
+export interface StoredEmailTemplateDesign {
+  mjml?: string;
+  preheader?: string;
+}
+
+/** MJML of a stored design, or null for templates created with HTML. */
+function storedMjml(design: unknown): EmailTemplateDesign | null {
+  const mjml = (design as { mjml?: unknown } | null)?.mjml;
+  return typeof mjml === 'string' ? { mjml } : null;
+}
+
+function composeDesign(
+  design: EmailTemplateDesign | null,
+  preheader: string | null,
+): StoredEmailTemplateDesign | null {
+  if (!design && !preheader) return null;
+  return { ...(design ?? {}), ...(preheader ? { preheader } : {}) };
+}
+
+/**
  * Test emails per user per hour. In-memory on purpose: it only protects the
  * mail provider from accidental loops, each instance counts on its own and a
  * restart resets it (a durable counter is not worth a table for this).
@@ -179,8 +210,14 @@ export class EmailTemplateLibraryService {
 
   async create(dto: CreateEmailTemplateDto) {
     const subject = dto.subject.trim();
-    const bodyHtml = this.normalizeHtml(dto.body_html);
-    this.assertVariables(subject, bodyHtml, dto.body_text);
+    const preheader = normalizeEmailPreheader(dto.preheader);
+    const contentHtml = this.normalizeHtml(dto.body_html);
+    this.assertVariables(subject, contentHtml, dto.body_text, preheader);
+    const bodyHtml = withEmailPreheader(contentHtml, preheader);
+    const design = composeDesign(
+      dto.design_json !== undefined ? this.normalizeDesign(dto.design_json) : null,
+      preheader,
+    );
     const row = await this.prisma.email_templates.create({
       data: {
         store_id: this.storeId(),
@@ -190,10 +227,8 @@ export class EmailTemplateLibraryService {
         subject,
         body_html: bodyHtml,
         body_text: dto.body_text ?? null,
-        variables: this.usedVariables(dto.subject, dto.body_html),
-        ...(dto.design_json !== undefined && {
-          design_json: this.normalizeDesign(dto.design_json) as never,
-        }),
+        variables: this.usedVariables(subject, bodyHtml),
+        ...(design && { design_json: design as Prisma.InputJsonValue }),
       },
     });
     await this.versions.record({
@@ -208,23 +243,46 @@ export class EmailTemplateLibraryService {
   async update(id: number, dto: UpdateEmailTemplateDto, options: TemplateSaveOptions = {}) {
     const current = await this.getOwned(id);
     const subject = dto.subject?.trim() ?? current.subject;
-    const bodyHtml =
+    const currentPreheader = storedEmailPreheader(current.design_json);
+    const preheader =
+      dto.preheader !== undefined
+        ? normalizeEmailPreheader(dto.preheader)
+        : currentPreheader;
+    const preheaderChanged = preheader !== currentPreheader;
+    const contentHtml =
       dto.body_html !== undefined
         ? this.normalizeHtml(dto.body_html)
-        : current.body_html;
+        : stripEmailPreheader(current.body_html);
     // QUI-1199 (E-C1, D11): only a content change is checked, so switching a
     // template on or off or renaming it never depends on its variables.
     if (
       dto.subject !== undefined ||
       dto.body_html !== undefined ||
-      dto.body_text !== undefined
+      dto.body_text !== undefined ||
+      dto.preheader !== undefined
     ) {
       this.assertVariables(
         subject,
-        bodyHtml,
+        contentHtml,
         dto.body_text !== undefined ? dto.body_text : current.body_text,
+        preheader,
       );
     }
+    // Untouched HTML stays byte for byte (a template without preheader never
+    // changes because of it).
+    const bodyHtml =
+      dto.body_html !== undefined || preheaderChanged
+        ? withEmailPreheader(contentHtml, preheader)
+        : current.body_html;
+    const design =
+      dto.design_json !== undefined || preheaderChanged
+        ? composeDesign(
+            dto.design_json !== undefined
+              ? this.normalizeDesign(dto.design_json)
+              : storedMjml(current.design_json),
+            preheader,
+          )
+        : undefined;
 
     const row = await this.prisma.email_templates.update({
       where: { id: current.id },
@@ -234,8 +292,8 @@ export class EmailTemplateLibraryService {
         body_html: bodyHtml,
         ...(dto.body_text !== undefined && { body_text: dto.body_text }),
         ...(dto.is_active !== undefined && { is_active: dto.is_active }),
-        ...(dto.design_json !== undefined && {
-          design_json: this.normalizeDesign(dto.design_json) as never,
+        ...(design !== undefined && {
+          design_json: (design as Prisma.InputJsonValue | null) ?? Prisma.JsonNull,
         }),
         variables: this.usedVariables(subject, bodyHtml),
         updated_at: new Date(),
@@ -298,23 +356,20 @@ export class EmailTemplateLibraryService {
     return emailTemplateSnapshot(await this.getOwned(id));
   }
 
-  /** Renders the draft with sample data, exactly as the recipient sees it. */
+  /**
+   * Renders the draft with sample data (or a real customer), exactly as the
+   * recipient sees it: the same preheader block the save writes, and the
+   * preheader rendered like the subject for the inbox line of the editor.
+   */
   async preview(dto: PreviewEmailTemplateDto) {
+    const preheader = normalizeEmailPreheader(dto.preheader);
     const html = await this.signImageKeys(
-      this.normalizeHtml(dto.body_html),
+      withEmailPreheader(this.normalizeHtml(dto.body_html), preheader),
     );
-    if (!dto.customer_id) {
-      return {
-        ...renderEmailTemplate(
-          { subject: dto.subject, body_html: html },
-          buildSampleEmailTemplateData(),
-        ),
-        customer_found: false,
-      };
-    }
     const { data, found } = await this.dataFor(dto.customer_id);
     return {
       ...renderEmailTemplate({ subject: dto.subject, body_html: html }, data),
+      preheader: preheader ? renderEmailTemplateText(preheader, data) : '',
       customer_found: found,
     };
   }
@@ -455,10 +510,12 @@ export class EmailTemplateLibraryService {
     subject: string,
     bodyHtml: string,
     bodyText: string | null | undefined,
+    preheader: string | null,
   ): void {
     assertTemplateVariablesValid(
       findInvalidEmailVariables([
         { field: 'subject', text: subject },
+        { field: 'preheader', text: preheader },
         { field: 'body_html', text: bodyHtml },
         { field: 'body_text', text: bodyText },
       ]),
@@ -529,16 +586,17 @@ export class EmailTemplateLibraryService {
   }
 
   private async toDetail(row: EmailTemplateRow) {
-    const stored = row.design_json as { mjml?: unknown } | null;
-    const design =
-      stored && typeof stored.mjml === 'string'
-        ? { mjml: await this.signImageKeys(stored.mjml) }
-        : null;
+    const stored = storedMjml(row.design_json);
+    const design = stored
+      ? { mjml: await this.signImageKeys(stored.mjml) }
+      : null;
     const uses = await this.activeUses([row.id]);
     return {
       ...this.toSummary(row, uses.get(row.id) ?? 0),
       design_json: design,
-      body_html: await this.signImageKeys(row.body_html),
+      preheader: storedEmailPreheader(row.design_json),
+      // The editor edits the HTML without the preheader block (it is its own field).
+      body_html: await this.signImageKeys(stripEmailPreheader(row.body_html)),
       body_text: row.body_text,
     };
   }

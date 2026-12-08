@@ -2,7 +2,9 @@
 // only needs the injection token.
 jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
 
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
+import { withEmailPreheader } from '../../../../email/services/email-preheader';
 import {
   EmailTemplateLibraryService,
   imageSourcesToKeys,
@@ -277,6 +279,130 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       expect(prisma.email_templates.create.mock.calls[0][0].data.design_json).toEqual({
         mjml: MJML_KEY,
       });
+    });
+  });
+
+  describe('QUI-1199 · prevista del asunto (preheader)', () => {
+    const DOC = '<html><body style="margin:0"><p>{{promotion.code}}</p></body></html>';
+
+    it('al crear, la guarda en design_json y la escribe oculta justo después de <body>', async () => {
+      await service.create({
+        name: 'Promo',
+        subject: 'Hola',
+        body_html: DOC,
+        preheader: '  Solo hoy, {{customer.first_name}}  ',
+      });
+      const data = prisma.email_templates.create.mock.calls[0][0].data;
+      expect(data.design_json).toEqual({ preheader: 'Solo hoy, {{customer.first_name}}' });
+      expect(data.body_html).toMatch(
+        /^<html><body style="margin:0"><!--vendix-preheader--><div class="vendix-preheader" style="display:none;[^"]*mso-hide:all;">Solo hoy, \{\{customer\.first_name\}\}<\/div><!--\/vendix-preheader--><p>/,
+      );
+      // Its variables count as used by the template.
+      expect(data.variables).toEqual(['customer.first_name', 'promotion.code']);
+    });
+
+    it('el detalle la devuelve aparte y el HTML del editor no la incluye', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({
+          body_html: withEmailPreheader('<p>x</p>', 'Solo hoy'),
+          design_json: { mjml: '<mjml/>', preheader: 'Solo hoy' },
+        }),
+      );
+      const detail = await service.findOne(7);
+      expect(detail.preheader).toBe('Solo hoy');
+      expect(detail.body_html).toBe('<p>x</p>');
+      expect(detail.design_json).toEqual({ mjml: '<mjml/>' });
+      expect(detail.has_design).toBe(true);
+    });
+
+    it('una plantilla sin prevista no cambia ni un byte al guardar, activar o renombrar', async () => {
+      const current = makeRow();
+      for (const dto of [{ is_active: false }, { name: 'Otra' }, { subject: 'Nuevo' }]) {
+        prisma.email_templates.update.mockClear();
+        await service.update(7, dto);
+        const data = prisma.email_templates.update.mock.calls[0][0].data;
+        expect(data.body_html).toBe(current.body_html);
+        expect(data).not.toHaveProperty('design_json');
+      }
+      prisma.email_templates.update.mockClear();
+      await service.update(7, { body_html: '<p>{{store.name}}</p>' });
+      const data = prisma.email_templates.update.mock.calls[0][0].data;
+      expect(data.body_html).toBe('<p>{{store.name}}</p>');
+      expect(data).not.toHaveProperty('design_json');
+      expect(withEmailPreheader(current.body_html, null)).toBe(current.body_html);
+    });
+
+    it('cambiarla reemplaza el bloque (nunca lo duplica) y vacía la quita', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({
+          body_html: withEmailPreheader('<p>x</p>', 'Vieja'),
+          design_json: { mjml: '<mjml/>', preheader: 'Vieja' },
+        }),
+      );
+      await service.update(7, { preheader: 'Nueva' });
+      let data = prisma.email_templates.update.mock.calls[0][0].data;
+      expect(data.body_html).toBe(withEmailPreheader('<p>x</p>', 'Nueva'));
+      expect(data.body_html.match(/<!--vendix-preheader-->/g)).toHaveLength(1);
+      expect(data.design_json).toEqual({ mjml: '<mjml/>', preheader: 'Nueva' });
+
+      // The editor sends the HTML without the block plus the field.
+      await service.update(7, { body_html: '<p>y</p>', preheader: '' });
+      data = prisma.email_templates.update.mock.calls[1][0].data;
+      expect(data.body_html).toBe('<p>y</p>');
+      expect(data.design_json).toEqual({ mjml: '<mjml/>' });
+
+      // A restored version brings the HTML with its block: it is not stacked.
+      await service.update(7, { body_html: withEmailPreheader('<p>z</p>', 'Vieja'), preheader: 'Vieja' });
+      data = prisma.email_templates.update.mock.calls[2][0].data;
+      expect(data.body_html).toBe(withEmailPreheader('<p>z</p>', 'Vieja'));
+    });
+
+    it('sin diseño ni prevista design_json vuelve a null', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({
+          body_html: withEmailPreheader('<p>x</p>', 'Vieja'),
+          design_json: { preheader: 'Vieja' },
+        }),
+      );
+      await service.update(7, { preheader: null });
+      const data = prisma.email_templates.update.mock.calls[0][0].data;
+      expect(data.body_html).toBe('<p>x</p>');
+      expect(data.design_json).toBe(Prisma.JsonNull);
+    });
+
+    it('una variable inexistente en la prevista responde 422 con el campo preheader', async () => {
+      await expect(
+        service.create({ name: 'P', subject: 'Hola', body_html: '<p>x</p>', preheader: 'Hola {{cliente.nombre}}' }),
+      ).rejects.toMatchObject({ errorCode: 'TEMPLATE_VARIABLE_INVALID_001' });
+      expect(prisma.email_templates.create).not.toHaveBeenCalled();
+    });
+
+    it('la vista previa usa el mismo bloque del guardado y devuelve la prevista con datos', async () => {
+      const result = await service.preview({
+        subject: 'Hola {{customer.first_name}}',
+        body_html: DOC,
+        preheader: 'Tu código {{promotion.code}} <ya>',
+      });
+      expect(result.preheader).toBe('Tu código NAVIDAD20 <ya>');
+      expect(result.body_html).toContain(
+        '<!--vendix-preheader--><div class="vendix-preheader"',
+      );
+      expect(result.body_html).toContain('>Tu código NAVIDAD20 &lt;ya&gt;</div>');
+      const none = await service.preview({ subject: 's', body_html: '<p>x</p>' });
+      expect(none.preheader).toBe('');
+      expect(none.body_html).toBe('<p>x</p>');
+    });
+
+    it('el envío lleva la prevista porque viaja dentro del HTML guardado', async () => {
+      prisma.email_templates.findFirst.mockResolvedValue(
+        makeRow({
+          body_html: withEmailPreheader('<p>{{promotion.code}}</p>', 'Hola {{customer.first_name}}'),
+          design_json: { preheader: 'Hola {{customer.first_name}}' },
+        }),
+      );
+      await service.testSend(7);
+      const html = email.sendEmail.mock.calls[0][2] as string;
+      expect(html).toContain('>Hola María</div><!--/vendix-preheader--><p>NAVIDAD20</p>');
     });
   });
 

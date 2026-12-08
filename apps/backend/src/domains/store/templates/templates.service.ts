@@ -16,7 +16,6 @@ import {
   type WhatsappTemplateSnapshot,
 } from '../customers/crm/templates/whatsapp-templates.service';
 import type { SaveWhatsappTemplateDto } from '../customers/crm/templates/dto/whatsapp-templates.dto';
-import type { UpdateEmailTemplateDto } from '../settings/email-template-library/email-template-library.dto';
 import { TemplateVersionsService } from './core/template-versions.service';
 import { TemplatesUsageService } from './core/templates-usage.service';
 import { requireTemplatesStoreScope } from './core/store-scope';
@@ -339,7 +338,7 @@ export class TemplatesService {
       }
       case 'email': {
         const content = snapshot as EmailTemplateSnapshot;
-        const design = content.design_json as UpdateEmailTemplateDto['design_json'] | null;
+        const design = content.design_json as { mjml?: unknown; preheader?: unknown } | null;
         return this.email.update(
           target.id,
           {
@@ -347,7 +346,9 @@ export class TemplatesService {
             subject: content.subject,
             body_html: content.body_html,
             body_text: content.body_text,
-            ...(design && { design_json: design }),
+            ...(typeof design?.mjml === 'string' && { design_json: { mjml: design.mjml } }),
+            // The version's preheader comes back too (none = removed).
+            preheader: typeof design?.preheader === 'string' ? design.preheader : null,
           },
           options,
         );

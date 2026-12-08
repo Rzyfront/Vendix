@@ -1,4 +1,5 @@
 import { Type } from 'class-transformer';
+import { EMAIL_PREHEADER_MAX_LENGTH } from '../../../../email/services/email-preheader';
 import {
   IsBoolean,
   IsInt,
@@ -40,6 +41,15 @@ export class CreateEmailTemplateDto {
   @IsOptional()
   @IsObject()
   design_json?: { mjml: string; project?: Record<string, unknown> };
+
+  /**
+   * QUI-1199 (S6) · Line the inbox shows next to the subject; stored in
+   * `design_json.preheader` and sent as hidden text. Empty = none.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(EMAIL_PREHEADER_MAX_LENGTH)
+  preheader?: string;
 }
 
 export class UpdateEmailTemplateDto {
@@ -74,6 +84,12 @@ export class UpdateEmailTemplateDto {
   @IsOptional()
   @IsObject()
   design_json?: { mjml: string; project?: Record<string, unknown> };
+
+  /** QUI-1199 (S6) · Preheader; `''` or `null` removes it, absent keeps it. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(EMAIL_PREHEADER_MAX_LENGTH)
+  preheader?: string | null;
 }
 
 export class PreviewEmailTemplateDto {
@@ -84,6 +100,12 @@ export class PreviewEmailTemplateDto {
   @IsString()
   @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
   body_html: string;
+
+  /** QUI-1199 (S6) · Draft preheader, rendered like the subject. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(EMAIL_PREHEADER_MAX_LENGTH)
+  preheader?: string;
 
   /** Real customer of the store whose data fills the tokens. */
   @IsOptional()

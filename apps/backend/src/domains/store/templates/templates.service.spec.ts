@@ -348,8 +348,21 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       await service.restoreVersion('email', '5', 30);
       expect(email.update).toHaveBeenCalledWith(
         5,
-        { name: 'Bienvenida', subject: 'Hola', body_html: '<p>x</p>', body_text: null, design_json: { mjml: '<mjml/>' } },
+        { name: 'Bienvenida', subject: 'Hola', body_html: '<p>x</p>', body_text: null, design_json: { mjml: '<mjml/>' }, preheader: null },
         { source: 'restore', label: 'Restaurada la versión 2' },
+      );
+
+      // QUI-1199 (P10): the preheader of the version comes back; an HTML
+      // template with preheader stores it without MJML.
+      versions.get.mockResolvedValueOnce({
+        version: 3,
+        snapshot: { name: 'Bienvenida', subject: 'Hola', body_html: '<p>y</p>', body_text: null, design_json: { preheader: 'Solo hoy' } },
+      });
+      await service.restoreVersion('email', '5', 32);
+      expect(email.update).toHaveBeenLastCalledWith(
+        5,
+        { name: 'Bienvenida', subject: 'Hola', body_html: '<p>y</p>', body_text: null, preheader: 'Solo hoy' },
+        { source: 'restore', label: 'Restaurada la versión 3' },
       );
 
       versions.get.mockResolvedValueOnce({
@@ -385,7 +398,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       await service.restoreFactory('email', '5');
       expect(email.update).toHaveBeenCalledWith(
         5,
-        { subject: 'Original', body_html: '<p>o</p>', body_text: 'o' },
+        { subject: 'Original', body_html: '<p>o</p>', body_text: 'o', preheader: null },
         { source: 'factory', label: 'Restaurada de fábrica' },
       );
     });
