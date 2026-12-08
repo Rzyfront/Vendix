@@ -16,7 +16,11 @@ import {
   buildPrintSampleData,
   buildPrintVariableCatalog,
 } from '../../templates/variables/print-variables.catalog';
-import { PrintTemplateDesignService } from './print-template-design.service';
+import { boundSession, PrintTemplateDesignService } from './print-template-design.service';
+import {
+  PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS,
+  PRINT_TEMPLATE_DESIGN_MAX_SESSION_CHARS,
+} from './print-template-design.types';
 
 /**
  * QUI-1199 (S9, P12) — borrador de «Diseñar con Vex» del editor de impresión.
@@ -351,12 +355,36 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     });
 
     it('H28 · a draft above the size cap is not opened and a proposal above it is not applied', async () => {
-      const huge = { ...posTicket(), notes: 'x'.repeat(300_001) };
+      const huge = { ...posTicket(), notes: 'x'.repeat(PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS + 1) };
       await expect(open({ draft: { definition: huge } })).rejects.toThrow('demasiado grande');
       await open();
       const result = await service.apply(22, 1, huge, 'Enorme');
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.error).toContain('demasiado grande');
+    });
+
+    it('r4 H9 · the serialized session stays within its cap: the oldest undo steps go first', () => {
+      const big = (n: number) => ({ definition: { v: 2, notes: String(n).repeat(100_000) } });
+      const session = {
+        store_id: 22,
+        user_id: 88,
+        conversation_id: 1,
+        format_type: 'pos_sale_ticket' as const,
+        initial_document: big(1),
+        current_document: big(2),
+        history: [3, 4, 5, 6, 7, 8].map((n) => ({ summary: `c${n}`, previous: big(n), at: '' })),
+        last_summary: null,
+        updated_at: '',
+      };
+
+      const { session: bounded, serialized } = boundSession(session);
+
+      expect(serialized.length).toBeLessThanOrEqual(PRINT_TEMPLATE_DESIGN_MAX_SESSION_CHARS);
+      expect(JSON.parse(serialized)).toEqual(bounded);
+      expect(bounded.history.map((change) => change.summary)).toEqual(['c6', 'c7', 'c8']);
+      expect(bounded.current_document).toBe(session.current_document);
+      expect(bounded.initial_document).toBe(session.initial_document);
+      expect(boundSession({ ...session, history: [] }).session.history).toEqual([]);
     });
 
     it('H13 · a template_id that is not visible to the store or is of another format is rejected', async () => {

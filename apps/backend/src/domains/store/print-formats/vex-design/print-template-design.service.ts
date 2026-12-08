@@ -15,6 +15,7 @@ import {
   PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE,
   PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS,
   PRINT_TEMPLATE_DESIGN_MAX_HISTORY,
+  PRINT_TEMPLATE_DESIGN_MAX_SESSION_CHARS,
   PrintTemplateDesignResult,
   PrintTemplateDesignSession,
   PrintTemplateDesignState,
@@ -23,8 +24,27 @@ import {
 
 /** TTL de la sesión de borrador en Redis (2 horas), igual que los demás editores. */
 const SESSION_TTL_SECONDS = 7200;
-/** Tope del respaldo en memoria (solo se usa cuando Redis falla). */
+/** Topes del respaldo en memoria (solo se usa cuando Redis falla): sesiones y caracteres. */
 const MAX_MEMORY_SESSIONS = 200;
+const MAX_MEMORY_CHARS = 20_000_000;
+
+/**
+ * r4 H9 · The session as written to Redis, within
+ * `PRINT_TEMPLATE_DESIGN_MAX_SESSION_CHARS`: the oldest undo steps are dropped
+ * until it fits (the initial and the current draft always stay).
+ */
+export function boundSession(session: PrintTemplateDesignSession): {
+  session: PrintTemplateDesignSession;
+  serialized: string;
+} {
+  let bounded = session;
+  let serialized = JSON.stringify(bounded);
+  while (serialized.length > PRINT_TEMPLATE_DESIGN_MAX_SESSION_CHARS && bounded.history.length) {
+    bounded = { ...bounded, history: bounded.history.slice(1) };
+    serialized = JSON.stringify(bounded);
+  }
+  return { session: bounded, serialized };
+}
 
 const NO_SESSION = 'No hay un borrador abierto para esta conversación.';
 
@@ -71,6 +91,9 @@ function keepStoreLogo(
 export class PrintTemplateDesignService {
   private readonly logger = new Logger(PrintTemplateDesignService.name);
   private readonly memorySessions = new Map<string, PrintTemplateDesignSession>();
+  /** Serialized size of each in-memory session, to bound the fallback by size too (r4 H9). */
+  private readonly memorySizes = new Map<string, number>();
+  private memoryChars = 0;
 
   constructor(
     private readonly printFormats: PrintFormatsService,
@@ -378,12 +401,12 @@ export class PrintTemplateDesignService {
       try {
         const raw = await this.redis.get(key);
         if (!raw) {
-          this.memorySessions.delete(key);
+          this.forgetSession(key);
           return null;
         }
         const parsed = JSON.parse(raw) as PrintTemplateDesignSession;
         if (parsed.store_id !== storeId) return null;
-        this.memorySessions.set(key, parsed);
+        this.rememberSession(key, parsed, raw.length);
         return parsed;
       } catch (err) {
         this.logger.warn(`Redis read fallback for ${key}: ${(err as Error).message}`);
@@ -393,19 +416,36 @@ export class PrintTemplateDesignService {
     return cached && cached.store_id === storeId ? cached : null;
   }
 
-  private async saveSession(session: PrintTemplateDesignSession): Promise<void> {
-    const key = this.sessionKey(session.store_id, session.conversation_id);
-    this.memorySessions.set(key, session);
-    if (this.memorySessions.size > MAX_MEMORY_SESSIONS) {
-      const oldest = this.memorySessions.keys().next().value;
-      if (oldest !== undefined) this.memorySessions.delete(oldest);
-    }
+  private async saveSession(input: PrintTemplateDesignSession): Promise<void> {
+    const key = this.sessionKey(input.store_id, input.conversation_id);
+    const { session, serialized } = boundSession(input);
+    this.rememberSession(key, session, serialized.length);
     if (this.redis) {
       try {
-        await this.redis.set(key, JSON.stringify(session), 'EX', SESSION_TTL_SECONDS);
+        await this.redis.set(key, serialized, 'EX', SESSION_TTL_SECONDS);
       } catch (err) {
         this.logger.warn(`Redis write fallback for ${key}: ${(err as Error).message}`);
       }
     }
   }
+
+  /** In-memory fallback bounded by count and by size: the oldest sessions go first. */
+  private rememberSession(key: string, session: PrintTemplateDesignSession, chars: number): void {
+    this.forgetSession(key);
+    this.memorySessions.set(key, session);
+    this.memorySizes.set(key, chars);
+    this.memoryChars += chars;
+    while (this.memorySessions.size > MAX_MEMORY_SESSIONS || this.memoryChars > MAX_MEMORY_CHARS) {
+      const oldest = this.memorySessions.keys().next().value;
+      if (oldest === undefined || oldest === key) break;
+      this.forgetSession(oldest);
+    }
+  }
+
+  private forgetSession(key: string): void {
+    this.memoryChars -= this.memorySizes.get(key) ?? 0;
+    this.memorySizes.delete(key);
+    this.memorySessions.delete(key);
+  }
+
 }
