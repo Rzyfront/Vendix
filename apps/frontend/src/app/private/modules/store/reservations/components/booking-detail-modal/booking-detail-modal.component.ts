@@ -1,6 +1,6 @@
 import { providerDisplayName } from '../../../../../../shared/utils/provider-display-name';
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
-import {Component, input, output, signal, computed, inject, effect, DestroyRef} from '@angular/core';
+import {Component, input, output, signal, computed, inject, effect, DestroyRef, Injector} from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe, NgClass } from '@angular/common';
@@ -14,6 +14,7 @@ import { DataCollectionSubmissionsService } from '../../../data-collection/servi
 import { Booking, BookingDeposit, BookingOrderSummary, BookingPrepay, BookingStatus, AvailabilitySlot, ProviderDateInfo, ServiceProvider } from '../../interfaces/reservation.interface';
 import { BookingDepositDialogComponent } from './booking-deposit-dialog/booking-deposit-dialog.component';
 import { RegisterPrepayDialogComponent } from './register-prepay-dialog/register-prepay-dialog.component';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { finalize } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
@@ -30,8 +31,14 @@ import {
   planTaskStatusLabel,
   sortPlanTasks,
 } from '../../utils/plan-tasks.util';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { windowMinutes } from '../../../../../../shared/utils/schedule-window.util';
 import { formatItineraryDate, formatPlanEnd } from '../../../../../../shared/utils/plan-itinerary.util';
+
+/** Reading the stations module (sessions) needs this permission; same one the sessions API asks for. */
+const STATIONS_ACCESS_PERMISSION = 'store:reservations:read';
+/** panel_ui key of «Estaciones de Servicio» (/admin/services/stations). */
+const STATIONS_MODULE_KEY = 'orders_service_stations';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -77,6 +84,7 @@ export class BookingDetailModalComponent {
   private plansService = inject(ServicePlansService);
   private http = inject(HttpClient);
   private productsService = inject(ProductsService);
+  private injector = inject(Injector);
 
   readonly isOpen = input<boolean>(false);
   readonly booking = input<Booking | null>(null);
@@ -980,6 +988,42 @@ export class BookingDetailModalComponent {
     });
   }
 
+  // --- «Ir a la estación» (QUI-1190) ---
+
+  /** Open station session of the booking, from the detail endpoint (the list payload may carry it too). */
+  private detailSessionId = signal<number | null>(null);
+  activeSessionId = computed<number | null>(() => {
+    const id = this.detailSessionId() ?? this.booking()?.active_session_id ?? null;
+    return typeof id === 'number' && id > 0 ? id : null;
+  });
+
+  /** The user may enter the stations module; resolved lazily so bookings without a session never need the auth store. */
+  private canEnterStations(): boolean {
+    const auth = this.injector.get(AuthFacade);
+    const roles = auth.userRoles();
+    const hasPermission =
+      auth.userPermissions().includes(STATIONS_ACCESS_PERMISSION) ||
+      roles.includes('super_admin') ||
+      roles.includes('SUPER_ADMIN');
+    if (!hasPermission) return false;
+    // Same visibility the sidebar applies to the stations entry (user/store panel_ui, industry).
+    return this.injector.get(MenuFilterService).canSeeKey(STATIONS_MODULE_KEY, 'sidebar').allowed;
+  }
+
+  /** Only while the attention is open: a closed or charged one has no session to open. */
+  showStationAccess = computed(() => {
+    const b = this.booking();
+    if (!b || this.activeSessionId() == null || this.isTerminal() || this.rescheduling()) return false;
+    return this.canEnterStations();
+  });
+
+  goToStation(): void {
+    const id = this.activeSessionId();
+    if (id == null) return;
+    this.closed.emit();
+    void this.router.navigate(['/admin/services/stations/session', id]);
+  }
+
   // --- Deposit (S15 / S17) ---
 
   private loadDeposit(b: Booking): void {
@@ -988,6 +1032,7 @@ export class BookingDetailModalComponent {
     this.prepayAmount.set(null);
     this.prepay.set(b.prepay ?? null);
     this.deposit.set(b.deposit ?? null);
+    this.detailSessionId.set(null);
     this.order.set(b.order && b.order.state ? b.order : null);
     this.orderLoaded.set(false);
     this.chargeOpen.set(false);
@@ -997,6 +1042,7 @@ export class BookingDetailModalComponent {
       .subscribe({
         next: (detail) => {
           this.deposit.set(detail?.deposit ?? null);
+          this.detailSessionId.set(detail?.active_session_id ?? null);
           this.prepay.set(detail?.prepay ?? null);
           this.order.set(detail?.order ?? null);
           this.orderLoaded.set(true);

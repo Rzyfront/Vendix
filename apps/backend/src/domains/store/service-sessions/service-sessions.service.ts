@@ -39,7 +39,7 @@ import {
 } from './utils/session-deposit.util';
 import { ModuleRef } from '@nestjs/core';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
-import { ServiceDepositsService } from '../service-deposits/service-deposits.service';
+import { ServiceDepositsService, isDepositAdvancePayment } from '../service-deposits/service-deposits.service';
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
 import { applicableCents, centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
@@ -136,6 +136,8 @@ const CHARGE_PAYMENT_SELECT = {
   created_at: true,
   gateway_response: true,
   store_payment_method: { select: { display_name: true, system_payment_method: { select: { display_name: true, type: true } } } },
+  // QUI-1195: a transfer (deposit or payment) shows the account it went to.
+  bank_account: { select: { name: true, bank_name: true, account_number: true } },
 } satisfies Prisma.paymentsSelect;
 const ITEM_SESSION_STATUSES = ['open', 'in_progress', 'paused'];
 /** Reintentos de un walk-in sin estación cuando otra atención le gana la estación elegida. */
@@ -185,6 +187,9 @@ function walkInPlannedEnd(plannedEndAt: string | undefined, durationMinutes: num
   if (parsedEnd && !isNaN(parsedEnd.getTime()) && parsedEnd > now) return parsedEnd;
   return new Date(now.getTime() + (durationMinutes ?? 60) * 60_000);
 }
+
+/** Account order figures the settlement plan reads. */
+type SettlementOrderInput = { grand_total: Prisma.Decimal; tip_amount: Prisma.Decimal | null; total_paid?: Prisma.Decimal | null; order_items: Array<{ service_line_kind: string | null; cancelled_at: Date | null; final_unit_price: Prisma.Decimal; quantity: number }> };
 
 @Injectable()
 export class ServiceSessionsService {
@@ -601,11 +606,14 @@ export class ServiceSessionsService {
           deposit_on_order: depositOnOrder,
           ...(snapshotColumns.rental_billing_mode != null && station.pricing_mode === 'fixed' ? { rental_flat: true } : {}),
           ...(rentalOrderId ? { rental_order_id: rentalOrderId } : {}),
-          // A rental-mode booking paid its deposit on the order: no consumable deposit rules on the session.
-          ...(station.deposit_policy && !chargesRental
+          // A rental-mode booking paid its deposit on the order: no consumable deposit rules on the session, unless the
+          // station is in «recargar» mode (QUI-1189): then the rules are copied so the consumption is capped at what
+          // the customer already paid (the booking prepayment plus the deposits) and can be recharged.
+          ...(station.deposit_policy && (!chargesRental || station.deposit_exhausted_policy === 'recharge')
             ? {
                 deposit_policy: station.deposit_policy,
-                deposit_required_amount: requiredDepositCents > 0 ? centsToAmount(requiredDepositCents) : (station.deposit_amount ?? null),
+                // A priced booking already satisfied the requirement with its rental prepayment rule: no «Requerido» amount.
+                deposit_required_amount: chargesRental ? null : requiredDepositCents > 0 ? centsToAmount(requiredDepositCents) : (station.deposit_amount ?? null),
                 deposit_exhausted_policy: station.deposit_exhausted_policy,
                 leftover_policy: station.leftover_policy,
               }
@@ -771,6 +779,8 @@ export class ServiceSessionsService {
           amount: dto.deposit.amount,
           method: dto.deposit.method,
           store_payment_method_id: dto.deposit.store_payment_method_id ?? null,
+          bank_account_id: dto.deposit.bank_account_id ?? null,
+          in_person_only: true,
           request_id: dto.deposit.request_id,
           user_id: userId ?? null,
         });
@@ -782,8 +792,10 @@ export class ServiceSessionsService {
       }
       if (DEPOSIT_POLICIES.includes(depositPolicy) && station.deposit_exhausted_policy === 'recharge') {
         const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId: session.id, bookingId: booking?.id ?? null });
-        if (toCents(held.received) > 0) {
-          await writeDepositBudget(tx, { storeId, sessionId: session.id, orderId: orderId!, amountCents: toCents(held.received), currency });
+        // QUI-1189: a booking session is capped by the item check; its budget row only covers what the account owes.
+        const budgetCents = await this.depositBudgetCentsInTx(tx, storeId, { id: session.id, booking_id: booking?.id ?? null, rental_order_id: rentalOrderId, deposit_policy: depositPolicy }, orderId, held);
+        if (budgetCents != null) {
+          await writeDepositBudget(tx, { storeId, sessionId: session.id, orderId: orderId!, amountCents: budgetCents, currency });
         }
       }
 
@@ -1833,6 +1845,7 @@ export class ServiceSessionsService {
       // El cobro parte del total recalculado (base + order_item_taxes), no del último
       // total persistido: una propuesta aprobada suma líneas a la orden.
       await this.recalcOrderTotals(tx, session.order_id!, new Date());
+      await this.refreshBookingDepositBudgetInTx(tx, storeId, session, session.order_id!);
       return this.ensureChargeBudget(tx, storeId, id, session.order_id!);
     });
     if (!covered) {
@@ -2207,6 +2220,14 @@ export class ServiceSessionsService {
                     : null,
                 }
               : null,
+            // The full account number never leaves the backend: the cashier only needs to recognize the account.
+            bank_account: payment.bank_account
+              ? {
+                  name: payment.bank_account.name,
+                  bank_name: payment.bank_account.bank_name,
+                  account_last4: payment.bank_account.account_number ? String(payment.bank_account.account_number).slice(-4) : null,
+                }
+              : null,
           })),
           customer: users
             ? (({ document_number, ...customer }) => ({ ...customer, identification_number: document_number }))(users)
@@ -2280,7 +2301,7 @@ export class ServiceSessionsService {
     parts: {
       order: { payments?: ChargePaymentSource[] | null } | null;
       rentalOrder: { payments?: ChargePaymentSource[] | null } | null;
-      deposit: { received: number; balance: number; on_order?: number; leftover_policy?: string | null } | null;
+      deposit: { received: number; prepaid?: number; balance: number; on_order?: number; leftover_policy?: string | null } | null;
       consumption: { total: number; remaining: number } | null;
       rental: { total: number; remaining: number } | null;
       toCollect: number;
@@ -2300,7 +2321,9 @@ export class ServiceSessionsService {
       depositCoverableCents: toCents(parts.consumption?.remaining ?? 0),
       reservationFeeCents:
         heldCents > 0 && parts.deposit?.leftover_policy === 'minimum_spend'
-          ? Math.max(0, toCents(parts.deposit.received) - toCents(parts.consumption?.total ?? 0))
+          ? // Same basis as the settlement (`planSettlement` gets the ledger's received): the booking prepayment
+            // counted inside `received` for the «recargar» check is a payment of the account, never deposit money.
+            Math.max(0, toCents(parts.deposit.received) - toCents(parts.deposit.prepaid ?? 0) - toCents(parts.consumption?.total ?? 0))
           : 0,
     });
   }
@@ -2340,7 +2363,7 @@ export class ServiceSessionsService {
    * (legacy or policy `none`), so the admin screens keep their old behavior.
    */
   private async buildDepositSummary(
-    session: { id: number; booking_id: number | null; deposit_policy: string | null; deposit_required_amount: Prisma.Decimal | null; deposit_exhausted_policy: string | null; leftover_policy: string | null; settled_at: Date | null },
+    session: { id: number; booking_id: number | null; rental_order_id?: number | null; deposit_policy: string | null; deposit_required_amount: Prisma.Decimal | null; deposit_exhausted_policy: string | null; leftover_policy: string | null; settled_at: Date | null },
     order: { grand_total: Prisma.Decimal; tip_amount: Prisma.Decimal | null; total_paid?: Prisma.Decimal | null; order_items: Array<{ service_line_kind: string | null; cancelled_at: Date | null; final_unit_price: Prisma.Decimal; quantity: number }> } | null,
     orderId: number | null,
   ) {
@@ -2348,10 +2371,14 @@ export class ServiceSessionsService {
     const balance = await this.deposits.balanceOf({ sessionId: session.id, bookingId: session.booking_id });
     // Paquete estaciones (cierre): a deposit paid on the account is already in `total_paid`; it is the deposit here.
     const onOrderCents = orderId ? await this.deposits.onOrderCents({ sessionId: session.id, bookingId: session.booking_id }, orderId) : 0;
-    const availableCents = this.settlementPlanNow(order, balance, onOrderCents).leftover_cents;
+    // QUI-1189: the same figures the «recargar» check uses (a booking prepayment counts as received).
+    const figures = await this.depositFiguresNow(this.prisma, this.requireContext().storeId, session, orderId, order, balance, onOrderCents);
+    const availableCents = figures.plan.leftover_cents;
     return {
       required: Number(session.deposit_required_amount ?? 0),
-      received: balance.received,
+      received: centsToAmount(figures.receivedCents),
+      /** Booking prepayment counted inside `received` (0 unless a booking session in «recargar» mode). */
+      prepaid: centsToAmount(figures.prepaidCents),
       applied: balance.applied,
       /** Part of the deposit already registered as a payment of the account (Órdenes and Cartera show it paid). */
       on_order: centsToAmount(onOrderCents),
@@ -2374,11 +2401,12 @@ export class ServiceSessionsService {
     order: { grand_total: Prisma.Decimal; tip_amount: Prisma.Decimal | null; total_paid?: Prisma.Decimal | null; order_items: Array<{ service_line_kind: string | null; cancelled_at: Date | null; final_unit_price: Prisma.Decimal; quantity: number }> } | null,
     balance: { received: number; balance: number },
     onOrderCents = 0,
+    extraPaidCents = 0,
   ) {
     const consumption = order ? this.consumptionCents(order) : 0;
     return planSettlement({
       consumption_cents: consumption,
-      paid_cents: Math.max(0, toCents(order?.total_paid) - onOrderCents),
+      paid_cents: Math.max(0, toCents(order?.total_paid) - onOrderCents) + extraPaidCents,
       received_cents: toCents(balance.received),
       balance_cents: toCents(balance.balance),
       leftover_policy: null,
@@ -2464,7 +2492,7 @@ export class ServiceSessionsService {
     const { storeId, userId } = this.requireContext();
     const found = await this.prisma.service_sessions.findFirst({
       where: { id: sessionId, store_id: storeId },
-      select: { id: true, status: true, order_id: true, booking_id: true, settled_at: true, accumulates_consumption: true },
+      select: { id: true, status: true, order_id: true, rental_order_id: true, booking_id: true, settled_at: true, accumulates_consumption: true },
     });
     if (!found || !ITEM_SESSION_STATUSES.includes(found.status)) {
       throw new VendixHttpException(ErrorCodes.STATION_006, 'La atención no está activa.');
@@ -2477,7 +2505,7 @@ export class ServiceSessionsService {
         'Esta estación no acumula consumos: cobra los productos en una venta aparte.',
       );
     }
-    const session = { id: found.id, order_id: found.order_id, booking_id: found.booking_id };
+    const session = { id: found.id, order_id: found.order_id, rental_order_id: found.rental_order_id, booking_id: found.booking_id };
     const now = new Date();
 
     const result = await this.prisma.$transaction(async (tx) => {
@@ -2505,7 +2533,7 @@ export class ServiceSessionsService {
       // S8: in recharge mode the consumption cannot pass what the customer has deposited.
       if (live.deposit_exhausted_policy === 'recharge' && live.deposit_policy && DEPOSIT_POLICIES.includes(live.deposit_policy)) {
         const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId: session.id, bookingId: session.booking_id });
-        const receivedCents = toCents(held.received);
+        // QUI-1189: what a booking already paid on the account (prepayment) counts as received.
         // Same base as the deposit summary (`remaining_for_consumption`) and the settlement: rental and extension
         // lines count (the settlement applies the deposit to them); the tip does not.
         const [orderTip, lines] = await Promise.all([
@@ -2515,17 +2543,22 @@ export class ServiceSessionsService {
             select: { service_line_kind: true, cancelled_at: true, final_unit_price: true, quantity: true },
           }),
         ]);
-        const plan = this.settlementPlanNow(
+        const figures = await this.depositFiguresNow(
+          tx,
+          storeId,
+          { ...session, deposit_policy: live.deposit_policy, deposit_exhausted_policy: live.deposit_exhausted_policy },
+          orderId,
           { grand_total: new Prisma.Decimal(totals.grand_total), tip_amount: orderTip?.tip_amount ?? null, total_paid: orderTip?.total_paid ?? null, order_items: lines },
           held,
           await this.deposits.onOrderCentsInTx(tx, storeId, { session_id: session.id, booking_id: session.booking_id }, orderId),
         );
         // Account still owed after the deposit: the same plan the settlement would produce.
-        const shortfallCents = plan.to_collect_cents;
-        if (receivedCents > 0 && shortfallCents > 0) {
+        const shortfallCents = figures.plan.to_collect_cents;
+        if (figures.gateActive && shortfallCents > 0) {
           throw new VendixHttpException(
             ErrorCodes.SERVICE_DEPOSIT_007,
-            `El consumo supera el anticipo recibido (${formatMoneyEs(receivedCents)}) por ${formatMoneyEs(shortfallCents)}. Recarga el anticipo para continuar.`,
+            `El consumo supera el anticipo recibido (${formatMoneyEs(figures.receivedCents)}) por ${formatMoneyEs(shortfallCents)}. Recarga el anticipo para continuar.`,
+            { received_amount: centsToAmount(figures.receivedCents), shortfall_amount: centsToAmount(shortfallCents) },
           );
         }
       }
@@ -2813,13 +2846,157 @@ export class ServiceSessionsService {
     return !!error && typeof error === 'object' && (error as { code?: string }).code === 'P2002';
   }
 
+  /**
+   * Room for consumption that money paid for the attention outside the deposit ledger leaves (QUI-1189, D5 revised):
+   * what was paid for the attention (non-deposit payments of the booking order taken as the account, and the settled
+   * prepayment of the separate rental order, deposit advances excluded: the ledger counts those) MINUS what the
+   * rental itself costs. A prepayment that only covers the rental gives no room: consuming requires a recharge.
+   * - Booking order as the account: `paidTowardsAccountCents` = its non-deposit payments; the plan keeps the rental
+   *   in the account, so the unpaid part of the rental is owed before any consumption (settlement does the same).
+   * - Separate rental order: only the excess of its prepayment over its own total (`rentalExcessCents`) pays for
+   *   consumption of the account order.
+   * - `excessCents` (what the summary and the error details show as received besides the ledger) = payments of the
+   *   account above its booked cost (rental lines and everything the order held before the session opened: a POS
+   *   sale may carry other products) plus the rental-order excess.
+   */
+  private async consumptionRoomInTx(
+    client: Pick<Prisma.TransactionClient, 'orders' | 'payments' | 'order_items' | 'service_sessions'>,
+    storeId: number,
+    session: { id: number; booking_id: number | null; rental_order_id?: number | null; created_at?: Date | null },
+    orderId: number | null,
+  ): Promise<{ paidCents: number; paidTowardsAccountCents: number; excessCents: number; bookedCostCents: number }> {
+    let accountPaidCents = 0;
+    let bookedCostCents = 0;
+    if (orderId != null) {
+      const order = await client.orders.findFirst({ where: { id: orderId, store_id: storeId }, select: { total_paid: true } });
+      const onOrder = await this.deposits.onOrderCentsInTx(client, storeId, { session_id: session.id, booking_id: session.booking_id }, orderId);
+      accountPaidCents = Math.max(0, toCents(order?.total_paid) - onOrder);
+      const [opened, lines] = await Promise.all([
+        session.created_at ? Promise.resolve({ created_at: session.created_at }) : client.service_sessions.findFirst({ where: { id: session.id, store_id: storeId }, select: { created_at: true } }),
+        client.order_items.findMany({
+          where: { order_id: orderId, cancelled_at: null },
+          select: { service_line_kind: true, final_unit_price: true, quantity: true, created_at: true },
+        }),
+      ]);
+      const openedAt = opened?.created_at ?? null;
+      bookedCostCents = (lines ?? [])
+        .filter((line) => line.service_line_kind !== 'reservation_fee')
+        .filter((line) => line.service_line_kind === RENTAL_LINE_KIND || (openedAt != null && (line.created_at == null || line.created_at <= openedAt)))
+        .reduce((sum, line) => sum + toCents(line.final_unit_price) * Number(line.quantity ?? 1), 0);
+    }
+    let rentalPaidCents = 0;
+    let rentalExcessCents = 0;
+    if (session.rental_order_id != null && session.rental_order_id !== orderId) {
+      const rental = await client.orders.findFirst({
+        where: { id: session.rental_order_id, store_id: storeId },
+        select: { state: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true, transaction_id: true } } },
+      });
+      if (rental && rental.state !== 'cancelled') {
+        rentalPaidCents = toCents(getSettledOrderAmount({ payments: rental.payments.filter((payment) => !isDepositAdvancePayment(payment.transaction_id)) }));
+        rentalExcessCents = Math.max(0, rentalPaidCents - toCents(rental.grand_total));
+      }
+    }
+    return {
+      paidCents: accountPaidCents + rentalPaidCents,
+      paidTowardsAccountCents: accountPaidCents + rentalExcessCents,
+      excessCents: Math.max(0, accountPaidCents - bookedCostCents) + rentalExcessCents,
+      bookedCostCents,
+    };
+  }
+
+  /**
+   * QUI-1189: a booking session in «recargar» mode raises its deposit cap to what the account legitimately owes
+   * now (booked cost + deposits + excess payments) before charging, so a payment registered on the account after
+   * the last deposit never leaves «Cobrar» blocked by a stale cap. Raise only; never creates a cap.
+   */
+  private async refreshBookingDepositBudgetInTx(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    session: { id: number; booking_id: number | null; rental_order_id?: number | null; deposit_policy?: string | null; deposit_exhausted_policy?: string | null },
+    orderId: number,
+  ): Promise<void> {
+    if (!session.booking_id || session.deposit_exhausted_policy !== 'recharge' || !DEPOSIT_POLICIES.includes(session.deposit_policy ?? 'none')) return;
+    const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId: session.id, bookingId: session.booking_id });
+    const budgetCents = await this.depositBudgetCentsInTx(tx, storeId, session, orderId, held);
+    if (budgetCents == null) return;
+    const order = await tx.orders.findFirst({ where: { id: orderId, store_id: storeId }, select: { currency: true } });
+    await writeDepositBudget(tx, {
+      storeId,
+      sessionId: session.id,
+      orderId,
+      amountCents: budgetCents,
+      currency: order?.currency ?? (await this.settings.getStoreCurrency()),
+      raiseOnly: true,
+      onlyIfCapped: true,
+    });
+  }
+
+  /**
+   * Amount of the non-system `service_budgets` cap of a «recargar» session, or `null` when no cap must be written.
+   * Walk-in: what the ledger received. Booking session: the consumption cap is enforced by the `addItems` check
+   * (`depositFiguresNow`), so the budget row must never block charging the account: it is written only when that
+   * gate is active and covers everything the account legitimately owes (booked cost of the account + deposits
+   * received + payments above the booked cost). QUI-1189 r6 P1-1.
+   */
+  private async depositBudgetCentsInTx(
+    tx: Pick<Prisma.TransactionClient, 'orders' | 'payments' | 'order_items' | 'service_sessions'>,
+    storeId: number,
+    session: { id: number; booking_id: number | null; rental_order_id?: number | null; deposit_policy?: string | null },
+    orderId: number | null,
+    held: { received: number },
+  ): Promise<number | null> {
+    if (!session.booking_id) {
+      const cents = toCents(held.received);
+      return cents > 0 ? cents : null;
+    }
+    const room = await this.consumptionRoomInTx(tx, storeId, session, orderId);
+    const receivedCents = toCents(held.received) + room.excessCents;
+    const gateActive = receivedCents > 0 || session.deposit_policy === 'required';
+    if (!gateActive) return null;
+    const cents = room.bookedCostCents + receivedCents;
+    return cents > 0 ? cents : null;
+  }
+
+  /**
+   * The deposit figures of a session, one place for the «recargar» check, the budget and the summary (QUI-1189):
+   * `receivedCents` = deposits received + the room a booking prepayment leaves after paying its rental (booking
+   * sessions in «recargar» mode only) and the plan of what the account still owes. `gateActive` = there is
+   * something to cap against, with the same origin rule as a walk-in of the station: deposits received (> 0), or a
+   * `required` deposit policy (met through the booking prepayment). Optional policy + no deposit = no cap.
+   */
+  private async depositFiguresNow(
+    client: Pick<Prisma.TransactionClient, 'orders' | 'payments' | 'order_items' | 'service_sessions'>,
+    storeId: number,
+    session: { id: number; booking_id: number | null; rental_order_id?: number | null; deposit_policy?: string | null; deposit_exhausted_policy?: string | null },
+    orderId: number | null,
+    order: SettlementOrderInput | null,
+    held: { received: number; balance: number },
+    onOrderCents: number,
+  ): Promise<{ receivedCents: number; prepaidCents: number; gateActive: boolean; plan: ReturnType<typeof planSettlement> }> {
+    const counts = !!session.booking_id && session.deposit_exhausted_policy === 'recharge';
+    if (!counts) {
+      const plan = this.settlementPlanNow(order, held, onOrderCents, 0);
+      return { receivedCents: toCents(held.received), prepaidCents: 0, gateActive: toCents(held.received) > 0, plan };
+    }
+    const room = await this.consumptionRoomInTx(client, storeId, session, orderId);
+    const plan = planSettlement({
+      consumption_cents: order ? this.consumptionCents(order) : 0,
+      paid_cents: room.paidTowardsAccountCents,
+      received_cents: toCents(held.received),
+      balance_cents: toCents(held.balance),
+      leftover_policy: null,
+    });
+    const receivedCents = toCents(held.received) + room.excessCents;
+    return { receivedCents, prepaidCents: room.excessCents, gateActive: receivedCents > 0 || session.deposit_policy === 'required', plan };
+  }
+
   /** S4/S9: top-up of the consumable deposit of an active session (`POST :id/deposits`). */
   async addDeposit(sessionId: number, dto: ServiceSessionDepositDto) {
     const { storeId, userId } = this.requireContext();
     await this.assertCashGate(userId);
     const session = await this.prisma.service_sessions.findFirst({
       where: { id: sessionId, store_id: storeId },
-      select: { id: true, status: true, order_id: true, booking_id: true, deposit_policy: true, deposit_exhausted_policy: true, settled_at: true },
+      select: { id: true, status: true, order_id: true, rental_order_id: true, booking_id: true, deposit_policy: true, deposit_exhausted_policy: true, settled_at: true },
     });
     if (!session || !ITEM_SESSION_STATUSES.includes(session.status)) {
       throw new VendixHttpException(ErrorCodes.STATION_006, 'La atención no está activa.');
@@ -2851,6 +3028,8 @@ export class ServiceSessionsService {
         amount: dto.amount,
         method: dto.method,
         store_payment_method_id: dto.store_payment_method_id ?? null,
+        bank_account_id: dto.bank_account_id ?? null,
+        in_person_only: true,
         request_id: dto.request_id,
         user_id: userId ?? null,
       });
@@ -2858,13 +3037,10 @@ export class ServiceSessionsService {
       // S8: in the same transaction as each receive, the cap follows the total received.
       if (session.deposit_exhausted_policy === 'recharge') {
         const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId, bookingId: session.booking_id });
-        await writeDepositBudget(tx, {
-          storeId,
-          sessionId,
-          orderId,
-          amountCents: toCents(held.received),
-          currency: order.currency ?? (await this.settings.getStoreCurrency()),
-        });
+        const budgetCents = await this.depositBudgetCentsInTx(tx, storeId, { id: sessionId, booking_id: session.booking_id, rental_order_id: session.rental_order_id, deposit_policy: session.deposit_policy }, orderId, held);
+        if (budgetCents != null) {
+          await writeDepositBudget(tx, { storeId, sessionId, orderId, amountCents: budgetCents, currency: order.currency ?? (await this.settings.getStoreCurrency()) });
+        }
       }
       return received.created;
     });

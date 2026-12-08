@@ -838,9 +838,10 @@
       }
 
       <!-- Anticipo de la estación (solo si la estación lo pide) -->
-      <app-open-session-deposit
+      <app-open-session-deposit-action
         [station]="selectedCheckinStation()"
         [customerIdentified]="!!checkinCustomer()?.id"
+        [customer]="checkinCustomer()?.id ? { id: checkinCustomer()!.id } : null"
         [productId]="checkinProductId() || null"
         [(value)]="checkinDeposit"
         [(minimum)]="checkinDepositMinimum"

@@ -23,6 +23,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/components';
+import { consumableDepositOffCounterBlocker } from '../../utils/pos-station-deposit.util';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
 import {
@@ -2256,6 +2257,12 @@ export class PosCheckoutShellComponent {
 
     const state = this.cartState();
     if (!state || !(state.items?.length ?? 0)) return;
+
+    const depositBlocker = consumableDepositOffCounterBlocker(state, (n) => this.currencyService.format(n));
+    if (depositBlocker) {
+      this.toastService.error(depositBlocker);
+      return;
+    }
 
     // A delivery draft must not silently become a counter/direct-delivery
     // order when the shipping step has no selected method. Navigate back to

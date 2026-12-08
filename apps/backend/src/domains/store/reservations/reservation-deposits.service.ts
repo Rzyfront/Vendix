@@ -318,7 +318,7 @@ export class ReservationDepositsService {
    */
   async receiveInPerson(
     bookingId: number,
-    dto: { amount: number; method?: string; store_payment_method_id?: number; request_id: string },
+    dto: { amount: number; method?: string; store_payment_method_id?: number; bank_account_id?: number; request_id: string },
   ): Promise<BookingDepositBlock | null> {
     const storeId = this.requireStoreId();
     const userId = RequestContextService.getUserId() ?? null;
@@ -357,6 +357,8 @@ export class ReservationDepositsService {
         amount: dto.amount,
         method: dto.method ?? 'cash',
         store_payment_method_id: dto.store_payment_method_id ?? null,
+        bank_account_id: dto.bank_account_id ?? null,
+        in_person_only: true,
         request_id: dto.request_id,
         user_id: userId,
       });
@@ -392,6 +394,8 @@ export class ReservationDepositsService {
       stationId: number;
       deposit?: BookingDepositDto | null;
       userId: number | null;
+      /** False for a booking created by a POS sale: the deposit must not become a payment of that sale. */
+      attachToOrder?: boolean;
     },
   ): Promise<{
     mode: 'desk' | 'link';
@@ -436,6 +440,11 @@ export class ReservationDepositsService {
         amount: deposit.amount,
         method: deposit.method ?? 'cash',
         store_payment_method_id: deposit.store_payment_method_id ?? null,
+        bank_account_id: deposit.bank_account_id ?? null,
+        // POS sale: the deposit is its own charge, never a payment of the sale order the booking hangs from.
+        attach_to_order: args.attachToOrder ?? true,
+        // A desk deposit is taken in person on every channel (D3): never a gateway, link or cash-on-delivery method.
+        in_person_only: true,
         request_id: deposit.request_id,
         user_id: args.userId,
       });
@@ -1063,6 +1072,9 @@ export class ReservationDepositsService {
           amount: leg.cents / 100,
           method: leg.methodType ?? 'bank_transfer',
           store_payment_method_id: leg.storePaymentMethodId,
+          bank_account_id: leg.bankAccountId ?? null,
+          // The money already came in on the booking order: there is no account to choose again.
+          skip_bank_account_check: true,
           request_id: `cancel-prepay:${bookingId}:received:${leg.paymentId}`,
           user_id: userId,
         });
@@ -1312,6 +1324,8 @@ export class ReservationDepositsService {
           amount: leg.cents / 100,
           method: leg.methodType ?? 'bank_transfer',
           store_payment_method_id: leg.storePaymentMethodId,
+          bank_account_id: leg.bankAccountId ?? null,
+          skip_bank_account_check: true,
           request_id: `cancel-prepay:${booking.id}:received:${leg.paymentId}`,
           user_id: userId,
         });

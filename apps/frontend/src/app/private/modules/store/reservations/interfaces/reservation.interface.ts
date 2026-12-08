@@ -39,6 +39,8 @@ export interface Booking {
   order?: BookingOrderSummary;
   provider_id?: number;
   station_id?: number;
+  /** Open station session (service session) attending this booking; null/absent when there is none (QUI-1190). */
+  active_session_id?: number | null;
   provider?: { id: number; display_name?: string; avatar_url?: string; is_active?: boolean; user?: { first_name: string | null; last_name: string | null } | null; employee?: { first_name: string; last_name: string } | null };
   checked_in_at?: string;
   confirmation_requested_at?: string;
@@ -125,6 +127,8 @@ export interface RegisterBookingDepositInput {
   /** Canonical method type of the chosen store payment method (cash, card, bank_transfer...). */
   method?: string;
   store_payment_method_id?: number;
+  /** `bank_accounts.id` the customer transferred to (transfer methods only). */
+  bank_account_id?: number;
   /** One per dialog open: a double submit registers a single deposit. */
   request_id: string;
 }
@@ -137,6 +141,8 @@ export interface BookingDepositInput {
   mode: 'desk' | 'link';
   method?: string;
   store_payment_method_id?: number;
+  /** `bank_accounts.id` of a transfer received now (`desk` mode). */
+  bank_account_id?: number;
   request_id: string;
 }
 

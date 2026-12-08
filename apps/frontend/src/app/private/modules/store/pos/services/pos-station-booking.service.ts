@@ -1,8 +1,9 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, catchError, defer, map, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
-import { CartItem, CartState } from '../models/cart.model';
+import { CartItem, CartState, StationLineCharge } from '../models/cart.model';
+import { ServiceStationsService } from '../../reservations/components/service-stations/service-stations.service';
 import type { PlanQuote, PlanQuoteBody } from '../../../../../shared/utils/plan-quote.util';
 
 /**
@@ -15,7 +16,46 @@ import type { PlanQuote, PlanQuoteBody } from '../../../../../shared/utils/plan-
 @Injectable({ providedIn: 'root' })
 export class PosStationBookingService {
   private http = inject(HttpClient);
+  // Resolved on demand: the agenda service pulls store facades that the sale paths never need.
+  private injector = inject(Injector);
   private readonly apiUrl = environment.apiUrl;
+
+  /**
+   * QUI-1193 — what the station asks to reserve this schedule (the same server quote the agenda
+   * uses, `GET store/service-stations/:id/rental-quote`). `null` when it asks nothing or the quote
+   * cannot be read: the sale then goes as before and the backend rule answers with its message.
+   */
+  stationCharge(query: {
+    stationId: number;
+    productId: number;
+    variantId?: number | null;
+    date: string;
+    startTime: string;
+    /** Gross of the sale line (final unit price x quantity); the station deposit rule depends on it. */
+    lineAmount?: number | null;
+  }): Observable<StationLineCharge | null> {
+    if (!(query.stationId > 0) || !(query.productId > 0) || !query.date || !query.startTime) {
+      return of(null);
+    }
+    return defer(() =>
+      this.injector.get(ServiceStationsService).getRentalQuote(query.stationId, {
+        product_id: query.productId,
+        variant_id: query.variantId ?? null,
+        date: String(query.date).slice(0, 10),
+        start_time: query.startTime,
+        ...(query.lineAmount != null ? { line_amount: query.lineAmount } : {}),
+      }),
+    )
+      .pipe(
+        map((quote) =>
+          (quote.charge.mode === 'rental' || quote.charge.mode === 'consumable') &&
+          quote.charge.min_amount > 0
+            ? { mode: quote.charge.mode, min_amount: quote.charge.min_amount }
+            : null,
+        ),
+        catchError(() => of(null)),
+      );
+  }
 
   /**
    * Moves an existing booking (the block carries its `booking_id`) with
@@ -85,6 +125,8 @@ export function newBookingBlock(
     start_time: String(booking.start_time).slice(0, 5),
     end_time: String(booking.end_time).slice(0, 5),
     ...(booking.notes ? { notes: booking.notes } : {}),
+    // QUI-1193: deposit collected for a station that asks one (free service).
+    ...(booking.deposit ? { deposit: booking.deposit } : {}),
     // Group package: people and event reach the server, which prices the line.
     ...(booking.pax_adults != null ? { pax_adults: Number(booking.pax_adults) } : {}),
     ...(booking.pax_children != null ? { pax_children: Number(booking.pax_children) } : {}),
