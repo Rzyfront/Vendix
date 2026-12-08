@@ -80,7 +80,12 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
 const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'domains/auth/auth.service.ts', member: 'registerOwner', calls: 1, reason: 'Verificación del dueño: Vendix a la tienda' },
   { file: 'domains/auth/auth.service.ts', member: 'registerStaff', calls: 1, reason: 'Bienvenida de personal (interno)' },
-  { file: 'domains/auth/auth.service.ts', member: 'sendEmailVerification', calls: 2, reason: 'Verificación y bienvenida de la cuenta Vendix' },
+  // r2 H9: also reached from the public `resendEmailVerification`, which
+  // resolves any user. A store customer never gets a verification email
+  // (`registerCustomer` only sends the store-branded welcome, pinned below) and
+  // only the owner registration page (`/auth/verify-email`) offers the resend:
+  // this is the Vendix-branded account email, not a store email.
+  { file: 'domains/auth/auth.service.ts', member: 'sendEmailVerification', calls: 2, reason: 'Verificación y bienvenida de la cuenta Vendix (también vía resendEmailVerification)' },
   { file: 'domains/organization/users/users.service.ts', member: 'create', calls: 1, reason: 'Verificación de usuario del personal' },
   { file: 'domains/organization/users/users.service.ts', member: 'invite', calls: 1, reason: 'Invitación de usuario del personal' },
   { file: 'domains/organization/onboarding/onboarding-wizard.service.ts', member: 'resendVerificationEmail', calls: 1, reason: 'Onboarding: Vendix a la tienda' },
@@ -111,6 +116,41 @@ const WRAPPERS: Array<Site & { calls: number; target: string }> = [
   { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'createForSubmit', calls: 1, target: 'own sendEmail (registered)' },
   { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'reissue', calls: 1, target: 'own sendEmail (registered)' },
   { file: 'messaging/messaging.service.ts', member: 'send', calls: 1, target: 'own sendEmail → SesEmailMessagingProvider (registered)' },
+];
+
+/**
+ * r2 H10: `TemplateDispatchService` sends through `EmailTemplateSender`, which
+ * records BY DEFAULT (`outbound_log: false` opts out). Every caller is listed
+ * here: `recorded: true` = a store customer receives it; `recorded: false` =
+ * internal, and its call must carry `outbound_log: false`. A new caller fails
+ * the audit until it is classified.
+ */
+interface TemplateDispatchSite extends Site {
+  calls: number;
+  recorded: boolean;
+  reason: string;
+}
+const TEMPLATE_DISPATCH_SITES: TemplateDispatchSite[] = [
+  { file: 'domains/store/customers/customer-email.listener.ts', member: 'handleCustomerUpdated', calls: 1, recorded: true, reason: 'Aviso al cliente' },
+  { file: 'domains/store/hospitality/reservations/guest-messages/guest-messages.job.ts', member: 'send', calls: 1, recorded: true, reason: 'Mensaje al huésped' },
+  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendReceiptRejected', calls: 1, recorded: true, reason: 'Comprobante rechazado al huésped' },
+  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendConfirmation', calls: 1, recorded: true, reason: 'Confirmación al huésped' },
+  { file: 'domains/store/accounts-receivable/listeners/credit-installment-reminder-email.listener.ts', member: 'handle', calls: 1, recorded: true, reason: 'Recordatorio de cuota al cliente' },
+  { file: 'domains/store/scheduled-orders/listeners/reminder-email.listener.ts', member: 'handle', calls: 1, recorded: true, reason: 'Recordatorio de pedido programado al cliente' },
+  { file: 'domains/store/service-reminders/service-reminders.service.ts', member: 'deliverEmail', calls: 1, recorded: true, reason: 'Recordatorio de servicio al cliente' },
+  { file: 'domains/store/template-flows/triggers/template-flow-triggers.listener.ts', member: '*', calls: 2, recorded: true, reason: 'Eventos de orden al cliente' },
+  { file: 'domains/store/template-flows/triggers/template-flow-booking.listener.ts', member: '*', calls: 1, recorded: true, reason: 'Eventos de reserva al cliente' },
+  // The flow excludes the store staff in the recorder (`exclude_recipient`, r2 H3).
+  { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendTemplateEmail', calls: 1, recorded: true, reason: 'Nodo de flujo; el personal se excluye al registrar' },
+  { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendWhatsappTemplate', calls: 1, recorded: true, reason: 'WhatsApp: no pasa por el correo' },
+];
+/** TemplateDispatchService internals and wiring: not callers. */
+const TEMPLATE_DISPATCH_INTERNAL = [
+  'domains/store/template-flows/template-dispatch.service.ts',
+  'domains/store/template-flows/email-template.sender.ts',
+  'domains/store/template-flows/template-flows.types.ts',
+  'domains/store/template-flows/template-flows.module.ts',
+  'domains/store/workflows/workflows.module.ts',
 ];
 
 /** Only these files may talk to an email SDK directly (grep 2 of S3). */
@@ -244,6 +284,28 @@ function memberSource(file: string, member: string): string {
   return lines.slice(start, end < 0 ? undefined : end + 1).join('\n');
 }
 
+/** Calls of a `TemplateDispatchService` field (`this.<field>?.dispatch…(`). */
+function findTemplateDispatchCalls(): FoundCall[] {
+  const calls: FoundCall[] = [];
+  for (const path of walk(SRC)) {
+    const file = relative(SRC, path).split(sep).join('/');
+    const source = readFileSync(path, 'utf8');
+    if (!source.includes('TemplateDispatchService') || TEMPLATE_DISPATCH_INTERNAL.includes(file)) continue;
+    const fields = [...source.matchAll(/(\w+)\??:\s*TemplateDispatchService\b/g)].map((m) => m[1]);
+    const lines = source.split('\n');
+    for (const field of fields) {
+      const pattern = new RegExp(`this\\.${field}\\??\\.(dispatch|dispatchAssigned|dispatchAutomaticEmail)\\(`, 'g');
+      for (const match of source.matchAll(pattern)) {
+        const start = match.index ?? 0;
+        const open = start + match[0].length - 1;
+        const line = source.slice(0, start).split('\n').length - 1;
+        calls.push({ file, member: enclosingMember(lines, line), line: line + 1, text: source.slice(start, closingParen(source, open)) });
+      }
+    }
+  }
+  return calls;
+}
+
 const same = (call: FoundCall, site: Site) =>
   call.file === site.file && (site.member === '*' || call.member === site.member);
 
@@ -310,10 +372,47 @@ describe('Email send sites audit (QUI-1198)', () => {
     expect(leaking).toEqual([]);
   });
 
+  it('a store customer never gets the Vendix account verification (r2 H9): registerCustomer only sends the welcome', () => {
+    const customerFlow = memberSource('domains/auth/auth.service.ts', 'registerCustomer');
+    expect(customerFlow).toContain('sendWelcomeEmail(');
+    expect(customerFlow).not.toMatch(/sendEmailVerification\(|sendVerificationEmail\(/);
+  });
+
   it('the staff password reset never gets the inbox context (only the customer flow does)', () => {
     const staffFlow = memberSource('domains/auth/auth.service.ts', 'forgotPassword');
     expect(staffFlow).toContain('deliverPasswordResetEmail(');
     expect(CONTEXT_MARK.test(staffFlow)).toBe(false);
+  });
+
+  describe('TemplateDispatchService callers (r2 H10)', () => {
+    const dispatches = findTemplateDispatchCalls();
+
+    it('finds the template dispatches of the backend (sanity)', () => {
+      expect(dispatches.length).toBeGreaterThanOrEqual(12);
+    });
+
+    it('every caller is classified and every listed caller still exists with its exact number of calls', () => {
+      const unclassified = dispatches
+        .filter((call) => !TEMPLATE_DISPATCH_SITES.some((site) => same(call, site)))
+        .map((c) => `${c.file}:${c.line} (${c.member})`);
+      expect(unclassified).toEqual([]);
+      const stale = TEMPLATE_DISPATCH_SITES.map((site) => ({
+        site,
+        found: dispatches.filter((call) => same(call, site)).length,
+      }))
+        .filter(({ site, found }) => found !== site.calls)
+        .map(({ site, found }) => `${site.file} ${site.member}: expected ${site.calls}, found ${found}`);
+      expect(stale).toEqual([]);
+    });
+
+    it('an internal dispatch opts out with outbound_log: false; a recorded one never does', () => {
+      const wrong = dispatches.flatMap((call) => {
+        const site = TEMPLATE_DISPATCH_SITES.find((s) => same(call, s))!;
+        const optsOut = /outbound_log:\s*false/.test(call.text);
+        return optsOut === site.recorded ? [`${call.file}:${call.line} (${call.member})`] : [];
+      });
+      expect(wrong).toEqual([]);
+    });
   });
 
   it('no other file talks to an email SDK directly (every email goes through EmailService)', () => {
