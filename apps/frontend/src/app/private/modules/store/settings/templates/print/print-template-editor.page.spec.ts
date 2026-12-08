@@ -537,6 +537,23 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(root().querySelector('[data-testid="print-editor-profile-template"]')).toBeNull();
   });
 
+  it('r6 H6: si el documento elegido no se pudo leer, la vista previa avisa que muestra datos de ejemplo', async () => {
+    await setup({ formatType: 'quotation' });
+    expect(root().querySelector('[data-testid="print-editor-sample-fallback"]')).toBeNull();
+
+    client.previewFormat.and.returnValue(of({ ...PREVIEW, sample_fallback: true }) as never);
+    await facade().refreshPreview(77, true);
+    await settle();
+    expect(root().querySelector('[data-testid="print-editor-sample-fallback"]')?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'No se pudo cargar el documento elegido. La vista previa muestra datos de ejemplo',
+    );
+
+    client.previewFormat.and.returnValue(of(PREVIEW) as never);
+    await facade().refreshPreview(undefined, true);
+    await settle();
+    expect(root().querySelector('[data-testid="print-editor-sample-fallback"]')).toBeNull();
+  });
+
   it('r1 H5: sin permiso de gestión los editores de bloques y columnas son de solo lectura y no hay «Sin guardar»', async () => {
     permissions = ['store:templates:read'];
     await setup({ formatType: 'quotation' });

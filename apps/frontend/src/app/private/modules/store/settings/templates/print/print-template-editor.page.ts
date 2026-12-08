@@ -295,6 +295,19 @@ const NOT_EDITABLE_HERE_NOTE =
             </p>
           </div>
         }
+        @if (facade.previewSampleFallback()) {
+          <div
+            class="mb-2 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text-primary"
+            role="status"
+            data-testid="print-editor-sample-fallback"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" />
+            <p class="min-w-0 flex-1">
+              No se pudo cargar el documento elegido. La vista previa muestra datos de ejemplo; elige otro documento
+              para verla con datos reales.
+            </p>
+          </div>
+        }
         <app-print-paper-preview (blockSelected)="onBlockSelected()" />
       </div>
 

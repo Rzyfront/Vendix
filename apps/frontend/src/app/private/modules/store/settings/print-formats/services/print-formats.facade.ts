@@ -94,6 +94,8 @@ export class PrintFormatsFacade {
    * froze one and the preview shows it (D105, r2 H6); null otherwise.
    */
   readonly previewProfileTemplate = signal<{ name: string | null } | null>(null);
+  /** The document chosen for the preview could not be read: it shows sample data (r6 H6). */
+  readonly previewSampleFallback = signal(false);
   readonly isLoading = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
   readonly isPreviewLoading = signal<boolean>(false);
@@ -272,6 +274,7 @@ export class PrintFormatsFacade {
     this.previewConfigError.set(null);
     this.previewError.set(null);
     this.previewProfileTemplate.set(null);
+    this.previewSampleFallback.set(false);
     this.previewDocumentId.set(null);
     this.recentDocuments.set([]);
     if (this.previewDebounceTimer) {
@@ -362,6 +365,7 @@ export class PrintFormatsFacade {
       this.previewProfileTemplate.set(
         preview.template_source === 'document_profile' ? { name: preview.template_name ?? null } : null,
       );
+      this.previewSampleFallback.set(preview.sample_fallback === true);
     } catch (err: unknown) {
       // Papel inválido (422 PRINT_CONFIG_VALIDATION_001) o sintaxis de la
       // plantilla (422 PRINT_TOKEN_SYNTAX_001): mensaje en línea y se conserva

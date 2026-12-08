@@ -277,6 +277,8 @@ export interface PrintPreviewResponse {
    */
   template_source?: 'document_profile';
   template_name?: string | null;
+  /** The real document asked for could not be read: the preview shows sample data (r6 H6). */
+  sample_fallback?: true;
 }
 
 export interface RenderPrintDocumentResponse {

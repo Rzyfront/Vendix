@@ -93,6 +93,12 @@ export interface PreviewResult {
   template_source?: 'document_profile';
   /** Name of that template, when known. */
   template_name?: string | null;
+  /**
+   * QUI-1199 (r6 H6) · Additive. Present (true) only when a real document was
+   * asked for and could not be read (deleted, not of this store): the preview
+   * shows the sample data instead, and the editor says so.
+   */
+  sample_fallback?: true;
 }
 
 @Injectable()
@@ -777,11 +783,17 @@ export class PrintGatewayService {
     // document never prints. Editing that very template keeps its draft.
     const provider = this.registry.getProvider(formatType);
     let data: StandardPrintDataModel | null = null;
+    let sampleFallback = false;
     if (sampleDocId) {
       try {
         data = await provider.fetchDocumentData(storeId, sampleDocId);
-      } catch {
+      } catch (error) {
+        // The preview still draws (with the sample) but says it is not that document (r6 H6).
+        this.logger.warn(
+          `PrintGateway preview: document ${sampleDocId} (${formatType}, store ${storeId}) unavailable, using sample data: ${(error as Error)?.message}`,
+        );
         data = null;
+        sampleFallback = true;
       }
     }
     let templateSource: PreviewResult['template_source'];
@@ -871,6 +883,7 @@ export class PrintGatewayService {
       is_roll: previewDef.paper.is_roll,
       definition: previewDef,
       ...(templateSource ? { template_source: templateSource, template_name: templateName ?? null } : {}),
+      ...(sampleFallback ? { sample_fallback: true as const } : {}),
     };
   }
 

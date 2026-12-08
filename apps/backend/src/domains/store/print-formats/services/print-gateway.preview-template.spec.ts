@@ -52,7 +52,10 @@ describe('PrintGatewayService.preview — plantilla de la biblioteca', () => {
       store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
       print_templates: { findFirst: jest.fn().mockImplementation(findTemplate) },
     };
-    const provider = { getSampleData: jest.fn().mockResolvedValue({ document: {} }) };
+    const provider = {
+      getSampleData: jest.fn().mockResolvedValue({ document: {} }),
+      fetchDocumentData: jest.fn().mockRejectedValue(new Error('not found')),
+    };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PrintGatewayService,
@@ -67,7 +70,7 @@ describe('PrintGatewayService.preview — plantilla de la biblioteca', () => {
     const effective = jest
       .spyOn(service, 'resolveEffectiveConfig')
       .mockResolvedValue({ definition: definition('de-la-tienda') } as never);
-    return { service, compose, effective };
+    return { service, compose, effective, provider };
   }
 
   it('sin plantilla sigue previsualizando lo que imprime la tienda', async () => {
@@ -79,6 +82,18 @@ describe('PrintGatewayService.preview — plantilla de la biblioteca', () => {
     expect(effective).toHaveBeenCalledWith(10, 'pos_sale_ticket', undefined, { seed: false });
     expect(compose.mock.calls[0][0].sections[0].id).toBe('de-la-tienda');
     expect(result.html).toBe('<html>ticket</html>');
+  });
+
+  it('r6 H6 · un documento real que no se puede leer se previsualiza con el ejemplo y la respuesta lo dice', async () => {
+    const { service, provider } = await build();
+
+    const fallback = await service.preview(10, 'pos_sale_ticket', undefined, 404);
+    expect(provider.fetchDocumentData).toHaveBeenCalledWith(10, 404);
+    expect(provider.getSampleData).toHaveBeenCalledTimes(1);
+    expect(fallback.sample_fallback).toBe(true);
+
+    // Without a document asked for, the sample is the expected data: no flag.
+    expect((await service.preview(10, 'pos_sale_ticket')).sample_fallback).toBeUndefined();
   });
 
   it.each([
