@@ -116,6 +116,8 @@ export interface CrmMessage {
   origin?: CrmEmailOrigin | null;
   origin_name?: string | null;
   template_key?: string | null;
+  /** Readable name of the fixed notice (QUI-1198 r1 H4); null for templates. */
+  notice_label?: string | null;
   is_automatic?: boolean;
   content_protected?: boolean;
   status_reason?: string | null;
@@ -160,6 +162,7 @@ export interface CrmEmailDetail {
   status_reason: string | null;
   origin: CrmEmailOrigin | null;
   origin_key: string | null;
+  notice_label?: string | null;
   origin_name: string | null;
   template_key: string | null;
   is_automatic: boolean;
@@ -206,6 +209,7 @@ export interface CrmEmailListItem {
   status_reason: string | null;
   origin: CrmEmailOrigin | null;
   origin_key: string | null;
+  notice_label?: string | null;
   origin_name: string | null;
   template_key: string | null;
   is_automatic: boolean;

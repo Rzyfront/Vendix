@@ -107,6 +107,21 @@ export function emailOriginLabel(
   return detail ? `${label} · ${detail}` : label;
 }
 
+/**
+ * «Plantilla: factura» when the store template is known; otherwise the fixed
+ * notice it was (QUI-1198 r1 H4), «Aviso: Factura electrónica». Empty when
+ * there is neither (direct messages and campaigns say it in their origin).
+ */
+export function emailTemplateLabel(
+  templateKey: string | null | undefined,
+  noticeLabel: string | null | undefined,
+): string {
+  const template = templateKey?.trim();
+  if (template) return `Plantilla: ${template}`;
+  const notice = noticeLabel?.trim();
+  return notice ? `Aviso: ${notice}` : '';
+}
+
 export function isFailedEmail(status: CrmMessageStatus): boolean {
   return status === 'failed' || status === 'bounced';
 }

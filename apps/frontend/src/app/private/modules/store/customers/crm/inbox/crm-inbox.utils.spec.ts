@@ -10,6 +10,7 @@ import {
   dayLabel,
   emailEventLabel,
   emailOriginLabel,
+  emailTemplateLabel,
   emailStatusMeta,
   formatBytes,
   isFailedEmail,
@@ -127,6 +128,14 @@ describe('crm-inbox.utils', () => {
       expect(emailOriginLabel('notification', null)).toBe('Notificación');
       expect(emailOriginLabel('flow', '  ')).toBe('Flujo');
       expect(emailOriginLabel(null, 'x')).toBe('');
+    });
+
+    it('names the template, or the fixed notice when there is no template (r1 H4)', () => {
+      expect(emailTemplateLabel('factura', 'Factura electrónica')).toBe('Plantilla: factura');
+      expect(emailTemplateLabel(null, 'Factura electrónica')).toBe('Aviso: Factura electrónica');
+      expect(emailTemplateLabel('  ', 'Confirmación de reserva')).toBe('Aviso: Confirmación de reserva');
+      expect(emailTemplateLabel(null, null)).toBe('');
+      expect(emailTemplateLabel(undefined, '  ')).toBe('');
     });
 
     it('reads delivery states in plain language, failures in the error tone', () => {

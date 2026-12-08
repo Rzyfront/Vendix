@@ -108,7 +108,7 @@ function setup() {
     email(6, 100, STORE_A, { origin: 'resend', resent_from_message_id: 1 }),
     email(7, 102, STORE_A),
     email(8, 100, STORE_A, { origin: 'campaign', origin_key: 'crm_campaign', campaign_id: 5, is_automatic: false }),
-    email(9, 100, STORE_A, { status: 'bounced', status_reason_code: 'bounce_mailbox_full', error_message: 'El buzón del cliente está lleno.' }),
+    email(9, 100, STORE_A, { template_key: null, status: 'bounced', status_reason_code: 'bounce_mailbox_full', error_message: 'El buzón del cliente está lleno.' }),
     email(20, 200, STORE_B),
     { ...email(30, 103, STORE_A), channel: 'whatsapp' },
     email(31, 100, STORE_A, { direction: 'inbound', status: 'received' }),
@@ -337,7 +337,11 @@ describe('CrmEmailsService', () => {
       expect(result.data.find((item) => item.id === 9)).toMatchObject({
         status: 'bounced',
         status_reason: 'El buzón del cliente está lleno.',
+        // r1 H4: a fixed notice without a store template says which one it is.
+        template_key: null,
+        notice_label: 'Factura electrónica',
       });
+      expect(result.data.find((item) => item.id === 2)?.notice_label).toBeNull();
       // Campaign without its own name: the campaign's.
       expect(result.data.find((item) => item.id === 8)?.origin_name).toBe('Campaña 5');
       const json = JSON.stringify(result);
@@ -431,6 +435,7 @@ describe('CrmEmailsService', () => {
         'Fallido', 'No se pudo enviar: el proveedor de correo no respondió.', 0,
       ]);
       expect(rows[2].slice(8, 10)).toEqual(['Rebotado', 'El buzón del cliente está lleno.']);
+      expect(rows[2][6]).toBe('Aviso: Factura electrónica');
       expect(JSON.stringify(rows)).not.toContain('outbound-email/');
     });
 

@@ -8,6 +8,7 @@ import {
   EMAIL_ORIGIN_META,
   EMAIL_STATUS_TONE_CLASS,
   emailOriginLabel,
+  emailTemplateLabel,
   emailStatusMeta,
   followDownloadUrl,
   formatBytes,
@@ -71,12 +72,12 @@ import {
           De: {{ m.from_address }}
         </p>
       }
-      @if (m.template_key) {
+      @if (templateLabel(); as label) {
         <p
           class="mt-0.5 inline-flex max-w-full items-center gap-1 text-xs text-[var(--color-text-secondary)]"
         >
           <app-icon name="file-text" [size]="12" class="shrink-0"></app-icon>
-          <span class="truncate">Plantilla: {{ m.template_key }}</span>
+          <span class="truncate">{{ label }}</span>
         </p>
       }
 
@@ -179,6 +180,9 @@ export class EmailMessageCardComponent {
   protected readonly failed = computed(() => isFailedEmail(this.message().status));
   protected readonly originLabel = computed(() =>
     emailOriginLabel(this.message().origin, this.message().origin_name),
+  );
+  protected readonly templateLabel = computed(() =>
+    emailTemplateLabel(this.message().template_key, this.message().notice_label),
   );
   protected readonly originIcon = computed(() => {
     const origin = this.message().origin;

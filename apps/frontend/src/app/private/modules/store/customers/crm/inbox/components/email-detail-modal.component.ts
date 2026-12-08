@@ -121,7 +121,7 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
             <div class="min-w-0">
               <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">Plantilla</dt>
               <dd class="break-words text-[var(--color-text-primary)]">
-                {{ d.template_key || 'Sin plantilla' }}
+                {{ d.template_key || (d.notice_label ? 'Aviso: ' + d.notice_label : 'Sin plantilla') }}
               </dd>
             </div>
             @if (d.sent_by) {

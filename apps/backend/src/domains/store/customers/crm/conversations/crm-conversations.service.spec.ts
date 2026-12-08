@@ -556,6 +556,7 @@ describe('CrmConversationsService', () => {
       Object.assign(prisma.crm_messages.rows.find((m: Row) => m.id === 300) as Row, {
         origin_name: null,
         campaign: { name: 'Campaña 5' },
+        origin_key: 'invoice_delivery',
         template_key: 'invoice',
         is_automatic: true,
         content_protected: false,
@@ -572,6 +573,7 @@ describe('CrmConversationsService', () => {
         origin: 'notification',
         origin_name: 'Campaña 5',
         template_key: 'invoice',
+        notice_label: 'Factura electrónica',
         is_automatic: true,
         status: 'bounced',
         status_reason: 'La dirección de correo no existe.',

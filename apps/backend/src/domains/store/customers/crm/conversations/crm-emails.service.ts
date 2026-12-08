@@ -15,6 +15,7 @@ import {
   isValidEmailAddress,
   maskEmail,
 } from '../../../../../email/outbound-log/outbound-email-address';
+import { emailNoticeLabel } from '../../../../../email/outbound-log/email-notice-label';
 import { CrmEmailResendLimiter } from './crm-email-resend-limiter';
 import { buildReportBuffer } from '../../../../../common/reports/report-builder';
 import { buildReportFilename } from '../../../../../common/reports/report-response.util';
@@ -330,6 +331,7 @@ export class CrmEmailsService {
       status_reason: statusReasonText(row),
       origin: row.origin,
       origin_key: row.origin_key,
+      notice_label: emailNoticeLabel(row.origin_key),
       origin_name: row.origin_name ?? row.campaign?.name ?? null,
       template_key: row.template_key,
       is_automatic: row.is_automatic,
@@ -694,6 +696,7 @@ function toListItem(row: EmailListRow) {
     status_reason: statusReasonText(row),
     origin: row.origin,
     origin_key: row.origin_key,
+    notice_label: emailNoticeLabel(row.origin_key),
     origin_name: row.origin_name ?? row.campaign?.name ?? null,
     template_key: row.template_key,
     is_automatic: row.is_automatic,
@@ -718,7 +721,8 @@ function toExportRow(row: EmailListRow): Record<string, unknown> {
     subject: item.subject ?? '',
     origin: item.origin ? ORIGIN_LABEL[item.origin] : '',
     origin_name: item.origin_name ?? '',
-    template_key: item.template_key ?? '',
+    template_key:
+      item.template_key ?? (item.notice_label ? `Aviso: ${item.notice_label}` : ''),
     automatic: item.is_automatic ? 'Sí' : 'No',
     status: STATUS_LABEL[item.status] ?? item.status,
     status_reason: item.status_reason ?? '',

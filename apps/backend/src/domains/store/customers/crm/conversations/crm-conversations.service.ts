@@ -31,6 +31,7 @@ import {
   inboxVisibility,
   resolveInboxViewer,
 } from './crm-inbox-viewer';
+import { emailNoticeLabel } from '../../../../../email/outbound-log/email-notice-label';
 
 const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
@@ -647,6 +648,7 @@ export class CrmConversationsService {
       origin: row.origin,
       origin_name: row.origin_name ?? row.campaign?.name ?? null,
       template_key: row.template_key,
+      notice_label: emailNoticeLabel(row.origin_key),
       is_automatic: row.is_automatic,
       content_protected: row.content_protected,
       status_reason: statusReasonText(row),
