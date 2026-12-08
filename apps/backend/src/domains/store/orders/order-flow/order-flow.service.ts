@@ -4039,6 +4039,12 @@ export class OrderFlowService {
   ) {
     const initial = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(initial);
+    // QUI-1197: validar una transferencia desde Pagos es cobrar como en
+    // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
+    // valida debe tener SU sesión abierta), antes de cualquier claim.
+    if (opts?.manualValidation) {
+      await this.sessionsService.assertSessionForSales(RequestContextService.getUserId());
+    }
     const afterCommit: Array<() => Promise<void>> = [];
     const result = await this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, orderId, initial.store_id);

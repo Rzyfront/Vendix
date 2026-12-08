@@ -275,7 +275,7 @@ describe('PaymentValidationActionsService.validate', () => {
     expect(audit.log).not.toHaveBeenCalled();
   });
 
-  it('si el confirmador falla DESPUÉS de su commit: conserva el aviso, registra la validación y relanza', async () => {
+  it('si el confirmador falla DESPUÉS de su commit: conserva el aviso, registra la validación y responde éxito con advertencia', async () => {
     const { VendixHttpException } = jest.requireActual('../../../../common/errors/vendix-http.exception');
     const { ErrorCodes } = jest.requireActual('../../../../common/errors/error-codes');
     const { service, orderFlow, prisma, state, audit } = build();
@@ -285,8 +285,10 @@ describe('PaymentValidationActionsService.validate', () => {
       new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001),
     );
 
-    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
-      errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).resolves.toMatchObject({
+      status: 'validated',
+      notice_id: 1,
+      warning: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
     });
 
     expect(state.uses).toHaveLength(1);
@@ -627,6 +629,42 @@ describe('PaymentValidationActionsService.reject', () => {
     });
     await service.reject('payment_request:7', { reason: 'Monto incorrecto' });
     expect(requests.reject).toHaveBeenCalledWith(7, 'Monto incorrecto');
+  });
+
+  it('carrera al crear el registro: P2002 relee y aplica la regla (un rechazo no pisa la validación)', async () => {
+    const { service, prisma, state } = build();
+    prisma.payment_validation_records.findFirst
+      .mockResolvedValueOnce(null) // assertPendingValidation
+      .mockResolvedValueOnce(null) // saveRecord: aún no hay fila
+      .mockResolvedValue({ id: 50, status: 'validated' }); // tras el P2002
+    prisma.payment_validation_records.create.mockImplementationOnce(async () => {
+      state.records.push({ id: 50, status: 'validated' });
+      throw Object.assign(new Error('unique'), { code: 'P2002' });
+    });
+
+    await expect(service.reject('order_payment:10', { reason: 'No llegó la plata' })).resolves.toMatchObject({
+      status: 'rejected',
+    });
+    expect(state.records).toHaveLength(1);
+    expect(state.records[0].status).toBe('validated');
+    expect(state.events).toHaveLength(0);
+  });
+
+  it('carrera al crear el registro de una validación: P2002 relee y actualiza', async () => {
+    const { service, prisma, state } = build();
+    prisma.payment_validation_records.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ id: 50, status: 'rejected' });
+    prisma.payment_validation_records.create.mockImplementationOnce(async () => {
+      state.records.push({ id: 50, status: 'rejected' });
+      throw Object.assign(new Error('unique'), { code: 'P2002' });
+    });
+
+    await service.validate('order_payment:10');
+    expect(state.records).toHaveLength(1);
+    expect(state.records[0].status).toBe('validated');
+    expect(state.events.map((e) => e.action)).toEqual(['validated']);
   });
 
   it('un rechazo que pierde la carrera contra una validación no pisa el registro validado', async () => {

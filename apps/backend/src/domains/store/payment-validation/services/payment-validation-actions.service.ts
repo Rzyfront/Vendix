@@ -125,6 +125,7 @@ export class PaymentValidationActionsService {
       });
     }
 
+    let postCommitWarning: string | null = null;
     try {
       await this.confirm(payment);
     } catch (error) {
@@ -140,18 +141,23 @@ export class PaymentValidationActionsService {
       // libera el aviso; si ya quedó confirmado, la reserva se conserva y se
       // registra la validación, para que el aviso no pueda validar otro pago.
       const confirmed = await this.wasConfirmed(payment);
-      if (confirmed === false) {
+      if (confirmed === true) {
+        // El cobro quedó hecho: la validación es un éxito y se responde así,
+        // con la advertencia del efecto secundario que falló (un reintento
+        // solo vería «ya no está pendiente»).
+        this.logger.warn(`[validate] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
+        postCommitWarning = (error as { errorCode?: string }).errorCode ?? 'POST_COMMIT_EFFECT_FAILED';
+      } else if (confirmed === false) {
         if (claim) await this.releaseClaim(ctx.storeId, input.notice_id as number, claim);
-      } else if (confirmed === true) {
-        await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
+        throw error;
       } else {
         // Sin poder releer: el aviso queda retenido (nunca reutilizable) y el
         // pago no se marca validado; el error se propaga. Si el pago sigue
         // pendiente, la próxima validación libera la reserva huérfana
         // (CLAIM_STALE_MS, ver `claimNotice`).
         this.logger.error(`[validate] ${ref}: no se pudo releer el pago tras un error; aviso retenido.`);
+        throw error;
       }
-      throw error;
     }
 
     const scored = await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
@@ -163,6 +169,7 @@ export class PaymentValidationActionsService {
       notice_id: claim ? (input.notice_id as number) : null,
       score: scored?.score ?? null,
       explanation: scored?.explanation ?? null,
+      warning: postCommitWarning,
     };
   }
 
@@ -618,7 +625,7 @@ export class PaymentValidationActionsService {
     storeId: number,
     parsed: { source_type: PaymentSourceType; source_id: number },
     data: Record<string, unknown>,
-    opts: { keepValidated?: boolean } = {},
+    opts: { keepValidated?: boolean; retried?: boolean } = {},
   ): Promise<{ id: number } | null> {
     const existing: any = await this.prisma.payment_validation_records.findFirst({
       where: { source_type: parsed.source_type, source_id: parsed.source_id },
@@ -633,15 +640,22 @@ export class PaymentValidationActionsService {
         select: { id: true },
       }) as Promise<{ id: number }>;
     }
-    return this.prisma.payment_validation_records.create({
-      data: {
-        store_id: storeId,
-        source_type: parsed.source_type,
-        source_id: parsed.source_id,
-        ...data,
-      } as any,
-      select: { id: true },
-    }) as Promise<{ id: number }>;
+    try {
+      return (await this.prisma.payment_validation_records.create({
+        data: {
+          store_id: storeId,
+          source_type: parsed.source_type,
+          source_id: parsed.source_id,
+          ...data,
+        } as any,
+        select: { id: true },
+      })) as { id: number };
+    } catch (error) {
+      // Otra acción creó el registro entre la lectura y el insert (índice
+      // único por pago): se relee y se aplica la misma regla de actualización.
+      if (!isUniqueViolation(error) || opts.retried) throw error;
+      return this.saveRecord(storeId, parsed, data, { ...opts, retried: true });
+    }
   }
 
   private async addEvent(

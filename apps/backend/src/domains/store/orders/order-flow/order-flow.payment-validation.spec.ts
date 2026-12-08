@@ -49,6 +49,7 @@ const pendingOrder = (payments: any[], overrides: Record<string, unknown> = {}) 
 
 describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () => {
   let prismaMock: PrismaMock;
+  let sessionsService: { assertSessionForSales: jest.Mock };
 
   const buildHarness = () => {
     prismaMock = createPrismaMock({
@@ -63,10 +64,11 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
     prismaMock.payments.updateMany.mockResolvedValue({ count: 1 });
 
     const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
+    sessionsService = { assertSessionForSales: jest.fn().mockResolvedValue(undefined) };
     const service = new OrderFlowService(
       prismaMock as unknown as StorePrismaService,
       { emit: jest.fn() } as any,
-      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      {} as any, sessionsService as any, {} as any, {} as any, {} as any, {} as any,
       { log: jest.fn().mockResolvedValue(undefined), logCustom: jest.fn().mockResolvedValue(undefined) } as any,
       undefined, undefined, undefined, undefined, undefined, undefined,
       orderHistoryService as any,
@@ -108,6 +110,27 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
       expect.objectContaining({ type: 'payment_registered', paymentId: 5001, source: 'http' }),
     );
     expect((result as any).payment_confirmation_applied).toBe(true);
+  });
+
+  it('manualValidation aplica el gate único de caja antes de tocar nada (igual que Registrar pago)', async () => {
+    const { service } = buildHarness();
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment({ id: 5001 })]));
+    sessionsService.assertSessionForSales.mockRejectedValue(
+      Object.assign(new Error('caja'), { errorCode: 'CASH_SESSION_REQUIRED_001' }),
+    );
+
+    await expect(
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true }),
+    ).rejects.toMatchObject({ errorCode: 'CASH_SESSION_REQUIRED_001' });
+    expect(sessionsService.assertSessionForSales).toHaveBeenCalledWith(7);
+    expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('sin manualValidation no se consulta la caja (webhook y flujo previo intactos)', async () => {
+    const { service } = buildHarness();
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment()]));
+    await expect(service.confirmPayment(ORDER_ID)).rejects.toBeDefined();
+    expect(sessionsService.assertSessionForSales).not.toHaveBeenCalled();
   });
 
   it('sin manualValidation sigue rechazando el pago manual pendiente (comportamiento previo)', async () => {
