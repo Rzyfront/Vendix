@@ -152,4 +152,53 @@ describe('PrintTemplateCompilerService', () => {
       expect(spaced.compiled).toBe(compact.compiled);
     });
   });
+
+  describe('sanitization of the compiled HTML (r2 H11, D107)', () => {
+    const compile = (template: string) => service.compile(template, {}).compiled;
+
+    it.each([
+      ['iframe with srcdoc', '<p>a</p><iframe srcdoc="<script>alert(1)</script>"></iframe><p>b</p>', /iframe|srcdoc/i],
+      ['iframe left open', '<p>a</p><iframe src="//evil.example/x">', /iframe/i],
+      ['object', '<object data="//evil.example/x.swf"><param name="a"></object>', /<object|<param|evil/i],
+      ['embed', '<embed src="//evil.example/x">', /<embed|evil/i],
+      ['base', '<base href="//evil.example/"><a href="/x">x</a>', /<base|evil/i],
+      ['form', '<form action="//evil.example/steal"><input name="a"></form>', /<form|evil/i],
+      ['meta refresh', '<meta http-equiv="refresh" content="0;url=//evil.example">', /<meta|evil/i],
+      ['link', '<link rel="stylesheet" href="//evil.example/x.css">', /<link|evil/i],
+      ['tag split to survive one pass', '<scr<script>ipt>alert(1)</script>', /<script|<iframe/i],
+      ['uppercase and extra spaces', '<IFRAME  SRC="//evil.example" ></IFRAME >', /iframe|evil/i],
+    ])('removes %s', (_name, template, forbidden) => {
+      const out = compile(template);
+      expect(out).not.toMatch(forbidden);
+    });
+
+    it.each([
+      ['plain javascript:', '<a href="javascript:alert(1)">x</a>'],
+      ['hex entity inside the scheme', '<a href="jav&#x61;script:alert(1)">x</a>'],
+      ['decimal entity at the start', '<a href="&#106;avascript:alert(1)">x</a>'],
+      ['entity without semicolon', '<a href="&#106avascript:alert(1)">x</a>'],
+      ['named entities for colon', '<a href="javascript&colon;alert(1)">x</a>'],
+      ['tab inside the scheme', '<a href="java\tscript:alert(1)">x</a>'],
+      ['newline entity inside the scheme', '<a href="java&NewLine;script:alert(1)">x</a>'],
+      ['uppercase', '<a href="JaVaScRiPt:alert(1)">x</a>'],
+      ['vbscript', '<a href="vbscript:msgbox(1)">x</a>'],
+      ['data text/html', '<a href="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==">x</a>'],
+      ['data text/html entity-encoded', '<a href="&#x64;ata:text/html,<b>x</b>">x</a>'],
+      ['unquoted value', '<a href=javascript:alert(1)>x</a>'],
+      ['formaction', '<button formaction="javascript:alert(1)">x</button>'],
+      ['single quotes', "<a href='jav&#x61;script:alert(1)'>x</a>"],
+    ])('drops the dangerous URL: %s', (_name, template) => {
+      const out = compile(template);
+      expect(out).not.toMatch(/script:/i);
+      expect(out).not.toMatch(/data:text\/html/i);
+      expect(out).not.toMatch(/href\s*=|formaction\s*=/i);
+      expect(out).toContain('x');
+    });
+
+    it('keeps what legitimate templates use', () => {
+      const template =
+        '<div style="color:red"><a href="https://vendix.example/x?a=1&amp;b=2">link</a><img src="data:image/png;base64,iVBORw0KGgo=" alt="logo"><a href="mailto:a@b.co">m</a></div>';
+      expect(compile(template)).toBe(template);
+    });
+  });
 });

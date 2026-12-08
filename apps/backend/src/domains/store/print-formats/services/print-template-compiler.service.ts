@@ -152,13 +152,76 @@ export class PrintTemplateCompilerService {
     };
   }
 
+  /**
+   * QUI-1199 (r2 H11, D107) · The template text may come from a person or from
+   * Vex, and it prints in the cashier's origin. Removes, before anything else:
+   * script-capable and navigation elements (`script`, `iframe`, `object`,
+   * `embed`, `applet`, `base`, `form`, `meta`, `link`, frames), `srcdoc`,
+   * inline event handlers and any URL attribute that resolves to
+   * `javascript:`, `vbscript:` or `data:text/html`, also when the scheme is
+   * written with entities or with tabs/newlines inside. A denylist is a last
+   * line: the print iframe is sandboxed too (see D107).
+   */
   private sanitizeHtml(html: string): string {
     if (!html) return '';
-    return html
-      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    let out = html;
+    // Repeat until stable: `<scr<script>ipt>` must not rebuild a tag after one pass.
+    for (let pass = 0; pass < 5; pass++) {
+      const before = out;
+      out = out
+        // Paired elements go with their content; an unclosed one drops the rest.
+        .replace(/<(script|iframe|object|embed|noembed|applet|frameset)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+        // Stray opening or closing tags of any of them, and the void/structural ones.
+        .replace(/<\/?(?:script|iframe|object|embed|noembed|applet|frameset|frame|param|base|form|meta|link)\b[^>]*>?/gi, '');
+      if (out === before) break;
+    }
+    out = out
+      .replace(/\s*\bsrcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
       .replace(/\s*on\w+\s*=\s*(['"]).*?\1/gi, '')
       .replace(/\s*on\w+\s*=\s*[^>\s]+/gi, '')
-      .replace(/javascript:/gi, '');
+      .replace(
+        /(\s(?:href|src|action|formaction|xlink:href|data|poster|background|srcset)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+        (whole, _head: string, dq?: string, sq?: string, bare?: string) =>
+          this.isDangerousUrl(dq ?? sq ?? bare ?? '') ? '' : whole,
+      );
+    return out.replace(/javascript:/gi, '');
+  }
+
+  /** True when the attribute value, as a browser would read it, is a script-capable URL. */
+  private isDangerousUrl(rawValue: string): boolean {
+    const decoded = this.decodeHtmlEntities(rawValue)
+      // Browsers ignore tabs, newlines and other control chars/spaces inside the scheme.
+      .replace(/[\u0000-\u0020\u007f-\u009f]/g, '')
+      .toLowerCase();
+    return (
+      decoded.startsWith('javascript:') ||
+      decoded.startsWith('vbscript:') ||
+      decoded.startsWith('data:text/html') ||
+      decoded.startsWith('data:application/xhtml')
+    );
+  }
+
+  private decodeHtmlEntities(value: string): string {
+    const named: Record<string, string> = {
+      colon: ':',
+      tab: '\t',
+      newline: '\n',
+      amp: '&',
+      lt: '<',
+      gt: '>',
+      quot: '"',
+      apos: "'",
+      lpar: '(',
+      rpar: ')',
+      sol: '/',
+    };
+    return value.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));?/gi, (whole, dec?: string, hex?: string, name?: string) => {
+      if (dec || hex) {
+        const code = dec ? parseInt(dec, 10) : parseInt(hex as string, 16);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      }
+      return named[(name as string).toLowerCase()] ?? whole;
+    });
   }
 
   private compileInner(
