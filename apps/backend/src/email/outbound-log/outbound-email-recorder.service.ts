@@ -133,6 +133,9 @@ function withoutAttachmentContent(
   }));
 }
 
+/** A flow retry completes a failed row of the same instance at most this old (r7 H6). */
+export const FLOW_RETRY_WINDOW_MS = 24 * 60 * 60_000;
+
 /** Maps the configured email provider to the `crm_messages.provider` column. */
 export function outboundProviderColumn(provider: string): string {
   switch (provider) {
@@ -321,6 +324,10 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     result: EmailResult,
     deadline: number,
   ): Promise<void> {
+    if (!result.success && original.context.record_failure === false) {
+      // r7 H6: the caller sends its fallback email; that one is recorded.
+      return;
+    }
     const snapshot = await this.withResolvedOriginName(original);
     assertInTime(deadline);
     const { context } = snapshot;
@@ -375,6 +382,11 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
 
     const reason = result.success ? null : failureReason(address);
     const isProtected = context.protected_content === true;
+    if (
+      await this.completeFlowRetry(snapshot, result, conversation.id, reason, ownsProviderMessageId, now)
+    ) {
+      return;
+    }
     const message = await this.prisma.crm_messages.create({
       data: {
         store_id: context.store_id,
@@ -419,6 +431,77 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     }
     assertInTime(deadline);
     await this.storeContent(snapshot, message.id, now, isProtected);
+  }
+
+  /**
+   * r7 H6: a flow retries a send that failed for every recipient (nothing
+   * left the platform). The retry of the same flow instance, to the same
+   * address, with the same subject, completes the failed row of the last
+   * 24 h instead of adding another one: the inbox shows one email, with the
+   * failed and the sent attempt in its events. `true` when it did so.
+   */
+  private async completeFlowRetry(
+    snapshot: OutboundEmailSnapshot,
+    result: EmailResult,
+    conversationId: number,
+    reason: DeliveryReasonCode | null,
+    ownsProviderMessageId: boolean,
+    now: Date,
+  ): Promise<boolean> {
+    const { context } = snapshot;
+    if (context.business_ref?.type !== 'workflow_instance') return false;
+    const previous = await this.prisma.crm_messages.findFirst({
+      where: {
+        store_id: context.store_id,
+        conversation_id: conversationId,
+        channel: 'email',
+        direction: 'outbound',
+        status: 'failed',
+        business_ref_type: 'workflow_instance',
+        business_ref_id: context.business_ref.id,
+        origin_key: context.origin_key,
+        subject: truncate(snapshot.subject, SUBJECT_MAX_LENGTH),
+        created_at: { gte: new Date(now.getTime() - FLOW_RETRY_WINDOW_MS) },
+      },
+      orderBy: { id: 'desc' },
+      select: { id: true, html_s3_key: true, storage_status: true },
+    });
+    if (!previous) return false;
+    const updated = await this.prisma.crm_messages.updateMany({
+      where: { id: previous.id, status: 'failed' },
+      data: result.success
+        ? {
+            status: 'sent',
+            sent_at: now,
+            failed_at: null,
+            error_code: null,
+            error_message: null,
+            status_reason_code: null,
+            provider: snapshot.provider,
+            provider_message_id: ownsProviderMessageId
+              ? truncate(result.providerMessageId, PROVIDER_MESSAGE_ID_MAX_LENGTH)
+              : null,
+            provider_message_id_alt: truncate(
+              ownsProviderMessageId
+                ? result.messageId
+                : (result.providerMessageId ?? result.messageId),
+              PROVIDER_MESSAGE_ID_ALT_MAX_LENGTH,
+            ),
+          }
+        : {
+            failed_at: now,
+            error_code: reason,
+            error_message: reason ? deliveryReasonText(reason) : null,
+            status_reason_code: reason,
+          },
+    });
+    // Another capture took the row meanwhile: record this one as usual.
+    if (updated.count === 0) return false;
+    await this.recordSendEvent(snapshot, result, previous.id, reason, now);
+    if (!previous.html_s3_key && !previous.storage_status) {
+      await this.storeContent(snapshot, previous.id, now, context.protected_content === true);
+    }
+    return true;
   }
 
   /**

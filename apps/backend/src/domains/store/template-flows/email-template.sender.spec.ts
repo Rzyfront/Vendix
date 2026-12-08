@@ -294,6 +294,27 @@ describe('EmailTemplateSender + TemplateTokenResolver (QUI-1131)', () => {
       });
     });
 
+    it('r7 H6: an automatic email with a fallback keeps record_failure: false on top of the wrapping context', async () => {
+      const { sender, email } = makeSender(named());
+      await OutboundEmailContext.run(
+        { store_id: STORE_ID, origin: 'notification', origin_key: 'service_reminder', sent_by_user_id: 3 },
+        () =>
+          sender.send({
+            storeId: STORE_ID,
+            channel: 'email',
+            templateId: 9,
+            recipient: { email: 'ana@correo.co' },
+            source: 'automatic_email:service_reminder',
+            outbound_log: { record_failure: false },
+          }),
+      );
+      expect(email.sendEmail.mock.calls[0][5].outbound_log).toMatchObject({
+        origin_key: 'service_reminder',
+        sent_by_user_id: 3,
+        record_failure: false,
+      });
+    });
+
     it('outbound_log: false sends the same email marked internal (never recorded)', async () => {
       const { sender, email } = makeSender(named());
       const result = await sender.send({

@@ -4,6 +4,7 @@ import { Logger } from '@nestjs/common';
 import {
   CAPTURE_FAILURE_LOG_TAG,
   CAPTURE_SLOT_HARD_LIMIT_MS,
+  FLOW_RETRY_WINDOW_MS,
   SHUTDOWN_DRAIN_MS,
   MAX_CAPTURES_IN_FLIGHT,
   MAX_CAPTURES_QUEUED,
@@ -286,6 +287,78 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     const { recorder } = build(prisma);
     await recorder.capture(snapshot(), SENT);
     expect(prisma.users.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  describe('r7 H6: one row per email the customer could get', () => {
+    const flowContext = {
+      store_id: 7,
+      origin: 'flow' as const,
+      origin_key: 'workflow_email',
+      business_ref: { type: 'workflow_instance' as const, id: 70 },
+    };
+
+    it('a template attempt with a fallback (record_failure: false) records nothing when it fails, and records when it goes out', async () => {
+      const { recorder, prisma } = build();
+      const context = { store_id: 7, origin: 'notification' as const, origin_key: 'service_reminder', record_failure: false };
+      await recorder.capture(snapshot({ context }), { success: false, error: 'SES 500' });
+      expect(prisma.crm_conversations.upsert).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+      await recorder.capture(snapshot({ context }), SENT);
+      expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('the retry of a flow instance completes its failed row (same address and subject, last 24 h) instead of adding one', async () => {
+      const prisma = prismaMock();
+      prisma.crm_messages.findFirst.mockResolvedValue({ id: 40, html_s3_key: 'k', storage_status: 'stored' });
+      const { recorder, s3 } = build(prisma);
+      await recorder.capture(snapshot({ context: flowContext }), SENT);
+
+      const where = prisma.crm_messages.findFirst.mock.calls[0][0].where;
+      expect(where).toMatchObject({
+        store_id: 7,
+        conversation_id: 11,
+        status: 'failed',
+        business_ref_type: 'workflow_instance',
+        business_ref_id: 70,
+        origin_key: 'workflow_email',
+        subject: 'Tu pedido',
+      });
+      expect(Date.now() - where.created_at.gte.getTime()).toBeGreaterThanOrEqual(FLOW_RETRY_WINDOW_MS - 1_000);
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: { id: 40, status: 'failed' },
+        data: expect.objectContaining({ status: 'sent', failed_at: null, error_code: null, status_reason_code: null, provider_message_id: 'ses-1' }),
+      });
+      expect(prisma.crm_message_events.create.mock.calls[0][0].data).toMatchObject({ message_id: 40, event_type: 'sent' });
+      // Its content was stored with the first attempt.
+      expect(s3.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it('a flow retry that fails again keeps one failed row with the new reason; without a failed row it records as usual', async () => {
+      const prisma = prismaMock();
+      prisma.crm_messages.findFirst.mockResolvedValueOnce({ id: 40, html_s3_key: 'k', storage_status: 'stored' });
+      const { recorder } = build(prisma);
+      await recorder.capture(snapshot({ context: flowContext }), { success: false, error: 'SES 500' });
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toMatchObject({ error_code: 'provider_error', status_reason_code: 'provider_error' });
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).not.toHaveProperty('status');
+
+      await recorder.capture(snapshot({ context: flowContext }), SENT);
+      expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('a row taken by another capture meanwhile (0 updated) is recorded as usual; other senders never look for a failed row', async () => {
+      const prisma = prismaMock();
+      prisma.crm_messages.findFirst.mockResolvedValueOnce({ id: 40, html_s3_key: 'k', storage_status: 'stored' });
+      prisma.crm_messages.updateMany.mockResolvedValueOnce({ count: 0 });
+      const { recorder } = build(prisma);
+      await recorder.capture(snapshot({ context: flowContext }), SENT);
+      expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+
+      prisma.crm_messages.findFirst.mockClear();
+      await recorder.capture(snapshot(), SENT);
+      expect(prisma.crm_messages.findFirst).not.toHaveBeenCalled();
+    });
   });
 
   it('customer_id null (a flow with several recipients): each copy resolves its own customer by address (r2 H2)', async () => {

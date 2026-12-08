@@ -89,6 +89,12 @@ describe('TemplateDispatchService (QUI-1131)', () => {
       );
     });
 
+    it('r7 H6: the template attempt never records its own failure (the fixed email the caller sends is the one recorded)', async () => {
+      assignments.resolveAll.mockResolvedValue([{ channel: 'email', template_id: 9 }]);
+      await call();
+      expect(email.send.mock.calls[0][0].outbound_log).toEqual({ record_failure: false });
+    });
+
     it('false without an active assignment (the usual email goes out)', async () => {
       await expect(call()).resolves.toBe(false);
       expect(email.send).not.toHaveBeenCalled();

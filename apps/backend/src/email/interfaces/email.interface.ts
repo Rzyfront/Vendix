@@ -121,6 +121,12 @@ export interface OutboundEmailLogContext {
   /** OTP, PIN, token or credential: the send is recorded, the content is not. */
   protected_content?: boolean;
   /**
+   * `false` when the caller sends a fallback email if this one fails (a
+   * template that replaces a fixed email, r7 H6): a failed send is then not
+   * recorded, so the inbox keeps one row per email the customer could get.
+   */
+  record_failure?: boolean;
+  /**
    * r2 H3: lookups that only matter to the inbox run in the recorder, after
    * the send and off its path (the send never waits for them).
    *
