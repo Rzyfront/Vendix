@@ -46,12 +46,6 @@ export class WhatsappTemplatesService {
       .pipe(map((r) => r.data));
   }
 
-  duplicate(id: number): Observable<WaTemplateRow> {
-    return this.http
-      .post<ApiResponse<WaTemplateRow>>(`${this.url}/${id}/duplicate`, {})
-      .pipe(map((r) => r.data));
-  }
-
   submit(id: number): Observable<WaTemplateRow> {
     return this.http
       .post<ApiResponse<WaTemplateRow>>(`${this.url}/${id}/submit`, {})
@@ -74,9 +68,5 @@ export class WhatsappTemplatesService {
     return this.http
       .post<ApiResponse<WaTemplateSyncResult>>(`${this.url}/sync`, {})
       .pipe(map((r) => r.data));
-  }
-
-  remove(id: number): Observable<void> {
-    return this.http.delete<ApiResponse<unknown>>(`${this.url}/${id}`).pipe(map(() => undefined));
   }
 }

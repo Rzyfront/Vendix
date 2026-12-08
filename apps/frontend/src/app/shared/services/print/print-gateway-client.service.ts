@@ -85,6 +85,8 @@ export class PrintGatewayClientService {
     overrides?: Record<string, any>,
     sampleDocumentId?: number,
     renderMode?: 'dummy' | 'tokenized' | 'real',
+    /** QUI-1199: previews a library or store template as the format would print it. */
+    templateId?: number,
   ): Observable<PrintPreviewResponse> {
     return this.http
       .post<{ success: boolean; data: PrintPreviewResponse }>(
@@ -93,6 +95,7 @@ export class PrintGatewayClientService {
           overrides,
           sample_document_id: sampleDocumentId,
           render_mode: renderMode,
+          ...(templateId ? { template_id: templateId } : {}),
         },
       )
       .pipe(map((res) => res.data));

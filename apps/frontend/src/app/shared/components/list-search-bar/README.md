@@ -46,3 +46,7 @@ Es el mismo estilo que tenía a mano `/admin/customers/all`. Las pantallas que a
 ## Outputs
 
 `searchChange` (string, con debounce), `filterChange` (FilterValues), `clearAllFilters`, `actionClick` (string).
+
+## Métodos
+
+`clearSearch()` vacía la caja de búsqueda desde la página (por ejemplo, el «Limpiar filtros» de un estado vacío) y emite `searchChange('')`. Úsalo con `viewChild(ListSearchBarComponent)`: limpiar solo el término de la página dejaría el texto viejo en pantalla.

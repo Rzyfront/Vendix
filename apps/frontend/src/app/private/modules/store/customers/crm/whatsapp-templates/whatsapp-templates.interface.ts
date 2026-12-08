@@ -25,6 +25,8 @@ export interface WaTemplateRow {
   metrics?: WaTemplateMetrics;
   /** False when it uses Meta pieces the editor cannot hold (edit it in Meta). */
   editable_in_vendix: boolean;
+  /** QUI-1199 (D8): Vendix switch; an inactive template is not sent. Meta does not see it. */
+  is_active: boolean;
   meta_template_id: string | null;
   submitted_at: string | null;
   synced_at: string | null;

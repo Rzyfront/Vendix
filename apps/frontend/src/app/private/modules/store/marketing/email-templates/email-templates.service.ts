@@ -8,22 +8,14 @@ import {
   EmailTemplatePreview,
   EmailTemplatePreviewRequest,
   EmailTemplateTestSendResult,
-  EmailTemplateSummary,
   EmailTemplateVariableGroup,
 } from './email-templates.interface';
 
-/** QUI-1131 · Marketing → Plantillas de correo. */
+/** QUI-1131 · Plantillas de correo (Configuración → Plantillas → Correo): editor, variables, vista previa y prueba. Listar, duplicar y eliminar van por `TemplatesApiService` (QUI-1199). */
 @Injectable({ providedIn: 'root' })
 export class EmailTemplatesService {
   private readonly http = inject(HttpClient);
   private readonly apiUrl = `${environment.apiUrl}/store/email-template-library`;
-
-  list(search = '') {
-    const params: Record<string, string> = search ? { search } : {};
-    return this.http.get<ApiResponse<EmailTemplateSummary[]>>(this.apiUrl, {
-      params,
-    });
-  }
 
   get(id: number) {
     return this.http.get<ApiResponse<EmailTemplateDetail>>(
@@ -43,17 +35,6 @@ export class EmailTemplatesService {
       `${this.apiUrl}/${id}`,
       payload,
     );
-  }
-
-  duplicate(id: number) {
-    return this.http.post<ApiResponse<EmailTemplateDetail>>(
-      `${this.apiUrl}/${id}/duplicate`,
-      {},
-    );
-  }
-
-  remove(id: number) {
-    return this.http.delete<ApiResponse<null>>(`${this.apiUrl}/${id}`);
   }
 
   variables() {

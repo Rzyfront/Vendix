@@ -55,9 +55,7 @@ const loadEmailEditor = () =>
   );
 
 const loadWhatsappList = () =>
-  import('../../customers/crm/whatsapp-templates/whatsapp-templates.component').then(
-    (c) => c.WhatsappTemplatesComponent,
-  );
+  import('./whatsapp/whatsapp-templates-list.page').then((c) => c.WhatsappTemplatesListPage);
 
 export const TEMPLATES_ROUTES: Routes = [
   // The email editor paints its own sticky header: it is a SIBLING of the
@@ -93,17 +91,13 @@ export const TEMPLATES_ROUTES: Routes = [
         path: 'print',
         title: 'Plantillas de impresión - Vendix',
         loadComponent: () =>
-          import('../print-formats/print-formats-hub.component').then(
-            (c) => c.PrintFormatsHubComponent,
-          ),
+          import('./print/print-templates-list.page').then((c) => c.PrintTemplatesListPage),
       },
       {
         path: 'email',
         title: 'Plantillas de correo - Vendix',
         loadComponent: () =>
-          import('../../marketing/email-templates/email-templates.component').then(
-            (c) => c.EmailTemplatesComponent,
-          ),
+          import('./email/email-templates-list.page').then((c) => c.EmailTemplatesListPage),
       },
       // `new` and `:id` open the WhatsApp editor over the list, so the
       // «Editar plantilla» links of the selectors land on the template.

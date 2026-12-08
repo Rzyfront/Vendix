@@ -60,13 +60,6 @@ export class PrintFormatsFacade {
   readonly selectedElement = signal<PrintSelectedElement | null>(null);
   readonly selectedRegionId = signal<string | null>(null);
   readonly libraryTemplates = signal<PrintTemplate[]>([]);
-  readonly activeCategoryFilter = signal<string>('all');
-  /**
-   * Texto libre del buscador del hub. Es writable a proposito: el hub lo
-   * escribe con `searchQuery.set($event)` desde `(ngModelChange)`, y
-   * `filteredFormats` lo lee para cruzarlo con `activeCategoryFilter`.
-   */
-  readonly searchQuery = signal<string>('');
   readonly isLeftSidebarCollapsed = signal<boolean>(false);
   readonly isRightSidebarCollapsed = signal<boolean>(false);
   readonly activeLeftTab = signal<'sections' | 'columns' | 'tokens'>('sections');
@@ -91,64 +84,6 @@ export class PrintFormatsFacade {
   private previewGeneration = 0;
 
   // Computed
-  readonly filteredFormats = computed(() => {
-    const list = this.formats();
-    const cat = this.activeCategoryFilter();
-    const query = this.searchQuery().toLowerCase().trim();
-
-    return list.filter((f) => {
-      const matchCat = cat === 'all' || f.category === cat;
-      const matchQuery =
-        !query ||
-        f.name.toLowerCase().includes(query) ||
-        f.category.toLowerCase().includes(query) ||
-        f.format_type.toLowerCase().includes(query);
-      return matchCat && matchQuery;
-    });
-  });
-
-  readonly categories = computed(() => {
-    const list = this.formats();
-    const set = new Set<string>();
-    for (const f of list) {
-      if (f.category) set.add(f.category);
-    }
-    return ['all', ...Array.from(set)];
-  });
-
-  /**
-   * [print-editor-dsk P6] — Formats grouped by category for the redesigned
-   * Hub. Iterates `formats()` and partitions by `category`, preserving the
-   * canonical category order (Logística, Ventas POS, Ventas, Comercial,
-   * Compras, Inventario, Facturación, Restaurante) when known so the Hub
-   * renders top-down in the same order as the dashboard.
-   */
-  readonly formatsByCategory = computed(() => {
-    const list = this.formats();
-    const groups = new Map<string, StorePrintFormatSummary[]>();
-    for (const fmt of list) {
-      const cat = fmt.category || 'Otros';
-      const bucket = groups.get(cat) ?? [];
-      bucket.push(fmt);
-      groups.set(cat, bucket);
-    }
-    return Array.from(groups.entries()).map(([category, formats]) => ({
-      category,
-      formats,
-    }));
-  });
-
-  /**
-   * [print-editor-dsk P6] — Formats that have a non-default template
-   * assigned (i.e. the merchant cloned a library template or wrote custom
-   * overrides). Used by the Hub's header stats banner.
-   */
-  readonly customizedFormatCount = computed(() => {
-    return this.formats().filter(
-      (f) => f.template_name && f.template_name !== 'Por defecto del sistema',
-    ).length;
-  });
-
   /**
    * Evaluates the current draft definition against DIAN Anexo Técnico 1.9
    * and Colombian fiscal requirements.
@@ -458,27 +393,24 @@ export class PrintFormatsFacade {
   }
 
   /**
-   * [print-editor-dsk P6] — Bulk activate/deactivate for every format in a
-   * category. Used by the Hub's per-category "Activar todos" / "Desactivar
-   * todos" buttons. Processes the calls sequentially so the backend is not
-   * flooded with parallel POSTs and so the toast surfaces a single
-   * completion message.
+   * Switches the Print Gateway of several formats at once (Configuración →
+   * Plantillas, «Activar/Desactivar Print Gateway en la lista»; before, per
+   * category in the old hub). Sequential so the backend is not flooded with
+   * parallel POSTs, and one toast at the end. Formats that are always active
+   * or already in the target state are skipped. The caller reloads its list.
    */
-  async bulkToggleCategoryGateway(
-    category: string,
+  async bulkToggleGateway(
+    formats: readonly StorePrintFormatSummary[],
     targetStatus: boolean,
   ): Promise<void> {
-    const targets = this.formats().filter(
-      (f) =>
-        f.category === category &&
-        !f.always_active &&
-        f.gateway_enabled !== targetStatus,
+    const targets = formats.filter(
+      (f) => !f.always_active && f.gateway_enabled !== targetStatus,
     );
     if (targets.length === 0) {
       this.toast.info(
         targetStatus
-          ? `Todos los formatos de "${category}" ya tienen el gateway activo.`
-          : `Todos los formatos de "${category}" ya tienen el gateway inactivo.`,
+          ? 'Los formatos de la lista ya tienen el Print Gateway activo.'
+          : 'Los formatos de la lista ya tienen el Print Gateway inactivo.',
       );
       return;
     }
@@ -492,21 +424,20 @@ export class PrintFormatsFacade {
           await firstValueFrom(this.client.deactivateGateway(fmt.format_type));
         }
         succeeded += 1;
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.toast.error(
-          err?.error?.message ||
-            `Error al cambiar estado del gateway para ${fmt.format_type}.`,
+          `${fmt.name}: ${parseApiError(err).userMessage}`,
         );
       }
     }
     if (succeeded > 0) {
+      const formatsLabel = succeeded === 1 ? '1 formato' : `${succeeded} formatos`;
       this.toast.success(
         targetStatus
-          ? `${succeeded} formato(s) activados en "${category}".`
-          : `${succeeded} formato(s) desactivados en "${category}".`,
+          ? `Print Gateway activado en ${formatsLabel}.`
+          : `Print Gateway desactivado en ${formatsLabel}.`,
       );
     }
-    await this.loadFormats();
   }
 
   async resetCurrentFormat(): Promise<void> {

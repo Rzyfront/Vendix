@@ -1550,6 +1550,16 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // exacta en `details.issues` y el editor la marca en el texto.
   TEMPLATE_VARIABLE_INVALID_001:
     'La plantilla usa variables que no existen. Corrige las variables marcadas y vuelve a guardar.',
+  // QUI-1199 (D48) · Configuración → Plantillas.
+  TEMPLATE_NOT_FOUND_001: 'No encontramos esa plantilla. Puede que se haya eliminado.',
+  TEMPLATE_IN_USE_001:
+    'La plantilla está en uso y no se puede eliminar. Cambia o apaga sus usos, o desactívala.',
+  TEMPLATE_VERSION_NOT_FOUND_001: 'No encontramos esa versión de la plantilla.',
+  TEMPLATE_FACTORY_UNAVAILABLE_001:
+    'Esta plantilla todavía no tiene una versión original para restaurar.',
+  TEMPLATE_ACTION_UNSUPPORTED_001: 'Esta acción no aplica a este tipo de plantilla.',
+  PRINT_TEMPLATE_NOT_EDITABLE_001:
+    'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.',
 
   // Vendix Platform · enlace CRM ↔ organización cliente (solo tienda plataforma).
   PLATFORM_CRM_001: 'Este cliente ya no está en el CRM de Vendix Platform.',

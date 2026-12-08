@@ -3,7 +3,7 @@ import { of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
-import { StorePrintFormatDetail } from '../../../../../../core/models/print-formats.model';
+import { StorePrintFormatDetail, StorePrintFormatSummary } from '../../../../../../core/models/print-formats.model';
 import { PrintFormatsFacade } from './print-formats.facade';
 
 describe('PrintFormatsFacade POS legacy draft preparation', () => {
@@ -27,6 +27,7 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
   beforeEach(() => {
     client = jasmine.createSpyObj<PrintGatewayClientService>('PrintGatewayClientService', [
       'getFormatDetail', 'previewFormat', 'cloneLibraryTemplate', 'listFormats', 'updateFormat',
+      'activateGateway', 'deactivateGateway',
     ]);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'error', 'success']);
     client.previewFormat.and.returnValue(of({ html: '<p>preview</p>', width_mm: 80, is_roll: true, definition: detail().definition }));
@@ -121,5 +122,29 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     await facade.refreshPreview(undefined, true);
 
     expect(facade.previewConfigError()).toContain('Errores de sintaxis en plantilla');
+  });
+
+  // QUI-1199 (P7): «Activar Print Gateway en la lista» of Configuración → Plantillas.
+  it('cambia el Print Gateway solo de los formatos listados que lo necesitan, uno tras otro', async () => {
+    const summary = (format_type: string, extra: Partial<StorePrintFormatSummary>) =>
+      ({ format_type, name: format_type, category: 'Ventas', is_active: true, gateway_enabled: false,
+        always_active: false, ...extra }) as StorePrintFormatSummary;
+    client.activateGateway.and.returnValue(of({ format_type: 'quotation', gateway_enabled: true }));
+
+    await facade.bulkToggleGateway([
+      summary('quotation', {}),
+      summary('pos_sale_ticket', { gateway_enabled: true }),
+      summary('withholding_practiced', { always_active: true }),
+    ], true);
+
+    expect(client.activateGateway).toHaveBeenCalledOnceWith('quotation');
+    expect(client.deactivateGateway).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith('Print Gateway activado en 1 formato.');
+  });
+
+  it('si nada cambia lo dice y no llama al backend', async () => {
+    await facade.bulkToggleGateway([], false);
+    expect(client.deactivateGateway).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith('Los formatos de la lista ya tienen el Print Gateway inactivo.');
   });
 });

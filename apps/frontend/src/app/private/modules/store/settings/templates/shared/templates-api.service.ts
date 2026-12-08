@@ -1,0 +1,60 @@
+import { HttpClient, HttpParams } from '@angular/common/http';
+import { Injectable, inject } from '@angular/core';
+import { Observable, map } from 'rxjs';
+import { environment } from '../../../../../../../environments/environment';
+import type { TemplatesChannel } from '../../../../../../shared/constants/templates-module.constant';
+import type { TemplateUsage, TemplatesListResponse } from './templates.model';
+
+interface ApiResponse<T> {
+  success: boolean;
+  data: T;
+  message?: string;
+}
+
+/**
+ * QUI-1199 · Client of `store/templates`, the module API that lists, switches,
+ * duplicates and deletes the templates of the three channels. It delegates in
+ * the backend to the service that owns each channel, so a write here is the
+ * same write the old screens did.
+ */
+@Injectable({ providedIn: 'root' })
+export class TemplatesApiService {
+  private readonly http = inject(HttpClient);
+  private readonly url = `${environment.apiUrl}/store/templates`;
+
+  list(channel: TemplatesChannel, search = ''): Observable<TemplatesListResponse> {
+    let params = new HttpParams().set('channel', channel);
+    if (search.trim()) params = params.set('search', search.trim());
+    return this.http
+      .get<ApiResponse<TemplatesListResponse>>(this.url, { params })
+      .pipe(map((response) => response.data));
+  }
+
+  usage(channel: TemplatesChannel, ref: string): Observable<TemplateUsage> {
+    return this.http
+      .get<ApiResponse<TemplateUsage>>(`${this.target(channel, ref)}/usage`)
+      .pipe(map((response) => response.data));
+  }
+
+  setActive(channel: TemplatesChannel, ref: string, isActive: boolean): Observable<unknown> {
+    return this.http
+      .patch<ApiResponse<unknown>>(`${this.target(channel, ref)}/active`, { is_active: isActive })
+      .pipe(map((response) => response.data));
+  }
+
+  duplicate(channel: TemplatesChannel, ref: string): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(`${this.target(channel, ref)}/duplicate`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  remove(channel: TemplatesChannel, ref: string): Observable<unknown> {
+    return this.http
+      .delete<ApiResponse<unknown>>(this.target(channel, ref))
+      .pipe(map((response) => response.data));
+  }
+
+  private target(channel: TemplatesChannel, ref: string): string {
+    return `${this.url}/${channel}/${encodeURIComponent(ref)}`;
+  }
+}

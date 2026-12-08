@@ -8,6 +8,9 @@ import { MenuFilterService } from '../../../../../core/services/menu-filter.serv
 import { ModuleTabsShellComponent } from '../../../../../shared/components/module-tabs-shell/module-tabs-shell.component';
 import { moduleTabPermissionGuard } from '../../../../../shared/components/module-tabs-shell/module-tab-permission.guard';
 import { TEMPLATES_ROUTES, TEMPLATES_TABS } from './templates.routes';
+import { PrintTemplatesListPage } from './print/print-templates-list.page';
+import { EmailTemplatesListPage } from './email/email-templates-list.page';
+import { WhatsappTemplatesListPage } from './whatsapp/whatsapp-templates-list.page';
 import {
   LEGACY_EMAIL_TEMPLATES_REDIRECTS,
   LEGACY_PRINT_FORMATS_REDIRECTS,
@@ -74,6 +77,17 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       expect(children.map((child) => child.path)).toEqual(
         jasmine.arrayContaining(['print', 'email', 'whatsapp', 'whatsapp/:id']),
       );
+    });
+
+    it('cada pestaña carga su listado del módulo (P7); whatsapp/:id abre el editor sobre el listado', async () => {
+      const pageOf = async (path: string) => {
+        const child = shell.children!.find((candidate) => candidate.path === path)!;
+        return (child.loadComponent as () => Promise<unknown>)();
+      };
+      expect(await pageOf('print')).toBe(PrintTemplatesListPage);
+      expect(await pageOf('email')).toBe(EmailTemplatesListPage);
+      expect(await pageOf('whatsapp')).toBe(WhatsappTemplatesListPage);
+      expect(await pageOf('whatsapp/:id')).toBe(WhatsappTemplatesListPage);
     });
 
     it('el editor de correo vive fuera del shell (una sola cabecera), con su guard y aviso de cambios sin guardar', () => {
