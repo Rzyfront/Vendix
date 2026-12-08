@@ -335,6 +335,7 @@ const NOT_EDITABLE_HERE_NOTE =
         <app-template-vex-host
           [session]="vex"
           [kind]="vexKind()"
+          [threadKey]="vexThread()"
           [open]="sidePanel() === 'vex'"
           [transport]="vexChat"
           [copy]="vexCopy"
@@ -629,6 +630,15 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   /** Thread scope of the chat: the format type (a library template uses its format, D78). */
   protected readonly vexKind = computed(() => this.facade.editorFormatType());
+  /**
+   * Conversation of the template on screen: two library templates of one format
+   * share the API kind but never a conversation (r6 H12).
+   */
+  protected readonly vexThread = computed(() => {
+    const target = this.target();
+    if (target.kind === 'template') return `template:${target.id}`;
+    return target.kind === 'format' ? `format:${target.formatType}` : null;
+  });
 
   private readonly regions = computed<CanvasRegion[]>(() => {
     const draft = this.facade.draftDefinition();
@@ -712,6 +722,9 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   protected async open(target: EditorTarget): Promise<void> {
     this.facade.clearSelection();
+    // A proposal of the previous template must not stay over this one (r6 H12).
+    this.vex.reset();
+    this.vexRejection.set('');
     // r5 H19: «Reintentar» cannot fix an address that points to nothing: go back to the list.
     if (target.kind === 'invalid') {
       this.toast.error('La dirección no corresponde a ninguna plantilla de impresión.');

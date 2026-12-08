@@ -35,11 +35,11 @@ import type { TemplateVexSession } from './template-vex-session';
   template: `
     @if (session().mounted() && kind(); as currentKind) {
       @if (session().draft(); as draft) {
-        <!-- Keyed on the kind: another template mounts a new panel and conversation. -->
-        @for (key of [currentKind]; track key) {
+        <!-- Keyed on the conversation: another template mounts a new panel and conversation. -->
+        @for (key of [threadKey() ?? currentKind]; track key) {
           <div class="h-[32rem] lg:h-[calc(100vh-14rem)]" [class.hidden]="!open()" data-testid="template-vex-host">
             <app-vex-design-chat-panel
-              [kind]="key"
+              [kind]="currentKind"
               [draft]="draft"
               [open]="open()"
               [transport]="transport()"
@@ -58,8 +58,14 @@ import type { TemplateVexSession } from './template-vex-session';
 })
 export class TemplateVexHostComponent<T extends VexDesignDocument> {
   readonly session = input.required<TemplateVexSession<T>>();
-  /** Conversation key of the template being edited; null = no panel. */
+  /** Kind the transport sends to the API (the format type in print); null = no panel. */
   readonly kind = input<string | null>(null);
+  /**
+   * Conversation of the template being edited when the API kind does not tell
+   * templates apart (two print templates of one format, r6 H12); defaults to
+   * the kind.
+   */
+  readonly threadKey = input<string | null>(null);
   /** The Vex side panel is the visible one. */
   readonly open = input(false);
   readonly transport = input.required<VexDesignChatTransport>();

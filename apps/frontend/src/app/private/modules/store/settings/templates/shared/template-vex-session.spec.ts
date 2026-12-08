@@ -35,6 +35,20 @@ describe('TemplateVexSession (QUI-1199 P13)', () => {
     expect(session.draft()!.subject).toBe('Mío');
   });
 
+  it('r6 H12 · abrir otra plantilla suelta la propuesta de la anterior sin cargarla en el editor', () => {
+    const { current, loads, session } = setup();
+    session.preview({ document: doc('Vex'), summary: 'a', touchedBlockId: null });
+    const before = loads.length;
+
+    session.reset();
+    current.set(doc('Otra plantilla'));
+
+    expect(session.previewing()).toBeFalse();
+    expect(session.proposal()).toBeNull();
+    expect(session.draft()!.subject).toBe('Otra plantilla');
+    expect(loads.length).toBe(before);
+  });
+
   it('«Descartar» una propuesta pendiente devuelve exactamente lo que había', () => {
     const { current, loads, session } = setup();
     session.preview({ document: doc('Vex 1'), summary: 'a', touchedBlockId: null });

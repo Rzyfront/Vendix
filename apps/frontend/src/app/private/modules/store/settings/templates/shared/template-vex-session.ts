@@ -55,6 +55,16 @@ export class TemplateVexSession<T extends VexDesignDocument> {
     this.mounted.set(true);
   }
 
+  /**
+   * Another template opens in the same editor (r6 H12): a proposal on screen
+   * belonged to the previous one, so it is dropped without loading anything
+   * back into the editor (the new template loads its own document).
+   */
+  reset(): void {
+    this.before.set(null);
+    this.proposal.set(null);
+  }
+
   /** Panel `previewDraft`: show the pending proposal, or put back what was there. */
   preview(event: VexDesignPreviewEvent<T> | null): void {
     if (event) {

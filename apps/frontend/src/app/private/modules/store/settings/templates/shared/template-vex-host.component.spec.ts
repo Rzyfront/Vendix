@@ -30,6 +30,7 @@ class FakeVexPanelComponent {
     <app-template-vex-host
       [session]="session"
       [kind]="kind()"
+      [threadKey]="threadKey()"
       [open]="open()"
       [transport]="transport"
       [copy]="copy"
@@ -45,6 +46,7 @@ class HostComponent {
     load: () => undefined,
   });
   readonly kind = signal<string | null>('pos_sale_ticket');
+  readonly threadKey = signal<string | null>(null);
   readonly open = signal(false);
   readonly transport = {} as VexDesignChatTransport;
   readonly copy = { title: 'Vex' } as never;
@@ -102,6 +104,22 @@ describe('TemplateVexHostComponent (QUI-1199 r2 H14)', () => {
     fixture.detectChanges();
     expect(root.querySelector('app-vex-design-chat-panel')).not.toBe(panel);
     expect(root.querySelector('app-vex-design-chat-panel')).not.toBeNull();
+  });
+
+  it('r6 H12 · two templates of the same format get their own conversation; the API kind stays the format', async () => {
+    const { fixture, host, root } = await setup();
+    host.session.mount();
+    host.threadKey.set('template:5');
+    fixture.detectChanges();
+    const panel = root.querySelector('app-vex-design-chat-panel');
+    const fake = fixture.debugElement.query(By.directive(FakeVexPanelComponent)).componentInstance as FakeVexPanelComponent;
+    expect(fake.kind()).toBe('pos_sale_ticket');
+
+    host.threadKey.set('template:7');
+    fixture.detectChanges();
+    expect(root.querySelector('app-vex-design-chat-panel')).not.toBe(panel);
+    const next = fixture.debugElement.query(By.directive(FakeVexPanelComponent)).componentInstance as FakeVexPanelComponent;
+    expect(next.kind()).toBe('pos_sale_ticket');
   });
 
   it('relays the panel close', async () => {
