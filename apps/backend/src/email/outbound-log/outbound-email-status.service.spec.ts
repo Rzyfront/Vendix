@@ -159,6 +159,38 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
     ).resolves.toEqual(['unchanged']);
     expect(tx.crm_message_events.create).toHaveBeenCalledTimes(1);
     expect(events.publish).not.toHaveBeenCalled();
+    // r7 H11: only a read email gains the missing delivery date; a bounce keeps none.
+    expect(tx.crm_messages.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 21, status: 'read', delivered_at: null },
+      data: { delivered_at: AT },
+    });
+  });
+
+  it('r7 H11 · a delivery after the open keeps the email read and fills only its delivery date', async () => {
+    const { service, tx, events } = build([row()], 0);
+    tx.crm_messages.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+
+    await expect(
+      service.apply(event({ type: 'delivered', reason_code: null, raw: null })),
+    ).resolves.toEqual(['unchanged']);
+
+    expect(tx.crm_messages.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.crm_messages.updateMany.mock.calls[1][0]).toEqual({
+      where: { id: 21, status: 'read', delivered_at: null },
+      data: { delivered_at: AT },
+    });
+    // The status did not change: no «delivered» is pushed over a read email.
+    expect(events.publish).not.toHaveBeenCalled();
+  });
+
+  it('r7 H11 · an applied delivery needs no second update; other events never fill the delivery date', async () => {
+    const delivered = build();
+    await delivered.service.apply(event({ type: 'delivered', reason_code: null }));
+    expect(delivered.tx.crm_messages.updateMany).toHaveBeenCalledTimes(1);
+
+    const opened = build([row()], 0);
+    await opened.service.apply(event({ type: 'opened', reason_code: null, raw: null }));
+    expect(opened.tx.crm_messages.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it('r5 H5 · a soft bounce followed by a hard one takes the hard reason; a soft one never replaces another reason', async () => {

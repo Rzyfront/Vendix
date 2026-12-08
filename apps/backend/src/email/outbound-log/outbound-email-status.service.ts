@@ -59,6 +59,8 @@ type StatusTarget = 'delivered' | 'bounced' | 'failed' | 'read';
  * A complaint only adds an event. An open (r6 H1, SES open tracking of the
  * configuration set) moves a sent or delivered email to `read`, the same
  * state the campaign pixel sets; it never touches a bounced or failed one.
+ * A Delivery that arrives after the open keeps `read` and only fills the
+ * missing `delivered_at` (r7 H11).
  */
 export const EMAIL_STATUS_PREDECESSORS: Record<StatusTarget, crm_message_status_enum[]> = {
   delivered: ['queued', 'sending', 'sent'],
@@ -228,6 +230,14 @@ export class OutboundEmailStatusService {
                   }),
             },
           });
+          if (result.count === 0 && target === 'delivered') {
+            // r7 H11: SES may report the open before the delivery. The email
+            // stays read; it only gains the delivery date it was missing.
+            await tx.crm_messages.updateMany({
+              where: { id: message.id, status: 'read', delivered_at: null },
+              data: { delivered_at: event.occurred_at },
+            });
+          }
           return result.count > 0;
         },
       );
