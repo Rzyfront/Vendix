@@ -99,6 +99,7 @@ export class TemplateAssignmentService {
                 language: string;
                 status: string;
                 category: string;
+                is_active?: boolean;
                 send_blocker: string | null;
                 campaign_blocker?: string | null;
               }>
@@ -109,7 +110,8 @@ export class TemplateAssignmentService {
           .pipe(
             map((res) =>
               (res.data ?? [])
-                .filter((row) => row.status === 'APPROVED' && !row.send_blocker)
+                // QUI-1199 (H3): a switched-off template resolves to nothing, so it is not offered.
+                .filter((row) => row.status === 'APPROVED' && !row.send_blocker && row.is_active !== false)
                 .filter(
                   (row) =>
                     scope !== 'campaign' || (row.category === 'MARKETING' && !row.campaign_blocker),

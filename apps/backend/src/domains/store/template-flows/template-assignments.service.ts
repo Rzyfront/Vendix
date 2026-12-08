@@ -93,6 +93,11 @@ export class TemplateAssignmentsService {
     }
 
     await this.assertTemplateOwned(storeId, input.channel, input.template_id);
+    // QUI-1199 (H3): choosing a switched-off WhatsApp template would send nothing
+    // without warning. Keeping the one already assigned stays allowed.
+    if (input.channel === 'whatsapp' && current?.template_id !== input.template_id) {
+      await this.assertWhatsappTemplateActive(storeId, input.template_id);
+    }
     const enabled = input.enabled ?? current?.enabled ?? false;
 
     const update = (id: number) =>
@@ -179,6 +184,19 @@ export class TemplateAssignmentsService {
         channel === 'whatsapp'
           ? ErrorCodes.CRM_WA_TEMPLATE_001
           : ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND,
+      );
+    }
+  }
+
+  private async assertWhatsappTemplateActive(storeId: number, templateId: number): Promise<void> {
+    const row = await this.globalPrisma.crm_message_templates.findFirst({
+      where: { id: templateId, store_id: storeId },
+      select: { is_active: true },
+    });
+    if (row?.is_active === false) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_WA_TEMPLATE_004,
+        'La plantilla de WhatsApp está desactivada. Actívala en Configuración → Plantillas para usarla.',
       );
     }
   }

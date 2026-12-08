@@ -681,8 +681,10 @@ export class CampaignWizardModalComponent {
         }
       }
       const blockerOf = (row: WaTemplateRow) => row.send_blocker ?? row.campaign_blocker ?? null;
-      this.waTemplates.set(rows.filter((row) => !blockerOf(row)));
-      this.waBlockedTemplates.set(rows.filter((row) => !!blockerOf(row)));
+      // QUI-1199 (H3): a template switched off in Plantillas sends nothing, so it is not offered.
+      const offered = rows.filter((row) => row.is_active !== false);
+      this.waTemplates.set(offered.filter((row) => !blockerOf(row)));
+      this.waBlockedTemplates.set(offered.filter((row) => !!blockerOf(row)));
     } catch (error) {
       this.waTemplatesLoaded = false;
       this.waTemplatesError.set(parseApiError(error).userMessage);

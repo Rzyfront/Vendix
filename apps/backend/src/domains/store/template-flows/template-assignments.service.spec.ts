@@ -193,7 +193,9 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
       await expect(service.resolve(2, 'order_event', 'paid', 'whatsapp')).resolves.toBeNull();
     });
 
-    it('QUI-1199 · a switched-off WhatsApp template can still be chosen (it just does not send)', async () => {
+    // QUI-1199 (H3): a switched-off template is not offered nor accepted, so the
+    // screen never says «se enviará» for something that resolves to null.
+    it('QUI-1199 · refuses to assign a switched-off WhatsApp template', async () => {
       globalPrisma.crm_message_templates.findFirst.mockResolvedValue({
         status: 'APPROVED',
         components: [],
@@ -203,7 +205,32 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
 
       await expect(
         service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'whatsapp', template_id: 3 }),
+      ).rejects.toMatchObject({ errorCode: 'CRM_WA_TEMPLATE_004' });
+      expect(storePrisma.template_assignments.create).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1199 · accepts an active WhatsApp template and lets the owner keep one already assigned', async () => {
+      globalPrisma.crm_message_templates.findFirst.mockResolvedValue({
+        status: 'APPROVED',
+        components: [],
+        header_media: null,
+        is_active: true,
+      });
+      await expect(
+        service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'whatsapp', template_id: 3 }),
       ).resolves.toMatchObject({ template_id: 3 });
+
+      // Same template already assigned, later switched off: toggling the flag still saves.
+      storePrisma.template_assignments.findFirst.mockResolvedValue({ id: 5, template_id: 3, enabled: true });
+      globalPrisma.crm_message_templates.findFirst.mockResolvedValue({
+        status: 'APPROVED',
+        components: [],
+        header_media: null,
+        is_active: false,
+      });
+      await expect(
+        service.upsert({ scope: 'order_event', scope_ref: 'paid', channel: 'whatsapp', template_id: 3, enabled: false }),
+      ).resolves.toMatchObject({ template_id: 3, enabled: false });
     });
   });
 });
