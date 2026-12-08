@@ -5563,7 +5563,7 @@ enum notification_type_enum {
   onboarding_stale_fiscal
   /// QUI-1196: un flujo dejó de enviar por WhatsApp (plantilla no aprobada o canal desconectado).
   notification_flow_attention
-  /// QUI-1196 r7: avisos del catálogo mínimo del ticket que no se emitían. Sus
+  /// QUI-1196: avisos del catálogo mínimo del ticket que no se emitían. Sus
   /// flujos nacen apagados en todas las tiendas.
   payment_failed
   out_of_stock

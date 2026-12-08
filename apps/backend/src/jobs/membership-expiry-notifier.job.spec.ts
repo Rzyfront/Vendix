@@ -254,7 +254,7 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
   });
 });
 
-describe('MembershipExpiryNotifierJob · flujos resueltos una vez por tienda (H8) y mensaje al cliente', () => {
+describe('MembershipExpiryNotifierJob · flujos resueltos una vez por tienda y mensaje al cliente', () => {
   beforeAll(() => {
     jest.useFakeTimers();
     jest.setSystemTime(NOW);

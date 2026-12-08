@@ -1,11 +1,15 @@
 import {
   applyReloadedFlows,
   boundSettingWrites,
+  bulkConfirmMessage,
   bulkFlowScope,
+  bulkResultMessage,
   flowCanChooseRecipients,
   flowRecipientsResetLabel,
   flowRecipientsText,
+  hasFlowDraft,
   pageSaveBlocker,
+  pruneFlowDraft,
   savedTemplateLabel,
   templateListState,
   flowsSavedSince,
@@ -71,8 +75,8 @@ const PARAM = {
   setting: 'notifications.ap_due_soon_days',
 };
 
-describe('notification flow state (QUI-1196 r2)', () => {
-  describe('optimisticFlow (H7)', () => {
+describe('notification flow state (QUI-1196)', () => {
+  describe('optimisticFlow', () => {
     it('shows the chosen recipients and params at once', () => {
       const next = optimisticFlow(flow({ params: [PARAM] }), {
         recipients: { role_ids: [3], user_ids: [9] },
@@ -97,7 +101,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
     });
   });
 
-  describe('draft keys (H7)', () => {
+  describe('draft keys', () => {
     it('another field saved (new copy of the flow) keeps the same recipients and params key', () => {
       const saved = flow({ recipients: { role_ids: [4, 3], user_ids: [9] }, params: [PARAM] });
       const afterEmail = { ...saved, email_enabled: true, recipients: { role_ids: [3, 4], user_ids: [9] } };
@@ -128,7 +132,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
     });
   });
 
-  describe('whatsappEnableBlocker (H6)', () => {
+  describe('whatsappEnableBlocker', () => {
     const customer = (overrides: Partial<NotificationFlow>) =>
       flow({
         audience: 'customer',
@@ -182,7 +186,7 @@ describe('notification flow state (QUI-1196 r2)', () => {
     });
   });
 
-  describe('withFlowSamples (H16)', () => {
+  describe('withFlowSamples', () => {
     const variables = [
       { token: 'order.number', label: 'Número', sample: 'ORD-1001' },
       { token: 'customer.first_name', label: 'Nombre', sample: 'Ana <María>' },
@@ -424,14 +428,24 @@ describe('bulkFlowScope', () => {
       expect(flowRecipientsResetLabel(flow({}))).toBe('Volver a todo el personal');
     });
 
-    it('locked targeted notices keep today text', () => {
-      const f = flow({
+    it('locked targeted notices keep today text; unlocked store_admins offers copies', () => {
+      const locked = flow({
         delivery: 'targeted',
         default_recipients: 'store_admins',
         lock: { kind: 'critical', reason: 'x' },
       });
-      expect(flowCanChooseRecipients(f)).toBe(false);
-      expect(flowRecipientsText(f)).toBe('Les llega a los dueños y administradores de la tienda. No se cambia aquí.');
+      expect(flowCanChooseRecipients(locked)).toBe(false);
+      expect(flowRecipientsText(locked)).toBe('Les llega a los dueños y administradores de la tienda. No se cambia aquí.');
+
+      const pqr = flow({
+        delivery: 'targeted',
+        default_recipients: 'store_admins',
+        lock: null,
+      });
+      expect(flowCanChooseRecipients(pqr)).toBe(true);
+      expect(flowRecipientsText(pqr)).toBe(
+        'Les llega a los dueños y administradores de la tienda. Además, puedes enviar una copia a estos roles o personas:',
+      );
     });
 
     it('broadcast keeps today text and selectors', () => {
@@ -466,6 +480,70 @@ describe('bulkFlowScope', () => {
   describe('Apagar WhatsApp por grupo', () => {
     it('sends only whatsapp_enabled false', () => {
       expect(notificationFlowBulkPatch('whatsapp_off', 'default')).toEqual({ whatsapp_enabled: false });
+    });
+  });
+
+  describe('flow drafts (survive collapse and filters)', () => {
+    it('keeps slices that differ from the saved flow and drops matching or stale slices', () => {
+      const saved = flow({
+        params: [PARAM],
+        whatsapp_template: { template_id: 30, enabled: false },
+        whatsapp_variables: [{ key: 'body.0', example: 'Ana', token: '', assigned: false }],
+      });
+      const draft = {
+        recipients: { savedKey: savedRecipientsKey(saved), role_ids: [3], user_ids: [] },
+        params: { savedKey: savedParamsKey(saved), values: { days: 7 } },
+        variables: { savedKey: savedWhatsappVariablesKey(saved), values: { 'body.0': 'customer.first_name' } },
+      };
+      expect(hasFlowDraft(draft, saved)).toBe(true);
+      expect(pruneFlowDraft(draft, saved)).toEqual(draft);
+
+      // Saving params on the server drops only the params slice; recipients and variables stay.
+      const afterParams = { ...saved, params: [{ ...PARAM, value: 7 }] };
+      expect(pruneFlowDraft(draft, afterParams)).toEqual({
+        recipients: draft.recipients,
+        variables: draft.variables,
+      });
+
+      // Reverting edits back to saved drops the draft completely.
+      expect(
+        pruneFlowDraft(
+          { recipients: { savedKey: savedRecipientsKey(saved), role_ids: [], user_ids: [] } },
+          saved,
+        ),
+      ).toBeNull();
+    });
+  });
+
+  describe('bulk messages (singular/plural and hidden flows)', () => {
+    it('uses singular for one flow and omits hidden-flows clause when none are hidden', () => {
+      const msg = bulkConfirmMessage({
+        actionLabel: 'Activar todos',
+        groupLabel: 'Ventas',
+        activeCount: 1,
+        hiddenActiveCount: 0,
+        inactiveCount: 0,
+      });
+      expect(msg).toContain('al único aviso de «Ventas».');
+      expect(msg).not.toContain('también a los que no se ven');
+    });
+
+    it('mentions hidden flows only when search or filters hide part of the group', () => {
+      const msg = bulkConfirmMessage({
+        actionLabel: 'Desactivar todos',
+        groupLabel: 'Ventas',
+        activeCount: 4,
+        hiddenActiveCount: 2,
+        inactiveCount: 1,
+      });
+      expect(msg).toContain('a los 4 avisos de «Ventas», también a los que no se ven por la búsqueda o los filtros.');
+      expect(msg).toContain('El aviso de un módulo no activo en la tienda no cambia.');
+    });
+
+    it('formats updated counts in singular and plural', () => {
+      expect(bulkResultMessage(1, 0)).toBe('1 aviso actualizado');
+      expect(bulkResultMessage(3, 0)).toBe('3 avisos actualizados');
+      expect(bulkResultMessage(1, 2)).toBe('1 aviso actualizado; 2 sin cambio (candado o sin ese canal)');
     });
   });
 });

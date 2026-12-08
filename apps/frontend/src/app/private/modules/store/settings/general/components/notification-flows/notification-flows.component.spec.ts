@@ -1,0 +1,276 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { Subject, of, throwError } from 'rxjs';
+
+import { NotificationFlowsComponent } from './notification-flows.component';
+import { NotificationFlowsService } from '../../services/notification-flows.service';
+import { GeneralSettingsStore } from '../../services/general-settings.store';
+import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { ToastService } from '../../../../../../../shared/components/index';
+import { NotificationSoundsCatalogService } from '../../../../../../../core/services/notification-sounds-catalog.service';
+import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
+import { WhatsappTemplatesService } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+import { StoreRolesService } from '../../../roles/services/store-roles.service';
+import {
+  NotificationFlow,
+  NotificationFlowsBulkResult,
+  NotificationFlowsView,
+} from './notification-flows.interface';
+
+function makeFlow(overrides: Partial<NotificationFlow> = {}): NotificationFlow {
+  return {
+    key: 'new_order',
+    audience: 'admin',
+    module: 'sales',
+    name: 'Nueva orden',
+    description: 'Cuando entra una venta.',
+    keywords: ['venta'],
+    channels: { in_app: true, email: true, whatsapp: false },
+    delivery: 'broadcast',
+    default_recipients: 'all_staff',
+    lock: null,
+    module_keys: [],
+    templates: true,
+    template_source: 'flow',
+    email_note: null,
+    variables: [],
+    required_tokens: [],
+    params: [],
+    enabled_setting: null,
+    takes_sound: true,
+    enabled: true,
+    in_app: true,
+    sound: 'default',
+    email_enabled: false,
+    email_template: null,
+    whatsapp_enabled: false,
+    whatsapp_template: null,
+    whatsapp_variables: null,
+    recipients: null,
+    needs_attention: false,
+    attention_reason: null,
+    attention_since: null,
+    ...overrides,
+  };
+}
+
+function makeView(flows: NotificationFlow[], overrides: Partial<NotificationFlowsView> = {}): NotificationFlowsView {
+  return {
+    audience: 'admin',
+    modules: [
+      { key: 'sales', label: 'Ventas', module_keys: [] },
+      { key: 'inventory', label: 'Inventario', module_keys: [] },
+    ],
+    flows,
+    whatsapp_connected: false,
+    default_sound_id: 'chime',
+    ...overrides,
+  };
+}
+
+describe('NotificationFlowsComponent', () => {
+  let api: jasmine.SpyObj<NotificationFlowsService>;
+  let settingsStore: {
+    settings: ReturnType<typeof signal>;
+    setFlowsStale: jasmine.Spy;
+    beginFlowSave: jasmine.Spy;
+    endFlowSave: jasmine.Spy;
+    syncPersistedSetting: jasmine.Spy;
+  };
+  let toast: jasmine.SpyObj<ToastService>;
+  let activeKeys: Set<string>;
+
+  function setup(initialView: NotificationFlowsView) {
+    activeKeys = new Set(['sales', 'inventory']);
+    api = jasmine.createSpyObj<NotificationFlowsService>('NotificationFlowsService', [
+      'list',
+      'update',
+      'assignWhatsappVariables',
+      'bulk',
+      'test',
+    ]);
+    api.list.and.returnValue(of(initialView));
+
+    settingsStore = {
+      settings: signal({ notifications: { sound_volume: 70, sound_muted: false } }),
+      setFlowsStale: jasmine.createSpy('setFlowsStale'),
+      beginFlowSave: jasmine.createSpy('beginFlowSave'),
+      endFlowSave: jasmine.createSpy('endFlowSave'),
+      syncPersistedSetting: jasmine.createSpy('syncPersistedSetting'),
+    };
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
+
+    TestBed.configureTestingModule({
+      imports: [NotificationFlowsComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: NotificationFlowsService, useValue: api },
+        { provide: GeneralSettingsStore, useValue: settingsStore },
+        {
+          provide: MenuFilterService,
+          useValue: { isKeyActiveForStore: (key: string) => activeKeys.has(key) },
+        },
+        {
+          provide: StoreSettingsFacade,
+          useValue: { notifications: signal({ sound_id: 'chime' }) },
+        },
+        { provide: ToastService, useValue: toast },
+        {
+          provide: NotificationSoundsCatalogService,
+          useValue: { getCatalog: () => of([{ id: 'chime', name: 'Campana', url: '/chime.mp3' }]) },
+        },
+        { provide: EmailTemplatesService, useValue: { list: () => of({ data: [] }) } },
+        { provide: WhatsappTemplatesService, useValue: { list: () => of([]) } },
+        { provide: StoreRolesService, useValue: { getRoles: () => of([]) } },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(NotificationFlowsComponent);
+    fixture.componentRef.setInput('audience', initialView.audience);
+    fixture.detectChanges();
+    return { fixture, component: fixture.componentInstance };
+  }
+
+  it('reverts from server and tracks in-flight saves when persist fails', () => {
+    const original = makeFlow({ key: 'new_order', enabled: true });
+    const serverAfterError = makeFlow({ key: 'new_order', enabled: true, sound: 'chime' });
+    const { component } = setup(makeView([original]));
+
+    const update$ = new Subject<NotificationFlow>();
+    const refresh$ = new Subject<NotificationFlowsView>();
+    api.update.and.returnValue(update$);
+    api.list.and.returnValue(refresh$);
+
+    component.setEnabled(original, false);
+    // Optimistic update shown at once; in-flight counter incremented.
+    expect(component.view()?.flows[0].enabled).toBe(false);
+    expect(component.isBusy(original)).toBe(true);
+    expect(settingsStore.beginFlowSave).toHaveBeenCalledTimes(1);
+    expect(settingsStore.endFlowSave).not.toHaveBeenCalled();
+
+    // Update fails: row stays busy and in-flight until the server re-read ends.
+    update$.error({ error: { message: 'Fallo al guardar' } });
+    expect(toast.error).toHaveBeenCalled();
+    expect(component.isBusy(original)).toBe(true);
+    expect(settingsStore.endFlowSave).not.toHaveBeenCalled();
+
+    refresh$.next(makeView([serverAfterError]));
+    refresh$.complete();
+
+    expect(component.view()?.flows[0]).toEqual(serverAfterError);
+    expect(component.isBusy(original)).toBe(false);
+    expect(settingsStore.endFlowSave).toHaveBeenCalledTimes(1);
+    expect(component.stale()).toBe(false);
+  });
+
+  it('marks stale and restores previous copy when both persist and refresh fail', () => {
+    const original = makeFlow({ key: 'new_order', enabled: true });
+    const { component } = setup(makeView([original]));
+
+    api.update.and.returnValue(throwError(() => new Error('boom')));
+    api.list.and.returnValue(throwError(() => new Error('offline')));
+
+    component.setEnabled(original, false);
+
+    expect(component.view()?.flows[0].enabled).toBe(true);
+    expect(component.stale()).toBe(true);
+    expect(settingsStore.beginFlowSave).toHaveBeenCalledTimes(1);
+    expect(settingsStore.endFlowSave).toHaveBeenCalledTimes(1);
+  });
+
+  it('askBulk scopes to active flows in the group and applyBulk holds the save counter until reload ends', () => {
+    const f1 = makeFlow({ key: 'new_order', module: 'sales', name: 'Nueva orden' });
+    const f2 = makeFlow({ key: 'order_cancelled', module: 'sales', name: 'Orden cancelada' });
+    const fInactive = makeFlow({
+      key: 'scheduled_reminder',
+      module: 'sales',
+      name: 'Recordatorio',
+      module_keys: ['scheduled_orders'],
+    });
+    const fOther = makeFlow({ key: 'low_stock', module: 'inventory', name: 'Stock bajo' });
+    const { component } = setup(makeView([f1, f2, fInactive, fOther]));
+
+    // Without filters, none of the active flows of «Ventas» are hidden.
+    component.setBulkAction('sales', 'disable');
+    const salesGroup = component.groups().find((g) => g.key === 'sales')!;
+    component.askBulk(salesGroup);
+
+    const pending = component.pendingBulk();
+    expect(pending).toBeTruthy();
+    expect(pending!.flow_keys).toEqual(['new_order', 'order_cancelled']);
+    expect(pending!.danger).toBe(true);
+    expect(pending!.message).toContain('a los 2 avisos de «Ventas».');
+    expect(pending!.message).not.toContain('también a los que no se ven');
+    expect(pending!.message).toContain('El aviso de un módulo no activo en la tienda no cambia.');
+
+    // With a search hiding one active flow of the group, the confirmation mentions hidden flows.
+    component.criteria.set({ search: 'cancelada' });
+    const filteredSales = component.groups().find((g) => g.key === 'sales')!;
+    component.askBulk(filteredSales);
+    expect(component.pendingBulk()!.message).toContain('también a los que no se ven por la búsqueda o los filtros');
+
+    // applyBulk sends only the group's active flow keys and keeps the in-flight counter until reload ends.
+    const bulk$ = new Subject<NotificationFlowsBulkResult>();
+    const reload$ = new Subject<NotificationFlowsView>();
+    api.bulk.and.returnValue(bulk$);
+    api.list.and.returnValue(reload$);
+
+    component.applyBulk(component.pendingBulk()!);
+    expect(api.bulk).toHaveBeenCalledWith(
+      'admin',
+      'sales',
+      { enabled: false },
+      ['new_order', 'order_cancelled'],
+    );
+    expect(component.busyGroup()).toBe('sales');
+    expect(settingsStore.beginFlowSave).toHaveBeenCalledTimes(1);
+    expect(settingsStore.endFlowSave).not.toHaveBeenCalled();
+
+    bulk$.next({ updated: ['new_order'], skipped: ['order_cancelled'] });
+    bulk$.complete();
+    expect(toast.success).toHaveBeenCalledWith('1 aviso actualizado; 1 sin cambio (candado o sin ese canal)');
+    expect(settingsStore.endFlowSave).not.toHaveBeenCalled();
+
+    reload$.next(makeView([{ ...f1, enabled: false }, f2, fInactive, fOther]));
+    reload$.complete();
+    expect(component.busyGroup()).toBeNull();
+    expect(settingsStore.endFlowSave).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps unsaved per-flow drafts when folding a row, collapsing all, or filtering out the row', () => {
+    const f1 = makeFlow({ key: 'new_order', module: 'sales', name: 'Nueva orden' });
+    const { component } = setup(makeView([f1]));
+
+    component.toggleGroup('sales');
+    component.toggleFlow(f1);
+    expect(component.isFlowOpen('new_order')).toBe(true);
+
+    const draft = {
+      recipients: { savedKey: 'new_order||', role_ids: [4], user_ids: [] },
+    };
+    component.setFlowDraft('new_order', draft);
+    expect(component.hasUnsavedDraft(f1)).toBe(true);
+
+    // Folding the row preserves the draft.
+    component.toggleFlow(f1);
+    expect(component.isFlowOpen('new_order')).toBe(false);
+    expect(component.flowDraft('new_order')).toEqual(draft);
+
+    // Collapsing all preserves the draft.
+    component.collapseAll();
+    expect(component.flowDraft('new_order')).toEqual(draft);
+
+    // Filtering out the row preserves the draft.
+    component.criteria.set({ search: 'termino-inexistente' });
+    expect(component.groups().length).toBe(0);
+    expect(component.flowDraft('new_order')).toEqual(draft);
+    expect(component.hasUnsavedDraft(f1)).toBe(true);
+  });
+});
