@@ -295,14 +295,16 @@ function setup() {
     sendEmailWithAttachments: jest.fn(sent),
   };
   const limiter = { acquire: jest.fn(async () => 'ok'), release: jest.fn(async () => undefined) };
+  const audit = { log: jest.fn(async () => undefined) };
 
   const service = new CrmEmailsService(
     prisma as never,
     s3 as never,
     emailService as never,
     limiter as never,
+    audit as never,
   );
-  return { service, prisma, s3, emailService, limiter, html, htmlWithoutPixel, messages, events };
+  return { service, prisma, s3, emailService, limiter, audit, html, htmlWithoutPixel, messages, events };
 }
 
 async function readSheet(buffer: Buffer): Promise<unknown[][]> {
@@ -396,6 +398,18 @@ describe('CrmEmailsService', () => {
       expect(await ids(service, { origin: 'campaign', status: 'read' })).toEqual([43]);
     });
 
+    it('r7 H17: menos de 3 letras no filtra; la dirección de la conversación solo cuenta sin to_address', async () => {
+      const { service, messages } = setup();
+      as('ownerA');
+      const all = await ids(service);
+      expect(await ids(service, { q: 'As' })).toEqual(all);
+      // A recorded email searches its own `to_address` (trigram index), not
+      // the conversation's address.
+      Object.assign(messages.find((m) => m.id === 2)!, { to_address: 'otra@correo.co' });
+      expect(await ids(service, { q: 'cliente101@' })).toEqual([43]);
+      expect(await ids(service, { q: 'otra@correo' })).toEqual([2]);
+    });
+
     it('las fechas son días de la tienda (America/Bogota), no de UTC', async () => {
       const { service } = setup();
       as('ownerA');
@@ -485,6 +499,37 @@ describe('CrmEmailsService', () => {
       expect(rows[2].slice(8, 10)).toEqual(['Rebotado', 'El buzón del cliente está lleno.']);
       expect(rows[2][6]).toBe('Aviso: Factura electrónica');
       expect(JSON.stringify(rows)).not.toContain('outbound-email/');
+    });
+
+    it('r7 H10: la exportación queda en la auditoría con los filtros y el número de filas, sin el texto buscado', async () => {
+      const { service, audit } = setup();
+      as('ownerA');
+      await service.exportReport({ status: 'failed_or_bounced', q: 'cliente100@correo.co' });
+      expect(audit.log).toHaveBeenCalledWith({
+        userId: OWNER_A,
+        storeId: STORE_A,
+        action: 'VIEW',
+        resource: 'crm_messages',
+        metadata: {
+          reason: 'crm_email.export',
+          filters: { status: 'failed_or_bounced', has_search: true },
+          rows: 2,
+        },
+      });
+      expect(JSON.stringify(audit.log.mock.calls)).not.toContain('cliente100@');
+    });
+
+    it('r7 H18: el Excel muestra y ordena por la hora de envío, como la pantalla y el filtro de fechas', async () => {
+      const { service, messages } = setup();
+      as('ownerA');
+      // Created on 12-01 but left the queue on 12-03: by `created_at` it would
+      // go after 40 (12-02) and show the 12-01 date.
+      Object.assign(messages.find((m) => m.id === 9)!, { sent_at: new Date('2026-12-03T15:00:00Z') });
+      const rows = await readSheet((await service.exportReport({ status: 'failed_or_bounced' })).buffer);
+      expect(rows.slice(1).map((row) => row[3])).toEqual(['Asunto 9', 'Asunto 40']);
+      expect((rows[1][0] as Date).toISOString().slice(0, 10)).toBe('2026-12-03');
+      // Without `sent_at` (never left) the file falls back to `created_at`: 12-01 23:30 in Bogotá.
+      expect((rows[2][0] as Date).toISOString().slice(0, 16)).toBe('2026-12-01T23:30');
     });
 
     it(`con más de ${MAX_EXPORT_ROWS} filas: CRM_EMAIL_EXPORT_TOO_LARGE y no lee filas`, async () => {
@@ -680,12 +725,13 @@ describe('CrmEmailsService', () => {
       expect(hasRemoteImages('<img src="https://vendix.com/api/other?x=1">', allowed)).toBe(true);
       expect(hasRemoteImages('<img src="https://vendix.com/api/public/email-assets/x.png">', allowed)).toBe(true);
 
-      const { prisma, s3, emailService, limiter } = setup();
+      const { prisma, s3, emailService, limiter, audit } = setup();
       const withConfig = new CrmEmailsService(
         prisma as never,
         s3 as never,
         emailService as never,
         limiter as never,
+        audit as never,
         config({ CRM_PUBLIC_API_URL: 'https://vendix.com/api' }) as never,
       );
       as('ownerA');
@@ -960,6 +1006,26 @@ describe('CrmEmailsService', () => {
       emailService.sendEmailWithAttachments.mockResolvedValueOnce({ success: false, error: 'boom' } as never);
       await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_FAILED'));
       expect(limiter.release).toHaveBeenCalledWith(STORE_A, OWNER_A, 1);
+    });
+
+    it('r7 H10: el reenvío queda en la auditoría con el asesor y la dirección enmascarada; un fallo no', async () => {
+      const { service, emailService, audit } = setup();
+      as('ownerA');
+      await service.resend(1);
+      expect(audit.log).toHaveBeenCalledTimes(1);
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: OWNER_A,
+          storeId: STORE_A,
+          resource: 'crm_messages',
+          resourceId: 1,
+          newValues: { resent_from_message_id: 1, to: expect.not.stringContaining('cliente100@') },
+          metadata: expect.objectContaining({ reason: 'crm_email.resend' }),
+        }),
+      );
+      emailService.sendEmailWithAttachments.mockResolvedValueOnce({ success: false, error: 'boom' } as never);
+      await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_FAILED'));
+      expect(audit.log).toHaveBeenCalledTimes(1);
     });
 
     it('adjunto que ya no está en S3: 409 sin enviar y devuelve el cupo de reenvío', async () => {

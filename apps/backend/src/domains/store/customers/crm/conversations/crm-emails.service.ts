@@ -7,6 +7,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { S3Service } from '../../../../../common/services/s3.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { EmailService } from '../../../../../email/email.service';
+import { AuditAction, AuditService } from '../../../../../common/audit/audit.service';
 import type {
   EmailAttachment,
   OutboundEmailBusinessRefType,
@@ -163,6 +164,9 @@ const STATUS_LABEL: Record<string, string> = {
   failed: 'Fallido',
 };
 
+/** Same minimum as the inbox search (`crm-conversations.service.ts`). */
+const EMAIL_SEARCH_MIN_LENGTH = 3;
+
 const EXPORT_COLUMNS: ReportColumn[] = [
   { key: 'created_at', header: 'Fecha', type: 'datetime', width: 18 },
   { key: 'to_address', header: 'Destinatario', type: 'text', width: 32 },
@@ -212,6 +216,7 @@ export class CrmEmailsService {
     private readonly s3: S3Service,
     private readonly email: EmailService,
     private readonly limiter: CrmEmailResendLimiter,
+    private readonly audit: AuditService,
     @Optional() private readonly config?: ConfigService,
   ) {}
 
@@ -302,6 +307,26 @@ export class CrmEmailsService {
       }),
       resolveStoreTimezone(this.prisma, viewer.store_id),
     ]);
+    // r7 H18: the file shows and sorts by the moment the date filter and the
+    // screen use (`sent_at`, or `created_at` while it has not left).
+    rows.sort(
+      (a, b) =>
+        emailShownAt(b).getTime() - emailShownAt(a).getTime() || b.id - a.id,
+    );
+    // r7 H10: a file with up to 10 000 customer addresses leaves the system.
+    // The search text is not stored (it may hold an address); `log` never throws.
+    const { q, ...filters } = query;
+    await this.audit.log({
+      userId: viewer.user_id,
+      storeId: viewer.store_id,
+      action: AuditAction.VIEW,
+      resource: 'crm_messages',
+      metadata: {
+        reason: 'crm_email.export',
+        filters: { ...filters, has_search: !!q?.trim() },
+        rows: rows.length,
+      },
+    });
     const buffer = await buildReportBuffer({
       sheets: [
         {
@@ -567,6 +592,16 @@ export class CrmEmailsService {
       await this.limiter.release(viewer.store_id, viewer.user_id, originalId);
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_FAILED);
     }
+    // r7 H10: who sent the copy again, and of which email (address masked).
+    await this.audit.log({
+      userId: viewer.user_id,
+      storeId: viewer.store_id,
+      action: AuditAction.CREATE,
+      resource: 'crm_messages',
+      resourceId: row.id,
+      newValues: { resent_from_message_id: originalId, to: maskEmail(to) },
+      metadata: { reason: 'crm_email.resend', conversation_id: row.conversation_id },
+    });
     return {
       resent: true,
       to_address: to,
@@ -600,13 +635,21 @@ export class CrmEmailsService {
       query,
     );
     if (created) and.push(emailDateWhere(created));
+    // r7 H17: like the inbox search (`crm-conversations.service.ts`), text
+    // shorter than 3 characters does not filter: the trigram indexes on
+    // `subject` and `to_address` (D113) cannot serve it. The address of the
+    // conversation is read only for rows without `to_address` (sent before the
+    // column existed, or CRM rows queued and never captured).
     const q = query.q?.trim();
-    if (q) {
+    if (q && q.length >= EMAIL_SEARCH_MIN_LENGTH) {
       and.push({
         OR: [
           { subject: { contains: q, mode: 'insensitive' } },
           { to_address: { contains: q, mode: 'insensitive' } },
-          { conversation: { contact_address: { contains: q, mode: 'insensitive' } } },
+          {
+            to_address: null,
+            conversation: { contact_address: { contains: q, mode: 'insensitive' } },
+          },
         ],
       });
     }
@@ -822,10 +865,15 @@ function toListItem(row: EmailListRow) {
   };
 }
 
+/** Moment every view shows for an email (same rule as `emailDateWhere`). */
+function emailShownAt(row: Pick<EmailListRow, 'sent_at' | 'created_at'>): Date {
+  return row.sent_at ?? row.created_at;
+}
+
 function toExportRow(row: EmailListRow): Record<string, unknown> {
   const item = toListItem(row);
   return {
-    created_at: item.created_at,
+    created_at: emailShownAt(row),
     to_address: item.to_address,
     customer: personName(item.customer),
     subject: item.subject ?? '',
