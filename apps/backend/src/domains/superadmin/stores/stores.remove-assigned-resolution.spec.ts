@@ -3,25 +3,29 @@ import { createPrismaMock } from '../../../testing/prisma-mock';
 
 /** F8 · mismo 409 en la consola de super admin. */
 describe('Superadmin StoresService.remove — resolución asignada (F8)', () => {
+  // Like the real GlobalPrismaService: `stores` has a getter, the models the
+  // deletion helpers clean up are only reachable through `withoutScope()`.
   const build = (assigned: number) => {
-    const prisma = createPrismaMock({
-      stores: ['findUnique', 'delete'],
+    const base = createPrismaMock({
       invoice_resolution_establishments: ['count', 'deleteMany'],
       template_versions: ['deleteMany'],
       print_templates: ['deleteMany'],
     });
-    prisma.stores.findUnique.mockResolvedValue({
+    const scoped = createPrismaMock({ stores: ['findUnique', 'delete'] });
+    const global = Object.assign(scoped, { withoutScope: () => base });
+    global.stores.findUnique.mockResolvedValue({
       id: 12,
       _count: { store_users: 0, products: 0, orders: 0 },
     });
-    prisma.invoice_resolution_establishments.count.mockResolvedValue(assigned);
-    prisma.stores.delete.mockResolvedValue({ id: 12 });
+    base.invoice_resolution_establishments.count.mockResolvedValue(assigned);
+    global.stores.delete.mockResolvedValue({ id: 12 });
     const service = new StoresService(
-      prisma as never,
+      global as never,
       {} as never,
       {} as never,
       { signUrl: jest.fn() } as never,
     );
+    const prisma = { ...base, stores: global.stores };
     return { service, prisma };
   };
 
