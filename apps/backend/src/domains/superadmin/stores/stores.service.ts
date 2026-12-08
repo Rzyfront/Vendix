@@ -1,5 +1,11 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  StoreSettingsUpdatedEvent,
+} from '../../../common/constants/store-settings-events';
 import {
   Injectable,
+  Optional,
   ConflictException,
 } from '@nestjs/common';
 import { prepareStoreDeletionResolutions } from '../../store/invoicing/utils/store-resolution-guard.util';
@@ -41,6 +47,8 @@ export class StoresService {
     private readonly subscriptionTrialService: SubscriptionTrialService,
     private readonly storeBootstrapHelper: StoreBootstrapHelper,
     private readonly s3Service: S3Service,
+    // QUI-1196 r4 H11: caches of the store settings (notice flows) drop their copy.
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async create(createStoreDto: CreateStoreDto) {
@@ -289,7 +297,7 @@ export class StoresService {
    * written.
    */
   async update(id: number, updateStoreDto: UpdateStoreDto) {
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       const existingStore = await tx.stores.findFirst({
         where: { id },
         select: {
@@ -549,6 +557,12 @@ export class StoresService {
 
       return this.normalizeStoreDetail(refreshed, tx);
     });
+    if (this.pickJsonbPayload(updateStoreDto)) {
+      this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+        store_id: id,
+      } satisfies StoreSettingsUpdatedEvent);
+    }
+    return updated;
   }
 
   async remove(id: number) {

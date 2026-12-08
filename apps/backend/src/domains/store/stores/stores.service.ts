@@ -1,5 +1,11 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  StoreSettingsUpdatedEvent,
+} from '../../../common/constants/store-settings-events';
 import {
   Injectable,
+  Optional,
   NotFoundException,
   ConflictException,
   BadRequestException,
@@ -35,6 +41,8 @@ export class StoresService {
     private s3Service: S3Service,
     private subscriptionTrialService: SubscriptionTrialService,
     private settingsService: SettingsService,
+    // QUI-1196 r4 H11: caches of the store settings (notice flows) drop their copy.
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async create(createStoreDto: CreateStoreDto) {
@@ -284,6 +292,7 @@ export class StoresService {
         update: { settings },
         create: { store_id: id, settings },
       });
+      this.emitSettingsUpdated(id);
     }
 
     const updated = await this.prisma.stores.update({
@@ -361,11 +370,19 @@ export class StoresService {
     settingsDto: UpdateStoreSettingsDto,
   ) {
     await this.findOne(storeId);
-    return this.prisma.store_settings.upsert({
+    const saved = await this.prisma.store_settings.upsert({
       where: { store_id: storeId },
       update: { settings: settingsDto.settings, updated_at: new Date() },
       create: { store_id: storeId, settings: settingsDto.settings },
     });
+    this.emitSettingsUpdated(storeId);
+    return saved;
+  }
+
+  private emitSettingsUpdated(store_id: number): void {
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+      store_id,
+    } satisfies StoreSettingsUpdatedEvent);
   }
 
   async getDashboardStats() {
