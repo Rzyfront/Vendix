@@ -25,6 +25,7 @@ import {
   markLegacyIssues,
   NESTED_EACH_MESSAGE,
   NESTED_IF_MESSAGE,
+  outOfScopeVariableMessage,
   strayCloseMessage,
   unclosedBlockMessage,
   UNTERMINATED_TAG_MESSAGE,
@@ -285,6 +286,7 @@ describe('Catálogo de correo y WhatsApp (misma fuente que su render)', () => {
     expect(catalog.groups.map((group) => group.label)).toEqual([
       'Cliente',
       'Orden',
+      'Pago',
       'Producto',
       'Reserva',
       'Estadía (hotel)',
@@ -316,6 +318,20 @@ describe('Catálogo de correo y WhatsApp (misma fuente que su render)', () => {
     expect(buildWhatsappVariableCatalog('order_event').scope).toBe('order_event');
   });
 
+  it('r4 H13 · el pago de la orden va en su grupo «Pago», con las mismas claves y solo donde se llena la orden', () => {
+    for (const catalog of [buildEmailVariableCatalog(), buildWhatsappVariableCatalog()]) {
+      const payment = catalog.groups.find((group) => group.key === 'payment')!;
+      expect(payment.label).toBe('Pago');
+      expect(payment.variables.map((variable) => variable.key)).toEqual(['order.payment_method', 'order.balance_due']);
+      expect(payment.variables.every((variable) => variable.requires_context === 'order')).toBe(true);
+      const order = catalog.groups.find((group) => group.key === 'order')!;
+      expect(order.variables.some((variable) => variable.key === 'order.payment_method')).toBe(false);
+    }
+    const groups = (catalog: TemplateVariableCatalog) => catalog.groups.map((group) => group.key);
+    expect(groups(buildWhatsappVariableCatalog('order_event'))).toContain('payment');
+    expect(groups(buildEmailVariableCatalog('campaign'))).not.toContain('payment');
+  });
+
   it('WhatsApp publica las mismas claves que su contrato compartido', () => {
     const keys = catalogKeys(buildWhatsappVariableCatalog());
     expect(keys.has('product.quantity')).toBe(true);
@@ -332,6 +348,17 @@ describe('Validación de correo y WhatsApp', () => {
         { field: 'body_text', text: null },
       ]),
     ).toEqual([]);
+  });
+
+  it('r4 H13 · con el uso conocido, una variable que ese uso no llena se marca (correo y WhatsApp)', () => {
+    const [email] = findInvalidEmailVariables([{ field: 'subject', text: 'Pedido {{order.number}} de {{customer.first_name}}' }], 'campaign');
+    expect(email).toEqual(expect.objectContaining({ key: 'order.number', message: outOfScopeVariableMessage('order.number') }));
+    expect(findInvalidEmailVariables([{ field: 'subject', text: '{{order.number}}' }])).toEqual([]);
+    expect(findInvalidEmailVariables([{ field: 'subject', text: '{{order.number}}' }], 'order_event')).toEqual([]);
+
+    const [wa] = findInvalidWhatsappBindings([{ field: 'body.1', token: 'order.number' }], 'campaign');
+    expect(wa.message).toBe(outOfScopeVariableMessage('order.number'));
+    expect(findInvalidWhatsappBindings([{ field: 'body.1', token: 'customer.first_name' }], 'campaign')).toEqual([]);
   });
 
   it('E-C1: una variable mal escrita se marca con su campo y posición (antes salía vacía)', () => {

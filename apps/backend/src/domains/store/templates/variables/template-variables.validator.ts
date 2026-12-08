@@ -15,7 +15,12 @@
 import { Logger } from '@nestjs/common';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { normalizeWaBindingToken } from '../../customers/crm/templates/whatsapp-templates';
-import { buildEmailVariableCatalog, buildWhatsappVariableCatalog, catalogKeys } from './message-variables.catalog';
+import {
+  buildEmailVariableCatalog,
+  buildWhatsappVariableCatalog,
+  catalogKeys,
+  type MessageVariableScope,
+} from './message-variables.catalog';
 import { PRINT_FORMAT_DATA_PREFIX } from './print-variables.catalog';
 import type {
   TemplateTextField,
@@ -290,9 +295,40 @@ export function findInvalidPrintDefinitionVariables(
 /** Same pattern as `renderEmailTemplateText` (`{{key}}` or `{{key|alternativo}}`). */
 const EMAIL_VARIABLE = /^\{\{\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\s*(?:\|[^{}]*)?\}\}/i;
 
-/** Invalid variables of email texts (subject, HTML, plain text). */
-export function findInvalidEmailVariables(fields: TemplateTextField[]): TemplateVariableIssue[] {
+/**
+ * r4 H13 · A variable of the catalog that the use does not fill (an `order.*`
+ * in a booking reminder) would always send its fallback text.
+ */
+export function outOfScopeVariableMessage(key: string): string {
+  return `La variable «${key}» no se llena en este uso: al enviarse saldría su texto alternativo. Usa una variable de los grupos del panel.`;
+}
+
+/**
+ * Problem of a message variable, or '': unknown to the channel, or outside the
+ * use (`scope`). `shown` is how the person wrote it (WhatsApp's legacy form).
+ */
+function messageKeyProblem(
+  channel: 'email' | 'whatsapp',
+  key: string,
+  keys: Set<string>,
+  scoped: Set<string> | null,
+  shown = key,
+): string {
+  if (!keys.has(key)) return unknownVariableMessage(channel, shown);
+  if (scoped && !scoped.has(key)) return outOfScopeVariableMessage(shown);
+  return '';
+}
+
+/**
+ * Invalid variables of email texts (subject, HTML, plain text). With the use
+ * (`scope`) known, a variable that use never fills is reported too (r4 H13).
+ */
+export function findInvalidEmailVariables(
+  fields: TemplateTextField[],
+  scope?: MessageVariableScope,
+): TemplateVariableIssue[] {
   const keys = catalogKeys(buildEmailVariableCatalog());
+  const scoped = scope ? catalogKeys(buildEmailVariableCatalog(scope)) : null;
   const issues: TemplateVariableIssue[] = [];
   for (const { field, text } of fields) {
     if (!text) continue;
@@ -309,7 +345,8 @@ export function findInvalidEmailVariables(fields: TemplateTextField[]): Template
         continue;
       }
       const key = match[1].toLowerCase();
-      if (!keys.has(key)) issues.push(issue(field, text, from, key, unknownVariableMessage('email', key)));
+      const problem = messageKeyProblem('email', key, keys, scoped);
+      if (problem) issues.push(issue(field, text, from, key, problem));
       from = text.indexOf('{{', from + match[0].length);
     }
   }
@@ -320,18 +357,21 @@ export function findInvalidEmailVariables(fields: TemplateTextField[]): Template
  * Business data bound to WhatsApp parameters that is not in the catalog.
  * `''` (fixed text) and the legacy `{first_name}` style stay valid.
  */
-export function findInvalidWhatsappBindings(tokens: { field: string; token: string }[]): TemplateVariableIssue[] {
+export function findInvalidWhatsappBindings(
+  tokens: { field: string; token: string }[],
+  scope?: MessageVariableScope,
+): TemplateVariableIssue[] {
   const keys = catalogKeys(buildWhatsappVariableCatalog());
+  const scoped = scope ? catalogKeys(buildWhatsappVariableCatalog(scope)) : null;
   return tokens
-    .filter(({ token }) => token !== '' && !keys.has(normalizeWaBindingToken(token)))
+    .filter(({ token }) => token !== '')
     .map(({ field, token }) => ({
-      key: token,
       field,
-      index: 0,
-      line: 1,
-      column: 1,
-      message: unknownVariableMessage('whatsapp', token),
-    }));
+      token,
+      problem: messageKeyProblem('whatsapp', normalizeWaBindingToken(token), keys, scoped, token),
+    }))
+    .filter(({ problem }) => problem !== '')
+    .map(({ field, token, problem }) => ({ key: token, field, index: 0, line: 1, column: 1, message: problem }));
 }
 
 /**

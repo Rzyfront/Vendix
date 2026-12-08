@@ -43,7 +43,7 @@ describe('TemplateSampleDataService (QUI-1199 D93)', () => {
     const { service, tokens } = build();
     tokens.resolve.mockResolvedValue({
       customer: { first_name: 'Laura', email: '' },
-      order: { number: 'ORD-77', items_summary: '1 × Taza' },
+      order: { number: 'ORD-77', items_summary: '1 × Taza', payment_method: 'Efectivo' },
       store: { name: 'Mi tienda' },
     });
 
@@ -55,6 +55,8 @@ describe('TemplateSampleDataService (QUI-1199 D93)', () => {
       'customer.first_name': 'Laura',
       'order.number': 'ORD-77',
       'order.items_summary': '1 × Taza',
+      // r4 H13: listed under «Pago», still read from the order.
+      'order.payment_method': 'Efectivo',
       'store.name': 'Mi tienda',
       // Empty real value: the example stays.
       'customer.email': 'maria@correo.com',

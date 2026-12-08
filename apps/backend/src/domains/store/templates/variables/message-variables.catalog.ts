@@ -80,17 +80,41 @@ function groupsFor(scope: MessageVariableScope | undefined): Set<WaTemplateToken
   return new Set(scope ? WA_TEMPLATE_SCOPE_GROUPS[scope] : GROUP_ORDER);
 }
 
+/**
+ * r4 H13 · Point 9 groups variables by store, customer, order, products,
+ * payment and invoice. The payment data an order send carries (`order.*`, the
+ * same keys the resolver fills) is listed in its own «Pago» group, right
+ * after the order; it is filled exactly when the order group is. Messages
+ * carry no invoice data (`TemplateTokenResolver` has no invoice record), so
+ * there is no «Factura» group to offer here.
+ */
+const PAYMENT_KEYS: ReadonlySet<string> = new Set(['order.payment_method', 'order.balance_due']);
+
+type DisplayGroup = WaTemplateTokenGroup | 'payment';
+
+const DISPLAY_ORDER: DisplayGroup[] = GROUP_ORDER.flatMap((group): DisplayGroup[] =>
+  group === 'order' ? ['order', 'payment'] : [group],
+);
+
+const DISPLAY_LABEL: Record<DisplayGroup, string> = { ...WA_TEMPLATE_TOKEN_GROUP_LABEL, payment: 'Pago' };
+
+function displayGroupOf(variable: { key: string; group: WaTemplateTokenGroup }): DisplayGroup {
+  return PAYMENT_KEYS.has(variable.key) ? 'payment' : variable.group;
+}
+
 function toGroups(
   variables: (TemplateVariable & { group: WaTemplateTokenGroup })[],
   allowed: Set<WaTemplateTokenGroup>,
 ): TemplateVariableGroup[] {
-  return GROUP_ORDER.filter((group) => allowed.has(group))
-    .map((group) => ({
-      key: group as TemplateVariableGroupKey,
-      label: WA_TEMPLATE_TOKEN_GROUP_LABEL[group],
-      variables: variables.filter((variable) => variable.group === group),
-    }))
-    .filter((group) => group.variables.length > 0);
+  // A use is filtered by the data it fills (source group), then shown by display group.
+  const filled = variables.filter((variable) => allowed.has(variable.group));
+  return DISPLAY_ORDER.map((group) => ({
+    key: group as TemplateVariableGroupKey,
+    label: DISPLAY_LABEL[group],
+    variables: filled
+      .filter((variable) => displayGroupOf(variable) === group)
+      .map((variable) => ({ ...variable, group: group as TemplateVariableGroupKey })),
+  })).filter((group) => group.variables.length > 0);
 }
 
 /** Email catalog, optionally narrowed to the groups a use fills. */

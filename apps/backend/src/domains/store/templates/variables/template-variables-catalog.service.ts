@@ -68,10 +68,11 @@ export class TemplateVariablesCatalogService {
           ...texts.flatMap(({ field, text }) => findInvalidPrintVariables(catalog, field, text)),
         ];
       }
+      // r4 H13 · with the use known, a variable it never fills is reported too.
       case 'email':
-        return findInvalidEmailVariables(texts);
+        return findInvalidEmailVariables(texts, dto.scope as MessageVariableScope | undefined);
       case 'whatsapp':
-        return findInvalidWhatsappBindings(content.bindings ?? []);
+        return findInvalidWhatsappBindings(content.bindings ?? [], dto.scope as MessageVariableScope | undefined);
     }
   }
 }

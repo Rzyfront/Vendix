@@ -60,8 +60,11 @@ export class TemplateSampleDataService {
     const values: Record<string, string> = {};
     for (const group of catalog.groups) {
       for (const variable of group.variables) {
-        const field = variable.key.slice(group.key.length + 1);
-        const value = (real[group.key] as Record<string, unknown> | undefined)?.[field];
+        // The data root is the key's own (`order.payment_method` is listed under «Pago»).
+        const dot = variable.key.indexOf('.');
+        const value = (real[variable.key.slice(0, dot)] as Record<string, unknown> | undefined)?.[
+          variable.key.slice(dot + 1)
+        ];
         values[variable.key] = value !== undefined && value !== null && String(value) !== '' ? String(value) : variable.sample;
       }
     }
