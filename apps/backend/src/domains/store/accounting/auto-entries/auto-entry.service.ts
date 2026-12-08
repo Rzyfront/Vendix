@@ -7290,12 +7290,23 @@ export class AutoEntryService {
     session_id?: number | null;
     customer?: AutoEntryThirdParty;
     user_id?: number;
+    /** Bank account the transfer refund leaves from (the one the deposit came in through); same fallback as the receipt. */
+    bank_account_id?: number | null;
   }) {
     const cash_bank_key =
       data.payment_method_type === 'cash'
         ? 'service_deposit.refund_cash'
         : 'service_deposit.refund_bank';
     const where = this.serviceDepositTarget(data);
+    const bank_code = data.bank_account_id
+      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id)
+      : null;
+    if (data.bank_account_id && !bank_code) {
+      this.logger.warn(
+        `Cuenta bancaria #${data.bank_account_id} sin cuenta PUC contabilizable asociada; ` +
+          `la devolución del anticipo #${data.deposit_id} se asienta por el medio de pago.`,
+      );
+    }
 
     const lines = await Promise.all([
       this.resolveAccountLine(
@@ -7307,15 +7318,23 @@ export class AutoEntryService {
         data.store_id,
         data.customer,
       ),
-      this.resolveAccountLine(
-        data.organization_id,
-        cash_bank_key,
-        `Devolución de anticipo ${where}`,
-        0,
-        data.amount,
-        data.store_id,
-        data.customer,
-      ),
+      bank_code
+        ? Promise.resolve<AutoEntryLine>({
+            account_code: bank_code,
+            description: `Devolución de anticipo ${where}`,
+            debit_amount: 0,
+            credit_amount: data.amount,
+            ...(data.customer && { third_party: data.customer }),
+          })
+        : this.resolveAccountLine(
+            data.organization_id,
+            cash_bank_key,
+            `Devolución de anticipo ${where}`,
+            0,
+            data.amount,
+            data.store_id,
+            data.customer,
+          ),
     ]);
 
     return this.createAutoEntry({

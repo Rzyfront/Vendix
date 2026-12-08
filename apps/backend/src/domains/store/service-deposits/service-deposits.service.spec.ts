@@ -470,6 +470,26 @@ describe('ServiceDepositsService', () => {
       expect((await service.balanceOf({ bookingId: 70 })).balance).toBe(250000);
     });
 
+    it('P2-1: a transfer refund stores the bank of the newest transfer deposit on the row and in the event', async () => {
+      const { service, tx, rows, bankAccounts } = build();
+      for (const id of [8, 9]) bankAccounts.push({ id, status: 'active', organization_id: 1, store_id: null, available_in_all_stores: true, store_assignments: [] });
+      await receive(service, tx, { method: 'bank_transfer', store_payment_method_id: 6, bank_account_id: 8, amount: 200000, request_id: 'dep-a' });
+      await receive(service, tx, { method: 'bank_transfer', store_payment_method_id: 6, bank_account_id: 9, amount: 200000, request_id: 'dep-b' });
+
+      const result = await service.refundInTx(tx, { store_id: 3, customer_id: 9, booking_id: 70, amount: 100000, method: 'bank_transfer', request_id: 'ref-b', user_id: 42 });
+
+      expect(rows.find((r) => r.kind === 'refunded')).toMatchObject({ bank_account_id: 9 });
+      expect(result.event).toMatchObject({ bank_account_id: 9, payment_method_type: 'bank_transfer' });
+    });
+
+    it('P2-1: a cash refund carries no bank account', async () => {
+      const { service, tx, rows } = build();
+      await receive(service, tx);
+      const result = await service.refundInTx(tx, { store_id: 3, customer_id: 9, booking_id: 70, amount: 100000, method: 'cash', request_id: 'ref-c', user_id: 42 });
+      expect(rows.find((r) => r.kind === 'refunded')?.bank_account_id ?? null).toBeNull();
+      expect(result.event).not.toHaveProperty('bank_account_id');
+    });
+
     it('S14: a transfer refund goes out through the user cash flow with the opt-in', async () => {
       const { service, tx, movements } = build();
       await receive(service, tx);

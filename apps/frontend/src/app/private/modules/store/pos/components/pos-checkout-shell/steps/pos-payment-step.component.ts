@@ -67,6 +67,7 @@ import {
   STATION_DEPOSIT_CUSTOMER_MESSAGE,
   STATION_QUOTE_RETRY_MESSAGE,
   consumableDepositLines,
+  consumableDepositOffCounterBlocker,
   rentalMinimumBlocker,
   rentalMinimumTotal,
   salePaidNow,
@@ -1124,6 +1125,11 @@ export class PosPaymentStepComponent implements OnInit {
     // Business-hours / cash-register gates are intentionally skipped — the
     // legacy shipping flow (confirmShipping) never enforced them.
     if (!this.autoExecute()) {
+      const blocker = consumableDepositOffCounterBlocker(this.cartState(), this.formatMoney);
+      if (blocker) {
+        this.toastService.error(blocker);
+        return;
+      }
       this.paymentReady.emit(submit);
       return;
     }

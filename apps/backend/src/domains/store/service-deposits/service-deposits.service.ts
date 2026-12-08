@@ -31,10 +31,9 @@ import {
 type Tx = Prisma.TransactionClient;
 
 import { isDepositAdvancePayment } from './deposit-advance-payment.util';
+import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
 export { isDepositAdvancePayment };
 
-/** `orderLineCartItemId` of order-line-bookings (cannot be imported here: import cycle). */
-const ORDER_LINE_BOOKING_ANCHOR = /^cart-\d+$/;
 /** Orders that can still hold the deposit as a payment of the account (open, not billed nor cancelled). */
 const ACCOUNT_ORDER_STATES: string[] = ['draft', 'created', 'pending_payment', 'processing'];
 
@@ -140,6 +139,8 @@ export interface RefundDepositInput extends MoveDepositInput {
   /** How the money leaves: cash, bank_transfer, card... */
   method: string;
   store_payment_method_id?: number | null;
+  /** Transfer refunds: bank the money leaves from. Default: the account of the newest transfer deposit of the target. */
+  bank_account_id?: number | null;
 }
 
 export interface DepositBalance {
@@ -645,6 +646,7 @@ export class ServiceDepositsService {
     this.assertTarget(input);
     const held = await this.balanceOfIn(tx, input.store_id, input);
     const cents = this.movableCents(input, held);
+    const refund_bank_account_id = await this.refundBankAccountInTx(tx, input);
     if (await this.hasOnOrderRows(tx, input.store_id, input)) {
       // The money leaves the account it was paying: only the part still on an order is taken off it.
       await this.freeOnOrderCentsInTx(tx, input.store_id, input, cents, toCents(held.balance));
@@ -660,6 +662,7 @@ export class ServiceDepositsService {
           amount,
           method: input.method,
           store_payment_method_id: input.store_payment_method_id ?? null,
+          bank_account_id: refund_bank_account_id,
           request_id: input.request_id,
           created_by_user_id: input.user_id,
           on_order: true,
@@ -677,7 +680,7 @@ export class ServiceDepositsService {
         created: true,
         deposit,
         amount,
-        event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id),
+        event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id, refund_bank_account_id),
       };
     }
     const wallet = await tx.wallets.findFirst({
@@ -708,6 +711,7 @@ export class ServiceDepositsService {
         method: input.method,
         store_payment_method_id: input.store_payment_method_id ?? null,
         wallet_transaction_id: debit.transaction.id,
+        bank_account_id: refund_bank_account_id,
         request_id: input.request_id,
         created_by_user_id: input.user_id,
       },
@@ -724,7 +728,7 @@ export class ServiceDepositsService {
       created: true,
       deposit,
       amount,
-      event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id),
+      event: this.eventOf(input.store_id, deposit.id, amount, input.method, input.customer_id, input, input.user_id, refund_bank_account_id),
     };
   }
 
@@ -875,7 +879,7 @@ export class ServiceDepositsService {
     } else if (target.booking_id != null) {
       const booking = await tx.bookings.findFirst({ where: { id: target.booking_id, store_id }, select: { order_id: true, cart_item_id: true } });
       order_id = booking?.order_id ?? null;
-      onSaleLine = ORDER_LINE_BOOKING_ANCHOR.test(booking?.cart_item_id ?? '');
+      onSaleLine = isOrderLineCartItemId(booking?.cart_item_id);
     }
     if (order_id == null) return null;
     // A booking scheduled on a sale line (`cart-<line>`: POS sale or order editor, with or without a cash register)
@@ -1274,6 +1278,24 @@ export class ServiceDepositsService {
       select: { kind: true, status: true, amount: true },
     });
     return toBalance(depositBalance(rows as ServiceDepositRow[]));
+  }
+
+  /**
+   * Transfer refunds leave from the bank the money came in through: the caller's account, else the account of the
+   * newest completed transfer deposit of the target (refunds consume the newest deposits). Null when none.
+   */
+  private async refundBankAccountInTx(
+    tx: Tx,
+    input: { store_id: number; method: string; bank_account_id?: number | null; booking_id?: number | null; session_id?: number | null },
+  ): Promise<number | null> {
+    if (input.method !== 'bank_transfer') return null;
+    if (input.bank_account_id != null) return input.bank_account_id;
+    const rows = await tx.service_deposits.findMany({
+      where: this.targetWhere(input.store_id, input, { kind: 'received', status: 'completed', method: 'bank_transfer' }),
+      select: { id: true, bank_account_id: true },
+    });
+    const newest = rows.filter((row) => row.bank_account_id != null).sort((a, b) => b.id - a.id)[0];
+    return newest?.bank_account_id ?? null;
   }
 
   private targetWhere(

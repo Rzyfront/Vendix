@@ -181,6 +181,29 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     expect(charge).toHaveBeenCalledTimes(1);
   });
 
+  describe('delivery (deferred execution) with a consumable deposit (S2.5, L5)', () => {
+    it('blocks with a clear message and emits nothing', () => {
+      const { step, charge, toastService } = makeStep([freeLine]);
+      step.autoExecute = () => false;
+      step.paymentReady = { emit: jasmine.createSpy('paymentReady') };
+      step.onCollectorSubmit(cash);
+      expect(toastService.error).toHaveBeenCalledWith(jasmine.stringContaining('venta de mostrador'));
+      expect(toastService.error).toHaveBeenCalledWith(jasmine.stringContaining('$20000'));
+      expect(step.paymentReady.emit).not.toHaveBeenCalled();
+      expect(charge).not.toHaveBeenCalled();
+    });
+
+    it('without station lines it emits the payment as before', () => {
+      const plain = { id: 'p', product: { id: '1', name: 'X' }, quantity: 1 };
+      const { step, toastService } = makeStep([plain]);
+      step.autoExecute = () => false;
+      step.paymentReady = { emit: jasmine.createSpy('paymentReady') };
+      step.onCollectorSubmit(cash);
+      expect(step.paymentReady.emit).toHaveBeenCalledTimes(1);
+      expect(toastService.error).not.toHaveBeenCalled();
+    });
+  });
+
   describe('deposit rejected by the backend (P2-1)', () => {
     const rejection = (code: string, details?: object) =>
       throwError(() => ({ status: 400, error: { error_code: code, message: 'msg backend', ...(details ? { details } : {}) } }));

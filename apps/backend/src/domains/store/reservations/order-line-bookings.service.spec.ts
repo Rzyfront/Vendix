@@ -398,6 +398,14 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
         await service.announceDeposits([{ deposit_id: 1 } as any, { deposit_id: 2 } as any]);
         expect(serviceDeposits.announceReceived).toHaveBeenCalledTimes(2);
       });
+
+      it('P3-1: sin ServiceDepositsService resoluble registra un error con los ids y no lanza', async () => {
+        const { service } = build();
+        (service as any).moduleRef = { get: jest.fn(() => null) };
+        const error = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+        await expect(service.announceDeposits([{ deposit_id: 1 } as any, { deposit_id: 2 } as any])).resolves.toBeUndefined();
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('#1, #2'));
+      });
     });
 
     it('regresión: una estación sin anticipo agenda como siempre, aun sin pago, y sin cotización congelada', async () => {

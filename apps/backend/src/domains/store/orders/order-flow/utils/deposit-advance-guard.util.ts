@@ -1,4 +1,5 @@
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { isDepositAdvancePayment } from '../../../service-deposits/deposit-advance-payment.util';
 import type { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 
 /**
@@ -27,7 +28,7 @@ export async function assertNoLiveDepositAdvance(
         select: { id: true, transaction_id: true },
       });
   const ids = advances
-    .filter((payment) => /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(payment.transaction_id ?? ''))
+    .filter((payment) => isDepositAdvancePayment(payment.transaction_id))
     .map((payment) => payment.id);
   if (ids.length === 0) return;
   if (options.includeRecognized) {
@@ -41,4 +42,23 @@ export async function assertNoLiveDepositAdvance(
   const live = ids.filter((id) => !done.has(id));
   if (live.length === 0) return;
   throw new VendixHttpException(ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001, message, { payment_ids: live });
+}
+
+/**
+ * Read-side twin of the refund guard: true when the order holds a LIVE (not yet recognized) deposit advance, i.e.
+ * when `assertNoLiveDepositAdvance` would block a refund. Feeds `canRefund` so Órdenes never offers a refund that
+ * the refund preview/creation then rejects.
+ */
+export async function hasLiveDepositAdvance(
+  prisma: Pick<StorePrismaService, 'payments' | 'service_deposits'>,
+  orderId: number,
+  knownPayments?: ReadonlyArray<{ id: number; state?: string | null; transaction_id?: string | null }>,
+): Promise<boolean> {
+  try {
+    await assertNoLiveDepositAdvance(prisma, orderId, '', knownPayments);
+    return false;
+  } catch (error) {
+    if (error instanceof VendixHttpException) return true;
+    throw error;
+  }
 }

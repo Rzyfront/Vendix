@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { orderLineCartItemId } from './order-line-cart-item.util';
 import { ModuleRef } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
@@ -154,10 +155,7 @@ const BOOKABLE_PRODUCT_SELECT = {
   service_arrival_time: true,
 } as const;
 
-/** Stable link between a booking and the order line it was scheduled on (read by the POS). */
-export function orderLineCartItemId(orderItemId: number): string {
-  return `cart-${orderItemId}`;
-}
+export { orderLineCartItemId };
 
 /**
  * QUI-1089 — creates the bookings of an order's service lines INSIDE the
@@ -732,7 +730,14 @@ export class OrderLineBookingsService {
     if (events.length === 0) return;
     const { ServiceDepositsService } = await import('../service-deposits/service-deposits.service');
     const deposits = this.moduleRef?.get(ServiceDepositsService, { strict: false });
-    for (const event of events) deposits?.announceReceived(event);
+    if (!deposits) {
+      // The sale already committed: never throw, but the 2805 entry of these deposits would be lost silently.
+      this.logger.error(
+        `ServiceDepositsService no disponible: no se contabilizaron los anticipos #${events.map((e) => e.deposit_id).join(', #')}`,
+      );
+      return;
+    }
+    for (const event of events) deposits.announceReceived(event);
   }
 
   /**

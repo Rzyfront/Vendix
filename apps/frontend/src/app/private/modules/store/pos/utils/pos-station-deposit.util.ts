@@ -92,6 +92,20 @@ export function consumableDepositLines(
   });
 }
 
+/**
+ * Delivery sales and drafts cannot collect the consumable deposit (backend STATION_BOOKING_023
+ * after submit): message naming the first deposit, or null when no line needs it (S2.5).
+ */
+export function consumableDepositOffCounterBlocker(
+  cart: CartState | null | undefined,
+  format: MoneyFormatter = defaultFormat,
+): string | null {
+  if (!cart || cart.linkedOrderId != null) return null;
+  const [first] = consumableDepositLines(cart);
+  if (!first) return null;
+  return `El anticipo de la estación (${format(first.minimum)}) se cobra en una venta de mostrador: agenda la estación desde una venta en el POS o desde Reservas.`;
+}
+
 /** Sum of the minimums that the sale payment itself must settle now (priced services). */
 export function rentalMinimumTotal(cart: CartState | null | undefined): number {
   const total = (cart?.items ?? []).reduce((sum, item) => {

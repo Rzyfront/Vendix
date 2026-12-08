@@ -1,6 +1,7 @@
 import type { CartItem, CartState } from '../models/cart.model';
 import {
   consumableDepositLines,
+  consumableDepositOffCounterBlocker,
   rentalMinimumBlocker,
   rentalMinimumTotal,
   salePaidNow,
@@ -85,5 +86,21 @@ describe('pos-station-deposit.util (QUI-1193)', () => {
     expect(merged.items[0].booking?.deposit).toEqual(deposit);
     expect(merged.items[1].booking?.deposit).toBeUndefined();
     expect(withStationDeposits(cart, new Map())).toBe(cart);
+  });
+});
+
+describe('consumableDepositOffCounterBlocker (S2.5, L5)', () => {
+  const consumable = line('a', stationBooking({ station_charge: { mode: 'consumable', min_amount: 20000 } }));
+  const rental = line('b', stationBooking({ station_charge: { mode: 'rental', min_amount: 15000 } }));
+
+  it('names the deposit and where to schedule the station', () => {
+    expect(consumableDepositOffCounterBlocker(cartOf(consumable), money)).toContain('$20.000');
+    expect(consumableDepositOffCounterBlocker(cartOf(consumable), money)).toContain('venta de mostrador');
+  });
+
+  it('is null for rental lines, plain carts and orders already linked', () => {
+    expect(consumableDepositOffCounterBlocker(cartOf(rental), money)).toBeNull();
+    expect(consumableDepositOffCounterBlocker(cartOf(line('c', undefined)), money)).toBeNull();
+    expect(consumableDepositOffCounterBlocker({ ...cartOf(consumable), linkedOrderId: 5 } as CartState, money)).toBeNull();
   });
 });

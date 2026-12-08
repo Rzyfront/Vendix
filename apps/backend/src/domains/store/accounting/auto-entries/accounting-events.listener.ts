@@ -1650,6 +1650,7 @@ export class AccountingEventsListener {
     booking_id?: number | null;
     session_id?: number | null;
     user_id?: number | null;
+    bank_account_id?: number | null;
   }) {
     try {
       if (!(await this.isFlowEnabled(event.store_id, 'payments', event.organization_id))) return;
@@ -1665,6 +1666,7 @@ export class AccountingEventsListener {
         session_id: event.session_id ?? null,
         customer: event.customer_id ? { id: Number(event.customer_id), type: 'customer' } : undefined,
         user_id: event.user_id ?? undefined,
+        bank_account_id: event.bank_account_id ?? null,
       });
       this.logger.log(`Auto-entry created for service_deposit.refunded - deposit ${event.deposit_id}`);
     } catch (error) {

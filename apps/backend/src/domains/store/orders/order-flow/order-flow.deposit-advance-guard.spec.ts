@@ -1,5 +1,5 @@
 import { OrderFlowService } from './order-flow.service';
-import { assertNoLiveDepositAdvance } from './utils/deposit-advance-guard.util';
+import { assertNoLiveDepositAdvance, hasLiveDepositAdvance } from './utils/deposit-advance-guard.util';
 
 /**
  * Paquete estaciones (P2-1): an order that still carries the consumable deposit of a booking or an attention
@@ -65,5 +65,19 @@ describe('OrderFlowService — assertNoLiveDepositAdvance', () => {
         { id: 2, state: 'cancelled', transaction_id: 'RSV-7-ADVANCE-1' },
       ])).resolves.toBeUndefined();
     });
+  });
+});
+
+describe('hasLiveDepositAdvance (feeds canRefund)', () => {
+  const prismaOf = (applied: number[]): any => ({
+    payments: { findMany: jest.fn() },
+    service_deposits: { findMany: jest.fn(async () => applied.map((payment_id) => ({ payment_id }))) },
+  });
+
+  it('P3-3: true for a succeeded advance without applied row, false once recognized or without advances', async () => {
+    const live = [{ id: 31, state: 'succeeded', transaction_id: 'RSV-77-ADVANCE-1' }];
+    expect(await hasLiveDepositAdvance(prismaOf([]), 900, live)).toBe(true);
+    expect(await hasLiveDepositAdvance(prismaOf([31]), 900, live)).toBe(false);
+    expect(await hasLiveDepositAdvance(prismaOf([]), 900, [{ id: 40, state: 'succeeded', transaction_id: 'POS-1' }])).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
-import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf } from './utils/deposit-advance-guard.util';
+import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance } from './utils/deposit-advance-guard.util';
 import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
@@ -5059,6 +5059,11 @@ export class OrderFlowService {
       hasPendingKitchen,
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
+      // Only the refund predicate reads it: resolved for the refundable states alone.
+      hasLiveDepositAdvance:
+        state === 'delivered' || state === 'finished'
+          ? await hasLiveDepositAdvance(this.prisma, orderId, order.payments ?? [])
+          : undefined,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 
