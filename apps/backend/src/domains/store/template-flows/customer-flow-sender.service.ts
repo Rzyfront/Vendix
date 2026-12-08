@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
   customerFlowTemplateScope,
@@ -8,12 +9,19 @@ import {
   NotificationFlowPolicyService,
   type EffectiveNotificationFlow,
 } from '../notifications/flows/notification-flow-policy.service';
-import type { NotificationFlowAttentionReason } from '../notifications/flows/notification-flow-attention.events';
+import {
+  NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  type NotificationFlowAttentionReason,
+  type NotificationFlowWhatsappDegradedEvent,
+} from '../notifications/flows/notification-flow-attention.events';
 import type {
   NotificationFlowDefinition,
   NotificationFlowTemplateBinding,
 } from '../notifications/flows/notification-flow.types';
-import { connectedWhatsappChannelWhere } from '../notifications/flows/notification-flow-whatsapp';
+import {
+  connectedWhatsappChannelWhere,
+  waFlowProblem,
+} from '../notifications/flows/notification-flow-whatsapp';
 import { TemplateDispatchService } from './template-dispatch.service';
 import type {
   TemplateContextRefs,
@@ -68,9 +76,11 @@ export interface CustomerFlowSendResult {
  *    template that leaves out a `required_variables` token of the flow (the
  *    access link, the PQR response) is never sent: the default email goes.
  * 3. WhatsApp: the enabled WhatsApp template of the flow, only with the
- *    channel connected and the template approved. If either fails the
- *    message is skipped, the flow goes to «Requiere atención» and the email
- *    is not touched (S1.9).
+ *    channel connected and the template approved; skipped otherwise, and
+ *    the email is not touched (S1.9). A flow the store turned on from the
+ *    screen also needs every variable filled with its data: if someone
+ *    emptied one elsewhere, the message is skipped and the flow goes to
+ *    «Requiere atención» (r3 H3) instead of sending Meta's example text.
  *
  * Templates keep living where they were (`order_event`, `automatic_email`)
  * or under `notification_flow:<key>`. Never throws: a business flow must not
@@ -84,6 +94,7 @@ export class CustomerFlowSenderService {
     private readonly policy: NotificationFlowPolicyService,
     private readonly dispatch: TemplateDispatchService,
     private readonly prisma: GlobalPrismaService,
+    private readonly events: EventEmitter2,
   ) {}
 
   async send(request: CustomerFlowSendRequest): Promise<CustomerFlowSendResult> {
@@ -125,9 +136,9 @@ export class CustomerFlowSenderService {
     }
     const whatsapp = effective.enabled
       ? effective.whatsapp_enabled
-      : await this.manualWhatsappAllowed(request.storeId, flow, effective);
+      : this.manualWhatsappAllowed(flow, effective);
     if (binding && whatsapp) {
-      result.whatsapp = await this.sendWhatsapp(templated, binding);
+      result.whatsapp = await this.sendWhatsapp(templated, binding, flow, effective);
     }
     return result;
   }
@@ -135,26 +146,14 @@ export class CustomerFlowSenderService {
   /**
    * A manual send of a flow the store switched off (the automatic reminder
    * setting) keeps the WhatsApp its assignment sent before the flows, unless
-   * the store switched the flow WhatsApp off or it needs attention.
+   * the store switched the flow WhatsApp off or it needs attention. Read
+   * from the gate snapshot, no extra query (r3 H15).
    */
-  private async manualWhatsappAllowed(
-    store_id: number,
+  private manualWhatsappAllowed(
     flow: NotificationFlowDefinition,
     effective: EffectiveNotificationFlow,
-  ): Promise<boolean> {
-    if (!flow.channels.whatsapp || effective.needs_attention) return false;
-    try {
-      const row = await this.prisma.store_notification_flows.findFirst({
-        where: { store_id, flow_key: flow.key },
-        select: { whatsapp_enabled: true },
-      });
-      return row?.whatsapp_enabled !== false;
-    } catch (error) {
-      this.logger.error(
-        `Flow ${flow.key} of store ${store_id} unreadable; manual WhatsApp skipped: ${(error as Error)?.message}`,
-      );
-      return false;
-    }
+  ): boolean {
+    return flow.channels.whatsapp && !effective.needs_attention && effective.whatsapp_switch !== false;
   }
 
   private async sendEmailTemplate(
@@ -182,6 +181,8 @@ export class CustomerFlowSenderService {
   private async sendWhatsapp(
     request: CustomerFlowSendRequest,
     binding: NotificationFlowTemplateBinding,
+    flow: NotificationFlowDefinition,
+    effective: EffectiveNotificationFlow,
   ): Promise<TemplateDispatchResult | null> {
     try {
       const assignment = await this.prisma.template_assignments.findFirst({
@@ -200,7 +201,16 @@ export class CustomerFlowSenderService {
       // number briefly offline must not switch the flow off. «Requiere
       // atención» comes from the template status change (webhook, sync) and
       // the disconnection itself, which know the template WAS approved.
-      const problem = await this.whatsappProblem(request.storeId, assignment.template_id);
+      // Variables emptied after the store turned WhatsApp on from the screen
+      // are known to be a regression: that one is announced (r3 H3).
+      const problem = await this.whatsappProblem(request.storeId, assignment.template_id, flow, effective);
+      if (problem === 'template_variables_unassigned') {
+        this.events.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+          store_id: request.storeId,
+          reason: problem,
+          flow_keys: [flow.key],
+        } satisfies NotificationFlowWhatsappDegradedEvent);
+      }
       if (problem) return { sent: false, channel: 'whatsapp', reason: problem };
 
       return await this.dispatch.dispatch({
@@ -220,14 +230,17 @@ export class CustomerFlowSenderService {
   }
 
   /**
-   * Why WhatsApp cannot go out right now: number disconnected, or the
-   * template is gone or no longer approved by Meta. An approved template that
+   * Why WhatsApp cannot go out right now: number disconnected, the template
+   * is gone or no longer approved by Meta, or (flow turned on from the
+   * screen) a variable without data of the flow. An approved template that
    * Vendix cannot fill (`waTemplateSendBlocker`) is reported by the sender,
    * as before.
    */
   private async whatsappProblem(
     store_id: number,
     template_id: number,
+    flow: NotificationFlowDefinition,
+    effective: EffectiveNotificationFlow,
   ): Promise<NotificationFlowAttentionReason | null> {
     const [channel, template] = await Promise.all([
       this.prisma.social_channels.findFirst({
@@ -236,11 +249,9 @@ export class CustomerFlowSenderService {
       }),
       this.prisma.crm_message_templates.findFirst({
         where: { id: template_id, store_id },
-        select: { status: true },
+        select: { status: true, components: true, variable_bindings: true },
       }),
     ]);
-    if (!channel) return 'whatsapp_disconnected';
-    if (!template || template.status !== 'APPROVED') return 'template_not_approved';
-    return null;
+    return waFlowProblem(flow, !!channel, template, effective.whatsapp_switch === true);
   }
 }

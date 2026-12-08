@@ -11,14 +11,32 @@
  */
 export const NOTIFICATION_FLOW_WHATSAPP_DEGRADED = 'notification_flows.whatsapp_degraded';
 
-export type NotificationFlowAttentionReason = 'whatsapp_disconnected' | 'template_not_approved';
+/**
+ * - `whatsapp_disconnected`: the store number disconnected (or Meta rejected its token).
+ * - `template_not_approved`: the template stopped being approved.
+ * - `template_variables_unassigned`: a flow whose WhatsApp the store turned
+ *   on from the settings screen (every variable assigned) found variables of
+ *   its template without data of the flow, because someone changed them
+ *   elsewhere (r3 H3). Legacy assignments the store never reviewed keep
+ *   sending as before.
+ */
+export type NotificationFlowAttentionReason =
+  | 'whatsapp_disconnected'
+  | 'template_not_approved'
+  | 'template_variables_unassigned';
+
+export const NOTIFICATION_FLOW_ATTENTION_REASONS: readonly NotificationFlowAttentionReason[] = [
+  'whatsapp_disconnected',
+  'template_not_approved',
+  'template_variables_unassigned',
+];
 
 export interface NotificationFlowWhatsappDegradedEvent {
   store_id: number;
   reason: NotificationFlowAttentionReason;
   /**
-   * `template_not_approved`: WhatsApp templates (`crm_message_templates.id`)
-   * that stopped being sendable. Absent for a disconnection, which affects
+   * `template_not_approved`, `template_variables_unassigned`: WhatsApp
+   * templates (`crm_message_templates.id`) that stopped being sendable. Absent for a disconnection, which affects
    * every flow with WhatsApp.
    */
   template_ids?: number[];
@@ -38,6 +56,9 @@ export const NOTIFICATION_FLOW_WHATSAPP_RESTORED = 'notification_flows.whatsapp_
 export interface NotificationFlowWhatsappRestoredEvent {
   store_id: number;
   reason: NotificationFlowAttentionReason;
-  /** `template_not_approved`: templates approved again. */
+  /**
+   * `template_not_approved`: templates approved again.
+   * `template_variables_unassigned`: templates whose variables were assigned again.
+   */
   template_ids?: number[];
 }

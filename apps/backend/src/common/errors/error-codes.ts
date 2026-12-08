@@ -8286,6 +8286,13 @@ export const ErrorCodes = {
     devMessage: 'Cada variable de la plantilla solo puede llevar un dato de este aviso o el texto de ejemplo.',
     field: 'variables',
   },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_SHARED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Otro aviso con WhatsApp activo usa esta plantilla y se quedaría sin datos en sus variables. Asígnale otra plantilla o apaga su WhatsApp antes de cambiarlas.',
+    field: 'variables',
+  },
   NOTIFICATION_FLOW_BULK_EMPTY: {
     code: 'NOTIFICATION_FLOW_BULK_EMPTY',
     httpStatus: 400,

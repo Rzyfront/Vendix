@@ -63,6 +63,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
   let recipients: { classify: jest.Mock };
   let email: { isStoreEmailEnabled: jest.Mock; send: jest.Mock };
   let redis: { set: jest.Mock };
+  let events: { emit: jest.Mock };
   let service: NotificationFlowsService;
 
   beforeEach(() => {
@@ -125,7 +126,13 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
     redis = { set: jest.fn().mockResolvedValue('OK') };
     jest
       .spyOn(RequestContextService, 'getContext')
-      .mockReturnValue({ store_id: STORE, organization_id: ORG, user_id: USER } as never);
+      .mockReturnValue({
+        store_id: STORE,
+        organization_id: ORG,
+        user_id: USER,
+        permissions: ['store:settings:update', 'store:social_sales:manage'],
+      } as never);
+    events = { emit: jest.fn() };
     service = new NotificationFlowsService(
       storePrisma as never,
       globalPrisma as never,
@@ -135,6 +142,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       recipients as never,
       email as never,
       redis as never,
+      events as never,
     );
   });
 
@@ -436,6 +444,31 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       ).rejects.toEqual(reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'));
     });
 
+    // r3 H1: a locked notice cannot be narrowed to people who may not exist.
+    it('a locked notice keeps today\'s recipients', async () => {
+      const locked = flow((f) => f.audience === 'admin' && f.lock !== null && f.delivery === 'broadcast');
+      storePrisma.roles.findMany.mockResolvedValue([{ id: 2 }]);
+      await expect(
+        service.update(locked.key, { recipients: { role_ids: [2], user_ids: [] } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_LOCKED'));
+      expect(storePrisma.roles.findMany).toHaveBeenCalled();
+      expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
+      await service.update(locked.key, { recipients: null });
+      expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ create: expect.objectContaining({ recipients: Prisma.DbNull }) }),
+      );
+    });
+
+    // r3 H8: no sound where the bell never plays it.
+    it('offers no sound on a flow whose emitter writes the bell row itself', async () => {
+      await expect(service.update('pqr_new', { sound: 'none' })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'),
+      );
+      const view = await service.list('admin');
+      expect(view.flows.find((f) => f.key === 'pqr_new')?.takes_sound).toBe(false);
+      expect(view.flows.find((f) => f.key === NEW_ORDER.key)?.takes_sound).toBe(true);
+    });
+
     it('404 for a flow outside the catalog', async () => {
       await expect(service.update('no_existe', { enabled: false })).rejects.toEqual(
         reject('NOTIFICATION_FLOW_NOT_FOUND'),
@@ -539,6 +572,72 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
 
     describe('WhatsApp (S1.8)', () => {
       const scope = () => notificationFlowTemplateScope(WA_FLOW)!;
+
+      // r3 H4: switching a flow on never brings it back without WhatsApp silently.
+      describe('al encender el aviso', () => {
+        const upserted = () => storePrisma.store_notification_flows.upsert.mock.calls[0]?.[0]?.create;
+
+        it('con la plantilla ya no aprobada queda en «Requiere atención» con ese motivo', async () => {
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status: 'REJECTED' });
+          await service.update(WA_FLOW.key, { enabled: true });
+          expect(upserted()).toMatchObject({
+            needs_attention: true,
+            attention_reason: 'template_not_approved',
+            attention_since: expect.any(Date),
+          });
+        });
+
+        it('con el número desconectado queda en atención por desconexión', async () => {
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          storePrisma.social_channels.findFirst.mockResolvedValue(null);
+          await service.update(WA_FLOW.key, { enabled: true });
+          expect(upserted()).toMatchObject({ needs_attention: true, attention_reason: 'whatsapp_disconnected' });
+        });
+
+        it('encendido desde la pantalla con variables sin datos: atención por variables', async () => {
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          storePrisma.store_notification_flows.findFirst.mockResolvedValue({
+            whatsapp_enabled: true,
+            needs_attention: false,
+          });
+          storePrisma.crm_message_templates.findFirst.mockResolvedValue({
+            ...APPROVED_WA,
+            variable_bindings: { header: '', body: [''], buttons: [] },
+          });
+          await service.update(WA_FLOW.key, { enabled: true });
+          expect(upserted()).toMatchObject({ attention_reason: 'template_variables_unassigned' });
+        });
+
+        it('listo para enviar, sin WhatsApp o con WhatsApp apagado: no marca nada', async () => {
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          await service.update(WA_FLOW.key, { enabled: true });
+          expect(upserted()).not.toHaveProperty('needs_attention');
+
+          storePrisma.store_notification_flows.upsert.mockClear();
+          storePrisma.template_assignments.findFirst.mockResolvedValue(null);
+          await service.update(WA_FLOW.key, { enabled: true });
+          expect(upserted()).not.toHaveProperty('needs_attention');
+
+          storePrisma.store_notification_flows.upsert.mockClear();
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          storePrisma.store_notification_flows.findFirst.mockResolvedValue({ whatsapp_enabled: false, needs_attention: false });
+          storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status: 'REJECTED' });
+          await service.update(WA_FLOW.key, { enabled: true });
+          expect(upserted()).not.toHaveProperty('needs_attention');
+        });
+
+        it('la acción por grupo también marca los que no pueden enviar', async () => {
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status: 'PAUSED' });
+          await service.bulk({ audience: 'customer', module: WA_FLOW.module, patch: { enabled: true } });
+          const call = storePrisma.store_notification_flows.upsert.mock.calls.find(
+            ([args]: [{ where: { store_id_flow_key: { flow_key: string } } }]) =>
+              args.where.store_id_flow_key.flow_key === WA_FLOW.key,
+          );
+          expect(call?.[0].create).toMatchObject({ needs_attention: true, attention_reason: 'template_not_approved' });
+        });
+      });
 
       it('turns it on with a connected number and an approved template with every variable assigned', async () => {
         await service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true });
@@ -657,8 +756,15 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(view.flows.find((f) => f.key !== WA_FLOW.key && f.channels.whatsapp)?.whatsapp_variables ?? null).toBeNull();
     });
 
+    const assigned = (template_id: number, enabled: boolean, binding = scope()) => ({
+      ...binding,
+      channel: 'whatsapp',
+      template_id,
+      enabled,
+    });
+
     it('asigna un dato del flujo a una variable de su plantilla, en la plantilla de la tienda', async () => {
-      storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: false });
+      storePrisma.template_assignments.findMany.mockResolvedValue([assigned(30, false)]);
       storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
       const token = WA_FLOW_TOKEN();
       await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': token } });
@@ -666,10 +772,85 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         where: { id: 30, store_id: STORE },
         data: { variable_bindings: { header: '', body: ['customer.first_name', token], buttons: [] } },
       });
+      // Flows waiting for missing variables are checked again.
+      expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+        store_id: STORE,
+        reason: 'template_variables_unassigned',
+        template_ids: [30],
+      });
+    });
+
+    // r3 H2: «No se puede guardar con variables sin asignar» while WhatsApp is on.
+    it('con WhatsApp encendido no deja una variable sin dato del flujo', async () => {
+      storePrisma.template_assignments.findMany.mockResolvedValue([assigned(30, true)]);
+      storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
+      await expect(
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.0': '' } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED'));
+      expect(storePrisma.crm_message_templates.updateMany).not.toHaveBeenCalled();
+      await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': WA_FLOW_TOKEN() } });
+      expect(storePrisma.crm_message_templates.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('con WhatsApp apagado sí guarda una asignación parcial', async () => {
+      storePrisma.template_assignments.findMany.mockResolvedValue([assigned(30, true)]);
+      rows = [{ flow_key: WA_FLOW.key, whatsapp_enabled: false, needs_attention: false }];
+      storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
+      await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.0': '' } });
+      expect(storePrisma.crm_message_templates.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    // r3 H3: the binding lives on the template; another flow must not lose its data.
+    it('rechaza dejar sin datos a otro aviso con WhatsApp activo que usa la misma plantilla', async () => {
+      const other = flow(
+        (f) =>
+          f.audience === 'customer' &&
+          f.channels.whatsapp &&
+          f.template_binding?.scope === 'order_event' &&
+          f.key !== WA_FLOW.key,
+      );
+      const otherScope = notificationFlowTemplateScope(other)!;
+      storePrisma.template_assignments.findMany.mockResolvedValue([
+        assigned(30, false),
+        assigned(30, true, otherScope),
+      ]);
+      storePrisma.crm_message_templates.findFirst.mockResolvedValue({
+        ...TWO_VARS,
+        variable_bindings: { header: '', body: ['customer.first_name', 'customer.first_name'], buttons: [] },
+      });
+      await expect(
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': '' } }),
+      ).rejects.toEqual(
+        expect.objectContaining({
+          errorCode: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_SHARED',
+        }),
+      );
+      expect(storePrisma.crm_message_templates.updateMany).not.toHaveBeenCalled();
+
+      // With WhatsApp of the other flow off, the change is free.
+      rows = [{ flow_key: other.key, whatsapp_enabled: false, needs_attention: false }];
+      await service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': '' } });
+      expect(storePrisma.crm_message_templates.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    // r3 H6: editing a CRM template needs the CRM permission too.
+    it('exige también el permiso de plantillas del CRM', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: STORE,
+        organization_id: ORG,
+        user_id: USER,
+        permissions: ['store:settings:update'],
+      } as never);
+      storePrisma.template_assignments.findMany.mockResolvedValue([assigned(30, false)]);
+      storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
+      await expect(
+        service.assignWhatsappVariables(WA_FLOW.key, { template_id: 30, variables: { 'body.1': '' } }),
+      ).rejects.toEqual(reject('AUTH_PERM_001'));
+      expect(storePrisma.crm_message_templates.updateMany).not.toHaveBeenCalled();
     });
 
     it('rechaza otra plantilla que la del flujo, una variable que no existe o un dato ajeno al flujo', async () => {
-      storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: false });
+      storePrisma.template_assignments.findMany.mockResolvedValue([assigned(30, false)]);
       storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
       await expect(
         service.assignWhatsappVariables(WA_FLOW.key, { template_id: 31, variables: { 'body.1': '' } }),

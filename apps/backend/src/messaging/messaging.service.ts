@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { ChannelEncryptionService } from '../domains/store/integrations/channels/channel-encryption.service';
 import { resolveMetaWhatsappPlatformConfig } from '../domains/store/integrations/channels/meta-whatsapp-platform-config.resolver';
@@ -18,6 +19,10 @@ import { SnsSmsMessagingProvider } from './providers/sns-sms.provider';
 import { SesEmailMessagingProvider } from './providers/ses-email.provider';
 import { SmsSpendService } from './spend/sms-spend.service';
 import { maskAddress } from './utils/mask-address.util';
+import {
+  NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  type NotificationFlowWhatsappDegradedEvent,
+} from '../domains/store/notifications/flows/notification-flow-attention.events';
 
 const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -71,6 +76,7 @@ export class MessagingService {
     private readonly snsSms: SnsSmsMessagingProvider,
     private readonly sesEmail: SesEmailMessagingProvider,
     private readonly smsSpend: SmsSpendService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   sendText(input: SendTextInput): Promise<SendResult> {
@@ -158,7 +164,7 @@ export class MessagingService {
 
       const result = await this.metaCloud.send(message, channel);
       if (result.status === 'failed' && result.error_code === 'AUTH') {
-        await this.markChannelError(channel.id, result);
+        await this.markChannelError(message.store_id, channel.id, result);
       }
       return result;
     } catch (error) {
@@ -405,17 +411,28 @@ export class MessagingService {
     return cfg.graph_version;
   }
 
-  /** Meta rejected the token: stop using the channel until the owner reconnects it. */
-  private async markChannelError(channelId: number, result: SendResult) {
+  /**
+   * Meta rejected the token: stop using the channel until the owner reconnects
+   * it. The customer flows that sent WhatsApp through it go to «Requiere
+   * atención» and the administrators are told (QUI-1196 r3 H4); reconnecting
+   * the number clears it.
+   */
+  private async markChannelError(storeId: number, channelId: number, result: SendResult) {
     const reason =
       `[${result.provider_error_code ?? result.error_code}] ${result.error_message ?? ''}`.trim();
-    await this.prisma.social_channels.updateMany({
+    const { count } = await this.prisma.social_channels.updateMany({
       where: { id: channelId, status: 'connected' },
       data: { status: 'error', last_error: reason },
     });
     this.logger.warn(
       `WhatsApp channel ${channelId} marked as error: ${reason}`,
     );
+    if (count > 0) {
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id: storeId,
+        reason: 'whatsapp_disconnected',
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
   }
 
   private failure(

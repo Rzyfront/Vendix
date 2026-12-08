@@ -95,6 +95,7 @@ describe('NotificationFlowPolicyService', () => {
           hub_email: flow.defaults.email && flow.email_sender === 'hub',
           whatsapp_enabled: flow.channels.whatsapp,
           needs_attention: false,
+          whatsapp_switch: null,
           sound_id: SOUND,
           recipients: null,
         });
@@ -303,6 +304,7 @@ describe('NotificationFlowPolicyService', () => {
         hub_email: false,
         whatsapp_enabled: false,
         needs_attention: false,
+        whatsapp_switch: null,
         sound_id: SOUND,
         recipients: null,
       });
@@ -376,6 +378,18 @@ describe('NotificationFlowPolicyService', () => {
         whatsapp_enabled: false,
         needs_attention: true,
       });
+    });
+
+    it('expone el interruptor de WhatsApp tal como lo guardó la tienda', async () => {
+      const { service } = build({
+        rows: [
+          { flow_key: 'order_paid', whatsapp_enabled: true },
+          { flow_key: 'order_shipped', whatsapp_enabled: false },
+        ],
+      });
+      expect((await service.resolveFlow(STORE_ID, 'order_paid')).whatsapp_switch).toBe(true);
+      expect((await service.resolveFlow(STORE_ID, 'order_shipped')).whatsapp_switch).toBe(false);
+      expect((await service.resolveFlow(STORE_ID, 'order_created')).whatsapp_switch).toBeNull();
     });
 
     it('WhatsApp apagado por la tienda no envía; el correo sigue', async () => {

@@ -28,6 +28,8 @@ function build(opts: {
   whatsappAssignment?: { store_id: number; template_id: number } | null;
   channelConnected?: boolean;
   templateStatus?: string | null;
+  /** Components and bindings of the WhatsApp template (default: none read). */
+  templateShape?: { components: unknown; variable_bindings: unknown };
   settings?: Record<string, unknown>;
 } = {}) {
   const prisma = {
@@ -65,7 +67,9 @@ function build(opts: {
     },
     crm_message_templates: {
       findFirst: jest.fn(async () =>
-        opts.templateStatus === null ? null : { status: opts.templateStatus ?? 'APPROVED' },
+        opts.templateStatus === null
+          ? null
+          : { status: opts.templateStatus ?? 'APPROVED', ...(opts.templateShape ?? {}) },
       ),
     },
   };
@@ -80,8 +84,9 @@ function build(opts: {
       channel: request.channel,
     })),
   };
-  const sender = new CustomerFlowSenderService(policy, dispatch as never, prisma as never);
-  return { sender, dispatch, prisma };
+  const events = { emit: jest.fn() };
+  const sender = new CustomerFlowSenderService(policy, dispatch as never, prisma as never, events as never);
+  return { sender, dispatch, prisma, events };
 }
 
 const send = (sender: CustomerFlowSenderService, flow_key: string, storeId = STORE) =>
@@ -357,6 +362,51 @@ describe('CustomerFlowSenderService', () => {
 
       const approved = build({ whatsappAssignment: { store_id: STORE, template_id: 21 } });
       expect((await send(approved.sender, 'order_shipped')).whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
+    });
+
+    // r3 H3: the variables live on the template; someone emptied one after
+    // the store turned WhatsApp on from the screen.
+    describe('variables sin datos del flujo', () => {
+      const EMPTIED = {
+        components: [{ type: 'BODY', text: 'Hola {{1}}', example: { body_text: [['María']] } }],
+        variable_bindings: { header: '', body: [''], buttons: [] },
+      };
+
+      it('flujo encendido desde la pantalla: no envía el texto de ejemplo y pide atención', async () => {
+        const { sender, dispatch, events } = build({
+          flows: [{ flow_key: 'order_shipped', whatsapp_enabled: true }],
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+          templateShape: EMPTIED,
+        });
+        const result = await send(sender, 'order_shipped');
+        expect(result.whatsapp).toEqual({ sent: false, channel: 'whatsapp', reason: 'template_variables_unassigned' });
+        expect(dispatch.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ channel: 'whatsapp' }));
+        expect(result.send_default_email).toBe(true);
+        expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+          store_id: STORE,
+          reason: 'template_variables_unassigned',
+          flow_keys: ['order_shipped'],
+        });
+      });
+
+      it('asignación de antes de los flujos (nunca revisada): sale como hoy', async () => {
+        const { sender, events } = build({
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+          templateShape: EMPTIED,
+        });
+        expect((await send(sender, 'order_shipped')).whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
+        expect(events.emit).not.toHaveBeenCalled();
+      });
+
+      it('variables completas: sale WhatsApp sin aviso', async () => {
+        const { sender, events } = build({
+          flows: [{ flow_key: 'order_shipped', whatsapp_enabled: true }],
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+          templateShape: { ...EMPTIED, variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] } },
+        });
+        expect((await send(sender, 'order_shipped')).whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
+        expect(events.emit).not.toHaveBeenCalled();
+      });
     });
 
     it('plantilla borrada: igual que no aprobada', async () => {

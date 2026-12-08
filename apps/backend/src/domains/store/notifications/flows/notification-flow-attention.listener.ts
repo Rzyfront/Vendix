@@ -3,9 +3,11 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { NotificationsService } from '../notifications.service';
 import {
+  customerFlowTemplateScope,
   findCustomerFlowByTemplateScope,
   getNotificationFlow,
 } from './notification-flow-catalog';
+import { connectedWhatsappChannelWhere, waFlowProblem } from './notification-flow-whatsapp';
 import { NotificationFlowPolicyService } from './notification-flow-policy.service';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
@@ -24,17 +26,23 @@ const NAMES_IN_NOTICE = 3;
 const REASON_TEXT: Record<NotificationFlowAttentionReason, string> = {
   whatsapp_disconnected: 'El WhatsApp de la tienda se desconectó',
   template_not_approved: 'Una plantilla de WhatsApp dejó de estar aprobada',
+  template_variables_unassigned: 'A una plantilla de WhatsApp le faltan datos en sus variables',
 };
+
+type AttentionRow = { flow_key: string; whatsapp_enabled: boolean | null };
 
 /**
  * QUI-1196 · «Requiere atención» (S1.9, §S6.5). When WhatsApp of a customer
  * flow stops working, marks the flow (`needs_attention`, reason, since) so
- * the gate stops its WhatsApp, and tells the administrators with one
- * `notification_flow_attention` notice. A flow already marked for the same
- * reason is not marked or announced again. Email is never touched. When the
- * cause goes away (the template is approved again or the number reconnects)
- * the attention of that same reason is cleared and WhatsApp comes back on its
- * own, as it did before the notice flows existed (D70, supersedes D9).
+ * the gate stops its WhatsApp, and tells the store administrators with one
+ * `notification_flow_attention` notice. A flow switched off is marked too, so
+ * it does not come back on silently without WhatsApp (r3 H4). A flow already
+ * marked for the same reason is not marked or announced again. Email is never
+ * touched. When a cause goes away (the template is approved again, the number
+ * reconnects, the variables are assigned again) the listener checks the flow
+ * once more: with no cause left the attention is cleared and WhatsApp comes
+ * back on its own (D70); with another cause still there the flow keeps its
+ * attention under that reason (r3 H5).
  */
 @Injectable()
 export class NotificationFlowAttentionListener {
@@ -70,7 +78,7 @@ export class NotificationFlowAttentionListener {
     if (!event?.store_id) return;
     try {
       let flow_keys: string[] | null = null;
-      if (event.reason === 'template_not_approved') {
+      if (event.reason !== 'whatsapp_disconnected') {
         if (!event.template_ids?.length) return;
         const assignments = await this.prisma.template_assignments.findMany({
           where: {
@@ -89,16 +97,37 @@ export class NotificationFlowAttentionListener {
         ];
         if (!flow_keys.length) return;
       }
-      const { count } = await this.prisma.store_notification_flows.updateMany({
+      const rows: AttentionRow[] = await this.prisma.store_notification_flows.findMany({
         where: {
           store_id: event.store_id,
           needs_attention: true,
           attention_reason: event.reason,
           ...(flow_keys && { flow_key: { in: flow_keys } }),
         },
-        data: { needs_attention: false, attention_reason: null, attention_since: null },
+        select: { flow_key: true, whatsapp_enabled: true },
       });
-      if (count > 0) await this.policy.invalidate(event.store_id);
+      if (!rows.length) return;
+
+      const remaining = await this.currentProblems(event.store_id, rows);
+      let changed = false;
+      for (const row of rows) {
+        const problem = remaining.get(row.flow_key) ?? null;
+        if (problem === event.reason) continue;
+        const { count } = await this.prisma.store_notification_flows.updateMany({
+          // Only while it still waits for this reason: a person may have reviewed it meanwhile.
+          where: {
+            store_id: event.store_id,
+            flow_key: row.flow_key,
+            needs_attention: true,
+            attention_reason: event.reason,
+          },
+          data: problem
+            ? { attention_reason: problem }
+            : { needs_attention: false, attention_reason: null, attention_since: null },
+        });
+        if (count > 0) changed = true;
+      }
+      if (changed) await this.policy.invalidate(event.store_id);
     } catch (error) {
       this.logger.error(
         `Attention of store ${event.store_id} (${event.reason}) not cleared: ${(error as Error)?.message ?? error}`,
@@ -106,19 +135,68 @@ export class NotificationFlowAttentionListener {
     }
   }
 
-  /** Customer flows that send WhatsApp through the affected templates, and are on. */
+  /**
+   * What still keeps each flow from sending WhatsApp, read now: number,
+   * template status, variables (only for a flow turned on from the screen).
+   * `null` = nothing (also when the flow has no enabled WhatsApp template
+   * any more: there is nothing left to fix).
+   */
+  private async currentProblems(
+    store_id: number,
+    rows: AttentionRow[],
+  ): Promise<Map<string, NotificationFlowAttentionReason | null>> {
+    const [channel, assignments] = await Promise.all([
+      this.prisma.social_channels.findFirst({
+        where: connectedWhatsappChannelWhere(store_id),
+        select: { id: true },
+      }),
+      this.prisma.template_assignments.findMany({
+        where: { store_id, channel: 'whatsapp', enabled: true },
+        select: { scope: true, scope_ref: true, template_id: true },
+      }),
+    ]);
+    const templateOf = new Map(assignments.map((a) => [`${a.scope}:${a.scope_ref}`, a.template_id]));
+    const ids = [...new Set(assignments.map((a) => a.template_id))];
+    const templates = ids.length
+      ? await this.prisma.crm_message_templates.findMany({
+          where: { store_id, id: { in: ids } },
+          select: { id: true, status: true, components: true, variable_bindings: true },
+        })
+      : [];
+    const byId = new Map(templates.map((template) => [template.id, template]));
+
+    const problems = new Map<string, NotificationFlowAttentionReason | null>();
+    for (const row of rows) {
+      const flow = getNotificationFlow(row.flow_key);
+      const binding = flow ? customerFlowTemplateScope(flow) : null;
+      const template_id = binding ? templateOf.get(`${binding.scope}:${binding.scope_ref}`) : undefined;
+      problems.set(
+        row.flow_key,
+        flow && template_id !== undefined
+          ? waFlowProblem(flow, !!channel, byId.get(template_id) ?? null, row.whatsapp_enabled === true)
+          : null,
+      );
+    }
+    return problems;
+  }
+
+  /**
+   * Customer flows that send WhatsApp through the affected templates, on or
+   * off: a flow switched off that is later switched on must not come back
+   * without WhatsApp and without anyone knowing (r3 H4).
+   */
   private async affectedFlows(event: NotificationFlowWhatsappDegradedEvent): Promise<string[]> {
     let keys: string[];
     if (event.flow_keys) {
       keys = event.flow_keys;
     } else {
-      if (event.reason === 'template_not_approved' && !event.template_ids?.length) return [];
+      if (event.reason !== 'whatsapp_disconnected' && !event.template_ids?.length) return [];
       const assignments = await this.prisma.template_assignments.findMany({
         where: {
           store_id: event.store_id,
           channel: 'whatsapp',
           enabled: true,
-          ...(event.reason === 'template_not_approved' && {
+          ...(event.reason !== 'whatsapp_disconnected' && {
             template_id: { in: event.template_ids },
           }),
         },
@@ -129,14 +207,10 @@ export class NotificationFlowAttentionListener {
       );
     }
 
-    const affected: string[] = [];
-    for (const key of new Set(keys)) {
+    return [...new Set(keys)].filter((key) => {
       const flow = getNotificationFlow(key);
-      if (!flow || flow.audience !== 'customer' || !flow.channels.whatsapp) continue;
-      const effective = await this.policy.resolveFlow(event.store_id, key);
-      if (effective.enabled) affected.push(key);
-    }
-    return affected;
+      return !!flow && flow.audience === 'customer' && flow.channels.whatsapp;
+    });
   }
 
   /**
@@ -188,7 +262,7 @@ export class NotificationFlowAttentionListener {
     const rest = names.length - NAMES_IN_NOTICE;
     const subject = rest > 0 ? `${listed} y ${rest} más` : listed;
     const verb = names.length === 1 ? 'dejó' : 'dejaron';
-    await this.notifications.createAndBroadcast(
+    await this.notifications.createForStoreAdmins(
       store_id,
       'notification_flow_attention',
       'Notificaciones que requieren atención',

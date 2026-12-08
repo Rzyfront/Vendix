@@ -1,6 +1,9 @@
+import { getNotificationFlow } from './notification-flow-catalog';
 import {
   connectedWhatsappChannelWhere,
+  waFlowProblem,
   waTemplateBindingsWithSlots,
+  waTemplateFlowVariablesComplete,
   waTemplateUnassignedVariables,
   waTemplateVariableSlots,
 } from './notification-flow-whatsapp';
@@ -113,5 +116,31 @@ describe('WhatsApp variables of a flow template (r2 H6)', () => {
     ]);
     const next = waTemplateBindingsWithSlots({}, { 'card.0.body.0': 'customer.first_name' });
     expect(next.cards).toEqual([{ body: ['customer.first_name'], buttons: [] }]);
+  });
+});
+
+// r3 H2-H5: one readiness rule for the screen, the sender and «Requiere atención».
+describe('waFlowProblem', () => {
+  const ORDER = getNotificationFlow('order_shipped')!;
+  const template = (status: string, body: string[]) => ({
+    status,
+    components: [{ type: 'BODY', text: 'Hola {{1}}', example: { body_text: [['María']] } }],
+    variable_bindings: { header: '', body, buttons: [] },
+  });
+
+  it('número, luego plantilla, luego variables', () => {
+    expect(waFlowProblem(ORDER, false, template('REJECTED', ['']), true)).toBe('whatsapp_disconnected');
+    expect(waFlowProblem(ORDER, true, template('REJECTED', ['']), true)).toBe('template_not_approved');
+    expect(waFlowProblem(ORDER, true, null, true)).toBe('template_not_approved');
+    expect(waFlowProblem(ORDER, true, template('APPROVED', ['']), true)).toBe('template_variables_unassigned');
+    expect(waFlowProblem(ORDER, true, template('APPROVED', ['customer.first_name']), true)).toBeNull();
+  });
+
+  it('sin revisar variables (asignación de antes de los flujos), solo número y plantilla', () => {
+    expect(waFlowProblem(ORDER, true, template('APPROVED', ['']), false)).toBeNull();
+  });
+
+  it('un dato que el flujo no tiene cuenta como sin asignar', () => {
+    expect(waTemplateFlowVariablesComplete(ORDER, template('APPROVED', []).components, { body: ['stay.room_number'] })).toBe(false);
   });
 });

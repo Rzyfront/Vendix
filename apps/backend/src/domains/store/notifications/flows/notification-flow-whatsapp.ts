@@ -2,8 +2,12 @@ import type { Prisma } from '@prisma/client';
 import {
   buildWaTemplateSendParameters,
   normalizeWaTemplateBindings,
+  waTemplateBindingTokens,
   type WaTemplateBindings,
 } from '../../customers/crm/templates/whatsapp-templates';
+import type { NotificationFlowAttentionReason } from './notification-flow-attention.events';
+import type { NotificationFlowDefinition } from './notification-flow.types';
+import { getNotificationFlowVariables } from './notification-flow-catalog';
 
 /**
  * QUI-1196 · WhatsApp requirements of a customer flow (§S6.5), shared by the
@@ -146,4 +150,49 @@ export function waTemplateBindingsWithSlots(
     }
   }
   return bindings;
+}
+
+/** WhatsApp template columns the readiness check reads. */
+export interface WaFlowTemplateState {
+  status: string | null;
+  components: unknown;
+  variable_bindings: unknown;
+}
+
+/**
+ * Every variable of the template filled with data of the flow, and every
+ * `required_variables` token of the flow bound (S1.8).
+ */
+export function waTemplateFlowVariablesComplete(
+  flow: NotificationFlowDefinition,
+  components: unknown,
+  variable_bindings: unknown,
+): boolean {
+  const tokens = new Set(getNotificationFlowVariables(flow).map((v) => v.token));
+  const bound = waTemplateBindingTokens(normalizeWaTemplateBindings(variable_bindings));
+  return (
+    waTemplateUnassignedVariables(components, variable_bindings, tokens) === 0 &&
+    flow.required_variables.every((v) => bound.includes(v.token))
+  );
+}
+
+/**
+ * Why WhatsApp of a customer flow cannot go out right now, in the order a
+ * person fixes it: the number, then the template, then its variables
+ * (`check_variables`: only for a flow the store turned on from the screen,
+ * where every variable was assigned; r3 H3). `null` = ready. Shared by the
+ * settings API, the sender and «Requiere atención», so all three agree.
+ */
+export function waFlowProblem(
+  flow: NotificationFlowDefinition,
+  connected: boolean,
+  template: WaFlowTemplateState | null,
+  check_variables: boolean,
+): NotificationFlowAttentionReason | null {
+  if (!connected) return 'whatsapp_disconnected';
+  if (!template || template.status !== 'APPROVED') return 'template_not_approved';
+  if (check_variables && !waTemplateFlowVariablesComplete(flow, template.components, template.variable_bindings)) {
+    return 'template_variables_unassigned';
+  }
+  return null;
 }

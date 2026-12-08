@@ -15,7 +15,9 @@ import {
  * QUI-1196 · Configuración → General → Notificaciones (S7.1): the flows of
  * the store in context, by audience. Reading needs `store:settings:read`;
  * every change and the test need `store:settings:update`, like the rest of
- * the store settings.
+ * the store settings. Assigning the variables of a WhatsApp template also
+ * needs `store:social_sales:manage`, checked by the service (the guard
+ * accepts any of the listed permissions, not all of them).
  */
 @Controller('store/notification-flows')
 @UseGuards(PermissionsGuard)

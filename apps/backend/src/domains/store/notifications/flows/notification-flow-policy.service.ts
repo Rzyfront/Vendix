@@ -89,6 +89,13 @@ export interface EffectiveNotificationFlow {
   whatsapp_enabled: boolean;
   /** WhatsApp stopped (template no longer approved, channel disconnected). */
   needs_attention: boolean;
+  /**
+   * WhatsApp switch of the flow as the store saved it: `true` = turned on
+   * from the settings screen (every variable was assigned then), `false` =
+   * switched off, `null` = never touched (decided by its template assignment,
+   * as before the flows).
+   */
+  whatsapp_switch: boolean | null;
   /** Effective sound id, `null` = silent. */
   sound_id: string | null;
   /** Only flows delivered to the whole store; `null` = today's recipients. */
@@ -158,6 +165,7 @@ export function computeEffectiveNotificationFlow(
     whatsapp_enabled:
       enabled && flow.channels.whatsapp && !needs_attention && override?.whatsapp_enabled !== false,
     needs_attention,
+    whatsapp_switch: override?.whatsapp_enabled ?? null,
     sound_id: in_app ? resolveSound(override?.sound ?? null, settings.sound_id) : null,
     recipients:
       flow.delivery === 'broadcast' ? parseNotificationFlowRecipients(override?.recipients) : null,
@@ -199,6 +207,7 @@ function uncataloguedFlow(settings: NotificationFlowSettingsSnapshot): Effective
     hub_email: false,
     whatsapp_enabled: false,
     needs_attention: false,
+    whatsapp_switch: null,
     sound_id: settings.sound_id,
     recipients: null,
   };

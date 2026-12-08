@@ -19,14 +19,31 @@ interface Row {
   whatsapp_enabled: boolean | null;
 }
 
+/** Approved template with one body variable bound to the customer name. */
+const APPROVED = {
+  status: 'APPROVED',
+  components: [{ type: 'BODY', text: 'Hola {{1}}', example: { body_text: [['María']] } }],
+  variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
+};
+
 function build(opts: {
   rows?: Row[];
   assignments?: Array<{ scope: string; scope_ref: string; template_id: number }>;
   disabledFlows?: string[];
   createError?: { code: string };
+  connected?: boolean;
+  templates?: Array<{ id: number; status: string; components: unknown; variable_bindings: unknown }>;
 } = {}) {
   const rows = new Map<string, Row>((opts.rows ?? []).map((row) => [row.flow_key, { ...row }]));
   const prisma = {
+    social_channels: {
+      findFirst: jest.fn(async () => (opts.connected === false ? null : { id: 1 })),
+    },
+    crm_message_templates: {
+      findMany: jest.fn(async ({ where }: { where: { id: { in: number[] } } }) =>
+        (opts.templates ?? []).filter((t) => where.id.in.includes(t.id)),
+      ),
+    },
     template_assignments: {
       findMany: jest.fn(async ({ where }: { where: { template_id?: { in: number[] } } }) =>
         (opts.assignments ?? []).filter(
@@ -35,9 +52,23 @@ function build(opts: {
       ),
     },
     store_notification_flows: {
+      findMany: jest.fn(async ({ where }: { where: any }) =>
+        [...rows.values()].filter(
+          (row) =>
+            row.needs_attention &&
+            row.attention_reason === where.attention_reason &&
+            (!where.flow_key || where.flow_key.in.includes(row.flow_key)),
+        ),
+      ),
       updateMany: jest.fn(async ({ where, data }: { where: any; data: Partial<Row> }) => {
         const row = rows.get(where.flow_key);
         if (!row) return { count: 0 };
+        if (where.attention_reason !== undefined && where.needs_attention === true) {
+          // restore: only while it still waits for that reason
+          if (!row.needs_attention || row.attention_reason !== where.attention_reason) return { count: 0 };
+          Object.assign(row, data);
+          return { count: 1 };
+        }
         const whatsappOn = row.whatsapp_enabled !== false;
         const pending = !row.needs_attention || row.attention_reason !== data.attention_reason;
         if (!whatsappOn || !pending) return { count: 0 };
@@ -61,7 +92,7 @@ function build(opts: {
     invalidate: jest.fn(async () => undefined),
   };
   const notifications = {
-    createAndBroadcast: jest.fn(
+    createForStoreAdmins: jest.fn(
       async (
         _store_id: number,
         _type: string,
@@ -105,8 +136,8 @@ describe('NotificationFlowAttentionListener', () => {
       attention_since: expect.any(Date),
     });
     expect(policy.invalidate).toHaveBeenCalledWith(STORE);
-    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
-    expect(notifications.createAndBroadcast).toHaveBeenCalledWith(
+    expect(notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
+    expect(notifications.createForStoreAdmins).toHaveBeenCalledWith(
       STORE,
       'notification_flow_attention',
       'Notificaciones que requieren atención',
@@ -132,7 +163,7 @@ describe('NotificationFlowAttentionListener', () => {
     });
     await listener.handle({ store_id: STORE, reason: 'template_not_approved', flow_keys: ['order_created'] });
     await listener.handle({ store_id: STORE, reason: 'template_not_approved', flow_keys: ['order_created'] });
-    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
   });
 
   it('un motivo nuevo en un flujo ya marcado sí se avisa', async () => {
@@ -148,8 +179,8 @@ describe('NotificationFlowAttentionListener', () => {
     });
     await listener.handle({ store_id: STORE, reason: 'whatsapp_disconnected', flow_keys: ['order_created'] });
     expect(rows.get('order_created')?.attention_reason).toBe('whatsapp_disconnected');
-    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
-    expect(notifications.createAndBroadcast.mock.calls[0][3]).toContain(
+    expect(notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
+    expect(notifications.createForStoreAdmins.mock.calls[0][3]).toContain(
       'El WhatsApp de la tienda se desconectó: «Confirmación del pedido» dejó de enviar por WhatsApp.',
     );
   });
@@ -170,12 +201,14 @@ describe('NotificationFlowAttentionListener', () => {
       channel: 'whatsapp',
       enabled: true,
     });
-    const [, , , body, data] = notifications.createAndBroadcast.mock.calls[0];
+    const [, , , body, data] = notifications.createForStoreAdmins.mock.calls[0];
     expect(data.flow_keys).toEqual(['order_created', 'order_paid', 'order_shipped', 'order_delivered']);
     expect(body).toContain('y 1 más dejaron de enviar por WhatsApp');
   });
 
-  it('no marca un flujo apagado por la tienda ni uno con su WhatsApp apagado', async () => {
+  // r3 H4: a flow switched off is marked too, so it does not come back on
+  // silently without WhatsApp; one whose WhatsApp the store switched off is not.
+  it('marca un flujo apagado por la tienda, pero no uno con su WhatsApp apagado', async () => {
     const { listener, notifications, rows } = build({
       disabledFlows: ['order_created'],
       rows: [
@@ -188,8 +221,25 @@ describe('NotificationFlowAttentionListener', () => {
       flow_keys: ['order_created', 'order_paid'],
     });
     expect(rows.get('order_paid')?.needs_attention).toBe(false);
-    expect(rows.has('order_created')).toBe(false);
-    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    expect(rows.get('order_created')).toMatchObject({
+      needs_attention: true,
+      attention_reason: 'whatsapp_disconnected',
+    });
+    expect(notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
+    expect(notifications.createForStoreAdmins.mock.calls[0][4].flow_keys).toEqual(['order_created']);
+  });
+
+  it('variables sin datos: marca el flujo con su motivo', async () => {
+    const { listener, notifications, rows } = build();
+    await listener.handle({
+      store_id: STORE,
+      reason: 'template_variables_unassigned',
+      flow_keys: ['order_created'],
+    });
+    expect(rows.get('order_created')?.attention_reason).toBe('template_variables_unassigned');
+    expect(notifications.createForStoreAdmins.mock.calls[0][3]).toContain(
+      'A una plantilla de WhatsApp le faltan datos en sus variables',
+    );
   });
 
   it('ignora flujos sin WhatsApp o que no son a clientes', async () => {
@@ -200,7 +250,7 @@ describe('NotificationFlowAttentionListener', () => {
       flow_keys: ['new_order', 'pqr_received', 'no_existe'],
     });
     expect(policy.resolveFlow).not.toHaveBeenCalled();
-    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
   });
 
   it('plantilla no aprobada sin ids: nada que hacer', async () => {
@@ -212,7 +262,7 @@ describe('NotificationFlowAttentionListener', () => {
   it('dos avisos a la vez sobre un flujo nuevo: solo uno lo anuncia (índice único)', async () => {
     const { listener, notifications } = build({ createError: { code: 'P2002' } });
     await listener.handle({ store_id: STORE, reason: 'whatsapp_disconnected', flow_keys: ['order_created'] });
-    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
   });
 
   it('nunca lanza: un fallo de base queda en el log', async () => {
@@ -223,51 +273,125 @@ describe('NotificationFlowAttentionListener', () => {
     ).resolves.toBeUndefined();
   });
 
-  // QUI-1196 r2 H2 (D70): the cause goes away → WhatsApp comes back on its own.
+  // QUI-1196 r2 H2 (D70): the cause goes away → WhatsApp comes back on its
+  // own. r3 H5: only when no other cause is left.
   describe('restore', () => {
+    const marked = (flow_key: string, reason: string, whatsapp_enabled: boolean | null = null): Row => ({
+      flow_key,
+      needs_attention: true,
+      attention_reason: reason,
+      whatsapp_enabled,
+    });
+    const ORDER = { scope: 'order_event', scope_ref: 'created', template_id: 21 };
+    const PAID = { scope: 'order_event', scope_ref: 'paid', template_id: 99 };
+
     it('al reconectar el número limpia la atención por desconexión, y solo esa', async () => {
-      const { listener, prisma, policy, notifications } = build();
-      prisma.store_notification_flows.updateMany.mockResolvedValueOnce({ count: 2 });
+      const { listener, policy, notifications, rows } = build({
+        rows: [
+          marked('order_created', 'whatsapp_disconnected'),
+          marked('order_paid', 'template_not_approved'),
+        ],
+        assignments: [ORDER, PAID],
+        templates: [
+          { id: 21, ...APPROVED },
+          { id: 99, ...APPROVED, status: 'REJECTED' },
+        ],
+      });
       await listener.restore({ store_id: STORE, reason: 'whatsapp_disconnected' });
-      expect(prisma.store_notification_flows.updateMany).toHaveBeenCalledWith({
-        where: { store_id: STORE, needs_attention: true, attention_reason: 'whatsapp_disconnected' },
-        data: { needs_attention: false, attention_reason: null, attention_since: null },
+      expect(rows.get('order_created')).toMatchObject({
+        needs_attention: false,
+        attention_reason: null,
+        attention_since: null,
+      });
+      expect(rows.get('order_paid')).toMatchObject({ needs_attention: true, attention_reason: 'template_not_approved' });
+      expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+      expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
+    });
+
+    it('reconexión con la plantilla todavía rechazada: sigue en atención con el motivo pendiente', async () => {
+      const { listener, policy, rows } = build({
+        rows: [marked('order_created', 'whatsapp_disconnected')],
+        assignments: [ORDER],
+        templates: [{ id: 21, ...APPROVED, status: 'REJECTED' }],
+      });
+      await listener.restore({ store_id: STORE, reason: 'whatsapp_disconnected' });
+      expect(rows.get('order_created')).toMatchObject({
+        needs_attention: true,
+        attention_reason: 'template_not_approved',
       });
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
-      expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    });
+
+    it('plantilla reaprobada con el número aún desconectado: pasa al motivo de la desconexión', async () => {
+      const { listener, rows } = build({
+        connected: false,
+        rows: [marked('order_created', 'template_not_approved')],
+        assignments: [ORDER],
+        templates: [{ id: 21, ...APPROVED }],
+      });
+      await listener.restore({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+      expect(rows.get('order_created')?.attention_reason).toBe('whatsapp_disconnected');
     });
 
     it('al reaprobarse una plantilla limpia solo los flujos que la usan', async () => {
-      const { listener, prisma, policy } = build({
-        assignments: [
-          { scope: 'order_event', scope_ref: 'created', template_id: 21 },
-          { scope: 'order_event', scope_ref: 'paid', template_id: 99 },
+      const { listener, prisma, policy, rows } = build({
+        rows: [
+          marked('order_created', 'template_not_approved'),
+          marked('order_paid', 'template_not_approved'),
+        ],
+        assignments: [ORDER, PAID],
+        templates: [
+          { id: 21, ...APPROVED },
+          { id: 99, ...APPROVED, status: 'REJECTED' },
         ],
       });
-      prisma.store_notification_flows.updateMany.mockResolvedValueOnce({ count: 1 });
       await listener.restore({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
-      expect(prisma.store_notification_flows.updateMany).toHaveBeenCalledWith({
+      expect(prisma.store_notification_flows.findMany).toHaveBeenCalledWith({
         where: {
           store_id: STORE,
           needs_attention: true,
           attention_reason: 'template_not_approved',
           flow_key: { in: ['order_created'] },
         },
-        data: { needs_attention: false, attention_reason: null, attention_since: null },
+        select: { flow_key: true, whatsapp_enabled: true },
       });
+      expect(rows.get('order_created')?.needs_attention).toBe(false);
+      expect(rows.get('order_paid')?.needs_attention).toBe(true);
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+    });
+
+    it('variables asignadas de nuevo: limpia solo si ya no falta ninguna', async () => {
+      const incomplete = { ...APPROVED, variable_bindings: { header: '', body: [''], buttons: [] } };
+      const done = build({
+        rows: [marked('order_created', 'template_variables_unassigned', true)],
+        assignments: [ORDER],
+        templates: [{ id: 21, ...APPROVED }],
+      });
+      await done.listener.restore({ store_id: STORE, reason: 'template_variables_unassigned', template_ids: [21] });
+      expect(done.rows.get('order_created')?.needs_attention).toBe(false);
+
+      const pending = build({
+        rows: [marked('order_created', 'template_variables_unassigned', true)],
+        assignments: [ORDER],
+        templates: [{ id: 21, ...incomplete }],
+      });
+      await pending.listener.restore({ store_id: STORE, reason: 'template_variables_unassigned', template_ids: [21] });
+      expect(pending.rows.get('order_created')?.needs_attention).toBe(true);
+      expect(pending.prisma.store_notification_flows.updateMany).not.toHaveBeenCalled();
+      expect(pending.policy.invalidate).not.toHaveBeenCalled();
     });
 
     it('sin flujos marcados no invalida nada', async () => {
       const { listener, prisma, policy } = build();
-      prisma.store_notification_flows.updateMany.mockResolvedValueOnce({ count: 0 });
       await listener.restore({ store_id: STORE, reason: 'whatsapp_disconnected' });
+      expect(prisma.store_notification_flows.updateMany).not.toHaveBeenCalled();
       expect(policy.invalidate).not.toHaveBeenCalled();
     });
 
     it('plantilla reaprobada que ningún flujo usa: no toca nada', async () => {
       const { listener, prisma } = build({ assignments: [] });
       await listener.restore({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+      expect(prisma.store_notification_flows.findMany).not.toHaveBeenCalled();
       expect(prisma.store_notification_flows.updateMany).not.toHaveBeenCalled();
     });
   });
