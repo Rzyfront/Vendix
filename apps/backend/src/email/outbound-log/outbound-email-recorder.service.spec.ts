@@ -287,6 +287,15 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     });
   });
 
+  it('r3 H11: keeps a subject longer than 200 characters whole, so a resend sends the same one', async () => {
+    const { recorder, prisma } = build();
+    const subject = `Factura FE100 de Tienda ${'x'.repeat(300)}`;
+    await recorder.capture(snapshot({ subject }), SENT);
+    expect(prisma.crm_messages.create.mock.calls[0][0].data.subject).toBe(subject);
+    await recorder.capture(snapshot({ subject: 'y'.repeat(1200) }), SENT);
+    expect(prisma.crm_messages.create.mock.calls[1][0].data.subject).toHaveLength(998);
+  });
+
   it('a direct message is not automatic', async () => {
     const { recorder, prisma } = build();
     await recorder.capture(

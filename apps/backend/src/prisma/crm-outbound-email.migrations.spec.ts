@@ -253,3 +253,26 @@ describe('QUI-1198 r2 H6 · índice de users.email', () => {
     expect(modelBlock(schema, 'users')).toMatch(/\n\s+@@index\(\[email\]\)\n/);
   });
 });
+
+describe('QUI-1198 r3 H11 · asunto completo en crm_messages', () => {
+  const schema = readFileSync(join(PRISMA_DIR, 'schema.prisma'), 'utf8');
+  const DIR = '20270304090400_crm_messages_subject_length';
+  const sql = sqlOf(DIR);
+  const code = sql.replace(/--[^\n]*/g, '');
+
+  it('solo amplía la columna (nunca la acorta), es idempotente, con DATA IMPACT y espera de bloqueo limitada', () => {
+    expect(sql).toMatch(/-- DATA IMPACT:/);
+    expect(code).not.toMatch(/\b(DROP|TRUNCATE|INSERT\s+INTO|DELETE\s+FROM)\b/i);
+    expect(code).not.toMatch(/\bUPDATE\s+"?\w+"?\s+SET\b/i);
+    const stmts = statementsOf(sql);
+    expect(stmts).toHaveLength(2);
+    expect(stmts[0]).toBe("SET LOCAL lock_timeout = '5s';");
+    expect(stmts[1]).toMatch(/^DO \$\$ BEGIN IF EXISTS \( SELECT 1 FROM information_schema\.columns/);
+    expect(stmts[1]).toMatch(/character_maximum_length < 998/);
+    expect(stmts[1]).toMatch(/ALTER TABLE "crm_messages" ALTER COLUMN "subject" TYPE VARCHAR\(998\);/);
+  });
+
+  it('el esquema declara el mismo largo', () => {
+    expect(modelBlock(schema, 'crm_messages')).toMatch(/\n\s+subject\s+String\?\s+@db\.VarChar\(998\)/);
+  });
+});

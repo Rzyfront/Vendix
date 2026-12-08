@@ -55,7 +55,8 @@ export const BODY_SUMMARY_MAX_LENGTH = 500;
 export const PROTECTED_CONTENT_BODY =
   'Contenido protegido: este correo contiene un código o enlace de acceso.';
 
-const SUBJECT_MAX_LENGTH = 200;
+/** `crm_messages.subject`: the full header line (RFC 5322), so a resend keeps it (r3 H11). */
+const SUBJECT_MAX_LENGTH = 998;
 const TO_ADDRESS_MAX_LENGTH = 254;
 const PROVIDER_MESSAGE_ID_MAX_LENGTH = 160;
 const PROVIDER_MESSAGE_ID_ALT_MAX_LENGTH = 255;

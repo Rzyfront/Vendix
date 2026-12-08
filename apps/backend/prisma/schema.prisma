@@ -16994,7 +16994,7 @@ model crm_messages {
   status              crm_message_status_enum
   body                String?                    @db.Text
   /// Asunto del correo (campañas por correo).
-  subject             String?                    @db.VarChar(200)
+  subject             String?                    @db.VarChar(998)
   template_name       String?                    @db.VarChar(120)
   template_language   String?                    @db.VarChar(10)
   template_variables  Json?
