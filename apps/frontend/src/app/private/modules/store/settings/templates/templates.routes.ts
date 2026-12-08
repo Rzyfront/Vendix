@@ -115,7 +115,7 @@ export const TEMPLATES_ROUTES: Routes = [
       { path: '', pathMatch: 'full', redirectTo: 'print' },
       {
         path: 'print',
-        title: 'Plantillas de impresión - Vendix',
+        title: 'Formatos de impresión - Vendix',
         loadComponent: () =>
           import('./print/print-templates-list.page').then((c) => c.PrintTemplatesListPage),
       },

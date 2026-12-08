@@ -11,6 +11,7 @@ import { OrderEmailTemplatesSettingsComponent } from '../components/order-email-
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { GeneralSettingsStore } from '../services/general-settings.store';
+import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 
 /**
  * Pestaña «Venta»: cómo se cobra y qué documento sale impreso.
@@ -18,7 +19,6 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
  * Reúne «Punto de Venta», «Recibos y Facturación», «Formatos de Impresión» y «Promociones».
  * Las cuatro viven juntas a propósito: el store se encarga de persistir cada bloque.
  */
-import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 @Component({
   selector: 'app-sales-settings-page',
   standalone: true,

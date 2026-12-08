@@ -10,6 +10,7 @@ import { ToggleComponent } from '../toggle/toggle.component';
 import { optionalControl } from './invoice-section-controls';
 import type { InvoiceSectionContext } from './invoice-section-context';
 import { isInvoiceContext, isProfileContext } from './invoice-section-context';
+import { templatesUrl } from '../../constants/templates-module.constant';
 
 const SECTION = 'Formato';
 
@@ -57,7 +58,6 @@ export interface FormatoSectionPaths {
  * la garantía fiscal de E.1 («el papel dice lo mismo que la DIAN») se rompería
  * en silencio.
  */
-import { templatesUrl } from '../../constants/templates-module.constant';
 @Component({
   selector: 'vendix-invoice-section-formato',
   standalone: true,

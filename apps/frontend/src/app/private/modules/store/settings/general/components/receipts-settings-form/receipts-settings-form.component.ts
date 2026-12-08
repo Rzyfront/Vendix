@@ -28,6 +28,7 @@ import { ModalComponent } from '../../../../../../../shared/components/modal/mod
 import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
 import { TooltipComponent } from '../../../../../../../shared/components/tooltip/tooltip.component';
 import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
+import { templatesUrl } from '../../../../../../../shared/constants/templates-module.constant';
 
 export interface ReceiptsSettings {
   print_receipt: boolean;
@@ -58,7 +59,6 @@ export interface ReceiptsSettings {
  */
 export type EmissionStage = 'receipts' | 'pending' | 'live';
 
-import { templatesUrl } from '../../../../../../../shared/constants/templates-module.constant';
 @Component({
   selector: 'app-receipts-settings-form',
   standalone: true,
