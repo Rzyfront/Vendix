@@ -56,7 +56,7 @@ import { StoreSettingsService } from '../../../../settings/general/services/stor
         ></app-empty-state>
       } @else if (loading()) {
         <div
-          class="flex items-center justify-center gap-2 py-6 text-sm text-[var(--color-text-secondary)]"
+          class="flex items-center justify-center gap-2 py-6 text-sm text-text-secondary"
           role="status"
         >
           <app-icon name="loader-2" [size]="16" [spin]="true"></app-icon>
@@ -69,7 +69,7 @@ import { StoreSettingsService } from '../../../../settings/general/services/stor
           [ngModel]="draft()"
           (ngModelChange)="draft.set($event)"
         ></app-setting-toggle>
-        <p class="mt-3 flex items-start gap-1 text-xs text-[var(--color-text-secondary)]">
+        <p class="mt-3 flex items-start gap-1 text-xs text-text-secondary">
           <app-icon name="circle-alert" [size]="12" class="mt-0.5 shrink-0"></app-icon>
           <span>
             Aplica a los correos que la tienda envíe desde ahora. Mientras esté apagado, las
@@ -106,6 +106,8 @@ export class EmailChannelSettingsModalComponent {
   protected readonly loading = signal(false);
   protected readonly saving = signal(false);
   protected readonly error = signal<string | null>(null);
+  /** r6 H11: a late answer of a previous opening never overwrites a newer one. */
+  private loadSeq = 0;
 
   constructor() {
     effect(() => {
@@ -114,19 +116,22 @@ export class EmailChannelSettingsModalComponent {
   }
 
   protected async load(): Promise<void> {
+    const seq = ++this.loadSeq;
     this.loading.set(true);
     this.error.set(null);
     try {
       const response = await firstValueFrom(
         this.settings.getSettings({ forceRefresh: true }),
       );
+      if (seq !== this.loadSeq) return;
       const enabled = response.data?.crm?.email_replies_to_inbox === true;
       this.saved.set(enabled);
       this.draft.set(enabled);
     } catch (error) {
+      if (seq !== this.loadSeq) return;
       this.error.set(parseApiError(error).userMessage);
     } finally {
-      this.loading.set(false);
+      if (seq === this.loadSeq) this.loading.set(false);
     }
   }
 

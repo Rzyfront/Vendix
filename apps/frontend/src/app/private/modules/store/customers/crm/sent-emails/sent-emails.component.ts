@@ -71,6 +71,8 @@ import { EmailDetailModalComponent } from '../inbox/components/email-detail-moda
 import { CrmInboxFiltersState } from '../inbox/crm-inbox-filters.state';
 
 const PAGE_SIZE = 25;
+/** Rows one export may hold (`MAX_EXPORT_ROWS` of the API, r6 H13). */
+export const SENT_EMAILS_EXPORT_MAX = 10_000;
 
 const FILTERS: FilterConfig[] = [
   {
@@ -177,7 +179,7 @@ const FILTERS: FilterConfig[] = [
       <app-stats
         title="Abiertos"
         [value]="statValue('opened')"
-        [smallText]="statsError() ? statsErrorText : 'Solo campañas · toca para verlos'"
+        [smallText]="statsError() ? statsErrorText : openedHint()"
         iconName="eye"
         [loading]="statsLoading()"
         [clickable]="true"
@@ -204,21 +206,21 @@ const FILTERS: FilterConfig[] = [
 
     <app-card [responsive]="true" [padding]="false">
       <div
-        class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
+        class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-1
                md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
       >
         <div
           class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4"
         >
           <h2
-            class="text-[13px] font-bold tracking-wide text-gray-600
+            class="text-sm font-bold tracking-wide text-text-secondary
                    md:text-lg md:font-semibold md:text-text-primary"
           >
             Correos enviados ({{ total() }})
           </h2>
           <div class="flex w-full items-center gap-2 md:w-auto">
             <app-inputsearch
-              class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
+              class="flex-1 rounded-xl shadow-2xs md:w-72 md:shadow-none"
               placeholder="Buscar por asunto o destinatario"
               ariaLabel="Buscar correos enviados"
               [debounceTime]="350"
@@ -226,7 +228,7 @@ const FILTERS: FilterConfig[] = [
               (searchChange)="search.set($event)"
             ></app-inputsearch>
             <app-options-dropdown
-              class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
+              class="rounded-xl shadow-2xs md:shadow-none"
               title="Filtrar correos"
               triggerLabel="Filtros"
               triggerIcon="filter"
@@ -241,17 +243,17 @@ const FILTERS: FilterConfig[] = [
 
         @if (activeFilters() > 0 || customerId() !== null) {
           <div
-            class="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-secondary)]"
+            class="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-secondary"
           >
             @if (customerId() !== null) {
               <span
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3"
+                class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3"
               >
                 <app-icon name="user" [size]="14"></app-icon>
                 {{ customerLabel() }}
                 <button
                   type="button"
-                  class="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-[var(--color-border)]"
+                  class="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-border"
                   aria-label="Ver los correos de todos los clientes"
                   (click)="clearCustomer()"
                 >
@@ -269,7 +271,7 @@ const FILTERS: FilterConfig[] = [
               </span>
               <button
                 type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 font-semibold text-primary hover:bg-primary/5"
+                class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3 font-semibold text-primary hover:bg-primary/5"
                 (click)="filters.set({})"
               >
                 <app-icon name="x" [size]="14"></app-icon>
@@ -335,7 +337,7 @@ const FILTERS: FilterConfig[] = [
         <div class="flex flex-wrap items-center gap-1">
           @if (item.is_automatic) {
             <span
-              class="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] bg-surface px-2 py-0.5 text-xs font-semibold text-[var(--color-text-secondary)]"
+              class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-text-secondary"
               data-testid="sent-email-automatic"
             >
               <app-icon name="bot" [size]="12"></app-icon>
@@ -346,7 +348,7 @@ const FILTERS: FilterConfig[] = [
         </div>
         @if (templateText(item); as template) {
           <span
-            class="truncate text-xs text-[var(--color-text-secondary)]"
+            class="truncate text-xs text-text-secondary"
             data-testid="sent-email-template"
           >
             {{ template }}
@@ -370,9 +372,10 @@ export class SentEmailsComponent {
   protected readonly toFilters = toSentEmailFilters;
   protected readonly pageSize = PAGE_SIZE;
 
-  protected readonly search = signal('');
-  /** Kept across the Bandeja tabs (r5 H20). */
-  protected readonly filters = inject(CrmInboxFiltersState).sentEmails;
+  private readonly filtersState = inject(CrmInboxFiltersState);
+  /** Kept across the Bandeja tabs, per store and user (r5 H20, r6 H8, H13). */
+  protected readonly search = this.filtersState.sentEmailsSearch;
+  protected readonly filters = this.filtersState.sentEmails;
   /** Customer profile → «Ver todos»: `?customer=<id>`. */
   protected readonly customerId = toSignal(
     this.route.queryParamMap.pipe(
@@ -407,6 +410,16 @@ export class SentEmailsComponent {
     () =>
       this.auth.hasPermission('store:crm_inbox:manage') || this.auth.isOwner(),
   );
+  /**
+   * r6 H1: «Abierto» is only measured for campaigns (their pixel); SES open
+   * tracking stays off because it would rewrite the HTML the customer gets
+   * (plan D7, D113). With another origin selected the card says so.
+   */
+  protected readonly openedHint = computed(() => {
+    const origin = this.filters().origin;
+    if (origin && origin !== 'campaign') return 'No se mide en este origen';
+    return 'Solo campañas · toca para verlos';
+  });
   protected readonly activeFilters = computed(() =>
     countSentEmailFilters(this.filters()),
   );
@@ -450,8 +463,13 @@ export class SentEmailsComponent {
       variant: 'outline',
       icon: 'file-spreadsheet',
       loading: this.exporting(),
-      disabled: this.total() === 0 || this.loading(),
-      title: this.total() === 0 ? 'No hay correos para exportar' : undefined,
+      disabled: this.total() === 0 || this.total() > SENT_EMAILS_EXPORT_MAX || this.loading(),
+      title:
+        this.total() === 0
+          ? 'No hay correos para exportar'
+          : this.total() > SENT_EMAILS_EXPORT_MAX
+            ? 'Hay más de 10.000 correos: acota las fechas o los filtros para exportar'
+            : undefined,
     },
     {
       id: 'refresh',

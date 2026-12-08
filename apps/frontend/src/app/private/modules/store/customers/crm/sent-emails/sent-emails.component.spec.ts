@@ -13,7 +13,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { CrmEmailsService } from '../inbox/crm-emails.service';
 import { CustomersService } from '../../services/customers.service';
 import { CrmEmailListItem, CrmEmailStats, CrmEmailsPage } from '../inbox/crm-inbox.interface';
-import { SentEmailsComponent } from './sent-emails.component';
+import { SENT_EMAILS_EXPORT_MAX, SentEmailsComponent } from './sent-emails.component';
 
 /** QUI-1198 r2 H7: «Correos enviados» empty, error and export states. */
 describe('SentEmailsComponent', () => {
@@ -62,19 +62,27 @@ describe('SentEmailsComponent', () => {
         .and.returnValue(of({ id: 5, first_name: 'Carla', last_name: 'Ruiz' })),
     };
     const params = convertToParamMap(options.customer ? { customer: options.customer } : {});
+    const toast = { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') };
+    const auth = {
+      hasPermission: () => true,
+      isOwner: () => true,
+      // r6 H8: the kept filters belong to this store and user.
+      userStore: signal<{ id: number } | null>({ id: 1 }),
+      userId: signal<number | null>(9),
+    };
     TestBed.configureTestingModule({
       imports: [SentEmailsComponent],
       providers: [
         provideZonelessChangeDetection(),
         { provide: CrmEmailsService, useValue: emails },
-        { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
+        { provide: ToastService, useValue: toast },
         { provide: Router, useValue: { navigate: () => Promise.resolve(true), navigateByUrl: () => Promise.resolve(true) } },
         {
           provide: ActivatedRoute,
           useValue: { queryParamMap: of(params), snapshot: { queryParamMap: params } },
         },
         { provide: CustomersService, useValue: customers },
-        { provide: AuthFacade, useValue: { hasPermission: () => true, isOwner: () => true } },
+        { provide: AuthFacade, useValue: auth },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
       ],
     });
@@ -88,7 +96,7 @@ describe('SentEmailsComponent', () => {
     fixture.detectChanges();
     await new Promise((resolve) => setTimeout(resolve));
     fixture.detectChanges();
-    return { fixture, emails, customers, host: fixture.nativeElement as HTMLElement };
+    return { fixture, emails, customers, toast, auth, host: fixture.nativeElement as HTMLElement };
   }
 
   const exportAction = (host: HTMLElement) =>
@@ -238,5 +246,127 @@ describe('SentEmailsComponent', () => {
       jasmine.objectContaining({ status: 'failed_or_bounced' }),
     );
     again.destroy();
+  });
+
+  async function settle(fixture: ComponentFixture<SentEmailsComponent>) {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  }
+
+  // The stubbed header emits a DOM event, not the action id: call the handler it binds.
+  const actions = (fixture: ComponentFixture<SentEmailsComponent>) =>
+    fixture.componentInstance as unknown as { onHeaderAction(id: string): void; onPage(page: number): void };
+
+  describe('r6 H11 · Exportar a Excel', () => {
+    beforeEach(() => {
+      spyOn(window.URL, 'createObjectURL').and.returnValue('blob:correos');
+      spyOn(window.URL, 'revokeObjectURL');
+      spyOn(HTMLAnchorElement.prototype, 'click');
+    });
+
+    it('exports with the filters, the search and the customer of the list, downloads the file and says so', async () => {
+      const { fixture, emails, toast } = await setup(of(page([item])), { customer: '5' });
+      const component = fixture.componentInstance as unknown as {
+        filters: { set(value: unknown): void };
+        search: { set(value: string): void };
+      };
+      component.filters.set({ origin: 'notification', status: 'failed_or_bounced', date_from: '2026-12-01' });
+      component.search.set('factura');
+      await settle(fixture);
+      const blob = new Blob(['xlsx']);
+      emails.exportExcel.and.returnValue(of({ blob, filename: 'correos-enviados.xlsx' }));
+
+      actions(fixture).onHeaderAction('export');
+      await settle(fixture);
+
+      expect(emails.exportExcel).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({
+          origin: 'notification',
+          status: 'failed_or_bounced',
+          date_from: '2026-12-01',
+          q: 'factura',
+          customer_id: 5,
+        }),
+      );
+      expect(emails.exportExcel.calls.mostRecent().args[0]).not.toEqual(jasmine.objectContaining({ page: jasmine.anything() }));
+      expect(window.URL.createObjectURL).toHaveBeenCalledWith(blob);
+      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+      expect(toast.success).toHaveBeenCalledWith('Excel descargado');
+    });
+
+    it('a failed export shows the API message and downloads nothing', async () => {
+      const { fixture, emails, toast } = await setup(of(page([item])));
+      emails.exportExcel.and.returnValue(
+        throwError(() => ({ status: 422, error: { message: 'Hay demasiados correos para exportar de una vez (máximo 10.000).' } })),
+      );
+
+      actions(fixture).onHeaderAction('export');
+      await settle(fixture);
+
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+    });
+
+    it('r6 H13: above 10.000 emails «Exportar» is disabled and explains how to narrow it', async () => {
+      const { host } = await setup(of({ data: [item], total: SENT_EMAILS_EXPORT_MAX + 1, page: 1, totalPages: 401 }));
+      expect(exportAction(host)?.disabled).toBeTrue();
+      expect(exportAction(host)?.title).toBe('Hay más de 10.000 correos: acota las fechas o los filtros para exportar');
+    });
+  });
+
+  it('r6 H11: changing a filter on page 3 goes back to the first page', async () => {
+    const { fixture, emails, host } = await setup(of({ data: [item], total: 80, page: 1, totalPages: 4 }));
+    expect(host.querySelector('app-pagination')).not.toBeNull();
+    actions(fixture).onPage(3);
+    await settle(fixture);
+    expect(emails.list.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ page: 3 }));
+
+    cards(host)[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle(fixture);
+    expect(emails.list.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ page: 1, status: 'failed_or_bounced' }),
+    );
+  });
+
+  it('r6 H13: the search also survives leaving the tab and coming back', async () => {
+    const { fixture, emails } = await setup(of(page([item])));
+    (fixture.componentInstance as unknown as { search: { set(value: string): void } }).search.set('factura');
+    await settle(fixture);
+    fixture.destroy();
+
+    const again = TestBed.createComponent(SentEmailsComponent);
+    await settle(again);
+    expect(emails.list.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ q: 'factura' }));
+    again.destroy();
+  });
+
+  it('r6 H8: switching store starts with clean filters and search, never the previous store ones', async () => {
+    const { fixture, emails, auth } = await setup(of(page([item])));
+    const host = fixture.nativeElement as HTMLElement;
+    cards(host)[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    (fixture.componentInstance as unknown as { search: { set(value: string): void } }).search.set('factura');
+    await settle(fixture);
+    fixture.destroy();
+
+    auth.userStore.set({ id: 2 });
+    const again = TestBed.createComponent(SentEmailsComponent);
+    await settle(again);
+    const query = emails.list.calls.mostRecent().args[0];
+    expect(query.status).toBeUndefined();
+    expect(query.q).toBeUndefined();
+    again.destroy();
+  });
+
+  it('r6 H1: «Abiertos» says it is not measured when another origin than campaigns is selected', async () => {
+    const { fixture, host } = await setup(of(page([item])), { stats: of(stats) });
+    expect(cards(host)[3].smallText).toBe('Solo campañas · toca para verlos');
+    (fixture.componentInstance as unknown as { filters: { set(value: unknown): void } }).filters.set({
+      origin: 'notification',
+    });
+    await settle(fixture);
+    expect(cards(host)[3].smallText).toBe('No se mide en este origen');
   });
 });
