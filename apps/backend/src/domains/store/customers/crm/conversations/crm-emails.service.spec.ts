@@ -508,7 +508,7 @@ describe('CrmEmailsService', () => {
       expect(rows).toHaveLength(3);
       expect(rows[1].slice(1, 11)).toEqual([
         'cliente100@correo.co', 'Ana Cliente', 'Asunto 40', 'Notificación', '', 'invoice', 'Sí',
-        'Fallido', 'No se pudo enviar: el proveedor de correo no respondió.', 0,
+        'Fallido', 'No se pudo enviar: el proveedor de correo rechazó o no aceptó el envío.', 0,
       ]);
       expect(rows[2].slice(8, 10)).toEqual(['Rebotado', 'El buzón del cliente está lleno.']);
       expect(rows[2][6]).toBe('Aviso: Factura electrónica');

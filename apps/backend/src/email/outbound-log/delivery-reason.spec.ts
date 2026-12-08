@@ -3,6 +3,7 @@ import {
   PERMANENT_BOUNCE_REASON_CODES,
   TRANSIENT_BOUNCE_REASON_CODES,
   deliveryReasonText,
+  providerFailureReason,
   sesBounceReason,
 } from './delivery-reason';
 
@@ -13,13 +14,13 @@ describe('delivery reasons (QUI-1198 S6.3)', () => {
       bounce_no_email: 'La dirección de correo no existe.',
       bounce_suppressed: 'No se envió porque esta dirección rebotó antes y está bloqueada.',
       bounce_mailbox_full: 'El buzón del cliente está lleno.',
-      bounce_too_large: 'El correo es demasiado grande para el buzón del cliente.',
+      bounce_too_large: 'El correo es demasiado grande: el proveedor o el buzón del cliente no lo aceptó.',
       bounce_content_rejected: 'El servidor del cliente rechazó el contenido o el adjunto.',
       bounce_temporary: 'El servidor del cliente no aceptó el correo por un problema temporal.',
       complaint: 'El cliente marcó el correo como correo no deseado.',
       rejected: 'El proveedor de correo bloqueó el envío por seguridad.',
       rendering_failure: 'No se pudo armar el correo con la plantilla.',
-      provider_error: 'No se pudo enviar: el proveedor de correo no respondió.',
+      provider_error: 'No se pudo enviar: el proveedor de correo rechazó o no aceptó el envío.',
       invalid_address: 'La dirección de correo no es válida.',
     });
     expect(deliveryReasonText('bounce_no_email')).toBe('La dirección de correo no existe.');
@@ -63,5 +64,19 @@ describe('delivery reasons (QUI-1198 S6.3)', () => {
     for (const code of PERMANENT_BOUNCE_REASON_CODES) {
       expect(TRANSIENT_BOUNCE_REASON_CODES).not.toContain(code);
     }
+  });
+
+  // r10 H4: a synchronous refusal says what the provider answered.
+  it.each([
+    ['554 Message rejected: Address blacklisted.', 'bounce_suppressed'],
+    ['The email address is on the account-level suppression list', 'bounce_suppressed'],
+    ['552 Message size exceeds fixed limit', 'bounce_too_large'],
+    ['Message too large', 'bounce_too_large'],
+    ['554 Transaction failed: virus detected', 'rejected'],
+    ['554 Message rejected: Email address is not verified.', 'provider_error'],
+    ['connect ETIMEDOUT', 'provider_error'],
+    [undefined, 'provider_error'],
+  ])('a provider refusal %p is %p', (error, code) => {
+    expect(providerFailureReason(error)).toBe(code);
   });
 });

@@ -17,7 +17,7 @@ import {
   findStoreCustomerIdByEmail,
   resolveOutboundEmailConversation,
 } from './outbound-email-conversation';
-import { DeliveryReasonCode, deliveryReasonText } from './delivery-reason';
+import { DeliveryReasonCode, deliveryReasonText, providerFailureReason } from './delivery-reason';
 import { staffRecipientExcluder } from './outbound-email-staff';
 import { asciiLowerCase } from './html-tag-scan';
 import { describeSentAttachment } from './email-notice-label';
@@ -414,7 +414,7 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     });
     assertInTime(deadline);
 
-    const reason = result.success ? null : failureReason(address);
+    const reason = result.success ? null : failureReason(address, result.error);
     const isProtected = context.protected_content === true;
     if (
       await this.completeFlowRetry(snapshot, result, conversation.id, reason, ownsProviderMessageId, now)
@@ -567,7 +567,9 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     }
     const isProtected = context.protected_content === true;
     const now = new Date();
-    const reason = result.success ? null : failureReason(parseRecipientAddresses(snapshot.to)[0] ?? '');
+    const reason = result.success
+      ? null
+      : failureReason(parseRecipientAddresses(snapshot.to)[0] ?? '', result.error);
     // r4 H10: the CRM row may already name its library template (campaign):
     // a context without one never overwrites it with null.
     const { template_key, email_template_id, ...origin } = originColumns(context);
@@ -682,6 +684,7 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
           provider: snapshot.provider,
           reason_code: reason,
           reason_text: reason ? deliveryReasonText(reason) : null,
+          ...(result.success ? {} : failedEventRaw(result.error)),
           occurred_at: at,
         },
       });
@@ -862,8 +865,27 @@ function originColumns(context: OutboundEmailLogContext) {
   };
 }
 
-function failureReason(address: string): DeliveryReasonCode {
-  return isValidEmailAddress(address) ? 'provider_error' : 'invalid_address';
+function failureReason(address: string, error: string | undefined): DeliveryReasonCode {
+  return isValidEmailAddress(address) ? providerFailureReason(error) : 'invalid_address';
+}
+
+function failedEventRaw(error: string | undefined): { raw?: { provider_error: string } } {
+  const excerpt = providerErrorExcerpt(error);
+  return excerpt ? { raw: { provider_error: excerpt } } : {};
+}
+
+/** Longest provider error kept on the `failed` event (support diagnosis). */
+export const MAX_PROVIDER_ERROR_LENGTH = 500;
+
+/**
+ * r10 H4: bounded excerpt of the provider's own error for support, with
+ * addresses masked. Shown to nobody in the store (`error_message` keeps the
+ * plain-language reason).
+ */
+function providerErrorExcerpt(error: string | undefined): string | null {
+  if (!error) return null;
+  const masked = error.replace(/[^\s<>()"',;:]+@[^\s<>()"',;:]+/g, (address) => maskEmail(address));
+  return truncate(masked.trim(), MAX_PROVIDER_ERROR_LENGTH);
 }
 
 function assertInTime(deadline: number): void {

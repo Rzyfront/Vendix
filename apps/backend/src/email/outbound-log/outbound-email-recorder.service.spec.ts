@@ -8,6 +8,7 @@ import {
   FLOW_RETRY_WINDOW_MS,
   SHUTDOWN_DRAIN_MS,
   MAX_CAPTURES_IN_FLIGHT,
+  MAX_PROVIDER_ERROR_LENGTH,
   MAX_CAPTURES_QUEUED,
   MAX_QUEUED_ATTACHMENT_BYTES,
   MAX_STORED_ATTACHMENTS_BYTES,
@@ -581,11 +582,34 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       status: 'failed',
       status_reason_code: 'provider_error',
       error_code: 'provider_error',
-      error_message: 'No se pudo enviar: el proveedor de correo no respondió.',
+      error_message: 'No se pudo enviar: el proveedor de correo rechazó o no aceptó el envío.',
       sent_at: null,
     });
     expect(data.failed_at).toBeInstanceOf(Date);
-    expect(prisma.crm_message_events.create.mock.calls[0][0].data.event_type).toBe('failed');
+    const event = prisma.crm_message_events.create.mock.calls[0][0].data;
+    expect(event.event_type).toBe('failed');
+    // r10 H4: support keeps the provider's own answer on the event.
+    expect(event.raw).toEqual({ provider_error: 'smtp 554' });
+  });
+
+  it('r10 H4: a known provider refusal keeps its meaning; the raw error is bounded and masks addresses', async () => {
+    const { recorder, prisma } = build();
+    const error = `554 Message rejected: Address blacklisted. <cliente@x.co> ${'x'.repeat(600)}`;
+    await recorder.capture(snapshot(), { success: false, error });
+    expect(prisma.crm_messages.create.mock.calls[0][0].data).toMatchObject({
+      status_reason_code: 'bounce_suppressed',
+      error_message: 'No se envió porque esta dirección rebotó antes y está bloqueada.',
+    });
+    const raw = prisma.crm_message_events.create.mock.calls[0][0].data.raw.provider_error;
+    expect(raw).toHaveLength(MAX_PROVIDER_ERROR_LENGTH);
+    expect(raw).not.toContain('cliente@x.co');
+    expect(raw).toContain('Address blacklisted');
+  });
+
+  it('r10 H4: a successful send stores no raw provider error', async () => {
+    const { recorder, prisma } = build();
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.crm_message_events.create.mock.calls[0][0].data).not.toHaveProperty('raw');
   });
 
   it('an invalid address is reported as such', async () => {
