@@ -7,7 +7,6 @@ import { ReceiptsSettingsForm } from '../components/receipts-settings-form/recei
 import { ScheduledOrdersSettingsForm } from '../components/scheduled-orders-settings-form/scheduled-orders-settings-form.component';
 import { CreditRemindersSettingsForm } from '../components/credit-reminders-settings-form/credit-reminders-settings-form.component';
 import { PromotionsSettingsForm } from '../components/promotions-settings-form/promotions-settings-form.component';
-import { OrderEmailTemplatesSettingsComponent } from '../components/order-email-templates-settings/order-email-templates-settings.component';
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { GeneralSettingsStore } from '../services/general-settings.store';
@@ -30,7 +29,6 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
     PromotionsSettingsForm,
     ScheduledOrdersSettingsForm,
     CreditRemindersSettingsForm,
-    OrderEmailTemplatesSettingsComponent,
   ],
   template: `
     <div class="settings-page">
@@ -119,13 +117,28 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
           (posAutoPrintChange)="store.onPosAutoPrintChange($event)" />
       </app-settings-section>
 
-      <!-- QUI-1131/QUI-1132: correo y WhatsApp de la orden con plantilla (asignaciones, no store_settings) -->
+      <!-- QUI-1196: los mensajes al cliente se configuran en Notificaciones, con las reglas de cada aviso -->
       <app-settings-section
         anchorId="correos-orden"
         icon="mail"
         title="Mensajes de la orden"
-        hint="Elige qué correo y qué WhatsApp recibe el cliente en cada momento de su orden. Cada mensaje está apagado hasta que lo actives.">
-        <app-order-email-templates-settings />
+        hint="El correo y el WhatsApp que recibe el cliente en cada momento de su orden se configuran en Notificaciones.">
+        <div class="p-4 rounded-xl bg-surface-secondary border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div class="space-y-1">
+            <p class="text-xs font-semibold text-text-primary">Ahora viven en Notificaciones a clientes</p>
+            <p class="text-xs text-text-secondary">
+              Ahí eliges la plantilla de cada aviso, activas el correo o el WhatsApp y ves si falta algo para que se envíe.
+            </p>
+          </div>
+          <a
+            routerLink="/admin/settings/general/notificaciones"
+            [queryParams]="{ seccion: 'clientes' }"
+            class="px-4 py-2 rounded-xl bg-primary-600 hover:bg-primary-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shadow-sm"
+          >
+            <app-icon name="bell" [size]="14"></app-icon>
+            Ir a Notificaciones a clientes
+          </a>
+        </div>
       </app-settings-section>
 
       <!-- Formatos de Impresión — Centralizados en el Hub -->
