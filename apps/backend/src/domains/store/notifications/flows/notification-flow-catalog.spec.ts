@@ -596,35 +596,67 @@ describe('notification flow catalog', () => {
     ];
 
     /**
-     * Staff notices Vendix did not write before the flows (§7.2, S8.1). They
-     * start off so an existing store receives exactly what it received
-     * before (D111); a staff notice added later starts off too.
+     * Closed list of the staff notices Vendix already wrote before the flows
+     * (§7.1). Any other staff flow is new: it starts off and has no padlock in
+     * every store, existing or new (decision of Rafael, 8-dic-2026, D129, D134).
+     * A staff flow added later fails here until it is listed or starts off.
      */
-    const STAFF_NEW_NOTICES = [
-      'payment_failed', 'out_of_stock', 'batch_expiring', 'stock_transfer_received',
-      'purchase_order_created', 'purchase_order_received', 'installment_overdue', 'credit_completed',
-      'review_moderated', 'invoice_dian_rejected', 'cash_session_opened', 'cash_session_closed',
-      'cash_session_discrepancy', 'payroll_pending', 'subscription_renewal_upcoming',
-      'subscription_promo_applied', 'ai_balance_low',
+    const STAFF_SENT_TODAY = [
+      'new_order', 'order_status_change', 'order_awaiting_carrier', 'scheduled_order_reminder',
+      'payment_received', 'payment_receipt_submitted', 'payment_late', 'kitchen_ticket_ready',
+      'table_call_waiter', 'table_request_bill', 'table_request_split', 'qr_table_scan',
+      'table_payment_pending', 'table_payment_confirmed', 'table_item_added', 'table_guest_count',
+      'customer_queue_new', 'customer_queue_selected', 'customer_queue_consumed',
+      'customer_queue_cancelled', 'customer_queue_released', 'low_stock',
+      'ap_installment_due_soon', 'ap_installment_overdue', 'credit_installment_reminder',
+      'installment_paid', 'layaway_created', 'layaway_payment_received',
+      'layaway_payment_reminder', 'layaway_overdue', 'layaway_completed', 'layaway_cancelled',
+      'booking_created', 'booking_confirmed', 'booking_cancelled', 'booking_no_show',
+      'booking_reminder', 'booking_rescheduled', 'booking_reschedule_requested',
+      'booking_provider_turn', 'booking_double_booking', 'booking_completed', 'booking_arrival',
+      'booking_confirmation_request', 'booking_auto_cancelled', 'appointment_upcoming',
+      'appointment_queued', 'service_reminder_due', 'service_session_email_failed',
+      'service_session_progress', 'membership_expiring', 'membership_expired', 'new_customer',
+      'crm_contact_request', 'new_review', 'pqr_new', 'pqr_update', 'data_collection_created',
+      'data_collection_submitted', 'data_collection_prediagnosis_ready',
+      'invoice_data_request_submitted', 'crm_task_assigned', 'crm_task_reassigned',
+      'crm_task_due_soon', 'crm_task_due', 'crm_task_closed', 'crm_task_digest', 'reminder_due',
+      'workflow_step_notice', 'workflow_usage_alert', 'document_expiry', 'dispatch_route_overdue',
+      'certificate_expiry_fiscal', 'resolution_range_low_fiscal', 'onboarding_stale_fiscal',
+      'fiscal_scope_changed', 'cash_blind_close_email', 'accounting_entry_failures',
+      'payroll_rules_update', 'lodging_rnt_renewal', 'weekly_report',
+      'subscription_payment_reminder_soft', 'subscription_payment_reminder_hard',
+      'auto_renew_disabled_no_credential', 'auto_renew_charge_failed', 'subscription_reactivated',
+      'subscription_suspended', 'crm_sms_spend_limit_reached', 'vexi_task_completed',
+      'vexi_task_failed',
     ];
 
-    it('every staff flow of today is on, in the bell (unless email only) and without WhatsApp; the new ones start off', () => {
-      for (const flow of adminFlows) {
+    it('every staff flow of today is on, in the bell (unless email only) and without WhatsApp', () => {
+      for (const flow of adminFlows.filter((f) => STAFF_SENT_TODAY.includes(f.key))) {
         expect({ key: flow.key, ...flow.defaults }).toEqual({
           key: flow.key,
-          enabled: !STAFF_NEW_NOTICES.includes(flow.key),
+          enabled: true,
           in_app: flow.delivery !== 'email_only',
           email: EMAIL_TODAY.includes(flow.key),
           whatsapp: false,
         });
       }
-      expect(adminFlows.map((f) => f.key)).toEqual(expect.arrayContaining(STAFF_NEW_NOTICES));
-      // A new notice that cannot be switched off would reach every store: only
-      // «Tienda bloqueada», which the ticket locks (declared in the PR).
-      expect(adminFlows.filter((f) => f.lock && !STAFF_NEW_NOTICES.includes(f.key)).map((f) => f.key)).toContain(
-        'subscription_blocked',
+      expect(adminFlows.map((f) => f.key)).toEqual(expect.arrayContaining(STAFF_SENT_TODAY));
+    });
+
+    it('any other staff flow is new: it starts off, without email nor padlock', () => {
+      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key));
+      expect(fresh.map((f) => f.key)).toEqual(
+        expect.arrayContaining(['subscription_blocked', 'notification_flow_attention']),
       );
-      expect(adminFlows.filter((f) => f.lock && STAFF_NEW_NOTICES.includes(f.key))).toEqual([]);
+      for (const flow of fresh) {
+        expect([flow.key, flow.defaults.enabled, flow.defaults.email, flow.lock]).toEqual([
+          flow.key,
+          false,
+          false,
+          null,
+        ]);
+      }
     });
 
     it('emitters that send their own email are marked, so the hub never sends it twice', () => {
@@ -702,7 +734,7 @@ describe('notification flow catalog', () => {
   });
 
   describe('S1.13: padlocks', () => {
-    it('critical Vendix account notices and «Requiere atención» are locked', () => {
+    it('only the critical Vendix account notices sent today are locked', () => {
       expect(adminFlows.filter((f) => f.lock).map((f) => [f.key, f.lock!.kind])).toEqual([
         ['subscription_payment_reminder_soft', 'critical'],
         ['subscription_payment_reminder_hard', 'critical'],
@@ -710,8 +742,6 @@ describe('notification flow catalog', () => {
         ['auto_renew_charge_failed', 'critical'],
         ['subscription_reactivated', 'critical'],
         ['subscription_suspended', 'critical'],
-        ['subscription_blocked', 'critical'],
-        ['notification_flow_attention', 'critical'],
       ]);
     });
 

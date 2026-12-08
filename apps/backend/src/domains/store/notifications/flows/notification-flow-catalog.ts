@@ -84,11 +84,6 @@ export const VENDIX_ACCOUNT_EMAIL_NOTE =
 export const LIVE_NOTICE_EMAIL_NOTE =
   'Es una señal en vivo: aparece y suena en los paneles abiertos en ese momento. No se guarda ni se envía por correo.';
 
-const ATTENTION_LOCK: NotificationFlowLock = {
-  kind: 'critical',
-  reason: 'Sin este aviso nadie se entera de que WhatsApp dejó de enviar.',
-};
-
 function mandatory(reason: string): NotificationFlowLock {
   return { kind: 'mandatory', reason };
 }
@@ -1069,7 +1064,8 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'vendix_account',
     'Tienda bloqueada',
     'Cuando la suscripción a Vendix se bloquea por falta de pago y la tienda deja de operar.',
-    { keywords: ['suscripción', 'bloqueo', 'bloqueada', 'pago', 'vendix'], lock: CRITICAL_ACCOUNT_LOCK },
+    // New with this module: it starts off and stays switchable (D129, D134).
+    { keywords: ['suscripción', 'bloqueo', 'bloqueada', 'pago', 'vendix'], new_notice: true },
   ),
   admin(
     'subscription_renewal_upcoming',
@@ -1116,10 +1112,11 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando un flujo deja de enviar por WhatsApp porque su plantilla dejó de estar aprobada, le faltan datos a sus variables o el canal se desconectó. Llega a los administradores de la tienda.',
     {
       keywords: ['whatsapp', 'plantilla', 'requiere atención', 'desconectado', 'variables'],
-      // Only an administrator can fix it, and it cannot be silenced.
+      // Only an administrator can fix it. New with this module: it starts off
+      // and stays switchable (D129, D134); the screen still flags the flow.
       delivery: 'targeted',
       default_recipients: 'store_admins',
-      lock: ATTENTION_LOCK,
+      new_notice: true,
     },
   ),
 ];
