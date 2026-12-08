@@ -52,7 +52,6 @@ const DEPOSIT_METHOD_LABELS: Record<string, string> = {
   voucher: 'Datáfono',
   paypal: 'PayPal',
   wallet: 'Billetera',
-  digital_wallet: 'Billetera digital',
   wompi: 'Pago en línea',
   cash_on_delivery: 'Contra entrega',
 };

@@ -38,6 +38,9 @@ export { isDepositAdvancePayment };
 const ACCOUNT_ORDER_STATES: string[] = ['draft', 'created', 'pending_payment', 'processing'];
 
 /** Payload of `service_deposit.received` (booked DR cash/bank, CR 2805). */
+const NOT_IN_PERSON_DEPOSIT_MESSAGE =
+  'El anticipo de la estación se cobra en el momento: efectivo, tarjeta o transferencia. Un cobro por pasarela, enlace o contra entrega no lo asienta.';
+
 export interface ServiceDepositReceivedEvent {
   store_id: number;
   organization_id?: number;
@@ -264,11 +267,7 @@ export class ServiceDepositsService {
     // The store payment method is the source of truth: `method` becomes its canonical type (a client may omit it).
     input = { ...input, method: await this.resolveStorePaymentMethodTypeInTx(tx, input) };
     if (input.in_person_only && DEPOSIT_NOT_IN_PERSON_METHODS.includes(input.method)) {
-      throw new VendixHttpException(
-        ErrorCodes.POS_BOOKING_INVALID,
-        'El anticipo de la estación se cobra en el momento: efectivo, tarjeta o transferencia. Un cobro por pasarela, enlace o contra entrega no lo asienta.',
-        { stage: 'booking_validation' },
-      );
+      throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, NOT_IN_PERSON_DEPOSIT_MESSAGE, { stage: 'booking_validation' });
     }
     const bank_account_id = await this.resolveBankAccountInTx(tx, input);
     // Paquete estaciones (cierre): a new deposit is a payment of the account from the moment it is received.
@@ -900,12 +899,18 @@ export class ServiceDepositsService {
    */
   private async resolveStorePaymentMethodTypeInTx(
     tx: Tx,
-    input: { store_id: number; method: string; store_payment_method_id?: number | null; skip_bank_account_check?: boolean },
+    input: {
+      store_id: number;
+      method: string;
+      store_payment_method_id?: number | null;
+      skip_bank_account_check?: boolean;
+      in_person_only?: boolean;
+    },
   ): Promise<string> {
     if (input.store_payment_method_id == null || input.skip_bank_account_check) return input.method;
     const found = await tx.store_payment_methods.findFirst({
       where: { id: input.store_payment_method_id, store_id: input.store_id, state: 'enabled' },
-      select: { system_payment_method: { select: { type: true } } },
+      select: { system_payment_method: { select: { type: true, processing_mode: true } } },
     });
     const type = found?.system_payment_method?.type;
     if (!found || !type) {
@@ -913,6 +918,10 @@ export class ServiceDepositsService {
         ErrorCodes.SERVICE_DEPOSIT_014,
         'El método de pago elegido no corresponde a esta tienda o está deshabilitado. Vuelve a elegirlo.',
       );
+    }
+    // D3: a method settled on delivery never seats a desk deposit, whatever its type (same rule as the POS).
+    if (input.in_person_only && found.system_payment_method?.processing_mode === 'ON_DELIVERY') {
+      throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, NOT_IN_PERSON_DEPOSIT_MESSAGE, { stage: 'booking_validation' });
     }
     return type;
   }
@@ -1289,7 +1298,10 @@ export class ServiceDepositsService {
     input: { store_id: number; method: string; bank_account_id?: number | null; booking_id?: number | null; session_id?: number | null },
   ): Promise<number | null> {
     if (input.method !== 'bank_transfer') return null;
-    if (input.bank_account_id != null) return input.bank_account_id;
+    // A caller-chosen account passes the same validation as a receipt (active, same organization, in the store).
+    if (input.bank_account_id != null) {
+      return this.resolveBankAccountInTx(tx, { store_id: input.store_id, method: input.method, bank_account_id: input.bank_account_id });
+    }
     const rows = await tx.service_deposits.findMany({
       where: this.targetWhere(input.store_id, input, { kind: 'received', status: 'completed', method: 'bank_transfer' }),
       select: { id: true, bank_account_id: true },

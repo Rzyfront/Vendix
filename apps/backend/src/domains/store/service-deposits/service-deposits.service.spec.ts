@@ -55,7 +55,7 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
   const orderUpdates: any[] = [];
   const payments: any[] = [];
   const bankAccounts = [] as any[];
-  const paymentMethods: Array<{ id: number; store_id: number; type: string; state?: string }> = [
+  const paymentMethods: Array<{ id: number; store_id: number; type: string; state?: string; processing_mode?: string }> = [
     { id: 4, store_id: 3, type: 'cash' },
     { id: 5, store_id: 3, type: 'card' },
     { id: 6, store_id: 3, type: 'bank_transfer' },
@@ -84,7 +84,7 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
     store_payment_methods: {
       findFirst: jest.fn(async ({ where }: any) => {
         const method = paymentMethods.find((m) => m.id === where.id && m.store_id === where.store_id && (m.state ?? 'enabled') === (where.state ?? (m.state ?? 'enabled')));
-        return method ? { system_payment_method: { type: method.type } } : null;
+        return method ? { system_payment_method: { type: method.type, processing_mode: method.processing_mode ?? 'DIRECT' } } : null;
       }),
     },
     bank_accounts: {
@@ -285,6 +285,14 @@ describe('ServiceDepositsService', () => {
       await expect(receive(service, tx, { method: 'cash', store_payment_method_id: 4, in_person_only: true, request_id: 'dep-d3-ok' })).resolves.toMatchObject({ created: true });
     });
 
+    it('r9 P3-4 (D3): a store method settled on delivery is rejected at the desk whatever its type', async () => {
+      const { service, tx, rows, paymentMethods } = build();
+      paymentMethods.push({ id: 10, store_id: 3, type: 'cash', processing_mode: 'ON_DELIVERY' });
+      const error = await errorOf(receive(service, tx, { method: 'cash', store_payment_method_id: 10, in_person_only: true, request_id: 'dep-d3-od' }));
+      expect(error.errorCode).toBe('POS_BOOKING_INVALID');
+      expect(rows).toHaveLength(0);
+    });
+
     it('S14: without a staff user (customer page, webhook) nothing is recorded', async () => {
       const { service, tx, movements } = build();
       await receive(service, tx, { method: 'card', store_payment_method_id: 5, user_id: null });
@@ -481,6 +489,22 @@ describe('ServiceDepositsService', () => {
 
       expect(rows.find((r) => r.kind === 'refunded')).toMatchObject({ bank_account_id: 9 });
       expect(result.event).toMatchObject({ bank_account_id: 9, payment_method_type: 'bank_transfer' });
+    });
+
+    it('r9 P3-1: a caller-chosen refund account is validated like a receipt (inactive -> SERVICE_DEPOSIT_013, nothing stored)', async () => {
+      const { service, tx, rows, bankAccounts } = build();
+      bankAccounts.push(
+        { id: 8, status: 'active', organization_id: 1, store_id: null, available_in_all_stores: true, store_assignments: [] },
+        { id: 11, status: 'inactive', organization_id: 1, store_id: null, available_in_all_stores: true, store_assignments: [] },
+      );
+      await receive(service, tx, { method: 'bank_transfer', store_payment_method_id: 6, bank_account_id: 8, amount: 200000, request_id: 'dep-v' });
+      const error = await errorOf(
+        service.refundInTx(tx, { store_id: 3, customer_id: 9, booking_id: 70, amount: 100000, method: 'bank_transfer', bank_account_id: 11, request_id: 'ref-v', user_id: 42 }),
+      );
+      expect(error.errorCode).toBe('SERVICE_DEPOSIT_013');
+      expect(rows.filter((r) => r.kind === 'refunded')).toHaveLength(0);
+      await service.refundInTx(tx, { store_id: 3, customer_id: 9, booking_id: 70, amount: 100000, method: 'bank_transfer', bank_account_id: 8, request_id: 'ref-v2', user_id: 42 });
+      expect(rows.find((r) => r.kind === 'refunded')).toMatchObject({ bank_account_id: 8 });
     });
 
     it('P2-1: a cash refund carries no bank account', async () => {
