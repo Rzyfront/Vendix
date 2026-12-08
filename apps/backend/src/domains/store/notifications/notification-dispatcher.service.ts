@@ -80,6 +80,12 @@ export interface QueueBroadcastEmailInput {
   flow_key: string | null;
   /** Fila de la campana, si el flujo la tiene encendida. */
   notification: notifications | null;
+  /**
+   * Personas que el emisor ya eligió (administradores de una PQR). Sin la
+   * lista, todo el personal activo de la tienda. Igual se descarta a quien no
+   * sea personal activo de la tienda.
+   */
+  user_ids?: number[];
 }
 
 /**
@@ -211,7 +217,8 @@ export class NotificationDispatcher {
    * Correo de un aviso difundido cuyo flujo tiene el correo encendido y sin
    * destinatarios elegidos (QUI-1196, S6.2): una fila en
    * `notification_deliveries` por cada persona del personal activo de la
-   * tienda con correo, si el maestro de tienda no lo apagó. Los difundidos no
+   * tienda con correo (o de las que el emisor ya eligió, `user_ids`), si el
+   * maestro de tienda no lo apagó. Los difundidos no
    * tienen interruptor de Correo por persona: decide la tienda. Devuelve
    * cuántas filas nuevas se encolaron. Nunca lanza.
    */
@@ -220,7 +227,7 @@ export class NotificationDispatcher {
     try {
       const staff = await this.recipients.classify(
         input.store_id,
-        await this.recipients.staffUserIds(input.store_id),
+        input.user_ids ?? (await this.recipients.staffUserIds(input.store_id)),
       );
       const targets = [...staff.values()].filter((r) => r.kind === 'staff' && r.email);
       if (targets.length === 0) return 0;

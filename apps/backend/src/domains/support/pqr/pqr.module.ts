@@ -9,6 +9,7 @@ import { PqrEmailService } from './pqr-email.service';
 import { PqrNotificationsListener } from './pqr-notifications.listener';
 import { PlatformNotificationsModule } from '../../superadmin/platform-notifications/platform-notifications.module';
 import { NotificationFlowsModule } from '../../store/notifications/flows/notification-flows.module';
+import { NotificationsModule } from '../../store/notifications/notifications.module';
 import { TemplateFlowsModule } from '../../store/template-flows/template-flows.module';
 
 /**
@@ -30,6 +31,8 @@ import { TemplateFlowsModule } from '../../store/template-flows/template-flows.m
     EmailModule,
     PlatformNotificationsModule,
     NotificationFlowsModule,
+    // Dispatcher: e-mail of the PQR flows when the store turns it on (QUI-1196).
+    NotificationsModule,
     // QUI-1196: «PQR resuelta o cerrada» goes through the customer flow sender.
     TemplateFlowsModule,
   ],

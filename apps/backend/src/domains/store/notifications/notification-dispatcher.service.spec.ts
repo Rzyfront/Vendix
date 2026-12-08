@@ -429,6 +429,16 @@ describe('NotificationDispatcher.queueBroadcastEmail', () => {
     expect(count).toBe(1);
   });
 
+  it('con personas elegidas por el emisor: solo ellas, y solo si son personal activo', async () => {
+    const { dispatcher, deliveriesCreateMany, classify, staffUserIds } = build({
+      recipients: [staff(4)],
+    });
+    await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null, user_ids: [4, 99] });
+    expect(staffUserIds).not.toHaveBeenCalled();
+    expect(classify).toHaveBeenCalledWith(STORE_ID, [4, 99]);
+    expect(deliveriesCreateMany.mock.calls[0][0].data.map((r: { user_id: number }) => r.user_id)).toEqual([4]);
+  });
+
   it('campana apagada: clave de aviso única sin fila de campana', async () => {
     const { dispatcher, deliveriesCreateMany } = build({ recipients: [staff(1), staff(2)] });
     await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null });

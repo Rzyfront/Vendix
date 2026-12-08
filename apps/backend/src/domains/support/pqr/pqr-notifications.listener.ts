@@ -3,7 +3,11 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { PlatformNotificationsService } from '../../superadmin/platform-notifications/platform-notifications.service';
 import { PLATFORM_SUPER_ADMIN_ROLE_NAMES } from '../../superadmin/platform-notifications/platform-notification-catalog';
-import { NotificationFlowPolicyService } from '../../store/notifications/flows/notification-flow-policy.service';
+import {
+  EffectiveNotificationFlow,
+  NotificationFlowPolicyService,
+} from '../../store/notifications/flows/notification-flow-policy.service';
+import { NotificationDispatcher } from '../../store/notifications/notification-dispatcher.service';
 import {
   PqrCreatedEvent,
   PqrResponseSentEvent,
@@ -64,11 +68,28 @@ export class PqrNotificationsListener {
     private readonly globalPrisma: GlobalPrismaService,
     private readonly platformNotifications: PlatformNotificationsService,
     private readonly flowPolicy: NotificationFlowPolicyService,
+    private readonly dispatcher: NotificationDispatcher,
   ) {}
 
-  /** The store flow of the notice keeps its bell on. */
-  private async storeBellOn(store_id: number, type: 'pqr_new' | 'pqr_update'): Promise<boolean> {
-    return (await this.flowPolicy.resolveEmission(store_id, type)).in_app;
+  /**
+   * E-mail of the store flow (QUI-1196, S1.3): only when the store turned it
+   * on, to the same admins as the bell. Off by default, as before the flows.
+   */
+  private async queueFlowEmail(
+    store_id: number,
+    flow: EffectiveNotificationFlow,
+    notice: { type: 'pqr_new' | 'pqr_update'; title: string; body: string },
+    user_ids: number[],
+  ): Promise<void> {
+    if (!flow.hub_email) return;
+    await this.dispatcher.queueBroadcastEmail({
+      store_id,
+      ...notice,
+      data: null,
+      flow_key: flow.flow_key,
+      notification: null,
+      user_ids,
+    });
   }
 
   /**
@@ -92,7 +113,8 @@ export class PqrNotificationsListener {
       }[pqrType] ?? pqrType;
 
       if (ticket.store_id) {
-        if (!(await this.storeBellOn(ticket.store_id, 'pqr_new'))) return;
+        const flow = await this.flowPolicy.resolveEmission(ticket.store_id, 'pqr_new');
+        if (!flow.in_app && !flow.hub_email) return;
         // Store PQR: Notify store admins, owners, managers of this store
         const storeAdmins = await this.globalPrisma.users.findMany({
           where: {
@@ -165,25 +187,35 @@ export class PqrNotificationsListener {
           return;
         }
 
-        await this.globalPrisma.notifications.createMany({
-          data: storeAdmins.map((u) => ({
-            store_id: ticket.store_id,
-            type: 'pqr_new' as any,
-            severity: 'info' as any,
-            title: `Nueva ${typeLabel}: ${ticket.ticket_number}`,
-            body: `${ticket.title} — de ${payload.contact.name} (${payload.contact.email}).`,
-            data: {
-              kind: 'pqr.created',
-              ticket_id: ticket.id,
-              ticket_number: ticket.ticket_number,
-              organization_id: ticket.organization_id,
+        const title = `Nueva ${typeLabel}: ${ticket.ticket_number}`;
+        const body = `${ticket.title} — de ${payload.contact.name} (${payload.contact.email}).`;
+        if (flow.in_app) {
+          await this.globalPrisma.notifications.createMany({
+            data: storeAdmins.map((u) => ({
               store_id: ticket.store_id,
-              pqr_type: pqrType,
-              target_user_id: u.id,
-            },
-          })),
-          skipDuplicates: false,
-        });
+              type: 'pqr_new' as any,
+              severity: 'info' as any,
+              title,
+              body,
+              data: {
+                kind: 'pqr.created',
+                ticket_id: ticket.id,
+                ticket_number: ticket.ticket_number,
+                organization_id: ticket.organization_id,
+                store_id: ticket.store_id,
+                pqr_type: pqrType,
+                target_user_id: u.id,
+              },
+            })),
+            skipDuplicates: false,
+          });
+        }
+        await this.queueFlowEmail(
+          ticket.store_id,
+          flow,
+          { type: 'pqr_new', title, body },
+          storeAdmins.map((u) => u.id),
+        );
 
         this.logger.log(
           `pqr.created: notified ${storeAdmins.length} store/org admin(s) for store PQR ${ticket.ticket_number}`,
@@ -243,7 +275,8 @@ export class PqrNotificationsListener {
         return;
       }
 
-      if (!(await this.storeBellOn(ticket.store_id, 'pqr_update'))) return;
+      const flow = await this.flowPolicy.resolveEmission(ticket.store_id, 'pqr_update');
+      if (!flow.in_app && !flow.hub_email) return;
 
       // Look up admins of the owning store. Owner/admin/manager (más
       // ambas cajas de STORE_ADMIN) son la audiencia, igual que en
@@ -268,21 +301,31 @@ export class PqrNotificationsListener {
         return;
       }
 
-      await this.globalPrisma.notifications.createMany({
-        data: storeAdmins.map((u) => ({
-          store_id: ticket.store_id,
-          type: 'pqr_update' as any,
-          severity: 'info' as any,
-          title: `Tu PQRS ${ticket.ticket_number} recibió respuesta`,
-          body: `El equipo de soporte respondió: ${ticket.title}.`,
-          data: {
-            kind: 'pqr.response_sent',
-            ticket_id: ticket.id,
-            ticket_number: ticket.ticket_number,
-            target_user_id: u.id,
-          },
-        })),
-      });
+      const title = `Tu PQRS ${ticket.ticket_number} recibió respuesta`;
+      const body = `El equipo de soporte respondió: ${ticket.title}.`;
+      if (flow.in_app) {
+        await this.globalPrisma.notifications.createMany({
+          data: storeAdmins.map((u) => ({
+            store_id: ticket.store_id,
+            type: 'pqr_update' as any,
+            severity: 'info' as any,
+            title,
+            body,
+            data: {
+              kind: 'pqr.response_sent',
+              ticket_id: ticket.id,
+              ticket_number: ticket.ticket_number,
+              target_user_id: u.id,
+            },
+          })),
+        });
+      }
+      await this.queueFlowEmail(
+        ticket.store_id,
+        flow,
+        { type: 'pqr_update', title, body },
+        storeAdmins.map((u) => u.id),
+      );
 
       this.logger.log(
         `pqr.response_sent: notified ${storeAdmins.length} store-admin(s) for ${ticket.ticket_number}`,

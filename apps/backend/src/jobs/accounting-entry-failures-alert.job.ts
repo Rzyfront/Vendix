@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { StorePrismaService } from '../prisma/services/store-prisma.service';
 import { NotificationFlowPolicyService } from '../domains/store/notifications/flows/notification-flow-policy.service';
 import { NotificationsService } from '../domains/store/notifications/notifications.service';
+import { NotificationDispatcher } from '../domains/store/notifications/notification-dispatcher.service';
 
 /**
  * F-114 (CP-pos-exclusive-tax-double-charge) — `accounting_entry_failures`
@@ -63,6 +64,7 @@ export class AccountingEntryFailuresAlertJob {
     private readonly prisma: StorePrismaService,
     private readonly flowPolicy: NotificationFlowPolicyService,
     private readonly notifications: NotificationsService,
+    private readonly dispatcher: NotificationDispatcher,
   ) {}
 
   /**
@@ -184,6 +186,12 @@ export class AccountingEntryFailuresAlertJob {
     let sent = 0;
     for (const target_store_id of target_store_ids) {
       try {
+        // Flujo `accounting_entry_failures` del catálogo de notificaciones.
+        const flow = await this.flowPolicy.resolveEmission(target_store_id, 'weekly_report', {
+          flow_variant: 'accounting_entry_failures',
+        });
+        if (!flow.in_app && !flow.hub_email) continue;
+
         // ANTI-RUIDO (obligatorio): sin esto, correr a diario sobre filas
         // que siguen `resolved_at IS NULL` para siempre notificaría a la
         // MISMA tienda el MISMO conteo cada día, indefinidamente, hasta que
@@ -204,22 +212,9 @@ export class AccountingEntryFailuresAlertJob {
         // solo de lo nuevo), agregar un segundo umbral explícito (p.ej.
         // "recordar cada 7 días si sigue sin resolver") en vez de quitar
         // este filtro.
-        const last_alert = await db.notifications.findFirst({
-          where: {
-            store_id: target_store_id,
-            type: 'weekly_report' as any,
-            data: {
-              path: ['alert_type'],
-              equals: AccountingEntryFailuresAlertJob.ALERT_TYPE,
-            },
-          },
-          orderBy: { created_at: 'desc' },
-          select: { created_at: true },
-        });
-
-        const new_since_last_alert = last_alert
-          ? group.rows.filter((r) => r.created_at > last_alert.created_at)
-              .length
+        const last_alert_at = await this.lastAlertAt(db, target_store_id, flow.hub_email);
+        const new_since_last_alert = last_alert_at
+          ? group.rows.filter((r) => r.created_at > last_alert_at).length
           : total_unresolved;
 
         if (new_since_last_alert === 0) {
@@ -237,7 +232,6 @@ export class AccountingEntryFailuresAlertJob {
 
         const data = {
           alert_type: AccountingEntryFailuresAlertJob.ALERT_TYPE,
-          // Flujo `accounting_entry_failures` del catálogo de notificaciones.
           flow_variant: 'accounting_entry_failures',
           organization_id: group.organization_id,
           total_unresolved,
@@ -245,12 +239,6 @@ export class AccountingEntryFailuresAlertJob {
           causes,
           newest_failure_created_at: newest_row_created_at.toISOString(),
         };
-        const flow = await this.flowPolicy.resolveEmission(
-          target_store_id,
-          'weekly_report',
-          data,
-        );
-        if (!flow.in_app) continue;
         if (flow.recipients) {
           const delivered = await this.notifications.createAndBroadcast(
             target_store_id,
@@ -263,17 +251,31 @@ export class AccountingEntryFailuresAlertJob {
           continue;
         }
 
-        await db.notifications.create({
-          data: {
-            store_id: target_store_id,
-            type: 'weekly_report' as any, // Reusing existing enum — no migration allowed
-            severity: 'warning' as any,
-            title,
-            body,
-            data,
-          },
-        });
-        sent++;
+        const notification = flow.in_app
+          ? await db.notifications.create({
+              data: {
+                store_id: target_store_id,
+                type: 'weekly_report' as any, // Reusing existing enum — no migration allowed
+                severity: 'warning' as any,
+                title,
+                body,
+                data,
+              },
+            })
+          : null;
+        // Correo del flujo (QUI-1196, S1.3): solo si la tienda lo encendió.
+        const queued = flow.hub_email
+          ? await this.dispatcher.queueBroadcastEmail({
+              store_id: target_store_id,
+              type: 'weekly_report',
+              title,
+              body,
+              data,
+              flow_key: flow.flow_key,
+              notification,
+            })
+          : 0;
+        if (flow.in_app || queued > 0) sent++;
       } catch (err: any) {
         this.logger.error(
           `Failed to create accounting entry failures notification for store ${target_store_id}: ${err.message}`,
@@ -281,6 +283,46 @@ export class AccountingEntryFailuresAlertJob {
       }
     }
     return sent;
+  }
+
+  /**
+   * Última alerta de este job a la tienda: su fila de campana (marcador
+   * `data.alert_type`) o, si la tienda encendió el correo del flujo, el último
+   * correo encolado (con la campana apagada no queda fila y, sin esto, el
+   * mismo conteo saldría por correo cada día).
+   */
+  private async lastAlertAt(
+    db: ReturnType<StorePrismaService['withoutScope']>,
+    store_id: number,
+    with_email: boolean,
+  ): Promise<Date | null> {
+    const [bell, email] = await Promise.all([
+      db.notifications.findFirst({
+        where: {
+          store_id,
+          type: 'weekly_report' as any,
+          data: {
+            path: ['alert_type'],
+            equals: AccountingEntryFailuresAlertJob.ALERT_TYPE,
+          },
+        },
+        orderBy: { created_at: 'desc' },
+        select: { created_at: true },
+      }),
+      with_email
+        ? db.notification_deliveries.findFirst({
+            where: {
+              store_id,
+              type: 'weekly_report',
+              payload: { path: ['flow_key'], equals: AccountingEntryFailuresAlertJob.ALERT_TYPE },
+            },
+            orderBy: { created_at: 'desc' },
+            select: { created_at: true },
+          })
+        : null,
+    ]);
+    const dates = [bell?.created_at, email?.created_at].filter((d): d is Date => !!d);
+    return dates.length ? new Date(Math.max(...dates.map((d) => d.getTime()))) : null;
   }
 
   /**
