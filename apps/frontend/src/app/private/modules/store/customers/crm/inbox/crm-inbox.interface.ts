@@ -134,7 +134,9 @@ export type CrmEmailResendBlockReason =
   | 'protected'
   | 'content_unavailable'
   | 'attachment_unavailable'
-  | 'invalid_address';
+  | 'invalid_address'
+  | 'bounced_permanent'
+  | 'complained';
 
 export interface CrmEmailEvent {
   id: number;

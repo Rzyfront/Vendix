@@ -9699,6 +9699,21 @@ export const ErrorCodes = {
     devMessage:
       'El cliente pidió no recibir correos de marketing de esta tienda. No se puede reenviar esta campaña.',
   },
+  // La dirección rebotó en firme (no existe o SES la bloquea): reenviar daña la
+  // reputación de la cuenta de envío que comparten todas las tiendas.
+  CRM_EMAIL_RESEND_BOUNCED: {
+    code: 'CRM_EMAIL_RESEND_BOUNCED',
+    httpStatus: 409,
+    devMessage:
+      'Esta dirección de correo no existe o rechaza los mensajes. Pide al cliente otra dirección antes de reenviar.',
+  },
+  // El cliente marcó un correo de esta conversación como no deseado.
+  CRM_EMAIL_RESEND_COMPLAINED: {
+    code: 'CRM_EMAIL_RESEND_COMPLAINED',
+    httpStatus: 409,
+    devMessage:
+      'El cliente marcó un correo de esta tienda como correo no deseado. No se le puede reenviar.',
+  },
   CRM_EMAIL_RESEND_RATE_LIMITED: {
     code: 'CRM_EMAIL_RESEND_RATE_LIMITED',
     httpStatus: 429,

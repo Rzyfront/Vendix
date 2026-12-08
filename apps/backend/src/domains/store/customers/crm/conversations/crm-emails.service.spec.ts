@@ -182,6 +182,7 @@ function setup() {
         return String(value ?? '').toLowerCase().includes(String(condition.contains).toLowerCase());
       }
       return (
+        (condition.gt === undefined || (value != null && value > condition.gt)) &&
         (condition.gte === undefined || value >= condition.gte) &&
         (condition.lte === undefined || value <= condition.lte)
       );
@@ -211,6 +212,13 @@ function setup() {
         return [...counts].map(([status, all]) => ({ status, _count: { _all: all } }));
       }),
       findFirst: jest.fn(async ({ where }: Row) => {
+        // Delivery history of a conversation (r4 H1): no id, latest bounce first.
+        if (where.id === undefined) {
+          const found = messages
+            .filter((m) => m.store_id === currentStore() && matches(m, where))
+            .sort((a, b) => (b.bounced_at ?? 0) - (a.bounced_at ?? 0) || b.id - a.id)[0];
+          return found ? { id: found.id, bounced_at: found.bounced_at } : null;
+        }
         const found = messages.find(
           (m) =>
             m.store_id === currentStore() &&
@@ -234,6 +242,19 @@ function setup() {
           )
           .map(({ store_id: _s, message_id: _m, ...rest }) => rest),
       ),
+      findFirst: jest.fn(async ({ where }: Row) => {
+        const found = events.find((e) => {
+          const message = messages.find((m) => m.id === e.message_id);
+          return (
+            e.store_id === currentStore() &&
+            e.store_id === where.store_id &&
+            e.event_type === where.event_type &&
+            !!message &&
+            matches(message, where.message)
+          );
+        });
+        return found ? { id: found.id } : null;
+      }),
     },
     store_users: {
       findFirst: jest.fn(async ({ where }: Row) =>
@@ -278,7 +299,7 @@ function setup() {
     emailService as never,
     limiter as never,
   );
-  return { service, prisma, s3, emailService, limiter, html, htmlWithoutPixel, messages };
+  return { service, prisma, s3, emailService, limiter, html, htmlWithoutPixel, messages, events };
 }
 
 async function readSheet(buffer: Buffer): Promise<unknown[][]> {
@@ -790,6 +811,68 @@ describe('CrmEmailsService', () => {
       await expect(service.resend(44)).rejects.toEqual(error('CRM_EMAIL_RESEND_OPTED_OUT'));
       expect(emailService.sendEmail).not.toHaveBeenCalled();
       expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+    });
+
+    describe('r4 H1: historial de entrega de la dirección', () => {
+      const bouncedAt = new Date('2026-12-03T10:00:00Z');
+
+      it.each(['bounce_no_email', 'bounce_suppressed', 'bounce_permanent'])(
+        'rebote permanente (%s) en la conversación: rechazo sin gastar cupo ni enviar, y el detalle lo explica',
+        async (code) => {
+          const { service, emailService, limiter, messages } = setup();
+          messages.push(email(45, 100, STORE_A, { status: 'bounced', status_reason_code: code, bounced_at: bouncedAt }));
+          as('ownerA');
+          await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_BOUNCED'));
+          expect(limiter.acquire).not.toHaveBeenCalled();
+          expect(emailService.sendEmail).not.toHaveBeenCalled();
+          expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+          await expect(service.findOne(1)).resolves.toMatchObject({
+            can_resend: false,
+            resend_blocked_reason: 'bounced_permanent',
+          });
+        },
+      );
+
+      it('queja (marcado como no deseado) en la conversación: rechazo sin enviar', async () => {
+        const { service, emailService, limiter, events } = setup();
+        events.push({ id: 9, store_id: STORE_A, message_id: 5, event_type: 'complained', reason_code: 'complaint', reason_text: null, occurred_at: bouncedAt });
+        as('ownerA');
+        await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_COMPLAINED'));
+        expect(limiter.acquire).not.toHaveBeenCalled();
+        expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+        await expect(service.findOne(1)).resolves.toMatchObject({
+          can_resend: false,
+          resend_blocked_reason: 'complained',
+        });
+      });
+
+      it('rebote temporal (buzón lleno) no bloquea el reenvío', async () => {
+        const { service, emailService } = setup();
+        as('ownerA');
+        // Fixture 9 of conversation 100 bounced with bounce_mailbox_full.
+        await expect(service.resend(1)).resolves.toMatchObject({ resent: true });
+        expect(emailService.sendEmailWithAttachments).toHaveBeenCalledTimes(1);
+      });
+
+      it('rebote permanente seguido de una entrega a la misma dirección: se reenvía', async () => {
+        const { service, emailService, messages } = setup();
+        messages.push(
+          email(45, 100, STORE_A, { status: 'bounced', status_reason_code: 'bounce_no_email', bounced_at: bouncedAt }),
+          email(46, 100, STORE_A, { status: 'delivered', delivered_at: new Date('2026-12-04T10:00:00Z') }),
+        );
+        as('ownerA');
+        await expect(service.resend(1)).resolves.toMatchObject({ resent: true });
+        expect(emailService.sendEmailWithAttachments).toHaveBeenCalledTimes(1);
+      });
+
+      it('el rebote o la queja de otra conversación (otra dirección) no bloquea', async () => {
+        const { service, emailService, messages, events } = setup();
+        messages.push(email(45, 101, STORE_A, { status: 'bounced', status_reason_code: 'bounce_no_email', bounced_at: bouncedAt }));
+        events.push({ id: 9, store_id: STORE_A, message_id: 2, event_type: 'complained', reason_code: 'complaint', reason_text: null, occurred_at: bouncedAt });
+        as('ownerA');
+        await expect(service.resend(1)).resolves.toMatchObject({ resent: true });
+        expect(emailService.sendEmailWithAttachments).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('transaccional al mismo cliente dado de baja de marketing: se reenvía', async () => {

@@ -16,6 +16,7 @@ import {
   maskEmail,
 } from '../../../../../email/outbound-log/outbound-email-address';
 import { emailNoticeLabel } from '../../../../../email/outbound-log/email-notice-label';
+import { PERMANENT_BOUNCE_REASON_CODES } from '../../../../../email/outbound-log/delivery-reason';
 import { CrmEmailResendLimiter } from './crm-email-resend-limiter';
 import { buildReportBuffer } from '../../../../../common/reports/report-builder';
 import { buildReportFilename } from '../../../../../common/reports/report-response.util';
@@ -175,7 +176,14 @@ export type ResendBlockReason =
   | 'protected'
   | 'content_unavailable'
   | 'attachment_unavailable'
-  | 'invalid_address';
+  | 'invalid_address'
+  | DeliveryBlockReason;
+
+/**
+ * The address of the conversation must not get this email again: it bounced
+ * permanently or the customer marked an email as spam (r4 H1).
+ */
+export type DeliveryBlockReason = 'bounced_permanent' | 'complained';
 
 /**
  * QUI-1198 · Emails sent to store customers, as recorded in the inbox:
@@ -315,7 +323,8 @@ export class CrmEmailsService {
       },
       orderBy: [{ occurred_at: 'asc' }, { id: 'asc' }],
     });
-    const blocked = resendBlockReason(row);
+    const blocked =
+      resendBlockReason(row) ?? (await this.deliveryBlockReason(row));
     return {
       id: row.id,
       conversation_id: row.conversation_id,
@@ -471,6 +480,13 @@ export class CrmEmailsService {
     }
     if (isMarketing(row) && (await this.optedOut(row))) {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_OPTED_OUT);
+    }
+    const undeliverable = await this.deliveryBlockReason(row);
+    if (undeliverable === 'complained') {
+      throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_COMPLAINED);
+    }
+    if (undeliverable === 'bounced_permanent') {
+      throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_BOUNCED);
     }
 
     // Content is read before taking a slot: missing S3 content must not spend
@@ -640,6 +656,54 @@ export class CrmEmailsService {
     });
     if (!store?.name) return undefined;
     return { name: store.name, email: store.organizations?.email ?? '' };
+  }
+
+  /**
+   * Delivery history of the conversation's address (one address per email
+   * conversation) that makes a resend harmful: a complaint on any email of
+   * the conversation, or a permanent bounce not followed by a later delivery
+   * to the same address. Hard bounces and complaints hurt the reputation of
+   * the SES account every store shares (r4 H1).
+   */
+  private async deliveryBlockReason(
+    row: EmailRow,
+  ): Promise<DeliveryBlockReason | null> {
+    const conversationEmails = {
+      store_id: row.store_id,
+      conversation_id: row.conversation_id,
+      channel: 'email',
+      direction: 'outbound',
+    } as const;
+    const [complaint, bounce] = await Promise.all([
+      this.prisma.crm_message_events.findFirst({
+        where: {
+          store_id: row.store_id,
+          event_type: 'complained',
+          message: {
+            store_id: row.store_id,
+            conversation_id: row.conversation_id,
+          },
+        },
+        select: { id: true },
+      }),
+      this.prisma.crm_messages.findFirst({
+        where: {
+          ...conversationEmails,
+          status: 'bounced',
+          status_reason_code: { in: [...PERMANENT_BOUNCE_REASON_CODES] },
+        },
+        select: { bounced_at: true },
+        orderBy: [{ bounced_at: 'desc' }, { id: 'desc' }],
+      }),
+    ]);
+    if (complaint) return 'complained';
+    if (!bounce) return null;
+    if (!bounce.bounced_at) return 'bounced_permanent';
+    const deliveredLater = await this.prisma.crm_messages.findFirst({
+      where: { ...conversationEmails, delivered_at: { gt: bounce.bounced_at } },
+      select: { id: true },
+    });
+    return deliveredLater ? null : 'bounced_permanent';
   }
 
   /** Marketing consent of THIS store for the customer of the conversation. */

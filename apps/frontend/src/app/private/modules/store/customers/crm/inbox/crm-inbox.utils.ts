@@ -151,6 +151,10 @@ export const RESEND_BLOCK_TEXT: Record<string, string> = {
   attachment_unavailable:
     'Uno de los adjuntos no quedó guardado, así que no se puede reenviar.',
   invalid_address: 'La dirección de este correo no es válida para reenviarlo.',
+  bounced_permanent:
+    'Esta dirección no existe o rechaza los correos. Pide al cliente otra dirección antes de volver a escribirle.',
+  complained:
+    'El cliente marcó un correo de la tienda como no deseado, así que no se le reenvía.',
 };
 
 export const EMAIL_ORIGIN_OPTIONS: { label: string; value: CrmEmailOrigin }[] = (

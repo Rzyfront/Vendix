@@ -51,6 +51,16 @@ export const TRANSIENT_BOUNCE_REASON_CODES: readonly DeliveryReasonCode[] = [
 ];
 
 /**
+ * Reasons of a permanent (hard) bounce: the address does not exist or SES
+ * suppresses it. Sending to it again hurts the reputation of the SES account
+ * every store shares, so the inbox does not resend there (QUI-1198 r4 H1).
+ */
+export const PERMANENT_BOUNCE_REASON_CODES: readonly DeliveryReasonCode[] = [
+  'bounce_permanent',
+  ...new Set(Object.values(PERMANENT_BOUNCE_REASONS)),
+];
+
+/**
  * Reason of an SES bounce (`bounce.bounceType` / `bounce.bounceSubType`).
  * Unknown permanent subtypes fall back to `bounce_permanent`; any other
  * bounce (transient or undetermined) to `bounce_temporary`.
