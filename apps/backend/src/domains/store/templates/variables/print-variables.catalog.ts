@@ -105,7 +105,7 @@ const ITEM = (key: string, label: string, sample: string, description?: string) 
 const TAX = (key: string, label: string, sample: string) =>
   entry('invoice', key, label, sample, undefined, { collection: 'taxes' });
 
-/** Every path of `StandardPrintDataModel`, valid in every format. */
+/** Every path of `StandardPrintDataModel`; each format offers the ones its print fills (`FORMAT_FILLED_FIELDS`). */
 const MODEL_ENTRIES: Entry[] = [
   ...party('store', 'store', 'de la tienda', {
     name: 'Tienda Demo',
@@ -294,6 +294,223 @@ function blockOf(key: string): DataBlock | null {
   return null;
 }
 
+/**
+ * QUI-1199 (r6 H1, D131) · What the REAL print of each format fills of the
+ * shared model, read from its provider's `fetchDocumentData` (and the fiscal
+ * mapper it calls). The preview's made-up sample fills more (and gets the
+ * store's identity), so a variable offered from the model alone could show in
+ * the preview and print empty: the catalog of a format offers only these
+ * `store.*`, `document.*`, `totals.*` and row fields, and the preview shows the
+ * store data the paper prints (`projectPrintStoreIdentity`). A format missing
+ * here keeps the whole model (never narrows what it does not know).
+ */
+interface FilledFields {
+  store: readonly string[];
+  document: readonly string[];
+  totals: readonly string[];
+  /** Row fields of `items`; empty = the format prints no product rows. */
+  items: readonly string[];
+  taxes: boolean;
+}
+
+const STORE_IDENTITY = ['name', 'legal_name', 'tax_id', 'phone', 'email', 'address', 'city'] as const;
+const STORE_WITH_LOGO = [...STORE_IDENTITY, 'logo_url'] as const;
+const STORE_FISCAL_ISSUER = [...STORE_WITH_LOGO, 'fiscal_qualities', 'fiscal_responsibilities'] as const;
+const withFormatted = (...keys: string[]) => keys.flatMap((key) => [key, `${key}_formatted`]);
+const STANDARD_TOTALS = withFormatted('subtotal', 'discount_total', 'shipping_total', 'tax_total', 'grand_total');
+const DOCUMENT_BASE = ['number', 'date', 'date_formatted', 'state', 'state_label', 'notes'] as const;
+const PRICED_ROW = [
+  'index',
+  'product_name',
+  'variant_sku',
+  'quantity',
+  'unit_price',
+  'unit_price_formatted',
+  'discount_amount',
+  'discount_formatted',
+  'total_price',
+  'total_price_formatted',
+] as const;
+
+/** `fiscal-document-print.mapper.ts` (`mapFiscalDocumentToPrintData`). */
+const FISCAL_MAPPER: FilledFields = {
+  store: STORE_FISCAL_ISSUER,
+  document: [...DOCUMENT_BASE, 'valid_until', 'valid_until_formatted', 'payment_method'],
+  totals: [...STANDARD_TOTALS, ...withFormatted('withholding_total'), 'grand_total_in_words'],
+  items: [...PRICED_ROW, 'tax_rate', 'tax_amount'],
+  taxes: true,
+};
+
+const WITHHOLDING_CERTIFICATE: FilledFields = {
+  store: [],
+  document: DOCUMENT_BASE,
+  totals: withFormatted('subtotal', 'tax_total', 'grand_total'),
+  items: [],
+  taxes: true,
+};
+
+const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
+  pos_sale_ticket: {
+    store: STORE_WITH_LOGO,
+    document: [
+      ...DOCUMENT_BASE,
+      'time',
+      'channel',
+      'internal_notes',
+      'table_number',
+      'waiter_name',
+      'non_fiscal_disclaimer',
+      'payment_method',
+      ...withFormatted('amount_received', 'change_due'),
+      'cancellation_policy_text',
+      'customer_alias',
+    ],
+    totals: [
+      ...STANDARD_TOTALS,
+      ...withFormatted('withholding_total', 'tip_amount', 'suggested_tip_amount', 'total_with_suggested_tip', 'total_paid'),
+      'suggested_tip_label',
+      'tip_outside_total',
+    ],
+    items: [
+      ...PRICED_ROW,
+      'variant_attributes',
+      'quantity_formatted',
+      'tax_rate',
+      'tax_name',
+      'tax_type',
+      'tax_amount',
+      'notes',
+      'booking_summary',
+      'addons',
+    ],
+    taxes: true,
+  },
+  pos_electronic_invoice: {
+    ...FISCAL_MAPPER,
+    document: [...FISCAL_MAPPER.document, 'cashier_name', 'table_number'],
+    totals: [...FISCAL_MAPPER.totals, ...withFormatted('tip_amount', 'total_paid'), 'tip_outside_total'],
+  },
+  fiscal_electronic_invoice: FISCAL_MAPPER,
+  credit_note: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'reference_document_number'] },
+  fiscal_credit_note: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'reference_document_number'] },
+  sales_order_invoice: {
+    store: STORE_WITH_LOGO,
+    document: [...DOCUMENT_BASE, 'channel', 'internal_notes'],
+    totals: [...STANDARD_TOTALS, ...withFormatted('tip_amount')],
+    items: PRICED_ROW,
+    taxes: true,
+  },
+  dispatch_note: {
+    store: STORE_IDENTITY,
+    document: [...DOCUMENT_BASE, 'customer_alias', 'shipping_carrier', 'shipping_tracking_number'],
+    totals: STANDARD_TOTALS,
+    items: ['index', 'product_name', 'variant_sku', 'quantity', 'dispatched_qty', 'unit_price', 'total_price', 'discount_amount', 'tax_amount'],
+    taxes: false,
+  },
+  quotation: {
+    store: STORE_WITH_LOGO,
+    document: [...DOCUMENT_BASE, 'valid_until', 'valid_until_formatted', 'channel', 'terms_and_conditions'],
+    totals: STANDARD_TOTALS,
+    items: [...PRICED_ROW, 'tax_rate', 'tax_amount', 'tax_name', 'tax_type', 'notes'],
+    taxes: true,
+  },
+  purchase_order: {
+    store: STORE_IDENTITY,
+    document: DOCUMENT_BASE,
+    totals: STANDARD_TOTALS,
+    items: ['index', 'product_name', 'variant_sku', 'quantity', 'unit_price', 'unit_price_formatted', 'total_price', 'total_price_formatted'],
+    taxes: false,
+  },
+  transfer_note: {
+    store: ['name'],
+    document: [...DOCUMENT_BASE, 'origin_location', 'destination_location'],
+    totals: [],
+    items: ['index', 'product_name', 'variant_sku', 'quantity', 'notes'],
+    taxes: false,
+  },
+  kitchen_ticket: {
+    store: [],
+    document: [
+      ...DOCUMENT_BASE,
+      'time',
+      'table_number',
+      'waiter_name',
+      'table_note',
+      'order_number',
+      'daily_number',
+      'customer_name',
+      'service_type_label',
+    ],
+    totals: [],
+    items: ['index', 'product_name', 'variant_sku', 'variant_attributes', 'quantity', 'notes', 'modifiers', 'packaging_label'],
+    taxes: false,
+  },
+  dispatch_ticket: {
+    store: [...STORE_WITH_LOGO, 'address_line1', 'address_line2'],
+    document: [...DOCUMENT_BASE, 'time', 'customer_alias'],
+    totals: [],
+    items: ['index', 'product_name', 'variant_sku', 'quantity', 'dispatched_qty'],
+    taxes: false,
+  },
+  dispatch_route: { store: [], document: DOCUMENT_BASE, totals: withFormatted('grand_total'), items: [], taxes: false },
+  withholding_practiced: WITHHOLDING_CERTIFICATE,
+  withholding_suffered: WITHHOLDING_CERTIFICATE,
+  withholding_employee_certificate: WITHHOLDING_CERTIFICATE,
+  cash_session_close: {
+    store: STORE_WITH_LOGO,
+    document: [...DOCUMENT_BASE, 'time', 'pos_terminal'],
+    totals: withFormatted('grand_total'),
+    items: [],
+    taxes: false,
+  },
+};
+
+const FILLED_PREFIXES = ['store', 'document', 'totals'] as const;
+
+/** `document.*` fields of the model (the ones a format may not fill). */
+const MODEL_DOCUMENT_FIELDS: ReadonlySet<string> = new Set(
+  MODEL_ENTRIES.filter((item) => !item.collection && item.key.startsWith('document.')).map((item) =>
+    item.key.slice('document.'.length),
+  ),
+);
+
+/** Whether the real print of a format fills this model variable (r6 H1). */
+function isFilledByFormat(fields: FilledFields | undefined, item: Pick<Entry, 'key' | 'collection'>): boolean {
+  if (!fields) return true;
+  if (item.collection === 'items') return fields.items.includes(item.key);
+  if (item.collection === 'taxes') return fields.taxes;
+  if (item.key === 'items') return fields.items.length > 0;
+  if (item.key === 'taxes') return fields.taxes;
+  const [prefix, ...rest] = item.key.split('.');
+  const bucket = FILLED_PREFIXES.find((candidate) => candidate === prefix);
+  return bucket ? (fields[bucket] as readonly string[]).includes(rest.join('.')) : true;
+}
+
+/**
+ * The made-up sample of a format shaped like its real print (r6 H1): the store
+ * keeps only the identity fields the provider fills (a kitchen ticket prints
+ * no store name) and the document drops the model fields the real print never
+ * sets (the POS ticket has no cashier). Keys outside the catalog (`id`, flags
+ * the composer reads) and every other block stay as they are.
+ */
+export function projectPrintSampleToFormat<
+  T extends { store: { name: string; tax_id: string }; document: object },
+>(formatType: string, data: T): T {
+  const fields = FORMAT_FILLED_FIELDS[formatType];
+  if (!fields) return data;
+  const store: Record<string, unknown> = { name: '', tax_id: '' };
+  for (const key of fields.store) {
+    const value = (data.store as Record<string, unknown> | undefined)?.[key];
+    if (value !== undefined) store[key] = value;
+  }
+  const document = Object.fromEntries(
+    Object.entries(data.document ?? {}).filter(
+      ([key]) => !MODEL_DOCUMENT_FIELDS.has(key) || fields.document.includes(key),
+    ),
+  );
+  return { ...data, store, document } as T;
+}
+
 const cv = (key: string, label: string, sample: string, description?: string): Entry =>
   entry('format', `${PRINT_FORMAT_DATA_PREFIX}${key}`, label, sample, description);
 
@@ -394,10 +611,11 @@ export function buildPrintVariableCatalog(
 ): TemplateVariableCatalog {
   const byId = new Map<string, Entry>();
   const blocks = FORMAT_DATA_BLOCKS[formatType] ?? ALL_BLOCKS;
+  const filled = FORMAT_FILLED_FIELDS[formatType];
   const base = [
     ...MODEL_ENTRIES.filter((item) => {
       const block = blockOf(item.key);
-      return item.collection || !block || blocks.includes(block);
+      return (item.collection || !block || blocks.includes(block)) && isFilledByFormat(filled, item);
     }),
     ...(blocks.includes('supplier') ? SUPPLIER_ENTRIES : []),
     ...(FORMAT_LISTS[formatType] ?? []),
@@ -406,6 +624,7 @@ export function buildPrintVariableCatalog(
   for (const item of base) byId.set(identity(item), { ...item });
   for (const token of providerTokens) {
     const fromProvider = fromProviderToken(token);
+    if (!isFilledByFormat(filled, fromProvider)) continue;
     const current = byId.get(identity(fromProvider));
     byId.set(
       identity(fromProvider),

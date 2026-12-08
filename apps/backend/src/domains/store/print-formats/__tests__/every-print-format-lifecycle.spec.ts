@@ -119,7 +119,8 @@ describe('Cada plantilla de impresión de fábrica: crear, editar, guardar y res
     const { service, storePrisma, versions } = await build(formatType, factory);
 
     const detail = await service.getStoreFormatDetail(STORE_ID, formatType);
-    const draft = editedDraft(detail.definition as PrintFormatDefinition, 'Atendido por {{store.name}}');
+    // A variable every format prints (r6 H1: the store is not on every paper).
+    const draft = editedDraft(detail.definition as PrintFormatDefinition, 'Documento {{document.number}}');
 
     await expect(service.updateStoreFormat(STORE_ID, ORG_ID, formatType, { overrides: draft })).resolves.toBeDefined();
 
@@ -127,7 +128,7 @@ describe('Cada plantilla de impresión de fábrica: crear, editar, guardar y res
     expect(saved).toMatchObject({ store_id: STORE_ID, organization_id: ORG_ID, format_type: formatType });
     expect(saved.overrides.styles.font_size_base_pt).toBe(11);
     expect(saved.overrides.sections).toContainEqual(
-      expect.objectContaining({ id: 'sec_p14_note', custom_content: 'Atendido por {{store.name}}' }),
+      expect.objectContaining({ id: 'sec_p14_note', custom_content: 'Documento {{document.number}}' }),
     );
     expect(versions.record).toHaveBeenCalledWith(
       expect.objectContaining({

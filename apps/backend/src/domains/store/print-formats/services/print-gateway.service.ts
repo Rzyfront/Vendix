@@ -41,6 +41,7 @@ import {
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
 import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
+import { projectPrintSampleToFormat } from '../../templates/variables/print-variables.catalog';
 
 export interface RenderResult {
   format_type: print_format_type_enum;
@@ -842,8 +843,13 @@ export class PrintGatewayService {
     // QUI-1199 (P9, D13): a real document is previewed with exactly the data
     // the render prints (painting the store row over it made the preview lie).
     // Only the made-up sample takes the store's real logo and business data.
+    // r6 H1 (D131): shaped like the format's real print, so a field its
+    // provider never fills (a kitchen ticket's store name) is empty here too.
     if (!data) {
-      data = await this.enrichDataWithStoreIdentity(storeId, await provider.getSampleData(storeId));
+      data = projectPrintSampleToFormat(
+        formatType,
+        await this.enrichDataWithStoreIdentity(storeId, await provider.getSampleData(storeId)),
+      );
     }
 
     const html = await this.composeForStore(

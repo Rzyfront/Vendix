@@ -13,7 +13,7 @@ import {
   buildWhatsappVariableCatalog,
   catalogKeys,
 } from './message-variables.catalog';
-import { buildPrintSampleData, buildPrintVariableCatalog } from './print-variables.catalog';
+import { buildPrintSampleData, buildPrintVariableCatalog, projectPrintSampleToFormat } from './print-variables.catalog';
 import { TemplateVariablesCatalogService } from './template-variables-catalog.service';
 import { TemplateVariablesController } from './template-variables.controller';
 import {
@@ -70,7 +70,9 @@ describe('Catálogo de variables de impresión (D12: la variable es la ruta real
 
   it('las variables propias del formato van en «Datos del formato» y los campos de fila quedan dentro de su lista', () => {
     expect(find(catalog, 'custom_variables.courier_name')).toMatchObject({ group: 'format', label: 'Domiciliario' });
-    expect(find(catalog, 'dispatched_qty', 'items')).toMatchObject({ group: 'products', label: 'Cantidad despachada' });
+    // A row field of the provider goes in its list (in a format whose print fills it).
+    const dispatch = buildPrintVariableCatalog('dispatch_ticket', POS_TOKENS);
+    expect(find(dispatch, 'dispatched_qty', 'items')).toMatchObject({ group: 'products', label: 'Cantidad despachada' });
     expect(find(catalog, 'items')).toMatchObject({ kind: 'list' });
     expect(find(catalog, 'product_name', 'items')).toBeDefined();
     expect(find(catalog, 'tax_formatted', 'taxes')).toBeDefined();
@@ -189,7 +191,7 @@ describe('Validación de variables de impresión', () => {
 
   it('las listas anidadas de una fila y las listas propias del formato aceptan sus campos', () => {
     // H27: the compiler does not nest `{{#each}}`, so a list inside a row's list is rejected on save.
-    expect(invalid('{{#each items}}{{#each modifiers}}{{this}}{{/each}}{{/each}}').map((issue) => issue.message)).toEqual([
+    expect(invalid('{{#each items}}{{#each addons}}{{this}}{{/each}}{{/each}}').map((issue) => issue.message)).toEqual([
       NESTED_EACH_MESSAGE,
     ]);
     const route = buildPrintVariableCatalog('dispatch_route');
@@ -203,8 +205,11 @@ describe('Validación de variables de impresión', () => {
       { token: '{{custom_variables.cash_report.cash.expected}}', path: 'custom_variables.cash_report.cash.expected', description: 'Efectivo esperado', example: '900.000' },
     ]);
     expect(
-      findInvalidPrintVariables(cash, 'custom_template', '{{custom_variables.cash_report.cash.expected}} {{items.length}}'),
+      findInvalidPrintVariables(cash, 'custom_template', '{{custom_variables.cash_report.cash.expected}} {{document.number}}'),
     ).toEqual([]);
+    // The cash close prints no product rows (r6 H1); a ticket does.
+    expect(findInvalidPrintVariables(cash, 'custom_template', '{{items.length}}').map((issue) => issue.key)).toEqual(['items.length']);
+    expect(invalid('{{items.length}}')).toEqual([]);
     expect(invalid('{{custom_variables}}').map((issue) => issue.key)).toEqual(['custom_variables']);
     // A typo or a root another format fills prints empty: it is rejected on save.
     expect(invalid('{{custom_variables.courer_name}}').map((issue) => issue.key)).toEqual(['custom_variables.courer_name']);
@@ -234,6 +239,51 @@ describe('Validación de variables de impresión', () => {
     expect(findInvalidPrintVariables(buildPrintVariableCatalog('cash_session_close'), 'custom_template', '{{customer.name}}')).toEqual([
       expect.objectContaining({ key: 'customer.name' }),
     ]);
+  });
+
+  it('r6 H1 (D131): cada formato ofrece solo los datos de tienda, documento, totales y filas que su impresión real llena', () => {
+    const keys = (formatType: string) =>
+      new Set(
+        buildPrintVariableCatalog(formatType)
+          .groups.flatMap((group) => group.variables)
+          .map((variable) => (variable.collection ? `${variable.collection}[].${variable.key}` : variable.key)),
+      );
+    const kitchen = keys('kitchen_ticket');
+    // The kitchen ticket prints no store, no totals and no prices.
+    for (const key of ['store.name', 'store.logo_url', 'store.tax_id', 'totals.grand_total_formatted', 'items[].unit_price_formatted', 'taxes']) {
+      expect({ key, offered: kitchen.has(key) }).toEqual({ key, offered: false });
+    }
+    for (const key of ['document.table_number', 'document.daily_number', 'items[].product_name', 'items[].modifiers']) {
+      expect({ key, offered: kitchen.has(key) }).toEqual({ key, offered: true });
+    }
+    // Same model field, filled by one print and not by the other.
+    expect(keys('pos_sale_ticket').has('document.cashier_name')).toBe(false);
+    expect(keys('pos_electronic_invoice').has('document.cashier_name')).toBe(true);
+    expect(keys('dispatch_note').has('store.logo_url')).toBe(false);
+    expect(keys('quotation').has('store.logo_url')).toBe(true);
+    expect([...keys('withholding_practiced')].filter((key) => key.startsWith('store.'))).toEqual([]);
+    expect([...keys('transfer_note')].filter((key) => key.startsWith('store.'))).toEqual(['store.name']);
+    // The save rejects what would print empty.
+    expect(
+      findInvalidPrintVariables(buildPrintVariableCatalog('kitchen_ticket'), 'custom_template', '{{store.name}} {{document.table_number}}').map(
+        (issue) => issue.key,
+      ),
+    ).toEqual(['store.name']);
+  });
+
+  it('r6 H1 (D131): la muestra de la vista previa tiene la forma de la impresión real', () => {
+    const sample = {
+      store: { name: 'Tienda Demo', tax_id: '900', logo_url: 'https://logo', state_province: 'Cundinamarca' },
+      document: { id: 1, number: 'K-1', cashier_name: 'Ana', table_number: '4', is_kitchen_ticket: true },
+      totals: { grand_total: 0 },
+    };
+    expect(projectPrintSampleToFormat('kitchen_ticket', sample)).toEqual({
+      store: { name: '', tax_id: '' },
+      document: { id: 1, number: 'K-1', table_number: '4', is_kitchen_ticket: true },
+      totals: { grand_total: 0 },
+    });
+    expect(projectPrintSampleToFormat('quotation', sample).store).toEqual({ name: 'Tienda Demo', tax_id: '900', logo_url: 'https://logo' });
+    expect(projectPrintSampleToFormat('formato_desconocido', sample)).toBe(sample);
   });
 
   it('r1 H14 (D96): {{{ }}} y {{raw }} solo con rutas de HTML seguro; el resto es TEMPLATE_VARIABLE_INVALID_001', () => {

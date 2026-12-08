@@ -60,7 +60,7 @@ describe('Cada variable de impresión, en cada formato', () => {
     const variables = flatten(catalog);
 
     it('el formato tiene catálogo', () => {
-      expect(variables.length).toBeGreaterThan(100);
+      expect(variables.length).toBeGreaterThan(10);
     });
 
     it.each(variables.map((variable) => [variable.collection ? `${variable.collection}[].${variable.key}` : variable.key, variable]))(
