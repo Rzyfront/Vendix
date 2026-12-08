@@ -120,7 +120,7 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
       mockGlobalPrisma.users.findUnique.mockResolvedValueOnce(author).mockResolvedValueOnce(author);
       mockGlobalPrisma.support_comments.create.mockResolvedValueOnce({ id: 900 }).mockResolvedValueOnce({ id: 901 });
 
-      await service.adminAddComment(31, { content: 'Ya lo revisamos', is_internal: false } as never, 15);
+      await service.adminAddComment(31, { content: 'Ya lo revisamos', is_internal: false } as never, 15, 'store');
       expect(mockEventEmitter.emit).toHaveBeenCalledWith(
         'pqr.response_sent',
         expect.objectContaining({ ticket_id: 31, author_name: 'Laura Ruiz', author_user_id: 15 }),
@@ -129,6 +129,30 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
       mockEventEmitter.emit.mockClear();
       await service.adminAddComment(31, { content: 'Nota', is_internal: true } as never, 15);
       expect(mockEventEmitter.emit).not.toHaveBeenCalledWith('pqr.response_sent', expect.anything());
+    });
+  });
+
+  describe('r9 H2 · a Vendix super admin never shows up as the store advisor', () => {
+    const ticket = {
+      id: 32,
+      ticket_number: 'PQR-32',
+      description: 'Cobro doble',
+      status: 'OPEN',
+      first_response_at: new Date('2026-12-01'),
+      requester_email: 'ana@correo.co',
+      requester_first_name: 'Ana',
+      requester_last_name: null,
+    };
+
+    it('a comment from the super-admin route emits no author (the store sees a notification)', async () => {
+      mockGlobalPrisma.support_tickets.findFirst.mockResolvedValueOnce(ticket);
+      mockGlobalPrisma.users.findUnique.mockResolvedValueOnce({ id: 1, first_name: 'Admin', last_name: 'Vendix' });
+      mockGlobalPrisma.support_comments.create.mockResolvedValueOnce({ id: 902 });
+
+      await service.adminAddComment(32, { content: 'Respuesta', is_internal: false } as never, 1);
+      const payload = mockEventEmitter.emit.mock.calls.find(([name]: [string]) => name === 'pqr.response_sent')?.[1];
+      expect(payload).toEqual(expect.objectContaining({ ticket_id: 32, comment_content: 'Respuesta' }));
+      expect(payload).not.toHaveProperty('author_user_id');
     });
   });
 
