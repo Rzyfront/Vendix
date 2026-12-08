@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   DestroyRef,
   ElementRef,
   HostListener,
@@ -71,11 +72,16 @@ interface OrderResult extends TemplateSampleOrder {
               [id]="inputId"
               [placeholder]="placeholder()"
               autocomplete="off"
+              role="combobox"
+              aria-autocomplete="list"
+              [attr.aria-expanded]="isOpen()"
+              [attr.aria-controls]="listId"
+              [attr.aria-activedescendant]="activeOptionId()"
               data-testid="template-order-search"
               [ngModel]="query()"
               (ngModelChange)="onQueryChange($event)"
               (focus)="openDropdown()"
-              (keydown.escape)="isOpen.set(false)"
+              (keydown)="onKeydown($event)"
             />
             <app-icon
               name="search"
@@ -89,6 +95,9 @@ interface OrderResult extends TemplateSampleOrder {
           <div
             class="absolute left-0 right-0 top-full z-[10000] mt-1 max-h-64 overflow-y-auto rounded-xl border border-border bg-surface shadow-md"
             data-testid="template-order-results"
+            role="listbox"
+            [id]="listId"
+            aria-label="Órdenes"
           >
             @if (loading()) {
               <div class="flex items-center justify-center gap-2 p-4 text-sm text-text-secondary" role="status">
@@ -102,16 +111,20 @@ interface OrderResult extends TemplateSampleOrder {
                 {{ query().trim() ? 'No se encontraron órdenes' : 'Escribe el número de la orden o el nombre del cliente' }}
               </p>
             } @else {
-              @for (order of results(); track order.id) {
-                <button
-                  type="button"
-                  class="flex w-full flex-col px-3 py-2 text-left transition-colors hover:bg-surface-secondary"
+              @for (order of results(); track order.id; let index = $index) {
+                <div
+                  role="option"
+                  class="flex w-full cursor-pointer flex-col px-3 py-2 text-left transition-colors hover:bg-surface-secondary"
+                  [class.bg-surface-secondary]="index === activeIndex()"
+                  [id]="listId + '-' + order.id"
+                  [attr.aria-selected]="index === activeIndex()"
                   [attr.data-testid]="'template-order-option-' + order.id"
-                  (mousedown)="select(order)"
+                  (mousedown)="$event.preventDefault()"
+                  (click)="select(order)"
                 >
                   <span class="truncate text-sm font-medium text-text-primary">{{ order.label }}</span>
                   <span class="truncate text-xs text-text-secondary">{{ order.detail }}</span>
-                </button>
+                </div>
               }
             }
           </div>
@@ -141,6 +154,13 @@ export class TemplateOrderSelectComponent {
   protected readonly loading = signal(false);
   protected readonly failed = signal(false);
   protected readonly isOpen = signal(false);
+  /** r4 H7 · listbox of the combobox and the option the arrows point at (-1: none). */
+  protected readonly listId = `${this.inputId}-list`;
+  protected readonly activeIndex = signal(-1);
+  protected readonly activeOptionId = computed(() => {
+    const order = this.isOpen() ? this.results()[this.activeIndex()] : undefined;
+    return order ? `${this.listId}-${order.id}` : null;
+  });
 
   constructor() {
     this.search$
@@ -165,7 +185,37 @@ export class TemplateOrderSelectComponent {
         this.loading.set(false);
         this.failed.set(!outcome.ok);
         this.results.set(outcome.results);
+        this.activeIndex.set(-1);
       });
+  }
+
+  /** Combobox keys: arrows move through the results, Enter picks, Escape closes. */
+  protected onKeydown(event: KeyboardEvent): void {
+    const count = this.results().length;
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        event.preventDefault();
+        if (!this.isOpen()) this.openDropdown();
+        if (!count) return;
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        const current = this.activeIndex();
+        this.activeIndex.set(current < 0 ? (step > 0 ? 0 : count - 1) : (current + step + count) % count);
+        return;
+      }
+      case 'Enter': {
+        const order = this.isOpen() ? this.results()[this.activeIndex()] : undefined;
+        if (!order) return;
+        event.preventDefault();
+        this.select(order);
+        return;
+      }
+      case 'Escape':
+        if (this.isOpen()) event.preventDefault();
+        this.isOpen.set(false);
+        this.activeIndex.set(-1);
+        return;
+    }
   }
 
   @HostListener('document:click', ['$event'])
