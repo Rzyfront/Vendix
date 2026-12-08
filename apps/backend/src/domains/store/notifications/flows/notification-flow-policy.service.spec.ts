@@ -466,6 +466,24 @@ describe('NotificationFlowPolicyService', () => {
       }
     });
 
+    // r6 H9: saving and then losing the database never falls back to the defaults.
+    it('invalidate relee la configuración: si la base falla después, sigue lo recién guardado', async () => {
+      const { service, findMany } = build({ rows: [{ flow_key: 'new_order', enabled: true }] });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(true);
+      findMany.mockResolvedValueOnce([{ flow_key: 'new_order', enabled: false }]);
+      await service.invalidate(STORE_ID);
+      findMany.mockRejectedValueOnce(new Error('db down'));
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
+    });
+
+    it('invalidate con la base caída conserva la última configuración leída', async () => {
+      const { service, findMany } = build({ rows: [{ flow_key: 'new_order', enabled: false }] });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
+      findMany.mockRejectedValue(new Error('db down'));
+      await service.invalidate(STORE_ID);
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
+    });
+
     // r2 H13: a database failure never switches back on what the store switched off.
     it('base ilegible tras una lectura buena: sigue con la última configuración leída', async () => {
       const { service, findMany } = build({ rows: [{ flow_key: 'new_order', enabled: false }] });

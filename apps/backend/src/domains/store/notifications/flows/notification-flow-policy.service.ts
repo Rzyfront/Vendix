@@ -338,9 +338,20 @@ export class NotificationFlowPolicyService {
     return computeEffectiveNotificationFlow(flow, snapshot.overrides[flow.key], snapshot.settings);
   }
 
-  /** Drops the cached snapshot of the store; call it after saving its flows or settings. */
+  /**
+   * Drops the cached snapshot of the store; call it after saving its flows or
+   * settings. The last good copy is replaced by a fresh read, never dropped:
+   * if the database fails right after a save, the gate keeps what was saved
+   * instead of falling back to the catalog defaults (r6 H9).
+   */
   async invalidate(store_id: number): Promise<void> {
-    this.lastGood.delete(store_id);
+    try {
+      this.remember(store_id, await this.load(store_id));
+    } catch (error) {
+      this.logger.warn(
+        `Notification flows of store ${store_id} not re-read after a save; the last read stays: ${(error as Error)?.message}`,
+      );
+    }
     await this.dropCache(store_id);
     const again = setTimeout(() => void this.dropCache(store_id), NOTIFICATION_FLOWS_REINVALIDATE_MS);
     again.unref?.();
