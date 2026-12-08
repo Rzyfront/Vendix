@@ -20,6 +20,7 @@ import {
   NotificationFlowsBulkResult,
   NotificationFlowsView,
 } from './notification-flows.interface';
+import { savedRecipientsKey } from './notification-flow-state';
 
 function makeFlow(overrides: Partial<NotificationFlow> = {}): NotificationFlow {
   return {
@@ -80,6 +81,8 @@ describe('NotificationFlowsComponent', () => {
     beginFlowSave: jasmine.Spy;
     endFlowSave: jasmine.Spy;
     syncPersistedSetting: jasmine.Spy;
+    isSaving: ReturnType<typeof signal<boolean>>;
+    setFlowDraftCount: jasmine.Spy;
   };
   let toast: jasmine.SpyObj<ToastService>;
   let activeKeys: Set<string>;
@@ -101,6 +104,8 @@ describe('NotificationFlowsComponent', () => {
       beginFlowSave: jasmine.createSpy('beginFlowSave'),
       endFlowSave: jasmine.createSpy('endFlowSave'),
       syncPersistedSetting: jasmine.createSpy('syncPersistedSetting'),
+      isSaving: signal(false),
+      setFlowDraftCount: jasmine.createSpy('setFlowDraftCount'),
     };
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
 
@@ -137,6 +142,57 @@ describe('NotificationFlowsComponent', () => {
     fixture.detectChanges();
     return { fixture, component: fixture.componentInstance };
   }
+
+  it('while «Guardar Cambios» of the page is saving, flow writes and group actions wait', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { component } = setup(makeView([flow]));
+    api.update.and.returnValue(of(flow));
+    api.bulk.and.returnValue(of({ updated: ['new_order'], skipped: [] } as NotificationFlowsBulkResult));
+
+    settingsStore.isSaving.set(true);
+    expect(component.isBusy(flow)).toBe(true);
+    component.setEnabled(flow, false);
+    component.applyBulk({
+      module: 'sales',
+      patch: { enabled: false },
+      flow_keys: ['new_order'],
+      message: 'Desactivar todo',
+      danger: true,
+    });
+
+    expect(api.update).not.toHaveBeenCalled();
+    expect(api.bulk).not.toHaveBeenCalled();
+    expect(settingsStore.beginFlowSave).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(component.view()?.flows[0].enabled).toBe(true);
+
+    settingsStore.isSaving.set(false);
+    expect(component.isBusy(flow)).toBe(false);
+    component.setEnabled(flow, false);
+    expect(api.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports its unsaved flow drafts to the page, so leaving asks first', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { fixture, component } = setup(makeView([flow]));
+    const event = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+
+    component.onBeforeUnload(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(settingsStore.setFlowDraftCount).toHaveBeenCalledWith('admin', 0);
+
+    component.setFlowDraft(flow.key, {
+      recipients: { savedKey: savedRecipientsKey(flow), role_ids: [2], user_ids: [] },
+    });
+    fixture.detectChanges();
+    expect(component.unsavedDraftCount()).toBe(1);
+    expect(settingsStore.setFlowDraftCount).toHaveBeenCalledWith('admin', 1);
+    component.onBeforeUnload(event);
+    expect(event.defaultPrevented).toBe(true);
+
+    fixture.destroy();
+    expect(settingsStore.setFlowDraftCount).toHaveBeenCalledWith('admin', 0);
+  });
 
   it('reverts from server and tracks in-flight saves when persist fails', () => {
     const original = makeFlow({ key: 'new_order', enabled: true });

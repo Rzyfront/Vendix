@@ -114,7 +114,7 @@
                 <app-button
                   variant="outline"
                   size="sm"
-                  [disabled]="!bulkDraft(group.key).action || !!busyGroup() || groupHasBusyFlow(group.key)"
+                  [disabled]="!bulkDraft(group.key).action || !!busyGroup() || groupHasBusyFlow(group.key) || pageSaving()"
                   [loading]="busyGroup() === group.key"
                   (clicked)="askBulk(group)"
                 >

@@ -136,6 +136,7 @@ const TEST_STATUS_TEXT: Record<NotificationFlowTestResult['status'], string> = {
     NotificationFlowDetailComponent,
   ],
   templateUrl: './notification-flows.component.html',
+  host: { '(window:beforeunload)': 'onBeforeUnload($event)' },
 })
 export class NotificationFlowsComponent implements OnInit {
   private readonly api = inject(NotificationFlowsService);
@@ -169,6 +170,17 @@ export class NotificationFlowsComponent implements OnInit {
   readonly busyGroup = signal<string | null>(null);
   readonly bulkDrafts = signal<Record<string, BulkDraft>>({});
   readonly flowDrafts = signal<Record<string, NotificationFlowDraft>>({});
+  /** Flows whose recipients, params or WhatsApp variables were edited and not saved. */
+  readonly unsavedDraftCount = computed(() => {
+    const drafts = this.flowDrafts();
+    return (this.view()?.flows ?? []).filter((flow) => hasFlowDraft(drafts[flow.key], flow)).length;
+  });
+  /**
+   * «Guardar Cambios» of the page is sending the `notifications` section, bound
+   * settings included: a flow write now could be overwritten by it, so flow
+   * switches, saves and group actions wait until it ends.
+   */
+  readonly pageSaving = computed(() => this.settingsStore.isSaving());
   readonly pendingBulk = signal<PendingBulk | null>(null);
 
   // ── Choices the detail offers ──
@@ -249,6 +261,9 @@ export class NotificationFlowsComponent implements OnInit {
     // «Guardar Cambios» of the page waits while this list may be old.
     effect(() => this.settingsStore.setFlowsStale(this.audience(), this.stale()));
     this.destroyRef.onDestroy(() => this.settingsStore.setFlowsStale(this.audience(), false));
+    // Leaving the screen asks before dropping unsaved drafts of a flow.
+    effect(() => this.settingsStore.setFlowDraftCount(this.audience(), this.unsavedDraftCount()));
+    this.destroyRef.onDestroy(() => this.settingsStore.setFlowDraftCount(this.audience(), 0));
   }
 
   ngOnInit(): void {
@@ -411,6 +426,11 @@ export class NotificationFlowsComponent implements OnInit {
     });
   }
 
+  /** Closing or reloading the tab with unsaved flow drafts: the browser asks first. */
+  onBeforeUnload(event: BeforeUnloadEvent): void {
+    if (this.unsavedDraftCount() > 0) event.preventDefault();
+  }
+
   hasUnsavedDraft(flow: NotificationFlow): boolean {
     return hasFlowDraft(this.flowDrafts()[flow.key], flow);
   }
@@ -422,7 +442,7 @@ export class NotificationFlowsComponent implements OnInit {
 
   /** Saving this flow, or a group action on its group is running. */
   isBusy(flow: NotificationFlow): boolean {
-    return this.busyFlows().has(flow.key) || this.busyGroup() === flow.module;
+    return this.busyFlows().has(flow.key) || this.busyGroup() === flow.module || this.pageSaving();
   }
 
   isTesting(flow: NotificationFlow): boolean {
@@ -476,12 +496,12 @@ export class NotificationFlowsComponent implements OnInit {
   }
 
   save(flow: NotificationFlow, patch: NotificationFlowPatch): void {
-    this.persist(flow, optimisticFlow(flow, patch), this.api.update(flow.key, patch), 'Aviso actualizado');
+    this.persist(flow, optimisticFlow(flow, patch), () => this.api.update(flow.key, patch), 'Aviso actualizado');
   }
 
   /** «Qué dato del aviso va en cada variable» of its WhatsApp template. */
   assignWhatsappVariables(flow: NotificationFlow, patch: NotificationFlowWhatsappVariablesPatch): void {
-    this.persist(flow, flow, this.api.assignWhatsappVariables(flow.key, patch), 'Variables de WhatsApp guardadas');
+    this.persist(flow, flow, () => this.api.assignWhatsappVariables(flow.key, patch), 'Variables de WhatsApp guardadas');
   }
 
   /**
@@ -494,7 +514,8 @@ export class NotificationFlowsComponent implements OnInit {
   private persist(
     flow: NotificationFlow,
     shown: NotificationFlow,
-    request: Observable<NotificationFlow>,
+    // Built only once the flow is free: a busy row never starts a request.
+    request: () => Observable<NotificationFlow>,
     success: string,
   ): void {
     if (this.isBusy(flow)) return;
@@ -508,7 +529,7 @@ export class NotificationFlowsComponent implements OnInit {
     this.replaceFlow(shown);
     // A write is never cancelled by leaving the page: it finishes and syncs the
     // page settings; only reads are cancelled on destroy.
-    request.subscribe({
+    request().subscribe({
       next: (saved) => {
         this.markSaved([saved.key]);
         this.replaceFlow(saved);
@@ -638,6 +659,10 @@ export class NotificationFlowsComponent implements OnInit {
   }
 
   applyBulk(pending: PendingBulk): void {
+    if (this.pageSaving()) {
+      this.toast.error('Espera a que termine «Guardar Cambios» y vuelve a aplicar la acción.');
+      return;
+    }
     this.busyGroup.set(pending.module);
     this.settingsStore.beginFlowSave();
     this.api

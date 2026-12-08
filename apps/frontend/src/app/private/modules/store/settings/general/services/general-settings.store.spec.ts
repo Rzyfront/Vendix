@@ -229,3 +229,63 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
     expect(updateStoreSlug).toHaveBeenCalledWith('tienda-vieja');
   });
 });
+
+/**
+ * QUI-1196 — the drafts of a notification flow are saved per flow, not by
+ * «Guardar Cambios»: leaving Notificaciones with drafts asks first.
+ */
+describe('GeneralSettingsStore · borradores de avisos (QUI-1196)', () => {
+  let confirm: jasmine.Spy;
+  let store: GeneralSettingsStore;
+
+  beforeEach(() => {
+    confirm = jasmine.createSpy('confirm').and.returnValue(Promise.resolve(false));
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        GeneralSettingsStore,
+        { provide: StoreSettingsService, useValue: { getSettings: () => of({ data: {} }) } },
+        { provide: ToastService, useValue: { error: jasmine.createSpy('error') } },
+        { provide: ConfigFacade, useValue: { getCurrentConfig: () => null } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isRestaurant: signal(false),
+            isHospitality: signal(false),
+            isGym: signal(false),
+            updateStoreLogo: () => undefined,
+            updateStoreSlug: () => undefined,
+          },
+        },
+        { provide: InvoicingService, useValue: {} },
+        { provide: DialogService, useValue: { confirm } },
+      ],
+    });
+    store = TestBed.inject(GeneralSettingsStore);
+  });
+
+  it('sin borradores sale sin preguntar', async () => {
+    expect(await store.confirmDiscardFlowDrafts()).toBeTrue();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('con borradores pregunta; «Seguir editando» se queda y los conserva', async () => {
+    store.setFlowDraftCount('admin', 1);
+    store.setFlowDraftCount('customer', 2);
+    expect(store.flowDraftCount()).toBe(3);
+
+    expect(await store.confirmDiscardFlowDrafts()).toBeFalse();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.calls.mostRecent().args[0].message).toContain('3 avisos tienen cambios sin guardar');
+    expect(store.hasFlowDrafts()).toBeTrue();
+  });
+
+  it('«Salir sin guardar» deja salir y descarta la cuenta', async () => {
+    confirm.and.returnValue(Promise.resolve(true));
+    store.setFlowDraftCount('admin', 1);
+
+    expect(await store.confirmDiscardFlowDrafts()).toBeTrue();
+    expect(confirm.calls.mostRecent().args[0].message).toContain('Un aviso tiene cambios sin guardar');
+    expect(store.hasFlowDrafts()).toBeFalse();
+  });
+});

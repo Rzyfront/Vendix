@@ -77,6 +77,16 @@ export class GeneralSettingsStore {
   private readonly staleFlowAudiences = signal<ReadonlySet<string>>(new Set());
   readonly flowsStale = computed(() => this.staleFlowAudiences().size > 0);
   /**
+   * Notification flows (by audience) with recipients, params or WhatsApp
+   * variables edited and not saved. They are saved per flow, not by
+   * «Guardar Cambios»: leaving the screen asks before dropping them (QUI-1196).
+   */
+  private readonly flowDraftCounts = signal<Readonly<Record<string, number>>>({});
+  readonly flowDraftCount = computed(() =>
+    Object.values(this.flowDraftCounts()).reduce((sum, count) => sum + count, 0),
+  );
+  readonly hasFlowDrafts = computed(() => this.flowDraftCount() > 0);
+  /**
    * Notification flow saves (a flow or a group action) still on their way:
    * «Guardar Cambios» waits so the `notifications` section never travels with
    * a value the flow is about to change (QUI-1196).
@@ -458,6 +468,34 @@ export class GeneralSettingsStore {
           this.toastService.error(parseApiError(error).userMessage);
         },
       });
+  }
+
+  /** How many flows of an audience hold unsaved drafts (0 when it leaves). */
+  setFlowDraftCount(audience: string, count: number): void {
+    this.flowDraftCounts.update((counts) =>
+      (counts[audience] ?? 0) === count ? counts : { ...counts, [audience]: count },
+    );
+  }
+
+  /**
+   * Leaving Notificaciones with unsaved flow drafts: asks first. `true` lets
+   * the navigation go on (no drafts, or the person chose to discard them).
+   */
+  async confirmDiscardFlowDrafts(): Promise<boolean> {
+    const count = this.flowDraftCount();
+    if (count === 0) return true;
+    const discard = await this.dialogService.confirm({
+      title: 'Avisos sin guardar',
+      message:
+        count === 1
+          ? 'Un aviso tiene cambios sin guardar (destinatarios, parámetros o variables de WhatsApp). Si sales ahora, se pierden.'
+          : `${count} avisos tienen cambios sin guardar (destinatarios, parámetros o variables de WhatsApp). Si sales ahora, se pierden.`,
+      confirmText: 'Salir sin guardar',
+      cancelText: 'Seguir editando',
+      confirmVariant: 'danger',
+    });
+    if (discard) this.flowDraftCounts.set({});
+    return discard;
   }
 
   /** A flows list (by audience) became stale or was read again. */
