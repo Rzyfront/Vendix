@@ -68,6 +68,7 @@ import { TemplatesService } from '../data-collection/templates.service';
 import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-collection/utils/entity-resolver.util';
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
@@ -1316,6 +1317,27 @@ export class ServiceSessionsService {
   }
 
   /**
+   * D9 (Rafael, 2026-12-08): an account cancelled from the ORDER (Órdenes, like a table) is reflected on its
+   * attention: the attention is cancelled and the station released, even when something was served (the order
+   * already decided its inventory with the table rules; `assertNothingServedBeforeVoid` lets a cancelled account
+   * through). Same transition as «Cancelar» (allocations, tokens, booking, rental order, progress, live event).
+   * An attention holding an undecided deposit stays open: the station decides the money with «Cancelar atención».
+   * Called after the order commit (`order.status_changed`); returns the attention id it cancelled, if any.
+   */
+  async voidForCancelledOrder(orderId: number): Promise<number | null> {
+    const { storeId } = this.requireContext();
+    const session = await this.prisma.service_sessions.findFirst({
+      where: { store_id: storeId, order_id: orderId, status: { in: ACTIVE_SESSION_STATUSES } },
+      select: { id: true },
+    });
+    if (!session) return null;
+    const account = await this.prisma.orders.findFirst({ where: { id: orderId, store_id: storeId }, select: { state: true } });
+    if (account?.state !== 'cancelled') return null;
+    await this.runTransition(session.id, { action: 'cancel', public_text: 'La cuenta se canceló desde la orden.' } as ServiceSessionTransitionDto, false);
+    return session.id;
+  }
+
+  /**
    * Admin close that leaves the account receivable: same close as `transition`
    * (rental line, allocations released, booking completed) but a pending balance
    * does not block it. The order is neither finished nor cancelled.
@@ -1338,13 +1360,17 @@ export class ServiceSessionsService {
   }
 
   /**
-   * QUI-1192: cancelling or marking no-show voids the account, but a line already sent to the kitchen or handed
-   * to the customer is a fact (a KDS ticket, stock already consumed). Same predicate as removing a line (a line
-   * the kitchen cancelled is out of the account: `cancelled_at` excludes it). Same rule as removing a line: the
-   * attention is charged and closed instead. Checked before any deposit move and again under the order lock.
+   * QUI-1192 / D9 (Rafael, 2026-12-08): the STATION cannot void an account that already served something. A line
+   * sent to the kitchen or handed to the customer is a fact (a KDS ticket, stock already consumed); same predicate
+   * as removing a line (a line cancelled from the order or by the kitchen is out of the account: `cancelled_at`
+   * excludes it). What was served is cancelled from the ORDER (whole order or the line), like a table, with the
+   * table's inventory rules; an account already cancelled there has nothing left to protect, so the attention
+   * follows it (`voidForCancelledOrder`). Checked before any deposit move and again under the order lock.
    */
   private async assertNothingServedBeforeVoid(client: Prisma.TransactionClient | StorePrismaService, orderId: number | null | undefined) {
     if (!orderId) return;
+    const account = await client.orders.findFirst({ where: { id: orderId }, select: { state: true } });
+    if (account?.state === 'cancelled') return;
     const served = await client.order_items.findFirst({
       where: {
         order_id: orderId,
@@ -1361,7 +1387,19 @@ export class ServiceSessionsService {
     if (served) {
       throw new VendixHttpException(
         ErrorCodes.STATION_006,
-        `${served.product_name} ya se ${served.delivered_at ? 'entregó al cliente' : 'envió a cocina'}: cobra la cuenta y finaliza la atención en lugar de cancelarla.`,
+        `${served.product_name} ya se ${served.delivered_at ? 'entregó al cliente' : 'envió a cocina'}: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.`,
+      );
+    }
+    // A production order that already produced for this account holds finished goods for it (same as served).
+    // Orders not started yet are cancelled with the account (PRODUCTION_SALE_CANCELLED after the transition).
+    const produced = await client.production_orders.findFirst({
+      where: { order_id: orderId, status: { in: ['completed', 'partially_completed'] } },
+      select: { id: true },
+    });
+    if (produced) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_006,
+        'Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
       );
     }
   }
@@ -1420,6 +1458,7 @@ export class ServiceSessionsService {
     }
     const rentalOrderId = (existing as { rental_order_id?: number | null }).rental_order_id ?? null;
     let returnedBookingOrderId: number | null = null;
+    let voidedOrderId: number | null = null;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // Regla de negocio: la estación no se libera hasta cobrar la cuenta.
@@ -1493,6 +1532,7 @@ export class ServiceSessionsService {
               returnedBookingOrderId = existing.order_id;
             } else {
               await tx.orders.updateMany({ where: { id: existing.order_id, store_id: storeId, state: 'draft' }, data: { state: 'cancelled', updated_at: new Date() } });
+              voidedOrderId = existing.order_id;
             }
           }
         }
@@ -1519,6 +1559,11 @@ export class ServiceSessionsService {
       await this.writeProgress(tx, storeId, id, eventType, userId ?? null, dto.public_text ?? null);
       return { id, status: nextStatus, closed_at: terminal ? new Date() : null };
     });
+    // QUI-1192: production orders not started for the voided account are cancelled with it (same event as
+    // `cancelOrder`); the guard above already refused an account whose production finished. Best-effort.
+    if (voidedOrderId) {
+      await requestProductionSaleSync(this.eventEmitter, this.logger, { order_id: voidedOrderId, store_id: storeId }, PRODUCTION_SALE_CANCELLED_EVENT);
+    }
     // S2: a booking order kept as the rental order of the session (taken by nobody) is invoiced once the session
     // closes, no longer when it was fully paid before the visit; idempotent and a no-op while a balance is owed.
     if (dto.action === 'close' && rentalOrderId && existing.booking_id) {
@@ -2620,6 +2665,10 @@ export class ServiceSessionsService {
       return { order_id: orderId, grand_total: totals.grand_total, items };
     });
 
+    // QUI-1192: like the table (QUI-995), appended production lines need their production order. Best-effort.
+    if (result.items.some((item) => item.fulfillment_destination === 'production')) {
+      await requestProductionSaleSync(this.eventEmitter, this.logger, { order_id: result.order_id });
+    }
     this.emit(storeId, sessionId, 'item_added', { order_id: result.order_id, grand_total: result.grand_total, items_count: result.items.length });
     return result;
   }
@@ -2729,7 +2778,19 @@ export class ServiceSessionsService {
     }
     const orderId = session.order_id;
 
-    if (tracksInventory && product.product_type === 'physical') {
+    // QUI-1192: same fulfillment matrix as a table line (QUI-999). A kitchen dish keeps
+    // `skip_kds=false` and waits for «Enviar a cocina»; stock/production lines skip the KDS.
+    // Outside restaurants the resolver returns null and the columns keep their defaults.
+    const [lineDestination] = await resolveLineDestinations(
+      tx,
+      storeId,
+      [{ product_id: product.id, product_variant_id: variant?.id ?? null, quantity: qty, requested: null }],
+      { orderId },
+    );
+
+    // Same rule as the table (`table-sessions.service.ts`): a production line is made to order, its production
+    // order consumes the inputs, so the finished good is not reserved here.
+    if (tracksInventory && product.product_type === 'physical' && lineDestination?.destination !== 'production') {
       await reserveSessionLineStock(
         {
           stockValidator: this.stockValidator,
@@ -2748,16 +2809,6 @@ export class ServiceSessionsService {
         },
       );
     }
-
-    // QUI-1192: same fulfillment matrix as a table line (QUI-999). A kitchen dish keeps
-    // `skip_kds=false` and waits for «Enviar a cocina»; stock/production lines skip the KDS.
-    // Outside restaurants the resolver returns null and the columns keep their defaults.
-    const [lineDestination] = await resolveLineDestinations(
-      tx,
-      storeId,
-      [{ product_id: product.id, product_variant_id: variant?.id ?? null, quantity: qty, requested: null }],
-      { orderId },
-    );
 
     const item = await tx.order_items.create({
       data: {
@@ -2847,6 +2898,16 @@ export class ServiceSessionsService {
       if (item.inventory_consumed_at_fire || item.kitchen_ticket_items.length > 0) {
         throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se envió a cocina; no se puede quitar de la cuenta.`);
       }
+      // A production line whose production order already produced holds finished goods for this account.
+      if (item.fulfillment_destination === 'production' && item.product_id) {
+        const produced = await tx.production_orders.findFirst({
+          where: { order_id: session.order_id!, product_id: item.product_id, status: { in: ['completed', 'partially_completed'] } },
+          select: { id: true },
+        });
+        if (produced) {
+          throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se produjo; no se puede quitar de la cuenta.`);
+        }
+      }
       const tracked = item.products?.product_type === 'physical'
         && (item.product_variants?.track_inventory_override ?? item.products?.track_inventory);
       if (item.product_id && tracked) {
@@ -2861,11 +2922,16 @@ export class ServiceSessionsService {
       const totals = await this.recalcOrderTotals(tx, session.order_id!, now);
 
       await this.writeProgress(tx, storeId, session.id, 'item_removed', userId ?? null, `Se eliminó ${item.product_name} de la cuenta`);
-      return { deleted: true, itemId, grand_total: totals.grand_total };
+      return { deleted: true, itemId, grand_total: totals.grand_total, production: item.fulfillment_destination === 'production' };
     });
 
-    this.emit(storeId, sessionId, 'item_removed', { item_id: itemId, grand_total: result.grand_total });
-    return result;
+    // QUI-1192: like every write point (QUI-995), the sync heals the production order of a removed line. Best-effort.
+    const { production, ...removed } = result;
+    if (production) {
+      await requestProductionSaleSync(this.eventEmitter, this.logger, { order_id: session.order_id });
+    }
+    this.emit(storeId, sessionId, 'item_removed', { item_id: itemId, grand_total: removed.grand_total });
+    return removed;
   }
 
   /**

@@ -217,7 +217,7 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(q(el, 'deliver-9')).toBeNull();
     // Same column as every line (amounts stay aligned), disabled with its reason.
     expect(q(el, 'remove-9')?.querySelector('button')?.disabled).toBeTrue();
-    expect(q(el, 'remove-9')?.querySelector('button')?.getAttribute('aria-label')).toBe('Se canceló en cocina: no se cobra y queda como registro.');
+    expect(q(el, 'remove-9')?.querySelector('button')?.getAttribute('aria-label')).toBe('Se canceló: no se cobra y queda como registro.');
     expect(q(el, 'summary-to-deliver')?.textContent).toContain('Por entregar 0');
   });
 

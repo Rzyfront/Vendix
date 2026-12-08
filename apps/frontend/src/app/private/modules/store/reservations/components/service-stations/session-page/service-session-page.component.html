@@ -237,7 +237,7 @@
                   <app-icon name="shopping-bag" [size]="16" />
                 </div>
                 <div class="min-w-0">
-                  <h4 class="font-bold text-sm text-text-primary truncate">Cuenta de la estación</h4>
+                  <h4 class="font-bold text-sm text-text-primary min-w-0 break-words">Cuenta de la estación</h4>
                   <p class="text-xs text-text-secondary font-mono tabular-nums break-all">Orden #{{ order()?.order_number || ('SVC-' + current.id) }}</p>
                 </div>
               </div>
@@ -320,7 +320,7 @@
                 >
                   <span class="flex items-center gap-1.5 min-w-0">
                     <app-icon name="edit" [size]="14" class="text-primary shrink-0" />
-                    <span class="truncate">Agregar con precio manual</span>
+                    <span class="min-w-0 break-words">Agregar con precio manual</span>
                   </span>
                   <app-icon [name]="showManualPriceForm() ? 'chevron-up' : 'chevron-down'" [size]="14" class="shrink-0" />
                 </button>
@@ -390,7 +390,7 @@
                 @for (prop of proposals(); track prop.id) {
                   <li class="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
                     <span class="flex items-center gap-2 min-w-0">
-                      <span class="font-bold text-text-primary truncate">Versión {{ prop.version }}</span>
+                      <span class="font-bold text-text-primary min-w-0 break-words">Versión {{ prop.version }}</span>
                       <app-badge class="shrink-0" [variant]="prop.status === 'approved' ? 'success' : prop.status === 'rejected' ? 'error' : 'warning'" size="xs">
                         {{ prop.status === 'approved' ? 'Aprobada' : prop.status === 'rejected' ? 'Rechazada' : 'Pendiente' }}
                       </app-badge>

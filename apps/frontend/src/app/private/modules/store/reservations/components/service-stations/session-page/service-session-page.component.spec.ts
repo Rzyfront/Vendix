@@ -199,6 +199,32 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
     expect(filter({ id: 6, name: 'Pulido', product_type: 'service' })).toBeFalse();
     expect(filter({ id: 8, name: 'Cera', product_type: 'physical' })).toBeTrue();
   });
+
+  describe('D9: la estación no cancela lo servido (se cancela desde la orden)', () => {
+    const withAccount = (state: string, items: unknown[]): ServiceSessionPageComponent => {
+      const c = fixture.componentInstance;
+      c.session.set({ id: 30 } as never);
+      c.order.set({ id: 9, order_number: 'S-9', state, grand_total: 6000, subtotal_amount: 6000, order_items: items } as never);
+      return c;
+    };
+
+    it('«Cancelar atención» con un ítem entregado avisa y no abre el diálogo', () => {
+      const c = withAccount('draft', [{ id: 1, product_name: 'Gaseosa', delivered_at: '2026-12-08T15:00:00Z' }]);
+      c.onHeaderAction('cancel-session');
+      expect(toast.warning).toHaveBeenCalledWith('Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.');
+      expect(c.showCancelModal()).toBeFalse();
+    });
+
+    it('sin nada servido (o con lo servido ya cancelado desde la orden) abre el diálogo', () => {
+      const c = withAccount('draft', [
+        { id: 1, product_name: 'Gaseosa' },
+        { id: 2, product_name: 'Cerveza', delivered_at: '2026-12-08T15:00:00Z', cancelled_at: '2026-12-08T15:05:00Z' },
+      ]);
+      c.onHeaderAction('cancel-session');
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(c.showCancelModal()).toBeTrue();
+    });
+  });
 });
 
 describe('ServiceSessionPageComponent — QUI-1170 layout (real template)', () => {

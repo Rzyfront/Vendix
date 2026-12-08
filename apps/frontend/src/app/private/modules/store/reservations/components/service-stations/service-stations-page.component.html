@@ -259,7 +259,7 @@
                                   <div class="flex items-center justify-between gap-2">
                                     <span class="min-w-0 text-xs font-medium text-text-secondary flex items-center gap-1.5">
                                       <app-icon name="clock" [size]="12" class="shrink-0" [ngClass]="clock.mode === 'overtime' ? 'text-error' : 'text-primary'" />
-                                      <span class="truncate">{{ clock.mode === 'overtime' ? 'Tiempo extra' : clock.mode === 'countdown' ? 'Tiempo restante' : 'Transcurrido' }}</span>
+                                      <span class="min-w-0 break-words">{{ clock.mode === 'overtime' ? 'Tiempo extra' : clock.mode === 'countdown' ? 'Tiempo restante' : 'Transcurrido' }}</span>
                                     </span>
                                     <span
                                       class="font-mono tabular-nums font-bold text-sm text-right shrink-0"
@@ -332,7 +332,7 @@
                                 <div class="px-3 py-2 rounded-xl bg-background border border-border flex items-center justify-between gap-2">
                                   <span class="min-w-0 text-xs font-medium text-text-secondary flex items-center gap-1.5">
                                     <app-icon name="clock" [size]="12" class="shrink-0 text-warning" />
-                                    <span class="truncate">Tiempo de la atención</span>
+                                    <span class="min-w-0 break-words">Tiempo de la atención</span>
                                   </span>
                                   <span class="font-mono tabular-nums font-bold text-sm text-text-primary text-right shrink-0">
                                     {{ pausedClock.text }}

@@ -74,11 +74,9 @@ import {
   resolveKitchenStatus,
 } from '../../../kds/utils/order-item-service-state.util';
 import { kitchenMutationErrorText } from '../../../kds/utils/kitchen-mutation-error.util';
+import { announceFireResult, buildFireOrderItemsPayload } from '../../../kds/utils/kitchen-fire.util';
 import { readInsufficientStockItems } from '../../../../../../../core/utils/parse-api-error';
-import {
-  formatStockShortageSummary,
-  formatStockWarningSummary,
-} from '../../../../../../../core/utils/stock-shortage.util';
+import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
@@ -1727,9 +1725,7 @@ export class TableSessionPageComponent implements OnInit {
     const ids = this.pendingFireIds();
     if (ids.length === 0) return;
     this.kitchenConfirmOpen.set(false);
-    const exclusions = Array.isArray(event) ? event : (event?.exclusions ?? []);
-    const itemNotes = Array.isArray(event) ? undefined : event?.item_notes;
-    this.executeFire(ids, this.pendingFireSingleId(), exclusions, itemNotes);
+    this.executeFire(ids, this.pendingFireSingleId(), event);
   }
 
   /** Cancelar no consume inventario ni crea tickets: el modal abre ANTES de escribir. */
@@ -1743,47 +1739,22 @@ export class TableSessionPageComponent implements OnInit {
   private executeFire(
     orderItemIds: number[],
     singleItemId: number | null,
-    exclusions: FireItemExclusion[],
-    itemNotes?: Array<{ order_item_id: number; notes: string }>,
+    confirmed: FireConfirmPayload | FireItemExclusion[],
   ): void {
     const order = this.session()?.order;
     if (!order) return;
     this.isFiring.set(true);
     this.firingItemId.set(singleItemId);
     this.kitchenService
-      .fireOrderItems({
-        order_id: order.id,
-        order_item_ids: orderItemIds,
-        // Solo se manda cuando hay algo excluido: el backend trata la ausencia
-        // como "todos los componentes marcados", que es el camino rapido.
-        ...(exclusions.length > 0 && { exclusions }),
-        ...(itemNotes && itemNotes.length > 0 && { item_notes: itemNotes }),
-      })
+      .fireOrderItems(buildFireOrderItemsPayload(order.id, orderItemIds, confirmed))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.isFiring.set(false);
           this.firingItemId.set(null);
           this.exitSelectionMode();
-          // Only toast success when the backend CONFIRMS a ticket id —
-          // otherwise the call silently no-oped (e.g. all items skipped)
-          // and the operator would think the fire happened.
-          if (res?.kitchen_ticket_id) {
-            this.toastService.success(
-              `Enviado a cocina — ticket #${res.kitchen_ticket_id}`,
-            );
-            // No-op en cocina virtual; en fisica imprime la comanda.
-            this.kitchenTicketPrint.printAfterFire(
-              res.kitchen_ticket_ids ?? [res.kitchen_ticket_id],
-            );
-          } else {
-            this.toastService.warning(
-              'No se enviaron platos a cocina (puede que ya estuvieran enviados).',
-            );
-          }
-          if (res?.stock_warnings?.length) {
-            this.toastService.warning(formatStockWarningSummary(res.stock_warnings));
-          }
+          // QUI-1192: same announcement as the station (ticket confirmed, comanda printed, stock warnings).
+          announceFireResult(res, this.toastService, this.kitchenTicketPrint);
           // Refetch by SESSION id (the route param drives getSession → /store/table-sessions/:id).
           // Using order.id here previously triggered a 404 that — even with `silent: true` —
           // raced with the optimistic SSE merge and blanked the page.

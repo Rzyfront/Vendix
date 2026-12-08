@@ -1,4 +1,4 @@
-import { isStationCatalogRow, sessionPaymentLines } from './session-summary.util';
+import { isStationCatalogRow, sessionPaymentLines, stationServedBlockMessage } from './session-summary.util';
 
 describe('QUI-1170 session-summary.util', () => {
   describe('isStationCatalogRow — same rule as the old catalog selector', () => {
@@ -49,5 +49,26 @@ describe('QUI-1170 session-summary.util', () => {
     it('returns an empty list without payments', () => {
       expect(sessionPaymentLines(undefined)).toEqual([]);
     });
+  });
+});
+
+describe('D9 stationServedBlockMessage — la estación no cancela lo servido', () => {
+  it('nada servido (o solo líneas canceladas / de tiempo) no bloquea', () => {
+    expect(stationServedBlockMessage(null)).toBeNull();
+    expect(stationServedBlockMessage([
+      { product_name: 'Gaseosa' },
+      { product_name: 'Hamburguesa', delivered_at: '2026-12-08T15:00:00Z', cancelled_at: '2026-12-08T15:05:00Z' },
+      { product_name: 'Alquiler', service_line_kind: 'rental', delivered_at: '2026-12-08T15:00:00Z' },
+    ])).toBeNull();
+  });
+
+  it('un ítem entregado o enviado a cocina bloquea con el mismo texto que la API', () => {
+    expect(stationServedBlockMessage([{ product_name: 'Gaseosa', delivered_at: '2026-12-08T15:00:00Z' }])).toBe(
+      'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
+    );
+    expect(stationServedBlockMessage([{ product_name: 'Hamburguesa', kitchen_ticket_items: [{ id: 1 }] }])).toBe(
+      'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
+    );
+    expect(stationServedBlockMessage([{ product_name: 'Sopa', inventory_consumed_at_fire: true }])).toContain('Sopa ya se envió a cocina');
   });
 });

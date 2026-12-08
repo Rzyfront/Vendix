@@ -23,7 +23,6 @@ import {
 import type { BadgeVariant } from '../../../../../../../../../shared/components/badge/badge.component';
 import { CurrencyPipe } from '../../../../../../../../../shared/pipes/currency/currency.pipe';
 import { kitchenStatusVariant } from '../../../../../../../../../shared/utils/status-tone.util';
-import { formatStockWarningSummary } from '../../../../../../../../../core/utils/stock-shortage.util';
 import { KitchenConfirmModalComponent } from '../../../../../../restaurant-ops/kds/components/kitchen-confirm-modal/kitchen-confirm-modal.component';
 import type {
   FireConfirmPayload,
@@ -33,6 +32,7 @@ import type {
 import { KdsSseService, KitchenTicketsService } from '../../../../../../restaurant-ops/kds/services';
 import { KitchenTicketPrintService } from '../../../../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { kitchenMutationErrorText } from '../../../../../../restaurant-ops/kds/utils/kitchen-mutation-error.util';
+import { announceFireResult, buildFireOrderItemsPayload } from '../../../../../../restaurant-ops/kds/utils/kitchen-fire.util';
 import {
   LineServicePhase,
   canDeliverLine,
@@ -63,7 +63,7 @@ export interface StationServiceLine {
   /** Rental / extension time of the station: not a product, never delivered. */
   service_line_kind?: string | null;
   cancelled_at?: string | null;
-  /** Why the kitchen cancelled the line (the backend already left it out of the totals). */
+  /** Why the line was cancelled (kitchen or order); the backend already left it out of the totals. */
   cancellation_reason?: string | null;
   delivered_at?: string | null;
   delivered_by_user?: { id: number; first_name?: string | null; last_name?: string | null } | null;
@@ -250,7 +250,7 @@ export class SessionItemsPanelComponent {
     return !!item.inventory_consumed_at_fire || this.kitchenStatus(item) != null;
   }
 
-  /** Cancelled by the kitchen: shown like the table (not charged, no actions). */
+  /** Cancelled by the kitchen or from the order (D9): shown like the table (not charged, no actions). */
   isCancelled(item: StationServiceLine): boolean {
     return item.cancelled_at != null;
   }
@@ -298,7 +298,7 @@ export class SessionItemsPanelComponent {
 
   /** Why the trash button is disabled (D2), or null when the line can be removed. */
   removeBlockedReason(item: StationServiceLine): string | null {
-    if (this.isCancelled(item)) return 'Se canceló en cocina: no se cobra y queda como registro.';
+    if (this.isCancelled(item)) return 'Se canceló: no se cobra y queda como registro.';
     if (this.isDelivered(item)) return 'Ya se entregó al cliente; no se puede quitar de la cuenta.';
     if (this.isFired(item)) return 'Ya se envió a cocina; no se puede quitar de la cuenta.';
     return null;
@@ -406,31 +406,16 @@ export class SessionItemsPanelComponent {
     const orderId = this.orderId();
     if (!ids.length || !orderId) return;
     this.kitchenConfirmOpen.set(false);
-    const exclusions = Array.isArray(event) ? event : (event?.exclusions ?? []);
-    const itemNotes = Array.isArray(event) ? undefined : event?.item_notes;
     this.isFiring.set(true);
     this.kitchenService
-      .fireOrderItems({
-        order_id: orderId,
-        order_item_ids: ids,
-        ...(exclusions.length > 0 && { exclusions }),
-        ...(itemNotes && itemNotes.length > 0 && { item_notes: itemNotes }),
-      })
+      .fireOrderItems(buildFireOrderItemsPayload(orderId, ids, event))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.isFiring.set(false);
           this.firingItemId.set(null);
           this.pendingFireIds.set([]);
-          if (res?.kitchen_ticket_id) {
-            this.toast.success(`Enviado a cocina — comanda #${res.kitchen_ticket_id}`);
-            this.kitchenTicketPrint.printAfterFire(res.kitchen_ticket_ids ?? [res.kitchen_ticket_id]);
-          } else {
-            this.toast.warning('No se enviaron platos a cocina (puede que ya estuvieran enviados).');
-          }
-          if (res?.stock_warnings?.length) {
-            this.toast.warning(formatStockWarningSummary(res.stock_warnings));
-          }
+          announceFireResult(res, this.toast, this.kitchenTicketPrint);
           this.refreshRequested.emit();
         },
         error: (error: unknown) => {

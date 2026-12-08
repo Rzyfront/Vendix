@@ -1,9 +1,14 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { ServiceSessionsService } from './service-sessions.service';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
+import { reserveSessionLineStock } from './utils/session-order-lines.util';
 
 jest.mock('../orders/utils/line-destination.loader', () => ({
   resolveLineDestinations: jest.fn(),
+}));
+jest.mock('./utils/session-order-lines.util', () => ({
+  ...jest.requireActual('./utils/session-order-lines.util'),
+  reserveSessionLineStock: jest.fn(),
 }));
 
 /**
@@ -17,6 +22,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
   let orderFlow: { deliverOrderItem: jest.Mock };
   let progress: jest.Mock;
   let loggedEvent: jest.Mock;
+  let emitter: { emit: jest.Mock; emitAsync: jest.Mock };
   const resolver = resolveLineDestinations as jest.Mock;
 
   beforeEach(() => {
@@ -24,6 +30,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
     orderFlow = { deliverOrderItem: jest.fn().mockResolvedValue({ id: 200 }) };
     progress = jest.fn().mockResolvedValue({});
     loggedEvent = jest.fn().mockResolvedValue(null);
+    emitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     prisma = {
       $transaction: jest.fn((fn: any) =>
         fn({
@@ -33,10 +40,12 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       ),
       service_sessions: { findFirst: jest.fn() },
       order_items: { findFirst: jest.fn() },
+      production_orders: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: { findFirst: jest.fn().mockResolvedValue({ state: 'draft' }) },
     };
     service = new ServiceSessionsService(
       prisma, { push: jest.fn() } as any, { getStoreCurrency: jest.fn().mockResolvedValue('COP') } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
-      {} as any, {} as any, {} as any, {} as any, {} as any, orderFlow as any, { emit: jest.fn() } as any, {} as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any, orderFlow as any, emitter as any, {} as any,
     );
     jest.spyOn(service as any, 'emit').mockImplementation(() => undefined);
     jest.spyOn(service, 'findOne').mockResolvedValue({ id: 30, order: { id: 200 } } as any);
@@ -45,6 +54,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
   afterEach(() => {
     jest.restoreAllMocks();
     resolver.mockReset();
+    (reserveSessionLineStock as jest.Mock).mockReset();
   });
 
   describe('agregar un ítem lo deja pendiente de entrega (S1.1, S1.4)', () => {
@@ -75,6 +85,17 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       const data = tx.order_items.create.mock.calls[0][0].data;
       expect(data).toMatchObject({ skip_kds: true, fulfillment_destination: 'stock' });
       expect(data.delivered_at).toBeUndefined();
+    });
+
+    it('una línea de producción no reserva el producto terminado (igual que la mesa); una de stock sí', async () => {
+      resolver.mockResolvedValue([{ destination: 'production', skip_kds: true }]);
+      await add(buildTx({ product_type: 'physical', track_inventory: true }));
+      expect(reserveSessionLineStock).not.toHaveBeenCalled();
+      resolver.mockResolvedValue([{ destination: 'stock', skip_kds: true }]);
+      const tx = buildTx({ product_type: 'physical', track_inventory: true });
+      await add(tx);
+      expect(reserveSessionLineStock).toHaveBeenCalledTimes(1);
+      expect((reserveSessionLineStock as jest.Mock).mock.calls[0][1]).toBe(tx);
     });
 
     it('fuera de restaurante (sin destino) la línea conserva los valores por defecto', async () => {
@@ -226,8 +247,8 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
     };
 
     it.each([
-      ['cancel', { product_name: 'Hamburguesa', delivered_at: null }, 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención en lugar de cancelarla.'],
-      ['no_show', { product_name: 'Gaseosa', delivered_at: new Date() }, 'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención en lugar de cancelarla.'],
+      ['cancel', { product_name: 'Hamburguesa', delivered_at: null }, 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.'],
+      ['no_show', { product_name: 'Gaseosa', delivered_at: new Date() }, 'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.'],
     ])('%s se rechaza si hay un ítem enviado o entregado', async (action, row, message) => {
       served(row);
       await expect((service as any).runTransition(30, { action }, false)).rejects.toMatchObject({
@@ -256,7 +277,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       const balanceOf = jest.fn();
       (service as any).deposits = { balanceOf };
       await expect(service.cancelSession(30, { request_id: 'r1', deposit_action: 'refund' } as any)).rejects.toMatchObject({
-        message: 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención en lugar de cancelarla.',
+        message: 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
         response: expect.objectContaining({ error_code: 'STATION_006' }),
       });
       expect(balanceOf).not.toHaveBeenCalled();
@@ -272,13 +293,13 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
         service_allocations: { updateMany: jest.fn() },
         service_session_tokens: { updateMany: jest.fn() },
         order_items: { findFirst: jest.fn().mockResolvedValue({ product_name: 'Hamburguesa', delivered_at: null }) },
-        orders: { updateMany: jest.fn() },
+        orders: { findFirst: jest.fn().mockResolvedValue({ state: 'draft' }), updateMany: jest.fn() },
       };
       const release = jest.fn();
       (service as any).stockLevelManager = { releaseReservationsByReference: release };
       prisma.$transaction.mockImplementation((fn: any) => fn(tx));
       await expect((service as any).runTransition(30, { action: 'cancel' }, false)).rejects.toMatchObject({
-        message: 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención en lugar de cancelarla.',
+        message: 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
       });
       expect(tx.order_items.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ order_id: 200 }) }));
       expect(release).not.toHaveBeenCalled();
@@ -289,6 +310,170 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       prisma.order_items.findFirst.mockResolvedValue(null);
       await expect((service as any).assertNothingServedBeforeVoid(prisma, 200)).resolves.toBeUndefined();
       await expect((service as any).assertNothingServedBeforeVoid(prisma, null)).resolves.toBeUndefined();
+    });
+  });
+
+  describe('producción como en mesa (QUI-995, revisión r3)', () => {
+    const addSetup = (destination: string | null) => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, status: 'open', order_id: 200, rental_order_id: null, booking_id: null, settled_at: null, accumulates_consumption: true });
+      const tx: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
+        service_sessions: { findFirst: jest.fn().mockResolvedValue({ status: 'open', settled_at: null, deposit_policy: null, deposit_exhausted_policy: null }) },
+      };
+      prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      jest.spyOn(service as any, 'addItemTx').mockResolvedValue({ id: 11, fulfillment_destination: destination });
+      jest.spyOn(service as any, 'recalcOrderTotals').mockResolvedValue({ grand_total: 30000 });
+    };
+
+    it('agregar una línea de producción pide su orden de producción después del commit', async () => {
+      addSetup('production');
+      await service.addItem(30, { product_id: 5, quantity: 1 } as any);
+      expect(emitter.emitAsync).toHaveBeenCalledWith('production.sale_sync', { order_id: 200 });
+    });
+
+    it('agregar una línea que no es de producción no dispara la sincronización', async () => {
+      addSetup('kds');
+      await service.addItem(30, { product_id: 5, quantity: 1 } as any);
+      expect(emitter.emitAsync).not.toHaveBeenCalled();
+    });
+
+    const removeSetup = (item: Record<string, unknown>, produced: unknown = null) => {
+      const tx: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
+        service_sessions: { findFirst: jest.fn().mockResolvedValue({ settled_at: null }) },
+        order_items: {
+          findFirst: jest.fn().mockResolvedValue({ id: 7, product_name: 'Torta', product_id: 5, quantity: 1, products: null, product_variants: null, delivered_at: null, cancelled_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [], ...item }),
+          delete: jest.fn(),
+        },
+        production_orders: { findFirst: jest.fn().mockResolvedValue(produced) },
+      };
+      prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, store_id: 1, status: 'open', order_id: 200, settled_at: null });
+      jest.spyOn(service as any, 'recalcOrderTotals').mockResolvedValue({ grand_total: 0 });
+      jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+      return tx;
+    };
+
+    it('quitar una línea de producción resincroniza su orden de producción', async () => {
+      const tx = removeSetup({ fulfillment_destination: 'production' });
+      await expect(service.removeItem(30, 7)).resolves.toEqual({ deleted: true, itemId: 7, grand_total: 0 });
+      expect(tx.production_orders.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { order_id: 200, product_id: 5, status: { in: ['completed', 'partially_completed'] } } }),
+      );
+      expect(emitter.emitAsync).toHaveBeenCalledWith('production.sale_sync', { order_id: 200 });
+    });
+
+    it('no quita una línea de producción que ya se produjo', async () => {
+      const tx = removeSetup({ fulfillment_destination: 'production' }, { id: 4 });
+      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Torta ya se produjo; no se puede quitar de la cuenta.' });
+      expect(tx.order_items.delete).not.toHaveBeenCalled();
+      expect(emitter.emitAsync).not.toHaveBeenCalled();
+    });
+
+    it('cancelar con producción ya terminada se rechaza como lo servido', async () => {
+      prisma.order_items.findFirst.mockResolvedValue(null);
+      prisma.production_orders.findFirst.mockResolvedValue({ id: 4 });
+      await expect((service as any).assertNothingServedBeforeVoid(prisma, 200)).rejects.toMatchObject({
+        message: 'Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
+      });
+    });
+
+    it('cancelar la atención cancela la producción no iniciada de su cuenta (mismo evento que cancelOrder)', async () => {
+      prisma.order_items.findFirst.mockResolvedValue(null);
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: null, booking_id: null });
+      const tx: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
+        service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        service_allocations: { updateMany: jest.fn() },
+        service_session_tokens: { updateMany: jest.fn() },
+        order_items: { findFirst: jest.fn().mockResolvedValue(null) },
+        production_orders: { findFirst: jest.fn().mockResolvedValue(null) },
+        orders: { findFirst: jest.fn().mockResolvedValue({ state: 'draft' }), updateMany: jest.fn() },
+      };
+      (service as any).stockLevelManager = { releaseReservationsByReference: jest.fn() };
+      jest.spyOn(service as any, 'isPaidBookingOrder').mockResolvedValue(false);
+      jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+      prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      await (service as any).runTransition(30, { action: 'cancel' }, false).catch(() => undefined);
+      expect(tx.orders.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: 'cancelled' }) }));
+      expect(emitter.emitAsync).toHaveBeenCalledWith('production.sale_cancelled', { order_id: 200, store_id: 1 });
+    });
+  });
+  describe('D9 (Rafael, 2026-12-08): cancelar desde la orden se refleja en la estación', () => {
+    it('una cuenta ya cancelada desde la orden no la frena la guarda de lo servido', async () => {
+      prisma.orders.findFirst.mockResolvedValue({ state: 'cancelled' });
+      prisma.order_items.findFirst.mockResolvedValue({ product_name: 'Gaseosa', delivered_at: new Date() });
+      await expect((service as any).assertNothingServedBeforeVoid(prisma, 200)).resolves.toBeUndefined();
+      expect(prisma.order_items.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('desde la estación, con la cuenta viva, cancelar y no-show siguen rechazados si algo se entregó', async () => {
+      prisma.orders.findFirst.mockResolvedValue({ state: 'draft' });
+      prisma.order_items.findFirst.mockResolvedValue({ product_name: 'Gaseosa', delivered_at: new Date() });
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: null });
+      for (const action of ['cancel', 'no_show']) {
+        await expect((service as any).runTransition(30, { action }, false)).rejects.toMatchObject({
+          message: 'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.',
+        });
+      }
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    const cancelledFromOrder = () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 30 });
+      prisma.orders.findFirst.mockResolvedValue({ state: 'cancelled' });
+      prisma.order_items.findFirst.mockResolvedValue({ product_name: 'Gaseosa', delivered_at: new Date() });
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: null, booking_id: 9 });
+      const tx: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'cancelled' }]),
+        service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        service_allocations: { updateMany: jest.fn() },
+        service_session_tokens: { updateMany: jest.fn() },
+        order_items: { findFirst: jest.fn() },
+        orders: { findFirst: jest.fn(), updateMany: jest.fn() },
+        bookings: { updateMany: jest.fn() },
+      };
+      const release = jest.fn();
+      (service as any).stockLevelManager = { releaseReservationsByReference: release };
+      jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+      prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      return { tx, release };
+    };
+
+    it('pedido cancelado desde la orden con un ítem entregado: la atención queda cancelada y la estación libre', async () => {
+      const { tx, release } = cancelledFromOrder();
+      await expect(service.voidForCancelledOrder(200)).resolves.toBe(30);
+      expect(prisma.service_sessions.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { store_id: 1, order_id: 200, status: { in: ['open', 'paused'] } },
+      }));
+      expect(tx.service_sessions.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 30, store_id: 1, status: 'open' },
+        data: expect.objectContaining({ status: 'cancelled' }),
+      }));
+      expect(tx.service_allocations.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: 'cancelled' }) }));
+      expect(tx.bookings.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'cancelled' }) }));
+      expect((service as any).writeProgress).toHaveBeenCalledWith(tx, 1, 30, 'cancelled', expect.anything(), 'La cuenta se canceló desde la orden.');
+      // The order already decided its stock (table rules): the attention neither releases nor re-cancels it.
+      expect(release).not.toHaveBeenCalled();
+      expect(tx.orders.updateMany).not.toHaveBeenCalled();
+      expect(tx.order_items.findFirst).not.toHaveBeenCalled();
+      expect(emitter.emitAsync).not.toHaveBeenCalled();
+    });
+
+    it('sin atención activa o con la cuenta viva no hace nada', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue(null);
+      await expect(service.voidForCancelledOrder(200)).resolves.toBeNull();
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 30 });
+      prisma.orders.findFirst.mockResolvedValue({ state: 'draft' });
+      await expect(service.voidForCancelledOrder(200)).resolves.toBeNull();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('con un anticipo sin decidir la atención queda abierta para decidirlo en la estación', async () => {
+      cancelledFromOrder();
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: { settled_at: null, balance: 50000 }, booking_id: null });
+      await expect(service.voidForCancelledOrder(200)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_010' }) });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 });

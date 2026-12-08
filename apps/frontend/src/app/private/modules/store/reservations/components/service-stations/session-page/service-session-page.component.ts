@@ -69,7 +69,7 @@ import { stationTypeLabel } from '../station-type-labels';
 import { AddItemsModalComponent } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
 import type { AddItemsProductFilter } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
 import type { TableSessionAddItem } from '../../../../restaurant-ops/tables/interfaces';
-import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines } from './session-summary.util';
+import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines, stationServedBlockMessage } from './session-summary.util';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
 
@@ -723,9 +723,16 @@ export class ServiceSessionPageComponent {
       case 'precuenta':
         this.printPreCuenta();
         break;
-      case 'cancel-session':
+      case 'cancel-session': {
+        // D9: what was served is cancelled from the order; the station says so instead of opening the dialog.
+        const served = this.order()?.state === 'cancelled' ? null : stationServedBlockMessage(this.order()?.order_items);
+        if (served) {
+          this.toast.warning(served);
+          break;
+        }
         this.showCancelModal.set(true);
         break;
+      }
       case 'close':
         void this.requestClose();
         break;
