@@ -369,7 +369,7 @@ S7.2 **UI** (`FE/private/modules/store/settings/general/components/notification-
 
 | ID | Fase | S# | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
-| P1 | Catálogo único + modelo + migración | S3, S4, S5 | inline | pendiente | — |
+| P1 | Catálogo único + modelo + migración | S3, S4, S5 | inline | hecho | 3fe8e0fe3, 9db69138e |
 | P2 | Gate en hub, dispatcher, inserciones directas y correos al personal | S6.1, S6.2, S1.5, S1.15 | inline | pendiente | — |
 | P3 | Correo administrativo con plantilla y destinatarios | S6.2, S6.4, S1.3 | inline | pendiente | — |
 | P4 | Sonido por flujo (payload SSE + frontend) | S6.3, S1.4 | inline | pendiente | — |
@@ -430,6 +430,17 @@ S7.2 **UI** (`FE/private/modules/store/settings/general/components/notification-
 
 (Las fases siguientes registran aquí cada decisión nueva con fecha y fase.)
 
+- D12 (2026-12-08, P1) Claves únicas entre audiencias: la fila de override es única por `(store_id, flow_key)`, así que los flujos de cliente que comparten aviso con uno administrativo llevan prefijo: `customer_scheduled_order_reminder`, `customer_credit_installment_reminder`.
+- D13 (2026-12-08, P1) Se añade el flujo de cliente `payment_received_in_app` («Recibimos tu pago», `notifications-events.listener.ts:444`, `notifyOrderCustomer`), que faltaba en S3.3. Total: 87 administrativos + 30 a clientes = 117. Los avisos en campana al cliente que reutilizan un tipo administrativo (`order_status_change`, `payment_received`) se distinguen por la variante `customer`, que P2 añade en `notifyOrderCustomer`.
+- D14 (2026-12-08, P1) No se crea `CUSTOMER_IN_APP_TYPES`: los tres `booking_reschedule_*` son `match` de sus flujos de cliente y el spec de cobertura los cuenta ahí.
+- D15 (2026-12-08, P1) `requires` queda en `module_keys` por grupo (`NOTIFICATION_FLOW_MODULES`), con override por flujo: la industria ya la resuelve `module-industries.ts` sobre esas claves, igual que el menú. Un campo `industries` sería un segundo criterio sin uso. El spec exige que toda clave exista en `MODULE_INDUSTRIES`.
+- D16 (2026-12-08, P1) `enabled_binding` solo donde el setting decide únicamente ese aviso: `notifications.low_stock_alerts` y `hospitality.guest_email_confirmation|pre_arrival|post_stay`. `credit_reminders.enabled`, `scheduled_orders.enabled`, `cash_register.blind_close` y la configuración del RNT gobiernan la función entera (o el aviso al cliente y al personal a la vez): no se enlazan; el flujo es un interruptor adicional que se combina con ellos (AND), así nada cambia sin override.
+- D17 (2026-12-08, P1) Las variables de plantilla se declaran por grupo (`variable_groups`) sobre el catálogo compartido `WA_TEMPLATE_TOKENS`, más el grupo `notification` (título, detalle, enlace y fecha del aviso) para avisos al personal. No se duplica la lista token/etiqueta/ejemplo.
+- D18 (2026-12-08, P1) El spec de cobertura lee `notification_type_enum` de `prisma/schema.prisma` del worktree, no del cliente Prisma generado (vive en el repo principal y puede ir desfasado). Los tipos sin emisor se verifican así: ningún archivo emisor contiene el literal del tipo, o (si solo hay listener) nadie emite su evento.
+- D19 (2026-12-08, P1) WhatsApp se ofrece en flujos de cliente sin candado con cliente identificado; los candados legales o de acceso son solo correo, salvo `service_reminder` (envío manual). Todo WhatsApp arranca apagado: donde existe, lo decide `template_assignments`.
+- D20 (2026-12-08, P1) `notification_flow_attention` no lleva candado (no está en D8). El parámetro `daily_digest_hour` se muestra en el resumen diario de tareas y en rutas pendientes de cierre con la aclaración de que es compartido (un solo setting).
+- D21 (2026-12-08, P1) Verificación en esta Mac: ts-jest con chequeo de tipos y `tsc` del backend completo se quedan sin memoria (también con specs ajenos al cambio). Los specs corren con una config temporal de jest fuera del worktree (`isolatedModules`, mismo `jest.setup.ts`) y el tipado con `tsc` acotado a los archivos tocados contra un cliente Prisma generado en un directorio temporal desde el esquema del worktree (el cliente del repo principal no se toca).
+
 ## Log
 
 - L1 (2026-12-08) Pedido original: «Fase P0 — Inventario y plan ODD de QUI-1196 (módulo de notificaciones por flujo)… Escribir y commitear el plan ODD `odd/tasks/notificaciones-por-flujo.md` … sin código de producto todavía.» Ticket fuente: `TICKET.md` del encargo.
@@ -446,4 +457,5 @@ S7.2 **UI** (`FE/private/modules/store/settings/general/components/notification-
   - D9 Al re-aprobarse una plantilla o reconectar WhatsApp, el flujo no se reactiva solo.
   - D10 Visibilidad por módulo/industria solo en UI con la regla del menú; el gate no bloquea emisiones por módulo.
   - D11 «Nueva orden separable por canal»: un flujo `new_order` con parámetro multiselección de canal de venta (default todos) en P2 si `data` trae el canal; si no, queda como un solo flujo y se registra.
-- Siguiente: P1.
+- L4 (2026-12-08) P1 hecho: `notification-flow-catalog.spec.ts` 26/26 y `notification-catalog.spec.ts` 14/14 en verde; comparación diferencial del catálogo por persona contra la base (tipos, grupos, orden por grupo y `resolveEffectiveChannels`) idéntica; `prisma validate` y `migration-lock-audit` OK; `tsc` acotado a los archivos tocados sin errores. `my-notifications.service.spec.ts` no corre en esta Mac (`nodemailer` ausente del `node_modules` compartido). Decisiones D12-D21.
+- Siguiente: P2.
