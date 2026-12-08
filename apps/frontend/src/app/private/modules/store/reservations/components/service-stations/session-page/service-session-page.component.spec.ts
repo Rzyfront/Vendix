@@ -2,7 +2,10 @@ import { HttpClient } from '@angular/common/http';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { EMPTY, of, Subject, throwError } from 'rxjs';
+import { Action } from '@ngrx/store';
+import { Actions } from '@ngrx/effects';
+import { receivedNotification } from '../../../../../../../core/store/notifications/notifications.actions';
 import { DialogService, ToastService } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -18,8 +21,10 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
   let fixture: ComponentFixture<ServiceSessionPageComponent>;
   let api: jasmine.SpyObj<Pick<ServiceStationsService, 'addItemsBulk' | 'addItem'>>;
   let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'warning'>>;
+  let actions$: Subject<Action>;
 
   beforeEach(async () => {
+    actions$ = new Subject<Action>();
     api = jasmine.createSpyObj('ServiceStationsService', ['addItemsBulk', 'addItem']);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
     await TestBed.configureTestingModule({
@@ -38,6 +43,7 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+        { provide: Actions, useValue: new Actions(actions$) },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v) } },
       ],
     })
@@ -199,6 +205,77 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
     expect(filter({ id: 6, name: 'Pulido', product_type: 'service' })).toBeFalse();
     expect(filter({ id: 8, name: 'Cera', product_type: 'physical' })).toBeTrue();
   });
+
+  describe('D9: la estación no cancela lo servido (se cancela desde la orden)', () => {
+    const withAccount = (state: string, items: unknown[], voidBlockedReason: string | null = null): ServiceSessionPageComponent => {
+      const c = fixture.componentInstance;
+      c.session.set({ id: 30, void_blocked_reason: voidBlockedReason } as never);
+      c.order.set({ id: 9, order_number: 'S-9', state, grand_total: 6000, subtotal_amount: 6000, order_items: items } as never);
+      return c;
+    };
+
+    it('«Cancelar atención» con un ítem entregado muestra el motivo del backend y no abre el diálogo', () => {
+      const reason = 'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.';
+      const c = withAccount('draft', [{ id: 1, product_name: 'Gaseosa', delivered_at: '2026-12-08T15:00:00Z' }], reason);
+      c.onHeaderAction('cancel-session');
+      expect(toast.warning).toHaveBeenCalledWith(reason);
+      expect(c.showCancelModal()).toBeFalse();
+    });
+
+    it('con algo servido «Cancelar atención» se ve deshabilitado con el motivo; sin motivo, activo (revisión r8)', () => {
+      const reason = 'Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.';
+      const c = withAccount('draft', [], reason);
+      spyOn(c, 'canCancelSession').and.returnValue(true);
+      spyOn(c, 'isClosed').and.returnValue(false);
+      const cancel = () => c.headerActions().find((action) => action.id === 'cancel-session');
+      expect(cancel()).toEqual(jasmine.objectContaining({ disabled: true, title: reason }));
+      // Visible text too: a tooltip does not show on touch screens (review r9).
+      expect(c.cancelBlockedReason()).toBe(reason);
+      c.session.set({ id: 30, void_blocked_reason: null } as never);
+      expect(cancel()?.disabled).toBeFalsy();
+      expect(c.cancelBlockedReason()).toBeNull();
+    });
+
+    it('con la cuenta cancelada desde la orden (anticipo por decidir) abre el diálogo y lo avisa', () => {
+      const c = withAccount('cancelled', [{ id: 1, product_name: 'Gaseosa', delivered_at: '2026-12-08T15:00:00Z' }]);
+      expect(c.accountCancelledFromOrder()).toBeTrue();
+      c.onHeaderAction('cancel-session');
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(c.showCancelModal()).toBeTrue();
+    });
+
+    it('el evento en vivo de ESTA atención (p. ej. cancelada desde la orden) la recarga una vez por ráfaga; el de otra no', () => {
+      jasmine.clock().install();
+      // debounceTime compares scheduler time (Date.now) too.
+      jasmine.clock().mockDate(new Date('2026-12-08T15:00:00Z'));
+      const c = fixture.componentInstance;
+      c.sessionId.set(30);
+      const refresh = spyOn(c, 'refreshSession');
+      const progress = (session_id: number) =>
+        actions$.next(receivedNotification({ notification: { id: 1, type: 'service_session.progress', title: '', body: '', data: { session_id, event_type: 'cancelled' }, is_read: false, created_at: '' } as never }));
+      progress(31);
+      jasmine.clock().tick(400);
+      expect(refresh).not.toHaveBeenCalled();
+      // Several deliveries in a row: one reload after the burst.
+      progress(30);
+      progress(30);
+      progress(30);
+      expect(refresh).not.toHaveBeenCalled();
+      jasmine.clock().tick(400);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      jasmine.clock().uninstall();
+    });
+
+    it('sin motivo de bloqueo (nada servido o ya cancelado desde la orden) abre el diálogo', () => {
+      const c = withAccount('draft', [
+        { id: 1, product_name: 'Gaseosa' },
+        { id: 2, product_name: 'Cerveza', delivered_at: '2026-12-08T15:00:00Z', cancelled_at: '2026-12-08T15:05:00Z' },
+      ]);
+      c.onHeaderAction('cancel-session');
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(c.showCancelModal()).toBeTrue();
+    });
+  });
 });
 
 describe('ServiceSessionPageComponent — QUI-1170 layout (real template)', () => {
@@ -219,7 +296,9 @@ describe('ServiceSessionPageComponent — QUI-1170 layout (real template)', () =
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: { userRoles: signal([]), userPermissions: signal([]) } },
-        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+        // QUI-1192: the items panel reads the kitchen mode (physical / virtual) from the store settings.
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), settings: signal(null) } },
+        { provide: Actions, useValue: new Actions(EMPTY) },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v), loadCurrency: () => Promise.resolve() } },
       ],
     })
@@ -289,6 +368,7 @@ describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticip
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), tipPolicy: signal({ manualEnabled: false, suggested: null }) } },
+        { provide: Actions, useValue: new Actions(EMPTY) },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v) } },
       ],
     })

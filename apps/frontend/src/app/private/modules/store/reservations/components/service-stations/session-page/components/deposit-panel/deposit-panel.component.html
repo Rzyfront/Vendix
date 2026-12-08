@@ -1,59 +1,63 @@
-<section class="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] space-y-3" aria-labelledby="deposit-panel-title">
-  <div class="flex flex-wrap items-center justify-between gap-2">
-    <div class="flex items-center gap-2">
-      <div class="w-8 h-8 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-primary)] flex items-center justify-center shrink-0">
+<section class="p-4 rounded-2xl bg-surface border border-border space-y-3" aria-labelledby="deposit-panel-title">
+  <div class="flex items-start justify-between gap-2">
+    <div class="flex items-start gap-2.5 min-w-0">
+      <div class="w-9 h-9 rounded-xl bg-primary/10 border border-primary/25 text-primary flex items-center justify-center shrink-0">
         <app-icon name="wallet" [size]="16" />
       </div>
-      <div>
-        <h4 id="deposit-panel-title" class="font-bold text-sm text-[var(--color-text-primary)]">Anticipo</h4>
-        <p class="text-xs text-[var(--color-text-secondary)]">
+      <div class="min-w-0">
+        <h4 id="deposit-panel-title" class="font-bold text-sm text-text-primary">Anticipo</h4>
+        <p class="text-xs text-text-secondary break-words">
           {{ exhaustedLabels[deposit().exhausted_policy] }} · {{ leftoverLabels[deposit().leftover_policy] }}
         </p>
       </div>
     </div>
     @if (isSettled()) {
-      <app-badge variant="success" size="sm">Anticipo liquidado</app-badge>
+      <app-badge class="shrink-0" variant="success" size="sm">Anticipo liquidado</app-badge>
     }
   </div>
 
-  <dl class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-    <div class="p-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]">
-      <dt class="text-[11px] uppercase font-bold tracking-wider text-[var(--color-text-secondary)]">Requerido</dt>
-      <dd class="font-mono font-bold text-sm text-[var(--color-text-primary)]">{{ required() | currency }}</dd>
-    </div>
-    <div class="p-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]">
-      <dt class="text-[11px] uppercase font-bold tracking-wider text-[var(--color-text-secondary)]">Recibido</dt>
-      <dd class="font-mono font-bold text-sm text-[var(--color-text-primary)]">{{ received() | currency }}</dd>
-    </div>
-    <div class="p-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]">
-      <dt class="text-[11px] uppercase font-bold tracking-wider text-[var(--color-text-secondary)]">Aplicado</dt>
-      <dd class="font-mono font-bold text-sm text-[var(--color-text-primary)]">{{ applied() | currency }}</dd>
-    </div>
-    <div class="p-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]">
-      <dt class="text-[11px] uppercase font-bold tracking-wider text-[var(--color-text-secondary)]">Saldo</dt>
-      <dd class="font-mono font-bold text-sm text-[var(--color-text-primary)]">{{ balance() | currency }}</dd>
-    </div>
-    <div class="col-span-2 sm:col-span-1 p-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]">
-      <dt class="text-[11px] uppercase font-bold tracking-wider text-[var(--color-text-secondary)]">Disponible para consumo</dt>
-      <dd class="font-mono font-bold text-sm" [class.text-[var(--color-error)]]="isExhausted()" [class.text-[var(--color-text-primary)]]="!isExhausted()">
+  <!-- QUI-1191: the figure used while serving goes first; the breakdown is one right-aligned column. -->
+  <dl class="text-sm space-y-1.5">
+    <div
+      class="px-3 py-2.5 mb-2 rounded-xl border flex items-baseline justify-between gap-3"
+      [class]="isExhausted() ? 'bg-error/10 border-error/25' : 'bg-primary/10 border-primary/25'"
+    >
+      <dt class="min-w-0 text-xs font-semibold" [class]="isExhausted() ? 'text-error' : 'text-primary-on-tint'">Disponible para consumo</dt>
+      <dd class="font-mono tabular-nums font-bold text-lg text-right shrink-0" [class]="isExhausted() ? 'text-error' : 'text-text-primary'">
         {{ available() | currency }}
       </dd>
+    </div>
+    <div class="px-1 flex items-baseline justify-between gap-3 text-text-secondary">
+      <dt class="min-w-0">Requerido</dt>
+      <dd class="font-mono tabular-nums text-right shrink-0">{{ required() | currency }}</dd>
+    </div>
+    <div class="px-1 flex items-baseline justify-between gap-3 text-text-secondary">
+      <dt class="min-w-0">Recibido</dt>
+      <dd class="font-mono tabular-nums text-right shrink-0">{{ received() | currency }}</dd>
+    </div>
+    <div class="px-1 flex items-baseline justify-between gap-3 text-text-secondary">
+      <dt class="min-w-0">Aplicado</dt>
+      <dd class="font-mono tabular-nums text-right shrink-0">{{ applied() | currency }}</dd>
+    </div>
+    <div class="px-1 flex items-baseline justify-between gap-3 pt-1.5 border-t border-border font-bold text-text-primary">
+      <dt class="min-w-0">Saldo</dt>
+      <dd class="font-mono tabular-nums text-right shrink-0">{{ balance() | currency }}</dd>
     </div>
   </dl>
 
   @if (warning(); as message) {
-    <div class="p-3 rounded-xl border border-[var(--color-warning)] bg-[var(--color-warning-light)] text-xs text-[var(--color-text-primary)] flex items-start gap-2" role="status">
-      <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5" />
-      <span>{{ message }}</span>
+    <div class="p-3 rounded-xl border border-warning/25 bg-warning/10 text-xs text-text-primary flex items-start gap-2" role="status">
+      <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5 text-warning" />
+      <span class="min-w-0 break-words">{{ message }}</span>
     </div>
   }
 
   @if (canAct()) {
-    <div class="flex flex-wrap items-center justify-end gap-2">
-      <app-button variant="outline" size="sm" (clicked)="openRecharge()">
+    <div class="grid grid-cols-1 xs:grid-cols-2 gap-2">
+      <app-button class="[&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" variant="outline" size="sm" [fullWidth]="true" (clicked)="openRecharge()">
         <app-icon name="plus" [size]="14" slot="icon" /> Recargar anticipo
       </app-button>
-      <app-button variant="primary" size="sm" (clicked)="openSettle()">
+      <app-button class="[&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" variant="outline" size="sm" [fullWidth]="true" (clicked)="openSettle()">
         <app-icon name="check-circle" [size]="14" slot="icon" /> Liquidar anticipo
       </app-button>
     </div>
@@ -82,32 +86,32 @@
     <p class="p-3 rounded-xl text-sm text-[var(--color-error)] bg-[var(--color-background)] border border-[var(--color-border)]" role="alert">{{ errorMessage }}</p>
   } @else if (previewSettled()) {
     <p class="p-3 rounded-xl text-sm text-[var(--color-text-primary)] bg-[var(--color-background)] border border-[var(--color-border)]" role="status">
-      El anticipo ya fue liquidado. Por cobrar: <strong class="font-mono">{{ previewDue() | currency }}</strong>.
+      El anticipo ya fue liquidado. Por cobrar: <strong class="font-mono tabular-nums">{{ previewDue() | currency }}</strong>.
     </p>
   } @else if (preview()) {
     <div class="space-y-3">
       <dl class="rounded-xl border border-[var(--color-border)] divide-y divide-[var(--color-border)]/60 text-sm">
-        <div class="flex justify-between px-3 py-2">
+        <div class="flex items-baseline justify-between gap-3 px-3 py-2">
           <dt class="text-[var(--color-text-secondary)]">Consumo</dt>
-          <dd class="font-mono">{{ previewConsumption() | currency }}</dd>
+          <dd class="font-mono tabular-nums text-right shrink-0">{{ previewConsumption() | currency }}</dd>
         </div>
         @if (previewFee() > 0) {
-          <div class="flex justify-between px-3 py-2">
+          <div class="flex items-baseline justify-between gap-3 px-3 py-2">
             <dt class="text-[var(--color-text-secondary)]">Gastos de reserva</dt>
-            <dd class="font-mono">{{ previewFee() | currency }}</dd>
+            <dd class="font-mono tabular-nums text-right shrink-0">{{ previewFee() | currency }}</dd>
           </div>
         }
-        <div class="flex justify-between px-3 py-2">
+        <div class="flex items-baseline justify-between gap-3 px-3 py-2">
           <dt class="text-[var(--color-text-secondary)]">Anticipo aplicado</dt>
-          <dd class="font-mono">{{ previewApplied() | currency }}</dd>
+          <dd class="font-mono tabular-nums text-right shrink-0">{{ previewApplied() | currency }}</dd>
         </div>
-        <div class="flex justify-between px-3 py-2">
+        <div class="flex items-baseline justify-between gap-3 px-3 py-2">
           <dt class="text-[var(--color-text-secondary)]">Sobrante</dt>
-          <dd class="font-mono">{{ previewLeftover() | currency }}</dd>
+          <dd class="font-mono tabular-nums text-right shrink-0">{{ previewLeftover() | currency }}</dd>
         </div>
-        <div class="flex justify-between px-3 py-2 font-bold text-[var(--color-text-primary)]">
+        <div class="flex items-baseline justify-between gap-3 px-3 py-2 font-bold text-[var(--color-text-primary)]">
           <dt>Por cobrar</dt>
-          <dd class="font-mono">{{ previewDue() | currency }}</dd>
+          <dd class="font-mono tabular-nums text-right shrink-0">{{ previewDue() | currency }}</dd>
         </div>
       </dl>
 

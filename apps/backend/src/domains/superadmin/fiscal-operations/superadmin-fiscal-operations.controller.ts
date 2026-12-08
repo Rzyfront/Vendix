@@ -30,7 +30,6 @@ import { mergeFiscalData } from '@common/helpers/organization-fiscal-columns.hel
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { FiscalOperationsContext } from '../../fiscal-operations/services/fiscal-context-resolver.service';
-import { FiscalFlowStateService } from '../../fiscal-operations/services/fiscal-flow-state.service';
 import { FiscalObligationService } from '../../fiscal-operations/services/fiscal-obligation.service';
 import { TaxDeclarationDraftService } from '../../fiscal-operations/services/tax-declaration-draft.service';
 import { FiscalCloseService } from '../../fiscal-operations/services/fiscal-close.service';
@@ -44,7 +43,6 @@ import {
   CreateFiscalCloseSessionDto,
   CreateTaxDeclarationDraftDto,
   FiscalCloseQueryDto,
-  FiscalFlowStateQueryDto,
   FiscalHistoryQueryDto,
   FiscalListQueryDto,
   FiscalRulesQueryDto,
@@ -81,7 +79,6 @@ import { RutScannerService } from '../../store/settings/rut-scanner.service';
 export class SuperadminFiscalOperationsController {
   constructor(
     private readonly platformOrgService: PlatformOrgService,
-    private readonly flowState: FiscalFlowStateService,
     private readonly obligations: FiscalObligationService,
     private readonly declarations: TaxDeclarationDraftService,
     private readonly closeService: FiscalCloseService,
@@ -152,15 +149,6 @@ export class SuperadminFiscalOperationsController {
     );
   }
 
-  @Get('flow-state')
-  @Permissions('superadmin:fiscal:dashboard:read')
-  async getFlowState(@Query() query: FiscalFlowStateQueryDto) {
-    return this.response.success(
-      await this.runAsPlatform(['superadmin:fiscal:dashboard:read'], (ctx) =>
-        this.flowState.getFlowState([ctx], query),
-      ),
-    );
-  }
 
   // ----------------------------------------------------------------------
   // History / audit

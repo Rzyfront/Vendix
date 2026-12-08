@@ -36,6 +36,11 @@
             <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
             <app-table-note-pill [note]="t.order?.table_note" />
           </div>
+        } @else if (stationName(); as station) {
+          <div data-testid="kds-detail-station-origin">
+            <p class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)]">Estación</p>
+            <p class="font-semibold text-[var(--color-text-primary)]">{{ station }}</p>
+          </div>
         } @else if (t.order?.table_note) {
           <div>
             <p class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)]">Mesa</p>

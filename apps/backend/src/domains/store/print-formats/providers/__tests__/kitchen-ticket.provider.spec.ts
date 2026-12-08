@@ -175,6 +175,25 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.document.service_type_label).toBe('Para llevar');
   });
 
+  it('QUI-1192: una comanda de estación se rotula «Estación X» y se sirve en el sitio (no PARA LLEVAR)', async () => {
+    const { provider, prisma } = build({
+      ticket: ticketRow({
+        table_id: null,
+        table: null,
+        order: orderRow({ delivery_type: 'direct_delivery', service_session: { station: { name: 'Mesa de billar 3' } } }),
+        items: [item(1, 'pending'), item(2, 'pending', { order_item: { is_takeaway: true } })],
+      }),
+    });
+    const data = await provider.fetchDocumentData(3, 1);
+    // The station name comes from the order's attention; a regression that drops the include fails here.
+    expect(prisma.kitchen_tickets.findFirst.mock.calls[0][0].include.order.select.service_session).toEqual({
+      select: { station: { select: { name: true } } },
+    });
+    expect(data.document.service_type_label).toBe('Estación Mesa de billar 3');
+    expect(data.items[0].packaging_label).toBeUndefined();
+    expect(data.items[1].packaging_label).toBe('PARA LLEVAR');
+  });
+
   it('modifiers: exclusiones con prefijo "SIN "', async () => {
     const { provider } = build({
       ticket: ticketRow({

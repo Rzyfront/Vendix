@@ -1,0 +1,185 @@
+import { TestBed } from '@angular/core/testing';
+import { provideZonelessChangeDetection } from '@angular/core';
+import { NEVER, of } from 'rxjs';
+import { Router, provideRouter } from '@angular/router';
+
+import { FiscalDashboardComponent } from './fiscal-dashboard.component';
+import { FiscalOperationsService } from '../services/fiscal-operations.service';
+import { signal } from '@angular/core';
+import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
+
+describe('FiscalDashboardComponent.checklistRoute', () => {
+  const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('ORGANIZATION');
+  let router: Router;
+
+  function create(scope: 'store' | 'organization' | 'platform') {
+    const fixture = TestBed.createComponent(FiscalDashboardComponent);
+    fixture.componentRef.setInput('scope', scope);
+    return fixture.componentInstance;
+  }
+
+  const item = (link_hint: string) => ({
+    key: 'k',
+    label: 'l',
+    complete: false,
+    detail: '',
+    link_hint,
+  });
+
+  beforeEach(() => {
+    const serviceStub = new Proxy({}, { get: () => () => NEVER });
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: AuthFacade, useValue: { fiscalScope } },
+        { provide: FiscalOperationsService, useValue: serviceStub },
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => undefined },
+        },
+      ],
+    });
+    TestBed.overrideComponent(FiscalDashboardComponent, {
+      set: { template: '', imports: [] },
+    });
+    fiscalScope.set('ORGANIZATION');
+    router = TestBed.inject(Router);
+  });
+
+  afterEach(() => TestBed.resetTestingModule());
+
+  for (const scope of ['store', 'organization'] as const) {
+    it(`fiscal/dian apunta al asistente de activación en scope ${scope}`, () => {
+      expect(create(scope).checklistRoute(item('fiscal/dian'))).toBe(
+        '/admin/invoicing/activation',
+      );
+    });
+  }
+
+  it('organización con fiscal_scope STORE lleva la config DIAN a la vista por tienda', () => {
+    fiscalScope.set('STORE');
+    expect(create('organization').checklistRoute(item('fiscal/dian'))).toBe(
+      '/admin/invoicing/dian-config',
+    );
+    expect(create('store').checklistRoute(item('fiscal/dian'))).toBe(
+      '/admin/invoicing/activation',
+    );
+  });
+
+  it('fiscal/dian conserva la ruta de plataforma en scope platform', () => {
+    expect(create('platform').checklistRoute(item('fiscal/dian'))).toBe(
+      '/super-admin/fiscal/invoicing/dian-config',
+    );
+  });
+
+  it('goToChecklistItem navega con navigateByUrl a esa ruta', () => {
+    const nav = spyOn(router, 'navigateByUrl').and.resolveTo(true);
+    create('store').goToChecklistItem(item('fiscal/dian'));
+    expect(nav).toHaveBeenCalledWith('/admin/invoicing/activation');
+  });
+
+  it('goToChecklistItem no navega si el hint no tiene destino', () => {
+    const nav = spyOn(router, 'navigateByUrl').and.resolveTo(true);
+    create('store').goToChecklistItem(item('desconocido'));
+    expect(nav).not.toHaveBeenCalled();
+  });
+});
+
+describe('FiscalDashboardComponent — prioridad: configuración y próximas obligaciones', () => {
+  const checklist = {
+    completion_pct: 50,
+    items: [
+      { key: 'dian', label: 'Facturación DIAN', complete: false, detail: 'Falta el certificado', link_hint: 'fiscal/dian' },
+      { key: 'puc', label: 'Plan de cuentas', complete: true, detail: 'PUC listo', link_hint: 'accounting/chart-of-accounts' },
+    ],
+  };
+  const overview = {
+    stats: {
+      upcoming: 1, overdue: 0, declarations_ready: 0, blocked: 0,
+      rejected_documents: 0, open_close_sessions: 0, estimated_amount: 0, final_amount: 0,
+    },
+    next_obligations: [],
+  };
+  let service: Record<string, jasmine.Spy>;
+
+  beforeEach(() => {
+    service = {
+      getConfigChecklist: jasmine.createSpy().and.returnValue(of({ data: checklist })),
+      getOverview: jasmine.createSpy().and.returnValue(of({ data: overview })),
+    };
+    TestBed.configureTestingModule({
+      imports: [FiscalDashboardComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: AuthFacade, useValue: { fiscalScope: signal('STORE') } },
+        { provide: FiscalOperationsService, useValue: service },
+        {
+          provide: FiscalPendingService,
+          useValue: { items: signal([]), setFromChecklist: () => undefined },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => undefined, format: (v: number) => String(v) },
+        },
+      ],
+    });
+  });
+
+  afterEach(() => TestBed.resetTestingModule());
+
+  async function render() {
+    const fixture = TestBed.createComponent(FiscalDashboardComponent);
+    fixture.componentRef.setInput('scope', 'store');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('no muestra «Flujo del período» ni pide el flujo del período', async () => {
+    const el = await render();
+    expect(el.textContent).not.toContain('Flujo del período');
+    expect(el.textContent).not.toContain('aquí converge todo');
+    expect(Object.keys(service)).not.toContain('getFlowState');
+    expect(service['getConfigChecklist']).toHaveBeenCalledWith('store');
+    expect(service['getOverview']).toHaveBeenCalledWith('store');
+  });
+
+  it('lo primero es la configuración fiscal (con el detalle de lo que falta) y las próximas obligaciones, antes de los indicadores', async () => {
+    const el = await render();
+    const setup = el.querySelector('[data-testid="fiscal-setup-section"]')!;
+    const obligations = el.querySelector('[data-testid="fiscal-next-obligations"]')!;
+    const stats = el.querySelector('.stats-container')!;
+    expect(setup).not.toBeNull();
+    expect(obligations).not.toBeNull();
+    // Same top row (shared grid), both before the stats.
+    expect(setup.parentElement).toBe(obligations.parentElement);
+    expect(setup.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(obligations.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const missing = el.querySelector('[data-testid="fiscal-setup-missing"]')!.textContent!;
+    expect(missing).toContain('Facturación DIAN');
+    expect(missing).toContain('Falta el certificado');
+    expect(missing).not.toContain('Plan de cuentas');
+    expect(el.querySelector('[data-testid="fiscal-setup-done"]')!.textContent).toContain('Plan de cuentas');
+    expect(el.querySelector('[data-testid="fiscal-setup-summary"]')!.textContent!.trim()).toBe(
+      '1 de 2 piezas listas · falta 1.',
+    );
+  });
+
+  it('con todo configurado dice que está completa', async () => {
+    checklist.items[0].complete = true;
+    try {
+      const el = await render();
+      expect(el.querySelector('[data-testid="fiscal-setup-missing"]')).toBeNull();
+      expect(el.querySelector('[data-testid="fiscal-setup-complete"]')!.textContent).toContain(
+        'Tu configuración fiscal está completa.',
+      );
+    } finally {
+      checklist.items[0].complete = false;
+    }
+  });
+});

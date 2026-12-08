@@ -57,19 +57,20 @@
 
   <div class="p-2 md:p-4">
     <app-card [responsive]="true" [padding]="false" overflow="visible">
-      <!-- Card Header: Filtros de Sectores / Categorías y Estado -->
-      <div class="px-3 py-2.5 md:px-6 md:py-4 border-b border-[var(--color-border)]">
-        <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <!-- Pestañas de Sectores / Categorías -->
-          <div class="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 max-w-full">
+      <!-- Card header: sector tabs and status filter -->
+      <div class="px-3 py-2.5 md:px-6 md:py-4 border-b border-border">
+        <div class="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+          <!-- Sector / category tabs -->
+          <div class="flex items-center gap-1.5 overflow-x-auto max-w-full min-w-0">
             @for (tab of availableCategoryTabs(); track tab.id) {
               <button
                 type="button"
                 (click)="selectedCategory.set(tab.id)"
-                class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0"
+                class="min-h-10 sm:min-h-8 px-3 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors inline-flex items-center gap-1.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                [attr.aria-pressed]="selectedCategory() === tab.id"
                 [ngClass]="selectedCategory() === tab.id
-                  ? 'bg-[var(--color-primary)] text-white shadow-sm'
-                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-background)]'"
+                  ? 'bg-primary/10 border-primary/25 text-primary-on-tint'
+                  : 'border-transparent text-text-secondary hover:text-text-primary hover:bg-text-secondary/10'"
               >
                 <app-icon [name]="tab.icon" [size]="14" />
                 <span>{{ tab.label }}</span>
@@ -77,386 +78,355 @@
             }
           </div>
 
-          <!-- Filtro de Estado -->
-          <div class="flex items-center gap-1 bg-[var(--color-background)] p-1 rounded-xl border border-[var(--color-border)]/60 text-xs self-start md:self-auto shrink-0">
+          <!-- Status filter -->
+          <div class="flex items-center gap-1 p-1 rounded-xl bg-background border border-border text-xs overflow-x-auto max-w-full self-start md:self-auto md:shrink-0">
             <button
               type="button"
               (click)="selectedStatusFilter.set('all')"
-              class="px-2.5 py-1 rounded-lg font-medium transition-all"
-              [ngClass]="selectedStatusFilter() === 'all' ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-sm font-bold' : 'text-[var(--color-text-secondary)]'"
+              class="min-h-10 sm:min-h-8 px-2.5 rounded-md whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              [attr.aria-pressed]="selectedStatusFilter() === 'all'"
+              [ngClass]="selectedStatusFilter() === 'all' ? 'bg-surface text-text-primary shadow-2xs font-semibold' : 'text-text-secondary font-medium'"
             >
               Todas
             </button>
             <button
               type="button"
               (click)="selectedStatusFilter.set('occupied')"
-              class="px-2.5 py-1 rounded-lg font-medium transition-all flex items-center gap-1"
-              [ngClass]="selectedStatusFilter() === 'occupied' ? 'bg-[var(--color-surface)] text-red-600 dark:text-red-400 shadow-sm font-bold' : 'text-[var(--color-text-secondary)]'"
+              class="min-h-10 sm:min-h-8 px-2.5 rounded-md whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              [attr.aria-pressed]="selectedStatusFilter() === 'occupied'"
+              [ngClass]="selectedStatusFilter() === 'occupied' ? 'bg-surface text-text-primary shadow-2xs font-semibold' : 'text-text-secondary font-medium'"
             >
-              <span class="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
-              Ocupadas ({{ occupiedCount() }})
+              <span class="w-1.5 h-1.5 rounded-full bg-error motion-safe:animate-pulse"></span>
+              Ocupadas <span class="tabular-nums">({{ occupiedCount() }})</span>
             </button>
             <button
               type="button"
               (click)="selectedStatusFilter.set('free')"
-              class="px-2.5 py-1 rounded-lg font-medium transition-all flex items-center gap-1"
-              [ngClass]="selectedStatusFilter() === 'free' ? 'bg-[var(--color-surface)] text-emerald-600 dark:text-emerald-400 shadow-sm font-bold' : 'text-[var(--color-text-secondary)]'"
+              class="min-h-10 sm:min-h-8 px-2.5 rounded-md whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              [attr.aria-pressed]="selectedStatusFilter() === 'free'"
+              [ngClass]="selectedStatusFilter() === 'free' ? 'bg-surface text-text-primary shadow-2xs font-semibold' : 'text-text-secondary font-medium'"
             >
-              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-              Disponibles ({{ freeCount() }})
+              <span class="w-1.5 h-1.5 rounded-full bg-success"></span>
+              Disponibles <span class="tabular-nums">({{ freeCount() }})</span>
             </button>
             <button
               type="button"
               (click)="selectedStatusFilter.set('paused')"
-              class="px-2.5 py-1 rounded-lg font-medium transition-all"
-              [ngClass]="selectedStatusFilter() === 'paused' ? 'bg-[var(--color-surface)] text-amber-500 shadow-sm font-bold' : 'text-[var(--color-text-secondary)]'"
+              class="min-h-10 sm:min-h-8 px-2.5 rounded-md whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              [attr.aria-pressed]="selectedStatusFilter() === 'paused'"
+              [ngClass]="selectedStatusFilter() === 'paused' ? 'bg-surface text-text-primary shadow-2xs font-semibold' : 'text-text-secondary font-medium'"
             >
-              En Pausa ({{ pausedCount() }})
+              <span class="w-1.5 h-1.5 rounded-full bg-warning"></span>
+              En pausa <span class="tabular-nums">({{ pausedCount() }})</span>
             </button>
           </div>
         </div>
       </div>
 
-      <!-- Card Body: Loading Spinner o Matriz de Bahías -->
-      <div class="p-3 md:p-6">
-        @if (loading()) {
-          <div class="py-16 flex flex-col items-center justify-center gap-3 text-[var(--color-text-secondary)]">
-            <app-spinner size="md"></app-spinner>
-            <p class="text-xs">Cargando estaciones de servicio…</p>
+      <!--
+        QUI-1191: one header for every station card, whatever its state:
+        name and type on the left (the name wraps to two lines, never pushing), status and the
+        only QR access of the card on the right.
+      -->
+      <ng-template #stationCardHeader let-station let-variant="variant" let-label="label" let-live="live">
+        <div class="flex items-start justify-between gap-2 pb-3 border-b border-border">
+          <div class="min-w-0 flex-1">
+            <span class="block font-bold text-sm text-text-primary break-words">{{ station.name }}</span>
+            <span class="block text-xs text-text-secondary break-words" [attr.title]="stationTypeSubtitle(station)">{{ stationTypeSubtitle(station) }}</span>
           </div>
-        } @else if (stations().length === 0) {
-          <div class="py-16 text-center">
-            <div class="w-14 h-14 mx-auto rounded-2xl bg-[var(--color-primary)]/10 text-[var(--color-primary)] flex items-center justify-center mb-3">
-              <app-icon name="warehouse" [size]="28" />
-            </div>
-            <h3 class="font-bold text-base text-[var(--color-text-primary)]">Sin estaciones configuradas</h3>
-            <p class="text-xs text-[var(--color-text-secondary)] mt-1 max-w-sm mx-auto">
-              Crea tu primera bahía, box, silla de barbería o cabina para comenzar a operar.
-            </p>
-            <div class="mt-4">
-              <app-button variant="primary" size="sm" (clicked)="openCreateModal()">
-                <app-icon name="plus" [size]="14" slot="icon" /> Nueva Estación
-              </app-button>
-            </div>
-          </div>
-        } @else {
-          <!-- Matriz de Bahías por Sectores Operativos -->
-          <div class="space-y-8">
-    @for (group of displayedGroups(); track group.id) {
-      <section class="space-y-4">
-        <!-- Encabezado del Sector -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-sm">
-          <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-lg bg-[var(--color-primary)]/10 text-[var(--color-primary)] flex items-center justify-center shrink-0">
-              <app-icon [name]="group.icon" [size]="18" />
-            </div>
-            <div>
-              <h2 class="text-base font-bold text-[var(--color-text-primary)] leading-tight">
-                {{ group.label }}
-              </h2>
-              <p class="text-xs text-[var(--color-text-secondary)]">
-                {{ group.description }}
-              </p>
-            </div>
-          </div>
-          <div class="flex items-center gap-2 text-xs shrink-0">
-            <span class="px-2.5 py-1 rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 font-bold border border-red-500/20">
-              {{ group.activeCount }} Ocupadas
-            </span>
-            <span class="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold border border-emerald-500/20">
-              {{ group.freeCount }} Disponibles
-            </span>
-            @if (group.pausedCount > 0) {
-              <span class="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-600 font-semibold border border-amber-500/20">
-                {{ group.pausedCount }} En Pausa
+          <div class="flex items-center gap-1 shrink-0">
+            <app-badge [variant]="variant" size="xs">
+              <span class="inline-flex items-center gap-1">
+                @if (live) {
+                  <span class="w-1.5 h-1.5 rounded-full bg-error motion-safe:animate-pulse"></span>
+                }
+                {{ label }}
               </span>
-            }
+            </app-badge>
+            <button
+              type="button"
+              class="h-10 w-10 sm:h-7 sm:w-7 -my-1.5 sm:my-0 -mr-2 sm:mr-0 inline-flex items-center justify-center rounded-md text-text-secondary hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              (click)="openQrModal(station); $event.stopPropagation()"
+              title="Ver e imprimir código QR"
+              aria-label="Ver e imprimir código QR"
+            >
+              <app-icon name="qr-code" [size]="14" />
+            </button>
           </div>
         </div>
+      </ng-template>
 
-        <!-- Grid de Tarjetas de Estación -->
-        @if (group.stations.length === 0) {
-          <div class="p-8 text-center rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[var(--color-text-secondary)]">
-            No hay estaciones en este sector para el filtro actual.
+      <!-- Card body: loading, empty, or the station board by sector -->
+      <div class="p-3 md:p-6">
+        @if (loading()) {
+          <div class="py-16 flex flex-col items-center justify-center gap-3 text-text-secondary" role="status">
+            <app-spinner size="md"></app-spinner>
+            <p class="text-sm">Cargando estaciones de servicio…</p>
           </div>
+        } @else if (stations().length === 0) {
+          <app-empty-state
+            icon="warehouse"
+            iconColor="primary"
+            title="Sin estaciones configuradas"
+            description="Crea tu primera bahía, box, silla de barbería o cabina para comenzar a operar."
+            actionButtonText="Nueva estación"
+            actionButtonIcon="plus"
+            (actionClick)="openCreateModal()"
+          />
         } @else {
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            @for (station of group.stations; track station.id) {
-              <!-- Caso 1: Estación con Sesión Activa (OCUPADA) -->
-              @if (stationSession(station.id); as session) {
-                @if (session.status !== 'paused') {
-                  <div class="p-4 rounded-2xl bg-[var(--color-surface)] border-2 border-red-500/50 dark:border-red-500/40 shadow-sm flex flex-col justify-between hover:border-red-500 transition-all group">
-                    <div>
-                      <!-- Card Header (estilo restaurante: mesa ocupada) -->
-                      <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--color-border)]/60">
-                        <div class="flex items-center gap-2">
-                          <div class="min-w-0">
-                            <span class="font-bold text-sm text-[var(--color-text-primary)] tracking-wide block truncate">{{ station.name }}</span>
-                            <span class="text-[10px] text-[var(--color-text-secondary)] block">{{ stationTypeSubtitle(station) }}</span>
-                          </div>
-                          <span class="px-2 py-0.5 rounded-full bg-red-500/15 text-red-600 dark:text-red-400 text-[10px] font-bold flex items-center gap-1">
-                            <span class="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span> OCUPADA
-                          </span>
-                        </div>
-                        <div class="flex items-center gap-1">
-                          <button
-                            type="button"
-                            class="p-1 rounded-md text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-background)] transition-all cursor-pointer"
-                            (click)="openQrModal(station); $event.stopPropagation()"
-                            title="Ver e imprimir código QR"
-                          >
-                            <app-icon name="qr-code" [size]="14" />
-                          </button>
-                        </div>
-                      </div>
+          <div class="space-y-8">
+            @for (group of displayedGroups(); track group.id) {
+              <section class="space-y-3">
+                <!-- Sector heading -->
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="w-9 h-9 rounded-xl bg-primary/10 border border-primary/25 text-primary flex items-center justify-center shrink-0">
+                      <app-icon [name]="group.icon" [size]="18" />
+                    </div>
+                    <div class="min-w-0">
+                      <h2 class="text-sm font-bold text-text-primary leading-tight break-words" [attr.title]="group.label">{{ group.label }}</h2>
+                      <p class="text-xs text-text-secondary break-words" [attr.title]="group.description">{{ group.description }}</p>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0 tabular-nums">
+                    <app-badge variant="error" size="sm">{{ group.activeCount }} Ocupadas</app-badge>
+                    <app-badge variant="success" size="sm">{{ group.freeCount }} Disponibles</app-badge>
+                    @if (group.pausedCount > 0) {
+                      <app-badge variant="warning" size="sm">{{ group.pausedCount }} En pausa</app-badge>
+                    }
+                  </div>
+                </div>
 
-                      <!-- Vehicle / Subject Box -->
-                      <div class="mt-3 p-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]/60 flex items-center justify-between gap-2">
-                        <div class="min-w-0 flex-1">
-                          @if (getCustomerPlate(session); as plate) {
-                            <div class="flex items-center gap-1.5 flex-wrap">
-                              <span class="px-2 py-0.5 rounded font-mono font-bold bg-amber-400/20 text-amber-800 dark:text-amber-300 text-xs border border-amber-400/40 shrink-0">
-                                {{ plate }}
-                              </span>
-                              @if (getVehicleName(session); as veh) {
-                                <span class="font-bold text-xs text-[var(--color-text-primary)] truncate">
-                                  {{ veh }}
+                @if (group.stations.length === 0) {
+                  <div class="rounded-2xl border border-border bg-surface">
+                    <app-empty-state
+                      mode="filtered"
+                      size="xsm"
+                      title="No hay estaciones en este sector para el filtro actual."
+                      (clearFilters)="selectedStatusFilter.set('all')"
+                    />
+                  </div>
+                } @else {
+                  <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 md:gap-4">
+                    @for (station of group.stations; track station.id) {
+                      @if (stationSession(station.id); as session) {
+                        @if (session.status !== 'paused') {
+                          <!-- State 1: occupied. Order: header, customer, time, service, account. -->
+                          <div class="min-w-0 p-4 rounded-2xl bg-surface border border-error/25 hover:border-error hover:shadow-sm transition flex flex-col">
+                            <ng-container *ngTemplateOutlet="stationCardHeader; context: { $implicit: station, variant: 'error', label: 'Ocupada', live: true }"></ng-container>
+
+                            <div class="flex-1 pt-3 space-y-3">
+                              <!-- Customer / subject -->
+                              <div class="flex items-start gap-2.5 min-w-0">
+                                <span class="w-9 h-9 rounded-xl bg-primary/10 border border-primary/25 text-primary flex items-center justify-center shrink-0">
+                                  <app-icon [name]="group.icon" [size]="16" />
                                 </span>
+                                <div class="min-w-0 flex-1">
+                                  @if (getCustomerPlate(session); as plate) {
+                                    <div class="flex items-center gap-1.5 min-w-0">
+                                      <span class="px-1.5 py-0.5 rounded-md font-mono font-bold text-xs bg-warning/10 border border-warning/25 text-text-primary shrink-0">
+                                        {{ plate }}
+                                      </span>
+                                      @if (getVehicleName(session); as veh) {
+                                        <span class="font-semibold text-sm text-text-primary break-words" [attr.title]="veh">
+                                          {{ veh }}
+                                        </span>
+                                      }
+                                    </div>
+                                    <div class="flex items-center gap-1 text-xs text-text-secondary mt-0.5 min-w-0">
+                                      <app-icon name="user" [size]="12" class="shrink-0" />
+                                      <span class="min-w-0 break-words" [attr.title]="getCustomerName(session)">{{ getCustomerName(session) }}</span>
+                                    </div>
+                                  } @else {
+                                    <div class="font-semibold text-sm text-text-primary break-words" [attr.title]="getCustomerName(session)">
+                                      {{ getCustomerName(session) }}
+                                    </div>
+                                    @if (getCustomerDoc(session); as doc) {
+                                      <div class="text-xs text-text-secondary font-mono tabular-nums break-words">
+                                        Doc: {{ doc }}
+                                      </div>
+                                    }
+                                  }
+                                  <div class="text-xs text-text-secondary font-mono tabular-nums">
+                                    Sesión #{{ session.id }}
+                                  </div>
+                                </div>
+                              </div>
+
+                              @if (session.order?.state === 'cancelled') {
+                                <!-- D9: account cancelled from Órdenes with a deposit whose owner is unknown -->
+                                <app-badge variant="error" size="xs" data-testid="board-account-cancelled">
+                                  <span class="inline-flex items-center gap-1"><app-icon name="alert-triangle" [size]="12" /> Cuenta cancelada: decide el anticipo</span>
+                                </app-badge>
+                              }
+
+                              <!-- Live clock: counts up without a planned end, down with a future end, "+" once past it -->
+                              @if (stationClock(station, session); as clock) {
+                                <div class="px-3 py-2 rounded-xl bg-background border border-border space-y-1.5">
+                                  <div class="flex items-center justify-between gap-2">
+                                    <span class="min-w-0 text-xs font-medium text-text-secondary flex items-center gap-1.5">
+                                      <app-icon name="clock" [size]="12" class="shrink-0" [ngClass]="clock.mode === 'overtime' ? 'text-error' : 'text-primary'" />
+                                      <span class="min-w-0 break-words">{{ clock.mode === 'overtime' ? 'Tiempo extra' : clock.mode === 'countdown' ? 'Tiempo restante' : 'Transcurrido' }}</span>
+                                    </span>
+                                    <span
+                                      class="font-mono tabular-nums font-bold text-sm text-right shrink-0"
+                                      [ngClass]="clock.mode === 'overtime' ? 'text-error' : 'text-text-primary'"
+                                    >
+                                      {{ clock.text }}
+                                    </span>
+                                  </div>
+                                  @if (nextReservationChip(station, session); as chip) {
+                                    <app-badge variant="warning" size="xs">
+                                      <span class="inline-flex items-center gap-1"><app-icon name="alert-triangle" [size]="12" /> {{ chip }}</span>
+                                    </app-badge>
+                                  }
+                                </div>
+                              }
+
+                              <!-- Service and specialist -->
+                              <dl class="space-y-1.5 text-xs">
+                                <div class="flex items-baseline justify-between gap-3">
+                                  <dt class="text-text-secondary shrink-0">Servicio</dt>
+                                  <dd class="min-w-0 font-semibold text-text-primary break-words text-right" [attr.title]="session.product_name">{{ session.product_name }}</dd>
+                                </div>
+                                <div class="flex items-baseline justify-between gap-3">
+                                  <dt class="text-text-secondary shrink-0">Especialista</dt>
+                                  <dd class="min-w-0 font-semibold text-text-primary break-words text-right" [attr.title]="session.allocation?.provider_name || 'Asignado'">
+                                    {{ session.allocation?.provider_name || 'Asignado' }}
+                                  </dd>
+                                </div>
+                              </dl>
+
+                              <!-- Open account total -->
+                              <div class="px-3 py-2 rounded-xl bg-primary/10 border border-primary/25 flex items-baseline justify-between gap-3">
+                                <span class="min-w-0 text-xs font-semibold text-primary-on-tint flex items-center gap-1.5">
+                                  <app-icon name="shopping-bag" [size]="12" class="shrink-0 self-center" /> Cuenta abierta
+                                </span>
+                                <span class="font-mono tabular-nums font-bold text-sm text-text-primary text-right shrink-0">
+                                  {{ (session.order?.grand_total ?? session.budget_amount ?? 0) | currency }}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div class="mt-4 pt-3 border-t border-border flex items-center gap-2">
+                              <app-button variant="primary" size="sm" class="flex-1 [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="openSessionPage(session)">
+                                <app-icon name="file-text" [size]="14" slot="icon" /> Ver cuenta
+                              </app-button>
+                              <app-button variant="outline" size="sm" class="shrink-0 [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="openSessionPage(session, true)">
+                                Finalizar
+                              </app-button>
+                            </div>
+                          </div>
+                        } @else {
+                          <!-- State 2: paused. Same order: header, customer, time. -->
+                          <div class="min-w-0 p-4 rounded-2xl bg-surface border border-warning/25 hover:border-warning hover:shadow-sm transition flex flex-col">
+                            <ng-container *ngTemplateOutlet="stationCardHeader; context: { $implicit: station, variant: 'warning', label: 'En pausa', live: false }"></ng-container>
+
+                            <div class="flex-1 pt-3 space-y-3">
+                              <div class="flex items-start gap-2.5 min-w-0">
+                                <span class="w-9 h-9 rounded-xl bg-warning/10 border border-warning/25 text-warning flex items-center justify-center shrink-0">
+                                  <app-icon name="pause" [size]="16" />
+                                </span>
+                                <div class="min-w-0 flex-1">
+                                  <div class="font-semibold text-sm text-text-primary break-words" [attr.title]="session.subject?.label || 'Vehículo en bahía'">
+                                    {{ session.subject?.label || 'Vehículo en bahía' }}
+                                  </div>
+                                  <div class="text-xs text-text-secondary">Atención en pausa</div>
+                                  <div class="text-xs text-text-secondary font-mono tabular-nums">Sesión #{{ session.id }}</div>
+                                </div>
+                              </div>
+                              @if (stationClock(station, session); as pausedClock) {
+                                <div class="px-3 py-2 rounded-xl bg-background border border-border flex items-center justify-between gap-2">
+                                  <span class="min-w-0 text-xs font-medium text-text-secondary flex items-center gap-1.5">
+                                    <app-icon name="clock" [size]="12" class="shrink-0 text-warning" />
+                                    <span class="min-w-0 break-words">Tiempo de la atención</span>
+                                  </span>
+                                  <span class="font-mono tabular-nums font-bold text-sm text-text-primary text-right shrink-0">
+                                    {{ pausedClock.text }}
+                                  </span>
+                                </div>
                               }
                             </div>
-                            <div class="flex items-center gap-1 text-[11px] text-[var(--color-text-secondary)] mt-1 truncate">
-                              <app-icon name="user" [size]="11" />
-                              <span class="truncate">{{ getCustomerName(session) }}</span>
+
+                            <div class="mt-4 pt-3 border-t border-border flex items-center gap-2">
+                              <app-button variant="outline-success" size="sm" class="flex-1 [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="resumeSession(session)">
+                                <app-icon name="play" [size]="14" slot="icon" /> Reanudar
+                              </app-button>
+                              <app-button variant="outline" size="sm" class="shrink-0 [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="openSessionPage(session)">
+                                Detalle
+                              </app-button>
                             </div>
-                          } @else {
-                            <div class="flex items-center gap-1.5 font-bold text-xs text-[var(--color-text-primary)] truncate">
-                              <app-icon name="user" [size]="13" class="text-[var(--color-primary)] shrink-0" />
-                              <span class="truncate">{{ getCustomerName(session) }}</span>
-                            </div>
-                            @if (getCustomerDoc(session); as doc) {
-                              <div class="text-[10px] text-[var(--color-text-secondary)] font-mono mt-0.5">
-                                Doc: {{ doc }}
-                              </div>
-                            }
-                          }
-                          <div class="text-[10px] text-[var(--color-text-secondary)] font-mono mt-0.5">
-                            Sesión #{{ session.id }}
                           </div>
-                        </div>
-                        <div class="w-8 h-8 rounded-lg bg-[var(--color-surface)] text-[var(--color-primary)] flex items-center justify-center shrink-0 border border-[var(--color-border)]">
-                          <app-icon [name]="group.icon" [size]="16" />
-                        </div>
-                      </div>
-
-                      <!-- Service & Tech Details -->
-                      <div class="mt-3 space-y-1.5 text-xs">
-                        <div class="flex items-center justify-between text-[var(--color-text-secondary)]">
-                          <span>Servicio:</span>
-                          <span class="font-semibold text-[var(--color-text-primary)] truncate max-w-[170px] text-right">{{ session.product_name }}</span>
-                        </div>
-                        <div class="flex items-center justify-between text-[var(--color-text-secondary)]">
-                          <span>Especialista:</span>
-                          <span class="font-semibold text-[var(--color-text-primary)] flex items-center gap-1">
-                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                            {{ session.allocation?.provider_name || 'Asignado' }}
-                          </span>
-                        </div>
-                      </div>
-
-                      <!-- Total en Cuenta Abierta (Estilo restaurante mesa) -->
-                      <div class="mt-2.5 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between">
-                        <span class="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
-                          <app-icon name="shopping-bag" [size]="12" /> Cuenta abierta:
-                        </span>
-                        <span class="font-bold text-xs font-mono text-emerald-700 dark:text-emerald-300">
-                          {{ (session.order?.grand_total ?? session.budget_amount ?? 0) | currency }}
-                        </span>
-                      </div>
-
-                      <!-- Reloj en vivo: sube sin fin planeado, baja con fin futuro, "+" si ya pasó -->
-                      @if (stationClock(station, session); as clock) {
-                        <div class="mt-3 p-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]/60 space-y-1.5">
-                          <div class="flex items-center justify-between text-xs font-mono">
-                            <span class="text-[var(--color-text-secondary)] flex items-center gap-1 text-[11px]">
-                              <app-icon name="clock" [size]="12" [ngClass]="clock.mode === 'overtime' ? 'text-[var(--color-error)]' : 'text-[var(--color-primary)]'" />
-                              {{ clock.mode === 'overtime' ? 'Tiempo extra' : clock.mode === 'countdown' ? 'Tiempo restante' : 'Transcurrido' }}
-                            </span>
-                            <span
-                              class="font-bold text-sm"
-                              [ngClass]="clock.mode === 'overtime' ? 'text-[var(--color-error)]' : 'text-[var(--color-text-primary)]'"
-                            >
-                              {{ clock.text }}
-                            </span>
-                          </div>
-                          @if (nextReservationChip(station, session); as chip) {
-                            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--color-warning-light)] text-[var(--color-warning)] text-[10px] font-bold">
-                              <app-icon name="alert-triangle" [size]="11" /> {{ chip }}
-                            </span>
-                          }
-                        </div>
-                      }
-                    </div>
-
-                    <!-- Action Buttons -->
-                    <div class="mt-4 pt-3 border-t border-[var(--color-border)]/60 flex items-center gap-2">
-                      <app-button variant="primary" size="sm" class="flex-1" (clicked)="openSessionPage(session)">
-                        <app-icon name="file-text" [size]="14" slot="icon" /> Ver Cuenta
-                      </app-button>
-                      <app-button variant="outline" size="sm" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
-                        <app-icon name="qr-code" [size]="14" slot="icon" />
-                      </app-button>
-                      <app-button variant="secondary" size="sm" (clicked)="openSessionPage(session, true)">
-                        Finalizar
-                      </app-button>
-                    </div>
-                  </div>
-                } @else {
-                  <!-- Caso 2: Estación en Pausa / Limpieza -->
-                  <div class="p-4 rounded-2xl bg-[var(--color-surface)] border-2 border-amber-500/50 shadow-sm flex flex-col justify-between hover:border-amber-500 transition-all">
-                    <div>
-                      <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--color-border)]/60">
-                        <div class="flex items-center gap-2">
-                          <span class="font-bold text-sm text-[var(--color-text-primary)] tracking-wide">{{ station.name }}</span>
-                          <span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 text-[10px] font-bold flex items-center gap-1">
-                            <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> PAUSADA
-                          </span>
-                        </div>
-                        <div class="flex items-center gap-1">
-                          <button
-                            type="button"
-                            class="p-1 rounded-md text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-background)] transition-all cursor-pointer"
-                            (click)="openQrModal(station); $event.stopPropagation()"
-                            title="Ver e imprimir código QR"
-                          >
-                            <app-icon name="qr-code" [size]="14" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div class="py-6 text-center">
-                        <div class="w-12 h-12 rounded-full bg-amber-500/10 text-amber-500 mx-auto flex items-center justify-center mb-2">
-                          <app-icon name="pause" [size]="20" />
-                        </div>
-                        <h4 class="font-bold text-xs text-[var(--color-text-primary)]">Atención en Pausa</h4>
-                        <p class="text-[11px] text-[var(--color-text-secondary)] mt-0.5">
-                          {{ session.subject?.label || 'Vehículo en bahía' }}
-                        </p>
-                        @if (stationClock(station, session); as pausedClock) {
-                          <span class="inline-block font-mono text-xs font-semibold text-amber-600 mt-2">
-                            {{ pausedClock.text }}
-                          </span>
                         }
-                      </div>
-                    </div>
+                      } @else {
+                        @if (station.status === 'active') {
+                          <!-- State 3: free -->
+                          <div class="min-w-0 p-4 rounded-2xl bg-surface border border-success/25 hover:border-success hover:shadow-sm transition flex flex-col">
+                            <ng-container *ngTemplateOutlet="stationCardHeader; context: { $implicit: station, variant: 'success', label: 'Disponible', live: false }"></ng-container>
 
-                    <div class="mt-4 pt-3 border-t border-[var(--color-border)]/60 flex items-center gap-2">
-                      <app-button variant="secondary" size="sm" class="flex-1" (clicked)="openSessionPage(session)">
-                        Detalle
-                      </app-button>
-                      <app-button variant="outline" size="sm" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
-                        <app-icon name="qr-code" [size]="14" slot="icon" />
-                      </app-button>
-                      <app-button variant="outline" size="sm" class="flex-1 text-emerald-600 border-emerald-500/40" (clicked)="resumeSession(session)">
-                        Reanudar
-                      </app-button>
-                    </div>
+                            <div class="flex-1 pt-3">
+                              <div class="flex items-start gap-2.5 min-w-0">
+                                <span class="w-9 h-9 rounded-xl bg-success/10 border border-success/25 text-success flex items-center justify-center shrink-0">
+                                  <app-icon name="check-circle" [size]="16" />
+                                </span>
+                                <div class="min-w-0 flex-1">
+                                  <div class="font-semibold text-sm text-text-primary">Disponible para atención</div>
+                                  <div class="text-xs text-text-secondary">
+                                    <span class="tabular-nums">{{ station.services.length }}</span> servicios compatibles configurados
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div class="mt-4 pt-3 border-t border-border flex items-center gap-2">
+                              <app-button
+                                variant="primary"
+                                size="sm"
+                                class="flex-1 [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0"
+                                [disabled]="!!station.booking_only"
+                                [title]="station.booking_only ? 'Solo con reserva' : ''"
+                                (clicked)="openCheckinModal(station)"
+                              >
+                                <app-icon name="plus" [size]="14" slot="icon" />
+                                {{ station.booking_only ? 'Solo con reserva' : 'Asignar' }}
+                              </app-button>
+                              <app-button variant="ghost" size="sm" class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" (clicked)="selectStationForConfig(station)" ariaLabel="Configurar estación" title="Configurar estación">
+                                <app-icon name="settings" [size]="14" slot="icon" />
+                              </app-button>
+                            </div>
+                          </div>
+                        } @else {
+                          <!-- State 4: inactive -->
+                          <div class="min-w-0 p-4 rounded-2xl bg-surface border border-border flex flex-col">
+                            <ng-container *ngTemplateOutlet="stationCardHeader; context: { $implicit: station, variant: 'neutral', label: 'Inactiva', live: false }"></ng-container>
+
+                            <div class="flex-1 pt-3">
+                              <div class="flex items-start gap-2.5 min-w-0 opacity-60">
+                                <span class="w-9 h-9 rounded-xl bg-background border border-border text-text-secondary flex items-center justify-center shrink-0">
+                                  <app-icon name="pause" [size]="16" />
+                                </span>
+                                <div class="min-w-0 flex-1">
+                                  <div class="font-semibold text-sm text-text-primary">Estación fuera de servicio</div>
+                                  <div class="text-xs text-text-secondary">Actívala desde su configuración para atender.</div>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div class="mt-4 pt-3 border-t border-border flex items-center gap-2">
+                              <app-button variant="outline" size="sm" class="flex-1 [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" (clicked)="selectStationForConfig(station)">
+                                <app-icon name="settings" [size]="14" slot="icon" /> Configurar / Activar
+                              </app-button>
+                            </div>
+                          </div>
+                        }
+                      }
+                    }
                   </div>
                 }
-              } @else {
-                <!-- Caso 3: Estación Libre / DISPONIBLE (estilo restaurante: mesa libre) -->
-                @if (station.status === 'active') {
-                  <div class="p-4 rounded-2xl bg-[var(--color-surface)] border-2 border-emerald-500/40 dark:border-emerald-500/30 shadow-sm flex flex-col justify-between hover:border-emerald-500 transition-all">
-                    <div>
-                      <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--color-border)]/60">
-                        <div class="flex items-center gap-2">
-                          <span class="font-bold text-sm text-[var(--color-text-primary)] tracking-wide">{{ station.name }}</span>
-                          <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold flex items-center gap-1">
-                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> DISPONIBLE
-                          </span>
-                        </div>
-                        <div class="flex items-center gap-1">
-                          <button
-                            type="button"
-                            class="p-1 rounded-md text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-background)] transition-all cursor-pointer"
-                            (click)="openQrModal(station); $event.stopPropagation()"
-                            title="Ver e imprimir código QR"
-                          >
-                            <app-icon name="qr-code" [size]="14" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div class="my-auto py-7 text-center">
-                        <div class="w-12 h-12 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 mx-auto flex items-center justify-center mb-2.5">
-                          <app-icon name="check-circle" [size]="22" />
-                        </div>
-                        <h4 class="font-bold text-xs text-[var(--color-text-primary)]">Disponible para atención</h4>
-                        <p class="text-[11px] text-[var(--color-text-secondary)] mt-0.5">
-                          {{ station.services.length }} servicios compatibles configurados
-                        </p>
-                      </div>
-                    </div>
-
-                    <div class="mt-4 pt-3 border-t border-[var(--color-border)]/60 flex items-center gap-2">
-                      <app-button
-                        variant="primary"
-                        size="sm"
-                        class="flex-1"
-                        [disabled]="!!station.booking_only"
-                        [title]="station.booking_only ? 'Solo con reserva' : ''"
-                        (clicked)="openCheckinModal(station)"
-                      >
-                        <app-icon name="plus" [size]="14" slot="icon" />
-                        {{ station.booking_only ? 'Solo con reserva' : 'Asignar' }}
-                      </app-button>
-                      <app-button variant="outline" size="sm" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
-                        <app-icon name="qr-code" [size]="14" slot="icon" />
-                      </app-button>
-                      <app-button variant="ghost" size="sm" (clicked)="selectStationForConfig(station)" ariaLabel="Configurar estación" title="Configurar estación">
-                        <app-icon name="settings" [size]="14" slot="icon" />
-                      </app-button>
-                    </div>
-                  </div>
-                } @else {
-                  <!-- Caso 4: Estación Inactiva -->
-                  <div class="p-4 rounded-2xl bg-[var(--color-surface)]/60 border border-[var(--color-border)]/60 shadow-sm flex flex-col justify-between opacity-75">
-                    <div>
-                      <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--color-border)]/60">
-                        <span class="font-bold text-sm text-[var(--color-text-primary)]">{{ station.name }}</span>
-                        <div class="flex items-center gap-1">
-                          <button
-                            type="button"
-                            class="p-1 rounded-md text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-background)] transition-all cursor-pointer"
-                            (click)="openQrModal(station); $event.stopPropagation()"
-                            title="Ver e imprimir código QR"
-                          >
-                            <app-icon name="qr-code" [size]="14" />
-                          </button>
-                          <span class="px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-500 text-[10px] font-bold">INACTIVA</span>
-                        </div>
-                      </div>
-                      <div class="my-auto py-7 text-center text-xs text-[var(--color-text-secondary)]">
-                        Estación fuera de servicio
-                      </div>
-                    </div>
-                    <div class="mt-4 pt-3 border-t border-[var(--color-border)]/60 flex items-center gap-2">
-                      <app-button variant="secondary" size="sm" class="flex-1" (clicked)="selectStationForConfig(station)">
-                        Configurar / Activar
-                      </app-button>
-                      <app-button variant="outline" size="sm" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
-                        <app-icon name="qr-code" [size]="14" slot="icon" />
-                      </app-button>
-                    </div>
-                  </div>
-                }
-              }
+              </section>
             }
           </div>
         }
-      </section>
-    }
-  </div>
-}
       </div>
     </app-card>
   </div>
@@ -477,7 +447,7 @@
           </span>
           <span class="min-w-0">
             <span class="block text-sm font-semibold text-[var(--color-text-primary)]">{{ t.label }}</span>
-            <span class="block text-xs text-[var(--color-text-secondary)] truncate">{{ t.keys.length }} campos para empezar</span>
+            <span class="block text-xs text-[var(--color-text-secondary)] break-words">{{ t.keys.length }} campos para empezar</span>
           </span>
         </button>
       }
@@ -1256,7 +1226,7 @@
                   <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] text-xs cursor-pointer hover:border-[var(--color-primary)] transition-all">
                     <input type="checkbox" [checked]="serviceIds().includes(svc.id)" (change)="toggleService(svc.id)" class="rounded text-[var(--color-primary)] focus:ring-[var(--color-primary)]" />
                     <div class="min-w-0">
-                      <div class="font-bold text-[var(--color-text-primary)] truncate">{{ svc.name }}</div>
+                      <div class="font-bold text-[var(--color-text-primary)] break-words">{{ svc.name }}</div>
                       <div class="text-[11px] text-[var(--color-text-secondary)]">{{ svc.service_duration_minutes ? svc.service_duration_minutes + ' min' : 'Duración estándar' }}</div>
                     </div>
                   </label>
@@ -1290,7 +1260,7 @@
                   <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] text-xs cursor-pointer hover:border-[var(--color-primary)] transition-all">
                     <input type="checkbox" [checked]="providerIds().includes(prov.id)" (change)="toggleProvider(prov.id)" class="rounded text-[var(--color-primary)] focus:ring-[var(--color-primary)]" />
                     <div class="min-w-0">
-                      <div class="font-bold text-[var(--color-text-primary)] truncate">{{ prov.display_name }}</div>
+                      <div class="font-bold text-[var(--color-text-primary)] break-words">{{ prov.display_name }}</div>
                       <div class="text-[11px] text-[var(--color-text-secondary)]">
                         @if (serviceIds().length > 0) {
                           {{ providerSupportsSelectedServices(prov) ? 'Compatible con servicios de la estación' : 'Personal autorizado' }}
