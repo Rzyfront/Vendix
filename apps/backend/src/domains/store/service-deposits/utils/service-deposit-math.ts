@@ -66,3 +66,6 @@ export function applicableCents(input: {
 }): number {
   return Math.max(0, Math.min(input.balance_cents, input.remaining_cents, input.available_cents));
 }
+
+/** Methods that settle through a gateway, a link or at delivery: they never settle a deposit in person (D3). */
+export const DEPOSIT_NOT_IN_PERSON_METHODS = ['wompi', 'paypal', 'cash_on_delivery', 'wallet'];

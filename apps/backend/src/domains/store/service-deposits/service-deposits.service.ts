@@ -23,6 +23,7 @@ import {
   centsToAmount,
   depositBalance,
   toCents,
+  DEPOSIT_NOT_IN_PERSON_METHODS,
   ServiceDepositRow,
   ServiceDepositTotals,
 } from './utils/service-deposit-math';
@@ -48,6 +49,8 @@ export interface ServiceDepositReceivedEvent {
   booking_id: number | null;
   session_id: number | null;
   user_id: number | null;
+  /** QUI-1159/1195: destination bank account of a transfer deposit (received only); additive. */
+  bank_account_id?: number | null;
 }
 
 /** Payload of `service_deposit.refunded` (booked DR 2805, CR cash/bank). */
@@ -83,6 +86,11 @@ export interface ReceiveDepositInput {
   bank_account_id?: number | null;
   /** Internal replays (a cancelled prepay returning to the ledger) have no account to choose. */
   skip_bank_account_check?: boolean;
+  /**
+   * D3: the deposit is collected in person. Checked against the RESOLVED method type (the one of
+   * `store_payment_method_id`, not the raw `method`): a gateway, link or cash-on-delivery method is rejected.
+   */
+  in_person_only?: boolean;
   /**
    * Default true: a deposit of a target with an open order becomes a payment of it. False keeps it as ledger
    * only (a booking born in a POS sale: the sale must not be paid with the station deposit).
@@ -254,6 +262,13 @@ export class ServiceDepositsService {
     const amount = centsToAmount(cents);
     // The store payment method is the source of truth: `method` becomes its canonical type (a client may omit it).
     input = { ...input, method: await this.resolveStorePaymentMethodTypeInTx(tx, input) };
+    if (input.in_person_only && DEPOSIT_NOT_IN_PERSON_METHODS.includes(input.method)) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_BOOKING_INVALID,
+        'El anticipo de la estación se cobra en el momento: efectivo, tarjeta o transferencia. Un cobro por pasarela, enlace o contra entrega no lo asienta.',
+        { stage: 'booking_validation' },
+      );
+    }
     const bank_account_id = await this.resolveBankAccountInTx(tx, input);
     // Paquete estaciones (cierre): a new deposit is a payment of the account from the moment it is received.
     if (await this.onOrderModeOf(tx, input.store_id, input)) {
@@ -286,7 +301,7 @@ export class ServiceDepositsService {
       return {
         created: true,
         deposit,
-        event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id),
+        event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id, bank_account_id),
       };
     }
     const wallet = await this.wallets.getOrCreateWallet(customer_id);
@@ -325,7 +340,7 @@ export class ServiceDepositsService {
     return {
       created: true,
       deposit,
-      event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id),
+      event: this.eventOf(input.store_id, deposit.id, amount, input.method, customer_id, input, input.user_id, bank_account_id),
     };
   }
 
@@ -1316,6 +1331,7 @@ export class ServiceDepositsService {
     customer_id: number,
     target: { booking_id?: number | null; session_id?: number | null },
     user_id: number | null,
+    bank_account_id?: number | null,
   ): ServiceDepositReceivedEvent {
     return {
       store_id,
@@ -1326,6 +1342,7 @@ export class ServiceDepositsService {
       booking_id: target.booking_id ?? null,
       session_id: target.session_id ?? null,
       user_id,
+      ...(bank_account_id != null && { bank_account_id }),
     };
   }
 

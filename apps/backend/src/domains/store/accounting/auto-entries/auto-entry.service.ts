@@ -7216,21 +7216,43 @@ export class AutoEntryService {
     session_id?: number | null;
     customer?: AutoEntryThirdParty;
     user_id?: number;
+    /**
+     * QUI-1159/1195 — destination bank account of a transfer deposit. With an accountable PUC account the debit
+     * goes to THAT bank; otherwise it falls back to the generic `service_deposit.bank` mapping, as payments do.
+     */
+    bank_account_id?: number | null;
   }) {
     const cash_bank_key =
       data.payment_method_type === 'cash' ? 'service_deposit.cash' : 'service_deposit.bank';
     const where = this.serviceDepositTarget(data);
+    const bank_code = data.bank_account_id
+      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id)
+      : null;
+    if (data.bank_account_id && !bank_code) {
+      this.logger.warn(
+        `Cuenta bancaria #${data.bank_account_id} sin cuenta PUC contabilizable asociada; ` +
+          `el anticipo #${data.deposit_id} se asienta por el medio de pago.`,
+      );
+    }
 
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        cash_bank_key,
-        `Anticipo ${where}`,
-        data.amount,
-        0,
-        data.store_id,
-        data.customer,
-      ),
+      bank_code
+        ? Promise.resolve<AutoEntryLine>({
+            account_code: bank_code,
+            description: `Anticipo ${where}`,
+            debit_amount: data.amount,
+            credit_amount: 0,
+            ...(data.customer && { third_party: data.customer }),
+          })
+        : this.resolveAccountLine(
+            data.organization_id,
+            cash_bank_key,
+            `Anticipo ${where}`,
+            data.amount,
+            0,
+            data.store_id,
+            data.customer,
+          ),
       this.resolveAccountLine(
         data.organization_id,
         'service_deposit.customer_advance',

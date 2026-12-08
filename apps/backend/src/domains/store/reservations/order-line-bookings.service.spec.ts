@@ -314,6 +314,7 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
             stationId: 7,
             userId: 42,
             attachToOrder: false,
+            inPersonOnly: true, // D3 is validated against the resolved method type by the deposit service
             deposit: expect.objectContaining({ mode: 'desk', amount: 300000, method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, request_id: 'pos-dep-0001' }),
           }),
         );

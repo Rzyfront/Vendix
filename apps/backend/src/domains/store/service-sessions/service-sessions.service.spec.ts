@@ -2128,9 +2128,31 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       deposits.balanceOfInTx.mockResolvedValue(balance(250000));
       deposits.onOrderCentsInTx.mockResolvedValue(25_000_000); // cents
       await service.addDeposit(30, { amount: 250000, method: 'cash', request_id: 'req-rc-1' } as any);
-      expect(Number(budgets[budgets.length - 1].amount)).toBe(450000);
+      // r6 P1-1: the cap covers what the account owes (booked rental $400.000) + received $250.000, never less than the item room.
+      expect(Number(budgets[budgets.length - 1].amount)).toBe(650000);
       prisma.service_sessions.findFirst.mockResolvedValue(bookingSession);
       await expect(service.addItem(30, { product_id: 5 } as any)).resolves.toMatchObject({ order_id: 200 });
+      // (A2) the consumption within the room is chargeable: the budget row does not block «Cobrar».
+      await expect((service as any).ensureChargeBudget(tx, 1, 30, 200)).resolves.toEqual({ covered: true });
+    });
+
+    it('QUI-1189 (r6): before charging, a payment registered on the account after the last deposit raises a stale cap (raise only)', async () => {
+      const { tx, order, budgets } = buildOrderTx([
+        { name: 'Alquiler Sala 1', gross: 400000, kind: 'rental' },
+        { name: 'Cerveza', gross: 100000 },
+      ]);
+      budgets.push({ store_id: 1, session_id: 30, version: 1, amount: 400000, currency: 'COP', is_system: false });
+      order.total_paid = 500000; // the rental + $100.000 paid on the account later
+      deposits.balanceOfInTx.mockResolvedValue(balance(0));
+      const session = { id: 30, booking_id: 7, rental_order_id: null, deposit_policy: 'required', deposit_exhausted_policy: 'recharge' };
+      await (service as any).refreshBookingDepositBudgetInTx(tx, 1, session, 200);
+      expect(Number(budgets[budgets.length - 1].amount)).toBe(500000);
+      await expect((service as any).ensureChargeBudget(tx, 1, 30, 200)).resolves.toEqual({ covered: true });
+      // A walk-in (no booking) or a station without «recargar» is never touched.
+      const before = budgets.length;
+      await (service as any).refreshBookingDepositBudgetInTx(tx, 1, { ...session, booking_id: null }, 200);
+      await (service as any).refreshBookingDepositBudgetInTx(tx, 1, { ...session, deposit_exhausted_policy: 'charge_difference' }, 200);
+      expect(budgets.length).toBe(before);
     });
 
     it('QUI-1189 (P2-3): the SERVICE_DEPOSIT_007 details carry the received amount (a prepayment that only covers the rental counts 0) and the exact shortfall', async () => {
@@ -3211,15 +3233,25 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
           // Every later read of the account sees what the booking prepaid.
           tx.orders.findFirst.mockResolvedValue({ customer_id: 5, currency: 'COP', total_paid: 200000, grand_total: 400000, tip_amount: 0 });
           orderLines([{ id: 1, order_id: 55, product_id: 10, service_line_kind: null, cancelled_at: null }]);
+          // The booking order carries the booked rental ($400.000): that is the account's booked cost.
+          tx.order_items.findMany.mockResolvedValue([{ service_line_kind: 'rental', final_unit_price: 400000, quantity: 1, created_at: null }]);
           return service.open({ booking_id: 7 } as any);
         };
         const budgetsOf = () => tx.service_budgets.create.mock.calls.map((c: any) => c[0].data).filter((d: any) => d.is_system === false);
 
-        it('copia las reglas de anticipo a la sesión y el tope sigue lo pagado ($200.000); el cupo de consumo lo decide el chequeo (un prepago que solo cubre el alquiler no da cupo)', async () => {
+        it('r6 P1-1 (A): copia las reglas y el tope cubre la cuenta ($400.000 = alquiler), no solo lo prepagado: «Cobrar» no se bloquea; el cupo de consumo lo decide el chequeo', async () => {
           await expect(openRecharge(RECHARGE_STATION)).resolves.toMatchObject({ order_id: 55 });
           expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ deposit_policy: 'required', deposit_exhausted_policy: 'recharge', leftover_policy: 'refund_or_credit' });
           const caps = budgetsOf();
-          expect(Number(caps[caps.length - 1].amount)).toBe(200000);
+          expect(Number(caps[caps.length - 1].amount)).toBeGreaterThanOrEqual(400000);
+          // The charge check compares grand_total ($400.000) with that cap: covered.
+          tx.service_budgets.findFirst.mockResolvedValue({ ...caps[caps.length - 1], version: 1 });
+          await expect((service as any).ensureChargeBudget(tx, 1, 30, 55)).resolves.toEqual({ covered: true });
+        });
+
+        it('r6 P1-1 (B): estación con anticipo opcional y sin anticipo recibido: no escribe tope (la compuerta está inactiva)', async () => {
+          await expect(openRecharge({ ...RECHARGE_STATION, deposit_policy: 'optional' })).resolves.toMatchObject({ order_id: 55 });
+          expect(budgetsOf()).toHaveLength(0);
         });
 
         it('P3-2: la sesión de una reserva con precio no guarda «Requerido» (lo cubrió la regla del prepago del alquiler)', async () => {

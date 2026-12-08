@@ -24,7 +24,7 @@ import { ServicePlansService, type PlanBookingResolution } from './service-plans
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
-import { toCents } from '../service-deposits/utils/service-deposit-math';
+import { toCents, DEPOSIT_NOT_IN_PERSON_METHODS } from '../service-deposits/utils/service-deposit-math';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
@@ -46,9 +46,6 @@ export interface PosBookingDepositBlock {
   bank_account_id?: number | null;
   request_id: string;
 }
-
-/** Methods that settle through a gateway, a link or at delivery: they never settle a deposit in person (D3). */
-const DEPOSIT_NOT_IN_PERSON_METHODS = ['wompi', 'paypal', 'cash_on_delivery', 'wallet'];
 
 export interface OrderLineBookingBlock {
   station_id?: number | null;
@@ -631,6 +628,7 @@ export class OrderLineBookingsService {
         },
         userId: RequestContextService.getUserId() ?? null,
         attachToOrder: false,
+        inPersonOnly: true,
       });
       if (started?.event) input.depositEvents?.push(started.event);
     }

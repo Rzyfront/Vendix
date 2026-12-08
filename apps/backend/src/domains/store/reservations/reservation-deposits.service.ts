@@ -395,6 +395,8 @@ export class ReservationDepositsService {
       userId: number | null;
       /** False for a booking created by a POS sale: the deposit must not become a payment of that sale. */
       attachToOrder?: boolean;
+      /** D3: the deposit is collected in person; validated against the resolved store payment method type. */
+      inPersonOnly?: boolean;
     },
   ): Promise<{
     mode: 'desk' | 'link';
@@ -442,6 +444,7 @@ export class ReservationDepositsService {
         bank_account_id: deposit.bank_account_id ?? null,
         // POS sale: the deposit is its own charge, never a payment of the sale order the booking hangs from.
         attach_to_order: args.attachToOrder ?? true,
+        in_person_only: args.inPersonOnly,
         request_id: deposit.request_id,
         user_id: args.userId,
       });

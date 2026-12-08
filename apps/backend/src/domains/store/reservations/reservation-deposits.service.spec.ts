@@ -199,6 +199,8 @@ describe('ReservationDepositsService', () => {
         tx,
         expect.objectContaining({ method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, attach_to_order: false }),
       );
+      await service.startInTx(tx, { ...startArgs, inPersonOnly: true, deposit: { ...link, mode: 'desk' } });
+      expect(deposits.receiveInTx).toHaveBeenLastCalledWith(tx, expect.objectContaining({ in_person_only: true }));
       const agenda = build();
       await agenda.service.startInTx(agenda.tx, { ...startArgs, deposit: { ...link, mode: 'desk' } });
       expect(agenda.deposits.receiveInTx).toHaveBeenCalledWith(agenda.tx, expect.objectContaining({ attach_to_order: true }));

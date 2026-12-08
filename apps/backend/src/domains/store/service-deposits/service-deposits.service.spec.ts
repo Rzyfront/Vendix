@@ -272,6 +272,18 @@ describe('ServiceDepositsService', () => {
       expect(result.event?.payment_method_type).toBe('bank_transfer');
     });
 
+    it('r6 P3-1 (D3): in-person-only is checked against the RESOLVED method type: raw «cash» + a wompi store method is rejected and nothing is stored', async () => {
+      const { service, tx, rows, paymentMethods } = build();
+      paymentMethods.push({ id: 8, store_id: 3, type: 'wompi' }, { id: 9, store_id: 3, type: 'cash_on_delivery' });
+      for (const id of [8, 9]) {
+        const error = await errorOf(receive(service, tx, { method: 'cash', store_payment_method_id: id, in_person_only: true, request_id: `dep-d3-${id}` }));
+        expect(error.errorCode).toBe('POS_BOOKING_INVALID');
+      }
+      expect(rows).toHaveLength(0);
+      // A cash store method (or no restriction) still receives.
+      await expect(receive(service, tx, { method: 'cash', store_payment_method_id: 4, in_person_only: true, request_id: 'dep-d3-ok' })).resolves.toMatchObject({ created: true });
+    });
+
     it('S14: without a staff user (customer page, webhook) nothing is recorded', async () => {
       const { service, tx, movements } = build();
       await receive(service, tx, { method: 'card', store_payment_method_id: 5, user_id: null });
