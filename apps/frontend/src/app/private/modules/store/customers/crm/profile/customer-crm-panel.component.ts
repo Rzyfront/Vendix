@@ -408,9 +408,9 @@ const EMAIL_STATUS_CHIP =
                     <li>
                       <a
                         [routerLink]="inboxRoute"
-                        [queryParams]="{ c: email.conversation_id }"
+                        [queryParams]="{ c: email.conversation_id, m: email.id }"
                         class="block rounded-xl border border-border p-3 hover:bg-primary/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
-                        [attr.aria-label]="'Ver en la Bandeja: ' + subject(email.subject)"
+                        [attr.aria-label]="'Abrir el correo en la Bandeja: ' + subject(email.subject)"
                       >
                         <div class="flex items-start justify-between gap-2">
                           <p class="min-w-0 truncate text-sm font-semibold text-text-primary">
@@ -451,7 +451,7 @@ const EMAIL_STATUS_CHIP =
                     </li>
                   }
                 </ul>
-                @if (emailsTotal() > 0) {
+                @if (emailsTotal() > emailsShown) {
                   <a
                     [routerLink]="sentEmailsLink().path"
                     [queryParams]="sentEmailsLink().queryParams"
@@ -871,6 +871,8 @@ export class CustomerCrmPanelComponent {
   // Emails the customer received
   protected readonly emails = signal<CrmEmailListItem[]>([]);
   protected readonly emailsTotal = signal(0);
+  /** «Ver todos» only when the profile does not already list them all (r6 H12). */
+  protected readonly emailsShown = EMAILS_SHOWN;
   protected readonly emailsLoading = signal(false);
   protected readonly emailsError = signal<string | null>(null);
   protected readonly inboxRoute = INBOX_ROUTE;

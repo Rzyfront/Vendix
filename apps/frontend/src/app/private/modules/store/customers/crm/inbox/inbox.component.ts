@@ -255,10 +255,10 @@ export class InboxComponent {
 
   // List
   protected readonly filter = signal<InboxFilter>('all');
-  protected readonly search = signal('');
-  /** Channel, origin, delivery and dates (QUI-1198). */
   private readonly filtersState = inject(CrmInboxFiltersState);
-  /** Kept across the Bandeja tabs (r5 H20). */
+  /** Kept across the Bandeja tabs, per store and user (r6 H8, H13). */
+  protected readonly search = this.filtersState.inboxSearch;
+  /** Channel, origin, delivery and dates (QUI-1198), kept like the search (r5 H20). */
   protected readonly advanced = this.filtersState.inboxAdvanced;
   protected readonly conversations = signal<CrmConversation[]>([]);
   protected readonly listLoading = signal(false);
@@ -344,6 +344,11 @@ export class InboxComponent {
     const initial = Number(this.route.snapshot.queryParamMap.get('c'));
     if (Number.isInteger(initial) && initial > 0) {
       void this.openConversation(initial);
+      // r6 H12: the customer profile links one email (`?c=<conversation>&m=<message>`):
+      // its detail opens over the thread. `syncUrl` then drops `m`, so a reload
+      // or the back button does not open it again.
+      const email = Number(this.route.snapshot.queryParamMap.get('m'));
+      if (Number.isInteger(email) && email > 0) this.openEmail(email);
     }
 
     // Filters and search drive the list.
@@ -696,7 +701,7 @@ export class InboxComponent {
   private syncUrl(id: number | null): void {
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { c: id },
+      queryParams: { c: id, m: null },
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });

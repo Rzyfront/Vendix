@@ -273,7 +273,7 @@ describe('CustomerCrmPanelComponent', () => {
       canReadInbox = true;
     });
 
-    it('lists the latest emails of this customer, each linked to its conversation in the Bandeja', async () => {
+    it('lists the latest emails of this customer, each linked to that email in the Bandeja', async () => {
       emailsResponse = () =>
         of({
           data: [
@@ -303,7 +303,8 @@ describe('CustomerCrmPanelComponent', () => {
       expect(body).toContain('Rebotado');
       expect(body).toContain('La dirección de correo no existe.');
       const [first] = links();
-      expect(first.getAttribute('href')).toBe('/admin/customers/inbox?c=9');
+      // r6 H12: the conversation and the email itself (its detail opens).
+      expect(first.getAttribute('href')).toBe('/admin/customers/inbox?c=9&m=40');
       const all = links().find((link) => link.textContent?.includes('Ver todos'))!;
       expect(all.textContent).toContain('Ver todos (12) en Correos enviados');
       expect(all.getAttribute('href')).toBe('/admin/customers/inbox/emails?customer=5');
@@ -341,6 +342,14 @@ describe('CustomerCrmPanelComponent', () => {
 
       expect(section()!.querySelector('[role="status"]')).toBeNull();
       expect(section()!.textContent).toContain('Correo de este cliente');
+    });
+
+    it('r6 H12: no «Ver todos» when the profile already lists every email', async () => {
+      emailsResponse = () => of({ data: [email(), email({ id: 41 })], total: 2 });
+      await render();
+
+      expect(links()).toHaveSize(2);
+      expect(links().some((link) => link.textContent?.includes('Ver todos'))).toBeFalse();
     });
 
     it('shows the empty state without a «Ver todos» link when the customer has no emails', async () => {
