@@ -1,0 +1,75 @@
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsInt,
+  IsIn,
+  IsNumber,
+  IsOptional,
+  ValidateIf,
+} from 'class-validator';
+
+/**
+ * Cambios a la configuración del asistente (todos opcionales). Los rangos los
+ * valida el servicio con `ASSISTANT_LIMITS` (400 PAYVAL_SETTINGS_INVALID); aquí
+ * solo se valida el tipo.
+ */
+export class UpdateAssistantSettingsDto {
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  notices_email_enabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  ai_enabled?: boolean;
+
+  /** `auto` se rechaza con 409 PAYVAL_MODE_UNAVAILABLE en este PR (D12). */
+  @IsOptional()
+  @IsIn(['indicator', 'auto'])
+  mode?: 'indicator' | 'auto';
+
+  @IsOptional()
+  @IsInt()
+  window_before_minutes?: number;
+
+  @IsOptional()
+  @IsInt()
+  window_after_minutes?: number;
+
+  @IsOptional()
+  @IsInt()
+  pos_window_minutes?: number;
+
+  @IsOptional()
+  @IsNumber()
+  amount_tolerance_abs?: number;
+
+  @IsOptional()
+  @IsNumber()
+  amount_tolerance_pct?: number;
+
+  @IsOptional()
+  @IsInt()
+  auto_threshold?: number;
+
+  @IsOptional()
+  @IsNumber()
+  auto_max_amount?: number;
+
+  /** Correo desde el que se reenvían los avisos; `null` lo quita. */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsEmail()
+  authorized_forwarder_email?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsInt({ each: true })
+  destination_bank_account_ids?: number[];
+}

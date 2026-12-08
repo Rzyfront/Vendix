@@ -12,6 +12,10 @@ export type OrderEventType =
   | 'state_changed'
   | 'payment_registered'
   | 'payment_cancelled'
+  /** QUI-1197: comprobante de un pago manual rechazado desde el módulo Pagos.
+   * El pago sigue `pending` y la orden en `pending_payment`. `paymentId` +
+   * `amount`; payload: `reason`. */
+  | 'payment_rejected'
   | 'refund_created'
   | 'refund_resolved'
   /** Saldo de la orden reducido sin pago (QUI-1127: entrega parcial en ruta

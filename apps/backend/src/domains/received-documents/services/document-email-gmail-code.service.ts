@@ -3,11 +3,11 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { EncryptionService } from '../../../common/services/encryption.service';
 import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../common/errors/error-codes';
+import { GMAIL_FORWARDING_SENDER, extractGmailForwardingCode, looksLikeGmailForwardingMail } from './gmail-forwarding-code.util';
 import type { ReceivedDocumentsReadContext } from './received-documents-context.service';
 import type { DocumentEmailGmailCodeView, DocumentEmailProcessingContext, DocumentEmailProcessorResult, DocumentEmailTransportFacts } from '../interfaces/document-email-reception.interface';
 
 const TTL_MS = 24 * 60 * 60 * 1000;
-const GOOGLE_SENDER = 'forwarding-noreply@google.com';
 
 /** Code display is a manual user step: no links, HTTP requests or auto-confirmation. */
 @Injectable()
@@ -15,12 +15,11 @@ export class DocumentEmailGmailCodeService {
   constructor(private readonly prisma: GlobalPrismaService, private readonly encryption: EncryptionService) {}
 
   async inspect(messageId: number, ctx: DocumentEmailProcessingContext, mail: { sender: string; text: string }, facts: DocumentEmailTransportFacts, beforeWrite: () => Promise<void>): Promise<DocumentEmailProcessorResult | null> {
-    if (mail.sender !== GOOGLE_SENDER || typeof mail.text !== 'string' || !/forward|reenv[ií]o|confirmation|confirmaci[oó]n/i.test(mail.text)) return null;
+    if (mail.sender !== GMAIL_FORWARDING_SENDER || !looksLikeGmailForwardingMail(mail.text)) return null;
     const unavailable = this.outcome('GMAIL_CODE_UNAVAILABLE');
     if (Buffer.byteLength(mail.text, 'utf8') > 256 * 1024 || !facts.gmail_authenticated || facts.virus_status !== 'PASS' || facts.spam_status !== 'PASS') return unavailable;
-    if (!/forward|reenv[ií]o/i.test(mail.text)) return unavailable;
-    const candidates = new Set([...mail.text.matchAll(/^\s*(?:confirmation code|c[oó]digo de confirmaci[oó]n)\s*[:\-]\s*(\d{6,12})(?!\d)\s*$/gim)].map((match) => match[1]));
-    if (candidates.size !== 1) return unavailable;
+    const code = extractGmailForwardingCode(mail.text);
+    if (!code) return unavailable;
     const alias = `${ctx.local_part}@${ctx.domain}`;
     const where = { id: messageId, organization_id: ctx.organization_id, store_id: ctx.store_id, accounting_entity_id: ctx.accounting_entity_id, inbox_id: ctx.inbox_id, recipient_alias: alias };
     const row = await this.prisma.document_reception_email_messages.findFirst({ where,
@@ -40,7 +39,7 @@ export class DocumentEmailGmailCodeService {
       }, select: { id: true } });
       if (!current || deadline <= Date.now()) return unavailable;
       // EncryptionService rejects repository fallback writes in production; errors remain technical.
-      const encrypted = this.encryption.encrypt([...candidates][0]);
+      const encrypted = this.encryption.encrypt(code);
       const changed = await tx.document_reception_email_messages.updateMany({ where: {
         ...where, status: 'processing', version: row.version, processing_token: row.processing_token,
       }, data: { gmail_code_encrypted: encrypted, gmail_code_expires_at: expiresAt, gmail_challenge_alias: alias } });

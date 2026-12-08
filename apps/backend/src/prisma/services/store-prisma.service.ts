@@ -348,6 +348,15 @@ export class StorePrismaService extends BasePrismaService {
     'crm_tasks',
     'crm_task_assignees',
     'user_reminders',
+    // QUI-1197 — módulo Pagos / asistente de validación (todas con store_id
+    // propio NOT NULL).
+    'payment_assistant_settings',
+    'payment_assistant_destination_accounts',
+    'bank_payment_notices',
+    'bank_payment_notice_uses',
+    'payment_validation_records',
+    'payment_validation_events',
+    'payment_assistant_ai_usage',
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',
@@ -2491,6 +2500,35 @@ export class StorePrismaService extends BasePrismaService {
 
   get user_reminders() {
     return this.scoped_client.user_reminders;
+  }
+
+  // QUI-1197 — módulo Pagos / asistente de validación de pagos.
+  get payment_assistant_settings() {
+    return this.scoped_client.payment_assistant_settings;
+  }
+
+  get payment_assistant_destination_accounts() {
+    return this.scoped_client.payment_assistant_destination_accounts;
+  }
+
+  get bank_payment_notices() {
+    return this.scoped_client.bank_payment_notices;
+  }
+
+  get bank_payment_notice_uses() {
+    return this.scoped_client.bank_payment_notice_uses;
+  }
+
+  get payment_validation_records() {
+    return this.scoped_client.payment_validation_records;
+  }
+
+  get payment_validation_events() {
+    return this.scoped_client.payment_validation_events;
+  }
+
+  get payment_assistant_ai_usage() {
+    return this.scoped_client.payment_assistant_ai_usage;
   }
 
   get crm_notes() {

@@ -13,6 +13,7 @@ import { VendixHttpException } from '../../../common/errors/vendix-http.exceptio
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { DocumentEmailInboxService } from './document-email-inbox.service';
 import { WORKFLOW_MAILBOX_RECEIVER, type WorkflowMailboxReceiver } from '../../store/workflows/inbound/workflow-mailbox.types';
+import { PAYMENT_NOTICE_RECEIVER, type PaymentNoticeReceiver } from '../../store/payment-validation/inbound/payment-notice.types';
 import {
   DOCUMENT_EMAIL_PROCESSOR, DOCUMENT_EMAIL_REASON_CODES, DOCUMENT_EMAIL_STATES, DOCUMENT_EMAIL_WARNINGS,
   DocumentEmailPartResult, DocumentEmailProcessor, DocumentEmailProcessorResult, DocumentEmailSnapshot,
@@ -22,7 +23,7 @@ import {
 type Message = document_reception_email_messages;
 type JsonRecord = Record<string, unknown>;
 type Binding = { environment: string; domain: string; region: string; topic: string; bucket: string; prefix: string; queue: string };
-type Delivery = { ses_id: string; sns_id: string; recipients: string[]; bucket: string; key: string; received_at: Date; rfc_hash: string | null; sender: string | null; subject: string | null; from_header: string | null; facts: DocumentEmailTransportFacts };
+type Delivery = { ses_id: string; sns_id: string; recipients: string[]; bucket: string; key: string; received_at: Date; rfc_hash: string | null; sender: string | null; envelope_sender: string | null; spf_status: string; subject: string | null; from_header: string | null; facts: DocumentEmailTransportFacts };
 export interface DocumentEmailDeliveryResult { acknowledged: boolean; handled: number }
 const MAX_RAW = 20 * 1024 * 1024;
 const DAILY_BYTES = 1024 * 1024 * 1024;
@@ -125,7 +126,9 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
         handled = 1;
       } else {
         const delivery = this.validateDelivery(parsed);
-        const mailboxDeferred = await this.routeWorkflowMailboxes(delivery, transport, signal);
+        const workflowDeferred = await this.routeWorkflowMailboxes(delivery, transport, signal);
+        const paymentDeferred = await this.routePaymentMailboxes(delivery, transport, signal);
+        const mailboxDeferred = workflowDeferred || paymentDeferred;
         const rows: Message[] = [];
         // Register all recognized aliases first. Unknown aliases never inherit a tenant from MIME headers.
         for (const recipient of delivery.recipients) {
@@ -162,19 +165,36 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
    * (returns `true`) once the invoice recipients were served all the same.
    */
   private async routeWorkflowMailboxes(delivery: Delivery, transport: DocumentEmailTransport, signal: AbortSignal): Promise<boolean> {
+    return this.routeMailboxes<WorkflowMailboxReceiver>(delivery, 'flujos-', WORKFLOW_MAILBOX_RECEIVER, 'Workflow mailbox', (receiver, recipient) =>
+      receiver.receive({ recipient, ses_message_id: delivery.ses_id, from_header: delivery.from_header,
+        facts: { virus_status: delivery.facts.virus_status, spam_status: delivery.facts.spam_status },
+        openRaw: () => transport.readRaw(delivery.bucket, delivery.key, signal), signal }));
+  }
+
+  /**
+   * `pagos-<hex>@<domain>` recipients belong to the bank payment notices box
+   * (QUI-1197). Same semantics as `flujos-`: lazy resolution, a missing
+   * receiver skips the mail, a throw (transient) keeps the message for a retry.
+   */
+  private async routePaymentMailboxes(delivery: Delivery, transport: DocumentEmailTransport, signal: AbortSignal): Promise<boolean> {
+    return this.routeMailboxes<PaymentNoticeReceiver>(delivery, 'pagos-', PAYMENT_NOTICE_RECEIVER, 'Payment notice mailbox', (receiver, recipient) =>
+      receiver.receive({ recipient, ses_message_id: delivery.ses_id, from_header: delivery.from_header, envelope_sender: delivery.envelope_sender, spf_status: delivery.spf_status,
+        received_at: delivery.received_at, raw_bucket: delivery.bucket, raw_key: delivery.key,
+        facts: { virus_status: delivery.facts.virus_status, spam_status: delivery.facts.spam_status, gmail_authenticated: delivery.facts.gmail_authenticated },
+        openRaw: () => transport.readRaw(delivery.bucket, delivery.key, signal), signal }));
+  }
+
+  private async routeMailboxes<R>(delivery: Delivery, prefix: string, token: symbol, label: string, deliver: (receiver: R, recipient: string) => Promise<unknown>): Promise<boolean> {
     const domain = this.binding().domain;
-    const recipients = delivery.recipients.filter((recipient) => /^flujos-[0-9a-f]{32}@[^@]+$/.test(recipient) && recipient.endsWith('@' + domain));
+    const recipients = delivery.recipients.filter((recipient) => new RegExp(`^${prefix}[0-9a-f]{32}@[^@]+$`).test(recipient) && recipient.endsWith('@' + domain));
     if (!recipients.length) return false;
-    let receiver: WorkflowMailboxReceiver;
-    try { receiver = this.moduleRef!.get<WorkflowMailboxReceiver>(WORKFLOW_MAILBOX_RECEIVER, { strict: false }); }
-    catch { this.logger.warn('Workflow mailbox receiver is not available; mail for flujos- addresses was skipped.'); return false; }
+    let receiver: R;
+    try { receiver = this.moduleRef!.get<R>(token, { strict: false }); }
+    catch { this.logger.warn(`${label} receiver is not available; mail for ${prefix} addresses was skipped.`); return false; }
     let deferred = false;
     for (const recipient of recipients) {
-      try {
-        await receiver.receive({ recipient, ses_message_id: delivery.ses_id, from_header: delivery.from_header,
-          facts: { virus_status: delivery.facts.virus_status, spam_status: delivery.facts.spam_status },
-          openRaw: () => transport.readRaw(delivery.bucket, delivery.key, signal), signal });
-      } catch { deferred = true; this.logger.warn('Workflow mailbox delivery deferred for a retry.'); }
+      try { await deliver(receiver, recipient); }
+      catch { deferred = true; this.logger.warn(`${label} delivery deferred for a retry.`); }
     }
     return deferred;
   }
@@ -355,7 +375,7 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
       gmail_authenticated: googleFrom && this.verdict(receipt.dkimVerdict) === 'PASS' && this.verdict(receipt.dmarcVerdict) === 'PASS' };
     const rfcId = headers?.messageId;
     return { ses_id: mail.messageId, sns_id: envelope.MessageId, bucket: binding.bucket, key: action.objectKey as string,
-      recipients: [...new Set(receipt.recipients as string[])], received_at: receivedAt, facts, sender: this.sanitizeText(Array.isArray(from) ? from[0] : null), from_header: Array.isArray(from) && typeof from[0] === 'string' ? from[0].slice(0, 320) : null,
+      recipients: [...new Set(receipt.recipients as string[])], received_at: receivedAt, facts, sender: this.sanitizeText(Array.isArray(from) ? from[0] : null), envelope_sender: typeof mail.source === 'string' ? mail.source.slice(0, 320) : null, spf_status: this.verdict(receipt.spfVerdict), from_header: Array.isArray(from) && typeof from[0] === 'string' ? from[0].slice(0, 320) : null,
       subject: googleFrom ? 'Confirmación de reenvío de Gmail' : this.sanitizeText(headers?.subject),
       rfc_hash: typeof rfcId === 'string' && rfcId.length <= 1024 ? createHash('sha256').update(rfcId).digest('hex') : null };
   }

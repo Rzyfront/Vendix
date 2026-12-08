@@ -1,0 +1,24 @@
+Return-Path: <alertasynotificaciones@notificacionesbancolombia.com>
+From: Alertas y Notificaciones <alertasynotificaciones@notificacionesbancolombia.com>
+To: pagos-00112233445566778899aabbccddeeff@recepcion.vendix.online
+Subject: =?UTF-8?Q?Transferencia_recibida?=
+Date: Tue, 08 Dec 2026 14:33:00 -0500
+Message-ID: <fx-d@notificacionesbancolombia.com>
+X-Fixture: RECONSTRUCTED pending real Bancolombia emails
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Si no puedes ver este correo, ábrelo en tu navegador.
+--b1
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><table><tr><td>Valor:</td><td>COP&nbsp;1.234.567,89</td></tr><tr><td>Remiten=
+te:</td><td>Ana Ruiz</td></tr><tr><td>Cuenta destino:</td><td>Ahorros&nbsp;****1234</td></tr>=
+<tr><td>Fecha:</td><td>8 de diciembre de 2026</td></tr><tr><td>Hora:</td><td>02:32 p. m.</td>=
+</tr></table><p>Este es un mensaje autom=C3=A1tico.</p></body></html>
+--b1--

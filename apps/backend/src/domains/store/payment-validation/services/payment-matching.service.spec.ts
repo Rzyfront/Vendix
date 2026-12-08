@@ -1,0 +1,551 @@
+import { mockRequestContext } from 'src/testing/prisma-mock';
+import { PaymentMatchingService, isPendingByRecord, isValidatableTransfer, lastDigits } from './payment-matching.service';
+
+jest.mock('../../orders/order-flow/order-flow.service', () => ({
+  // Mismo criterio que la función real (order-flow.service.ts): pendiente,
+  // con método resoluble, no contra entrega y no billetera/pasarela.
+  isManualConfirmationPending: (payment: any) => {
+    const system = payment?.store_payment_method?.system_payment_method;
+    return (
+      payment?.state === 'pending' &&
+      !!system &&
+      system.processing_mode !== 'ON_DELIVERY' &&
+      !['wallet', 'wompi'].includes(system.type ?? '')
+    );
+  },
+}));
+
+const REGISTERED = new Date('2026-12-01T10:00:00.000Z');
+const at = (minutes: number) => new Date(REGISTERED.getTime() + minutes * 60_000);
+
+const settingsRow = (overrides: Record<string, unknown> = {}) => ({
+  enabled: true,
+  notices_email_enabled: true,
+  ai_enabled: false,
+  mode: 'indicator',
+  window_before_minutes: 10,
+  window_after_minutes: 4320,
+  pos_window_minutes: 15,
+  amount_tolerance_abs: '0',
+  amount_tolerance_pct: '0',
+  auto_threshold: 80,
+  auto_max_amount: '2000000',
+  mailbox_local_part: null,
+  mailbox_domain: null,
+  authorized_forwarder_email: null,
+  last_notice_at: null,
+  destination_accounts: [{ bank_account_id: 5 }],
+  ...overrides,
+});
+
+const orderPaymentRow = (id: number, overrides: Record<string, unknown> = {}) => ({
+  id,
+  order_id: 900 + id,
+  amount: '100000',
+  state: 'pending',
+  created_at: REGISTERED,
+  bank_account_id: null,
+  receipt_uploaded_at: null,
+  orders: { id: 900 + id, state: 'pending_payment', channel: 'ecommerce', users: { first_name: 'Juan', last_name: 'Pérez' } },
+  store_payment_method: { system_payment_method: { type: 'bank_transfer', processing_mode: 'DIRECT' } },
+  ...overrides,
+});
+
+const noticeRow = (id: number, overrides: Record<string, unknown> = {}) => ({
+  id,
+  status: 'unassigned',
+  amount: '100000',
+  occurred_at: at(3),
+  destination_account_last4: '1234',
+  payer_name: 'JUAN PEREZ',
+  reference: null,
+  ...overrides,
+});
+
+function build() {
+  const prisma: any = {
+    payment_assistant_settings: { findFirst: jest.fn().mockResolvedValue(settingsRow()) },
+    bank_accounts: { findMany: jest.fn().mockResolvedValue([{ id: 5, account_number: '123-456-781234' }]) },
+    bank_payment_notices: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn() },
+    payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+    payment_requests: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+    payment_validation_records: { findMany: jest.fn().mockResolvedValue([]) },
+  };
+  return { prisma, service: new PaymentMatchingService(prisma) };
+}
+
+beforeEach(() => {
+  mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7 });
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe('helpers', () => {
+  it('lastDigits toma los últimos 4 dígitos del número completo', () => {
+    expect(lastDigits('123-456-781234')).toBe('1234');
+    expect(lastDigits('12')).toBeNull();
+    expect(lastDigits(null)).toBeNull();
+  });
+
+  it('isPendingByRecord (D3): sin fila/pending sí; validated no; rejected solo con re-subida posterior', () => {
+    const rejectedAt = new Date('2026-12-01T12:00:00Z');
+    expect(isPendingByRecord(null, null)).toBe(true);
+    expect(isPendingByRecord({ status: 'pending', rejected_at: null }, null)).toBe(true);
+    expect(isPendingByRecord({ status: 'validated', rejected_at: null }, new Date())).toBe(false);
+    expect(isPendingByRecord({ status: 'rejected', rejected_at: rejectedAt }, null)).toBe(false);
+    expect(isPendingByRecord({ status: 'rejected', rejected_at: rejectedAt }, new Date('2026-12-01T11:00:00Z'))).toBe(false);
+    expect(isPendingByRecord({ status: 'rejected', rejected_at: rejectedAt }, new Date('2026-12-01T13:00:00Z'))).toBe(true);
+  });
+});
+
+describe('PaymentMatchingService.getSettings', () => {
+  it('sin fila devuelve los valores por defecto (asistente apagado)', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(null);
+    const settings = await service.getSettings();
+    expect(settings).toMatchObject({
+      exists: false,
+      enabled: false,
+      window_before_minutes: 10,
+      window_after_minutes: 4320,
+      pos_window_minutes: 15,
+      amount_tolerance_abs: 0,
+      destination_bank_account_ids: [],
+    });
+  });
+
+  it('con fila convierte decimales y trae las cuentas de destino', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(
+      settingsRow({ amount_tolerance_abs: '50.00', amount_tolerance_pct: '0.25', destination_accounts: [{ bank_account_id: 5 }, { bank_account_id: 6 }] }),
+    );
+    const settings = await service.getSettings();
+    expect(settings).toMatchObject({
+      exists: true,
+      enabled: true,
+      amount_tolerance_abs: 50,
+      amount_tolerance_pct: 0.25,
+      destination_bank_account_ids: [5, 6],
+    });
+  });
+});
+
+describe('PaymentMatchingService.candidatesForPayment', () => {
+  const arrange = (prisma: any, payments = [orderPaymentRow(10)], notices: any[] = [noticeRow(1)]) => {
+    prisma.payments.findFirst.mockResolvedValue(payments[0]);
+    prisma.payments.findMany.mockResolvedValue(payments);
+    prisma.bank_payment_notices.findMany.mockResolvedValue(notices);
+  };
+
+  it('asistente apagado: sin candidatos y sin consultar avisos (S10)', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(settingsRow({ enabled: false }));
+    arrange(prisma);
+
+    await expect(service.candidatesForPayment('order_payment:10')).resolves.toEqual({
+      assistant_enabled: false,
+      candidates: [],
+    });
+    expect(prisma.bank_payment_notices.findMany).not.toHaveBeenCalled();
+  });
+
+  it('sin fila de configuración también es apagado', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(null);
+    arrange(prisma);
+    await expect(service.candidatesForPayment('order_payment:10')).resolves.toEqual({
+      assistant_enabled: false,
+      candidates: [],
+    });
+  });
+
+  it('sin cuentas de destino configuradas no hay cruce (ticket 20)', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(settingsRow({ destination_accounts: [] }));
+    arrange(prisma);
+    await expect(service.candidatesForPayment('order_payment:10')).resolves.toEqual({
+      assistant_enabled: true,
+      candidates: [],
+    });
+    expect(prisma.bank_payment_notices.findMany).not.toHaveBeenCalled();
+  });
+
+  it('filtro duro: estado, plantilla, valor, sin uso y cuenta destino (últimos 4)', async () => {
+    const { prisma, service } = build();
+    arrange(prisma);
+    await service.candidatesForPayment('order_payment:10');
+
+    const args = prisma.bank_payment_notices.findMany.mock.calls[0][0];
+    expect(args.where).toMatchObject({
+      status: { in: ['unassigned', 'untrusted'] },
+      parse_status: 'template',
+      amount: { not: null },
+      use: { is: null },
+      destination_account_last4: { in: ['1234'] },
+    });
+    expect(args.where.occurred_at.gte).toEqual(at(-10));
+    expect(args.where.occurred_at.lte).toEqual(at(4320));
+  });
+
+  it('candidato único, confiable, valor exacto y nombre: verified', async () => {
+    const { prisma, service } = build();
+    arrange(prisma);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({
+      notice_id: 1,
+      payment_ref: 'order_payment:10',
+      score: 90,
+      band: 'verified',
+      ambiguous: false,
+      trusted: true,
+      trust_label: null,
+    });
+  });
+
+  it('pago que declara su cuenta: solo cruza avisos que llegaron a ESA cuenta (no a otra configurada)', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(
+      settingsRow({ destination_accounts: [{ bank_account_id: 5 }, { bank_account_id: 6 }] }),
+    );
+    prisma.bank_accounts.findMany.mockResolvedValue([
+      { id: 5, account_number: '123-456-781234' },
+      { id: 6, account_number: '999-000-005678' },
+    ]);
+    arrange(
+      prisma,
+      [orderPaymentRow(10, { bank_account_id: 5 })],
+      [noticeRow(1, { destination_account_last4: '5678' }), noticeRow(2, { destination_account_last4: '1234' })],
+    );
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates.map((c) => c.notice_id)).toEqual([2]);
+    expect(candidates[0].ambiguous).toBe(false);
+  });
+
+  it('pago declarado a una cuenta que no está configurada: sin candidatos', async () => {
+    const { prisma, service } = build();
+    arrange(prisma, [orderPaymentRow(10, { bank_account_id: 77 })]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates).toEqual([]);
+  });
+
+  it('aviso no confiable: se ofrece pero nunca verified', async () => {
+    const { prisma, service } = build();
+    arrange(prisma, [orderPaymentRow(10)], [noticeRow(1, { status: 'untrusted' })]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0]).toMatchObject({
+      trusted: false,
+      band: 'review',
+      trust_label: 'No confiable: verifica en tu banco antes de validar',
+    });
+  });
+
+  it('dos pagos pendientes con el mismo valor en la ventana: ambiguo, nunca verified', async () => {
+    const { prisma, service } = build();
+    arrange(prisma, [orderPaymentRow(10), orderPaymentRow(11)], [noticeRow(1)]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0].ambiguous).toBe(true);
+    expect(candidates[0].band).not.toBe('verified');
+    expect(candidates[0].explanation).toContain('otro pago con el mismo valor en la ventana');
+  });
+
+  it('dos avisos para el mismo pago: ambos ambiguos y ordenados por puntaje desc (ticket 33)', async () => {
+    const { prisma, service } = build();
+    arrange(prisma, [orderPaymentRow(10)], [
+      noticeRow(1, { occurred_at: at(500), payer_name: 'OTRA PERSONA' }),
+      noticeRow(2, { occurred_at: at(3) }),
+    ]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates.map((c) => c.notice_id)).toEqual([2, 1]);
+    expect(candidates.every((c) => c.ambiguous && c.band !== 'verified')).toBe(true);
+    expect(candidates[0].score).toBeGreaterThan(candidates[1].score);
+  });
+
+  it('descarta avisos fuera de ventana o con otro valor (filtro duro)', async () => {
+    const { prisma, service } = build();
+    arrange(prisma, [orderPaymentRow(10)], [
+      noticeRow(1, { occurred_at: at(-11) }),
+      noticeRow(2, { occurred_at: at(4321) }),
+      noticeRow(3, { amount: '99999' }),
+      noticeRow(4, { amount: null }),
+    ]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates).toEqual([]);
+  });
+
+  it('canal POS usa ±15 minutos', async () => {
+    const { prisma, service } = build();
+    const pos = orderPaymentRow(10, {
+      orders: { id: 910, state: 'pending_payment', channel: 'pos', users: null },
+    });
+    arrange(prisma, [pos], [noticeRow(1, { occurred_at: at(14) }), noticeRow(2, { occurred_at: at(16) })]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates.map((c) => c.notice_id)).toEqual([1]);
+    const range = prisma.bank_payment_notices.findMany.mock.calls[0][0].where.occurred_at;
+    expect(range.gte).toEqual(at(-15));
+    expect(range.lte).toEqual(at(15));
+  });
+
+  it('anticipo: usa la referencia del comprobante y la fecha de envío', async () => {
+    const { prisma, service } = build();
+    prisma.payment_requests.findFirst.mockResolvedValue({
+      id: 7,
+      amount: '100000',
+      status: 'awaiting_confirmation',
+      transfer_reference: 'AB-123',
+      transfer_submitted_at: REGISTERED,
+      created_at: new Date('2026-11-30T00:00:00Z'),
+    });
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1, { reference: 'AB123', payer_name: null })]);
+    const { candidates } = await service.candidatesForPayment('payment_request:7');
+    expect(candidates[0].explanation).toContain('referencia coincide');
+  });
+
+  it('pago inexistente: 404 PAYVAL_PAYMENT_NOT_FOUND', async () => {
+    const { prisma, service } = build();
+    prisma.payments.findFirst.mockResolvedValue(null);
+    await expect(service.candidatesForPayment('order_payment:10')).rejects.toMatchObject({
+      errorCode: 'PAYVAL_PAYMENT_NOT_FOUND',
+    });
+  });
+
+  it('referencia de origen no validable: 400 PAYVAL_INVALID_REF', async () => {
+    const { service } = build();
+    await expect(service.candidatesForPayment('layaway_payment:1')).rejects.toMatchObject({
+      errorCode: 'PAYVAL_INVALID_REF',
+    });
+  });
+});
+
+describe('PaymentMatchingService.loadPendingPayments', () => {
+  it('excluye rechazados sin comprobante nuevo e incluye los re-subidos', async () => {
+    const { prisma, service } = build();
+    prisma.payments.findMany.mockResolvedValue([
+      orderPaymentRow(10),
+      orderPaymentRow(11, { receipt_uploaded_at: new Date('2026-12-01T13:00:00Z') }),
+      orderPaymentRow(12),
+    ]);
+    prisma.payment_validation_records.findMany.mockResolvedValue([
+      { source_type: 'order_payment', source_id: 10, status: 'rejected', rejected_at: new Date('2026-12-01T12:00:00Z') },
+      { source_type: 'order_payment', source_id: 11, status: 'rejected', rejected_at: new Date('2026-12-01T12:00:00Z') },
+      { source_type: 'order_payment', source_id: 12, status: 'validated', rejected_at: null },
+    ]);
+    const pending = await service.loadPendingPayments();
+    expect(pending.map((p) => p.ref)).toEqual(['order_payment:11']);
+  });
+
+  it('ignora pagos de pasarela/billetera y órdenes que no están en pending_payment', async () => {
+    const { prisma, service } = build();
+    prisma.payments.findMany.mockResolvedValue([
+      orderPaymentRow(10, { store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'DIRECT' } } }),
+      orderPaymentRow(11, { orders: { id: 911, state: 'processing', channel: 'pos', users: null } }),
+      orderPaymentRow(12),
+    ]);
+    const pending = await service.loadPendingPayments();
+    expect(pending.map((p) => p.ref)).toEqual(['order_payment:12']);
+  });
+});
+
+describe('PaymentMatchingService.candidatesForNotice', () => {
+  it('aviso inexistente: 404 PAYVAL_NOTICE_NOT_FOUND', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findFirst.mockResolvedValue(null);
+    await expect(service.candidatesForNotice(1)).rejects.toMatchObject({ errorCode: 'PAYVAL_NOTICE_NOT_FOUND' });
+  });
+
+  it('puntúa los pagos pendientes contra el aviso', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...noticeRow(1), use: null });
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10), orderPaymentRow(11, { amount: '55000' })]);
+    const { assistant_enabled, candidates } = await service.candidatesForNotice(1);
+    expect(assistant_enabled).toBe(true);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({ notice_id: 1, payment_ref: 'order_payment:10', band: 'verified' });
+  });
+
+  it('dos pagos pendientes iguales: ambos ambiguos', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...noticeRow(1), use: null });
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10), orderPaymentRow(11)]);
+    const { candidates } = await service.candidatesForNotice(1);
+    expect(candidates).toHaveLength(2);
+    expect(candidates.every((c) => c.ambiguous && c.band !== 'verified')).toBe(true);
+  });
+
+  it('aviso ya usado, descartado o de cuenta no configurada: sin candidatos', async () => {
+    const { prisma, service } = build();
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10)]);
+    for (const notice of [
+      { ...noticeRow(1), use: { id: 9 } },
+      { ...noticeRow(1, { status: 'discarded' }), use: null },
+      { ...noticeRow(1, { status: 'assigned' }), use: null },
+      { ...noticeRow(1, { destination_account_last4: '9999' }), use: null },
+    ]) {
+      prisma.bank_payment_notices.findFirst.mockResolvedValue(notice);
+      await expect(service.candidatesForNotice(1)).resolves.toEqual({ assistant_enabled: true, candidates: [] });
+    }
+  });
+
+  it('asistente apagado: sin candidatos', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(null);
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...noticeRow(1), use: null });
+    await expect(service.candidatesForNotice(1)).resolves.toEqual({ assistant_enabled: false, candidates: [] });
+  });
+});
+
+describe('PaymentMatchingService.summarize', () => {
+  const matchable = (id: number, registered = REGISTERED, amount = 100000) => ({
+    ref: `order_payment:${id}`,
+    source_type: 'order_payment' as const,
+    source_id: id,
+    amount,
+    registered_at: registered,
+    channel: 'ecommerce',
+    customer_name: 'Juan Pérez',
+    bank_account_id: null,
+  });
+
+  it('una sola consulta de avisos para toda la página y mejor candidato por pago', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findMany.mockResolvedValue([
+      noticeRow(1),
+      noticeRow(2, { amount: '250000', occurred_at: at(60 * 24 * 2) }),
+    ]);
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10), orderPaymentRow(20, { amount: '250000', created_at: at(60 * 24 * 2) })]);
+
+    const result = await service.summarize([
+      matchable(10),
+      matchable(20, at(60 * 24 * 2), 250000),
+      matchable(30, at(60 * 24 * 5), 777),
+    ]);
+
+    expect(prisma.bank_payment_notices.findMany).toHaveBeenCalledTimes(1);
+    const range = prisma.bank_payment_notices.findMany.mock.calls[0][0].where.occurred_at;
+    expect(range.gte).toEqual(at(-10));
+    expect(range.lte).toEqual(at(60 * 24 * 5 + 4320));
+    expect(result.get('order_payment:10')).toMatchObject({ notice_id: 1, band: 'verified' });
+    expect(result.get('order_payment:20')).toMatchObject({ notice_id: 2 });
+    expect(result.get('order_payment:30')).toBeNull();
+  });
+
+  it('asistente apagado: todo null y sin consultar avisos', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(null);
+    const result = await service.summarize([matchable(10)]);
+    expect(result.get('order_payment:10')).toBeNull();
+    expect(prisma.bank_payment_notices.findMany).not.toHaveBeenCalled();
+  });
+
+  it('dos pagos con el mismo valor: el mejor candidato de cada uno es ambiguo', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10), orderPaymentRow(11)]);
+    const result = await service.summarize([matchable(10), matchable(11)]);
+    expect(result.get('order_payment:10')).toMatchObject({ ambiguous: true });
+    expect(result.get('order_payment:10')?.band).not.toBe('verified');
+    expect(result.get('order_payment:11')).toMatchObject({ ambiguous: true });
+  });
+
+  it('lista vacía: no consulta nada', async () => {
+    const { prisma, service } = build();
+    const result = await service.summarize([]);
+    expect(result.size).toBe(0);
+    expect(prisma.payment_assistant_settings.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('PaymentMatchingService.noticeFitsPayment (enlace manual)', () => {
+  const payment = (overrides: Record<string, unknown> = {}) => ({
+    ref: 'order_payment:10', amount: 100000, registered_at: REGISTERED, channel: 'ecommerce',
+    customer_name: null, bank_account_id: null, receipt_reference: null, ...overrides,
+  }) as any;
+
+  it('valor dentro de la tolerancia y sin cuenta declarada: calza', async () => {
+    const { service } = build();
+    await expect(service.noticeFitsPayment(payment(), { amount: '100000', destination_account_last4: '9999' })).resolves.toBe(true);
+  });
+
+  it('otro valor: no calza', async () => {
+    const { service } = build();
+    await expect(service.noticeFitsPayment(payment(), { amount: '10000', destination_account_last4: null })).resolves.toBe(false);
+  });
+
+  it('cuenta declarada: los últimos dígitos del aviso deben ser los de esa cuenta', async () => {
+    const { prisma, service } = build();
+    prisma.bank_accounts.findFirst = jest.fn().mockResolvedValue({ account_number: '123-456-781234' });
+    await expect(service.noticeFitsPayment(payment({ bank_account_id: 5 }), { amount: '100000', destination_account_last4: '1234' })).resolves.toBe(true);
+    await expect(service.noticeFitsPayment(payment({ bank_account_id: 5 }), { amount: '100000', destination_account_last4: '5678' })).resolves.toBe(false);
+  });
+
+  it('aviso sin valor: no calza', async () => {
+    const { service } = build();
+    await expect(service.noticeFitsPayment(payment(), { amount: null, destination_account_last4: null })).resolves.toBe(false);
+  });
+});
+
+describe('PaymentMatchingService.manualLinkWarnings (ronda 3, P2-1)', () => {
+  const payment = (overrides: Record<string, unknown> = {}) => ({
+    ref: 'order_payment:10', amount: 100000, registered_at: REGISTERED, channel: 'ecommerce',
+    customer_name: null, bank_account_id: null, receipt_reference: null, ...overrides,
+  }) as any;
+  const minutes = (m: number) => new Date(REGISTERED.getTime() + m * 60_000);
+  const setup = () => {
+    const { prisma, service } = build();
+    prisma.bank_accounts.findMany.mockResolvedValue([{ id: 5, account_number: '123-456-781234' }]);
+    return service;
+  };
+
+  it('dentro de la ventana y a una cuenta configurada: sin advertencias', async () => {
+    await expect(setup().manualLinkWarnings(payment(), { occurred_at: minutes(3), destination_account_last4: '1234' })).resolves.toEqual([]);
+  });
+
+  it('aviso de 5 semanas antes del pago: outside_window', async () => {
+    await expect(
+      setup().manualLinkWarnings(payment(), { occurred_at: minutes(-5 * 7 * 24 * 60), destination_account_last4: '1234' }),
+    ).resolves.toEqual(['outside_window']);
+  });
+
+  it('después de la ventana o sin fecha: outside_window', async () => {
+    const service = setup();
+    await expect(service.manualLinkWarnings(payment(), { occurred_at: minutes(73 * 60), destination_account_last4: '1234' })).resolves.toEqual(['outside_window']);
+    await expect(service.manualLinkWarnings(payment(), { occurred_at: null, destination_account_last4: '1234' })).resolves.toEqual(['outside_window']);
+  });
+
+  it('pago sin cuenta declarada y aviso a otra cuenta o sin cuenta: account_not_configured', async () => {
+    const service = setup();
+    await expect(service.manualLinkWarnings(payment(), { occurred_at: minutes(3), destination_account_last4: '9999' })).resolves.toEqual(['account_not_configured']);
+    await expect(service.manualLinkWarnings(payment(), { occurred_at: minutes(3), destination_account_last4: null })).resolves.toEqual(['account_not_configured']);
+  });
+
+  it('pago con cuenta declarada: la cuenta ya la exige noticeFitsPayment, aquí solo la ventana', async () => {
+    await expect(
+      setup().manualLinkWarnings(payment({ bank_account_id: 5 }), { occurred_at: minutes(3), destination_account_last4: '9999' }),
+    ).resolves.toEqual([]);
+  });
+});
+
+describe('isValidatableTransfer (D15)', () => {
+  const pay = (type: string, processing_mode = 'DIRECT', state = 'pending') => ({
+    state,
+    store_payment_method: { system_payment_method: { type, processing_mode } },
+  });
+
+  it('solo una transferencia pendiente de confirmación manual es validable desde Pagos', () => {
+    expect(isValidatableTransfer(pay('bank_transfer'))).toBe(true);
+  });
+
+  it('efectivo, tarjeta y voucher pendientes siguen por Registrar pago (con caja)', () => {
+    expect(isValidatableTransfer(pay('cash'))).toBe(false);
+    expect(isValidatableTransfer(pay('card'))).toBe(false);
+    expect(isValidatableTransfer(pay('voucher'))).toBe(false);
+  });
+
+  it('transferencia ya cobrada, contra entrega o sin método: no validable', () => {
+    expect(isValidatableTransfer(pay('bank_transfer', 'DIRECT', 'succeeded'))).toBe(false);
+    expect(isValidatableTransfer(pay('bank_transfer', 'ON_DELIVERY'))).toBe(false);
+    expect(isValidatableTransfer({ state: 'pending', store_payment_method: null })).toBe(false);
+  });
+});
+
