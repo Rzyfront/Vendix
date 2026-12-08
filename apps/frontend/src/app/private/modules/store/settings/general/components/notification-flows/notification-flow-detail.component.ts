@@ -346,7 +346,7 @@ export class NotificationFlowDetailComponent {
     return names;
   });
 
-  /** «Texto fijo» plus every data of the notice, for each variable of the template. */
+  /** Every data of the notice, for each variable of the template. */
   readonly variableOptions = computed<SelectorOption[]>(() =>
     this.flow().variables.map((v) => ({ value: v.token, label: v.label })),
   );
@@ -365,7 +365,19 @@ export class NotificationFlowDetailComponent {
         token,
         assigned: tokens.has(token),
         options: [
-          { value: '', label: slot.example ? `Texto fijo: «${slot.example}»` : 'Texto fijo' },
+          // A variable without data (Meta's example text) cannot be saved: it
+          // is only shown, disabled, while it is the current value.
+          ...(!token
+            ? [
+                {
+                  value: '',
+                  label: slot.example
+                    ? `Texto de ejemplo: «${slot.example}» (elige un dato del aviso)`
+                    : 'Sin dato (elige un dato del aviso)',
+                  disabled: true,
+                },
+              ]
+            : []),
           ...this.variableOptions(),
           // A binding to data this notice lacks stays visible so it can be replaced.
           ...(token && !tokens.has(token)

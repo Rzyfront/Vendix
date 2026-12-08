@@ -251,6 +251,29 @@ describe('NotificationFlowDetailComponent', () => {
     fixture.detectChanges();
     expect(button(fixture, 'Guardar variables').disabled()).toBeFalse();
   });
+
+  it('r11 H11: the example text is never offered as a choice; it only shows, disabled, while it is the value', () => {
+    const flow = customerFlow({
+      whatsapp_template: { template_id: 1, enabled: true },
+      whatsapp_variables: [
+        { key: 'body.0', example: 'María', token: 'customer.first_name', assigned: true },
+        { key: 'body.1', example: 'ORD-1', token: '', assigned: false },
+      ],
+    });
+    const fixture = render(flow, {
+      whatsappConnected: true,
+      whatsappTemplates: [waTemplate({ id: 1, status: 'APPROVED' })],
+    });
+    const [assigned, empty] = fixture.componentInstance.whatsappVariables();
+    expect(assigned.options.some((option) => option.value === '')).toBeFalse();
+    expect(empty.options[0]).toEqual({
+      value: '',
+      label: 'Texto de ejemplo: «ORD-1» (elige un dato del aviso)',
+      disabled: true,
+    });
+    expect(empty.options.slice(1).every((option) => option.value !== '')).toBeTrue();
+  });
+
   it('an order message without default email does not offer one', () => {
     const order = customerFlow({ key: 'order_created', default_email: false });
     const fixture = render(order, { whatsappConnected: true });
