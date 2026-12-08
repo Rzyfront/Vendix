@@ -69,7 +69,7 @@
                 <app-icon name="user" [size]="20" />
               </div>
               <div class="min-w-0 flex-1">
-                <div class="font-bold text-base text-text-primary truncate" [attr.title]="customerName()">{{ customerName() }}</div>
+                <div class="font-bold text-base text-text-primary break-words" [attr.title]="customerName()">{{ customerName() }}</div>
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary mt-0.5">
                   @if (customerPhone(); as phone) {
                     <span class="flex items-center gap-1 font-mono tabular-nums"><app-icon name="phone" [size]="12" class="shrink-0" /> {{ phone }}</span>
@@ -79,7 +79,7 @@
                   }
                   <span class="flex items-center gap-1 min-w-0 max-w-full" [attr.title]="current.allocation?.provider_name || 'Especialista asignado'">
                     <app-icon name="user-check" [size]="12" class="shrink-0" />
-                    <span class="truncate">{{ current.allocation?.provider_name || 'Especialista asignado' }}</span>
+                    <span class="min-w-0 break-words">{{ current.allocation?.provider_name || 'Especialista asignado' }}</span>
                   </span>
                 </div>
               </div>
@@ -133,7 +133,7 @@
                   <li class="flex items-center justify-between gap-3 text-xs">
                     <span class="flex items-center gap-1.5 min-w-0 text-text-primary">
                       <app-icon name="credit-card" [size]="12" class="text-text-secondary shrink-0" />
-                      <span class="truncate" [attr.title]="line.bankAccount ? line.method + ' · ' + line.bankAccount : line.method">{{ line.method }}@if (line.bankAccount) { · {{ line.bankAccount }} }</span>
+                      <span class="min-w-0 break-words" [attr.title]="line.bankAccount ? line.method + ' · ' + line.bankAccount : line.method">{{ line.method }}@if (line.bankAccount) { · {{ line.bankAccount }} }</span>
                       @if (line.inFlight) {
                         <app-tooltip class="shrink-0" content="El pago aún no se confirma" size="sm" position="top" color="default">
                           <span tabindex="0"><app-badge variant="warning" size="xs">En proceso</app-badge></span>
@@ -201,7 +201,7 @@
               <dl class="grid grid-cols-2 gap-x-4 gap-y-2.5">
                 @for (answer of intakeAnswers(); track answer.field_id) {
                   <div class="min-w-0">
-                    <dt class="text-xs text-text-secondary truncate" [attr.title]="answer.label">{{ answer.label }}</dt>
+                    <dt class="text-xs text-text-secondary break-words" [attr.title]="answer.label">{{ answer.label }}</dt>
                     <dd class="text-sm font-medium text-text-primary break-words">{{ formatIntakeAnswer(answer.field_type, answer.value) }}</dd>
                   </div>
                 }
@@ -238,7 +238,7 @@
                 </div>
                 <div class="min-w-0">
                   <h4 class="font-bold text-sm text-text-primary truncate">Cuenta de la estación</h4>
-                  <p class="text-xs text-text-secondary font-mono tabular-nums truncate">Orden #{{ order()?.order_number || ('SVC-' + current.id) }}</p>
+                  <p class="text-xs text-text-secondary font-mono tabular-nums break-all">Orden #{{ order()?.order_number || ('SVC-' + current.id) }}</p>
                 </div>
               </div>
               @if (!isClosed() && !accountLocked()) {
@@ -430,7 +430,7 @@
                     </div>
                   }
                   <div class="flex-1 min-w-0 w-full space-y-2">
-                    <div class="p-2 rounded-xl bg-background border border-border text-xs font-mono text-text-primary truncate select-all" [attr.title]="url">{{ url }}</div>
+                    <div class="p-2 rounded-xl bg-background border border-border text-xs font-mono text-text-primary break-all select-all" [attr.title]="url">{{ url }}</div>
                     <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2">
                       <app-button class="w-full sm:w-auto [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" variant="outline" size="sm" (clicked)="copyAccessUrl()">
                         <app-icon name="copy" [size]="14" slot="icon" /> Copiar enlace

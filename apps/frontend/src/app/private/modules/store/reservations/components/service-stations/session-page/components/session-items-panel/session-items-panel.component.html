@@ -2,14 +2,19 @@
   <!-- QUI-1192 S1.5: one-glance service state of the account. -->
   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2" data-testid="session-items-summary">
     <div class="flex flex-wrap items-center gap-1.5 text-xs">
-      <app-badge variant="warning" size="sm" data-testid="summary-to-deliver">
-        <span class="inline-flex items-center gap-1"><app-icon name="clock" [size]="12" /> Por entregar {{ summary().toDeliver }}</span>
-      </app-badge>
+      @if (kitchenEnabled() && summary().toFire > 0) {
+        <app-badge variant="neutral" size="sm" data-testid="summary-to-fire">
+          <span class="inline-flex items-center gap-1"><app-icon name="flame" [size]="12" /> Sin enviar {{ summary().toFire }}</span>
+        </app-badge>
+      }
       @if (kitchenEnabled()) {
         <app-badge variant="info" size="sm" data-testid="summary-in-kitchen">
           <span class="inline-flex items-center gap-1"><app-icon name="chef-hat" [size]="12" /> En cocina {{ summary().inKitchen }}</span>
         </app-badge>
       }
+      <app-badge variant="warning" size="sm" data-testid="summary-to-deliver">
+        <span class="inline-flex items-center gap-1"><app-icon name="clock" [size]="12" /> Por entregar {{ summary().toDeliver }}</span>
+      </app-badge>
       <app-badge variant="success" size="sm" data-testid="summary-delivered">
         <span class="inline-flex items-center gap-1"><app-icon name="check" [size]="12" /> Entregados {{ summary().delivered }}</span>
       </app-badge>
@@ -48,7 +53,7 @@
           <div class="min-w-0 flex-1 space-y-1">
             <div class="flex items-start justify-between gap-3">
               <div class="text-sm font-semibold text-text-primary break-words min-w-0" [attr.title]="item.product_name">{{ item.product_name }}</div>
-              <span class="sm:hidden text-sm font-mono font-bold tabular-nums text-text-primary text-right shrink-0">{{ lineTotalWithTax(item) | currency }}</span>
+              <span class="sm:hidden text-sm font-mono font-bold tabular-nums text-right shrink-0" [class.text-text-primary]="!isCancelled(item)" [class.line-through]="isCancelled(item)" [class.text-text-secondary]="isCancelled(item)">{{ lineTotalWithTax(item) | currency }}</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 text-xs text-text-secondary">
               <span class="font-mono tabular-nums">{{ Number(item.quantity) }} × {{ unitPrice(item) | currency }}</span>
@@ -59,7 +64,7 @@
                 <app-tooltip class="min-w-0 max-w-full" [content]="itemNote" size="sm" position="top" color="default">
                   <span tabindex="0" class="max-w-40 px-2 py-0.5 rounded-full text-xs font-medium bg-background border border-border text-text-primary flex items-center gap-1" data-testid="item-note">
                     <app-icon name="message-square" [size]="12" class="shrink-0" />
-                    <span class="truncate">{{ itemNote }}</span>
+                    <span class="min-w-0 break-words">{{ itemNote }}</span>
                   </span>
                 </app-tooltip>
               }
@@ -67,7 +72,12 @@
             @if (!item.service_line_kind) {
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-secondary" data-testid="item-service-state">
                 <app-badge [variant]="phaseVariant(item)" size="xs" [attr.data-phase]="phase(item)">{{ phaseLabel(item) }}</app-badge>
-                @if (deliveredLabel(item); as delivered) {
+                @if (isCancelled(item)) {
+                  <span class="flex items-center gap-1 min-w-0" data-testid="item-not-charged">
+                    <app-icon name="ban" [size]="12" class="shrink-0" />
+                    <span class="min-w-0 break-words">No se cobra@if (item.cancellation_reason) { · {{ item.cancellation_reason }} }</span>
+                  </span>
+                } @else if (deliveredLabel(item); as delivered) {
                   <span class="flex items-center gap-1 min-w-0" data-testid="item-delivered-by">
                     <app-icon name="user-check" [size]="12" class="shrink-0" />
                     <span class="min-w-0 break-words tabular-nums">{{ delivered }}</span>
@@ -120,7 +130,7 @@
               </app-tooltip>
             }
           }
-          <span class="hidden sm:block w-28 text-sm font-mono font-bold tabular-nums text-text-primary text-right shrink-0">{{ lineTotalWithTax(item) | currency }}</span>
+          <span class="hidden sm:block w-28 text-sm font-mono font-bold tabular-nums text-right shrink-0" [class.text-text-primary]="!isCancelled(item)" [class.line-through]="isCancelled(item)" [class.text-text-secondary]="isCancelled(item)">{{ lineTotalWithTax(item) | currency }}</span>
           @if (editable()) {
             @if (removeBlockedReason(item); as reason) {
               <app-tooltip class="shrink-0" [content]="reason" size="sm" position="top" color="default">

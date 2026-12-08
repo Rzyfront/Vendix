@@ -132,7 +132,7 @@
         <div class="flex items-start justify-between gap-2 pb-3 border-b border-border">
           <div class="min-w-0 flex-1">
             <span class="block font-bold text-sm text-text-primary break-words line-clamp-2" [attr.title]="station.name">{{ station.name }}</span>
-            <span class="block text-xs text-text-secondary truncate" [attr.title]="stationTypeSubtitle(station)">{{ stationTypeSubtitle(station) }}</span>
+            <span class="block text-xs text-text-secondary break-words" [attr.title]="stationTypeSubtitle(station)">{{ stationTypeSubtitle(station) }}</span>
           </div>
           <div class="flex items-center gap-1 shrink-0">
             <app-badge [variant]="variant" size="xs">
@@ -184,8 +184,8 @@
                       <app-icon [name]="group.icon" [size]="18" />
                     </div>
                     <div class="min-w-0">
-                      <h2 class="text-sm font-bold text-text-primary leading-tight truncate" [attr.title]="group.label">{{ group.label }}</h2>
-                      <p class="text-xs text-text-secondary truncate" [attr.title]="group.description">{{ group.description }}</p>
+                      <h2 class="text-sm font-bold text-text-primary leading-tight break-words" [attr.title]="group.label">{{ group.label }}</h2>
+                      <p class="text-xs text-text-secondary break-words" [attr.title]="group.description">{{ group.description }}</p>
                     </div>
                   </div>
                   <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0 tabular-nums">
@@ -228,21 +228,21 @@
                                         {{ plate }}
                                       </span>
                                       @if (getVehicleName(session); as veh) {
-                                        <span class="font-semibold text-sm text-text-primary truncate" [attr.title]="veh">
+                                        <span class="font-semibold text-sm text-text-primary break-words" [attr.title]="veh">
                                           {{ veh }}
                                         </span>
                                       }
                                     </div>
                                     <div class="flex items-center gap-1 text-xs text-text-secondary mt-0.5 min-w-0">
                                       <app-icon name="user" [size]="12" class="shrink-0" />
-                                      <span class="truncate" [attr.title]="getCustomerName(session)">{{ getCustomerName(session) }}</span>
+                                      <span class="min-w-0 break-words" [attr.title]="getCustomerName(session)">{{ getCustomerName(session) }}</span>
                                     </div>
                                   } @else {
-                                    <div class="font-semibold text-sm text-text-primary truncate" [attr.title]="getCustomerName(session)">
+                                    <div class="font-semibold text-sm text-text-primary break-words" [attr.title]="getCustomerName(session)">
                                       {{ getCustomerName(session) }}
                                     </div>
                                     @if (getCustomerDoc(session); as doc) {
-                                      <div class="text-xs text-text-secondary font-mono tabular-nums truncate">
+                                      <div class="text-xs text-text-secondary font-mono tabular-nums break-words">
                                         Doc: {{ doc }}
                                       </div>
                                     }
@@ -280,11 +280,11 @@
                               <dl class="space-y-1.5 text-xs">
                                 <div class="flex items-baseline justify-between gap-3">
                                   <dt class="text-text-secondary shrink-0">Servicio</dt>
-                                  <dd class="min-w-0 font-semibold text-text-primary truncate text-right" [attr.title]="session.product_name">{{ session.product_name }}</dd>
+                                  <dd class="min-w-0 font-semibold text-text-primary break-words text-right" [attr.title]="session.product_name">{{ session.product_name }}</dd>
                                 </div>
                                 <div class="flex items-baseline justify-between gap-3">
                                   <dt class="text-text-secondary shrink-0">Especialista</dt>
-                                  <dd class="min-w-0 font-semibold text-text-primary truncate text-right" [attr.title]="session.allocation?.provider_name || 'Asignado'">
+                                  <dd class="min-w-0 font-semibold text-text-primary break-words text-right" [attr.title]="session.allocation?.provider_name || 'Asignado'">
                                     {{ session.allocation?.provider_name || 'Asignado' }}
                                   </dd>
                                 </div>
@@ -321,7 +321,7 @@
                                   <app-icon name="pause" [size]="16" />
                                 </span>
                                 <div class="min-w-0 flex-1">
-                                  <div class="font-semibold text-sm text-text-primary truncate" [attr.title]="session.subject?.label || 'Vehículo en bahía'">
+                                  <div class="font-semibold text-sm text-text-primary break-words" [attr.title]="session.subject?.label || 'Vehículo en bahía'">
                                     {{ session.subject?.label || 'Vehículo en bahía' }}
                                   </div>
                                   <div class="text-xs text-text-secondary">Atención en pausa</div>
@@ -440,7 +440,7 @@
           </span>
           <span class="min-w-0">
             <span class="block text-sm font-semibold text-[var(--color-text-primary)]">{{ t.label }}</span>
-            <span class="block text-xs text-[var(--color-text-secondary)] truncate">{{ t.keys.length }} campos para empezar</span>
+            <span class="block text-xs text-[var(--color-text-secondary)] break-words">{{ t.keys.length }} campos para empezar</span>
           </span>
         </button>
       }
@@ -1219,7 +1219,7 @@
                   <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] text-xs cursor-pointer hover:border-[var(--color-primary)] transition-all">
                     <input type="checkbox" [checked]="serviceIds().includes(svc.id)" (change)="toggleService(svc.id)" class="rounded text-[var(--color-primary)] focus:ring-[var(--color-primary)]" />
                     <div class="min-w-0">
-                      <div class="font-bold text-[var(--color-text-primary)] truncate">{{ svc.name }}</div>
+                      <div class="font-bold text-[var(--color-text-primary)] break-words">{{ svc.name }}</div>
                       <div class="text-[11px] text-[var(--color-text-secondary)]">{{ svc.service_duration_minutes ? svc.service_duration_minutes + ' min' : 'Duración estándar' }}</div>
                     </div>
                   </label>
@@ -1253,7 +1253,7 @@
                   <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] text-xs cursor-pointer hover:border-[var(--color-primary)] transition-all">
                     <input type="checkbox" [checked]="providerIds().includes(prov.id)" (change)="toggleProvider(prov.id)" class="rounded text-[var(--color-primary)] focus:ring-[var(--color-primary)]" />
                     <div class="min-w-0">
-                      <div class="font-bold text-[var(--color-text-primary)] truncate">{{ prov.display_name }}</div>
+                      <div class="font-bold text-[var(--color-text-primary)] break-words">{{ prov.display_name }}</div>
                       <div class="text-[11px] text-[var(--color-text-secondary)]">
                         @if (serviceIds().length > 0) {
                           {{ providerSupportsSelectedServices(prov) ? 'Compatible con servicios de la estación' : 'Personal autorizado' }}

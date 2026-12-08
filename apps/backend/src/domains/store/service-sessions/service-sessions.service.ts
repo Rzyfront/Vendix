@@ -1339,7 +1339,8 @@ export class ServiceSessionsService {
 
   /**
    * QUI-1192: cancelling or marking no-show voids the account, but a line already sent to the kitchen or handed
-   * to the customer is a fact (a live KDS ticket, stock already consumed). Same rule as removing a line: the
+   * to the customer is a fact (a KDS ticket, stock already consumed). Same predicate as removing a line (a line
+   * the kitchen cancelled is out of the account: `cancelled_at` excludes it). Same rule as removing a line: the
    * attention is charged and closed instead. Checked before any deposit move and again under the order lock.
    */
   private async assertNothingServedBeforeVoid(client: Prisma.TransactionClient | StorePrismaService, orderId: number | null | undefined) {
@@ -1352,7 +1353,7 @@ export class ServiceSessionsService {
         OR: [
           { delivered_at: { not: null } },
           { inventory_consumed_at_fire: true },
-          { kitchen_ticket_items: { some: { status: { not: 'cancelled' } } } },
+          { kitchen_ticket_items: { some: {} } },
         ],
       },
       select: { product_name: true, delivered_at: true },
@@ -2835,9 +2836,14 @@ export class ServiceSessionsService {
       }
       // QUI-1192: a line that already reached the kitchen or the customer is a fact; deleting it would orphan
       // its KDS ticket or erase a delivery. Same rule as the table (`canRemoveItem` blocks delivered lines).
+      // A line cancelled by the kitchen is already out of the totals and stays as the record of that cancellation.
+      if (item.cancelled_at) {
+        throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se canceló en cocina: no se cobra y queda como registro.`);
+      }
       if (item.delivered_at) {
         throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se entregó al cliente; no se puede quitar de la cuenta.`);
       }
+      // Any KDS row (even a cancelled one) keeps the line: deleting it would orphan the ticket history.
       if (item.inventory_consumed_at_fire || item.kitchen_ticket_items.length > 0) {
         throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} ya se envió a cocina; no se puede quitar de la cuenta.`);
       }

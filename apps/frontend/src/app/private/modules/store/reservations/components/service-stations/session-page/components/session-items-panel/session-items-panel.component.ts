@@ -63,6 +63,8 @@ export interface StationServiceLine {
   /** Rental / extension time of the station: not a product, never delivered. */
   service_line_kind?: string | null;
   cancelled_at?: string | null;
+  /** Why the kitchen cancelled the line (the backend already left it out of the totals). */
+  cancellation_reason?: string | null;
   delivered_at?: string | null;
   delivered_by_user?: { id: number; first_name?: string | null; last_name?: string | null } | null;
   skip_kds?: boolean | null;
@@ -157,8 +159,9 @@ export class SessionItemsPanelComponent {
     () => this.kitchenEnabled() && this.serviceLines().some((item) => this.needsKitchen(item)),
   );
 
-  /** One-glance counts (S1.5): pending delivery, in the kitchen, delivered. */
+  /** One-glance counts (S1.5): not sent to the kitchen, in the kitchen, pending delivery, delivered. */
   readonly summary = computed(() => {
+    let toFire = 0;
     let toDeliver = 0;
     let inKitchen = 0;
     let delivered = 0;
@@ -166,9 +169,10 @@ export class SessionItemsPanelComponent {
       const phase = this.phase(item);
       if (phase === 'delivered') delivered++;
       else if (phase === 'in_kitchen') inKitchen++;
-      else if (phase === 'to_deliver' || phase === 'to_fire') toDeliver++;
+      else if (phase === 'to_fire') toFire++;
+      else if (phase === 'to_deliver') toDeliver++;
     }
-    return { toDeliver, inKitchen, delivered };
+    return { toFire, toDeliver, inKitchen, delivered };
   });
 
   /** Kitchen dishes not sent yet: «Enviar N a cocina» sends them together. */
@@ -241,8 +245,14 @@ export class SessionItemsPanelComponent {
     return item.delivered_at != null || this.kitchenStatus(item) === 'delivered';
   }
 
+  /** Sent to the kitchen (any KDS row): same predicate as the backend remove guard. */
   isFired(item: StationServiceLine): boolean {
     return !!item.inventory_consumed_at_fire || this.kitchenStatus(item) != null;
+  }
+
+  /** Cancelled by the kitchen: shown like the table (not charged, no actions). */
+  isCancelled(item: StationServiceLine): boolean {
+    return item.cancelled_at != null;
   }
 
   phase(item: StationServiceLine): LineServicePhase {
@@ -288,6 +298,7 @@ export class SessionItemsPanelComponent {
 
   /** Why the trash button is disabled (D2), or null when the line can be removed. */
   removeBlockedReason(item: StationServiceLine): string | null {
+    if (this.isCancelled(item)) return 'Se canceló en cocina: no se cobra y queda como registro.';
     if (this.isDelivered(item)) return 'Ya se entregó al cliente; no se puede quitar de la cuenta.';
     if (this.isFired(item)) return 'Ya se envió a cocina; no se puede quitar de la cuenta.';
     return null;

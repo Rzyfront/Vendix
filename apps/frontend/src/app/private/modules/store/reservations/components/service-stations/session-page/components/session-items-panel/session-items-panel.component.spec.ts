@@ -184,7 +184,7 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(removed).toEqual([9]);
   });
 
-  it('S1.5: el resumen cuenta por entregar, en cocina y entregados; el tiempo de estación no cuenta', () => {
+  it('S1.5: el resumen separa sin enviar, en cocina, por entregar y entregados; el tiempo de estación no cuenta', () => {
     const el = render([
       line({ id: 1 }),
       dish({ id: 2 }),
@@ -192,11 +192,33 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
       line({ id: 4, delivered_at: '2026-12-08T15:00:00Z' }),
       line({ id: 5, product_name: 'Alquiler', service_line_kind: 'rental' }),
     ]);
-    expect(q(el, 'summary-to-deliver')?.textContent).toContain('Por entregar 2');
+    expect(q(el, 'summary-to-fire')?.textContent).toContain('Sin enviar 1');
+    expect(q(el, 'summary-to-deliver')?.textContent).toContain('Por entregar 1');
     expect(q(el, 'summary-in-kitchen')?.textContent).toContain('En cocina 1');
     expect(q(el, 'summary-delivered')?.textContent).toContain('Entregados 1');
     expect(q(el, 'session-item-5')?.querySelector('[data-testid="item-service-state"]')).toBeNull();
     expect(q(el, 'deliver-5')).toBeNull();
+  });
+
+  it('sin platos por enviar no aparece el contador «Sin enviar»', () => {
+    const el = render([line({ id: 1 })]);
+    expect(q(el, 'summary-to-fire')).toBeNull();
+  });
+
+  it('una línea cancelada en cocina se ve como en la mesa: no se cobra, monto tachado y sin acciones', () => {
+    const el = render([
+      dish({ id: 9, cancelled_at: '2026-12-08T15:00:00Z', cancellation_reason: 'Sin insumos', kitchen_ticket_items: [kdsRow('cancelled')] }),
+    ]);
+    const row = q(el, 'session-item-9') as HTMLElement;
+    expect(row.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('cancelled');
+    expect(q(el, 'item-not-charged')?.textContent).toContain('No se cobra · Sin insumos');
+    expect(row.querySelector('.line-through')).not.toBeNull();
+    expect(q(el, 'fire-9')).toBeNull();
+    expect(q(el, 'deliver-9')).toBeNull();
+    // Same column as every line (amounts stay aligned), disabled with its reason.
+    expect(q(el, 'remove-9')?.querySelector('button')?.disabled).toBeTrue();
+    expect(q(el, 'remove-9')?.querySelector('button')?.getAttribute('aria-label')).toBe('Se canceló en cocina: no se cobra y queda como registro.');
+    expect(q(el, 'summary-to-deliver')?.textContent).toContain('Por entregar 0');
   });
 
   it('una atención cerrada no ofrece enviar ni entregar', () => {

@@ -102,7 +102,7 @@ export class KdsTicketDetailModalComponent {
 
   /** QUI-1192 — name of the station attention that owns the order. */
   readonly stationName = computed<string | null>(
-    () => this.ticket()?.order?.service_session?.station?.name ?? null,
+    () => this.ticketDisplay()?.order?.service_session?.station?.name ?? null,
   );
 
   /** Ver `KdsTicketCardComponent.allTakeaway`: "Entregar" se habilita solo

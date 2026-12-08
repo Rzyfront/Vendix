@@ -204,6 +204,12 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       expect(tx.order_items.delete).not.toHaveBeenCalled();
     });
 
+    it('rechaza quitar una línea que cocina canceló (ya no se cobra y queda como registro)', async () => {
+      const tx = buildTx({ cancelled_at: new Date(), kitchen_ticket_items: [{ id: 3 }] });
+      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Hamburguesa ya se canceló en cocina: no se cobra y queda como registro.' });
+      expect(tx.order_items.delete).not.toHaveBeenCalled();
+    });
+
     it('un ítem sin enviar ni entregar se quita como siempre', async () => {
       const tx = buildTx({});
       jest.spyOn(service as any, 'recalcOrderTotals').mockResolvedValue({ grand_total: 0 });
@@ -237,7 +243,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
             OR: [
               { delivered_at: { not: null } },
               { inventory_consumed_at_fire: true },
-              { kitchen_ticket_items: { some: { status: { not: 'cancelled' } } } },
+              { kitchen_ticket_items: { some: {} } },
             ],
           }),
         }),
@@ -254,6 +260,29 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
         response: expect.objectContaining({ error_code: 'STATION_006' }),
       });
       expect(balanceOf).not.toHaveBeenCalled();
+    });
+
+    it('bajo el lock: si algo se envió a cocina entre la lectura y la cancelación, no se anula la cuenta', async () => {
+      // Pre-check (outside the transaction) sees nothing; the re-check under the order lock sees the fired dish.
+      prisma.order_items.findFirst.mockResolvedValue(null);
+      (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: null, booking_id: null });
+      const tx: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
+        service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        service_allocations: { updateMany: jest.fn() },
+        service_session_tokens: { updateMany: jest.fn() },
+        order_items: { findFirst: jest.fn().mockResolvedValue({ product_name: 'Hamburguesa', delivered_at: null }) },
+        orders: { updateMany: jest.fn() },
+      };
+      const release = jest.fn();
+      (service as any).stockLevelManager = { releaseReservationsByReference: release };
+      prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      await expect((service as any).runTransition(30, { action: 'cancel' }, false)).rejects.toMatchObject({
+        message: 'Hamburguesa ya se envió a cocina: cobra la cuenta y finaliza la atención en lugar de cancelarla.',
+      });
+      expect(tx.order_items.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ order_id: 200 }) }));
+      expect(release).not.toHaveBeenCalled();
+      expect(tx.orders.updateMany).not.toHaveBeenCalled();
     });
 
     it('sin nada servido la verificación no bloquea', async () => {
