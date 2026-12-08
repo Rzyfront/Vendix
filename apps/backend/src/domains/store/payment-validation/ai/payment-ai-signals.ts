@@ -19,9 +19,15 @@ import {
   NAME_SIMILARITY_MIN,
   normalizeReference,
 } from '../services/payment-scoring';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  localDateString,
+  zonedWallClockToUtc,
+} from '../../../../common/utils/store-timezone.util';
 
-const BOGOTA_OFFSET_MS = 5 * 3_600_000;
 const DAY_MS = 24 * 3_600_000;
+/** Hora del comprobante vs hora del aviso: más de esto es otra transferencia (H1 r1). */
+export const RECEIPT_NOTICE_TIME_TOLERANCE_MS = 15 * 60_000;
 
 /** Datos del pago registrado que entran a la comparación. */
 export interface ComparisonPayment {
@@ -60,9 +66,9 @@ export function buildReuseSummary(matches: Array<{ ref: string; reason: ReuseRea
   return { reused: matches.length > 0, reasons, matches };
 }
 
-/** Día calendario de Bogotá, como número de día, de una fecha absoluta. */
-function bogotaDayNumber(date: Date): number {
-  return Math.floor((date.getTime() - BOGOTA_OFFSET_MS) / DAY_MS);
+/** Día calendario en la zona de la tienda, como número de día, de una fecha absoluta. */
+function localDayNumber(date: Date, tz: string): number {
+  return receiptDayNumber(localDateString(date, tz)) ?? Math.floor(date.getTime() / DAY_MS);
 }
 
 /** `YYYY-MM-DDTHH:mm` o `YYYY-MM-DD` (hora local de la tienda) → número de día. */
@@ -73,9 +79,16 @@ function receiptDayNumber(value: string | null): number | null {
   return Number.isFinite(day) ? Math.floor(day) : null;
 }
 
-function sameDayWithinOne(receiptDay: number | null, other: Date | null): boolean | null {
+function sameDayWithinOne(receiptDay: number | null, other: Date | null, tz: string): boolean | null {
   if (receiptDay == null || !other || Number.isNaN(other.getTime())) return null;
-  return Math.abs(receiptDay - bogotaDayNumber(other)) <= 1;
+  return Math.abs(receiptDay - localDayNumber(other, tz)) <= 1;
+}
+
+/** Hora del comprobante (`HH:mm` en la zona de la tienda) a ±15 min del aviso; null sin hora. */
+function timeWithinTolerance(receiptAt: string | null, other: Date | null, tz: string): boolean | null {
+  const at = parseLocalDateTime(receiptAt, tz);
+  if (!at || !other || Number.isNaN(other.getTime())) return null;
+  return Math.abs(at.getTime() - other.getTime()) <= RECEIPT_NOTICE_TIME_TOLERANCE_MS;
 }
 
 function norm(value: string | null | undefined): string {
@@ -129,7 +142,12 @@ function verdictOf(checks: Array<boolean | null>): 'match' | 'diff' | 'unknown' 
 
 export interface ReceiptComparison {
   rows: AiComparisonRow[];
-  /** El comprobante cuadra con el aviso: valor exacto, fecha ±1 día y cuenta si ambos la traen. */
+  /**
+   * El comprobante cuadra con el aviso (H1 r1): valor exacto y fecha ±1 día;
+   * ningún dato comparable en contra (cuenta, referencia, pagador, hora ±15 min);
+   * y al menos un dato que identifique la transferencia coincide (referencia,
+   * pagador u hora). Valor y fecha solos los cumple cualquier comprobante fabricado.
+   */
   coherent_with_notice: boolean;
 }
 
@@ -138,6 +156,7 @@ export function compareReceipt(
   receipt: ReceiptReading | null,
   payment: ComparisonPayment,
   notice: ComparisonNotice | null,
+  tz: string = DEFAULT_STORE_TIMEZONE,
 ): ReceiptComparison {
   const r = receipt;
   const rDay = receiptDayNumber(r?.occurred_at ?? null);
@@ -145,8 +164,11 @@ export function compareReceipt(
 
   const amountVsPayment = amountsAgree(r?.amount ?? null, payment.amount);
   const amountVsNotice = amountsAgree(r?.amount ?? null, noticeAmount);
-  const dateVsPayment = sameDayWithinOne(rDay, payment.registered_at);
-  const dateVsNotice = sameDayWithinOne(rDay, notice?.occurred_at ?? null);
+  const dateVsPayment = sameDayWithinOne(rDay, payment.registered_at, tz);
+  const dateVsNotice = sameDayWithinOne(rDay, notice?.occurred_at ?? null, tz);
+  const timeVsNotice = timeWithinTolerance(r?.occurred_at ?? null, notice?.occurred_at ?? null, tz);
+  const refVsNotice = refsAgree(r?.reference ?? null, notice?.reference ?? null);
+  const payerVsNotice = namesAgree(r?.payer_name ?? null, notice?.payer_name ?? null);
   const last4VsPayment = last4Agree(r?.destination_account_last4 ?? null, payment.destination_account_last4);
   const last4VsNotice = last4Agree(r?.destination_account_last4 ?? null, notice?.destination_account_last4 ?? null);
 
@@ -183,7 +205,7 @@ export function compareReceipt(
       notice: notice?.payer_name ?? null,
       match: verdictOf([
         namesAgree(r?.payer_name ?? null, payment.customer_name),
-        namesAgree(r?.payer_name ?? null, notice?.payer_name ?? null),
+        payerVsNotice,
       ]),
     },
     {
@@ -194,7 +216,7 @@ export function compareReceipt(
       notice: notice?.reference ?? null,
       match: verdictOf([
         refsAgree(r?.reference ?? null, payment.receipt_reference),
-        refsAgree(r?.reference ?? null, notice?.reference ?? null),
+        refVsNotice,
       ]),
     },
     {
@@ -207,8 +229,10 @@ export function compareReceipt(
     },
   ];
 
+  const nothingAgainst = [last4VsNotice, refVsNotice, payerVsNotice, timeVsNotice].every((c) => c !== false);
+  const identifies = refVsNotice === true || payerVsNotice === true || timeVsNotice === true;
   const coherent_with_notice =
-    !!r && !!notice && amountVsNotice === true && dateVsNotice === true && last4VsNotice !== false;
+    !!r && !!notice && amountVsNotice === true && dateVsNotice === true && nothingAgainst && identifies;
   return { rows, coherent_with_notice };
 }
 
@@ -231,7 +255,9 @@ export function buildScoreSignals(input: {
 }): ScoreAiSignals {
   const { reading, verdict, reuse } = input;
   return {
-    receipt_coherent: !!reading && input.coherent_with_notice,
+    // Un veredicto en contra nunca suma coherencia (H1 r1): la IA solo puede bajar confianza con evidencia contraria.
+    receipt_coherent:
+      !!reading && input.coherent_with_notice && verdict !== 'INCONSISTENT' && verdict !== 'FRAUD_SUSPECTED',
     receipt_reference: reading?.reference ?? null,
     fraud: isFraudSignal(reading, verdict),
     reused: !!reuse?.reused,
@@ -317,14 +343,15 @@ export function mimetypeFromKey(key: string): string {
 }
 
 /**
- * `YYYY-MM-DDTHH:mm` (hora local de la tienda, Bogotá UTC-5) → instante UTC.
+ * `YYYY-MM-DDTHH:mm` (hora local en la zona de la tienda, Bogotá si no hay) → instante UTC.
  * Sin hora (`YYYY-MM-DD`) o ilegible → null: un aviso sin hora no sirve para
  * el cruce por ventana y no se actualiza.
  */
-export function parseLocalDateTime(value: string | null | undefined): Date | null {
+export function parseLocalDateTime(value: string | null | undefined, tz: string = DEFAULT_STORE_TIMEZONE): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(String(value ?? '').trim());
   if (!m) return null;
-  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])) + BOGOTA_OFFSET_MS;
-  const date = new Date(ms);
+  const [y, mo, d, h, mi] = m.slice(1, 6).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+  const date = zonedWallClockToUtc(y, mo, d, h, mi, 0, 0, tz);
   return Number.isNaN(date.getTime()) ? null : date;
 }

@@ -92,6 +92,36 @@ describe('compareReceipt (H3)', () => {
     expect(out.coherent_with_notice).toBe(false);
   });
 
+  it('H1 r1: referencia del comprobante distinta a la del aviso → no es coherente', () => {
+    const out = compareReceipt(reading({ reference: 'ZZ-9999' }), payment(), notice());
+    expect(row(out.rows, 'reference').match).toBe('diff');
+    expect(out.coherent_with_notice).toBe(false);
+  });
+
+  it('H1 r1: pagador distinto al del aviso → no es coherente', () => {
+    const out = compareReceipt(reading({ payer_name: 'Pedro Gómez Ruiz' }), payment(), notice());
+    expect(out.coherent_with_notice).toBe(false);
+  });
+
+  it('H1 r1: hora del comprobante a más de 15 min de la del aviso → no es coherente; a 15 min sí', () => {
+    expect(compareReceipt(reading({ occurred_at: '2026-12-01T07:00' }), payment(), notice()).coherent_with_notice).toBe(false);
+    expect(compareReceipt(reading({ occurred_at: '2026-12-01T05:18' }), payment(), notice()).coherent_with_notice).toBe(true);
+  });
+
+  it('H1 r1: valor y fecha iguales sin ningún dato que identifique la transferencia → no es coherente', () => {
+    const fake = reading({ occurred_at: '2026-12-01', reference: null, payer_name: 'Juan', destination_account_last4: null });
+    expect(compareReceipt(fake, payment(), notice()).coherent_with_notice).toBe(false);
+    // Con un solo dato discriminante que coincida (la referencia) sí lo es.
+    expect(compareReceipt({ ...fake, reference: 'AB1234' }, payment(), notice()).coherent_with_notice).toBe(true);
+  });
+
+  it('H9 r1: la hora del comprobante se lee en la zona de la tienda', () => {
+    // 04:03 en Ciudad de México (UTC-6) = 10:03Z, igual que el aviso.
+    const r = reading({ occurred_at: '2026-12-01T04:03', reference: null, payer_name: null });
+    expect(compareReceipt(r, payment(), notice(), 'America/Mexico_City').coherent_with_notice).toBe(true);
+    expect(compareReceipt(r, payment(), notice()).coherent_with_notice).toBe(false);
+  });
+
   it('sin lectura todo es desconocido y nunca coherente', () => {
     const out = compareReceipt(null, payment(), notice());
     expect(out.rows.every((r) => r.match === 'unknown')).toBe(true);
@@ -112,7 +142,10 @@ describe('señales de fraude y del puntaje (H4)', () => {
     const reuse = buildReuseSummary([{ ref: 'order_payment:9', reason: 'same_image' }]);
     expect(
       buildScoreSignals({ reading: reading({ scheduled: true }), verdict: 'FRAUD_SUSPECTED', reuse, coherent_with_notice: true, ai_read_notice: true }),
-    ).toEqual({ receipt_coherent: true, receipt_reference: 'AB-1234', fraud: true, reused: true, scheduled: true, ai_read_notice: true });
+    ).toEqual({ receipt_coherent: false, receipt_reference: 'AB-1234', fraud: true, reused: true, scheduled: true, ai_read_notice: true });
+    expect(
+      buildScoreSignals({ reading: reading(), verdict: 'CONSISTENT', reuse: null, coherent_with_notice: true, ai_read_notice: false }).receipt_coherent,
+    ).toBe(true);
     expect(
       buildScoreSignals({ reading: null, verdict: null, reuse: null, coherent_with_notice: true, ai_read_notice: true }),
     ).toMatchObject({ receipt_coherent: false, receipt_reference: null, fraud: false, reused: false });
@@ -177,12 +210,21 @@ describe('llaves de deduplicación (H8)', () => {
   });
 });
 
+describe('veredicto en contra (H1 r1)', () => {
+  it('INCONSISTENT nunca suma coherencia aunque las reglas cuadren', () => {
+    expect(
+      buildScoreSignals({ reading: reading(), verdict: 'INCONSISTENT', reuse: null, coherent_with_notice: true, ai_read_notice: false }).receipt_coherent,
+    ).toBe(false);
+  });
+});
+
 describe('parseLocalDateTime y reutilización', () => {
   it('hora local de Bogotá a UTC; sin hora o ilegible, null', () => {
     expect(parseLocalDateTime('2026-12-01T05:03')?.toISOString()).toBe('2026-12-01T10:03:00.000Z');
     expect(parseLocalDateTime('2026-12-01')).toBeNull();
     expect(parseLocalDateTime('mañana')).toBeNull();
     expect(parseLocalDateTime(null)).toBeNull();
+    expect(parseLocalDateTime('2026-12-01T05:03', 'America/Mexico_City')?.toISOString()).toBe('2026-12-01T11:03:00.000Z');
   });
 
   it('buildReuseSummary: reutilizado solo si hay coincidencias', () => {
