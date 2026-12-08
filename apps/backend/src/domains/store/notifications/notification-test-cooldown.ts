@@ -33,6 +33,25 @@ export async function acquireNotificationTestSlot(
   }
 }
 
+/**
+ * Gives the 30 s slot back when the test was refused after taking it (the
+ * daily WhatsApp quota is spent): the person sees the real reason at once
+ * instead of waiting. Never throws.
+ */
+export async function releaseNotificationTestSlot(
+  redis: Redis,
+  memory: Map<string, number>,
+  logger: Logger,
+  key: string,
+): Promise<void> {
+  memory.delete(key);
+  try {
+    await redis.del(key);
+  } catch (error) {
+    logger.warn(`Test cooldown not released: ${(error as Error)?.message}`);
+  }
+}
+
 /** WhatsApp tests a store may send per UTC day. */
 export const WHATSAPP_TEST_DAILY_LIMIT = 10;
 

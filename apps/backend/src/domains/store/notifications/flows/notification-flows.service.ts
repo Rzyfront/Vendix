@@ -25,7 +25,11 @@ import type { EmailResult } from '../../../../email/interfaces/email.interface';
 import { NotificationEmailService } from '../notification-email.service';
 import { NotificationRecipientsService } from '../notification-recipients.service';
 import { AuditAction, AuditService } from '../../../../common/audit/audit.service';
-import { acquireDailyWhatsappTest, acquireNotificationTestSlot } from '../notification-test-cooldown';
+import {
+  acquireDailyWhatsappTest,
+  acquireNotificationTestSlot,
+  releaseNotificationTestSlot,
+} from '../notification-test-cooldown';
 import { maskEmail } from '../my-notifications.service';
 import {
   NOTIFICATION_FLOWS,
@@ -814,13 +818,8 @@ export class NotificationFlowsService {
       return { channel, status: 'no_address', to: null };
     }
 
-    const slot = await acquireNotificationTestSlot(
-      this.redis,
-      this.lastTest,
-      this.logger,
-      `notification-flows:test:${store_id}:${user_id}`,
-      now,
-    );
+    const slotKey = `notification-flows:test:${store_id}:${user_id}`;
+    const slot = await acquireNotificationTestSlot(this.redis, this.lastTest, this.logger, slotKey, now);
     if (!slot) throw new VendixHttpException(ErrorCodes.NOTIFICATION_TEST_RATE_LIMITED);
 
     const name = user?.first_name ?? null;
@@ -831,7 +830,10 @@ export class NotificationFlowsService {
       if (!phone) return { channel: 'whatsapp', status: 'no_address', to: null };
       // The phone is the profile's, not verified: a daily cap per store bounds
       // what a test can send on the store's number and Meta bill.
+      // The quota is read after the 30 s slot, so a refused retry never
+      // spends it; when the quota is the refusal, the slot is given back.
       if (!(await acquireDailyWhatsappTest(this.redis, this.whatsappTestsToday, this.logger, store_id, now))) {
+        await releaseNotificationTestSlot(this.redis, this.lastTest, this.logger, slotKey);
         throw new VendixHttpException(ErrorCodes.NOTIFICATION_TEST_DAILY_LIMIT);
       }
       const sent = await this.dispatch.dispatch({

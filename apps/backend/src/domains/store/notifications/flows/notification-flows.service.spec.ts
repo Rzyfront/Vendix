@@ -63,7 +63,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
   let dispatch: { dispatch: jest.Mock };
   let recipients: { classify: jest.Mock };
   let email: { isStoreEmailEnabled: jest.Mock; send: jest.Mock; renderDefault: jest.Mock };
-  let redis: { set: jest.Mock; incr: jest.Mock; expire: jest.Mock };
+  let redis: { set: jest.Mock; incr: jest.Mock; expire: jest.Mock; del: jest.Mock };
   let events: { emit: jest.Mock };
   let audit: { log: jest.Mock };
   let service: NotificationFlowsService;
@@ -126,7 +126,12 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       send: jest.fn().mockResolvedValue({ success: true }),
       renderDefault: jest.fn().mockResolvedValue({ subject: 'S', html: '<p>H</p>' }),
     };
-    redis = { set: jest.fn().mockResolvedValue('OK'), incr: jest.fn().mockResolvedValue(1), expire: jest.fn() };
+    redis = {
+      set: jest.fn().mockResolvedValue('OK'),
+      incr: jest.fn().mockResolvedValue(1),
+      expire: jest.fn(),
+      del: jest.fn().mockResolvedValue(1),
+    };
     jest
       .spyOn(RequestContextService, 'getContext')
       .mockReturnValue({
@@ -1248,6 +1253,8 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       ).rejects.toEqual(reject('NOTIFICATION_TEST_DAILY_LIMIT'));
       expect(redis.incr).toHaveBeenCalledWith(`notification-flows:test-whatsapp:${STORE}:1970-01-01`);
       expect(dispatch.dispatch).not.toHaveBeenCalled();
+      // The 30 s slot is given back: the person sees the daily limit at once.
+      expect(redis.del).toHaveBeenCalledWith(`notification-flows:test:${STORE}:${USER}`);
     });
 
     it('does not test WhatsApp without the requirements', async () => {

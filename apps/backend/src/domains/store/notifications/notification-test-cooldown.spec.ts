@@ -4,6 +4,7 @@ import {
   WHATSAPP_TEST_DAILY_LIMIT,
   acquireDailyWhatsappTest,
   acquireNotificationTestSlot,
+  releaseNotificationTestSlot,
 } from './notification-test-cooldown';
 
 describe('acquireNotificationTestSlot', () => {
@@ -16,6 +17,18 @@ describe('acquireNotificationTestSlot', () => {
     expect(await acquireNotificationTestSlot(redis, memory, logger, 'k', 1000)).toBe(true);
     expect(await acquireNotificationTestSlot(redis, memory, logger, 'k', 1001)).toBe(false);
     expect(memory.size).toBe(0);
+  });
+
+  it('devolver la espera la libera en Redis y en memoria, sin lanzar', async () => {
+    const memory = new Map<string, number>();
+    expect(await acquireNotificationTestSlot(down, memory, logger, 'k', 0)).toBe(true);
+    await releaseNotificationTestSlot(
+      { del: jest.fn().mockRejectedValue(new Error('redis down')) } as never,
+      memory,
+      logger,
+      'k',
+    );
+    expect(await acquireNotificationTestSlot(down, memory, logger, 'k', 1)).toBe(true);
   });
 
   it('sin Redis respeta la espera en memoria', async () => {
