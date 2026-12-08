@@ -10,6 +10,9 @@ import {
 } from './import-analysis-pipeline';
 import { ImportAnalyzeProcessor } from './import-analyze.processor';
 import type { ImportAnalyzeJobData } from './import-analyze.types';
+import { ImportProgressPublisher } from '../progress/import-progress.publisher';
+import { IMPORT_PROGRESS_TUNING } from '../progress/import-progress.constants';
+import { roundImportEtaSeconds } from '../progress/import-eta-estimator';
 
 /**
  * T0.5 (odd/tasks/importador-universal.md §2.1 ejecutores, §5, §7 Aislamiento).
@@ -99,9 +102,16 @@ describe('ImportAnalyzeProcessor', () => {
   let runs: Row[];
   let limits: { acquireAnalysisSlot: jest.Mock; releaseAnalysisSlot: jest.Mock };
   let service: ImportRunsService;
+  let sse: { push: jest.Mock; pushToUser: jest.Mock };
 
   const processorWith = (pipeline: ImportAnalysisPipeline) =>
-    new ImportAnalyzeProcessor(service, limits as any, pipeline);
+    new ImportAnalyzeProcessor(
+      service,
+      limits as any,
+      pipeline,
+      new ImportProgressPublisher(sse as any),
+    );
+  const progressEvents = () => sse.pushToUser.mock.calls.map((call) => call[2]);
 
   beforeEach(() => {
     runs = [runRow()];
@@ -109,6 +119,7 @@ describe('ImportAnalyzeProcessor', () => {
       acquireAnalysisSlot: jest.fn(async () => true),
       releaseAnalysisSlot: jest.fn(async () => undefined),
     };
+    sse = { push: jest.fn(), pushToUser: jest.fn() };
     service = new ImportRunsService(
       fakePrisma(runs) as any,
       { add: jest.fn(), getJob: jest.fn() } as any,
@@ -311,6 +322,117 @@ describe('ImportAnalyzeProcessor', () => {
       );
       expect(runs[0].status).toBe('failed');
       expect(limits.releaseAnalysisSlot).toHaveBeenCalled();
+    });
+  });
+  /**
+   * S6 · §5 Transporte. Como dueño que inició el análisis, quiero ver su avance
+   * en vivo con un tiempo estimado, y que el resto del personal no lo reciba.
+   */
+  describe('progreso por SSE (S6)', () => {
+    it('publica import.progress solo al usuario que inició el run, nunca al subject de tienda', async () => {
+      const processor = processorWith(new ImportAnalysisStubPipeline());
+
+      await processor.process(fakeJob(snapshot()) as any, 't');
+
+      expect(sse.push).not.toHaveBeenCalled();
+      expect(sse.pushToUser).toHaveBeenCalled();
+      for (const [storeId, userId] of sse.pushToUser.mock.calls) {
+        expect([storeId, userId]).toEqual([7, 42]);
+      }
+      const events = progressEvents();
+      expect(events[0]).toMatchObject({
+        type: 'import.progress',
+        public_id: PUBLIC_A,
+        status: 'analyzing',
+        stage: 'reading',
+      });
+      expect(events.at(-1)).toMatchObject({ status: 'ready', stage: 'validating', percent: 100 });
+      // payload mínimo: sin mensajes, fechas ni ids numéricos
+      for (const event of events) {
+        expect(Object.keys(event).sort()).toEqual(
+          expect.arrayContaining(['type', 'public_id', 'status', 'stage', 'percent', 'counts']),
+        );
+        expect(event).not.toHaveProperty('message');
+        expect(event).not.toHaveProperty('run_id');
+        expect(event).not.toHaveProperty('id');
+      }
+    });
+
+    it('el avance va al usuario que inició el run aunque el job lo procese otro contexto', async () => {
+      runs[0].user_id = 55; // el run es de otro usuario de la misma tienda
+      const processor = processorWith(new ImportAnalysisStubPipeline());
+
+      await processor.process(fakeJob(snapshot()) as any, 't');
+
+      expect(new Set(sse.pushToUser.mock.calls.map((call) => call[1]))).toEqual(new Set([55]));
+    });
+
+    it('guarda y publica la estimación del análisis desde el costo base de la etapa', async () => {
+      const processor = processorWith(
+        new ScriptedPipeline(async (ctx) => {
+          const progress = (await new ImportAnalysisStubPipeline().analyze({
+            ...ctx,
+            report: async () => true,
+          })).stage_progress;
+          progress[4] = { ...progress[4], status: 'running', done: 0, total: 1000, finished_at: null };
+          await ctx.report(progress);
+          expect(runs[0].stage_progress[4].eta_seconds).toBe(
+            roundImportEtaSeconds(1000 * IMPORT_PROGRESS_TUNING.baseSecondsPerUnit.row),
+          );
+          progress[4] = { ...progress[4], status: 'done', done: 1000 };
+          return { status: 'needs_input', stage_progress: progress };
+        }),
+      );
+
+      await processor.process(fakeJob(snapshot()) as any, 't');
+
+      const running = progressEvents().find((e) => e.status === 'analyzing' && e.stage === 'validating');
+      expect(running).toMatchObject({ eta_seconds: expect.any(Number), slow: false });
+      expect(progressEvents().at(-1)).toMatchObject({ status: 'needs_input', percent: 100 });
+      expect(runs[0].stage_progress[4]).toMatchObject({ status: 'done', eta_seconds: 0 });
+    });
+
+    it('si el análisis falla, el usuario recibe el estado «failed» con la etapa alcanzada', async () => {
+      const processor = processorWith(
+        new ScriptedPipeline(async () => {
+          throw new Error('boom');
+        }),
+      );
+
+      await expect(processor.process(fakeJob(snapshot()) as any, 't')).rejects.toBeInstanceOf(
+        UnrecoverableError,
+      );
+      expect(progressEvents().at(-1)).toMatchObject({ status: 'failed', public_id: PUBLIC_A });
+    });
+
+    it('si el usuario cancela, recibe «cancelled» y no se publica nada después', async () => {
+      const processor = processorWith(
+        new ScriptedPipeline(async (ctx) => {
+          runs[0].status = 'cancelled';
+          return new ImportAnalysisStubPipeline().analyze(ctx);
+        }),
+      );
+
+      expect(await processor.process(fakeJob(snapshot()) as any, 't')).toEqual({ outcome: 'cancelled' });
+      expect(progressEvents().at(-1)).toMatchObject({ status: 'cancelled' });
+    });
+
+    it('un fallo del hub SSE no rompe el análisis', async () => {
+      sse.pushToUser.mockImplementation(() => {
+        throw new Error('hub down');
+      });
+      const processor = processorWith(new ImportAnalysisStubPipeline());
+
+      expect(await processor.process(fakeJob(snapshot()) as any, 't')).toEqual({ outcome: 'analyzed' });
+      expect(runs[0].status).toBe('ready');
+    });
+
+    it('un job omitido (run ya cancelado) no publica nada', async () => {
+      runs[0].status = 'cancelled';
+      const processor = processorWith(new ImportAnalysisStubPipeline());
+
+      await processor.process(fakeJob(snapshot()) as any, 't');
+      expect(sse.pushToUser).not.toHaveBeenCalled();
     });
   });
 });

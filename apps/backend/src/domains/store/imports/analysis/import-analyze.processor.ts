@@ -4,12 +4,16 @@ import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   IMPORT_ANALYZE_QUEUE,
+  type ImportRunStatus,
   type StageProgress,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { ImportRunLimitsService } from '../runs/import-run-limits.service';
 import { ImportRunsService } from '../runs/import-runs.service';
 import { initialImportStageProgress } from '../runs/import-run-state';
+import type { ImportRunRow } from '../runs/import-run.view';
+import { ImportProgressEtaTracker } from '../progress/import-eta-estimator';
+import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import {
   ImportAnalysisCancelledError,
   ImportAnalysisPipeline,
@@ -49,6 +53,10 @@ class ImportAnalysisTimeoutError extends Error {
  * without a slot is delayed, not failed) and `analysisTimeoutMs` per analysis,
  * after which the run is `failed` with what was reached visible.
  * `VENDIX_PROCESS_ROLE=api` leaves this worker dormant (main.ts).
+ *
+ * Progress (§5, S6): every report gets its ETA from `ImportProgressEtaTracker`
+ * before it is saved, and is published as `import.progress` ONLY to the user
+ * that started the run (`run.user_id`), never to the store broadcast.
  */
 @Processor(IMPORT_ANALYZE_QUEUE, {
   concurrency: IMPORT_LIMITS.analyzeQueueConcurrency,
@@ -62,6 +70,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     private readonly runs: ImportRunsService,
     private readonly limits: ImportRunLimitsService,
     private readonly pipeline: ImportAnalysisPipeline,
+    private readonly progress: ImportProgressPublisher,
   ) {
     super();
   }
@@ -109,7 +118,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     if (!acquired) {
       const waited = Date.now() - Date.parse(data.enqueued_at);
       if (Number.isFinite(waited) && waited > IMPORT_ANALYZE_MAX_SLOT_WAIT_MS) {
-        await this.fail(run.id, initialImportStageProgress(), SLOT_WAIT_MESSAGE);
+        await this.fail(run, initialImportStageProgress(), SLOT_WAIT_MESSAGE);
         throw new UnrecoverableError('IMPORT_ANALYSIS_SLOT_WAIT_EXCEEDED');
       }
       await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_SLOT_RETRY_MS, token);
@@ -120,6 +129,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       ? (run.stage_progress as StageProgress[])
       : initialImportStageProgress();
     const controller = new AbortController();
+    const eta = new ImportProgressEtaTracker();
     let timer: NodeJS.Timeout | undefined;
 
     try {
@@ -146,8 +156,15 @@ export class ImportAnalyzeProcessor extends WorkerHost {
           return !current || current.status !== 'analyzing';
         },
         report: async (progress) => {
-          lastProgress = progress;
-          return this.runs.saveStageProgress(run.id, 'analyzing', progress);
+          const estimated = eta.apply(progress);
+          lastProgress = estimated;
+          const saved = await this.runs.saveStageProgress(
+            run.id,
+            'analyzing',
+            estimated,
+          );
+          if (saved) this.publish(run, 'analyzing', estimated);
+          return saved;
         },
       });
       // After a timeout the pipeline keeps unwinding on the aborted signal;
@@ -155,23 +172,32 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       analysis.catch(() => undefined);
       const result = await Promise.race([analysis, timeout]);
 
+      const finalProgress = eta.apply(result.stage_progress);
       const finished = await this.runs.transition(run.id, result.status, {
         from: ['analyzing'],
-        stage_progress: result.stage_progress,
+        stage_progress: finalProgress,
       });
-      return finished ? 'analyzed' : 'cancelled';
+      if (!finished) {
+        this.publish(run, 'cancelled', lastProgress);
+        return 'cancelled';
+      }
+      this.publish(run, result.status, finalProgress);
+      return 'analyzed';
     } catch (error) {
-      if (error instanceof ImportAnalysisCancelledError) return 'cancelled';
+      if (error instanceof ImportAnalysisCancelledError) {
+        this.publish(run, 'cancelled', lastProgress);
+        return 'cancelled';
+      }
       if (error instanceof ImportAnalysisTimeoutError) {
         this.logger.warn(`[ImportAnalyze] run=${data.public_id} timed out`);
-        const failed = await this.fail(run.id, lastProgress, TIMEOUT_MESSAGE);
+        const failed = await this.fail(run, lastProgress, TIMEOUT_MESSAGE);
         if (!failed) return 'cancelled';
         throw new UnrecoverableError('IMPORT_ANALYSIS_TIMEOUT');
       }
       this.logger.error(
         `[ImportAnalyze] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
       );
-      const failed = await this.fail(run.id, lastProgress, FAILED_MESSAGE);
+      const failed = await this.fail(run, lastProgress, FAILED_MESSAGE);
       if (!failed) return 'cancelled';
       throw new UnrecoverableError('IMPORT_ANALYSIS_FAILED');
     } finally {
@@ -192,7 +218,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
    * marked failed with a Spanish explanation. `false` if it was cancelled.
    */
   private async fail(
-    runId: number,
+    run: ImportRunRow,
     progress: StageProgress[],
     message: string,
   ): Promise<boolean> {
@@ -207,9 +233,28 @@ export class ImportAnalyzeProcessor extends WorkerHost {
         ? { ...stage, status: 'failed' as const, message, finished_at: finishedAt }
         : stage,
     );
-    return this.runs.transition(runId, 'failed', {
+    const failed = await this.runs.transition(run.id, 'failed', {
       from: ['uploaded', 'analyzing'],
       stage_progress: stageProgress,
     });
+    if (failed) this.publish(run, 'failed', stageProgress);
+    return failed;
+  }
+
+  /**
+   * `import.progress` to the user that started the run (never the store
+   * subject). An empty progress (run created before any report) falls back to
+   * the initial stages so the final status still reaches the user.
+   */
+  private publish(
+    run: ImportRunRow,
+    status: ImportRunStatus,
+    progress: StageProgress[],
+  ): void {
+    this.progress.publish(
+      { public_id: run.public_id, store_id: run.store_id, user_id: run.user_id },
+      status,
+      progress.length > 0 ? progress : initialImportStageProgress(),
+    );
   }
 }
