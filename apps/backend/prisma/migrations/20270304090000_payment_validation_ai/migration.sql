@@ -76,11 +76,11 @@ CREATE TABLE IF NOT EXISTS "payment_receipt_fingerprints" (
   "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "payment_receipt_fingerprints_pkey" PRIMARY KEY ("id")
 );
-CREATE UNIQUE INDEX IF NOT EXISTS "payment_receipt_fingerprints_store_id_source_type_source_i_key"
+CREATE UNIQUE INDEX IF NOT EXISTS "payment_receipt_fingerprints_store_id_source_type_source_id_key"
   ON "payment_receipt_fingerprints"("store_id", "source_type", "source_id", "receipt_sha256");
 CREATE INDEX IF NOT EXISTS "payment_receipt_fingerprints_store_id_receipt_sha256_idx"
   ON "payment_receipt_fingerprints"("store_id", "receipt_sha256");
-CREATE INDEX IF NOT EXISTS "payment_receipt_fingerprints_store_id_reference_norm_amoun_idx"
+CREATE INDEX IF NOT EXISTS "payment_receipt_fingerprints_store_id_reference_norm_amount_idx"
   ON "payment_receipt_fingerprints"("store_id", "reference_norm", "amount");
 
 -- 4. Llaves foráneas (RESTRICT, guardadas) -------------------------------------
