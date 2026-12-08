@@ -299,7 +299,7 @@ export class PrintLayoutComposerService {
     tz?: string,
   ): string {
     if (section.custom_content) {
-      return `<div class="print-section section-${section.type}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
+      return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
     }
 
     switch (section.type) {
@@ -725,9 +725,9 @@ export class PrintLayoutComposerService {
         const label = (f.custom_label && String(f.custom_label).trim()) || f.label || f.key;
         const valHtml =
           mode === 'tokenized'
-            ? `<span class="vendix-token-pill" data-token="${f.key}">&#123;&#123; ${f.key} &#125;&#125;</span>`
+            ? `<span class="vendix-token-pill" data-token="${this.compiler.escapeHtml(f.key)}">&#123;&#123; ${this.compiler.escapeHtml(f.key)} &#125;&#125;</span>`
             : this.compiler.escapeHtml(val);
-        return `<div class="field-row" data-element-id="${f.id || f.key}" data-token="${f.key}"><span class="field-label">${this.compiler.escapeHtml(label)}:</span> <span class="field-val">${valHtml}</span></div>`;
+        return `<div class="field-row" data-element-id="${this.compiler.escapeHtml(f.id || f.key)}" data-token="${this.compiler.escapeHtml(f.key)}"><span class="field-label">${this.compiler.escapeHtml(label)}:</span> <span class="field-val">${valHtml}</span></div>`;
       })
       .filter((s: string) => s.length > 0)
       .join('');
@@ -1021,7 +1021,7 @@ export class PrintLayoutComposerService {
               tokenPill = '<span class="vendix-token-pill" data-token="item.tax_rate">&#123;&#123; item.tax_rate &#125;&#125;%</span>';
               break;
             default:
-              tokenPill = `<span class="vendix-token-pill" data-token="item.${col.key}">&#123;&#123; item.${col.key} &#125;&#125;</span>`;
+              tokenPill = `<span class="vendix-token-pill" data-token="item.${this.compiler.escapeHtml(col.key)}">&#123;&#123; item.${this.compiler.escapeHtml(col.key)} &#125;&#125;</span>`;
           }
           return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${tokenPill}</td>`;
         })
@@ -2349,9 +2349,9 @@ export class PrintLayoutComposerService {
         const val = this.compiler.resolvePath(data, f.key);
         if (mode !== 'tokenized' && (val === undefined || val === null)) return '';
         const valHtml = mode === 'tokenized'
-          ? `<span class="vendix-token-pill" data-token="${f.key}">&#123;&#123; ${f.key} &#125;&#125;</span>`
+          ? `<span class="vendix-token-pill" data-token="${this.compiler.escapeHtml(f.key)}">&#123;&#123; ${this.compiler.escapeHtml(f.key)} &#125;&#125;</span>`
           : this.compiler.escapeHtml(val);
-        return `<div class="field-row" data-element-id="${f.id || f.key}" data-token="${f.key}"><span class="field-label">${this.compiler.escapeHtml(f.label)}:</span> <span class="field-val">${valHtml}</span></div>`;
+        return `<div class="field-row" data-element-id="${this.compiler.escapeHtml(f.id || f.key)}" data-token="${this.compiler.escapeHtml(f.key)}"><span class="field-label">${this.compiler.escapeHtml(f.label)}:</span> <span class="field-val">${valHtml}</span></div>`;
       })
       .join('');
 

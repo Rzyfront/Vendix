@@ -596,3 +596,37 @@ describe('PrintLayoutComposerService — valores de la definición escapados (QU
     expect(safeFontFamily('')).toBeNull();
   });
 });
+
+/**
+ * QUI-1199 r6 H9 · A definition written by hand or proposed by Vex cannot
+ * inject markup through the ids, keys or types it carries into attributes.
+ */
+describe('PrintLayoutComposerService — atributos escapados (QUI-1199 r6 H9)', () => {
+  const service = new PrintLayoutComposerService(new PrintTemplateCompilerService());
+  const evil = 'x"><img src=//evil/a>';
+  const data: any = { store: { name: 'Tienda' }, document: { number: 'POS-1' }, totals: {}, items: [{ product_name: 'Café' }], x: 'valor' };
+
+  const definition = (sections: any[], columns: any[] = []): any => ({
+    version: 2,
+    paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12 },
+    sections,
+    columns,
+  });
+
+  it.each(['dummy', 'tokenized'] as const)('en modo %s ningún id, key ni tipo abre una etiqueta', (mode) => {
+    const html = service.compose(
+      definition(
+        [
+          { id: 'sec_a', type: 'generic', enabled: true, order: 1, fields: [{ id: evil, key: evil, label: 'Campo', enabled: true }] },
+          { id: 'sec_b', type: evil, enabled: true, order: 2, custom_content: '<p>Hola</p>' },
+          { id: 'sec_items', type: 'items', enabled: true, order: 3 },
+        ],
+        [{ id: 'col_x', key: evil, label: 'Columna', enabled: true, width_percent: 100, align: 'left' }],
+      ),
+      data,
+      mode,
+    );
+    expect(html).not.toContain('<img src=//evil');
+    expect(html).not.toContain('"><img');
+  });
+});
