@@ -3,7 +3,7 @@ import { ai_model_type_enum } from '@prisma/client';
 /**
  * QUI-1197 F4 — apps del motor de IA de la validación de pagos
  * (odd/tasks/qui-1197-pagos-ia.md, H1, H2, H10, H15). Mismo contenido que
- * la migración `20270304090000_payment_validation_ai`, que las crea en los
+ * la migración `20270304090700_payment_validation_ai`, que las crea en los
  * entornos existentes copiando configs de apps vecinas. Sin config asignada
  * el orquestador sigue solo con reglas. No importa nada de `src/` (#1438).
  */
