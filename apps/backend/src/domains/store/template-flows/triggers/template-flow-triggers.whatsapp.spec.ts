@@ -5,7 +5,7 @@ import { TemplateFlowBookingListener } from './template-flow-booking.listener';
  * QUI-1132 · The triggers of the shared contract reach every channel through
  * the customer flow of each event (`CustomerFlowSenderService`, QUI-1196):
  * the order events and «Producto o servicio adquirido» with the product
- * (r5 H1). These cases pin which flow or product each business event asks for, that "paid" and "acquired" happen
+ *. These cases pin which flow or product each business event asks for, that "paid" and "acquired" happen
  * once, and that nothing is asked without an enabled assignment.
  */
 function setup(options: {
@@ -51,7 +51,8 @@ function setup(options: {
       return { send_default_email: false, email: null, whatsapp: null };
     }),
   };
-  const orders = new TemplateFlowTriggersListener(prisma as any, customerFlows as any, redis as any);
+  const policy = { resolveFlow: jest.fn().mockResolvedValue({ enabled: false }) };
+  const orders = new TemplateFlowTriggersListener(prisma as any, customerFlows as any, policy as any, redis as any);
   const bookings = new TemplateFlowBookingListener(prisma as any, customerFlows as any, redis as any);
   const productSends = () =>
     customerFlows.send.mock.calls.map(([call]) => call).filter((call) => call.product_id !== undefined);
