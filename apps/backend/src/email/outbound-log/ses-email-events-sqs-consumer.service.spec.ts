@@ -1,0 +1,244 @@
+jest.mock(
+  '@aws-sdk/client-sqs',
+  () => {
+    class Command {
+      constructor(public readonly input: Record<string, unknown>) {}
+    }
+    return {
+      SQSClient: jest.fn().mockImplementation(() => ({ send: jest.fn(), destroy: jest.fn() })),
+      ReceiveMessageCommand: class ReceiveMessageCommand extends Command {},
+      DeleteMessageCommand: class DeleteMessageCommand extends Command {},
+    };
+  },
+  { virtual: true },
+);
+
+import { SQSClient } from '@aws-sdk/client-sqs';
+import {
+  SesEmailEventsSqsConsumer,
+  parseSesEmailEvent,
+} from './ses-email-events-sqs-consumer.service';
+
+describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
+  const QUEUE = 'https://sqs.us-east-1.amazonaws.com/123456789012/vendix-email-events';
+  const TOPIC = 'arn:aws:sns:us-east-1:123456789012:vendix-outbound-events';
+
+  function sesEvent(eventType: string, extra: Record<string, unknown> = {}) {
+    return {
+      eventType,
+      mail: {
+        timestamp: '2026-12-08T14:59:00.000Z',
+        messageId: 'ses-1',
+        destination: ['Cliente@X.co'],
+        commonHeaders: { messageId: '<rfc-1@vendix.online>' },
+      },
+      ...extra,
+    };
+  }
+
+  function sns(payload: unknown, overrides: Record<string, unknown> = {}) {
+    return JSON.stringify({
+      Type: 'Notification',
+      MessageId: 'sns-1',
+      TopicArn: TOPIC,
+      Message: JSON.stringify(payload),
+      ...overrides,
+    });
+  }
+
+  const BOUNCE = sesEvent('Bounce', {
+    bounce: {
+      bounceType: 'Permanent',
+      bounceSubType: 'NoEmail',
+      timestamp: '2026-12-08T15:00:00.000Z',
+      bouncedRecipients: [
+        { emailAddress: 'Cliente@X.co', diagnosticCode: 'smtp; 550 5.1.1 user unknown' },
+      ],
+    },
+  });
+
+  function config(values: Record<string, string> = {}) {
+    return {
+      get: jest.fn((key: string, fallback?: string) => values[key] ?? fallback),
+    };
+  }
+
+  function build(values: Record<string, string> = {}) {
+    const status = { apply: jest.fn().mockResolvedValue(['applied']) };
+    const consumer = new SesEmailEventsSqsConsumer(config(values) as any, status as any);
+    return { consumer, status };
+  }
+
+  const ENABLED = {
+    EMAIL_EVENTS_ENABLED: 'true',
+    EMAIL_EVENTS_SQS_QUEUE_URL: QUEUE,
+    VENDIX_PROCESS_ROLE: 'worker',
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  describe('parseSesEmailEvent', () => {
+    it('normalizes a bounce wrapped in SNS', () => {
+      expect(parseSesEmailEvent(sns(BOUNCE), TOPIC)).toEqual({
+        kind: 'event',
+        event: {
+          provider: 'ses_email',
+          event_id: 'sns-1',
+          type: 'bounced',
+          provider_message_id: 'ses-1',
+          rfc_message_id: '<rfc-1@vendix.online>',
+          recipients: ['cliente@x.co'],
+          reason_code: 'bounce_no_email',
+          occurred_at: new Date('2026-12-08T15:00:00.000Z'),
+          raw: {
+            bounce_type: 'Permanent',
+            bounce_sub_type: 'NoEmail',
+            diagnostic: 'smtp; 550 5.1.1 user unknown',
+          },
+        },
+      });
+    });
+
+    it('normalizes delivery, complaint, reject and rendering failure', () => {
+      const delivery = parseSesEmailEvent(
+        sns(sesEvent('Delivery', { delivery: { timestamp: '2026-12-08T15:01:00.000Z', recipients: ['cliente@x.co'] } })),
+        null,
+      );
+      expect(delivery).toMatchObject({
+        kind: 'event',
+        event: { type: 'delivered', reason_code: null, recipients: ['cliente@x.co'], raw: null },
+      });
+
+      const complaint = parseSesEmailEvent(
+        sns(sesEvent('Complaint', { complaint: { complainedRecipients: [{ emailAddress: 'cliente@x.co' }], complaintFeedbackType: 'abuse' } })),
+        null,
+      );
+      expect(complaint).toMatchObject({
+        kind: 'event',
+        event: { type: 'complained', reason_code: 'complaint', raw: { feedback_type: 'abuse' } },
+      });
+
+      expect(parseSesEmailEvent(sns(sesEvent('Reject', { reject: { reason: 'Bad content' } })), null)).toMatchObject({
+        kind: 'event',
+        event: { type: 'failed', reason_code: 'rejected', recipients: ['cliente@x.co'] },
+      });
+      expect(parseSesEmailEvent(sns(sesEvent('Rendering Failure')), null)).toMatchObject({
+        kind: 'event',
+        event: { type: 'failed', reason_code: 'rendering_failure' },
+      });
+    });
+
+    it('accepts raw delivery (no SNS envelope) with a deterministic event id', () => {
+      const first = parseSesEmailEvent(JSON.stringify(BOUNCE), null);
+      const second = parseSesEmailEvent(JSON.stringify(BOUNCE), null);
+      expect(first.kind).toBe('event');
+      expect(first).toEqual(second);
+      expect(first.kind === 'event' && first.event.event_id).toMatch(/^[a-f0-9]{64}$/);
+    });
+
+    it.each(['Send', 'DeliveryDelay', 'Open', 'Click'])('ignores %s events', (type) => {
+      expect(parseSesEmailEvent(sns(sesEvent(type)), null)).toEqual({ kind: 'ignored', reason: `SES ${type}` });
+    });
+
+    it('ignores SNS subscription messages', () => {
+      expect(parseSesEmailEvent(JSON.stringify({ Type: 'SubscriptionConfirmation' }), null).kind).toBe('ignored');
+    });
+
+    it.each([
+      ['not JSON', 'not json'],
+      ['other topic', sns(BOUNCE, { TopicArn: 'arn:aws:sns:us-east-1:123456789012:other' })],
+      ['SNS without message id', sns(BOUNCE, { MessageId: undefined })],
+      ['without mail', sns({ eventType: 'Bounce' })],
+      ['without ids', sns({ ...BOUNCE, mail: { destination: ['cliente@x.co'] } })],
+      ['bounce without recipients', sns(sesEvent('Bounce', { bounce: { bounceType: 'Permanent' } }))],
+      ['oversized', 'x'.repeat(256 * 1024 + 1)],
+    ])('rejects %s as invalid', (_label, body) => {
+      expect(parseSesEmailEvent(body, TOPIC).kind).toBe('invalid');
+    });
+  });
+
+  describe('lifecycle', () => {
+    it('is off by default: never polls nor creates an AWS client', () => {
+      const { consumer } = build({ EMAIL_EVENTS_SQS_QUEUE_URL: QUEUE });
+      const receive = jest.spyOn(consumer, 'receiveOnce');
+
+      consumer.onModuleInit();
+
+      expect(receive).not.toHaveBeenCalled();
+      expect(SQSClient).not.toHaveBeenCalled();
+    });
+
+    it('does not poll from the API process nor with an invalid queue URL', () => {
+      for (const values of [
+        { ...ENABLED, VENDIX_PROCESS_ROLE: 'api' },
+        { ...ENABLED, EMAIL_EVENTS_SQS_QUEUE_URL: 'https://example.com/queue' },
+        { ...ENABLED, EMAIL_EVENTS_AWS_REGION: 'eu-west-1' },
+      ]) {
+        const { consumer } = build(values);
+        const receive = jest.spyOn(consumer, 'receiveOnce');
+        consumer.onModuleInit();
+        expect(receive).not.toHaveBeenCalled();
+      }
+      expect(SQSClient).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('receiveOnce', () => {
+    function withQueue(messages: Array<{ Body?: string; ReceiptHandle?: string }>) {
+      const built = build(ENABLED);
+      const send = jest
+        .fn()
+        .mockResolvedValueOnce({ Messages: messages })
+        .mockResolvedValue({});
+      (SQSClient as unknown as jest.Mock).mockImplementation(() => ({ send, destroy: jest.fn() }));
+      return { ...built, send };
+    }
+
+    function deletedHandles(send: jest.Mock): string[] {
+      return send.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command.constructor.name === 'DeleteMessageCommand')
+        .map((command) => command.input.ReceiptHandle);
+    }
+
+    it('applies the event and deletes the message', async () => {
+      const { consumer, status, send } = withQueue([{ Body: sns(BOUNCE), ReceiptHandle: 'h1' }]);
+
+      await consumer.receiveOnce();
+
+      expect(send.mock.calls[0][0].input).toEqual({
+        QueueUrl: QUEUE,
+        MaxNumberOfMessages: 10,
+        WaitTimeSeconds: 20,
+        VisibilityTimeout: 60,
+      });
+      expect(status.apply).toHaveBeenCalledWith(expect.objectContaining({ type: 'bounced', event_id: 'sns-1' }));
+      expect(deletedHandles(send)).toEqual(['h1']);
+    });
+
+    it('deletes invalid and ignored notifications without applying them', async () => {
+      const { consumer, status, send } = withQueue([
+        { Body: 'garbage', ReceiptHandle: 'h1' },
+        { Body: sns(sesEvent('Send')), ReceiptHandle: 'h2' },
+      ]);
+
+      await consumer.receiveOnce();
+
+      expect(status.apply).not.toHaveBeenCalled();
+      expect(deletedHandles(send)).toEqual(['h1', 'h2']);
+    });
+
+    it('keeps the message in the queue when the database fails, and goes on', async () => {
+      const { consumer, status, send } = withQueue([
+        { Body: sns(BOUNCE), ReceiptHandle: 'h1' },
+        { Body: sns(BOUNCE, { MessageId: 'sns-2' }), ReceiptHandle: 'h2' },
+      ]);
+      status.apply.mockRejectedValueOnce(new Error('db down'));
+
+      await consumer.receiveOnce();
+
+      expect(status.apply).toHaveBeenCalledTimes(2);
+      expect(deletedHandles(send)).toEqual(['h2']);
+    });
+  });
+});

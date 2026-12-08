@@ -26,3 +26,42 @@ export type DeliveryReasonCode = keyof typeof DELIVERY_REASON_TEXT;
 export function deliveryReasonText(code: DeliveryReasonCode): string {
   return DELIVERY_REASON_TEXT[code];
 }
+
+const PERMANENT_BOUNCE_REASONS: Record<string, DeliveryReasonCode> = {
+  NoEmail: 'bounce_no_email',
+  Suppressed: 'bounce_suppressed',
+  OnAccountSuppressionList: 'bounce_suppressed',
+};
+
+const TRANSIENT_BOUNCE_REASONS: Record<string, DeliveryReasonCode> = {
+  MailboxFull: 'bounce_mailbox_full',
+  MessageTooLarge: 'bounce_too_large',
+  ContentRejected: 'bounce_content_rejected',
+  AttachmentRejected: 'bounce_content_rejected',
+};
+
+/**
+ * Reason of an SES bounce (`bounce.bounceType` / `bounce.bounceSubType`).
+ * Unknown permanent subtypes fall back to `bounce_permanent`; any other
+ * bounce (transient or undetermined) to `bounce_temporary`.
+ */
+export function sesBounceReason(
+  bounceType: unknown,
+  bounceSubType: unknown,
+): DeliveryReasonCode {
+  const subType = typeof bounceSubType === 'string' ? bounceSubType : '';
+  if (bounceType === 'Permanent') {
+    return ownReason(PERMANENT_BOUNCE_REASONS, subType) ?? 'bounce_permanent';
+  }
+  if (bounceType === 'Transient') {
+    return ownReason(TRANSIENT_BOUNCE_REASONS, subType) ?? 'bounce_temporary';
+  }
+  return 'bounce_temporary';
+}
+
+function ownReason(
+  table: Record<string, DeliveryReasonCode>,
+  key: string,
+): DeliveryReasonCode | undefined {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
