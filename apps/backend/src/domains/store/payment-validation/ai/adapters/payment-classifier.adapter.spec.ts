@@ -111,15 +111,20 @@ describe('PaymentClassifierAdapter', () => {
   it('model not decisions-capable: straight to chat', async () => {
     const { adapter, decisions, extraction } = build({ target: false });
     extraction.extract.mockResolvedValue({ verdict: 'CONSISTENT', confidence: 0.5 });
-    expect(await adapter.classify({ store_id: 1, data: DATA, dedup_id: 'd' })).toMatchObject({ ok: true, path: 'fallback' });
+    const res = await adapter.classify({ store_id: 1, data: DATA, dedup_id: 'd' });
+    expect(res).toMatchObject({ ok: true, path: 'fallback' });
     expect(decisions.askChoice).not.toHaveBeenCalled();
+    // H5 r2: queda trazado por qué no respondió el camino primario.
+    expect(res.calls[0]).toMatchObject({ engine_path: 'primary', ok: false, tokens: 0, error_code: 'decisions_not_configured' });
   });
 
   it('inactive or missing app: straight to chat', async () => {
     const { adapter, decisions, extraction } = build({ app: null });
     extraction.extract.mockResolvedValue({ verdict: 'CONSISTENT', confidence: 0.5 });
-    expect(await adapter.classify({ store_id: 1, data: DATA, dedup_id: 'd' })).toMatchObject({ path: 'fallback' });
+    const res = await adapter.classify({ store_id: 1, data: DATA, dedup_id: 'd' });
+    expect(res).toMatchObject({ path: 'fallback' });
     expect(decisions.resolveTarget).not.toHaveBeenCalled();
+    expect(res.calls[0]).toMatchObject({ engine_path: 'primary', ok: false, error_code: 'decisions_not_configured' });
   });
 
   it('both fail: failed with the chat error code and both traces', async () => {

@@ -273,6 +273,22 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(cls.result.model_reason).toBe(injected);
   });
 
+  it('H5 r2: respaldo porque decisions no tiene config: queda en error_code y en la auditoría', async () => {
+    const t = build();
+    t.classifier.classify.mockResolvedValue({
+      ...clsOk('CONSISTENT', 'fallback'),
+      calls: [
+        trace({ app_key: 'payment_validation_classifier', engine_path: 'primary', ok: false, tokens: 0, model: null, error_code: 'decisions_not_configured' }),
+        trace({ app_key: 'payment_validation_classifier', engine_path: 'fallback', tokens: 300, model: 'chat-model' }),
+      ],
+    });
+    await t.service.analyzePayment('order_payment:10');
+    const cls = t.analyses.rows.find((r) => r.kind === 'classification');
+    expect(cls).toMatchObject({ status: 'done', engine_path: 'fallback', error_code: 'decisions_not_configured', model: 'chat-model' });
+    const audit = t.audit.log.mock.calls.map((c: any[]) => c[0].metadata).find((m: any) => m.kind === 'classification');
+    expect(audit).toMatchObject({ engine_path: 'fallback', error_code: 'decisions_not_configured' });
+  });
+
   it('H2 r2: un «Consistente» dirigido por el comprobante no contradice las reglas; el crudo queda para auditoría', async () => {
     const t = build();
     t.vision.read.mockResolvedValue({ ...readOk(), data: { ...READING, amount: 90000 } });

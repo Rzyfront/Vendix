@@ -110,6 +110,15 @@ type ClaimInput = {
 
 const isUniqueViolation = (e: unknown): boolean => (e as { code?: string } | null)?.code === 'P2002';
 
+/**
+ * Por qué no respondió el camino primario cuando atendió el respaldo (H5 r2):
+ * `decisions_not_configured`, `timeout`… Queda en `error_code` y en la auditoría.
+ */
+function fallbackReason(calls: AiCallTrace[], path: 'primary' | 'fallback'): string | null {
+  if (path !== 'fallback') return null;
+  return calls.find((c) => c.engine_path === 'primary' && !c.ok)?.error_code ?? null;
+}
+
 /** Suma tokens y costo de las llamadas y elige la que atendió (la última ok, o la última). */
 function summarizeCalls(calls: AiCallTrace[]) {
   const served = [...calls].reverse().find((c) => c.ok) ?? calls[calls.length - 1] ?? null;
@@ -269,7 +278,7 @@ export class PaymentAiOrchestratorService {
         status: 'done',
         engine_path: outcome.path,
         result: { ...reading, reuse },
-        error_code: null,
+        error_code: fallbackReason(outcome.calls, outcome.path),
         ...trace,
       });
     } else {
@@ -457,7 +466,7 @@ export class PaymentAiOrchestratorService {
         confidence: outcome.data.confidence,
         explanation,
         result: { ...baseResult, model_verdict: outcome.data.verdict, model_reason: modelReason },
-        error_code: null,
+        error_code: fallbackReason(outcome.calls, outcome.path),
         ...trace,
       });
     } else if (outcome.reason === 'no_balance') {
@@ -732,6 +741,7 @@ export class PaymentAiOrchestratorService {
           dedup_key: row.dedup_key,
           status: row.status,
           engine_path: row.engine_path,
+          error_code: row.error_code,
           app_key: row.app_key,
           model: row.model,
           tokens: row.tokens ?? 0,

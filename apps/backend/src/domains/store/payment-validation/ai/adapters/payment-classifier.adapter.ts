@@ -82,6 +82,20 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
     calls: AiCallTrace[],
   ): Promise<ClassificationResult | null> {
     const appKey = PAYMENT_AI_APP_KEYS.classifier;
+    // H5 r2: sin config de decisions se va al respaldo, pero queda trazado: la
+    // auditoría muestra por qué el camino primario nunca respondió.
+    const notConfigured = (): null => {
+      calls.push({
+        app_key: appKey,
+        model: null,
+        engine_path: 'primary',
+        ok: false,
+        tokens: 0,
+        cost_usd: null,
+        error_code: 'decisions_not_configured',
+      });
+      return null;
+    };
     let app;
     try {
       app = await this.prisma.ai_engine_applications.findUnique({
@@ -89,11 +103,11 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
         include: { config: true },
       });
     } catch {
-      return null;
+      return notConfigured();
     }
-    if (!app || !app.is_active || !app.config) return null;
+    if (!app || !app.is_active || !app.config) return notConfigured();
     const target = this.decisions.resolveTarget(app.config);
-    if (!target) return null;
+    if (!target) return notConfigured();
 
     const retry = app.retry_config as { timeout_ms?: unknown } | null;
     const rawTimeout = typeof retry?.timeout_ms === 'number' ? retry.timeout_ms : DEFAULT_TIMEOUT_MS;
