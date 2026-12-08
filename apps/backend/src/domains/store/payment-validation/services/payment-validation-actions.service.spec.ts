@@ -563,11 +563,58 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
   });
 
-  it('ronda 3 P2-1: con la confirmación explícita, el enlace fuera de ventana procede', async () => {
-    const { service, matching, orderFlow } = build();
+  it('ronda 3 P2-1: con su confirmación propia (acknowledge_warnings), el enlace fuera de ventana procede', async () => {
+    const { service, matching, orderFlow, state } = build();
     matching.manualLinkWarnings.mockResolvedValue(['outside_window']);
-    await service.linkNotice(1, { payment_ref: 'order_payment:10', acknowledge_untrusted: true });
+    await service.linkNotice(1, { payment_ref: 'order_payment:10', acknowledge_warnings: true });
     expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+    expect(state.events.find((e: any) => e.action === 'notice_linked').payload.acknowledged_warnings).toEqual(['outside_window']);
+  });
+
+  it('ronda 4 P2-1: confirmar «no confiable» NO confirma «fuera de ventana»; el 409 lista todo lo pendiente', async () => {
+    const { service, matching, orderFlow, state } = build({ notices: { 1: noticeRow({ status: 'untrusted', status_reason: 'unsigned' }) } });
+    matching.manualLinkWarnings.mockResolvedValue(['outside_window', 'account_not_configured']);
+    await expect(service.linkNotice(1, { payment_ref: 'order_payment:10' })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED',
+      response: expect.objectContaining({
+        details: expect.objectContaining({ pending_acknowledgements: ['untrusted', 'outside_window', 'account_not_configured'] }),
+      }),
+    });
+    await expect(
+      service.linkNotice(1, { payment_ref: 'order_payment:10', acknowledge_untrusted: true }),
+    ).rejects.toMatchObject({
+      errorCode: 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED',
+      response: expect.objectContaining({
+        details: expect.objectContaining({ pending_acknowledgements: ['outside_window', 'account_not_configured'] }),
+      }),
+    });
+    await expect(
+      service.linkNotice(1, { payment_ref: 'order_payment:10', acknowledge_warnings: true }),
+    ).rejects.toMatchObject({ errorCode: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED' });
+    expect(state.uses).toHaveLength(0);
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    await service.linkNotice(1, { payment_ref: 'order_payment:10', acknowledge_untrusted: true, acknowledge_warnings: true });
+    expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('ronda 4 P3-2: validar SIN aviso libera la reserva huérfana del mismo pago y devuelve el aviso', async () => {
+    const old = new Date(USED_AT.getTime() - 60 * 60_000);
+    const { service, state, orderFlow } = build({
+      notices: { 2: noticeRow({ id: 2, status: 'assigned', status_reason: null }) },
+    });
+    state.uses.push({ id: 90, notice_id: 2, source_type: 'order_payment', source_id: 10, used_at: old });
+    await service.validate('order_payment:10');
+    expect(state.uses).toHaveLength(0);
+    expect(state.notices[2].status).toBe('unassigned');
+    expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('ronda 4 P3-2: validar SIN aviso con una reserva reciente del pago (validación con aviso en curso): 409', async () => {
+    const { service, state, orderFlow } = build({ notices: { 2: noticeRow({ id: 2, status: 'assigned' }) } });
+    state.uses.push({ id: 91, notice_id: 2, source_type: 'order_payment', source_id: 10, used_at: new Date() });
+    await expect(service.validate('order_payment:10')).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_ALREADY_HAS_NOTICE' });
+    expect(state.uses).toHaveLength(1);
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
   });
 
   it('reserva huérfana del mismo pago (sin releer tras un error): la siguiente validación la libera', async () => {

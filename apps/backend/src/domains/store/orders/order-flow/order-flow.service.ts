@@ -4080,13 +4080,7 @@ export class OrderFlowService {
             payment_amount: Number(pendingPayment.amount),
           });
         }
-        const lastRejection = await tx.order_events.findFirst({
-          where: { order_id: orderId, payment_id: pendingPayment.id, event_type: 'payment_rejected' },
-          orderBy: { created_at: 'desc' },
-          select: { created_at: true },
-        });
-        const receiptAt = (pendingPayment as { receipt_uploaded_at?: Date | null }).receipt_uploaded_at ?? null;
-        if (lastRejection && (!receiptAt || new Date(receiptAt).getTime() <= new Date(lastRejection.created_at).getTime())) {
+        if (await this.rejectedSinceLastReceipt(tx, orderId, pendingPayment)) {
           throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
         }
       }
@@ -4421,6 +4415,26 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1197: ¿el pago ya fue rechazado desde Pagos después de su último
+   * comprobante? Se llama bajo `lockOrderLifecycle`, el mismo bloqueo que
+   * toman validar y rechazar, así que ve el rechazo de una carrera.
+   */
+  private async rejectedSinceLastReceipt(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    payment: { id: number; receipt_uploaded_at?: Date | null },
+  ): Promise<boolean> {
+    const lastRejection = await tx.order_events.findFirst({
+      where: { order_id: orderId, payment_id: payment.id, event_type: 'payment_rejected' },
+      orderBy: { created_at: 'desc' },
+      select: { created_at: true },
+    });
+    if (!lastRejection) return false;
+    const receiptAt = payment.receipt_uploaded_at ?? null;
+    return !receiptAt || new Date(receiptAt).getTime() <= new Date(lastRejection.created_at).getTime();
+  }
+
+  /**
    * QUI-1197 (módulo Pagos) — rechaza el comprobante de un pago manual
    * pendiente de una orden en `pending_payment`.
    *
@@ -4441,6 +4455,12 @@ export class OrderFlowService {
       }
       const payment = order.payments.find((p) => p.id === paymentId);
       if (!payment || !isManualConfirmationPending(payment)) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      // Revisión ronda 4 (P2-2): un segundo rechazo concurrente (doble clic,
+      // dos personas) toma este mismo bloqueo y ve el primero: un solo
+      // `payment_rejected` y un solo aviso al cliente por comprobante.
+      if (await this.rejectedSinceLastReceipt(tx, orderId, payment)) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
       await this.orderHistoryService?.record(tx, {

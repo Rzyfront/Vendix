@@ -226,6 +226,7 @@ describe('OrderFlowService.rejectManualPayment (QUI-1197)', () => {
       payments: ['update', 'updateMany'],
     });
     prismaMock.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID, state: order.state }]);
+    prismaMock.order_events = { findFirst: jest.fn().mockResolvedValue(null) } as any;
     emit = jest.fn();
     const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
     const service = new OrderFlowService(
@@ -243,6 +244,27 @@ describe('OrderFlowService.rejectManualPayment (QUI-1197)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7 });
+  });
+
+  it('ronda 4 P2-2: un segundo rechazo del mismo comprobante (doble clic o dos personas) → PAYVAL_PAYMENT_NOT_PENDING sin otro aviso', async () => {
+    const { service, orderHistoryService } = buildHarness(
+      pendingOrder([manualPayment({ receipt_uploaded_at: new Date('2027-01-01T10:00:00Z') })]),
+    );
+    (prismaMock as any).order_events.findFirst.mockResolvedValue({ created_at: new Date('2027-01-01T10:05:00Z') });
+    await expect(service.rejectManualPayment(ORDER_ID, 5001, 'No llegó')).rejects.toMatchObject({
+      errorCode: 'PAYVAL_PAYMENT_NOT_PENDING',
+    });
+    expect(orderHistoryService.record).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('ronda 4 P2-2: con un comprobante nuevo después del rechazo, se puede volver a rechazar', async () => {
+    const { service, orderHistoryService } = buildHarness(
+      pendingOrder([manualPayment({ receipt_uploaded_at: new Date('2027-01-01T11:00:00Z') })]),
+    );
+    (prismaMock as any).order_events.findFirst.mockResolvedValue({ created_at: new Date('2027-01-01T10:05:00Z') });
+    await service.rejectManualPayment(ORDER_ID, 5001, 'Otra vez no llegó');
+    expect(orderHistoryService.record).toHaveBeenCalledWith(prismaMock, expect.objectContaining({ type: 'payment_rejected' }));
   });
 
   it('registra payment_rejected, emite payment.rejected tras el commit y no toca pago ni orden', async () => {

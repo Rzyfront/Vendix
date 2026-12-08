@@ -15,6 +15,7 @@ import {
   SUPPORTED_BANKS,
 } from '../payment-validation.types';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
+import { lastDigits } from './payment-matching.service';
 
 /** Mismos dominios aprobados que el buzón de facturas (document-email-inbox.service). */
 const APPROVED_DOMAINS = {
@@ -114,7 +115,7 @@ export class PaymentAssistantSettingsService {
         id: d.bank_account.id,
         name: d.bank_account.name,
         bank_name: d.bank_account.bank_name,
-        last4: String(d.bank_account.account_number ?? '').trim().slice(-4) || null,
+        last4: lastDigits(d.bank_account.account_number),
       })),
       mailbox: {
         address:
@@ -164,7 +165,7 @@ export class PaymentAssistantSettingsService {
   private async assertBankAccounts(storeId: number, ids: number[]): Promise<void> {
     if (!ids.length) return;
     const organizationId = RequestContextService.getOrganizationId();
-    const visible: any[] = await this.prisma.bank_accounts.findMany({
+    const visible = await this.prisma.bank_accounts.findMany({
       where: {
         id: { in: ids },
         status: 'active',

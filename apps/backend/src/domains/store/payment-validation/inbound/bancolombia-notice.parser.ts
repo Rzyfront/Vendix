@@ -259,6 +259,22 @@ export function looksLikeTransferNotice(text: string): boolean {
   return hasAmount && hasTransferWord;
 }
 
+/** Amounts and dates in the subject, if any, must be the body's. */
+function subjectAgrees(subject: string, amount: number, occurredAt: Date): boolean {
+  const amounts = uniqueAmounts(subject);
+  if (!amounts || amounts.some((value) => value !== amount)) return false;
+  const dates = findDates(subject);
+  if (!dates) return false;
+  const local = new Date(occurredAt.getTime() - BOGOTA_UTC_OFFSET_HOURS * 3_600_000);
+  for (const d of dates.values()) {
+    if (d.year !== local.getUTCFullYear() || d.month !== local.getUTCMonth() + 1 || d.day !== local.getUTCDate()) return false;
+  }
+  const times = findTimes(subject);
+  if (!times) return false;
+  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+  return [...times].every((t) => t === minutes);
+}
+
 /**
  * Reads one body (plain text). `subject` only helps to recognize the received
  * wording; the amount, date and account always come from the body.
@@ -276,6 +292,9 @@ export function parseBancolombiaNotice(text: string, options: { subject?: string
   if (!amounts || amounts.length !== 1) return null;
   const occurred_at = parseWhen(flat);
   if (!occurred_at) return null;
+  // Revisión ronda 4 (P3-1): a subject that states an amount or a date must
+  // agree with the body; otherwise the notice is ambiguous (never guesses).
+  if (subject && !subjectAgrees(subject, amounts[0], occurred_at)) return null;
   const account = parseLast4(flat);
 
   return {

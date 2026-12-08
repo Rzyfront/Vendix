@@ -14,6 +14,14 @@ export class ValidatePaymentDto {
   @IsOptional()
   @IsBoolean()
   acknowledge_untrusted?: boolean;
+  /**
+   * Confirma que se revisó en el banco un enlace fuera de lo esperado: aviso
+   * fuera de la ventana del pago o a una cuenta no configurada. Es distinto de
+   * `acknowledge_untrusted`: cada riesgo se confirma por separado.
+   */
+  @IsOptional()
+  @IsBoolean()
+  acknowledge_warnings?: boolean;
 }
 
 export class RejectPaymentDto {
@@ -30,6 +38,14 @@ export class LinkNoticeDto {
   @IsOptional()
   @IsBoolean()
   acknowledge_untrusted?: boolean;
+  /**
+   * Confirma que se revisó en el banco un enlace fuera de lo esperado: aviso
+   * fuera de la ventana del pago o a una cuenta no configurada. Es distinto de
+   * `acknowledge_untrusted`: cada riesgo se confirma por separado.
+   */
+  @IsOptional()
+  @IsBoolean()
+  acknowledge_warnings?: boolean;
 }
 
 export class DiscardNoticeDto {

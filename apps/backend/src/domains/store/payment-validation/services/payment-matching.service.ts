@@ -108,7 +108,7 @@ export class PaymentMatchingService {
 
   /** Configuración resuelta: la fila de la tienda o los valores por defecto. */
   async getSettings(): Promise<ResolvedAssistantSettings> {
-    const row: any = await this.prisma.payment_assistant_settings.findFirst({
+    const row = await this.prisma.payment_assistant_settings.findFirst({
       include: { destination_accounts: { select: { bank_account_id: true } } },
     });
     if (!row) return { ...DEFAULT_ASSISTANT_SETTINGS, destination_bank_account_ids: [] };
@@ -140,7 +140,7 @@ export class PaymentMatchingService {
     const parsed = parseValidatableRef(ref);
     const storeId = RequestContextService.getStoreId();
     if (parsed.source_type === 'order_payment') {
-      const payment: any = await this.prisma.payments.findFirst({
+      const payment = await this.prisma.payments.findFirst({
         where: {
           id: parsed.source_id,
           ...(storeId ? { orders: { store_id: storeId } } : {}),
@@ -150,7 +150,7 @@ export class PaymentMatchingService {
       if (!payment) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
       return this.toLoadedOrderPayment(payment);
     }
-    const request: any = await this.prisma.payment_requests.findFirst({
+    const request = await this.prisma.payment_requests.findFirst({
       where: { id: parsed.source_id },
     });
     if (!request) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
@@ -194,7 +194,7 @@ export class PaymentMatchingService {
   async candidatesForNotice(
     noticeId: number,
   ): Promise<{ assistant_enabled: boolean; candidates: NoticeCandidate[] }> {
-    const notice: any = await this.prisma.bank_payment_notices.findFirst({
+    const notice = await this.prisma.bank_payment_notices.findFirst({
       where: { id: noticeId },
       include: { use: { select: { id: true } } },
     });
@@ -295,7 +295,7 @@ export class PaymentMatchingService {
 
     const orderIds = loaded.filter((p) => p.source_type === 'order_payment').map((p) => p.source_id);
     const requestIds = loaded.filter((p) => p.source_type === 'payment_request').map((p) => p.source_id);
-    const records: any[] = await this.prisma.payment_validation_records.findMany({
+    const records = await this.prisma.payment_validation_records.findMany({
       where: {
         status: { in: ['validated', 'rejected'] },
         OR: [
@@ -304,8 +304,8 @@ export class PaymentMatchingService {
         ],
       },
       select: { source_type: true, source_id: true, status: true, rejected_at: true },
-    });
-    const byRef = new Map(records.map((r) => [`${r.source_type}:${r.source_id}`, r]));
+    }) as Array<{ source_type: string; source_id: number; status: string; rejected_at: Date | null }>;
+    const byRef = new Map<string, (typeof records)[number]>(records.map((r) => [`${r.source_type}:${r.source_id}`, r]));
     return loaded.filter((payment) => isPendingByRecord(byRef.get(payment.ref), payment.resubmitted_at));
   }
 
@@ -350,7 +350,7 @@ export class PaymentMatchingService {
   private async destinationAccounts(settings: ResolvedAssistantSettings): Promise<Map<number, string>> {
     const byAccount = new Map<number, string>();
     if (!settings.destination_bank_account_ids.length) return byAccount;
-    const accounts: any[] = await this.prisma.bank_accounts.findMany({
+    const accounts = await this.prisma.bank_accounts.findMany({
       where: { id: { in: settings.destination_bank_account_ids } },
       select: { id: true, account_number: true },
     });
@@ -375,7 +375,7 @@ export class PaymentMatchingService {
     const settings = await this.getSettings();
     if (!amountMatches(payment.amount, Number(notice.amount), settings)) return false;
     if (payment.bank_account_id == null || !notice.destination_account_last4) return true;
-    const account: any = await this.prisma.bank_accounts.findFirst({
+    const account = await this.prisma.bank_accounts.findFirst({
       where: { id: payment.bank_account_id },
       select: { account_number: true },
     });

@@ -226,6 +226,15 @@ describe('D18 · tolerant reading of variants', () => {
     expect(parseBancolombiaNotice(body, { subject: 'Transferencia recibida' })).toMatchObject({ amount: 150000 });
   });
 
+  it('ronda 4 P3-1: a subject with another amount, date or time makes it ambiguous; an agreeing one is fine', () => {
+    const body = 'Recibiste una transferencia por $50.000 en tu cuenta *1234 el 08/12/2026 a las 14:32';
+    expect(parseBancolombiaNotice(body, { subject: 'Recibiste $500.000' })).toBeNull();
+    expect(parseBancolombiaNotice(body, { subject: 'Transferencia del 09/12/2026' })).toBeNull();
+    expect(parseBancolombiaNotice(body, { subject: 'Transferencia 15:00' })).toBeNull();
+    expect(parseBancolombiaNotice(body, { subject: 'Recibiste $50.000 el 08/12/2026 14:32' })).toMatchObject({ amount: 50000 });
+    expect(parseBancolombiaNotice(body, { subject: 'Alertas y Notificaciones' })).toMatchObject({ amount: 50000 });
+  });
+
   it('payer and reference by label', () => {
     const parsed = parseBancolombiaNotice(
       'Transferencia recibida. Remitente: Ana Ruiz. Valor: $150.000. Cuenta *1234. 08/12/2026 14:32. Comprobante No. 0012345',
