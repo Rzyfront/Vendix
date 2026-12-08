@@ -459,7 +459,8 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     );
     expect(exclude_recipient).toHaveBeenCalledTimes(3);
     expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
-    expect(prisma.crm_messages.create.mock.calls[0][0].data.to_address).toBe('equipo@tienda.co, roto@x.co, cliente@x.co');
+    // r10 H9: each row keeps only its own recipient.
+    expect(prisma.crm_messages.create.mock.calls[0][0].data.to_address).toBe('cliente@x.co');
     expect(prisma.crm_conversations.upsert.mock.calls[0][0].create.contact_address).toBe('cliente@x.co');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('recipient check failed'));
     warn.mockRestore();
@@ -525,7 +526,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       template_key: 'invoice',
       email_template_id: 3,
       is_automatic: true,
-      to_address: 'Cliente@X.co',
+      to_address: 'cliente@x.co',
       content_protected: false,
       business_ref_type: 'invoice',
       business_ref_id: 44,

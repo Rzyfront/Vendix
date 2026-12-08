@@ -450,7 +450,9 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
         sent_at: result.success ? now : null,
         failed_at: result.success ? null : now,
         ...originColumns(context),
-        to_address: truncate(snapshot.to, TO_ADDRESS_MAX_LENGTH),
+        // r10 H9: only this row's recipient; a copy to an accountant or a
+        // relative never shows (nor is found by search) on the customer's row.
+        to_address: truncate(address, TO_ADDRESS_MAX_LENGTH),
         content_protected: isProtected,
         storage_status: isProtected ? 'protected' : null,
         business_ref_type: context.business_ref?.type ?? null,
