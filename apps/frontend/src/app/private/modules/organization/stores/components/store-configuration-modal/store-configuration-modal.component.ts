@@ -238,6 +238,25 @@ import { OrganizationStoreSettingsService } from '../../services/organization-st
                     [settings]="settings().notifications"
                     (settingsChange)="onSectionChange('notifications', $event)"
                   />
+                  <div
+                    class="mt-6 flex flex-col gap-3 rounded-lg border border-border bg-surface-secondary p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <p class="text-sm text-text-secondary">
+                      Los avisos uno por uno (stock bajo, cuentas por pagar,
+                      tareas y el resto) se encienden, se apagan y se dirigen
+                      desde el panel de la tienda, en Configuración,
+                      Notificaciones.
+                    </p>
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      (clicked)="goToStoreNotifications()"
+                      [disabled]="isSaving()"
+                    >
+                      <app-icon slot="icon" name="external-link" size="16" class="mr-2"></app-icon>
+                      Ir al panel de la tienda
+                    </app-button>
+                  </div>
                 </div>
               </div>
             }
@@ -386,6 +405,8 @@ export class StoreConfigurationModalComponent
   readonly storeName = model<string>('');
   readonly isOpenChange = output<boolean>();
   readonly settingsSaved = output<SettingsSavedEvent>();
+  /** Asks the parent to open the store panel, where per-flow notices live. */
+  readonly openStoreNotifications = output<void>();
 
   private settings_service = inject(OrganizationStoreSettingsService);
   private toast_service = inject(ToastService);
@@ -713,6 +734,28 @@ export class StoreConfigurationModalComponent
     this.activeTabId.set('general');
     this.hasUnsavedChanges.set(false);
     this.lastSaved.set(null);
+  }
+
+  /** Closes the modal (same unsaved-changes guard as Cancel) and hands off to the store panel. */
+  async goToStoreNotifications(): Promise<void> {
+    if (this.hasUnsavedChanges()) {
+      const confirmed = await this.dialog_service.confirm(
+        {
+          title: 'Cambios Sin Guardar',
+          message:
+            'Tienes cambios sin guardar. ¿Deseas ir al panel de la tienda sin guardarlos?',
+          confirmText: 'Ir sin guardar',
+          cancelText: 'Seguir editando',
+          confirmVariant: 'danger',
+        },
+        { size: 'md' },
+      );
+      if (!confirmed) return;
+    }
+    this.activeTabId.set('general');
+    this.hasUnsavedChanges.set(false);
+    this.lastSaved.set(null);
+    this.openStoreNotifications.emit();
   }
 
 }

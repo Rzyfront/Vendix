@@ -344,6 +344,7 @@ function describePeriod(period: OrganizationPeriod): string {
         [storeId]="selectedStoreForSettings()?.id || null"
         [storeName]="selectedStoreForSettings()?.name || ''"
         (settingsSaved)="onSettingsSaved($event)"
+        (openStoreNotifications)="openStoreNotifications()"
       ></app-store-configuration-modal>
 
       <!-- Delete Store Confirmation Modal -->
@@ -1063,6 +1064,14 @@ openCreateStoreModal(): void {
   openSettingsModal(store: StoreListItem): void {
     this.selectedStoreForSettings.set(store);
     this.isSettingsModalOpen.set(true);
+  }
+
+  /** The per-flow notices live in the store panel; switch there on request. */
+  openStoreNotifications(): void {
+    const store = this.selectedStoreForSettings();
+    if (!store) return;
+    this.isSettingsModalOpen.set(false);
+    void this.switchToStoreEnvironment(store);
   }
 
   onSettingsSaved(event?: SettingsSavedEvent): void {
