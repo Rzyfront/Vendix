@@ -15,7 +15,7 @@ import { Subject, catchError, debounceTime, distinctUntilChanged, map, of, switc
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { StoreOrdersService } from '../../../orders/services/store-orders.service';
 import type { Order } from '../../../orders/interfaces/order.interface';
-import { formatTemplateDate } from './templates-ui';
+import { formatTemplateDate, injectTemplateTimezone } from './templates-ui';
 
 const SEARCH_DEBOUNCE_MS = 300;
 const RESULTS_LIMIT = 10;
@@ -126,6 +126,7 @@ interface OrderResult extends TemplateSampleOrder {
 })
 export class TemplateOrderSelectComponent {
   private readonly orders = inject(StoreOrdersService);
+  private readonly timezone = injectTemplateTimezone();
   private readonly elementRef = inject(ElementRef<HTMLElement>);
   private readonly search$ = new Subject<string>();
 
@@ -154,7 +155,7 @@ export class TemplateOrderSelectComponent {
           this.orders
             .getOrders({ page: 1, limit: RESULTS_LIMIT, ...(term.trim() ? { search: term.trim() } : {}) })
             .pipe(
-              map((response) => ({ ok: true as const, results: (response?.data ?? []).map((o) => toResult(o)) })),
+              map((response) => ({ ok: true as const, results: (response?.data ?? []).map((o) => toResult(o, this.timezone())) })),
               catchError(() => of({ ok: false as const, results: [] as OrderResult[] })),
             ),
         ),
@@ -197,7 +198,7 @@ export class TemplateOrderSelectComponent {
   }
 }
 
-function toResult(order: Order): OrderResult {
+function toResult(order: Order, timezone?: string): OrderResult {
   const customer = order.users;
   const name =
     order.customer_alias?.trim() ||
@@ -205,7 +206,7 @@ function toResult(order: Order): OrderResult {
     [customer?.first_name, customer?.last_name].filter(Boolean).join(' ').trim() ||
     'Consumidor final';
   const number = order.order_number || `#${order.id}`;
-  const date = formatTemplateDate(order.created_at);
+  const date = formatTemplateDate(order.created_at, timezone);
   return {
     id: Number(order.id),
     label: `Orden ${number} · ${name}`,

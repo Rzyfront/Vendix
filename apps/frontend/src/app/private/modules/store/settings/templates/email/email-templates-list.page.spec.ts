@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { Router, provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -65,6 +66,7 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
       imports: [EmailTemplatesListPage],
       providers: [
         provideRouter([]),
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         { provide: TemplatesApiService, useValue: api },
         { provide: TemplateAssignmentService, useValue: assignments },
         { provide: ToastService, useValue: toast },
@@ -214,6 +216,18 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
     expect(document.body.querySelector('[data-testid="template-preview"] iframe')).not.toBeNull();
   });
 
+  it('H30 · la vista previa muestra el asunto y la prevista (preheader) renderizados', async () => {
+    await setup();
+    api.emailPreview.and.returnValue(
+      of({ subject: 'Hola Ana', preheader: 'Tu pedido va en camino', body_html: '<p>Ana</p>' }) as never,
+    );
+    await menuAction('7', 'preview');
+    await settle();
+    const preheader = document.body.querySelector('[data-testid="template-preview-preheader"]');
+    expect(preheader?.textContent).toContain('Tu pedido va en camino');
+    expect(document.body.textContent).toContain('Hola Ana');
+  });
+
   it('P16 · la miniatura de la tarjeta es el correo que renderiza el backend, a 600 px', async () => {
     await setup();
     const row = RESPONSE.email!.find((item) => item.ref === '7')!;
@@ -285,6 +299,21 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
     expect(api.usage).toHaveBeenCalledWith('email', '5');
     expect(document.body.textContent).toContain('Esta plantilla está en uso');
     expect(document.body.textContent).toContain('Recordatorio de servicio');
+    expect(api.remove).not.toHaveBeenCalled();
+  });
+
+  it('H30 · en uso sin usos activos que listar, el aviso lo explica en vez de dejar la lista vacia', async () => {
+    await setup();
+    api.usage.and.returnValue(
+      of({
+        in_use: true,
+        uses: [{ kind: 'automatic_email', ref: 'x', label: 'Apagado', active: false }],
+      }) as never,
+    );
+    await menuAction('5', 'delete');
+    await settle();
+    expect(document.body.querySelector('[data-testid="template-in-use-unlisted"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="template-in-use"] ul')).toBeNull();
     expect(api.remove).not.toHaveBeenCalled();
   });
 

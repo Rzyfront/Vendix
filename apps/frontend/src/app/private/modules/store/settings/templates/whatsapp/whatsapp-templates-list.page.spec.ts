@@ -382,6 +382,22 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     expect(whatsapp.sync).toHaveBeenCalledTimes(1);
   });
 
+  it('H30 · el sondeo a Meta se pausa con la pestaña oculta y se reanuda al volver', async () => {
+    permissions = ['store:templates:read', 'store:templates:manage'];
+    await setup(of(withPending()));
+    expect(pollTicks.length).toBe(1);
+    const hidden = spyOnProperty(document, 'hidden', 'get');
+    hidden.and.returnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(window.clearInterval).toHaveBeenCalled();
+    expect(pollTicks.length).toBe(1);
+    hidden.and.returnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(pollTicks.length).toBe(2);
+  });
+
   it('H29 · quien solo puede ver no sondea ni consulta a Meta', async () => {
     permissions = ['store:templates:read'];
     await setup(of(withPending()));

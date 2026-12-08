@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { of, throwError } from 'rxjs';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -31,6 +32,7 @@ describe('TemplateHistoryDrawerComponent (QUI-1199 P8)', () => {
     await TestBed.configureTestingModule({
       imports: [TemplateHistoryDrawerComponent],
       providers: [
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         { provide: TemplatesApiService, useValue: api },
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: toast },

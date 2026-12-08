@@ -9,6 +9,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
@@ -265,6 +266,9 @@ export class WhatsappTemplatesListPage {
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly shellActions = inject(ModuleShellActionsService);
+  private readonly document = inject(DOCUMENT);
+  /** False while the tab is in the background: the Meta polling pauses (H30). */
+  private readonly pageVisible = signal(!this.document.hidden);
   private readonly removal = viewChild(TemplateRemovalComponent);
   private readonly defaultDialog = viewChild(TemplateDefaultDialogComponent);
   private readonly searchBar = viewChild(ListSearchBarComponent);
@@ -387,12 +391,17 @@ export class WhatsappTemplatesListPage {
     });
     inject(DestroyRef).onDestroy(() => this.shellActions.clear());
 
-    // Poll Meta every minute while a template is under review; the effect
+    // Poll Meta every minute while a template is under review and the tab is
+    // visible (it pauses in the background and resumes on return); the effect
     // re-runs only when «has pending» or the manage permission flips and its
     // cleanup stops the timer. Syncing is a manage action (QUI-1199 H29): a
     // user who can only read never calls it.
+    const onVisibility = () => this.pageVisible.set(!this.document.hidden);
+    this.document.addEventListener('visibilitychange', onVisibility);
+    inject(DestroyRef).onDestroy(() => this.document.removeEventListener('visibilitychange', onVisibility));
+
     effect((onCleanup) => {
-      if (!this.hasPending() || !this.canManage()) return;
+      if (!this.hasPending() || !this.canManage() || !this.pageVisible()) return;
       const timer = setInterval(() => void this.refreshPending(), SYNC_INTERVAL_MS);
       onCleanup(() => clearInterval(timer));
     });

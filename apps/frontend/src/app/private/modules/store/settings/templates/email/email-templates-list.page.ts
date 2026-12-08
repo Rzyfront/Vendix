@@ -45,6 +45,7 @@ import {
 import { TEMPLATE_USE_KIND_LABEL, describeUseKinds } from '../shared/template-uses';
 import {
   formatTemplateDate,
+  injectTemplateTimezone,
   injectCanManageTemplates,
   matchesSearch,
 } from '../shared/templates-ui';
@@ -243,6 +244,7 @@ const FILTERS: FilterConfig[] = [
 })
 export class EmailTemplatesListPage {
   private readonly api = inject(TemplatesApiService);
+  private readonly timezone = injectTemplateTimezone();
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly shellActions = inject(ModuleShellActionsService);
@@ -336,7 +338,7 @@ export class EmailTemplatesListPage {
   }
 
   protected footerOf(row: TemplatesEmailRow): string {
-    const updated = formatTemplateDate(row.updated_at);
+    const updated = formatTemplateDate(row.updated_at, this.timezone());
     return updated ? `Actualizada ${updated}` : '';
   }
 
@@ -427,6 +429,7 @@ export class EmailTemplatesListPage {
           kind: 'html',
           html: preview.body_html,
           subject: preview.subject,
+          preheader: preview.preheader,
           note: 'Al enviarse, cada destinatario ve sus propios datos; si falta alguno, se muestra el valor por defecto.',
         };
       },

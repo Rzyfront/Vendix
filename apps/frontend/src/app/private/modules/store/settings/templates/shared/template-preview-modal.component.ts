@@ -30,6 +30,8 @@ export interface TemplateHtmlPreview {
   widthMm?: number;
   /** Email subject, shown above the body. */
   subject?: string;
+  /** Email preheader (the preview line inboxes show next to the subject). */
+  preheader?: string;
   note?: string;
 }
 
@@ -115,6 +117,12 @@ const EMAIL_WIDTH = { desktop: 600, mobile: 375 } as const;
                   </app-button>
                 </div>
               </div>
+            }
+            @if (preview.subject !== undefined && preview.preheader) {
+              <p class="w-full truncate text-sm text-text-secondary" data-testid="template-preview-preheader">
+                <span class="font-medium text-text-primary">Prevista:</span>
+                {{ preview.preheader }}
+              </p>
             }
             <div class="flex w-full justify-center overflow-auto rounded-xl bg-surface-secondary p-3">
               <iframe

@@ -22,7 +22,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { TemplatesChannel } from '../../../../../../shared/constants/templates-module.constant';
 import { TemplatesApiService } from './templates-api.service';
 import type { TemplateVersionSource, TemplateVersionSummary } from './templates.model';
-import { formatTemplateDate } from './templates-ui';
+import { formatTemplateDate, injectTemplateTimezone } from './templates-ui';
 
 /** What the editor reloads after the history changed the template. */
 export interface TemplateHistoryRestored {
@@ -159,6 +159,7 @@ function isPrintFormat(channel: TemplatesChannel, ref: string): boolean {
 })
 export class TemplateHistoryDrawerComponent {
   private readonly api = inject(TemplatesApiService);
+  private readonly timezone = injectTemplateTimezone();
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
 
@@ -250,7 +251,7 @@ export class TemplateHistoryDrawerComponent {
   }
 
   protected dateOf(version: TemplateVersionSummary): string {
-    return formatTemplateDate(version.created_at);
+    return formatTemplateDate(version.created_at, this.timezone());
   }
 
   async restoreVersion(version: TemplateVersionSummary): Promise<void> {

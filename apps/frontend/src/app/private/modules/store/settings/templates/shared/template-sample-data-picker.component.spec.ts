@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { By } from '@angular/platform-browser';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
@@ -24,6 +25,7 @@ describe('TemplateSampleDataPickerComponent (QUI-1199 P8)', () => {
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         { provide: StoreOrdersService, useValue: { getOrders: () => of({ data: [], pagination: {} }) } },
       ],
     }).compileComponents();

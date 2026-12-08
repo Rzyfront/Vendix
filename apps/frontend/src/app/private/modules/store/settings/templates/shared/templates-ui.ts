@@ -1,5 +1,6 @@
 import { computed, inject, type Signal } from '@angular/core';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
   TEMPLATES_MANAGE_PERMISSIONS,
   type TemplatesChannel,
@@ -19,12 +20,28 @@ export function injectCanManageTemplates(channel: TemplatesChannel): Signal<bool
   );
 }
 
-/** «8 dic 2026, 10:15 a. m.» for card footers; empty without a date. */
-export function formatTemplateDate(value: string | null | undefined): string {
+/**
+ * IANA timezone of the store (`StoreSettingsFacade.timezone`, the single
+ * source of the date formatters), for `formatTemplateDate`. Call it in an
+ * injection context.
+ */
+export function injectTemplateTimezone(): () => string | undefined {
+  const settings = inject(StoreSettingsFacade);
+  return () => settings.timezone?.();
+}
+
+/**
+ * «8 dic 2026, 10:15 a. m.» for card footers; empty without a date. Pass the
+ * store timezone (`injectTemplateTimezone`): without it the browser's is used.
+ */
+export function formatTemplateDate(
+  value: string | null | undefined,
+  timeZone?: string,
+): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
+  return date.toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short', timeZone });
 }
 
 /** Case and accent insensitive «contains» for the client-side search. */

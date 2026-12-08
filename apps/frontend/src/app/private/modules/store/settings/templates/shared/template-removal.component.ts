@@ -59,6 +59,15 @@ export interface TemplateRemovalTarget {
           No se puede eliminar mientras se use. Cambia o apaga estos usos y vuelve a intentarlo;
           también puedes desactivarla.
         </p>
+        @if (!uses().length) {
+          <p
+            class="rounded-xl border border-border bg-surface-secondary px-3 py-2.5 text-sm text-text-secondary"
+            data-testid="template-in-use-unlisted"
+          >
+            Una función o un envío automático todavía la usa y no podemos mostrar cuál. Revisa
+            tus notificaciones, campañas y flujos, o desactívala en lugar de eliminarla.
+          </p>
+        } @else {
         <ul class="divide-y divide-border rounded-xl border border-border">
           @for (use of uses(); track use.kind + ':' + use.ref) {
             <li class="flex items-center gap-3 px-3 py-2.5">
@@ -82,6 +91,7 @@ export interface TemplateRemovalTarget {
             </li>
           }
         </ul>
+        }
       </div>
       <div slot="footer" class="flex justify-end">
         <app-button variant="outline" (clicked)="usesOpen.set(false)">Entendido</app-button>

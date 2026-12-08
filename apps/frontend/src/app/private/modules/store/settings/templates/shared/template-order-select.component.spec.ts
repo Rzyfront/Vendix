@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { of, throwError } from 'rxjs';
 import { StoreOrdersService } from '../../../orders/services/store-orders.service';
 import { TemplateOrderSelectComponent } from './template-order-select.component';
@@ -11,7 +12,10 @@ describe('TemplateOrderSelectComponent (QUI-1199 r1 H8)', () => {
     getOrders = jasmine.createSpy('getOrders').and.returnValue(response);
     TestBed.configureTestingModule({
       imports: [TemplateOrderSelectComponent],
-      providers: [{ provide: StoreOrdersService, useValue: { getOrders } }],
+      providers: [
+        { provide: StoreOrdersService, useValue: { getOrders } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+      ],
     });
     fixture = TestBed.createComponent(TemplateOrderSelectComponent);
     fixture.detectChanges();
