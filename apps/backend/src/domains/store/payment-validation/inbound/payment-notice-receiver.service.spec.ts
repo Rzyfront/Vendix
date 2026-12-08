@@ -220,6 +220,18 @@ describe('PaymentNoticeReceiverService', () => {
     });
   });
 
+  it('discards bank-domain mail that is not a money movement (marketing) without keeping the original', async () => {
+    const h = build();
+    const unknown = readFixture('unknown-format.eml').toString('utf8');
+    const marketing = Buffer.from(
+      unknown
+        .replace('Message-ID: <fx-u@', 'Message-ID: <fx-mkt@')
+        .replace(/\r?\n\r?\n[\s\S]*$/, '\r\n\r\nConoce nuestras nuevas tarjetas de credito y beneficios exclusivos. Actualiza tus datos en la app.\r\n'),
+    );
+    expect(await h.service.receive(delivery(marketing))).toEqual({ status: 'discarded' });
+    expect(h.created[0]).toMatchObject({ status: 'discarded', status_reason: 'not_payment_notice', parse_status: 'none', amount: null, raw_key: null });
+  });
+
   it('stores a Gmail forwarding code encrypted on the settings and creates no notice', async () => {
     const h = build();
     const raw = Buffer.from(

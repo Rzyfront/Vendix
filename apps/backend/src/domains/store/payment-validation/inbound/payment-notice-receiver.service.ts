@@ -16,7 +16,7 @@ import {
   type SupportedBank,
 } from '../payment-validation.types';
 import { addressDomain, addressOf } from './email-headers.util';
-import { parseBancolombiaNotice, type ParsedBankNotice } from './bancolombia-notice.parser';
+import { looksLikeTransferNotice, parseBancolombiaNotice, type ParsedBankNotice } from './bancolombia-notice.parser';
 import { EmailSignatureVerifierService } from './email-signature-verifier.service';
 import type {
   PaymentNoticeDelivery,
@@ -189,6 +189,13 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
       normalizeForwarder(delivery.envelope_sender) === forwarderSetting;
 
     const parsed: ParsedBankNotice | null = bank.key === 'bancolombia' ? parseBancolombiaNotice(text) : null;
+    // Ticket 30: mail from the bank's domain that is not a money movement
+    // (marketing, security alerts) is discarded without keeping the original.
+    // An unknown notice FORMAT (amount + transfer wording) is kept as
+    // `unrecognized` for manual review.
+    if (!parsed && !looksLikeTransferNotice(text)) {
+      return this.discard(settings, delivery, 'not_payment_notice');
+    }
     const trusted = signature.verified && forwarderAuthorized;
     const normalizedText = text.replace(/\s+/g, ' ').trim();
     const contentHash = createHash('sha256')

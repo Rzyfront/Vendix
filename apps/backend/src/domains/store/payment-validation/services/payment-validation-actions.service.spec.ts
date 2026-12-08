@@ -1,9 +1,11 @@
 import { mockRequestContext } from 'src/testing/prisma-mock';
+import { ErrorCodes } from 'src/common/errors/error-codes';
+import { VendixHttpException } from 'src/common/errors/vendix-http.exception';
 import { PaymentValidationActionsService } from './payment-validation-actions.service';
 
 jest.mock('../../orders/order-flow/order-flow.service', () => ({
   OrderFlowService: class {},
-  isManualConfirmationPending: () => true,
+  isManualConfirmationPending: (p: any) => p?.state === 'pending',
 }));
 jest.mock('../../payment-requests/payment-requests.service', () => ({
   PaymentRequestsService: class {},
@@ -36,6 +38,17 @@ const noticeRow = (overrides: Record<string, unknown> = {}) => ({
   occurred_at: new Date(REGISTERED.getTime() + 3 * 60_000),
   payer_name: 'JUAN PEREZ',
   reference: null,
+  destination_account_last4: '1234',
+  status_reason: null,
+  ...overrides,
+});
+
+/** Orden de 100.000 sin pagos saldados y con solo el pago 10 por confirmar. */
+const orderRow = (overrides: Record<string, unknown> = {}) => ({
+  grand_total: '100000',
+  remaining_balance: '100000',
+  payment_form: '1',
+  payments: [{ id: 10, state: 'pending', amount: '100000' }],
   ...overrides,
 });
 
@@ -53,6 +66,7 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
     // Estado real del pago al releer tras un error del confirmador (D16).
     payments: { findFirst: jest.fn(async () => ({ state: 'pending' })) },
     payment_requests: { findFirst: jest.fn(async () => ({ status: 'awaiting_confirmation' })) },
+    orders: { findFirst: jest.fn(async () => orderRow()) },
     $queryRaw: jest.fn(async (_strings: unknown, id: number) =>
       state.notices[id] ? [{ ...state.notices[id] }] : [],
     ),
@@ -113,6 +127,7 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
   };
   const matching = {
     loadMatchablePayment: jest.fn().mockResolvedValue(opts.payment ?? loaded()),
+    noticeFitsPayment: jest.fn().mockResolvedValue(true),
     candidatesForPayment: jest.fn().mockResolvedValue({
       assistant_enabled: true,
       candidates: [
@@ -137,7 +152,15 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
 
 beforeEach(() => {
   mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7 });
+  // Reloj fijo: los usos de USED_AT tienen un minuto (reserva viva, no huérfana).
+  jest.spyOn(Date, 'now').mockReturnValue(USED_AT.getTime() + 60_000);
 });
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+const lostRace = () => new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
 afterEach(() => jest.restoreAllMocks());
 
 describe('PaymentValidationActionsService.validate', () => {
@@ -224,6 +247,9 @@ describe('PaymentValidationActionsService.validate', () => {
     second.state.notices = first.state.notices;
     second.matching.loadMatchablePayment.mockResolvedValue(
       loaded({ ref: 'order_payment:11', source_id: 11, order_id: 911 }),
+    );
+    second.prisma.orders.findFirst.mockResolvedValue(
+      orderRow({ payments: [{ id: 11, state: 'pending', amount: '100000' }] }),
     );
 
     await expect(second.service.validate('order_payment:11', { notice_id: 1 })).rejects.toMatchObject({
@@ -420,6 +446,154 @@ describe('PaymentValidationActionsService.validate', () => {
   });
 });
 
+describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1)', () => {
+  it('pierde la carrera contra otra validación: libera el aviso, no se registra como validador y responde 409', async () => {
+    const { service, orderFlow, prisma, state, audit } = build();
+    orderFlow.confirmPayment.mockRejectedValue(lostRace());
+    // Otro actor ya cobró el pago: el estado real es `succeeded`.
+    prisma.payments.findFirst.mockResolvedValue({ state: 'succeeded' });
+
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_PAYMENT_NOT_PENDING',
+    });
+    expect(state.uses).toHaveLength(0);
+    expect(state.notices[1].status).toBe('unassigned');
+    expect(state.records).toHaveLength(0);
+    expect(state.events).toHaveLength(0);
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('anticipo: PAYMENT_REQUEST_INVALID_STATE del confirmador es carrera perdida', async () => {
+    const { service, requests, prisma, state, audit } = build({
+      payment: loaded({ ref: 'payment_request:7', source_type: 'payment_request', source_id: 7, order_id: null }),
+    });
+    requests.confirm.mockRejectedValue(new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_INVALID_STATE));
+    prisma.payment_requests.findFirst.mockResolvedValue({ status: 'paid' });
+
+    await expect(service.validate('payment_request:7', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'PAYMENT_REQUEST_INVALID_STATE',
+    });
+    expect(state.uses).toHaveLength(0);
+    expect(state.records).toHaveLength(0);
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('transferencia que no salda la orden: 409 PAYVAL_PARTIAL_PAYMENT, sin reservar ni confirmar', async () => {
+    const { service, prisma, orderFlow, state } = build();
+    prisma.orders.findFirst.mockResolvedValue(
+      orderRow({ grand_total: '150000', remaining_balance: '150000' }),
+    );
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_PARTIAL_PAYMENT',
+      response: { details: { remaining_balance: 150000, payment_amount: 100000 } },
+    });
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    expect(state.uses).toHaveLength(0);
+  });
+
+  it('orden con otro pago manual por confirmar (pago mixto): 409 PAYVAL_PARTIAL_PAYMENT', async () => {
+    const { service, prisma, orderFlow } = build();
+    prisma.orders.findFirst.mockResolvedValue(
+      orderRow({
+        grand_total: '100000',
+        payments: [
+          { id: 10, state: 'pending', amount: '100000' },
+          { id: 11, state: 'pending', amount: '20000' },
+        ],
+      }),
+    );
+    await expect(service.validate('order_payment:10')).rejects.toMatchObject({
+      errorCode: 'PAYVAL_PARTIAL_PAYMENT',
+    });
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('transferencia que salda el resto tras un abono previo: valida', async () => {
+    const { service, prisma, orderFlow } = build();
+    prisma.orders.findFirst.mockResolvedValue(
+      orderRow({
+        grand_total: '150000',
+        remaining_balance: '100000',
+        payments: [
+          { id: 9, state: 'succeeded', amount: '50000' },
+          { id: 10, state: 'pending', amount: '100000' },
+        ],
+      }),
+    );
+    await expect(service.validate('order_payment:10')).resolves.toMatchObject({ status: 'validated' });
+    expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('aviso que no calza en valor o cuenta: 409 PAYVAL_NOTICE_MISMATCH, sin consumir el aviso', async () => {
+    const { service, matching, orderFlow, state } = build();
+    matching.noticeFitsPayment.mockResolvedValue(false);
+    await expect(service.linkNotice(1, { payment_ref: 'order_payment:10' })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_NOTICE_MISMATCH',
+    });
+    expect(matching.noticeFitsPayment).toHaveBeenCalledWith(
+      expect.objectContaining({ ref: 'order_payment:10' }),
+      expect.objectContaining({ id: 1, amount: '100000', destination_account_last4: '1234' }),
+    );
+    expect(state.uses).toHaveLength(0);
+    expect(state.notices[1].status).toBe('unassigned');
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('reserva huérfana del mismo pago (sin releer tras un error): la siguiente validación la libera', async () => {
+    const old = new Date(USED_AT.getTime() - 60 * 60_000);
+    const { service, state, orderFlow } = build({
+      notices: { 2: noticeRow({ id: 2, status: 'assigned', status_reason: 'unsigned' }) },
+    });
+    state.uses.push({ id: 90, notice_id: 2, source_type: 'order_payment', source_id: 10, used_at: old });
+
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).resolves.toMatchObject({
+      status: 'validated',
+      notice_id: 1,
+    });
+    expect(state.uses.map((u) => u.notice_id)).toEqual([1]);
+    // El aviso liberado vuelve a su confianza original (no confiable).
+    expect(state.notices[2].status).toBe('untrusted');
+    expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('reserva huérfana del MISMO aviso y pago: se reutiliza el aviso', async () => {
+    const old = new Date(USED_AT.getTime() - 60 * 60_000);
+    const { service, state } = build({ notices: { 1: noticeRow({ status: 'assigned' }) } });
+    state.uses.push({ id: 90, notice_id: 1, source_type: 'order_payment', source_id: 10, used_at: old });
+
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).resolves.toMatchObject({
+      status: 'validated',
+      notice_id: 1,
+    });
+    expect(state.uses).toHaveLength(1);
+    expect(state.uses[0].id).not.toBe(90);
+    expect(state.notices[1].status).toBe('assigned');
+  });
+
+  it('una reserva huérfana de OTRO pago nunca se libera', async () => {
+    const old = new Date(USED_AT.getTime() - 60 * 60_000);
+    const { service, state } = build({ notices: { 1: noticeRow({ status: 'assigned' }) } });
+    state.uses.push({ id: 90, notice_id: 1, source_type: 'order_payment', source_id: 55, used_at: old });
+
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_NOTICE_ALREADY_USED',
+    });
+    expect(state.uses).toHaveLength(1);
+  });
+
+  it('releer tras un error reintenta antes de rendirse', async () => {
+    const { service, orderFlow, prisma, state } = build();
+    orderFlow.confirmPayment.mockRejectedValue(new Error('boom'));
+    prisma.payments.findFirst
+      .mockRejectedValueOnce(new Error('db blip'))
+      .mockResolvedValueOnce({ state: 'pending' });
+
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toThrow('boom');
+    expect(prisma.payments.findFirst).toHaveBeenCalledTimes(2);
+    expect(state.uses).toHaveLength(0);
+  });
+});
+
 describe('PaymentValidationActionsService.reject', () => {
   it.each([[''], ['  '], ['ab'], ['x'.repeat(501)]])('motivo inválido (%j): 400 PAYVAL_REJECT_REASON_REQUIRED', async (reason) => {
     const { service, orderFlow } = build();
@@ -453,6 +627,21 @@ describe('PaymentValidationActionsService.reject', () => {
     });
     await service.reject('payment_request:7', { reason: 'Monto incorrecto' });
     expect(requests.reject).toHaveBeenCalledWith(7, 'Monto incorrecto');
+  });
+
+  it('un rechazo que pierde la carrera contra una validación no pisa el registro validado', async () => {
+    const { service, state, matching } = build();
+    // El pago se veía pendiente al empezar; mientras se rechazaba, otro lo validó.
+    matching.loadMatchablePayment.mockResolvedValue(loaded());
+    const findFirst = service['prisma'].payment_validation_records.findFirst as jest.Mock;
+    findFirst
+      .mockResolvedValueOnce(null)
+      .mockImplementation(async () => ({ id: 50, status: 'validated' }));
+    state.records.push({ id: 50, status: 'validated' });
+
+    await service.reject('order_payment:10', { reason: 'No llegó la plata' });
+    expect(state.records[0].status).toBe('validated');
+    expect(state.events).toHaveLength(0);
   });
 
   it('si el servicio de la orden falla no deja registro ni auditoría', async () => {

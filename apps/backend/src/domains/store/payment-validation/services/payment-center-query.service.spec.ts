@@ -148,6 +148,9 @@ describe('PaymentCenterQueryService', () => {
       expect(flat).toContain("sys.processing_mode::text <> 'ON_DELIVERY'");
       expect(flat).toContain("o.state::text = 'pending_payment'");
       expect(flat).toContain("(p.receipt_uploaded_at AT TIME ZONE 'UTC') > r.rejected_at");
+      // Rechazado y luego cobrado en la orden («Registrar pago»): nunca «rechazado».
+      expect(flat).toContain("WHEN r.status::text = 'rejected' AND p.state::text NOT IN ('succeeded', 'captured') THEN 'rejected'");
+      expect(flat).toContain("WHEN r.status::text = 'rejected' AND pr.status::text <> 'paid' THEN 'rejected'");
       // Anticipo: awaiting_confirmation con la misma regla sobre transfer_submitted_at.
       expect(flat).toContain("pr.status::text = 'awaiting_confirmation'");
       expect(flat).toContain('pr.transfer_submitted_at > r.rejected_at');

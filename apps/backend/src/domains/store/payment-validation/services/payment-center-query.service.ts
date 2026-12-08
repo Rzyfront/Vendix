@@ -141,7 +141,8 @@ export class PaymentCenterQueryService {
               OR (r.status::text = 'rejected' AND p.receipt_uploaded_at IS NOT NULL
                   AND (p.receipt_uploaded_at AT TIME ZONE 'UTC') > r.rejected_at))
             THEN 'pending'
-          WHEN r.status::text = 'rejected' THEN 'rejected'
+          -- Rechazado y luego cobrado por «Registrar pago»: manda el estado real.
+          WHEN r.status::text = 'rejected' AND p.state::text NOT IN ('succeeded', 'captured') THEN 'rejected'
           ELSE 'not_required'
         END AS validation_state,
         (p.receipt_s3_key IS NOT NULL) AS has_receipt, p.receipt_s3_key::text AS receipt_s3_key,
@@ -189,7 +190,7 @@ export class PaymentCenterQueryService {
               OR (r.status::text = 'rejected' AND pr.transfer_submitted_at IS NOT NULL
                   AND pr.transfer_submitted_at > r.rejected_at))
             THEN 'pending'
-          WHEN r.status::text = 'rejected' THEN 'rejected'
+          WHEN r.status::text = 'rejected' AND pr.status::text <> 'paid' THEN 'rejected'
           ELSE 'not_required'
         END,
         (pr.transfer_receipt_s3_key IS NOT NULL), pr.transfer_receipt_s3_key::text,

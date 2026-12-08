@@ -201,6 +201,32 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
     });
   });
 
+  it('pago que declara su cuenta: solo cruza avisos que llegaron a ESA cuenta (no a otra configurada)', async () => {
+    const { prisma, service } = build();
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(
+      settingsRow({ destination_accounts: [{ bank_account_id: 5 }, { bank_account_id: 6 }] }),
+    );
+    prisma.bank_accounts.findMany.mockResolvedValue([
+      { id: 5, account_number: '123-456-781234' },
+      { id: 6, account_number: '999-000-005678' },
+    ]);
+    arrange(
+      prisma,
+      [orderPaymentRow(10, { bank_account_id: 5 })],
+      [noticeRow(1, { destination_account_last4: '5678' }), noticeRow(2, { destination_account_last4: '1234' })],
+    );
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates.map((c) => c.notice_id)).toEqual([2]);
+    expect(candidates[0].ambiguous).toBe(false);
+  });
+
+  it('pago declarado a una cuenta que no está configurada: sin candidatos', async () => {
+    const { prisma, service } = build();
+    arrange(prisma, [orderPaymentRow(10, { bank_account_id: 77 })]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates).toEqual([]);
+  });
+
   it('aviso no confiable: se ofrece pero nunca verified', async () => {
     const { prisma, service } = build();
     arrange(prisma, [orderPaymentRow(10)], [noticeRow(1, { status: 'untrusted' })]);
@@ -422,6 +448,35 @@ describe('PaymentMatchingService.summarize', () => {
     const result = await service.summarize([]);
     expect(result.size).toBe(0);
     expect(prisma.payment_assistant_settings.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('PaymentMatchingService.noticeFitsPayment (enlace manual)', () => {
+  const payment = (overrides: Record<string, unknown> = {}) => ({
+    ref: 'order_payment:10', amount: 100000, registered_at: REGISTERED, channel: 'ecommerce',
+    customer_name: null, bank_account_id: null, receipt_reference: null, ...overrides,
+  }) as any;
+
+  it('valor dentro de la tolerancia y sin cuenta declarada: calza', async () => {
+    const { service } = build();
+    await expect(service.noticeFitsPayment(payment(), { amount: '100000', destination_account_last4: '9999' })).resolves.toBe(true);
+  });
+
+  it('otro valor: no calza', async () => {
+    const { service } = build();
+    await expect(service.noticeFitsPayment(payment(), { amount: '10000', destination_account_last4: null })).resolves.toBe(false);
+  });
+
+  it('cuenta declarada: los últimos dígitos del aviso deben ser los de esa cuenta', async () => {
+    const { prisma, service } = build();
+    prisma.bank_accounts.findFirst = jest.fn().mockResolvedValue({ account_number: '123-456-781234' });
+    await expect(service.noticeFitsPayment(payment({ bank_account_id: 5 }), { amount: '100000', destination_account_last4: '1234' })).resolves.toBe(true);
+    await expect(service.noticeFitsPayment(payment({ bank_account_id: 5 }), { amount: '100000', destination_account_last4: '5678' })).resolves.toBe(false);
+  });
+
+  it('aviso sin valor: no calza', async () => {
+    const { service } = build();
+    await expect(service.noticeFitsPayment(payment(), { amount: null, destination_account_last4: null })).resolves.toBe(false);
   });
 });
 

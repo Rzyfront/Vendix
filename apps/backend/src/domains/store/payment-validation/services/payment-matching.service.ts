@@ -167,17 +167,18 @@ export class PaymentMatchingService {
     const settings = await this.getSettings();
     if (!settings.enabled) return { assistant_enabled: false, candidates: [] };
     const payment = await this.loadMatchablePayment(ref);
-    const last4s = await this.destinationLast4s(settings);
+    const accounts = await this.destinationAccounts(settings);
+    const last4s = [...new Set(accounts.values())];
     if (!last4s.length) return { assistant_enabled: true, candidates: [] };
 
     const range = this.windowRange([payment], settings);
     const notices = await this.eligibleNotices(last4s, range);
-    const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings));
+    const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings, accounts));
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
     const pending = await this.loadPendingPayments();
     const candidates = matching.map((notice) => {
-      const competing = this.countMatchingPayments(notice, pending, settings, payment);
+      const competing = this.countMatchingPayments(notice, pending, settings, payment, accounts);
       const ambiguous = matching.length >= 2 || competing >= 2;
       return scoreCandidate({
         payment,
@@ -207,20 +208,21 @@ export class PaymentMatchingService {
       notice.amount != null &&
       !!notice.occurred_at;
     if (!usable) return { assistant_enabled: true, candidates: [] };
-    const last4s = await this.destinationLast4s(settings);
+    const accounts = await this.destinationAccounts(settings);
+    const last4s = [...new Set(accounts.values())];
     if (!last4s.length || !last4s.includes(String(notice.destination_account_last4 ?? ''))) {
       return { assistant_enabled: true, candidates: [] };
     }
 
     const pending = await this.loadPendingPayments();
-    const matching = pending.filter((payment) => this.noticeMatches(payment, notice, settings));
+    const matching = pending.filter((payment) => this.noticeMatches(payment, notice, settings, accounts));
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
     const range = this.windowRange(matching, settings);
     const allNotices = await this.eligibleNotices(last4s, range);
     const candidates = matching.map((payment) => {
       const competingNotices = allNotices.filter((other) =>
-        this.noticeMatches(payment, other, settings),
+        this.noticeMatches(payment, other, settings, accounts),
       ).length;
       const ambiguous = matching.length >= 2 || competingNotices >= 2;
       return scoreCandidate({
@@ -245,7 +247,8 @@ export class PaymentMatchingService {
 
     const settings = await this.getSettings();
     if (!settings.enabled) return result;
-    const last4s = await this.destinationLast4s(settings);
+    const accounts = await this.destinationAccounts(settings);
+    const last4s = [...new Set(accounts.values())];
     if (!last4s.length) return result;
 
     const notices = await this.eligibleNotices(last4s, this.windowRange(payments, settings));
@@ -253,10 +256,10 @@ export class PaymentMatchingService {
     const pending = await this.loadPendingPayments();
 
     for (const payment of payments) {
-      const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings));
+      const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings, accounts));
       if (!matching.length) continue;
       const candidates = matching.map((notice) => {
-        const competing = this.countMatchingPayments(notice, pending, settings, payment);
+        const competing = this.countMatchingPayments(notice, pending, settings, payment, accounts);
         return scoreCandidate({
           payment: payment as ScorablePayment,
           notice: this.toScorableNotice(notice),
@@ -343,19 +346,41 @@ export class PaymentMatchingService {
     };
   }
 
-  private async destinationLast4s(settings: ResolvedAssistantSettings): Promise<string[]> {
-    if (!settings.destination_bank_account_ids.length) return [];
+  /** Últimos dígitos de cada cuenta de destino configurada (id → dígitos). */
+  private async destinationAccounts(settings: ResolvedAssistantSettings): Promise<Map<number, string>> {
+    const byAccount = new Map<number, string>();
+    if (!settings.destination_bank_account_ids.length) return byAccount;
     const accounts: any[] = await this.prisma.bank_accounts.findMany({
       where: { id: { in: settings.destination_bank_account_ids } },
       select: { id: true, account_number: true },
     });
-    return [
-      ...new Set(
-        accounts
-          .map((account) => lastDigits(account.account_number))
-          .filter((digits): digits is string => !!digits),
-      ),
-    ];
+    for (const account of accounts) {
+      const digits = lastDigits(account.account_number);
+      if (digits) byAccount.set(account.id, digits);
+    }
+    return byAccount;
+  }
+
+  /**
+   * Enlace manual (ticket 13): el aviso debe calzar en valor (con la
+   * tolerancia configurada) y, si el pago declara cuenta de destino, llegar a
+   * esa misma cuenta. La ventana no se exige: una persona puede enlazar un
+   * aviso que llegó tarde.
+   */
+  async noticeFitsPayment(
+    payment: MatchablePayment,
+    notice: { amount: unknown; destination_account_last4: string | null },
+  ): Promise<boolean> {
+    if (notice.amount == null) return false;
+    const settings = await this.getSettings();
+    if (!amountMatches(payment.amount, Number(notice.amount), settings)) return false;
+    if (payment.bank_account_id == null || !notice.destination_account_last4) return true;
+    const account: any = await this.prisma.bank_accounts.findFirst({
+      where: { id: payment.bank_account_id },
+      select: { account_number: true },
+    });
+    const expected = lastDigits(account?.account_number);
+    return !expected || expected === notice.destination_account_last4;
   }
 
   /** Rango [from, to] que cubre las ventanas de todos los pagos dados. */
@@ -402,12 +427,22 @@ export class PaymentMatchingService {
     })) as unknown as NoticeRow[];
   }
 
+  /**
+   * Filtro duro por pago: valor, ventana y, si el pago declara la cuenta a la
+   * que transfirió, que el aviso haya llegado a ESA cuenta (no a otra de las
+   * configuradas).
+   */
   private noticeMatches(
     payment: MatchablePayment,
-    notice: Pick<NoticeRow, 'amount' | 'occurred_at'>,
+    notice: Pick<NoticeRow, 'amount' | 'occurred_at' | 'destination_account_last4'>,
     settings: ResolvedAssistantSettings,
+    accounts: Map<number, string>,
   ): boolean {
     if (notice.amount == null || !notice.occurred_at) return false;
+    if (payment.bank_account_id != null) {
+      const expected = accounts.get(payment.bank_account_id);
+      if (!expected || expected !== notice.destination_account_last4) return false;
+    }
     return (
       withinWindow(payment, notice.occurred_at, settings) &&
       amountMatches(payment.amount, Number(notice.amount), settings)
@@ -420,9 +455,10 @@ export class PaymentMatchingService {
     pending: MatchablePayment[],
     settings: ResolvedAssistantSettings,
     current: MatchablePayment,
+    accounts: Map<number, string>,
   ): number {
     const others = pending.filter(
-      (payment) => payment.ref !== current.ref && this.noticeMatches(payment, notice, settings),
+      (payment) => payment.ref !== current.ref && this.noticeMatches(payment, notice, settings, accounts),
     );
     return others.length + 1;
   }

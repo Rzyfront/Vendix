@@ -120,6 +120,22 @@ function parseReference(text: string): string | null {
 }
 
 /** `null` when the text is not a recognized, unambiguous Bancolombia received-transfer notice. */
+/**
+ * Does the mail at least look like a money-movement notice (an amount next to
+ * a transfer word)? Used to tell an UNKNOWN notice format (kept as
+ * `unrecognized`, for manual review) from bank marketing or security mail
+ * from the same domain (discarded, ticket 30).
+ */
+export function looksLikeTransferNotice(text: string): boolean {
+  const sample = String(text ?? '').slice(0, MAX_TEXT);
+  const hasAmount = /\$\s?\d|\d[\d.,]*\s*(?:mil(?:lones)?\s+)?(?:de\s+)?pesos|\bcop\s?\d/i.test(sample);
+  const hasTransferWord =
+    /(transferencia|recibiste|recibi[oó]|te\s+(?:envi|transfiri)|abono|consignaci[oó]n|bre-?b|pago\s+recibido)/i.test(
+      sample,
+    );
+  return hasAmount && hasTransferWord;
+}
+
 export function parseBancolombiaNotice(text: string): ParsedBankNotice | null {
   if (typeof text !== 'string' || text.length === 0 || text.length > MAX_TEXT) return null;
   const flat = text.replace(/ /g, ' ').replace(/\s+/g, ' ').trim();

@@ -1,4 +1,4 @@
-import { parseBancolombiaNotice, parseMoney } from './bancolombia-notice.parser';
+import { looksLikeTransferNotice, parseBancolombiaNotice, parseMoney } from './bancolombia-notice.parser';
 import { fixtureText } from './__tests__/fixtures';
 
 // Every fixture is RECONSTRUCTED pending 5-10 real Bancolombia emails (D10).
@@ -80,6 +80,19 @@ describe('parseBancolombiaNotice (reconstructed templates)', () => {
 });
 
 describe('parseBancolombiaNotice rejections', () => {
+  describe('looksLikeTransferNotice', () => {
+    it('accepts the three templates and the unknown-format notice', async () => {
+      for (const name of ['bancolombia-a-text.eml', 'bancolombia-c-text.eml', 'unknown-format.eml']) {
+        expect(looksLikeTransferNotice(await fixtureText(name))).toBe(true);
+      }
+    });
+    it('rejects marketing or security mail without an amount', () => {
+      expect(looksLikeTransferNotice('Conoce nuestras nuevas tarjetas y beneficios.')).toBe(false);
+      expect(looksLikeTransferNotice('Se inicio sesion en tu app desde un nuevo dispositivo.')).toBe(false);
+      expect(looksLikeTransferNotice('Gana hasta $500.000 en premios con tu tarjeta.')).toBe(false);
+    });
+  });
+
   it('returns null for the unknown-format fixture', async () => {
     expect(parseBancolombiaNotice(await fixtureText('unknown-format.eml'))).toBeNull();
   });
