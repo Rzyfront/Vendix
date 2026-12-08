@@ -336,6 +336,9 @@ export class StorePrismaService extends BasePrismaService {
     // Todas llevan `store_id` propio NOT NULL → scoping directo por tienda.
     'crm_conversations',
     'crm_messages',
+    // QUI-1198: historial de entrega y adjuntos de correos salientes.
+    'crm_message_events',
+    'crm_message_attachments',
     'crm_tags',
     'crm_customer_tags',
     'crm_segment_members',
@@ -2452,6 +2455,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_messages() {
     return this.scoped_client.crm_messages;
+  }
+
+  get crm_message_events() {
+    return this.scoped_client.crm_message_events;
+  }
+
+  get crm_message_attachments() {
+    return this.scoped_client.crm_message_attachments;
   }
 
   get crm_tags() {

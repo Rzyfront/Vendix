@@ -882,6 +882,17 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.crm_messages;
   }
 
+  // QUI-1198: el registro de correos salientes corre después del envío, sin
+  // contexto de tienda (jobs, listeners, consumidor de eventos SES); cada
+  // escritura nombra el `store_id` del mensaje.
+  get crm_message_events() {
+    return this.baseClient.crm_message_events;
+  }
+
+  get crm_message_attachments() {
+    return this.baseClient.crm_message_attachments;
+  }
+
   get crm_campaigns() {
     return this.baseClient.crm_campaigns;
   }

@@ -1362,6 +1362,8 @@ model stores {
   // CRM (PLAN-CRM §2.3)
   crm_conversations     crm_conversations[]
   crm_messages          crm_messages[]
+  crm_message_events      crm_message_events[]
+  crm_message_attachments crm_message_attachments[]
   crm_tags              crm_tags[]
   crm_customer_tags     crm_customer_tags[]
   crm_segment_members   crm_segment_members[]
@@ -16848,6 +16850,23 @@ enum crm_message_status_enum {
   read
   failed
   received
+  /// QUI-1198: el proveedor aceptó el correo pero el servidor del destinatario
+  /// lo rechazó (rebote permanente o queja). Distinto de `failed`, que es un
+  /// rechazo antes de que el proveedor lo aceptara.
+  bounced
+}
+
+/// QUI-1198: quién originó un correo saliente registrado en la Bandeja.
+enum crm_message_origin_enum {
+  /// Aviso automático de la tienda (orden, factura, reserva, cartera...).
+  notification
+  /// Lo envió un asesor (Bandeja, cotización, recordatorio manual).
+  direct
+  campaign
+  /// Flujo automatizado (template-flows o motor de Flujos).
+  flow
+  /// Reenvío desde la Bandeja de un correo ya registrado.
+  resend
 }
 
 enum crm_message_channel_enum {
@@ -16993,16 +17012,104 @@ model crm_messages {
   failed_at           DateTime?                  @db.Timestamp(6)
   created_at          DateTime                   @default(now()) @db.Timestamp(6)
 
-  store         stores                 @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  conversation  crm_conversations      @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  sent_by       users?                 @relation("crm_messages_sent_by", fields: [sent_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
-  campaign      crm_campaigns?         @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
-  webhook_event social_webhook_events? @relation(fields: [webhook_event_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  // ---- Registro de correos salientes (QUI-1198). Todas opcionales: las filas
+  // anteriores quedan con `origin` nulo y la Bandeja las muestra como hoy. ----
+  origin                  crm_message_origin_enum?
+  /// Clave estable del emisor (p. ej. `order_created`, `invoice_delivery`).
+  origin_key              String?                  @db.VarChar(80)
+  /// Nombre visible de la campaña o del flujo que lo originó.
+  origin_name             String?                  @db.VarChar(160)
+  /// Clave o nombre de la plantilla usada.
+  template_key            String?                  @db.VarChar(120)
+  /// Copia del id de la plantilla de la biblioteca (`email_templates`). Sin FK:
+  /// la plantilla puede borrarse y el registro conserva `template_key`.
+  email_template_id       Int?
+  /// Saliente del sistema (no lo escribió un asesor): insignia «Automático».
+  is_automatic            Boolean                  @default(false)
+  /// Destinatario tal cual se envió.
+  to_address              String?                  @db.VarChar(254)
+  /// HTML renderizado (gzip) en S3. Nunca se expone; se sirve por endpoint.
+  html_s3_key             String?                  @db.Text
+  /// stored | failed | protected
+  storage_status          String?                  @db.VarChar(20)
+  /// OTP, PIN, credenciales o enlaces de acceso: no se guarda el contenido.
+  content_protected       Boolean                  @default(false)
+  /// Message-ID RFC del correo (respaldo de correlación y respuestas).
+  provider_message_id_alt String?                  @db.VarChar(255)
+  bounced_at              DateTime?                @db.Timestamp(6)
+  /// Código normalizado del motivo; `error_message` guarda el texto simple.
+  status_reason_code      String?                  @db.VarChar(60)
+  /// order | invoice | quotation | booking | document | pqr | credit | workflow_instance
+  business_ref_type       String?                  @db.VarChar(40)
+  business_ref_id         Int?
+  resent_from_message_id  Int?
+
+  store         stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  conversation  crm_conversations         @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  sent_by       users?                    @relation("crm_messages_sent_by", fields: [sent_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  campaign      crm_campaigns?            @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  webhook_event social_webhook_events?    @relation(fields: [webhook_event_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  resent_from   crm_messages?             @relation("crm_messages_resent", fields: [resent_from_message_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  resends       crm_messages[]            @relation("crm_messages_resent")
+  events        crm_message_events[]
+  attachments   crm_message_attachments[]
 
   @@unique([provider, provider_message_id])
   @@index([conversation_id, created_at])
   @@index([store_id, created_at])
   @@index([campaign_id])
+  @@index([store_id, channel, direction, created_at(sort: Desc)])
+  @@index([store_id, status, created_at(sort: Desc)])
+  @@index([store_id, origin, created_at(sort: Desc)])
+  @@index([provider_message_id_alt])
+  @@index([resent_from_message_id])
+  @@index([store_id, business_ref_type, business_ref_id])
+}
+
+/// QUI-1198: historial de estados de entrega de un mensaje (correo).
+model crm_message_events {
+  id                Int      @id @default(autoincrement())
+  store_id          Int
+  message_id        Int
+  /// queued | sent | delivered | bounced | failed | complained | opened | resent
+  event_type        String   @db.VarChar(30)
+  provider          String   @db.VarChar(30)
+  /// Id de la notificación del proveedor (SNS/SQS): idempotencia.
+  provider_event_id String?  @db.VarChar(160)
+  reason_code       String?  @db.VarChar(60)
+  reason_text       String?  @db.VarChar(300)
+  /// Extracto acotado del evento (tipo, subtipo, diagnóstico recortado).
+  raw               Json?
+  occurred_at       DateTime @db.Timestamp(6)
+  created_at        DateTime @default(now()) @db.Timestamp(6)
+
+  store   stores       @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  message crm_messages @relation(fields: [message_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([provider, provider_event_id])
+  @@index([message_id, occurred_at])
+  @@index([store_id])
+}
+
+/// QUI-1198: adjuntos de un correo saliente registrado (copia en S3).
+model crm_message_attachments {
+  id           Int      @id @default(autoincrement())
+  store_id     Int
+  message_id   Int
+  filename     String   @db.VarChar(255)
+  content_type String   @db.VarChar(120)
+  size_bytes   Int
+  /// cid de una imagen en línea.
+  content_id   String?  @db.VarChar(160)
+  /// Nulo si la subida falló, superó el tope o el contenido es protegido.
+  s3_key       String?  @db.Text
+  created_at   DateTime @default(now()) @db.Timestamp(6)
+
+  store   stores       @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  message crm_messages @relation(fields: [message_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([message_id])
+  @@index([store_id])
 }
 
 model crm_tags {

@@ -77,6 +77,16 @@ const REQUIRED_COLUMNS = [
   'email_templates.design_json',
   'template_assignments.enabled',
   'crm_campaigns.coupon_id',
+  // --- Bandeja con todos los correos enviados (QUI-1198, 20270304090100) ---
+  // Prisma nombra todas las columnas en cada SELECT de crm_messages: sin la
+  // migración, la Bandeja, las campañas y el registro de correos dan 500.
+  'crm_messages.origin',
+  'crm_messages.is_automatic',
+  'crm_messages.html_s3_key',
+  'crm_messages.provider_message_id_alt',
+  'crm_messages.resent_from_message_id',
+  'crm_message_events.provider_event_id',
+  'crm_message_attachments.s3_key',
   // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // órdenes, la agenda y el checkout dan 500.
