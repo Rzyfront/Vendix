@@ -12,6 +12,7 @@ import {
   waTemplateHeaderFormat,
   waTemplateToken,
 } from '../../../../../../shared/constants/whatsapp-templates';
+import { parseWaFormatting, type WaTextSegment } from './whatsapp-text-format';
 
 const BUTTON_ICONS: Record<WaTemplateButton['type'], string> = {
   QUICK_REPLY: 'corner-down-left',
@@ -29,6 +30,8 @@ interface PreviewCard {
   format: 'IMAGE' | 'VIDEO';
   url: string;
   text: string;
+  /** `text` with WhatsApp's formatting (r4 H8). */
+  segments: WaTextSegment[];
   buttons: PreviewButton[];
 }
 
@@ -85,13 +88,14 @@ interface PreviewCard {
           </div>
         }
         @if (bodyText()) {
-          <p class="whitespace-pre-wrap break-words text-sm text-[var(--color-text-primary)]">{{ bodyText() }}</p>
+          <p class="whitespace-pre-wrap break-words text-sm text-[var(--color-text-primary)]" data-testid="wa-preview-body">@for (segment of bodySegments(); track $index) {<span [class.font-bold]="segment.bold" [class.italic]="segment.italic" [class.line-through]="segment.strike" [class.font-mono]="segment.mono">{{ segment.text }}</span>}</p>
         } @else {
           <p class="text-sm italic text-[var(--color-text-muted)]">El cuerpo del mensaje aparecerá aquí.</p>
         }
         @if (footerText()) {
           <p class="mt-1 break-words text-xs text-[var(--color-text-muted)]">{{ footerText() }}</p>
         }
+        <p class="mt-0.5 text-right text-[11px] text-[var(--color-text-muted)]" data-testid="wa-preview-time">{{ time }}</p>
       </div>
       @if (cards().length) {
         <div class="mt-2 flex max-w-full gap-2 overflow-x-auto pb-1" data-testid="wa-preview-cards">
@@ -104,9 +108,7 @@ interface PreviewCard {
                   <app-icon [name]="card.format === 'VIDEO' ? 'video' : 'image'" [size]="24"></app-icon>
                 </div>
               }
-              <p class="whitespace-pre-wrap break-words px-3 py-2 text-xs text-[var(--color-text-primary)]">
-                {{ card.text || 'Texto de la tarjeta' }}
-              </p>
+              <p class="whitespace-pre-wrap break-words px-3 py-2 text-xs text-[var(--color-text-primary)]">@if (card.text) {@for (segment of card.segments; track $index) {<span [class.font-bold]="segment.bold" [class.italic]="segment.italic" [class.line-through]="segment.strike" [class.font-mono]="segment.mono">{{ segment.text }}</span>}} @else {Texto de la tarjeta}</p>
               @for (button of card.buttons; track $index) {
                 <div class="flex items-center justify-center gap-1 border-t border-[var(--color-border)] px-2 py-1.5 text-xs font-medium text-primary">
                   <app-icon [name]="button.icon" [size]="12"></app-icon>
@@ -180,6 +182,12 @@ export class WhatsappTemplatePreviewComponent {
     return renderWaTemplateText(body.text ?? '', values);
   });
 
+  /** The body as WhatsApp formats it (`*negrita*`, `_cursiva_`, `~tachado~`, monospace). */
+  protected readonly bodySegments = computed(() => parseWaFormatting(this.bodyText()));
+
+  /** Delivery time of the bubble, as the chat shows it. */
+  protected readonly time = new Intl.DateTimeFormat('es-CO', { hour: 'numeric', minute: '2-digit' }).format(new Date());
+
   /** Title and countdown of a limited-time offer (each customer gets their own deadline). */
   protected readonly offer = computed(() => {
     const design = this.design();
@@ -202,10 +210,12 @@ export class WhatsappTemplatePreviewComponent {
       const values = Array.from({ length: Math.max(examples.length, bound.length) }, (_, j) =>
         this.sample(bound[j], examples[j] ?? ''),
       );
+      const text = renderWaTemplateText(card.body?.text ?? '', values);
       return {
         format: waTemplateHeaderFormat(card.header) === 'VIDEO' ? 'VIDEO' : 'IMAGE',
         url: card.header?.media_url ?? '',
-        text: renderWaTemplateText(card.body?.text ?? '', values),
+        text,
+        segments: parseWaFormatting(text),
         buttons: (card.buttons ?? []).map((button) => ({
           icon: BUTTON_ICONS[button.type],
           label: button.text || 'Botón',

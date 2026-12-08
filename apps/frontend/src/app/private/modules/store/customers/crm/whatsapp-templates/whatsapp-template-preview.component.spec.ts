@@ -34,7 +34,7 @@ describe('WhatsappTemplatePreviewComponent (QUI-1199 P16)', () => {
   }
 
   const lines = (host: HTMLElement) =>
-    Array.from(host.querySelectorAll('.bubble p')).map((p) => p.textContent!.trim());
+    Array.from(host.querySelectorAll('.bubble p:not([data-testid="wa-preview-time"])')).map((p) => p.textContent!.trim());
   const buttons = (host: HTMLElement) =>
     Array.from(host.querySelectorAll('[data-testid="wa-preview-buttons"] > div')).map((button) => ({
       label: button.textContent!.trim(),
@@ -53,6 +53,19 @@ describe('WhatsappTemplatePreviewComponent (QUI-1199 P16)', () => {
     ]);
     expect(buttons(host).map((button) => button.label)).toEqual(['Gracias', 'Ver pedido', 'Llamar', 'Copiar código']);
     expect(buttons(host).every((button) => button.hasIcon)).toBeTrue();
+  });
+
+  it('r4 H8 · el cuerpo sale con el formato de WhatsApp (sin los símbolos) y la burbuja lleva la hora', () => {
+    const host = render({ ...STANDARD, body: { text: 'Hola *{{1}}*, tu pedido _está listo_ ~mañana~ ```A-1```', examples: ['Ana'] } });
+    const body = host.querySelector('[data-testid="wa-preview-body"]')!;
+    expect(body.textContent).toBe('Hola Ana, tu pedido está listo mañana A-1');
+    const styled = (cls: string) => Array.from(body.querySelectorAll(`span.${cls}`)).map((span) => span.textContent);
+    expect(styled('font-bold')).toEqual(['Ana']);
+    expect(styled('italic')).toEqual(['está listo']);
+    expect(styled('line-through')).toEqual(['mañana']);
+    expect(styled('font-mono')).toEqual(['A-1']);
+    expect(body.innerHTML).not.toContain('<strong');
+    expect(host.querySelector('[data-testid="wa-preview-time"]')!.textContent!.trim()).toMatch(/\d{1,2}:\d{2}/);
   });
 
   it('una variable ligada a un dato de la tienda muestra su valor de ejemplo del catálogo', () => {
