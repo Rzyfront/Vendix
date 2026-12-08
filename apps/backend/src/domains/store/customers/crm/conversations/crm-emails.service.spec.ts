@@ -780,8 +780,8 @@ describe('CrmEmailsService', () => {
       await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_FAILED'));
     });
 
-    it('adjunto que ya no está en S3: 409 sin enviar', async () => {
-      const { service, s3, emailService } = setup();
+    it('adjunto que ya no está en S3: 409 sin enviar y sin gastar cupo de reenvío', async () => {
+      const { service, s3, emailService, limiter } = setup();
       as('ownerA');
       s3.downloadFile.mockImplementation(async (key: string) => {
         if (key.endsWith('.gz')) return gzipSync(Buffer.from('<p>x</p>'));
@@ -789,6 +789,7 @@ describe('CrmEmailsService', () => {
       });
       await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_UNAVAILABLE'));
       expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+      expect(limiter.acquire).not.toHaveBeenCalled();
     });
 
     it('el vendedor no puede reenviar un correo de una conversación que no ve', async () => {

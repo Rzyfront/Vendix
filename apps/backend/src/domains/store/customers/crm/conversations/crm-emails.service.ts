@@ -460,6 +460,14 @@ export class CrmEmailsService {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_OPTED_OUT);
     }
 
+    // Content is read before taking a slot: missing S3 content must not spend
+    // one of the advisor's resends.
+    const [storedHtml, attachments, from] = await Promise.all([
+      this.readHtml(row),
+      this.readAttachments(row),
+      this.sender(viewer.store_id),
+    ]);
+
     // Resends of a resend hang from the first email: one flat chain.
     const originalId = row.resent_from_message_id ?? row.id;
     const slot = await this.limiter.acquire(
@@ -471,11 +479,6 @@ export class CrmEmailsService {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_RATE_LIMITED);
     }
 
-    const [storedHtml, attachments, from] = await Promise.all([
-      this.readHtml(row),
-      this.readAttachments(row),
-      this.sender(viewer.store_id),
-    ]);
     // The campaign pixel carries the token of the original message: a resend
     // opened by the customer must not mark the original as opened.
     const html = removeOpenTrackingPixel(storedHtml);
