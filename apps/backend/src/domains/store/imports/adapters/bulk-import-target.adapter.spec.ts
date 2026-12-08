@@ -164,6 +164,15 @@ describe('BulkImportTargetAdapter — contract and delegation', () => {
     );
   });
 
+  it('wraps the writer of another target only when writerEntity names it', () => {
+    const { adapter } = setup({ key: 'service_stations', writerEntity: 'products' });
+    expect(adapter.key).toBe('service_stations');
+    expect(adapter.entity).toBe('service_stations');
+    expect(() => setup({ key: 'service_stations', writerEntity: 'services' })).toThrow(
+      'cannot wrap the "products" writer as target "service_stations"',
+    );
+  });
+
   it('refuses to track stock or cost columns, whose undo needs a compensation', () => {
     expect(() =>
       setup({ columns: ['name', 'stock_quantity', 'cost_price'] }),
@@ -245,6 +254,27 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     expect(byId[4].issues[0].code).toBe('duplicate_in_file');
     // The old sibling is no longer duplicated once its twin changed key.
     expect(byId[6]).toMatchObject({ status: 'valid', action: 'create', issues: [] });
+  });
+
+  it('lets an optional match field be empty without voiding the key', async () => {
+    const { adapter, prisma } = setup({
+      matchKeys: [['sku', 'variant']],
+      optionalMatchFields: ['variant'],
+    });
+    const result = await adapter.validateRows(
+      [
+        row(1, { sku: 'A-1', name: 'Base' }),
+        row(2, { sku: ' a-1', name: 'Base otra vez' }),
+        row(3, { sku: 'A-1', variant: 'M', name: 'Mediana' }),
+        row(4, { sku: 'A-1', variant: 'L', name: 'Grande' }),
+      ],
+      { table_id: 't1', movement: 'create' },
+    );
+    const dup = (id: number) =>
+      result.find((r) => r.row_id === id)!.issues.some((i) => i.code === 'duplicate_in_file');
+    expect([dup(1), dup(2), dup(3), dup(4)]).toEqual([true, true, false, false]);
+    // A key with an optional part is in-file only: no store lookup by it.
+    expect(prisma.products.findMany).not.toHaveBeenCalled();
   });
 
   it('finds a sibling stored with different letter case (Abc-1 vs ABC-1)', async () => {
@@ -568,8 +598,23 @@ describe('BulkImportTargetAdapter.revert', () => {
     });
   });
 
+  it('proves store ownership with the scoped client before the unscoped transaction', async () => {
+    const { adapter, prisma } = setup();
+    // The scoped read finds nothing: the record is not this store's.
+    await expect(adapter.revert(item({ action: 'created' }))).resolves.toMatchObject({
+      status: 'skipped',
+      reason: 'not_found',
+    });
+    await expect(
+      adapter.revert(item({ action: 'updated', before: { name: 'Camisa' }, after_hash: 'x' })),
+    ).resolves.toMatchObject({ status: 'skipped', reason: 'not_found' });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.products.updateMany).not.toHaveBeenCalled();
+  });
+
   it('returns failed instead of throwing when a concurrent change aborts the undo', async () => {
     const { adapter, prisma } = setup();
+    prisma.products.findMany.mockResolvedValue([{ id: 7 }]);
     prisma.$transaction.mockRejectedValueOnce(
       Object.assign(new Error('serialization failure'), { code: 'P2034' }),
     );
@@ -605,6 +650,7 @@ describe('BulkImportTargetAdapter.revert', () => {
 
   it('blocks an updated record without before (window expired) or without hash', async () => {
     const { adapter, prisma } = setup();
+    prisma.products.findMany.mockResolvedValue([{ id: 7 }]);
     await expect(
       adapter.revert(item({ action: 'updated', before: null, after_hash: 'x' })),
     ).resolves.toMatchObject({ status: 'blocked', reason: 'window_expired' });

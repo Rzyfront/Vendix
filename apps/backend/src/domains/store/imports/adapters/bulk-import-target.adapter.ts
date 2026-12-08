@@ -7,6 +7,7 @@ import type {
   BulkImportApplyOptions,
   BulkImportApplyRowResult,
   BulkImportDryRunContext,
+  BulkImportEntity,
   BulkImportEntityHandler,
   BulkImportHandlerDryRunOutput,
   BulkImportSessionRecord,
@@ -53,6 +54,18 @@ export interface BulkImportTargetAdapterConfig {
   relations?: readonly RelationSpec[];
   dependsOn?: readonly ImportTargetKey[];
   matchKeys?: readonly (readonly string[])[];
+  /**
+   * Fields of `matchKeys` that may be empty: an empty one counts as an empty
+   * part of the key instead of voiding it (e.g. the optional variant of a
+   * recipe line). Default: every part is mandatory.
+   */
+  optionalMatchFields?: readonly string[];
+  /**
+   * Entity of the wrapped legacy writer when the target reuses another
+   * target's writer (e.g. `service_stations` runs on the `services` writer).
+   * Default: `key`.
+   */
+  writerEntity?: BulkImportEntity;
   /** Store-scoped Prisma model of the target records (e.g. `products`). */
   model: string;
   /**
@@ -268,7 +281,7 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
     protected readonly prisma: StorePrismaService,
     protected readonly config: BulkImportTargetAdapterConfig,
   ) {
-    if (inner.entity !== config.key) {
+    if (inner.entity !== (config.writerEntity ?? config.key)) {
       throw new Error(
         `Import adapter cannot wrap the "${inner.entity}" writer as target "${config.key}"`,
       );
@@ -442,8 +455,15 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
 
   /** Composite key of `row` for `matchKey`, or `null` when a part is empty. */
   private keyOf(row: ImportStagingRow, matchKey: readonly string[]): string | null {
-    const parts = matchKey.map((field) => normalizeKeyValue(row.data[field]));
-    return parts.some((part) => part === null) ? null : parts.join('\u0000');
+    const optional = new Set(this.config.optionalMatchFields ?? []);
+    const parts = matchKey.map((field) => {
+      const value = normalizeKeyValue(row.data[field]);
+      return value === null && optional.has(field) ? '' : value;
+    });
+    if (parts.some((part) => part === null)) return null;
+    // A key made only of optional, empty parts identifies nothing.
+    if (parts.every((part) => part === '')) return null;
+    return parts.join('\u0000');
   }
 
   /** Same key in two rows of the file: both rows are marked (§4.3). */
@@ -636,8 +656,11 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       return result;
     }
 
+    // Keys with an optional part are in-file keys only: an empty part has no
+    // store column value to compare with.
+    const optional = new Set(this.config.optionalMatchFields ?? []);
     const usableKeys = this.matchKeys.filter((key) =>
-      key.every((field) => columns[field] !== undefined),
+      key.every((field) => columns[field] !== undefined && !optional.has(field)),
     );
     const clauses = new Map<string, Record<string, unknown>>();
     for (const row of rows) {
@@ -743,9 +766,17 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
         message: `La acción «${item.action}» no se deshace con el adaptador base.`,
       };
     }
-    // Check and write in one serializable transaction, so a sale or a manual
-    // edit that lands in between aborts the undo instead of being overwritten.
     try {
+      // `StorePrismaService.$transaction` hands out the unscoped base client,
+      // so the store ownership of the record is proven first through the
+      // store-scoped client; the transaction then works on that id only.
+      const owned = await this.delegate(this.config.model).findMany({
+        where: { id: { in: [item.entity_id] } },
+        select: { id: true },
+      });
+      if (owned.length === 0) return this.notFound();
+      // Check and write in one serializable transaction, so a sale or a manual
+      // edit that lands in between aborts the undo instead of being overwritten.
       return await this.prisma.$transaction(
         (tx: ScopedClient) =>
           item.action === 'created'
