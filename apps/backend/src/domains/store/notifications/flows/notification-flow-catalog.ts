@@ -125,6 +125,8 @@ interface AdminFlowOptions {
    * offered, so the screen never shows a switch that does not govern it.
    */
   vendix_email?: boolean;
+  /** See `NotificationFlowDefinition.email_note`. */
+  email_note?: string;
 }
 
 function admin(
@@ -154,7 +156,7 @@ function admin(
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
     templates: !options.vendix_email && (options.email_sender ?? 'hub') === 'hub',
-    email_note: options.vendix_email ? VENDIX_ACCOUNT_EMAIL_NOTE : null,
+    email_note: options.vendix_email ? VENDIX_ACCOUNT_EMAIL_NOTE : (options.email_note ?? null),
     required_variables: [],
     module_keys: options.module_keys,
     variable_groups: ['notification', 'store'],
@@ -734,6 +736,9 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     {
       keywords: ['flujo', 'automatización', 'aprobación', 'paso', 'exportación'],
       match: [{ type: 'workflow_task' }],
+      // r4 H15: approvals and exports only reach the bell; their emitters send no email.
+      email_note:
+        'El correo sale cuando un flujo te asigna un paso; las aprobaciones y las exportaciones solo llegan a la campana.',
       delivery: 'targeted',
       email_default: true,
       email_sender: 'emitter',

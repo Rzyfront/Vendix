@@ -226,18 +226,30 @@ export class NotificationFlowsComponent implements OnInit {
     this.loadChoices();
   }
 
+  /** Order of the list reads: an older answer never replaces a newer one (r4 H15). */
+  private listRead = 0;
+
   load(): void {
+    const read = ++this.listRead;
     this.loading.set(true);
     this.loadError.set(null);
     this.api
       .list(this.audience())
       .pipe(
-        finalize(() => this.loading.set(false)),
+        finalize(() => {
+          if (read === this.listRead) this.loading.set(false);
+        }),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: (view) => this.view.set(view),
-        error: (error) => this.loadError.set(parseApiError(error).userMessage),
+        next: (view) => {
+          if (read !== this.listRead) return;
+          // Flows still saving keep what the screen shows (r3 H12, r4 H15).
+          this.view.set(mergeReloadedFlows(this.view(), view, this.busyFlows()));
+        },
+        error: (error) => {
+          if (read === this.listRead) this.loadError.set(parseApiError(error).userMessage);
+        },
       });
   }
 
@@ -245,17 +257,22 @@ export class NotificationFlowsComponent implements OnInit {
    * Lists the detail picks from. Inactive email templates come too, so a
    * saved one shows as «(inactiva)» instead of an empty selector (r3 H13).
    */
-  private loadChoices(): void {
-    this.choice(
-      'email',
-      this.emailTemplatesApi.list().pipe(
-        map((res) => (res.data ?? []).map(({ id, name, is_active }) => ({ id, name, active: is_active }))),
-      ),
-      (rows) => this.emailTemplates.set(rows),
-    );
+  private loadChoices(only?: ReadonlySet<ChoiceList>): void {
+    const wanted = (list: ChoiceList) => !only || only.has(list);
+    if (wanted('email')) {
+      this.choice(
+        'email',
+        this.emailTemplatesApi.list().pipe(
+          map((res) => (res.data ?? []).map(({ id, name, is_active }) => ({ id, name, active: is_active }))),
+        ),
+        (rows) => this.emailTemplates.set(rows),
+      );
+    }
     if (this.audience() === 'customer') {
-      this.choice('whatsapp', this.whatsappTemplatesApi.list(), (rows) => this.whatsappTemplates.set(rows));
-    } else {
+      if (wanted('whatsapp')) {
+        this.choice('whatsapp', this.whatsappTemplatesApi.list(), (rows) => this.whatsappTemplates.set(rows));
+      }
+    } else if (wanted('roles')) {
       this.choice(
         'roles',
         this.rolesApi.getRoles().pipe(
@@ -284,7 +301,7 @@ export class NotificationFlowsComponent implements OnInit {
   /** «Reintentar» in the detail: reads again only the lists that failed. */
   retryChoices(): void {
     if (!this.failedChoices().size) return;
-    this.loadChoices();
+    this.loadChoices(new Set(this.failedChoices()));
   }
 
   // ── Groups and rows ──
@@ -536,6 +553,7 @@ export class NotificationFlowsComponent implements OnInit {
 
   /** The group rows stay disabled until the screen shows what the server saved (r2 H8). */
   private reloadAfterBulk(module: string, updated: ReadonlySet<string>): void {
+    const read = ++this.listRead;
     this.busyGroup.set(module);
     this.api
       .list(this.audience())
@@ -546,7 +564,7 @@ export class NotificationFlowsComponent implements OnInit {
       .subscribe({
         next: (view) => {
           // Flows of other groups still saving keep what the screen shows (r3 H12).
-          this.view.set(mergeReloadedFlows(this.view(), view, this.busyFlows()));
+          if (read === this.listRead) this.view.set(mergeReloadedFlows(this.view(), view, this.busyFlows()));
           this.stale.set(false);
           view.flows.filter((f) => updated.has(f.key)).forEach((f) => this.syncBoundSettings(f));
         },

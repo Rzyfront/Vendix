@@ -477,6 +477,3 @@ export class NotificationsEffects {
     ),
   );
 }
-
-/** `sound` of a live SSE event; anything malformed counts as absent. */
-

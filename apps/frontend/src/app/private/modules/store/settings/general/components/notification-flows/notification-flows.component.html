@@ -184,6 +184,7 @@
                             [class]="channelOn(flow, 'in_app') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
                             [attr.aria-label]="inAppTooltip(flow)"
                             role="img"
+                            tabindex="0"
                           >
                             <app-icon [name]="channelOn(flow, 'in_app') && audience() === 'admin' && silent(flow) ? 'bell-off' : 'bell'" [size]="13" />
                           </span>
@@ -200,6 +201,7 @@
                             [class]="channelOn(flow, 'email') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
                             [attr.aria-label]="channelOn(flow, 'email') ? 'Correo activo' : 'Correo apagado'"
                             role="img"
+                            tabindex="0"
                           >
                             <app-icon name="mail" [size]="13" />
                           </span>
@@ -216,6 +218,7 @@
                             [class]="channelOn(flow, 'whatsapp') ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
                             [attr.aria-label]="channelOn(flow, 'whatsapp') ? 'WhatsApp activo' : 'WhatsApp apagado'"
                             role="img"
+                            tabindex="0"
                           >
                             <app-icon name="message-circle" [size]="13" />
                           </span>
@@ -226,6 +229,7 @@
                           <span
                             class="inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary"
                             role="img"
+                            tabindex="0"
                             [attr.aria-label]="'No se puede apagar: ' + flow.lock.reason"
                           >
                             <app-icon name="lock" [size]="13" />
