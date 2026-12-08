@@ -13,141 +13,176 @@
     (actionClicked)="onHeaderAction($event)"
   />
 
-  <div class="px-4 pt-5 pb-24 md:pb-8 max-w-[1360px] mx-auto space-y-4">
+  <div class="px-3 sm:px-4 pt-4 pb-24 md:pb-8 max-w-7xl mx-auto space-y-4">
     @if (loading()) {
-      <div class="flex flex-col items-center gap-3 py-16 text-[var(--color-text-secondary)]">
+      <div class="flex flex-col items-center gap-3 py-16 text-text-secondary" role="status">
         <app-spinner size="md" />
-        <p class="text-sm">Cargando atención...</p>
+        <p class="text-sm">Cargando atención…</p>
       </div>
     } @else if (loadError(); as errorMessage) {
-      <div class="p-6 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] text-center space-y-3">
-        <p class="text-sm text-[var(--color-error)]">{{ errorMessage }}</p>
-        <app-button variant="outline" size="sm" (clicked)="retry()">
-          Reintentar
-        </app-button>
+      <div class="rounded-2xl border border-border bg-surface">
+        <app-empty-state
+          mode="error"
+          size="sm"
+          title="No pudimos cargar la atención"
+          [description]="errorMessage"
+          (retry)="retry()"
+        />
       </div>
     } @else if (session(); as current) {
       @if (isClosed()) {
-        <div class="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] text-sm text-[var(--color-text-secondary)] flex items-center gap-2">
-          <app-icon name="info" [size]="16" />
-          Esta atención ya está cerrada. Solo puedes consultar su cuenta.
+        <div class="p-3 rounded-xl border border-border bg-background text-sm text-text-secondary flex items-start gap-2">
+          <app-icon name="info" [size]="16" class="shrink-0 mt-0.5" />
+          <span class="min-w-0">Esta atención ya está cerrada. Solo puedes consultar su cuenta.</span>
         </div>
       }
 
       @if (nextReservationWarning(); as warning) {
-        <div class="p-3 rounded-xl border border-[var(--color-warning)] bg-[var(--color-warning-light)] text-sm text-[var(--color-text-primary)] flex items-center gap-2">
-          <app-icon name="alert-triangle" [size]="16" />
-          <span class="font-semibold">{{ warning }}</span>
-          @if (nextReservation()?.customer_name; as nextCustomer) {
-            <span class="text-[var(--color-text-secondary)]">· {{ nextCustomer }}</span>
-          }
+        <div class="p-3 rounded-xl border border-warning/25 bg-warning/10 text-sm text-text-primary flex items-start gap-2" role="status">
+          <app-icon name="alert-triangle" [size]="16" class="shrink-0 mt-0.5 text-warning" />
+          <span class="min-w-0 break-words">
+            <span class="font-semibold">{{ warning }}</span>
+            @if (nextReservation()?.customer_name; as nextCustomer) {
+              <span class="text-text-secondary"> · {{ nextCustomer }}</span>
+            }
+          </span>
         </div>
       }
 
-      <!-- QUI-1170: same scheme as the table session. Side panel: customer and payments; main panel: items. Stacked on mobile. -->
+      <!--
+        QUI-1170: same scheme as the table session. Side panel: customer and payments; main panel: items.
+        QUI-1191: on mobile both panels dissolve (display: contents) so the cards follow one fixed order:
+        customer and time, account items, balance, deposit, then the secondary blocks.
+      -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start" data-testid="session-layout">
-        <aside class="lg:col-span-4 space-y-4" data-testid="session-side-panel">
-          <!-- Customer and status -->
-          <div class="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-sm space-y-3" data-testid="session-customer">
+        <aside class="contents lg:block lg:col-span-4 lg:space-y-4" data-testid="session-side-panel">
+          <!-- 1. Customer, status and time -->
+          <div class="order-1 min-w-0 p-4 rounded-2xl bg-surface border border-border space-y-3" data-testid="session-customer">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)] flex items-center gap-1.5">
-                <app-icon name="user" [size]="14" class="text-[var(--color-primary)]" /> Cliente
+              <span class="text-xs font-semibold uppercase tracking-wide text-text-secondary flex items-center gap-1.5">
+                <app-icon name="user" [size]="14" class="text-primary" /> Cliente
               </span>
-              <div class="flex items-center gap-2">
-                <app-badge [variant]="isClosed() ? 'neutral' : isPaused() ? 'warning' : 'success'" size="sm">{{ statusLabel() }}</app-badge>
-                @if (clock(); as liveClock) {
-                  <span
-                    class="px-2.5 py-1 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs font-mono font-bold flex items-center gap-1.5"
-                    [ngClass]="liveClock.mode === 'overtime' ? 'text-[var(--color-error)]' : 'text-[var(--color-text-primary)]'"
-                  >
-                    <app-icon name="clock" [size]="12" /> {{ liveClock.text }}
-                  </span>
-                }
-              </div>
+              <app-badge class="shrink-0" [variant]="isClosed() ? 'neutral' : isPaused() ? 'warning' : 'success'" size="sm">{{ statusLabel() }}</app-badge>
             </div>
             <div class="flex items-center gap-3 min-w-0">
-              <div class="w-11 h-11 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] shrink-0">
+              <div class="w-11 h-11 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center text-primary shrink-0">
                 <app-icon name="user" [size]="20" />
               </div>
-              <div class="min-w-0">
-                <div class="font-bold text-sm text-[var(--color-text-primary)] truncate">{{ customerName() }}</div>
-                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)] mt-0.5">
+              <div class="min-w-0 flex-1">
+                <div class="font-bold text-base text-text-primary truncate" [attr.title]="customerName()">{{ customerName() }}</div>
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary mt-0.5">
                   @if (customerPhone(); as phone) {
-                    <span class="flex items-center gap-1 font-mono"><app-icon name="phone" [size]="12" /> {{ phone }}</span>
+                    <span class="flex items-center gap-1 font-mono tabular-nums"><app-icon name="phone" [size]="12" class="shrink-0" /> {{ phone }}</span>
                   }
                   @if (customerDoc(); as doc) {
-                    <span class="flex items-center gap-1 font-mono"><app-icon name="credit-card" [size]="12" /> CC: {{ doc }}</span>
+                    <span class="flex items-center gap-1 font-mono tabular-nums"><app-icon name="credit-card" [size]="12" class="shrink-0" /> CC: {{ doc }}</span>
                   }
-                  <span class="flex items-center gap-1">
-                    <app-icon name="user-check" [size]="12" /> {{ current.allocation?.provider_name || 'Especialista asignado' }}
+                  <span class="flex items-center gap-1 min-w-0 max-w-full" [attr.title]="current.allocation?.provider_name || 'Especialista asignado'">
+                    <app-icon name="user-check" [size]="12" class="shrink-0" />
+                    <span class="truncate">{{ current.allocation?.provider_name || 'Especialista asignado' }}</span>
                   </span>
                 </div>
               </div>
             </div>
+            @if (clock(); as liveClock) {
+              <div class="px-3 py-2.5 rounded-xl bg-background border border-border flex items-center justify-between gap-3" data-testid="session-time">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-text-secondary flex items-center gap-1.5">
+                    <app-icon name="clock" [size]="14" [ngClass]="liveClock.mode === 'overtime' ? 'text-error' : 'text-primary'" />
+                    {{ clockLabel() }}
+                  </div>
+                  <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-text-secondary mt-1 tabular-nums">
+                    @if (openedAtLabel(); as openedAt) {
+                      <span>Inicio {{ openedAt }}</span>
+                    }
+                    @if (plannedEndLabel(); as plannedEnd) {
+                      <span>Fin previsto {{ plannedEnd }}</span>
+                    }
+                  </div>
+                </div>
+                <span
+                  class="font-mono tabular-nums font-bold text-lg shrink-0"
+                  [ngClass]="liveClock.mode === 'overtime' ? 'text-error' : 'text-text-primary'"
+                >{{ liveClock.text }}</span>
+              </div>
+            }
           </div>
 
-          <!-- Payments and deposits summary -->
-          <div class="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-sm space-y-3" data-testid="session-payments-summary">
-            <span class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)] flex items-center gap-1.5">
-              <app-icon name="wallet" [size]="14" class="text-[var(--color-primary)]" /> Pagos y anticipos
+          <!-- 3. Balance: payments and deposits summary -->
+          <div class="order-3 min-w-0 p-4 rounded-2xl bg-surface border border-border space-y-3" data-testid="session-payments-summary">
+            <span class="text-xs font-semibold uppercase tracking-wide text-text-secondary flex items-center gap-1.5">
+              <app-icon name="wallet" [size]="14" class="text-primary" /> Pagos y anticipos
             </span>
-            <dl class="text-xs space-y-1.5 font-mono">
-              <div class="flex justify-between text-[var(--color-text-secondary)]">
-                <dt class="font-sans">Total de la cuenta</dt><dd>{{ money(order()?.grand_total || 0) | currency }}</dd>
+            <dl class="text-sm space-y-1.5">
+              <div class="flex items-baseline justify-between gap-3 text-text-secondary">
+                <dt class="min-w-0">Total de la cuenta</dt>
+                <dd class="font-mono tabular-nums text-right shrink-0">{{ money(order()?.grand_total || 0) | currency }}</dd>
               </div>
-              <div class="flex justify-between text-[var(--color-text-secondary)]">
-                <dt class="font-sans">Pagado</dt><dd data-testid="summary-paid">{{ paidAmount() | currency }}</dd>
+              <div class="flex items-baseline justify-between gap-3 text-text-secondary">
+                <dt class="min-w-0">Pagado</dt>
+                <dd class="font-mono tabular-nums text-right shrink-0" data-testid="summary-paid">{{ paidAmount() | currency }}</dd>
               </div>
-              <div class="flex justify-between items-baseline pt-1.5 border-t border-[var(--color-border)] font-bold text-[var(--color-text-primary)]">
-                <dt class="font-sans">Saldo por cobrar</dt><dd class="text-base font-black" data-testid="summary-due">{{ accountDue() | currency }}</dd>
+              <div class="flex items-baseline justify-between gap-3 pt-2 border-t border-border font-bold text-text-primary">
+                <dt class="min-w-0">Saldo por cobrar</dt>
+                <dd class="font-mono tabular-nums text-right shrink-0 text-lg" data-testid="summary-due">{{ accountDue() | currency }}</dd>
               </div>
             </dl>
             @if (paymentLines().length) {
-              <ul class="space-y-1.5" data-testid="summary-payment-lines">
+              <ul class="space-y-1.5 pt-2 border-t border-border" data-testid="summary-payment-lines">
                 @for (line of paymentLines(); track line.id) {
-                  <li class="flex items-center justify-between gap-2 text-xs">
-                    <span class="flex items-center gap-1.5 min-w-0 text-[var(--color-text-primary)]">
-                      <app-icon name="credit-card" [size]="12" class="text-[var(--color-text-secondary)] shrink-0" />
-                      <span class="truncate">{{ line.method }}@if (line.bankAccount) { · {{ line.bankAccount }} }</span>
+                  <li class="flex items-center justify-between gap-3 text-xs">
+                    <span class="flex items-center gap-1.5 min-w-0 text-text-primary">
+                      <app-icon name="credit-card" [size]="12" class="text-text-secondary shrink-0" />
+                      <span class="truncate" [attr.title]="line.bankAccount ? line.method + ' · ' + line.bankAccount : line.method">{{ line.method }}@if (line.bankAccount) { · {{ line.bankAccount }} }</span>
                       @if (line.inFlight) {
-                        <app-tooltip content="El pago aún no se confirma" size="sm" position="top" color="default">
-                          <span tabindex="0" class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--color-warning-light)] text-[var(--color-text-primary)]">En proceso</span>
+                        <app-tooltip class="shrink-0" content="El pago aún no se confirma" size="sm" position="top" color="default">
+                          <span tabindex="0"><app-badge variant="warning" size="xs">En proceso</app-badge></span>
                         </app-tooltip>
                       }
                     </span>
-                    <span class="font-mono font-bold text-[var(--color-text-primary)] shrink-0">{{ line.amount | currency }}</span>
+                    <span class="font-mono tabular-nums font-bold text-text-primary text-right shrink-0">{{ line.amount | currency }}</span>
                   </li>
                 }
               </ul>
             } @else {
-              <p class="text-xs text-[var(--color-text-secondary)]">Aún no hay pagos registrados en la cuenta.</p>
+              <p class="text-xs text-text-secondary flex items-center gap-1.5">
+                <app-icon name="info" [size]="12" class="shrink-0" /> Aún no hay pagos registrados en la cuenta.
+              </p>
             }
             @if (current.rental; as rentalPart) {
-              <div class="p-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] space-y-2 text-xs" data-testid="rental-split">
-                <p class="text-[var(--color-text-primary)]">
-                  <span class="font-semibold">Alquiler</span>
-                  <span class="font-mono">{{ rentalPart.total | currency }}</span>
-                  @if (rentalPaid()) {
-                    <span class="text-[var(--color-text-secondary)]">(pagado)</span>
-                  } @else {
-                    <span class="text-[var(--color-text-secondary)]">(por cobrar <span class="font-mono">{{ rentalPart.remaining | currency }}</span>)</span>
-                  }
-                  <span class="text-[var(--color-text-secondary)]"> · </span>
-                  <span class="font-semibold">Consumos</span>
-                  <span class="font-mono">{{ (current.consumption?.total ?? 0) | currency }}</span>
-                  <span class="text-[var(--color-text-secondary)]"> · </span>
-                  <span class="font-semibold">Por cobrar</span>
-                  <span class="font-mono">{{ accountDue() | currency }}</span>
-                </p>
+              <div class="p-3 rounded-xl bg-background border border-border space-y-2 text-xs" data-testid="rental-split">
+                <dl class="space-y-1.5">
+                  <div class="flex items-baseline justify-between gap-3">
+                    <dt class="min-w-0 text-text-primary">
+                      <span class="font-semibold">Alquiler</span>
+                      @if (rentalPaid()) {
+                        <span class="text-text-secondary"> (pagado)</span>
+                      } @else {
+                        <span class="text-text-secondary"> (por cobrar <span class="font-mono tabular-nums">{{ rentalPart.remaining | currency }}</span>)</span>
+                      }
+                    </dt>
+                    <dd class="font-mono tabular-nums text-right shrink-0 text-text-primary">{{ rentalPart.total | currency }}</dd>
+                  </div>
+                  <div class="flex items-baseline justify-between gap-3">
+                    <dt class="min-w-0 font-semibold text-text-primary">Consumos</dt>
+                    <dd class="font-mono tabular-nums text-right shrink-0 text-text-primary">{{ (current.consumption?.total ?? 0) | currency }}</dd>
+                  </div>
+                  <div class="flex items-baseline justify-between gap-3 pt-1.5 border-t border-border">
+                    <dt class="min-w-0 font-semibold text-text-primary">Por cobrar</dt>
+                    <dd class="font-mono tabular-nums font-bold text-right shrink-0 text-text-primary">{{ accountDue() | currency }}</dd>
+                  </div>
+                </dl>
                 @if (canCollectRental()) {
-                  <app-button variant="outline" size="sm" [loading]="preparingRental()" (clicked)="openRentalCharge()">Cobrar alquiler</app-button>
+                  <app-button class="[&_button]:min-h-10 sm:[&_button]:min-h-0" variant="outline" size="sm" [fullWidth]="true" [loading]="preparingRental()" (clicked)="openRentalCharge()">Cobrar alquiler</app-button>
                 }
               </div>
             }
           </div>
 
+          <!-- 4. Deposit -->
           @if (current.deposit; as deposit) {
             <app-deposit-panel
+              class="order-4 block min-w-0"
               [sessionId]="current.id"
               [deposit]="deposit"
               [readOnly]="isClosed()"
@@ -157,90 +192,142 @@
             />
           }
 
+          <!-- Secondary: intake data -->
           @if (intakeAnswers().length) {
-            <div class="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] space-y-2">
-              <span class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)] flex items-center gap-1.5">
-                <app-icon name="clipboard-list" [size]="14" class="text-[var(--color-primary)]" /> Datos de la atención
+            <div class="order-5 min-w-0 p-4 rounded-2xl bg-surface border border-border space-y-3">
+              <span class="text-xs font-semibold uppercase tracking-wide text-text-secondary flex items-center gap-1.5">
+                <app-icon name="clipboard-list" [size]="14" class="text-primary" /> Datos de la atención
               </span>
-              <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
+              <dl class="grid grid-cols-2 gap-x-4 gap-y-2.5">
                 @for (answer of intakeAnswers(); track answer.field_id) {
-                  <div class="flex gap-1.5 min-w-0">
-                    <dt class="text-[var(--color-text-secondary)] shrink-0">{{ answer.label }}:</dt>
-                    <dd class="font-medium text-[var(--color-text-primary)] break-words min-w-0">{{ formatIntakeAnswer(answer.field_type, answer.value) }}</dd>
+                  <div class="min-w-0">
+                    <dt class="text-xs text-text-secondary truncate" [attr.title]="answer.label">{{ answer.label }}</dt>
+                    <dd class="text-sm font-medium text-text-primary break-words">{{ formatIntakeAnswer(answer.field_type, answer.value) }}</dd>
                   </div>
                 }
               </dl>
             </div>
           }
 
+          <!-- Secondary: budget ceiling -->
           @if (!isClosed()) {
-            <!-- Budget ceiling -->
-            <div class="p-4 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] space-y-3">
-              <div class="flex items-center justify-between">
-                <h4 class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-primary)] flex items-center gap-1.5">
-                  <app-icon name="dollar-sign" [size]="14" class="text-[var(--color-primary)]" />
-                  Techo de presupuesto autorizado ({{ currencyCode() || 'COP' }})
+            <div class="order-6 min-w-0 p-4 rounded-2xl bg-surface border border-border space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <h4 class="min-w-0 text-xs font-semibold uppercase tracking-wide text-text-secondary flex items-center gap-1.5">
+                  <app-icon name="dollar-sign" [size]="14" class="text-primary shrink-0" />
+                  <span class="min-w-0 break-words">Techo de presupuesto autorizado ({{ currencyCode() || 'COP' }})</span>
                 </h4>
-                <span class="text-xs font-semibold text-[var(--color-text-secondary)]">Control POS</span>
+                <app-badge variant="neutral" size="xs">Control POS</app-badge>
               </div>
-              <div class="flex items-center gap-3">
-                <app-input type="number" [ngModel]="budgetAmount()" (ngModelChange)="budgetAmount.set($event)" placeholder="Ej. 250000" />
-                <app-button variant="primary" size="md" class="shrink-0" [loading]="saving()" (clicked)="saveBudget()">Guardar tope</app-button>
+              <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+                <app-input class="flex-1 min-w-0" type="number" [ngModel]="budgetAmount()" (ngModelChange)="budgetAmount.set($event)" placeholder="Ej. 250000" />
+                <app-button variant="outline" size="md" class="shrink-0 [&_button]:min-h-10 sm:[&_button]:min-h-0" [loading]="saving()" (clicked)="saveBudget()">Guardar tope</app-button>
               </div>
             </div>
           }
 
         </aside>
 
-        <section class="lg:col-span-8 space-y-4" data-testid="session-items-panel">
-          <!-- Account -->
-          <div class="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-sm space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
-              <div class="flex items-center gap-2">
-                <div class="w-8 h-8 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-primary)] flex items-center justify-center shrink-0">
+        <section class="contents lg:block lg:col-span-8 lg:space-y-4" data-testid="session-items-panel">
+          <!-- 2. Account items -->
+          <div class="order-2 min-w-0 p-4 rounded-2xl bg-surface border border-border space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-9 h-9 rounded-xl bg-primary/10 border border-primary/25 text-primary flex items-center justify-center shrink-0">
                   <app-icon name="shopping-bag" [size]="16" />
                 </div>
-                <div>
-                  <h4 class="font-bold text-sm text-[var(--color-text-primary)]">Cuenta de la estación</h4>
-                  <p class="text-xs text-[var(--color-text-secondary)]">Orden #{{ order()?.order_number || ('SVC-' + current.id) }}</p>
+                <div class="min-w-0">
+                  <h4 class="font-bold text-sm text-text-primary truncate">Cuenta de la estación</h4>
+                  <p class="text-xs text-text-secondary font-mono tabular-nums truncate">Orden #{{ order()?.order_number || ('SVC-' + current.id) }}</p>
                 </div>
               </div>
               @if (!isClosed() && !accountLocked()) {
-                <app-button variant="primary" size="sm" data-testid="open-add-items" (clicked)="showAddItemsModal.set(true)">
+                <app-button class="w-full sm:w-auto [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" variant="primary" size="sm" data-testid="open-add-items" (clicked)="showAddItemsModal.set(true)">
                   <app-icon name="plus-circle" [size]="14" slot="icon" /> Agregar producto o servicio
                 </app-button>
               }
             </div>
 
             @if (order()?.notes; as orderNote) {
-              <div class="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] text-xs text-[var(--color-text-primary)] flex items-start gap-2" data-testid="order-note">
-                <app-icon name="sticky-note" [size]="14" class="shrink-0 mt-0.5 text-[var(--color-primary)]" />
+              <div class="p-3 rounded-xl border border-border bg-background text-xs text-text-primary flex items-start gap-2" data-testid="order-note">
+                <app-icon name="sticky-note" [size]="14" class="shrink-0 mt-0.5 text-primary" />
                 <span class="break-words min-w-0">{{ orderNote }}</span>
               </div>
             }
 
+            @if (order()?.order_items?.length) {
+              <!-- QUI-1192: lines with the table service flow (pending delivery, kitchen, delivered). -->
+              <app-session-items-panel
+                class="block space-y-3"
+                [sessionId]="session()!.id"
+                [orderId]="order()!.id"
+                [items]="order()!.order_items!"
+                [kitchenEnabled]="!!session()?.kitchen_enabled"
+                [serviceActive]="!isClosed()"
+                [editable]="!isClosed() && !accountLocked()"
+                [timezone]="timezone()"
+                (sessionChanged)="onItemsSessionChanged($event)"
+                (refreshRequested)="refreshSession()"
+                (removeRequested)="removeItem($event)"
+              />
+              <dl class="p-3 rounded-xl bg-background border border-border text-sm space-y-1.5">
+                <div class="flex items-baseline justify-between gap-3 text-text-secondary">
+                  <dt>Subtotal</dt><dd class="font-mono tabular-nums text-right">{{ money(order()?.subtotal_amount) | currency }}</dd>
+                </div>
+                <div class="flex items-baseline justify-between gap-3 text-text-secondary">
+                  <dt>Impuestos</dt><dd class="font-mono tabular-nums text-right">{{ money(order()?.tax_amount || 0) | currency }}</dd>
+                </div>
+                <div class="flex items-baseline justify-between gap-3 font-bold text-text-primary">
+                  <dt>Total</dt><dd class="font-mono tabular-nums text-right">{{ money(order()?.grand_total) | currency }}</dd>
+                </div>
+                <div class="flex items-baseline justify-between gap-3 text-text-secondary">
+                  <dt>Pagado</dt><dd class="font-mono tabular-nums text-right">{{ paidAmount() | currency }}</dd>
+                </div>
+                <div class="flex items-baseline justify-between gap-3 pt-2 border-t border-border font-bold text-text-primary">
+                  <dt>Saldo</dt><dd class="font-mono tabular-nums text-right text-base">{{ balance() | currency }}</dd>
+                </div>
+              </dl>
+              @if (budget() && Number(order()?.grand_total) > Number(budget()?.amount)) {
+                <div class="p-3 rounded-xl border border-warning/25 bg-warning/10 text-xs text-text-primary flex items-start gap-2" role="status">
+                  <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5 text-warning" />
+                  <span class="min-w-0 break-words">La cuenta supera el presupuesto autorizado por el cliente ({{ money(budget()?.amount) | currency }}). Ajusta el techo en «Techo de presupuesto autorizado» para poder cobrarla.</span>
+                </div>
+              }
+            } @else {
+              <div class="px-4 py-6 rounded-xl bg-background border border-border flex flex-col items-center gap-2 text-center">
+                <span class="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center">
+                  <app-icon name="shopping-bag" [size]="18" />
+                </span>
+                <p class="text-sm font-semibold text-text-primary">La cuenta aún no tiene ítems adicionales</p>
+                <p class="text-xs text-text-secondary max-w-md">
+                  La cuenta está abierta con el servicio inicial. Agrega productos, consumibles o servicios adicionales con «Agregar producto o servicio».
+                </p>
+              </div>
+            }
+
             @if (!isClosed() && accountLocked()) {
-              <p class="text-xs text-[var(--color-text-secondary)] flex items-center gap-1.5">
-                <app-icon name="lock" [size]="13" /> La cuenta ya fue cobrada: no admite nuevos ítems.
+              <p class="text-xs text-text-secondary flex items-center gap-1.5">
+                <app-icon name="lock" [size]="14" class="shrink-0" /> La cuenta ya fue cobrada: no admite nuevos ítems.
               </p>
             } @else if (!isClosed()) {
-              <div class="rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]">
+              <div class="rounded-xl bg-background border border-border">
                 <button
                   type="button"
-                  class="w-full p-3 flex items-center justify-between gap-2 text-xs font-bold text-[var(--color-text-primary)]"
+                  class="w-full min-h-10 px-3 py-2 flex items-center justify-between gap-2 rounded-xl text-xs font-semibold text-text-primary hover:bg-text-secondary/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                   [attr.aria-expanded]="showManualPriceForm()"
                   data-testid="toggle-manual-price"
                   (click)="showManualPriceForm.set(!showManualPriceForm())"
                 >
-                  <span class="flex items-center gap-1.5">
-                    <app-icon name="edit" [size]="14" class="text-[var(--color-primary)]" /> Agregar con precio manual
+                  <span class="flex items-center gap-1.5 min-w-0">
+                    <app-icon name="edit" [size]="14" class="text-primary shrink-0" />
+                    <span class="truncate">Agregar con precio manual</span>
                   </span>
-                  <app-icon [name]="showManualPriceForm() ? 'chevron-up' : 'chevron-down'" [size]="14" />
+                  <app-icon [name]="showManualPriceForm() ? 'chevron-up' : 'chevron-down'" [size]="14" class="shrink-0" />
                 </button>
                 @if (showManualPriceForm()) {
                   <div class="px-3 pb-3 space-y-2.5">
-                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                      <div class="sm:col-span-6">
+                    <div class="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+                      <div class="col-span-2 sm:col-span-6 min-w-0">
                         <app-selector
                           label="Producto / servicio del catálogo"
                           [options]="catalogOptions()"
@@ -254,7 +341,7 @@
                         />
                       </div>
                       @if (addVariantOptions().length) {
-                        <div class="sm:col-span-12">
+                        <div class="col-span-2 sm:col-span-6 min-w-0">
                           <app-selector
                             label="Variante"
                             [options]="addVariantOptions()"
@@ -265,10 +352,10 @@
                           />
                         </div>
                       }
-                      <div class="sm:col-span-2">
+                      <div class="sm:col-span-3 min-w-0">
                         <app-input label="Cantidad" type="number" [ngModel]="addQuantity()" (ngModelChange)="addQuantity.set($event)" />
                       </div>
-                      <div class="sm:col-span-2">
+                      <div class="sm:col-span-3 min-w-0">
                         <app-input
                           label="Precio unitario"
                           type="number"
@@ -277,96 +364,55 @@
                           [placeholder]="currencyCode() || 'COP'"
                         />
                       </div>
-                      <div class="sm:col-span-2 pb-0.5">
-                        <app-button variant="primary" size="md" class="w-full" [disabled]="!addProductId()" [loading]="addingItem()" (clicked)="addItem()">
-                          <app-icon name="plus" [size]="14" slot="icon" /> Agregar
-                        </app-button>
-                      </div>
                     </div>
-                    <div class="flex justify-end text-xs text-[var(--color-text-secondary)]">
-                      Total estimado al agregar: <strong class="ml-1 font-mono text-[var(--color-text-primary)]">{{ addEstimatedTotal() | currency }}</strong>
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div class="flex items-baseline justify-between sm:justify-start gap-2 text-xs text-text-secondary">
+                        <span>Total estimado al agregar</span>
+                        <strong class="font-mono tabular-nums text-sm text-text-primary">{{ addEstimatedTotal() | currency }}</strong>
+                      </div>
+                      <app-button variant="primary" size="md" class="w-full sm:w-auto [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" [disabled]="!addProductId()" [loading]="addingItem()" (clicked)="addItem()">
+                        <app-icon name="plus" [size]="14" slot="icon" /> Agregar
+                      </app-button>
                     </div>
                   </div>
                 }
-              </div>
-            }
-
-            @if (order()?.order_items?.length) {
-              <!-- QUI-1192: lines with the table service flow (pending delivery, kitchen, delivered). -->
-              <app-session-items-panel
-                [sessionId]="session()!.id"
-                [orderId]="order()!.id"
-                [items]="order()!.order_items!"
-                [kitchenEnabled]="!!session()?.kitchen_enabled"
-                [serviceActive]="!isClosed()"
-                [editable]="!isClosed() && !accountLocked()"
-                [timezone]="timezone()"
-                (sessionChanged)="onItemsSessionChanged($event)"
-                (refreshRequested)="refreshSession()"
-                (removeRequested)="removeItem($event)"
-              />
-              <div class="p-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-xs space-y-1 font-mono">
-                <div class="flex justify-between text-[var(--color-text-secondary)]">
-                  <span>Subtotal</span><span>{{ money(order()?.subtotal_amount) | currency }}</span>
-                </div>
-                <div class="flex justify-between text-[var(--color-text-secondary)]">
-                  <span>Impuestos</span><span>{{ money(order()?.tax_amount || 0) | currency }}</span>
-                </div>
-                <div class="flex justify-between font-bold text-[var(--color-text-primary)]">
-                  <span>Total</span><span>{{ money(order()?.grand_total) | currency }}</span>
-                </div>
-                <div class="flex justify-between text-[var(--color-text-secondary)]">
-                  <span>Pagado</span><span>{{ paidAmount() | currency }}</span>
-                </div>
-                <div class="flex justify-between font-bold text-[var(--color-text-primary)]">
-                  <span>Saldo</span><span>{{ balance() | currency }}</span>
-                </div>
-              </div>
-              @if (budget() && Number(order()?.grand_total) > Number(budget()?.amount)) {
-                <div class="p-3 rounded-xl border border-[var(--color-warning)] bg-[var(--color-warning-light)] text-xs text-[var(--color-text-primary)] flex items-start gap-2">
-                  <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5" />
-                  <span>La cuenta supera el presupuesto autorizado por el cliente ({{ money(budget()?.amount) | currency }}). Ajusta el techo en el panel lateral para poder cobrarla.</span>
-                </div>
-              }
-            } @else {
-              <div class="p-4 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center text-xs text-[var(--color-text-secondary)]">
-                La cuenta está abierta con el servicio inicial. Agrega productos, consumibles o servicios adicionales con «Agregar producto o servicio».
               </div>
             }
           </div>
 
-          <!-- Proposals -->
-          <div class="space-y-2.5">
-            <h4 class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-primary)] flex items-center gap-1.5">
-              <app-icon name="file-text" [size]="14" /> Propuestas de trabajo adicional
+          <!-- Secondary: proposals -->
+          <div class="order-7 min-w-0 p-4 rounded-2xl bg-surface border border-border space-y-3">
+            <h4 class="text-xs font-semibold uppercase tracking-wide text-text-secondary flex items-center gap-1.5">
+              <app-icon name="file-text" [size]="14" class="text-primary shrink-0" /> Propuestas de trabajo adicional
             </h4>
             @if (proposals().length) {
-              <div class="space-y-2">
+              <ul class="divide-y divide-border rounded-xl border border-border overflow-hidden">
                 @for (prop of proposals(); track prop.id) {
-                  <div class="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between text-xs">
-                    <div>
-                      <span class="font-bold text-[var(--color-text-primary)]">Versión {{ prop.version }}</span>
-                      <span class="text-[var(--color-text-secondary)] ml-2 font-mono">Total: {{ money(prop.total) | currency }}</span>
-                    </div>
-                    <app-badge [variant]="prop.status === 'approved' ? 'success' : prop.status === 'rejected' ? 'error' : 'warning'" size="xs">
-                      {{ prop.status === 'approved' ? 'Aprobada' : prop.status === 'rejected' ? 'Rechazada' : 'Pendiente' }}
-                    </app-badge>
-                  </div>
+                  <li class="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <span class="flex items-center gap-2 min-w-0">
+                      <span class="font-bold text-text-primary truncate">Versión {{ prop.version }}</span>
+                      <app-badge class="shrink-0" [variant]="prop.status === 'approved' ? 'success' : prop.status === 'rejected' ? 'error' : 'warning'" size="xs">
+                        {{ prop.status === 'approved' ? 'Aprobada' : prop.status === 'rejected' ? 'Rechazada' : 'Pendiente' }}
+                      </app-badge>
+                    </span>
+                    <span class="font-mono tabular-nums font-bold text-text-primary text-right shrink-0">{{ money(prop.total) | currency }}</span>
+                  </li>
                 }
-              </div>
+              </ul>
             } @else {
-              <p class="text-xs text-[var(--color-text-secondary)] p-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]">
-                No hay propuestas de trabajo adicional registradas en esta atención.
+              <p class="text-xs text-text-secondary flex items-center gap-1.5">
+                <app-icon name="info" [size]="12" class="shrink-0" /> No hay propuestas de trabajo adicional registradas en esta atención.
               </p>
             }
           </div>
 
-          <!-- Access link -->
+          <!-- Secondary: access link -->
           @if (!isClosed()) {
-            <div class="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] space-y-3">
-              <div class="flex items-center justify-between pb-2 border-b border-[var(--color-border)]">
-                <h4 class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-primary)] flex items-center gap-1.5">
-                  <app-icon name="smartphone" [size]="14" class="text-[var(--color-primary)]" /> Compartir seguimiento con el cliente
+            <div class="order-8 min-w-0 p-4 rounded-2xl bg-surface border border-border space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <h4 class="min-w-0 text-xs font-semibold uppercase tracking-wide text-text-secondary flex items-center gap-1.5">
+                  <app-icon name="smartphone" [size]="14" class="text-primary shrink-0" />
+                  <span class="min-w-0 break-words">Compartir seguimiento con el cliente</span>
                 </h4>
                 @if (accessUrl()) {
                   <app-badge variant="success" size="xs">Enlace activo</app-badge>
@@ -375,35 +421,35 @@
               @if (accessUrl(); as url) {
                 <div class="flex flex-col sm:flex-row items-center gap-4">
                   @if (accessQrDataUrl(); as qr) {
-                    <div class="p-2 rounded-xl bg-white border border-[var(--color-border)] shrink-0">
+                    <div class="p-2 rounded-xl bg-white border border-border shrink-0">
                       <img [src]="qr" alt="QR de seguimiento" class="w-28 h-28 object-contain" />
                     </div>
                   } @else if (accessQrLoading()) {
-                    <div class="w-28 h-28 flex items-center justify-center bg-[var(--color-background)] rounded-xl border border-[var(--color-border)] shrink-0">
+                    <div class="w-28 h-28 flex items-center justify-center bg-background rounded-xl border border-border shrink-0">
                       <app-spinner size="sm" />
                     </div>
                   }
-                  <div class="flex-1 min-w-0 space-y-2 text-center sm:text-left">
-                    <div class="p-2 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-xs font-mono text-[var(--color-text-primary)] truncate select-all">{{ url }}</div>
-                    <div class="flex flex-wrap items-center gap-2 pt-1 justify-center sm:justify-start">
-                      <app-button variant="outline" size="sm" (clicked)="copyAccessUrl()">
-                        <app-icon name="copy" [size]="13" slot="icon" /> Copiar enlace
+                  <div class="flex-1 min-w-0 w-full space-y-2">
+                    <div class="p-2 rounded-xl bg-background border border-border text-xs font-mono text-text-primary truncate select-all" [attr.title]="url">{{ url }}</div>
+                    <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2">
+                      <app-button class="w-full sm:w-auto [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" variant="outline" size="sm" (clicked)="copyAccessUrl()">
+                        <app-icon name="copy" [size]="14" slot="icon" /> Copiar enlace
                       </app-button>
-                      <app-button variant="primary" size="sm" (clicked)="shareByWhatsApp()">
-                        <app-icon name="smartphone" [size]="13" slot="icon" /> Enviar por WhatsApp
+                      <app-button class="w-full sm:w-auto [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0" variant="outline" size="sm" (clicked)="shareByWhatsApp()">
+                        <app-icon name="smartphone" [size]="14" slot="icon" /> Enviar por WhatsApp
                       </app-button>
                     </div>
                   </div>
                 </div>
               } @else {
-                <div class="p-3.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-xs text-[var(--color-text-secondary)] space-y-3">
+                <div class="p-3 rounded-xl bg-background border border-border text-xs text-text-secondary space-y-3">
                   <p>Por seguridad el enlace solo se muestra al abrir la atención. Si ya no lo tienes, genera uno nuevo: el anterior deja de funcionar.</p>
                   @if (current.contact_email) {
-                    <label class="flex items-start gap-2 cursor-pointer text-[var(--color-text-primary)]">
-                      <input type="checkbox" class="mt-0.5" [checked]="reissueIdentityChecked()" (change)="reissueIdentityChecked.set($any($event.target).checked)" />
-                      <span>Verifiqué en persona que es el cliente ({{ current.contact_email }})</span>
+                    <label class="flex items-start gap-2 min-h-10 cursor-pointer text-text-primary">
+                      <input type="checkbox" class="mt-0.5 shrink-0" [checked]="reissueIdentityChecked()" (change)="reissueIdentityChecked.set($any($event.target).checked)" />
+                      <span class="min-w-0 break-words">Verifiqué en persona que es el cliente ({{ current.contact_email }})</span>
                     </label>
-                    <app-button variant="outline" size="sm" [disabled]="!reissueIdentityChecked()" [loading]="reissuingLink()" (clicked)="reissueLink()">
+                    <app-button class="[&_button]:min-h-10 sm:[&_button]:min-h-0" variant="outline" size="sm" [disabled]="!reissueIdentityChecked()" [loading]="reissuingLink()" (clicked)="reissueLink()">
                       <app-icon name="refresh-cw" [size]="14" slot="icon" /> Generar nuevo enlace
                     </app-button>
                   } @else {
@@ -532,12 +578,16 @@
     (addItems)="onModalAddItems($event)"
   />
 
+
   <!-- Mobile bar with the clock and the main actions -->
   @if (session() && !isClosed()) {
-    <div class="md:hidden fixed bottom-0 inset-x-0 z-20 px-3 py-2 bg-[var(--color-surface)] border-t border-[var(--color-border)] flex items-center gap-2" style="padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px))">
-      <span class="font-mono font-bold text-sm shrink-0" [ngClass]="clock()?.mode === 'overtime' ? 'text-[var(--color-error)]' : 'text-[var(--color-text-primary)]'">{{ clock()?.text }}</span>
-      <app-button variant="primary" size="sm" class="flex-1" [loading]="preparingCharge()" (clicked)="openCharge()">Cobrar</app-button>
-      <app-button variant="danger" size="sm" [loading]="saving()" (clicked)="requestClose()">Cerrar</app-button>
+    <div class="md:hidden fixed bottom-0 inset-x-0 z-20 px-3 py-2 bg-surface border-t border-border flex items-center gap-2" style="padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px))">
+      <span class="min-w-0 flex flex-col leading-tight shrink-0">
+        <span class="text-xs text-text-secondary">{{ clockLabel() }}</span>
+        <span class="font-mono tabular-nums font-bold text-sm" [ngClass]="clock()?.mode === 'overtime' ? 'text-error' : 'text-text-primary'">{{ clock()?.text }}</span>
+      </span>
+      <app-button variant="primary" size="sm" class="flex-1 [&_button]:w-full [&_button]:min-h-10" [loading]="preparingCharge()" (clicked)="openCharge()">Cobrar</app-button>
+      <app-button variant="outline-danger" size="sm" class="shrink-0 [&_button]:min-h-10" [loading]="saving()" (clicked)="requestClose()">Cerrar</app-button>
     </div>
   }
 </div>

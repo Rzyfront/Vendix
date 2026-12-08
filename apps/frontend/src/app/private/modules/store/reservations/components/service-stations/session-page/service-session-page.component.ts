@@ -1,4 +1,4 @@
-import { DecimalPipe, NgClass } from '@angular/common';
+import { NgClass } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -11,6 +11,7 @@ import {
   CustomerSelectComponent,
   CustomerSelectOption,
   DialogService,
+  EmptyStateComponent,
   IconComponent,
   InputComponent,
   ModalComponent,
@@ -180,7 +181,6 @@ function toCents(value: number | string | null | undefined): number {
   selector: 'app-service-session-page',
   standalone: true,
   imports: [
-    DecimalPipe,
     NgClass,
     FormsModule,
     CurrencyPipe,
@@ -200,6 +200,7 @@ function toCents(value: number | string | null | undefined): number {
     AddItemsModalComponent,
     TooltipComponent,
     SessionItemsPanelComponent,
+    EmptyStateComponent,
   ],
   templateUrl: './service-session-page.component.html',
 })
@@ -317,6 +318,26 @@ export class ServiceSessionPageComponent {
     if (!current) return null;
     return computeStationClock(current.opened_at, current.planned_end_at, this.now());
   });
+
+  // Presentation only (QUI-1191): labels of the time block.
+  readonly clockLabel = computed(() => {
+    const mode = this.clock()?.mode;
+    if (mode === 'overtime') return 'Tiempo extra';
+    return mode === 'countdown' ? 'Tiempo restante' : 'Transcurrido';
+  });
+  readonly openedAtLabel = computed(() => this.wallTimeLabel(this.session()?.opened_at));
+  readonly plannedEndLabel = computed(() => this.wallTimeLabel(this.session()?.planned_end_at));
+
+  /** Presentation only: "02:45 p. m." in the store time zone, or null when the instant is unusable. */
+  private wallTimeLabel(iso: string | null | undefined): string | null {
+    const date = iso ? new Date(iso) : null;
+    if (!date || !Number.isFinite(date.getTime())) return null;
+    return new Intl.DateTimeFormat('es-CO', {
+      timeZone: this.timezone() || 'America/Bogota',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+  }
 
   readonly nextReservation = computed<NextReservation | null>(
     () => this.session()?.next_reservation ?? this.station()?.next_reservation ?? null,

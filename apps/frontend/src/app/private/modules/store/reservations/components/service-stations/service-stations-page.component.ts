@@ -1,4 +1,4 @@
-import { CommonModule, DecimalPipe } from '@angular/common';
+import { CommonModule } from '@angular/common';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
@@ -11,6 +11,7 @@ import {
   BadgeComponent,
   ButtonComponent,
   CardComponent,
+  EmptyStateComponent,
   ConfirmationModalComponent,
   CustomerSelectComponent,
   CustomerSelectOption,
@@ -298,7 +299,6 @@ export type StatusFilterId = 'all' | 'occupied' | 'free' | 'paused';
   standalone: true,
   imports: [
     CommonModule,
-    DecimalPipe,
     CurrencyPipe,
     FormsModule,
     StickyHeaderComponent,
@@ -309,6 +309,7 @@ export type StatusFilterId = 'all' | 'occupied' | 'free' | 'paused';
     ConfirmationModalComponent,
     IconComponent,
     BadgeComponent,
+    EmptyStateComponent,
     ModalComponent,
     InputComponent,
     SelectorComponent,

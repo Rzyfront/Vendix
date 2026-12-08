@@ -1,28 +1,29 @@
 @if (serviceLines().length) {
   <!-- QUI-1192 S1.5: one-glance service state of the account. -->
-  <div class="flex flex-wrap items-center justify-between gap-2" data-testid="session-items-summary">
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2" data-testid="session-items-summary">
     <div class="flex flex-wrap items-center gap-1.5 text-xs">
       <app-badge variant="warning" size="sm" data-testid="summary-to-deliver">
-        <app-icon name="clock" [size]="11" /> Por entregar {{ summary().toDeliver }}
+        <span class="inline-flex items-center gap-1"><app-icon name="clock" [size]="12" /> Por entregar {{ summary().toDeliver }}</span>
       </app-badge>
       @if (kitchenEnabled()) {
         <app-badge variant="info" size="sm" data-testid="summary-in-kitchen">
-          <app-icon name="chef-hat" [size]="11" /> En cocina {{ summary().inKitchen }}
+          <span class="inline-flex items-center gap-1"><app-icon name="chef-hat" [size]="12" /> En cocina {{ summary().inKitchen }}</span>
         </app-badge>
       }
       <app-badge variant="success" size="sm" data-testid="summary-delivered">
-        <app-icon name="check" [size]="11" /> Entregados {{ summary().delivered }}
+        <span class="inline-flex items-center gap-1"><app-icon name="check" [size]="12" /> Entregados {{ summary().delivered }}</span>
       </app-badge>
     </div>
     @if (serviceActive() && pendingFireLines().length > 1) {
       <app-button
+        class="w-full sm:w-auto [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0"
         variant="outline-warning"
         size="sm"
         [loading]="isFiring() && firingItemId() === null"
         (clicked)="fireAllPending()"
         data-testid="fire-all"
       >
-        <app-icon slot="icon" name="flame" [size]="13" />
+        <app-icon slot="icon" name="flame" [size]="14" />
         Enviar {{ pendingFireLines().length }} a cocina
       </app-button>
     }
@@ -30,44 +31,50 @@
 }
 
 @if (items().length) {
-  <div class="divide-y divide-[var(--color-border)]/60 rounded-xl border border-[var(--color-border)] overflow-hidden" data-testid="session-items">
+  <!--
+    QUI-1191: every line keeps the same columns. Desktop: detail, service action, amount, remove
+    (the amount sits in a fixed right-aligned column so totals line up). Mobile: the amount stays
+    at the top right and the actions drop to their own row with 40px touch targets.
+  -->
+  <div class="divide-y divide-border rounded-xl border border-border overflow-hidden" data-testid="session-items">
     @for (item of items(); track item.id) {
-      <div class="p-3 bg-[var(--color-surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 text-xs" [attr.data-testid]="'session-item-' + item.id">
+      <div class="p-3 bg-surface flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3" [attr.data-testid]="'session-item-' + item.id">
         <div class="flex items-start gap-2.5 min-w-0 flex-1">
-          <app-tooltip [content]="item.item_type === 'physical' ? 'Producto' : 'Servicio'" size="sm" position="top" color="default">
-            <span tabindex="0" class="w-7 h-7 rounded-lg bg-[var(--color-background)] text-[var(--color-text-secondary)] border border-[var(--color-border)] flex items-center justify-center shrink-0" [attr.aria-label]="item.item_type === 'physical' ? 'Producto' : 'Servicio'">
+          <app-tooltip class="shrink-0" [content]="item.item_type === 'physical' ? 'Producto' : 'Servicio'" size="sm" position="top" color="default">
+            <span tabindex="0" class="w-7 h-7 rounded-md bg-background text-text-secondary border border-border flex items-center justify-center shrink-0" [attr.aria-label]="item.item_type === 'physical' ? 'Producto' : 'Servicio'">
               <app-icon [name]="item.item_type === 'physical' ? 'package' : 'concierge-bell'" [size]="14" />
             </span>
           </app-tooltip>
           <div class="min-w-0 flex-1 space-y-1">
-            <div class="flex items-start justify-between gap-2">
-              <div class="font-bold text-[var(--color-text-primary)] break-words min-w-0" [attr.title]="item.product_name">{{ item.product_name }}</div>
-              <span class="sm:hidden font-mono font-bold tabular-nums text-[var(--color-text-primary)] shrink-0">{{ lineTotalWithTax(item) | currency }}</span>
+            <div class="flex items-start justify-between gap-3">
+              <div class="text-sm font-semibold text-text-primary break-words min-w-0" [attr.title]="item.product_name">{{ item.product_name }}</div>
+              <span class="sm:hidden text-sm font-mono font-bold tabular-nums text-text-primary text-right shrink-0">{{ lineTotalWithTax(item) | currency }}</span>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-secondary)] font-mono">
-              <span class="tabular-nums">{{ Number(item.quantity) }} x {{ unitPrice(item) | currency }}</span>
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-text-secondary">
+              <span class="font-mono tabular-nums">{{ Number(item.quantity) }} × {{ unitPrice(item) | currency }}</span>
               @if (Number(item.tax_rate) > 0) {
-                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-sans font-semibold bg-[var(--color-background)] border border-[var(--color-border)]">IVA {{ Number(item.tax_rate) * 100 | number: '1.0-2' }}%</span>
+                <app-badge variant="neutral" size="xs">IVA {{ Number(item.tax_rate) * 100 | number: '1.0-2' }}%</app-badge>
               }
               @if (item.notes; as itemNote) {
-                <app-tooltip [content]="itemNote" size="sm" position="top" color="default">
-                  <span tabindex="0" class="max-w-[10rem] px-1.5 py-0.5 rounded-full text-[10px] font-sans font-semibold bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text-primary)] flex items-center gap-1" data-testid="item-note">
-                    <app-icon name="message-square" [size]="10" class="shrink-0" />
+                <app-tooltip class="min-w-0 max-w-full" [content]="itemNote" size="sm" position="top" color="default">
+                  <span tabindex="0" class="max-w-40 px-2 py-0.5 rounded-full text-xs font-medium bg-background border border-border text-text-primary flex items-center gap-1" data-testid="item-note">
+                    <app-icon name="message-square" [size]="12" class="shrink-0" />
                     <span class="truncate">{{ itemNote }}</span>
                   </span>
                 </app-tooltip>
               }
             </div>
             @if (!item.service_line_kind) {
-              <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-text-secondary)]" data-testid="item-service-state">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-secondary" data-testid="item-service-state">
                 <app-badge [variant]="phaseVariant(item)" size="xs" [attr.data-phase]="phase(item)">{{ phaseLabel(item) }}</app-badge>
                 @if (deliveredLabel(item); as delivered) {
-                  <span class="flex items-center gap-1" data-testid="item-delivered-by">
-                    <app-icon name="user-check" [size]="11" class="shrink-0" /> {{ delivered }}
+                  <span class="flex items-center gap-1 min-w-0" data-testid="item-delivered-by">
+                    <app-icon name="user-check" [size]="12" class="shrink-0" />
+                    <span class="min-w-0 break-words tabular-nums">{{ delivered }}</span>
                   </span>
                 } @else if (needsKitchen(item) && ticketNumber(item) !== null) {
                   <span class="flex items-center gap-1 font-mono tabular-nums">
-                    <app-icon name="receipt" [size]="11" class="shrink-0" /> Comanda #{{ ticketNumber(item) }}
+                    <app-icon name="receipt" [size]="12" class="shrink-0" /> Comanda #{{ ticketNumber(item) }}
                     @if (firedMinutes(item) !== null) {
                       <span>· {{ firedMinutes(item) }} min</span>
                     }
@@ -77,22 +84,24 @@
             }
           </div>
         </div>
-        <div class="flex items-center justify-end gap-2 shrink-0 pl-9 sm:pl-0">
-          <span class="hidden sm:inline font-mono font-bold tabular-nums text-xs text-[var(--color-text-primary)] min-w-[5.5rem] text-right">{{ lineTotalWithTax(item) | currency }}</span>
+        <!-- Mobile: its own right-aligned row. Desktop: its children join the line (display: contents). -->
+        <div class="flex items-center justify-end gap-2 pl-9 sm:contents">
           @if (!item.service_line_kind) {
             @if (canFire(item)) {
               <app-button
+                class="shrink-0 [&_button]:min-h-10 sm:[&_button]:min-h-0"
                 variant="outline-warning"
                 size="sm"
                 [loading]="isFiring() && firingItemId() === item.id"
                 (clicked)="fireItem(item)"
                 [attr.data-testid]="'fire-' + item.id"
               >
-                <app-icon slot="icon" name="flame" [size]="13" />
+                <app-icon slot="icon" name="flame" [size]="14" />
                 Enviar a cocina
               </app-button>
             } @else if (canDeliver(item)) {
               <app-button
+                class="shrink-0 [&_button]:min-h-10 sm:[&_button]:min-h-0"
                 variant="success"
                 size="sm"
                 [loading]="deliveringItemId() === item.id"
@@ -100,27 +109,28 @@
                 (clicked)="deliver(item)"
                 [attr.data-testid]="'deliver-' + item.id"
               >
-                <app-icon slot="icon" name="check" [size]="13" />
+                <app-icon slot="icon" name="check" [size]="14" />
                 Entregar
               </app-button>
             } @else if (serviceActive() && phase(item) === 'in_kitchen') {
-              <app-tooltip [content]="deliverHint(item)" size="sm" position="top" color="default">
-                <span tabindex="0" class="flex items-center gap-1 text-[11px] text-[var(--color-text-secondary)]">
+              <app-tooltip class="shrink-0" [content]="deliverHint(item)" size="sm" position="top" color="default">
+                <span tabindex="0" class="min-h-10 sm:min-h-0 flex items-center gap-1 text-xs text-text-secondary">
                   <app-icon name="hourglass" [size]="12" class="shrink-0" /> Esperando cocina
                 </span>
               </app-tooltip>
             }
           }
+          <span class="hidden sm:block w-28 text-sm font-mono font-bold tabular-nums text-text-primary text-right shrink-0">{{ lineTotalWithTax(item) | currency }}</span>
           @if (editable()) {
             @if (removeBlockedReason(item); as reason) {
-              <app-tooltip [content]="reason" size="sm" position="top" color="default">
-                <app-button variant="ghost" size="sm" [disabled]="true" [ariaLabel]="reason" [attr.data-testid]="'remove-' + item.id">
-                  <app-icon name="trash-2" [size]="13" class="text-[var(--color-text-secondary)]" />
+              <app-tooltip class="shrink-0" [content]="reason" size="sm" position="top" color="default">
+                <app-button class="[&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" variant="ghost" size="sm" [disabled]="true" [ariaLabel]="reason" [attr.data-testid]="'remove-' + item.id">
+                  <app-icon name="trash-2" [size]="14" class="text-text-secondary" />
                 </app-button>
               </app-tooltip>
             } @else {
-              <app-button variant="ghost" size="sm" (clicked)="requestRemove(item)" ariaLabel="Eliminar ítem" [attr.data-testid]="'remove-' + item.id">
-                <app-icon name="trash-2" [size]="13" class="text-[var(--color-error)]" />
+              <app-button class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" variant="ghost" size="sm" (clicked)="requestRemove(item)" ariaLabel="Eliminar ítem" [attr.data-testid]="'remove-' + item.id">
+                <app-icon name="trash-2" [size]="14" class="text-error" />
               </app-button>
             }
           }
