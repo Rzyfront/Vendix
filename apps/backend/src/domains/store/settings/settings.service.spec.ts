@@ -70,6 +70,11 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
         })),
       },
       default_templates: { findFirst: jest.fn() },
+      // The JSON is written under the row lock, inside a transaction.
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn(function (this: unknown, fn: (tx: unknown) => unknown) {
+        return fn(this);
+      }),
       stores: { findUnique: jest.fn(), update: jest.fn() },
     } as MockStorePrismaService;
 
@@ -108,6 +113,37 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
       ).rejects.toMatchObject({ errorCode: 'CASH_REGISTER_DISABLE_001' });
 
       expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+    });
+
+    // QUI-1196: the notification flows screen writes single keys of
+    // `notifications` under the same row lock. A settings PATCH read before
+    // that save must not put the old values back.
+    describe('notifications y la pantalla de flujos (QUI-1196)', () => {
+      const stale = { store_id: STORE_ID, settings: { notifications: { low_stock_alerts: true, ap_due_soon_days: 3 } } };
+      const fresh = { store_id: STORE_ID, settings: { notifications: { low_stock_alerts: false, ap_due_soon_days: 7 } } };
+
+      it('mezcla clave por clave sobre la fila bloqueada y releída', async () => {
+        prisma.store_settings.findUnique.mockResolvedValueOnce(stale).mockResolvedValue(fresh);
+        await service.updateSettings({ notifications: { sound_id: null } });
+
+        expect(prisma.$queryRaw).toHaveBeenCalled();
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        expect(persisted.notifications).toMatchObject({
+          low_stock_alerts: false,
+          ap_due_soon_days: 7,
+          sound_id: null,
+        });
+      });
+
+      it('un PATCH sin notifications no devuelve la sección a su copia vieja', async () => {
+        sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+        prisma.store_settings.findUnique.mockResolvedValueOnce(stale).mockResolvedValue(fresh);
+        await service.updateSettings(disablePayload);
+
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        expect(persisted.notifications).toMatchObject({ low_stock_alerts: false, ap_due_soon_days: 7 });
+        expect(persisted.pos.cash_register.enabled).toBe(false);
+      });
     });
 
     it('permite el apagado cuando no hay sesiones abiertas', async () => {
@@ -921,6 +957,11 @@ describe('SettingsService.getFiscalData — herencia fiscal tienda ← organizac
         upsert: jest.fn().mockResolvedValue({}),
       },
       default_templates: { findFirst: jest.fn() },
+      // The JSON is written under the row lock, inside a transaction.
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn(function (this: unknown, fn: (tx: unknown) => unknown) {
+        return fn(this);
+      }),
       stores: { findUnique: jest.fn(), update: jest.fn() },
       withoutScope: () => ({
         stores: {

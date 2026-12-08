@@ -631,22 +631,41 @@ export class SettingsService {
    * slug)` cierra la ventana restante y su P2002 se traduce a
    * `STORE_SLUG_TAKEN`. Ambas escrituras filtran por la tienda del contexto.
    */
-  private async persistSettingsWithSlug(
+  private async persistSettings(
     store_id: number,
-    settings: StoreSettings,
-    change: StoreSlugChange,
+    merged: StoreSettings,
+    notifications: Record<string, unknown> | undefined,
+    change: StoreSlugChange | null,
   ) {
     try {
       return await this.prisma.$transaction(async (tx: any) => {
-        await assertStoreSlugAvailable(tx.stores, {
-          organization_id: change.organization_id,
-          store_id,
-          slug: change.slug,
+        // QUI-1196 — the notification flows screen writes single keys of
+        // `notifications` (low stock switch, days, hours) under the same row
+        // lock. The section is rebuilt from the row as it is now, plus only
+        // the keys this PATCH sends, so a save made meanwhile is kept.
+        await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${store_id} FOR UPDATE`;
+        const fresh = await tx.store_settings.findUnique({
+          where: { store_id },
+          select: { settings: true },
         });
-        await tx.stores.update({
-          where: { id: store_id },
-          data: { slug: change.slug },
-        });
+        const settings = {
+          ...merged,
+          notifications: {
+            ...mergeStoreSettingsWithDefaults(fresh?.settings).notifications,
+            ...(notifications ?? {}),
+          },
+        } as StoreSettings;
+        if (change) {
+          await assertStoreSlugAvailable(tx.stores, {
+            organization_id: change.organization_id,
+            store_id,
+            slug: change.slug,
+          });
+          await tx.stores.update({
+            where: { id: store_id },
+            data: { slug: change.slug },
+          });
+        }
         return tx.store_settings.upsert({
           where: { store_id },
           update: { settings, updated_at: new Date() },
@@ -800,7 +819,7 @@ export class SettingsService {
     // valida aquí (formato y unicidad), antes de cualquier escritura, para que
     // un slug inválido o en uso devuelva un error claro sin guardar nada. Se
     // escribe al final, en la misma transacción que el JSON de settings (ver
-    // `persistSettingsWithSlug`). Sólo toca `stores.slug`: no renombra, crea ni
+    // `persistSettings`). Sólo toca `stores.slug`: no renombra, crea ni
     // borra dominios.
     let slugChange: StoreSlugChange | null = null;
     if (dto.general && 'slug' in dto.general) {
@@ -1248,19 +1267,12 @@ export class SettingsService {
 
     // QUI-1003 r4 — con cambio de slug, el slug va último y en la misma
     // transacción que el JSON: un 409 no deja el guardado a medias.
-    const result = slugChange
-      ? await this.persistSettingsWithSlug(store_id, updatedSettings, slugChange)
-      : await this.prisma.store_settings.upsert({
-          where: { store_id },
-          update: {
-            settings: updatedSettings,
-            updated_at: new Date(),
-          },
-          create: {
-            store_id,
-            settings: updatedSettings,
-          },
-        });
+    const result = await this.persistSettings(
+      store_id,
+      updatedSettings,
+      dto.notifications as Record<string, unknown> | undefined,
+      slugChange,
+    );
     if (slugChange) {
       await this.auditStoreSlugChange(store_id, user_id, slugChange);
     }
