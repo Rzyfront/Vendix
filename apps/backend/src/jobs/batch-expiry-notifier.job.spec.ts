@@ -27,6 +27,7 @@ describe('BatchExpiryNotifierJob', () => {
     rows: any[],
     flows: Record<number, boolean | { in_app: boolean; hub_email: boolean }>,
     existing: Set<number> = new Set(),
+    stores: number[] | null = null,
   ) => {
     const findMany = jest.fn().mockResolvedValue(rows);
     const findFirst = jest.fn(async ({ where }: any) => {
@@ -38,6 +39,7 @@ describe('BatchExpiryNotifierJob', () => {
     };
     const notifications: any = { createAndBroadcast: jest.fn().mockResolvedValue({ id: 1 }) };
     const policy: any = {
+      storesWithFlowsOn: jest.fn().mockResolvedValue(stores),
       resolveFlow: jest.fn(async (store_id: number) => {
         const config = flows[store_id] ?? false;
         return typeof config === 'boolean'
@@ -62,6 +64,17 @@ describe('BatchExpiryNotifierJob', () => {
     expect(data).toEqual(expect.objectContaining({ batch_id: 1, product_id: 101 }));
     expect(options.dedupe_key).toBe(`batch_expiring:1:${batch(1, 7).expiration_date.toISOString()}`);
     expect(options.flow).toEqual(expect.objectContaining({ enabled: true }));
+  });
+
+  it('reads only the batches of stores that turned the flow on, and nothing when none did', async () => {
+    const some = make([batch(1, 7)], { 7: true }, new Set(), [7]);
+    expect(await some.job.run(NOW)).toBe(1);
+    expect(some.policy.storesWithFlowsOn).toHaveBeenCalledWith(['batch_expiring']);
+    expect(some.findMany.mock.calls[0][0].where.products).toEqual({ store_id: { in: [7] } });
+
+    const none = make([batch(1, 7)], { 7: true }, new Set(), []);
+    expect(await none.job.run(NOW)).toBe(0);
+    expect(none.findMany).not.toHaveBeenCalled();
   });
 
   it('skips a batch that already has its bell row', async () => {

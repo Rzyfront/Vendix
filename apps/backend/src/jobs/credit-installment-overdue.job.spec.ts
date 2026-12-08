@@ -17,6 +17,7 @@ describe('CreditInstallmentOverdueJob', () => {
     rows: any[],
     claimed: Set<number> = new Set(),
     enabled: Record<string, boolean> = { installment_overdue: true },
+    stores: number[] | null = null,
   ) => {
     const findMany = jest.fn().mockResolvedValue(rows);
     const createMany = jest.fn(async ({ data }: any) => {
@@ -33,9 +34,26 @@ describe('CreditInstallmentOverdueJob', () => {
     };
     const emitter: any = { emit: jest.fn() };
     const resolveFlow = jest.fn(async (_store: number, key: string) => ({ enabled: enabled[key] ?? false }));
-    const job = new CreditInstallmentOverdueJob(prisma, emitter, { resolveFlow } as any);
-    return { job, findMany, createMany, emitter, resolveFlow };
+    const storesWithFlowsOn = jest.fn().mockResolvedValue(stores);
+    const job = new CreditInstallmentOverdueJob(prisma, emitter, { resolveFlow, storesWithFlowsOn } as any);
+    return { job, findMany, createMany, emitter, resolveFlow, storesWithFlowsOn };
   };
+
+  it('reads only the installments of stores that turned a flow on, and nothing when none did', async () => {
+    const some = make([installment(1)], new Set(), { installment_overdue: true }, [3, 8]);
+    expect(await some.job.run(NOW)).toBe(1);
+    expect(some.storesWithFlowsOn).toHaveBeenCalledWith(['installment_overdue', 'credit_installment_overdue_customer']);
+    expect(some.findMany.mock.calls[0][0].where.orders.store_id).toEqual({ in: [3, 8] });
+
+    const none = make([installment(1)], new Set(), { installment_overdue: true }, []);
+    expect(await none.job.run(NOW)).toBe(0);
+    expect(none.findMany).not.toHaveBeenCalled();
+
+    // Unknown (rows unreadable): no filter, the per-store gate decides as before.
+    const unknown = make([installment(1)], new Set(), { installment_overdue: true }, null);
+    expect(await unknown.job.run(NOW)).toBe(1);
+    expect(unknown.findMany.mock.calls[0][0].where.orders).not.toHaveProperty('store_id');
+  });
 
   it('emits installment.overdue with the agreed payload and claims the installment', async () => {
     const { job, emitter, createMany, findMany } = make([installment(1)]);

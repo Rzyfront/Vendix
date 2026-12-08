@@ -76,13 +76,21 @@ export class CreditInstallmentOverdueJob {
     let emitted = 0;
     let after: number | undefined;
     const listened = new Map<number, boolean>();
+    // Both flows start off: only the stores that turned one on are read, so
+    // the page limit is never spent on stores that announce nothing.
+    const stores = await this.flowPolicy.storesWithFlowsOn(OVERDUE_FLOW_KEYS);
+    if (stores?.length === 0) return 0;
 
     for (let page = 0; page < MAX_PAGES; page++) {
       const installments = await client.order_installments.findMany({
         where: {
           state: { in: ['pending', 'partial'] },
           due_date: { lt: today, gte: oldest },
-          orders: { payment_form: '2', state: { not: 'cancelled' } },
+          orders: {
+            payment_form: '2',
+            state: { not: 'cancelled' },
+            ...(stores && { store_id: { in: stores } }),
+          },
         },
         select: {
           id: true,

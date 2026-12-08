@@ -60,12 +60,17 @@ export class BatchExpiryNotifierJob {
     const until = new Date(now.getTime() + BATCH_EXPIRING_DAYS * DAY_MS);
     let notified = 0;
     let after: number | undefined;
+    // The flow starts off: only the stores that turned it on are read, so the
+    // page limit is never spent on stores that announce nothing.
+    const stores = await this.flow_policy.storesWithFlowsOn([FLOW_KEY]);
+    if (stores?.length === 0) return 0;
 
     for (let page = 0; page < MAX_PAGES; page++) {
       const batches = await client.inventory_batches.findMany({
         where: {
           expiration_date: { gte: now, lte: until },
           quantity: { gt: 0 },
+          ...(stores && { products: { store_id: { in: stores } } }),
         },
         select: {
           id: true,

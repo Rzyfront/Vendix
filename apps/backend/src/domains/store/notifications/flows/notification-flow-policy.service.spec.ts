@@ -345,6 +345,23 @@ describe('NotificationFlowPolicyService', () => {
       expect(error.mock.calls.filter(([m]) => String(m).includes('tipo_que_no_existe'))).toHaveLength(1);
     });
 
+    it('storesWithFlowsOn: tiendas con el flujo encendido, solo para flujos apagados salvo fila', async () => {
+      const { service, findMany } = build({ rows: [{ flow_key: 'batch_expiring', store_id: 4, enabled: true } as any] });
+      expect(await service.storesWithFlowsOn(['batch_expiring'])).toEqual([4]);
+      expect(findMany).toHaveBeenCalledWith({
+        where: { flow_key: { in: ['batch_expiring'] }, enabled: true },
+        select: { store_id: true },
+        distinct: ['store_id'],
+      });
+      // A flow that is on by default (or locked, or bound to a setting) is on without a row: no filter.
+      findMany.mockClear();
+      expect(await service.storesWithFlowsOn(['batch_expiring', 'new_order'])).toBeNull();
+      expect(findMany).not.toHaveBeenCalled();
+      // Rows unreadable: no filter, the per-store gate decides.
+      const broken = build({ rowsError: new Error('db') });
+      expect(await broken.service.storesWithFlowsOn(['batch_expiring'])).toBeNull();
+    });
+
     it('resolveFlow por clave y error ante una clave desconocida', async () => {
       const { service } = build();
       const flow = getNotificationFlow('cash_blind_close_email')!;

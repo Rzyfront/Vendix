@@ -374,6 +374,32 @@ export class NotificationFlowPolicyService {
   }
 
   /**
+   * Stores that switched on at least one of `flow_keys`, for a job that
+   * would otherwise walk the rows of every store. Only meaningful for flows
+   * that are off unless a store turns them on (off by default, no lock, no
+   * setting binding): for any other flow, and when the rows cannot be read,
+   * returns `null` = "do not filter", and the per-store gate decides as before.
+   */
+  async storesWithFlowsOn(flow_keys: readonly string[]): Promise<number[] | null> {
+    const offUnlessSwitched = flow_keys.every((key) => {
+      const flow = getNotificationFlow(key);
+      return !!flow && !flow.defaults.enabled && flow.lock === null && !flow.enabled_binding;
+    });
+    if (!offUnlessSwitched) return null;
+    try {
+      const rows = await this.global_prisma.store_notification_flows.findMany({
+        where: { flow_key: { in: [...flow_keys] }, enabled: true },
+        select: { store_id: true },
+        distinct: ['store_id'],
+      });
+      return rows.map((row: { store_id: number }) => row.store_id);
+    } catch (error) {
+      this.logger.warn(`Stores with ${flow_keys.join(', ')} on not read: ${(error as Error)?.message}`);
+      return null;
+    }
+  }
+
+  /**
    * Drops the cached snapshot of the store; call it after saving its flows or
    * settings. The last good copy is replaced by a fresh read, never dropped:
    * if the database fails right after a save, the gate keeps what was saved
