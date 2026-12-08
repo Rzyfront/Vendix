@@ -5,6 +5,10 @@
  * literal) y, en impresión, que una plantilla que la usa pasa el guardado
  * (AJV del esquema y validación fiscal) en su formato.
  *
+ * Los datos de ejemplo salen del propio catálogo: esto prueba la sintaxis, el
+ * render y el guardado de cada variable, no que el papel real la llene. Eso lo
+ * prueba `print-variables.real-print.spec.ts` contra cada provider (r6 H8).
+ *
  * Historia: como dueño de tienda, cualquier variable que inserto desde el
  * panel se guarda y sale impresa o enviada con su dato.
  */

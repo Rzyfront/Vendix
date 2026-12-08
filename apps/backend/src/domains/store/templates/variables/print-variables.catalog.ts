@@ -310,7 +310,8 @@ interface FilledFields {
   totals: readonly string[];
   /** Row fields of `items`; empty = the format prints no product rows. */
   items: readonly string[];
-  taxes: boolean;
+  /** Row fields of `taxes`; empty = the format prints no tax rows. */
+  taxes: readonly string[];
 }
 
 const STORE_IDENTITY = ['name', 'legal_name', 'tax_id', 'phone', 'email', 'address', 'city'] as const;
@@ -332,13 +333,17 @@ const PRICED_ROW = [
   'total_price_formatted',
 ] as const;
 
+const TAX_ROW = ['name', 'rate', 'base_amount', 'base_formatted', 'tax_amount', 'tax_formatted'] as const;
+/** Only the POS ticket and the contract quotation say the tax type of each row. */
+const TYPED_TAX_ROW = [...TAX_ROW, 'tax_type'] as const;
+
 /** `fiscal-document-print.mapper.ts` (`mapFiscalDocumentToPrintData`). */
 const FISCAL_MAPPER: FilledFields = {
   store: STORE_FISCAL_ISSUER,
   document: [...DOCUMENT_BASE, 'valid_until', 'valid_until_formatted', 'payment_method'],
   totals: [...STANDARD_TOTALS, ...withFormatted('withholding_total'), 'grand_total_in_words'],
   items: [...PRICED_ROW, 'tax_rate', 'tax_amount'],
-  taxes: true,
+  taxes: TAX_ROW,
 };
 
 const WITHHOLDING_CERTIFICATE: FilledFields = {
@@ -346,7 +351,7 @@ const WITHHOLDING_CERTIFICATE: FilledFields = {
   document: DOCUMENT_BASE,
   totals: withFormatted('subtotal', 'tax_total', 'grand_total'),
   items: [],
-  taxes: true,
+  taxes: TAX_ROW,
 };
 
 const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
@@ -383,7 +388,7 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
       'booking_summary',
       'addons',
     ],
-    taxes: true,
+    taxes: TYPED_TAX_ROW,
   },
   pos_electronic_invoice: {
     ...FISCAL_MAPPER,
@@ -398,35 +403,35 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
     document: [...DOCUMENT_BASE, 'channel', 'internal_notes'],
     totals: [...STANDARD_TOTALS, ...withFormatted('tip_amount')],
     items: PRICED_ROW,
-    taxes: true,
+    taxes: TAX_ROW,
   },
   dispatch_note: {
     store: STORE_IDENTITY,
     document: [...DOCUMENT_BASE, 'customer_alias', 'shipping_carrier', 'shipping_tracking_number'],
     totals: STANDARD_TOTALS,
     items: ['index', 'product_name', 'variant_sku', 'quantity', 'dispatched_qty', 'unit_price', 'total_price', 'discount_amount', 'tax_amount'],
-    taxes: false,
+    taxes: [],
   },
   quotation: {
     store: STORE_WITH_LOGO,
     document: [...DOCUMENT_BASE, 'valid_until', 'valid_until_formatted', 'channel', 'terms_and_conditions'],
     totals: STANDARD_TOTALS,
     items: [...PRICED_ROW, 'tax_rate', 'tax_amount', 'tax_name', 'tax_type', 'notes'],
-    taxes: true,
+    taxes: TYPED_TAX_ROW,
   },
   purchase_order: {
     store: STORE_IDENTITY,
     document: DOCUMENT_BASE,
     totals: STANDARD_TOTALS,
     items: ['index', 'product_name', 'variant_sku', 'quantity', 'unit_price', 'unit_price_formatted', 'total_price', 'total_price_formatted'],
-    taxes: false,
+    taxes: [],
   },
   transfer_note: {
     store: ['name'],
     document: [...DOCUMENT_BASE, 'origin_location', 'destination_location'],
     totals: [],
     items: ['index', 'product_name', 'variant_sku', 'quantity', 'notes'],
-    taxes: false,
+    taxes: [],
   },
   kitchen_ticket: {
     store: [],
@@ -443,16 +448,16 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
     ],
     totals: [],
     items: ['index', 'product_name', 'variant_sku', 'variant_attributes', 'quantity', 'notes', 'modifiers', 'packaging_label'],
-    taxes: false,
+    taxes: [],
   },
   dispatch_ticket: {
     store: [...STORE_WITH_LOGO, 'address_line1', 'address_line2'],
     document: [...DOCUMENT_BASE, 'time', 'customer_alias'],
     totals: [],
     items: ['index', 'product_name', 'variant_sku', 'quantity', 'dispatched_qty'],
-    taxes: false,
+    taxes: [],
   },
-  dispatch_route: { store: [], document: DOCUMENT_BASE, totals: withFormatted('grand_total'), items: [], taxes: false },
+  dispatch_route: { store: [], document: DOCUMENT_BASE, totals: withFormatted('grand_total'), items: [], taxes: [] },
   withholding_practiced: WITHHOLDING_CERTIFICATE,
   withholding_suffered: WITHHOLDING_CERTIFICATE,
   withholding_employee_certificate: WITHHOLDING_CERTIFICATE,
@@ -461,7 +466,7 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
     document: [...DOCUMENT_BASE, 'time', 'pos_terminal'],
     totals: withFormatted('grand_total'),
     items: [],
-    taxes: false,
+    taxes: [],
   },
 };
 
@@ -478,9 +483,9 @@ const MODEL_DOCUMENT_FIELDS: ReadonlySet<string> = new Set(
 function isFilledByFormat(fields: FilledFields | undefined, item: Pick<Entry, 'key' | 'collection'>): boolean {
   if (!fields) return true;
   if (item.collection === 'items') return fields.items.includes(item.key);
-  if (item.collection === 'taxes') return fields.taxes;
+  if (item.collection === 'taxes') return fields.taxes.includes(item.key);
   if (item.key === 'items') return fields.items.length > 0;
-  if (item.key === 'taxes') return fields.taxes;
+  if (item.key === 'taxes') return fields.taxes.length > 0;
   const [prefix, ...rest] = item.key.split('.');
   const bucket = FILLED_PREFIXES.find((candidate) => candidate === prefix);
   return bucket ? (fields[bucket] as readonly string[]).includes(rest.join('.')) : true;
