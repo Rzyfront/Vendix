@@ -12,6 +12,7 @@ import type {
   NotificationFlowModule,
   NotificationFlowModuleDefinition,
   NotificationFlowParam,
+  NotificationFlowRecipients,
   NotificationFlowTemplateBinding,
   NotificationFlowUserPreference,
   NotificationFlowVariable,
@@ -68,6 +69,11 @@ const CRITICAL_ACCOUNT_LOCK: NotificationFlowLock = {
   reason: 'Aviso crítico de tu cuenta Vendix: no se puede apagar.',
 };
 
+const ATTENTION_LOCK: NotificationFlowLock = {
+  kind: 'critical',
+  reason: 'Sin este aviso nadie se entera de que WhatsApp dejó de enviar.',
+};
+
 function mandatory(reason: string): NotificationFlowLock {
   return { kind: 'mandatory', reason };
 }
@@ -98,6 +104,10 @@ interface AdminFlowOptions {
   email_default?: boolean;
   /** Default: `hub`. `emitter` when the emitter already sends its own email. */
   email_sender?: NotificationFlowEmailSender;
+  /** See `NotificationFlowDefinition.bell_sound`. Default: true. */
+  bell_sound?: boolean;
+  /** Default: the whole staff for broadcasts, the person concerned otherwise. */
+  default_recipients?: NotificationFlowRecipients;
   lock?: NotificationFlowLock;
   params?: readonly NotificationFlowParam[];
   enabled_binding?: NotificationFlowEnabledBinding;
@@ -125,8 +135,10 @@ function admin(
     channels: { in_app, email: true, whatsapp: false },
     delivery,
     email_sender: options.email_sender ?? 'hub',
-    default_recipients: delivery === 'broadcast' ? 'all_staff' : 'flow_owner',
+    default_recipients:
+      options.default_recipients ?? (delivery === 'broadcast' ? 'all_staff' : 'flow_owner'),
     lock: options.lock ?? null,
+    bell_sound: in_app && (options.bell_sound ?? true),
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
     templates: (options.email_sender ?? 'hub') === 'hub',
@@ -190,6 +202,7 @@ function customer(
     email_sender: 'emitter',
     default_recipients: 'customer',
     lock: options.lock ?? null,
+    bell_sound: false,
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
     template_binding: options.template_binding,
@@ -585,10 +598,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     // The PQR module mails the store address itself, as today (r2 H4).
     email_default: true,
     email_sender: 'emitter',
+    // It writes the bell rows itself, without the stream: no sound (r3 H8).
+    bell_sound: false,
   }),
   admin('pqr_update', 'customers_crm', 'PQR actualizada', 'Cuando se responde una PQR. Llega a las personas que la siguen.', {
     keywords: ['pqr', 'queja', 'reclamo', 'respuesta'],
     delivery: 'targeted',
+    bell_sound: false,
   }),
   admin('data_collection_created', 'customers_crm', 'Formulario de preconsulta creado', 'Cuando se crea un formulario de preconsulta para un cliente.', {
     keywords: ['formulario', 'preconsulta', 'datos'],
@@ -799,6 +815,8 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     {
       keywords: ['contabilidad', 'asiento', 'error', 'puc'],
       match: [{ type: 'weekly_report', variant: 'accounting_entry_failures' }],
+      // The weekly job writes the bell row itself, without the stream (r3 H8).
+      bell_sound: false,
     },
   ),
 
@@ -873,8 +891,14 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'notification_flow_attention',
     'integrations',
     'Notificación que requiere atención',
-    'Cuando un flujo deja de enviar por WhatsApp porque su plantilla dejó de estar aprobada o el canal se desconectó.',
-    { keywords: ['whatsapp', 'plantilla', 'requiere atención', 'desconectado'] },
+    'Cuando un flujo deja de enviar por WhatsApp porque su plantilla dejó de estar aprobada, le faltan datos a sus variables o el canal se desconectó. Llega a los administradores de la tienda.',
+    {
+      keywords: ['whatsapp', 'plantilla', 'requiere atención', 'desconectado', 'variables'],
+      // Only an administrator can fix it, and it cannot be silenced (r3 H7).
+      delivery: 'targeted',
+      default_recipients: 'store_admins',
+      lock: ATTENTION_LOCK,
+    },
   ),
 ];
 

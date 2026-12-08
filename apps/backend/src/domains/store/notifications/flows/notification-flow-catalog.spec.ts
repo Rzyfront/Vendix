@@ -88,6 +88,14 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts': 'platform (Vendix) fiscal delivery, not a store notice',
   'domains/superadmin/workflows-ops/workflows-ops-alerts.service.ts': 'platform operations alert, not a store notice',
   'domains/support/notifications/support-notifications.service.ts': 'platform support tickets, not a store notice',
+  // r3 H9: outside domains/ too. Vendix billing mail goes to the organization
+  // address and settings are per store, never per organization (D80).
+  'jobs/email-notifications.processor.ts': 'Vendix subscription billing mail to the organization address (D80)',
+  'jobs/payment-confirmed-email.job.ts': 'Vendix subscription payment receipt to the organization address (D80)',
+  'common/incidents/platform-incident.service.ts': 'platform (Vendix) incident alert, not a store notice',
+  'email/email.controller.ts': 'account emails (verification, password reset, welcome, onboarding)',
+  'messaging/providers/ses-email.provider.ts': 'low-level transport; its callers ask their flow',
+  'test/test.controller.ts': 'developer test endpoint, not a notice',
 };
 
 const EMAIL_SEND_CALL = /(emailService|email_service|this\.email)\.send[A-Za-z]*\(/;
@@ -160,8 +168,8 @@ describe('notification flow catalog', () => {
       expect(expected.filter((b) => !bindings.has(b))).toEqual([]);
     });
 
-    it('every direct EmailService sender under domains/ asks its flow or is a documented exemption', () => {
-      const senders = sourceFiles(join(SRC_ROOT, 'domains'))
+    it('every direct EmailService sender in the backend asks its flow or is a documented exemption', () => {
+      const senders = sourceFiles(SRC_ROOT)
         .filter((path) => EMAIL_SEND_CALL.test(readFileSync(path, 'utf8')))
         .map((path) => ({ path: relative(SRC_ROOT, path).split('\\').join('/'), text: readFileSync(path, 'utf8') }));
       const ungated = senders
@@ -365,14 +373,37 @@ describe('notification flow catalog', () => {
   });
 
   describe('S1.13: padlocks', () => {
-    it('critical Vendix account notices are locked', () => {
+    it('critical Vendix account notices and «Requiere atención» are locked', () => {
       expect(adminFlows.filter((f) => f.lock).map((f) => [f.key, f.lock!.kind])).toEqual([
         ['subscription_payment_reminder_soft', 'critical'],
         ['subscription_payment_reminder_hard', 'critical'],
         ['auto_renew_disabled_no_credential', 'critical'],
         ['auto_renew_charge_failed', 'critical'],
         ['subscription_reactivated', 'critical'],
+        ['notification_flow_attention', 'critical'],
       ]);
+    });
+
+    // r3 H7: only an administrator can fix it.
+    it('«Requiere atención» goes to the store administrators, not the whole staff', () => {
+      const attention = getNotificationFlow('notification_flow_attention')!;
+      expect(attention.default_recipients).toBe('store_admins');
+      expect(attention.delivery).toBe('targeted');
+    });
+  });
+
+  // r3 H8: a sound the bell never plays is not offered.
+  describe('S1.4: bell sound', () => {
+    it('flows whose emitter writes the bell row itself offer no sound', () => {
+      for (const key of ['pqr_new', 'pqr_update', 'accounting_entry_failures']) {
+        expect(getNotificationFlow(key)!.bell_sound).toBe(false);
+      }
+    });
+
+    it('every other staff flow with a bell keeps its sound; customer flows have none', () => {
+      expect(getNotificationFlow('new_order')!.bell_sound).toBe(true);
+      expect(customerFlows.every((f) => !f.bell_sound)).toBe(true);
+      expect(adminFlows.filter((f) => !f.channels.in_app).every((f) => !f.bell_sound)).toBe(true);
     });
 
     it('mandatory customer emails are locked and never go through WhatsApp', () => {

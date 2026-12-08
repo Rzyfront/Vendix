@@ -38,6 +38,20 @@ export interface ClassifyRecipientsOptions {
  * 4. Quien no es personal de la tienda es cliente: solo recibe si el llamador
  *    lo permite (`allow_store_customers`).
  */
+/**
+ * Roles that administer a store: who hears about a problem only an
+ * administrator can fix (QUI-1196 r3 H7). Same names the PQR notices use,
+ * lower and upper case (Postgres compares case-sensitive).
+ */
+export const STORE_ADMIN_ROLE_NAMES: readonly string[] = [
+  'owner',
+  'admin',
+  'store_admin',
+  'STORE_ADMIN',
+  'org_admin',
+  'ORG_ADMIN',
+];
+
 @Injectable()
 export class NotificationRecipientsService {
   constructor(private readonly global_prisma: GlobalPrismaService) {}
@@ -54,6 +68,29 @@ export class NotificationRecipientsService {
     const assignments = await this.global_prisma.user_roles.findMany({
       where: {
         role_id: { in: ids },
+        OR: [{ store_id }, { store_id: null }],
+        users: { store_users: { some: { store_id } } },
+      },
+      select: { user_id: true },
+    });
+    return [
+      ...new Set(
+        assignments
+          .map((a) => a.user_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+  }
+
+  /**
+   * Users linked to the store holding an administrator role in it
+   * (`STORE_ADMIN_ROLE_NAMES`), assigned to the store or to its whole
+   * organization. Only candidates: `classify` still keeps the active staff.
+   */
+  async adminUserIds(store_id: number): Promise<number[]> {
+    const assignments = await this.global_prisma.user_roles.findMany({
+      where: {
+        roles: { name: { in: [...STORE_ADMIN_ROLE_NAMES] } },
         OR: [{ store_id }, { store_id: null }],
         users: { store_users: { some: { store_id } } },
       },

@@ -330,9 +330,15 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     const policy = new NotificationFlowPolicyService(globalPrisma, redis);
     const sse = { push: jest.fn() } as any;
     const push = { sendToStore: jest.fn().mockResolvedValue(undefined) } as any;
-    const notify = jest.fn().mockResolvedValue([]);
+    // Every person named is active staff unless a test says otherwise.
+    const notify = jest.fn().mockImplementation(({ user_ids }: { user_ids: number[] }) =>
+      Promise.resolve(
+        user_ids.map((user_id) => ({ user_id, status: 'delivered', notification: null, push: false, email: null })),
+      ),
+    );
     const queueBroadcastEmail = jest.fn().mockResolvedValue(1);
     const userIdsByRoles = jest.fn().mockResolvedValue([]);
+    const adminUserIds = jest.fn().mockResolvedValue([]);
     const service = new NotificationsService(
       {} as any,
       globalPrisma,
@@ -340,9 +346,9 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
       push,
       { notify, queueBroadcastEmail } as any,
       policy,
-      { userIdsByRoles } as any,
+      { userIdsByRoles, adminUserIds } as any,
     );
-    return { service, create, sse, push, notify, queueBroadcastEmail, userIdsByRoles };
+    return { service, create, sse, push, notify, queueBroadcastEmail, userIdsByRoles, adminUserIds };
   }
 
   beforeEach(() => {
@@ -597,6 +603,60 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     userIdsByRoles.mockResolvedValue([]);
     await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', { order_id: 1 }, { dedupe_key: 'k:1' });
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [9], dedupe_key: 'k:1' }));
+  });
+
+  // r3 H1: a role left without people must not swallow the notice.
+  it('destinatarios elegidos sin nadie activo: el aviso va a toda la tienda', async () => {
+    const { service, create, sse, notify, userIdsByRoles } = buildService({
+      rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [9] } }],
+    });
+    userIdsByRoles.mockResolvedValue([]);
+    notify.mockResolvedValue([
+      { user_id: 9, status: 'skipped', reason: 'not_store_member', notification: null, push: false, email: null },
+    ]);
+    const result = await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', { order_id: 1 });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith({
+      data: { store_id: STORE_ID, type: 'new_order', title: 'T', body: 'B', data: { order_id: 1 } },
+    });
+    expect(sse.push).toHaveBeenCalledWith(STORE_ID, expect.objectContaining({ id: 501, sound: { id: SOUND } }));
+    expect(result).toEqual(expect.objectContaining({ id: 501 }));
+  });
+
+  it('destinatarios elegidos que resuelven a una lista vacía: no llama al despachador y difunde', async () => {
+    const { service, create, notify } = buildService({
+      rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [] } }],
+    });
+    await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', { order_id: 1 });
+    expect(notify).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  // r3 H7: «Requiere atención» goes to the administrators.
+  describe('createForStoreAdmins', () => {
+    it('va a los administradores activos por el despachador', async () => {
+      const { service, create, notify, adminUserIds } = buildService();
+      adminUserIds.mockResolvedValue([4, 5]);
+      await service.createForStoreAdmins(STORE_ID, 'notification_flow_attention', 'T', 'B', { reason: 'x' });
+      expect(adminUserIds).toHaveBeenCalledWith(STORE_ID);
+      expect(notify).toHaveBeenCalledWith({
+        store_id: STORE_ID,
+        user_ids: [4, 5],
+        type: 'notification_flow_attention',
+        title: 'T',
+        body: 'B',
+        data: { reason: 'x' },
+      });
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('sin administradores activos: no se pierde, va a toda la tienda', async () => {
+      const { service, create, notify, adminUserIds } = buildService();
+      adminUserIds.mockResolvedValue([]);
+      await service.createForStoreAdmins(STORE_ID, 'notification_flow_attention', 'T', 'B', {});
+      expect(notify).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('nunca lanza: si falla la fila devuelve null', async () => {

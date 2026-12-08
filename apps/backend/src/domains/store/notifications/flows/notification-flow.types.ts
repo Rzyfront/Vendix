@@ -87,7 +87,7 @@ export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only';
 export type NotificationFlowEmailSender = 'hub' | 'emitter';
 
 /** Who receives the flow when the store did not choose recipients. */
-export type NotificationFlowRecipients = 'all_staff' | 'flow_owner' | 'customer';
+export type NotificationFlowRecipients = 'all_staff' | 'store_admins' | 'flow_owner' | 'customer';
 
 export interface NotificationFlowLock {
   /** `critical`: Vendix account notices. `mandatory`: legal or access emails. */
@@ -166,6 +166,12 @@ export interface NotificationFlowDefinition {
   email_sender: NotificationFlowEmailSender;
   default_recipients: NotificationFlowRecipients;
   lock: NotificationFlowLock | null;
+  /**
+   * The bell notice travels through the staff stream, so the flow sound can
+   * play (S1.4). False for emitters that write the bell row themselves
+   * (PQR, accounting failures): the screen offers no sound there (r3 H8).
+   */
+  bell_sound: boolean;
   params: readonly NotificationFlowParam[];
   enabled_binding?: NotificationFlowEnabledBinding;
   template_binding?: NotificationFlowTemplateBinding;

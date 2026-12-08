@@ -1,5 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { notification_type_enum, Prisma } from '@prisma/client';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { notification_type_enum, notifications, Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -29,6 +29,8 @@ export const FLOOR_PLAN_SIGNAL_TYPES: ReadonlySet<string> = new Set([
 
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly global_prisma: GlobalPrismaService,
@@ -92,7 +94,7 @@ export class NotificationsService {
         flow.hub_email && !(getNotificationCatalogEntry(String(type))?.channels.email ?? false);
       if (!flow.in_app && !broadcast_email) return null;
       if (flow.recipients) {
-        return await this.sendToChosenRecipients(
+        const chosen = await this.sendToChosenRecipients(
           store_id,
           type,
           title,
@@ -100,6 +102,13 @@ export class NotificationsService {
           data,
           flow.recipients,
           options.dedupe_key,
+        );
+        if (chosen.delivered) return chosen.notification;
+        // Nobody holds the chosen roles any more (or the people left the
+        // store): the notice goes to the whole store instead of being lost
+        // (QUI-1196 r3 H1).
+        this.logger.warn(
+          `[${String(type)}] store ${store_id}: the chosen recipients resolve to nobody; sent to the whole store.`,
         );
       }
 
@@ -187,7 +196,8 @@ export class NotificationsService {
   /**
    * Broadcast of a flow whose recipients the store chose: one targeted notice
    * per active staff member holding one of the roles or picked by name.
-   * Answers the first bell row (callers only test for null).
+   * `delivered`: it reached at least one person; `notification`: the first
+   * bell row (callers only test for null).
    */
   private async sendToChosenRecipients(
     store_id: number,
@@ -199,16 +209,58 @@ export class NotificationsService {
     dedupe_key?: string,
   ) {
     const by_role = await this.recipients.userIdsByRoles(store_id, chosen.role_ids);
+    return this.notifyPeople(store_id, [...by_role, ...chosen.user_ids], type, title, body, data, dedupe_key);
+  }
+
+  private async notifyPeople(
+    store_id: number,
+    user_ids: number[],
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data: any,
+    dedupe_key?: string,
+  ): Promise<{ delivered: boolean; notification: notifications | null }> {
+    if (!user_ids.length) return { delivered: false, notification: null };
     const results = await this.dispatcher.notify({
       store_id,
-      user_ids: [...by_role, ...chosen.user_ids],
+      user_ids,
       type,
       title,
       body,
       data,
       ...(dedupe_key ? { dedupe_key } : {}),
     });
-    return results.find((r) => r.notification)?.notification ?? null;
+    return {
+      delivered: results.some((r) => r.status === 'delivered'),
+      notification: results.find((r) => r.notification)?.notification ?? null,
+    };
+  }
+
+  /**
+   * A notice only an administrator can act on (QUI-1196 r3 H7): to the
+   * active owners and administrators of the store, through the dispatcher
+   * (so the flow switches and personal preferences apply). A store without
+   * any administrator gets it as a store-wide notice, never lost.
+   */
+  async createForStoreAdmins(
+    store_id: number,
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data?: any,
+  ) {
+    try {
+      const admins = await this.recipients.adminUserIds(store_id);
+      const sent = await this.notifyPeople(store_id, admins, type, title, body, data);
+      if (sent.delivered) return sent.notification;
+      this.logger.warn(`[${String(type)}] store ${store_id}: no active administrator; sent to the whole store.`);
+    } catch (error) {
+      this.logger.error(
+        `[${String(type)}] store ${store_id}: administrators unresolved (${(error as Error)?.message}); sent to the whole store.`,
+      );
+    }
+    return this.createAndBroadcast(store_id, type, title, body, data);
   }
 
   /**
