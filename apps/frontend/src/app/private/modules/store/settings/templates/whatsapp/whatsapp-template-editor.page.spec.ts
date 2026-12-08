@@ -103,8 +103,20 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
   let vexEnabled: boolean;
 
   // Protected members are read through this view, as the old editor spec did.
+  // The form state and its save logic live in the draft store the page provides
+  // (QUI-1199 H14): a member the page does not have is looked up there.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const page = () => fixture.componentInstance as any;
+  const page = (): any =>
+    new Proxy(fixture.componentInstance as unknown as Record<string, unknown>, {
+      get: (component, key: string) => {
+        const owner = key in component ? component : (component['draft'] as Record<string, unknown>);
+        const value = owner[key];
+        // Signals keep their `set`/`update`; only plain methods are bound to their owner.
+        return typeof value === 'function' && !('set' in value)
+          ? (value as (...args: unknown[]) => unknown).bind(owner)
+          : value;
+      },
+    });
   const root = () => fixture.nativeElement as HTMLElement;
   const text = () => root().textContent ?? '';
   const byTestId = (id: string) => root().querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -546,16 +558,72 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       expect(requireFeature).toHaveBeenCalledWith('vex_editor');
       expect(root().querySelector('app-vex-design-chat-panel')).not.toBeNull();
 
-      page().onVexApply({
+      await page().onVexApply({
         document: {
           design: { ...row().design, body: { text: 'Hola {{1}}, gracias.', examples: ['Ana'] } },
           variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
         },
       });
       expect(page().bodyText()).toBe('Hola {{1}}, gracias.');
-      expect(page().dirty()).toBeTrue();
-      expect(api.update).not.toHaveBeenCalled();
+      // D109: «Aplicar» saves in Vendix as a Vex version, never to Meta.
+      expect(api.update).toHaveBeenCalledTimes(1);
+      expect(api.update.calls.mostRecent().args[0]).toBe(7);
+      expect(api.update.calls.mostRecent().args[2]).toEqual({ versionSource: 'vex' });
+      expect(page().dirty()).toBeFalse();
       expect(api.submit).not.toHaveBeenCalled();
+    });
+
+    describe('«Aplicar» de Vex guarda el borrador (H20 · D109)', () => {
+      const proposal = (body: string, bindings: string[] = ['customer.first_name'], name = 'oferta') => ({
+        document: {
+          design: { ...row().design, name, body: { text: body, examples: ['Ana'] } },
+          variable_bindings: { header: '', body: bindings, buttons: [] },
+        },
+      });
+
+      beforeEach(() => {
+        permissions = ['store:social_sales:manage'];
+        vexEnabled = true;
+      });
+
+      it('en una plantilla nueva la crea y le da su dirección sin recrear el editor', async () => {
+        await setup({ id: 'new' });
+        await page().onVexApply(proposal('Hola {{1}}, gracias.', ['customer.first_name'], 'promo_vex'));
+        expect(api.create).toHaveBeenCalledTimes(1);
+        expect(api.update).not.toHaveBeenCalled();
+        expect(replaceState).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9');
+        expect(page().dirty()).toBeFalse();
+        expect(api.submit).not.toHaveBeenCalled();
+      });
+
+      it('si Guardar no podría, avisa el mismo motivo y la propuesta queda en el formulario', async () => {
+        await setup({ id: 'new' });
+        expect(page().saveBlockedReason()).toBe('Escribe un nombre para la plantilla.');
+        await page().onVexApply(proposal('Hola {{1}}, gracias.', ['customer.first_name'], ''));
+        expect(toast.warning).toHaveBeenCalledWith(
+          'Propuesta aplicada, pero aún no se puede guardar: Escribe un nombre para la plantilla.',
+        );
+        expect(api.create).not.toHaveBeenCalled();
+        expect(api.update).not.toHaveBeenCalled();
+        expect(page().bodyText()).toBe('Hola {{1}}, gracias.');
+        expect(page().dirty()).toBeTrue();
+      });
+
+      it('un dato inválido en la propuesta no se guarda: queda en el formulario con el motivo de Guardar', async () => {
+        await setup();
+        validate.and.returnValue(
+          of({
+            valid: false,
+            issues: [{ field: 'variable_bindings.body.0', message: 'Ese dato no existe en el catálogo.' }],
+          }),
+        );
+        await page().onVexApply(proposal('Hola {{1}}, gracias.', ['customer.nope']));
+        expect(api.update).not.toHaveBeenCalled();
+        expect(toast.warning).toHaveBeenCalledWith(
+          jasmine.stringContaining('Propuesta aplicada, pero aún no se puede guardar:'),
+        );
+        expect(page().bodyText()).toBe('Hola {{1}}, gracias.');
+      });
     });
 
     it('la propuesta de Vex se ve primero en la vista previa; Descartar devuelve el borrador sin cambios (P13)', async () => {
@@ -575,7 +643,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       expect(page().bodyText()).toBe('Hola {{1}}, te esperamos.');
       const bar = root().querySelector('[data-testid="template-vex-proposal-bar"]');
       expect(bar?.textContent).toContain('Texto más cálido');
-      expect(bar?.textContent).toContain('Al aplicarla queda en tu borrador: guárdala y envíala a Meta para aprobarla.');
+      expect(bar?.textContent).toContain('Al aplicarla se guarda como borrador con su versión en el historial');
       expect(page().vexCopy().notice).toBe(
         'Esta plantilla deberá pasar por la aprobación de Meta antes de usarse en envíos.',
       );

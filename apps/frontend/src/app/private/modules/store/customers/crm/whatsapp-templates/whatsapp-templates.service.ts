@@ -9,6 +9,10 @@ import {
   WaTemplateRow,
   WaTemplateSyncResult,
 } from './whatsapp-templates.interface';
+import {
+  TemplateSaveRequestOptions,
+  templateSaveParams,
+} from '../../../../../../shared/constants/templates-module.constant';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -40,9 +44,16 @@ export class WhatsappTemplatesService {
     return this.http.post<ApiResponse<WaTemplateRow>>(this.url, payload).pipe(map((r) => r.data));
   }
 
-  update(id: number, payload: SaveWaTemplate): Observable<WaTemplateRow> {
+  /** `versionSource: 'vex'` when «Aplicar» a Vex proposal saves it (QUI-1199 D109). */
+  update(
+    id: number,
+    payload: SaveWaTemplate,
+    options: TemplateSaveRequestOptions = {},
+  ): Observable<WaTemplateRow> {
     return this.http
-      .patch<ApiResponse<WaTemplateRow>>(`${this.url}/${id}`, payload)
+      .patch<ApiResponse<WaTemplateRow>>(`${this.url}/${id}`, payload, {
+        params: templateSaveParams(options),
+      })
       .pipe(map((r) => r.data));
   }
 
