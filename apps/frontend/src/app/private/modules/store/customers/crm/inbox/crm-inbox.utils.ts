@@ -1,17 +1,23 @@
-import type { BadgeVariant } from '../../../../../../shared/components';
+import type {
+  BadgeVariant,
+  StickyHeaderTab,
+} from '../../../../../../shared/components';
 import type { FilterValues } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CrmChannel,
   CrmConversation,
   CrmConversationsQuery,
   CrmConversationStatus,
+  CrmEmailListItem,
   CrmEmailOrigin,
+  CrmEmailsQuery,
   CrmEmailStatusFilter,
   CrmMessage,
   CrmMessageStatus,
   CrmPerson,
   InboxAdvancedFilters,
   InboxFilter,
+  SentEmailsFilters,
 } from './crm-inbox.interface';
 
 export const CHANNEL_META: Record<CrmChannel, { label: string; icon: string }> = {
@@ -360,4 +366,97 @@ function orderDays(
   to: string | undefined,
 ): [string | undefined, string | undefined] {
   return from && to && from > to ? [to, from] : [from, to];
+}
+
+// ─── QUI-1198 · Sent emails view ───────────────────────────────────────────
+
+/** The inbox and its flat list of sent emails are two tabs of one module. */
+export const INBOX_ROUTE = '/admin/customers/inbox';
+export const SENT_EMAILS_ROUTE = '/admin/customers/inbox/emails';
+
+export type InboxTab = 'conversations' | 'emails';
+
+export const INBOX_TABS: StickyHeaderTab[] = [
+  { id: 'conversations', label: 'Conversaciones', icon: 'message-circle' },
+  { id: 'emails', label: 'Correos enviados', shortLabel: 'Correos', icon: 'mail' },
+];
+
+/** Badge colors of the delivery state (failures in red). */
+export const EMAIL_STATUS_BADGE_COLOR: Record<CrmMessageStatus, string> = {
+  queued: '#9ca3af',
+  sending: '#9ca3af',
+  sent: '#3b82f6',
+  delivered: '#22c55e',
+  read: '#16a34a',
+  bounced: '#ef4444',
+  failed: '#ef4444',
+  received: '#9ca3af',
+};
+
+/** «Ana Pérez · ana@correo.com», or the address alone without a customer. */
+export function emailRecipientLabel(
+  item: Pick<CrmEmailListItem, 'to_address' | 'customer'>,
+): string {
+  const name = personName(item.customer);
+  return name ? `${name} · ${item.to_address}` : item.to_address;
+}
+
+/** Filter dropdown values → typed filters of the sent-emails view. */
+export function toSentEmailFilters(values: FilterValues): SentEmailsFilters {
+  const origin = text(values['origin']);
+  const status = text(values['status']);
+  const filters: SentEmailsFilters = {};
+  if (origin && EMAIL_ORIGIN_OPTIONS.some((o) => o.value === origin)) {
+    filters.origin = origin as CrmEmailOrigin;
+  }
+  if (status && EMAIL_STATUS_FILTER_OPTIONS.some((o) => o.value === status)) {
+    filters.status = status as CrmEmailStatusFilter;
+  }
+  const [from, to] = orderDays(day(values['date_from']), day(values['date_to']));
+  if (from) filters.date_from = from;
+  if (to) filters.date_to = to;
+  return filters;
+}
+
+export function countSentEmailFilters(filters: SentEmailsFilters): number {
+  return [
+    filters.origin,
+    filters.status,
+    filters.date_from || filters.date_to,
+  ].filter(Boolean).length;
+}
+
+/** Query of the list, counters and Excel: unset values send nothing. */
+export function sentEmailsQuery(
+  filters: SentEmailsFilters,
+  search: string,
+  customerId: number | null = null,
+): CrmEmailsQuery {
+  const query: CrmEmailsQuery = { ...filters };
+  const q = search.trim();
+  if (q) query.q = q;
+  if (customerId) query.customer_id = customerId;
+  return query;
+}
+
+/** `customer` query param of the view (link from the customer profile). */
+export function parseCustomerParam(value: string | null): number | null {
+  if (!value || !/^\d+$/.test(value)) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** File name of a `Content-Disposition` header; null when absent. */
+export function filenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1].trim()) || null;
+    } catch {
+      // Malformed encoding: fall back to the plain parameter.
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1].trim() || null : null;
 }

@@ -194,6 +194,66 @@ export interface CrmEmailResendResult {
   conversation_id: number;
 }
 
+/** Row of the flat sent-emails list (`GET /store/customers/crm/emails`). */
+export interface CrmEmailListItem {
+  id: number;
+  conversation_id: number;
+  to_address: string;
+  customer: CrmPerson | null;
+  subject: string | null;
+  status: CrmMessageStatus;
+  status_reason_code: string | null;
+  status_reason: string | null;
+  origin: CrmEmailOrigin | null;
+  origin_key: string | null;
+  origin_name: string | null;
+  template_key: string | null;
+  is_automatic: boolean;
+  sent_by: CrmPerson | null;
+  attachments_count: number;
+  resent_from_message_id: number | null;
+  created_at: string;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  failed_at: string | null;
+  bounced_at: string | null;
+}
+
+/** Filters of the sent-emails view; dates are days of the store's timezone. */
+export interface SentEmailsFilters {
+  origin?: CrmEmailOrigin;
+  status?: CrmEmailStatusFilter;
+  date_from?: string;
+  date_to?: string;
+}
+
+export interface CrmEmailsQuery extends SentEmailsFilters {
+  q?: string;
+  customer_id?: number;
+  page?: number;
+  limit?: number;
+}
+
+export interface CrmEmailsPage {
+  data: CrmEmailListItem[];
+  total: number;
+  page: number;
+  totalPages: number;
+}
+
+/** `GET /store/customers/crm/emails/stats`: same filters, every state. */
+export interface CrmEmailStats {
+  total: number;
+  queued: number;
+  /** Accepted by the provider: sent, delivered or opened. */
+  sent: number;
+  /** Delivered or opened. */
+  delivered: number;
+  opened: number;
+  failed_or_bounced: number;
+}
+
 export interface CrmMessagesPage {
   data: CrmMessage[];
   has_more: boolean;

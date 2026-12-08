@@ -30,7 +30,12 @@ import {
   CrmMessage,
   InboxAdvancedFilters,
 } from './crm-inbox.interface';
-import { inboxQuery, mergeMessages } from './crm-inbox.utils';
+import {
+  INBOX_TABS,
+  SENT_EMAILS_ROUTE,
+  inboxQuery,
+  mergeMessages,
+} from './crm-inbox.utils';
 import {
   ConversationListComponent,
   InboxFilter,
@@ -72,7 +77,8 @@ const REFRESH_DEBOUNCE_MS = 400;
   styles: [
     `
       .inbox-panes {
-        height: calc(100dvh - 12rem);
+        /* Header with tabs, stats and margins (QUI-1198 adds the tabs row). */
+        height: calc(100dvh - 14rem);
         min-height: 28rem;
       }
     `,
@@ -83,7 +89,11 @@ const REFRESH_DEBOUNCE_MS = 400;
         title="Bandeja"
         subtitle="Conversaciones de WhatsApp, SMS y correo con tus clientes."
         icon="inbox"
+        [tabs]="tabs"
+        activeTab="conversations"
+        tabsAriaLabel="Vista de la Bandeja"
         [actions]="headerActions()"
+        (tabChanged)="onTab($event)"
         (actionClicked)="onHeaderAction($event)"
       ></app-sticky-header>
 
@@ -240,6 +250,9 @@ export class InboxComponent {
   private readonly destroyRef = inject(DestroyRef);
   protected readonly auth = inject(AuthFacade);
 
+  /** «Conversaciones» and «Correos enviados» (QUI-1198). */
+  protected readonly tabs = INBOX_TABS;
+
   // List
   protected readonly filter = signal<InboxFilter>('all');
   protected readonly search = signal('');
@@ -357,6 +370,10 @@ export class InboxComponent {
       document.removeEventListener('visibilitychange', onVisible);
       if (this.refreshTimer) clearTimeout(this.refreshTimer);
     });
+  }
+
+  protected onTab(id: string): void {
+    if (id === 'emails') void this.router.navigateByUrl(SENT_EMAILS_ROUTE);
   }
 
   protected onHeaderAction(id: string): void {

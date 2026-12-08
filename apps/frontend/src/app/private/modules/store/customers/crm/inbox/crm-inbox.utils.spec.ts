@@ -1,5 +1,11 @@
 import {
   countAdvancedFilters,
+  countSentEmailFilters,
+  emailRecipientLabel,
+  filenameFromDisposition,
+  parseCustomerParam,
+  sentEmailsQuery,
+  toSentEmailFilters,
   conversationTitle,
   dayLabel,
   emailEventLabel,
@@ -290,6 +296,81 @@ describe('crm-inbox.utils', () => {
       const b = newClientRequestId();
       expect(a).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
       expect(a).not.toBe(b);
+    });
+  });
+  describe('sent emails view', () => {
+    it('maps dropdown values to typed filters and drops unknown ones', () => {
+      expect(
+        toSentEmailFilters({
+          origin: 'campaign',
+          status: 'failed_or_bounced',
+          date_from: '2026-11-01',
+          date_to: '2026-11-30',
+        }),
+      ).toEqual({
+        origin: 'campaign',
+        status: 'failed_or_bounced',
+        date_from: '2026-11-01',
+        date_to: '2026-11-30',
+      });
+      expect(
+        toSentEmailFilters({ origin: 'spam', status: 'received', date_from: '1/11/2026' }),
+      ).toEqual({});
+    });
+
+    it('orders a reversed date range and keeps a single day', () => {
+      expect(toSentEmailFilters({ date_from: '2026-11-30', date_to: '2026-11-01' })).toEqual({
+        date_from: '2026-11-01',
+        date_to: '2026-11-30',
+      });
+      expect(toSentEmailFilters({ date_to: '2026-11-30' })).toEqual({ date_to: '2026-11-30' });
+    });
+
+    it('counts the date range as one filter', () => {
+      expect(countSentEmailFilters({})).toBe(0);
+      expect(
+        countSentEmailFilters({ origin: 'flow', date_from: '2026-11-01', date_to: '2026-11-02' }),
+      ).toBe(2);
+    });
+
+    it('builds the query without empty values', () => {
+      expect(sentEmailsQuery({}, '   ')).toEqual({});
+      expect(sentEmailsQuery({ status: 'read' }, ' Factura ', 7)).toEqual({
+        status: 'read',
+        q: 'Factura',
+        customer_id: 7,
+      });
+    });
+
+    it('accepts only a positive integer customer param', () => {
+      expect(parseCustomerParam('12')).toBe(12);
+      expect(parseCustomerParam(null)).toBeNull();
+      expect(parseCustomerParam('0')).toBeNull();
+      expect(parseCustomerParam('-3')).toBeNull();
+      expect(parseCustomerParam('4abc')).toBeNull();
+    });
+
+    it('labels the recipient with the customer name when there is one', () => {
+      expect(
+        emailRecipientLabel({
+          to_address: 'ana@correo.com',
+          customer: { id: 1, first_name: 'Ana', last_name: 'Pérez' },
+        }),
+      ).toBe('Ana Pérez · ana@correo.com');
+      expect(emailRecipientLabel({ to_address: 'x@correo.com', customer: null })).toBe(
+        'x@correo.com',
+      );
+    });
+
+    it('reads the file name of a Content-Disposition header', () => {
+      expect(
+        filenameFromDisposition('attachment; filename="correos-enviados_2026-12-08.xlsx"'),
+      ).toBe('correos-enviados_2026-12-08.xlsx');
+      expect(
+        filenameFromDisposition("attachment; filename*=UTF-8''correos%20enviados.xlsx"),
+      ).toBe('correos enviados.xlsx');
+      expect(filenameFromDisposition('attachment')).toBeNull();
+      expect(filenameFromDisposition(null)).toBeNull();
     });
   });
 });
