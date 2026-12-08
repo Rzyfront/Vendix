@@ -326,7 +326,7 @@ describe('NotificationFlowAttentionListener', () => {
     });
 
     it('reconexión con la plantilla todavía rechazada: sigue en atención con el motivo pendiente', async () => {
-      const { listener, policy, rows } = build({
+      const { listener, policy, notifications, rows } = build({
         rows: [marked('order_created', 'whatsapp_disconnected')],
         assignments: [ORDER],
         templates: [{ id: 21, ...APPROVED, status: 'REJECTED' }],
@@ -337,6 +337,15 @@ describe('NotificationFlowAttentionListener', () => {
         attention_reason: 'template_not_approved',
       });
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+      // r6 H14: the administrators learn the new cause, as when it was first marked.
+      expect(notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
+      expect(notifications.createForStoreAdmins).toHaveBeenCalledWith(
+        STORE,
+        'notification_flow_attention',
+        'Notificaciones que requieren atención',
+        expect.stringContaining('Una plantilla de WhatsApp dejó de estar aprobada'),
+        { flow_keys: ['order_created'], reason: 'template_not_approved', route: NOTIFICATION_FLOWS_ROUTE },
+      );
     });
 
     it('plantilla reaprobada con el número aún desconectado: pasa al motivo de la desconexión', async () => {

@@ -110,6 +110,9 @@ export class NotificationFlowAttentionListener {
 
       const remaining = await this.currentProblems(event.store_id, rows);
       let changed = false;
+      // Flows that now wait for another cause: the administrators are told,
+      // as when a flow is first marked (r6 H14).
+      const moved = new Map<NotificationFlowAttentionReason, string[]>();
       for (const row of rows) {
         const problem = remaining.get(row.flow_key) ?? null;
         if (problem === event.reason) continue;
@@ -125,9 +128,13 @@ export class NotificationFlowAttentionListener {
             ? { attention_reason: problem }
             : { needs_attention: false, attention_reason: null, attention_since: null },
         });
-        if (count > 0) changed = true;
+        if (count > 0) {
+          changed = true;
+          if (problem) moved.set(problem, [...(moved.get(problem) ?? []), row.flow_key]);
+        }
       }
       if (changed) await this.policy.invalidate(event.store_id);
+      for (const [reason, flow_keys] of moved) await this.notify(event.store_id, reason, flow_keys);
     } catch (error) {
       this.logger.error(
         `Attention of store ${event.store_id} (${event.reason}) not cleared: ${(error as Error)?.message ?? error}`,
