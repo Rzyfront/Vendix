@@ -22,6 +22,8 @@ export interface EmailTemplateDetail extends EmailTemplateSummary {
   body_html: string;
   body_text: string | null;
   design_json?: EmailTemplateDesign | null;
+  /** QUI-1199 · Line the inbox shows next to the subject; null = none. */
+  preheader?: string | null;
 }
 
 /** Visual design of a template; `null` for templates created with HTML. */
@@ -35,24 +37,15 @@ export interface EmailTemplatePayload {
   subject: string;
   body_html: string;
   design_json?: EmailTemplateDesign;
-}
-
-export interface EmailTemplateVariable {
-  key: string;
-  label: string;
-  fallback: string;
-  sample: string;
-}
-
-export interface EmailTemplateVariableGroup {
-  key: string;
-  label: string;
-  variables: EmailTemplateVariable[];
+  /** `''` removes it (QUI-1199). */
+  preheader?: string;
 }
 
 export interface EmailTemplatePreview {
   subject: string;
   body_html: string;
+  /** Preheader rendered with the same data as the subject; `''` without one. */
+  preheader?: string;
   /** Only with `customer_id`: `false` when the customer is not of the store. */
   customer_found?: boolean;
 }
@@ -60,6 +53,7 @@ export interface EmailTemplatePreview {
 export interface EmailTemplatePreviewRequest {
   subject: string;
   body_html: string;
+  preheader?: string;
   customer_id?: number;
 }
 

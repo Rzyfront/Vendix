@@ -8,10 +8,9 @@ import {
   EmailTemplatePreview,
   EmailTemplatePreviewRequest,
   EmailTemplateTestSendResult,
-  EmailTemplateVariableGroup,
 } from './email-templates.interface';
 
-/** QUI-1131 · Plantillas de correo (Configuración → Plantillas → Correo): editor, variables, vista previa y prueba. Listar, duplicar y eliminar van por `TemplatesApiService` (QUI-1199). */
+/** QUI-1131 · Plantillas de correo (Configuración → Plantillas → Correo): editor, vista previa y prueba (las variables salen del catálogo único). Listar, duplicar y eliminar van por `TemplatesApiService` (QUI-1199). */
 @Injectable({ providedIn: 'root' })
 export class EmailTemplatesService {
   private readonly http = inject(HttpClient);
@@ -34,12 +33,6 @@ export class EmailTemplatesService {
     return this.http.patch<ApiResponse<EmailTemplateDetail>>(
       `${this.apiUrl}/${id}`,
       payload,
-    );
-  }
-
-  variables() {
-    return this.http.get<ApiResponse<EmailTemplateVariableGroup[]>>(
-      `${this.apiUrl}/variables`,
     );
   }
 

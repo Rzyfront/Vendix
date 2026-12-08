@@ -59,26 +59,39 @@ export function insertIntoTextField(field: TextField, insertion: TemplateVariabl
  */
 @Injectable()
 export class TemplateVariableTargetRegistry {
-  private readonly active = signal<TextField | null>(null);
+  private readonly active = signal<TextField | TemplateVariableCustomTarget | null>(null);
 
   /** The editor has a field that can receive a variable. */
   readonly hasTarget = computed(() => this.active() !== null);
 
-  activate(field: TextField): void {
-    this.active.set(field);
+  /** A text field, or a custom target such as the email designer canvas. */
+  activate(target: TextField | TemplateVariableCustomTarget): void {
+    this.active.set(target);
   }
 
-  release(field: TextField): void {
-    if (this.active() === field) this.active.set(null);
+  release(target: TextField | TemplateVariableCustomTarget): void {
+    if (this.active() === target) this.active.set(null);
   }
 
   /** False when no field was focused yet (or it was disabled since). */
   insert(insertion: TemplateVariableInsertion): boolean {
-    const field = this.active();
-    if (!field || field.disabled || field.readOnly || !field.isConnected) return false;
-    insertIntoTextField(field, insertion);
+    const target = this.active();
+    if (!target) return false;
+    if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+      return target.insertVariable(insertion);
+    }
+    if (target.disabled || target.readOnly || !target.isConnected) return false;
+    insertIntoTextField(target, insertion);
     return true;
   }
+}
+
+/**
+ * A place that is not a text field but takes variables too (the visual
+ * email designer writes them where its own cursor is). False = it could not.
+ */
+export interface TemplateVariableCustomTarget {
+  insertVariable(insertion: TemplateVariableInsertion): boolean;
 }
 
 /**

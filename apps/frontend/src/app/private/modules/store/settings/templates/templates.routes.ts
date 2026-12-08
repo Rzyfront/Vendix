@@ -46,9 +46,7 @@ export const TEMPLATES_TABS: ModuleTab[] = [
 ];
 
 const loadEmailEditor = () =>
-  import('../../marketing/email-templates/pages/email-template-editor-page.component').then(
-    (c) => c.EmailTemplateEditorPageComponent,
-  );
+  import('./email/email-template-editor.page').then((c) => c.EmailTemplateEditorPage);
 
 const loadPrintEditor = () =>
   import('./print/print-template-editor.page').then((c) => c.PrintTemplateEditorPage);

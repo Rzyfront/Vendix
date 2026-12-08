@@ -1,0 +1,459 @@
+import { Component, afterNextRender, forwardRef, input, output } from '@angular/core';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
+import { BehaviorSubject, of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import {
+  EmailDesignerChange,
+  EmailDesignerComponent,
+} from '../../../marketing/email-templates/components/email-designer.component';
+import type {
+  ApiResponse,
+  EmailTemplateDetail,
+} from '../../../marketing/email-templates/email-templates.interface';
+import { EmailTemplatesService } from '../../../marketing/email-templates/email-templates.service';
+import { EMAIL_BASE_TEMPLATES } from '../../../marketing/email-templates/utils/email-base-templates';
+import { VexEmailChatPanelComponent } from '../../../marketing/email-templates/vex/vex-email-chat-panel.component';
+import { TemplateVariableTargetRegistry } from '../shared/template-variable-target';
+import { TemplateVariablesService } from '../shared/template-variables.service';
+import { TemplatesApiService } from '../shared/templates-api.service';
+import { EmailTemplateEditorPage } from './email-template-editor.page';
+
+/**
+ * QUI-1199 (P10) · Editor de correo.
+ *
+ * Como dueño de una tienda en Configuración → Plantillas → Correo, quiero
+ * diseñar el correo, escribir su asunto y la prevista que se lee en la
+ * bandeja, verlo como en un computador (600 px) o un celular (375 px) y
+ * enviarme una prueba, para mandar a mis clientes exactamente lo que veo.
+ *
+ * Pasos en pantalla: «Nueva plantilla» → elegir «Promoción» → escribir
+ * nombre, asunto y prevista → ver la bandeja y el correo en Escritorio y en
+ * Celular → Guardar → «Enviarme una prueba».
+ */
+
+/** GrapesJS is never booted in karma: this stub plays the designer's contract. */
+@Component({
+  selector: 'app-email-designer',
+  standalone: true,
+  template: '',
+  providers: [{ provide: EmailDesignerComponent, useExisting: forwardRef(() => FakeDesignerComponent) }],
+})
+class FakeDesignerComponent {
+  static last: FakeDesignerComponent | null = null;
+  readonly mjml = input('');
+  readonly changed = output<EmailDesignerChange>();
+  readonly compiled = output<EmailDesignerChange>();
+  readonly inserted: string[] = [];
+  readonly loaded: string[] = [];
+
+  constructor() {
+    FakeDesignerComponent.last = this;
+    afterNextRender(() =>
+      this.compiled.emit({ mjml: this.mjml(), html: '<html><body>compilado</body></html>', projectData: {} }),
+    );
+  }
+  insertText(token: string): void {
+    this.inserted.push(token);
+  }
+  setMjml(mjml: string): void {
+    this.loaded.push(mjml);
+  }
+  refresh(): void {}
+}
+
+@Component({ selector: 'app-vex-email-chat-panel', standalone: true, template: '' })
+class FakeVexPanelComponent {
+  readonly templateId = input<number | 'new' | null>(null);
+  readonly draft = input<{ subject: string; mjml: string }>({ subject: '', mjml: '' });
+  readonly open = input(false);
+  readonly applyDraft = output<{ subject: string; mjml: string; summary: string }>();
+  readonly discardDraft = output<{ subject: string; mjml: string }>();
+  readonly close = output<void>();
+}
+
+const MJML = '<mjml><mj-body></mj-body></mjml>';
+
+function detail(overrides: Partial<EmailTemplateDetail> = {}): ApiResponse<EmailTemplateDetail> {
+  return {
+    success: true,
+    data: {
+      id: 5,
+      name: 'Navidad',
+      subject: 'Hola',
+      preheader: 'Solo hoy',
+      body_html: '<html><body><p>Hola</p></body></html>',
+      body_text: null,
+      is_active: true,
+      variables: [],
+      active_uses: 0,
+      created_at: '',
+      updated_at: '',
+      design_json: { mjml: MJML },
+      ...overrides,
+    },
+  };
+}
+
+describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
+  let fixture: ComponentFixture<EmailTemplateEditorPage>;
+  let service: jasmine.SpyObj<EmailTemplatesService>;
+  let api: jasmine.SpyObj<TemplatesApiService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  let validate: jasmine.Spy;
+  let navigate: jasmine.Spy;
+  let params: BehaviorSubject<ParamMap>;
+  let permissions: string[];
+
+  // Protected members are read through this view, as the old editor spec did.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const page = () => fixture.componentInstance as any;
+  const root = () => fixture.nativeElement as HTMLElement;
+  const byTestId = (id: string) => root().querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  async function settle(ms = 0): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    fixture.detectChanges();
+  }
+
+  /** Preview and variable check answer after their 400 ms debounce. */
+  const afterDebounce = () => settle(450);
+
+  async function setup(route: Record<string, string> = { id: '5' }, template = detail()): Promise<void> {
+    params = new BehaviorSubject(convertToParamMap(route));
+    service = jasmine.createSpyObj<EmailTemplatesService>('EmailTemplatesService', [
+      'get',
+      'create',
+      'update',
+      'preview',
+      'testSend',
+    ]);
+    service.get.and.returnValue(of(template));
+    service.update.and.returnValue(of(template));
+    service.create.and.returnValue(of(detail({ id: 9 })));
+    service.preview.and.callFake((payload) =>
+      of({
+        success: true,
+        data: {
+          subject: `R:${payload.subject}`,
+          preheader: payload.preheader ? `R:${payload.preheader}` : '',
+          body_html: '<p>ok</p>',
+          customer_found: payload.customer_id ? payload.customer_id !== 404 : false,
+        },
+      }),
+    );
+    service.testSend.and.returnValue(of({ success: true, data: { sent_to: 'yo@tienda.co' } }));
+    api = jasmine.createSpyObj<TemplatesApiService>('TemplatesApiService', ['duplicate', 'versions', 'restoreFactory']);
+    api.duplicate.and.returnValue(of({ id: 30 }));
+    api.versions.and.returnValue(of([]));
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
+    dialog.confirm.and.resolveTo(true);
+    validate = jasmine.createSpy('validate').and.returnValue(of({ valid: true, issues: [] }));
+
+    await TestBed.configureTestingModule({
+      imports: [EmailTemplateEditorPage],
+      providers: [
+        provideRouter([]),
+        // «Cliente real» mounts the customer search, which asks the API.
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: ActivatedRoute, useValue: { paramMap: params.asObservable() } },
+        { provide: EmailTemplatesService, useValue: service },
+        { provide: TemplatesApiService, useValue: api },
+        { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: dialog },
+        {
+          provide: TemplateVariablesService,
+          useValue: { validate, catalog: () => of({ channel: 'email', groups: [] }) },
+        },
+        {
+          provide: AuthFacade,
+          useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
+        },
+      ],
+    })
+      .overrideComponent(EmailTemplateEditorPage, {
+        remove: { imports: [VexEmailChatPanelComponent] },
+        add: { imports: [FakeVexPanelComponent] },
+      })
+      .overrideComponent(EmailTemplateEditorPage, {
+        remove: { imports: [EmailDesignerComponent] },
+        add: { imports: [FakeDesignerComponent] },
+      })
+      .compileComponents();
+
+    navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    FakeDesignerComponent.last = null;
+    fixture = TestBed.createComponent(EmailTemplateEditorPage);
+    await settle();
+    await settle();
+  }
+
+  beforeEach(() => {
+    permissions = ['store:templates:read', 'store:templates:manage'];
+  });
+
+  afterEach(() => fixture?.destroy());
+
+  it('abre la plantilla con su nombre, asunto, prevista y estado, sin cambios por guardar', async () => {
+    await setup();
+    expect(service.get).toHaveBeenCalledWith(5);
+    expect((byTestId('email-editor-name') as HTMLInputElement).value).toBe('Navidad');
+    expect((byTestId('email-editor-subject') as HTMLInputElement).value).toBe('Hola');
+    expect((byTestId('email-editor-preheader') as HTMLInputElement).value).toBe('Solo hoy');
+    expect(root().textContent).toContain('Activa');
+    expect(page().hasUnsavedChanges()).toBeFalse();
+    expect(page().editView()).toBe('design');
+  });
+
+  it('pinta la bandeja (asunto y prevista con datos) y el correo a 600 px en Escritorio y 375 px en Celular', async () => {
+    await setup();
+    await afterDebounce();
+    expect(service.preview.calls.mostRecent().args[0]).toEqual({
+      subject: 'Hola',
+      preheader: 'Solo hoy',
+      body_html: '<html><body>compilado</body></html>',
+    });
+    expect(byTestId('email-preview-subject')?.textContent?.trim()).toBe('R:Hola');
+    expect(byTestId('email-preview-preheader')?.textContent?.trim()).toBe('R:Solo hoy');
+    const frame = () => byTestId('email-preview-frame') as HTMLIFrameElement;
+    expect(frame().style.width).toBe('600px');
+
+    byTestId('email-preview-mobile')!.querySelector('button')!.click();
+    await settle();
+    expect(frame().style.width).toBe('375px');
+    byTestId('email-preview-desktop')!.querySelector('button')!.click();
+    await settle();
+    expect(frame().style.width).toBe('600px');
+  });
+
+  it('al escribir la prevista la vista previa se actualiza y queda «Sin guardar»', async () => {
+    await setup();
+    await afterDebounce();
+    const input = byTestId('email-editor-preheader') as HTMLInputElement;
+    input.value = 'Envío gratis {{customer.first_name}}';
+    input.dispatchEvent(new Event('input'));
+    await afterDebounce();
+    expect(service.preview.calls.mostRecent().args[0].preheader).toBe('Envío gratis {{customer.first_name}}');
+    expect(page().hasUnsavedChanges()).toBeTrue();
+    expect(root().textContent).toContain('Sin guardar');
+    // The same validator the save uses checks the preheader too.
+    expect(validate.calls.mostRecent().args[0].texts).toContain({
+      field: 'preheader',
+      text: 'Envío gratis {{customer.first_name}}',
+    });
+  });
+
+  it('sin prevista la bandeja lo explica', async () => {
+    await setup({ id: '5' }, detail({ preheader: null }));
+    await afterDebounce();
+    expect(byTestId('email-preview-preheader')?.textContent).toContain(
+      'Sin prevista: la bandeja mostrará el comienzo del correo.',
+    );
+  });
+
+  it('con un cliente real la vista previa y la prueba usan sus datos; si no es de la tienda lo avisa', async () => {
+    await setup();
+    page().sampleData.set({ kind: 'customer', customer: { id: 31, name: 'Laura' } });
+    await afterDebounce();
+    expect(service.preview.calls.mostRecent().args[0].customer_id).toBe(31);
+
+    page().onAction('test');
+    await settle();
+    expect(service.update).not.toHaveBeenCalled();
+    expect(service.testSend).toHaveBeenCalledWith(5, 31);
+
+    page().sampleData.set({ kind: 'customer', customer: { id: 404, name: 'Otro' } });
+    await afterDebounce();
+    expect(byTestId('customer-not-found')?.textContent).toContain(
+      'No encontramos a este cliente en tu tienda; se muestran datos de ejemplo.',
+    );
+  });
+
+  it('guarda el diseño, el HTML y la prevista', async () => {
+    await setup();
+    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>nuevo</p>', projectData: {} });
+    page().onPreheader('  Solo hasta el domingo ');
+    await afterDebounce();
+    await page().save();
+    expect(service.update).toHaveBeenCalledWith(5, {
+      name: 'Navidad',
+      subject: 'Hola',
+      preheader: 'Solo hasta el domingo',
+      body_html: '<p>nuevo</p>',
+      design_json: { mjml: '<mjml>x</mjml>' },
+    });
+    expect(page().hasUnsavedChanges()).toBeFalse();
+    expect(toast.success).toHaveBeenCalledWith('Plantilla guardada.');
+  });
+
+  it('«Enviarme una prueba» guarda primero si hay cambios y avisa a qué correo llegó', async () => {
+    await setup();
+    page().onName('Cambio');
+    await afterDebounce();
+    page().onAction('test');
+    await settle();
+    await settle();
+    expect(service.update).toHaveBeenCalled();
+    expect(service.testSend).toHaveBeenCalledWith(5, undefined);
+    expect(toast.success).toHaveBeenCalledWith('Te enviamos la prueba a yo@tienda.co');
+  });
+
+  it('la prueba se deshabilita con su motivo en una plantilla inactiva', async () => {
+    await setup({ id: '5' }, detail({ is_active: false }));
+    expect(root().textContent).toContain('Inactiva');
+    const test = root().querySelector('[title="Activa la plantilla para enviarte una prueba."]');
+    expect(test).not.toBeNull();
+  });
+
+  it('nueva plantilla: elige un punto de partida, y Guardar explica qué falta hasta poder crear', async () => {
+    await setup({});
+    expect(service.get).not.toHaveBeenCalled();
+    expect(byTestId('email-editor-gallery')?.textContent).toContain('Elige un punto de partida');
+    expect(byTestId('email-preview-empty')?.textContent).toContain(
+      'Elige un punto de partida para ver cómo se verá el correo.',
+    );
+    expect(page().saveBlockedReason()).toBe('Escribe un nombre para la plantilla.');
+
+    const promo = EMAIL_BASE_TEMPLATES.find((base) => base.id === 'promotion')!;
+    byTestId('base-promotion')!.click();
+    await settle();
+    await settle();
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(page().subject()).toBe(promo.subject);
+    expect(FakeDesignerComponent.last?.mjml()).toBe(promo.mjml);
+    expect(page().html()).toContain('compilado');
+
+    page().onName('Promo');
+    await afterDebounce();
+    expect(page().canSave()).toBeTrue();
+    await page().save();
+    expect(service.create).toHaveBeenCalledWith(
+      jasmine.objectContaining({ name: 'Promo', preheader: '', design_json: { mjml: promo.mjml } }),
+    );
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/email/9', { replaceUrl: true });
+  });
+
+  it('una variable inexistente deshabilita Guardar con el motivo', async () => {
+    await setup();
+    validate.and.returnValue(
+      of({ valid: false, issues: [{ key: 'cliente.nombre', field: 'preheader', index: 0, line: 1, column: 1, message: 'x' }] }),
+    );
+    page().onPreheader('{{cliente.nombre}}');
+    await afterDebounce();
+    expect(page().canSave()).toBeFalse();
+    expect(page().saveBlockedReason()).toBe('Corrige la variable que no existe antes de guardar.');
+  });
+
+  it('una plantilla creada con HTML se edita en Código HTML con aviso', async () => {
+    await setup({ id: '5' }, detail({ design_json: null }));
+    expect(page().editView()).toBe('code');
+    expect(byTestId('html-mode-notice')?.textContent).toContain(
+      'Esta plantilla se creó con HTML. Puedes seguir editándola en Código HTML o empezar un diseño visual desde una plantilla base.',
+    );
+    const code = byTestId('email-editor-code') as HTMLTextAreaElement;
+    expect(code.readOnly).toBeFalse();
+    code.value = '<p>nuevo</p>';
+    code.dispatchEvent(new Event('input'));
+    expect(page().html()).toBe('<p>nuevo</p>');
+    expect(page().editTabs().map((tab: { id: string }) => tab.id)).toEqual(['code']);
+  });
+
+  it('el código de un diseño visual es de solo lectura', async () => {
+    await setup();
+    page().setEditView('code');
+    await settle();
+    expect((byTestId('email-editor-code') as HTMLTextAreaElement).readOnly).toBeTrue();
+    page().onCode('<p>no debe cambiar</p>');
+    expect(page().html()).not.toContain('no debe cambiar');
+  });
+
+  it('las variables del panel van al campo enfocado o al cursor del diseñador', async () => {
+    await setup();
+    const registry = fixture.debugElement.injector.get(TemplateVariableTargetRegistry);
+    const subject = byTestId('email-editor-subject') as HTMLInputElement;
+    subject.focus();
+    subject.setSelectionRange(4, 4);
+    expect(registry.insert({ text: '{{customer.first_name}}', caret: 23 })).toBeTrue();
+    expect(page().subject()).toBe('Hola{{customer.first_name}}');
+
+    byTestId('email-editor-designer')!.dispatchEvent(new Event('pointerdown'));
+    expect(registry.insert({ text: '{{store.name}}', caret: 14 })).toBeTrue();
+    expect(FakeDesignerComponent.last?.inserted).toEqual(['{{store.name}}']);
+    expect(page().subject()).toBe('Hola{{customer.first_name}}');
+  });
+
+  it('Vex aplica y descarta sobre el diseñador y el asunto', async () => {
+    await setup();
+    page().onVexApply({ subject: 'Nuevo asunto', mjml: '<mjml>vex</mjml>', summary: 's' });
+    expect(FakeDesignerComponent.last?.loaded).toEqual(['<mjml>vex</mjml>']);
+    expect(page().subject()).toBe('Nuevo asunto');
+    page().onVexDiscard({ subject: 'Hola', mjml: '<mjml>previo</mjml>' });
+    expect(FakeDesignerComponent.last?.loaded).toEqual(['<mjml>vex</mjml>', '<mjml>previo</mjml>']);
+    expect(page().subject()).toBe('Hola');
+  });
+
+  it('«Más» ofrece historial, punto de partida, duplicar y restaurar de fábrica; duplicar abre la copia', async () => {
+    await setup();
+    expect(page().menuActions().map((action: { id: string }) => action.id)).toEqual([
+      'history',
+      'gallery',
+      'duplicate',
+      'factory',
+    ]);
+    page().onAction('duplicate');
+    await settle();
+    expect(api.duplicate).toHaveBeenCalledWith('email', '5');
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/email/30');
+
+    params.next(convertToParamMap({ id: '30' }));
+    await settle();
+    expect(service.get).toHaveBeenCalledWith(30);
+  });
+
+  it('sin permiso de escritura se ve en solo lectura, sin Vex ni Guardar', async () => {
+    permissions = ['store:templates:read'];
+    await setup();
+    expect(byTestId('email-editor-read-only')?.textContent).toContain(
+      'Puedes ver esta plantilla, pero no tienes permiso para cambiarla.',
+    );
+    expect((byTestId('email-editor-subject') as HTMLInputElement).disabled).toBeTrue();
+    expect(page().canSave()).toBeFalse();
+    expect(page().saveBlockedReason()).toBe('No tienes permiso para cambiar plantillas de correo.');
+    expect(page().sidePanels().map((panel: { id: string }) => panel.id)).toEqual(['variables']);
+    expect(page().menuActions().map((action: { id: string }) => action.id)).toEqual(['history']);
+  });
+
+  it('si no se puede abrir muestra el error con Reintentar, y una dirección inválida lo dice', async () => {
+    await setup({ id: '5' }, detail());
+    service.get.and.returnValue(throwError(() => new HttpErrorResponse({ status: 404, error: { message: 'No existe' } })));
+    await page().load();
+    await settle();
+    expect(page().error()).toBeTruthy();
+    expect(root().textContent).toContain('No pudimos abrir la plantilla');
+
+    params.next(convertToParamMap({ id: 'abc' }));
+    await settle();
+    expect(page().error()).toBe('La dirección no corresponde a ninguna plantilla de correo.');
+  });
+
+  it('un error de la vista previa se muestra con Reintentar', async () => {
+    await setup();
+    service.preview.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    page().onSubject('Otro');
+    await afterDebounce();
+    expect(byTestId('email-preview-error')).not.toBeNull();
+    service.preview.and.returnValue(of({ success: true, data: { subject: 'ok', preheader: '', body_html: '<p>ok</p>' } }));
+    page().refreshPreview();
+    await settle();
+    expect(byTestId('email-preview-error')).toBeNull();
+  });
+});
