@@ -76,7 +76,7 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
         return fn(this);
       }),
       stores: { findUnique: jest.fn(), update: jest.fn() },
-    } as MockStorePrismaService;
+    } as unknown as MockStorePrismaService;
 
     sessionsService = { countOpenSessions: jest.fn() };
     auditService = { logUpdate: jest.fn().mockResolvedValue(undefined) };
