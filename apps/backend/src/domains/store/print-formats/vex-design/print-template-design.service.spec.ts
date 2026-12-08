@@ -85,7 +85,7 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
 
   it('aplica una definición válida: queda normalizada como se guardaría y se puede deshacer', async () => {
     await open();
-    const proposal = { ...posTicket(), logo: { url: STORE_LOGO, position: 'center', size_mm: 30 } };
+    const proposal: Definition = { ...posTicket(), logo: { url: STORE_LOGO, position: 'center', size_mm: 30 } };
     delete proposal.v;
 
     const applied = await service.apply(22, 1, proposal, 'Logo centrado y más grande');
@@ -99,7 +99,9 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
 
     const undone = await service.discardLast(22, 1);
     expect(undone).toEqual(expect.objectContaining({ ok: true, history_depth: 0, can_discard: false }));
-    expect(undone.ok && undone.document.definition.logo.position).toBe('left');
+    const restored: Definition = undone.ok ? (undone.document.definition as Definition) : {};
+    expect(undone.ok).toBe(true);
+    expect(restored.logo.position).toBe('left');
   });
 
   it('rechaza variables fuera del catálogo del formato y no toca el borrador', async () => {
