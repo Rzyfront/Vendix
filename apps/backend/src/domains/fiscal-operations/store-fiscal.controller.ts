@@ -20,7 +20,6 @@ import { ResponseService } from '@common/responses/response.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { FiscalContextResolverService } from './services/fiscal-context-resolver.service';
-import { FiscalFlowStateService } from './services/fiscal-flow-state.service';
 import { FiscalObligationService } from './services/fiscal-obligation.service';
 import { TaxDeclarationDraftService } from './services/tax-declaration-draft.service';
 import { FiscalCloseService } from './services/fiscal-close.service';
@@ -34,7 +33,6 @@ import {
   CreateFiscalCloseSessionDto,
   CreateTaxDeclarationDraftDto,
   FiscalCloseQueryDto,
-  FiscalFlowStateQueryDto,
   FiscalHistoryQueryDto,
   FiscalListQueryDto,
   FiscalRulesQueryDto,
@@ -61,7 +59,6 @@ import {
 export class StoreFiscalController {
   constructor(
     private readonly contextResolver: FiscalContextResolverService,
-    private readonly flowState: FiscalFlowStateService,
     private readonly obligations: FiscalObligationService,
     private readonly declarations: TaxDeclarationDraftService,
     private readonly closeService: FiscalCloseService,
@@ -105,14 +102,6 @@ export class StoreFiscalController {
     );
   }
 
-  @Get('flow-state')
-  @Permissions('store:fiscal:dashboard:read')
-  async getFlowState(@Query() query: FiscalFlowStateQueryDto) {
-    const context = await this.contextResolver.resolveForStore();
-    return this.response.success(
-      await this.flowState.getFlowState([context], query),
-    );
-  }
 
   @Get('history')
   @Permissions('store:fiscal:history:read')
