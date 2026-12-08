@@ -1,4 +1,10 @@
-import { SesProvider, extractSesMessageId } from './ses.provider';
+import * as nodemailer from 'nodemailer';
+import {
+  SES_CONFIGURATION_SET_HEADER,
+  SesProvider,
+  extractSesMessageId,
+  sesConfigurationSetName,
+} from './ses.provider';
 
 jest.mock('nodemailer', () => ({
   createTransport: jest.fn(() => ({
@@ -74,5 +80,37 @@ describe('SesProvider — id de SES para eventos de entrega (QUI-1198)', () => {
     sendMail.mockResolvedValue({ messageId: '<m1@x>' });
     const result = await provider.sendEmailWithAttachments('to@x.co', 's', '<p/>', [], 't');
     expect(result).toEqual({ success: true, messageId: '<m1@x>' });
+  });
+});
+
+describe('SesProvider — configuration set opcional (QUI-1198 r10 H6)', () => {
+  const base: any = {
+    provider: 'ses',
+    fromEmail: 'noreply@vendix.online',
+    fromName: 'Vendix',
+    smtp: { host: 'h', port: 587, secure: false, auth: { user: 'u', pass: 'p' } },
+  };
+  const createTransport = nodemailer.createTransport as unknown as jest.Mock;
+
+  beforeEach(() => createTransport.mockClear());
+
+  it('sin la variable el transporte no lleva valores por defecto: el envío no cambia', () => {
+    new SesProvider(base);
+    expect(createTransport.mock.calls[0]).toHaveLength(1);
+  });
+
+  it('con la variable cada correo nombra el configuration set', () => {
+    new SesProvider({ ...base, sesConfigurationSet: 'vendix-email-events' });
+    expect(createTransport.mock.calls[0][1]).toEqual({
+      headers: { [SES_CONFIGURATION_SET_HEADER]: 'vendix-email-events' },
+    });
+  });
+
+  it('un nombre inválido se ignora y nunca inyecta cabeceras', () => {
+    new SesProvider({ ...base, sesConfigurationSet: 'set\r\nBcc: x@y.co' });
+    expect(createTransport.mock.calls[0]).toHaveLength(1);
+    expect(sesConfigurationSetName(' ok_set-1 ')).toBe('ok_set-1');
+    expect(sesConfigurationSetName('a'.repeat(65))).toBeUndefined();
+    expect(sesConfigurationSetName(undefined)).toBeUndefined();
   });
 });

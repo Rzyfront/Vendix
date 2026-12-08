@@ -163,6 +163,13 @@ export interface EmailConfig {
       pass: string;
     };
   };
+  /**
+   * QUI-1198 r10 H6: SES configuration set whose events (delivery, bounce,
+   * complaint) reach the inbox. When set, the SES provider names it on every
+   * email (`X-SES-CONFIGURATION-SET`) instead of relying on the default set
+   * of the sender identity. Unset: no header, sends unchanged.
+   */
+  sesConfigurationSet?: string;
 }
 
 export interface EmailAttachment {

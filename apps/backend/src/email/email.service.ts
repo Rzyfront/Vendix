@@ -119,6 +119,13 @@ export class EmailService implements OnModuleInit {
             '',
         },
       },
+      // QUI-1198 r10 H6: optional; unset keeps every send exactly as today.
+      sesConfigurationSet:
+        (
+          process.env.SES_CONFIGURATION_SET ||
+          this.configService.get<string>('SES_CONFIGURATION_SET') ||
+          ''
+        ).trim() || undefined,
     };
 
     this.logger.log(
