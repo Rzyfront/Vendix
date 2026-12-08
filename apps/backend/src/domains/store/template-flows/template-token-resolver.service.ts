@@ -169,36 +169,59 @@ export class TemplateTokenResolver {
     };
   }
 
+  /**
+   * QUI-1199 · E-W2 · `customer.*` of many customers of one store, flat
+   * (`customer.balance`), with the same reading as `resolve`: a campaign
+   * resolves its store once and its recipients here in three queries, instead
+   * of one `resolve` per recipient. A customer of another store fills nothing.
+   */
+  async customerTokens(storeId: number, customerIds: number[]): Promise<Map<number, Record<string, string>>> {
+    const out = new Map<number, Record<string, string>>();
+    const ids = [...new Set(customerIds)].filter((id) => Number.isInteger(id) && id > 0);
+    if (!ids.length) return out;
+    const [store, links, wallets] = await Promise.all([
+      this.prisma.stores.findFirst({
+        where: { id: storeId },
+        select: { store_settings: { select: { settings: true } } },
+      }),
+      this.prisma.store_users.findMany({
+        where: { store_id: storeId, user_id: { in: ids } },
+        select: { user_id: true, user: { select: CUSTOMER_USER_SELECT } },
+      }),
+      this.prisma.wallets
+        .findMany({
+          where: { store_id: storeId, customer_id: { in: ids } },
+          select: { customer_id: true, balance: true },
+        })
+        .catch(() => []),
+    ]);
+    const settings = (store?.store_settings?.settings ?? {}) as Record<string, any>;
+    const currency = settings.general?.currency ?? 'COP';
+    const balances = new Map<number, unknown>();
+    for (const wallet of wallets) {
+      if (!balances.has(wallet.customer_id)) balances.set(wallet.customer_id, wallet.balance);
+    }
+    for (const link of links) {
+      if (!link.user || out.has(link.user_id)) continue;
+      const group = customerGroupOf(link.user, balances.get(link.user_id), currency);
+      const flat: Record<string, string> = {};
+      for (const [key, value] of Object.entries(group)) flat[`customer.${key}`] = value;
+      out.set(link.user_id, flat);
+    }
+    return out;
+  }
+
   private async customerGroup(storeId: number, customerId: number, currency: string): Promise<Group> {
     const link = await this.prisma.store_users.findFirst({
       where: { store_id: storeId, user_id: customerId },
-      select: {
-        user: {
-          select: {
-            first_name: true,
-            last_name: true,
-            email: true,
-            phone: true,
-            document_number: true,
-          },
-        },
-      },
+      select: { user: { select: CUSTOMER_USER_SELECT } },
     });
     const user = link?.user;
     if (!user) return {};
     const wallet = await this.prisma.wallets
       .findFirst({ where: { store_id: storeId, customer_id: customerId }, select: { balance: true } })
       .catch(() => null);
-    const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
-    return {
-      first_name: user.first_name ?? '',
-      last_name: user.last_name ?? '',
-      full_name: fullName,
-      email: user.email ?? '',
-      phone: user.phone ?? '',
-      document_number: user.document_number ?? '',
-      balance: wallet ? formatMoney(Number(wallet.balance), currency) : '',
-    };
+    return customerGroupOf(user, wallet?.balance, currency);
   }
 
   private async orderGroup(
@@ -538,6 +561,36 @@ export class TemplateTokenResolver {
     }
     return '';
   }
+}
+
+const CUSTOMER_USER_SELECT = {
+  first_name: true,
+  last_name: true,
+  email: true,
+  phone: true,
+  document_number: true,
+} as const;
+
+interface CustomerUserRow {
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  phone: string | null;
+  document_number: string | null;
+}
+
+/** The `customer` group of one store customer; no wallet = empty balance. */
+function customerGroupOf(user: CustomerUserRow, balance: unknown, currency: string): Group {
+  const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
+  return {
+    first_name: user.first_name ?? '',
+    last_name: user.last_name ?? '',
+    full_name: fullName,
+    email: user.email ?? '',
+    phone: user.phone ?? '',
+    document_number: user.document_number ?? '',
+    balance: balance === undefined || balance === null ? '' : formatMoney(Number(balance), currency),
+  };
 }
 
 function formatMoney(amount: number, currency: string): string {

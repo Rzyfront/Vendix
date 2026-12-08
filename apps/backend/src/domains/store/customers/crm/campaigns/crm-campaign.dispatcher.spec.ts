@@ -85,6 +85,9 @@ function setup(options: {
     crm_message_templates: {
       findFirst: jest.fn().mockResolvedValue(options.template ?? null),
     },
+    crm_segments: {
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
   };
   const assignments = {
     resolve: jest.fn().mockResolvedValue(options.active ?? null),
@@ -120,6 +123,7 @@ function setup(options: {
       store: { name: 'Tienda Sol', phone: '605 111 2233' },
       extra: { current_year: '2026' },
     }),
+    customerTokens: jest.fn().mockResolvedValue(new Map()),
   };
   const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://s3/promo.png') };
   const dispatcher = new CrmCampaignDispatcher(
@@ -257,6 +261,64 @@ describe('CrmCampaignDispatcher', () => {
       'NAVIDAD20',
       'un descuento especial',
     ]);
+  });
+
+  describe('QUI-1199 · E-W2 · variables de cliente por destinatario en WhatsApp', () => {
+    const waCampaign = () =>
+      campaign({
+        channel: 'whatsapp',
+        body: null,
+        template_name: 'promo',
+        template_language: 'es',
+        segment_ids: [4],
+        template_variables: [
+          '{customer.first_name}',
+          '{customer.document_number}',
+          '{customer.balance}',
+          '{customer.email}',
+          '{customer.segment}',
+        ],
+      });
+
+    it('llena documento, saldo, correo y segmento con los datos de cada cliente, no con el respaldo', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0], eligible[1]] });
+      wa.tokens.customerTokens.mockResolvedValue(
+        new Map([
+          [1, { 'customer.document_number': '1020', 'customer.balance': '$ 25.000', 'customer.email': 'ana@x.co' }],
+          [2, { 'customer.document_number': '', 'customer.balance': '', 'customer.email': '' }],
+        ]),
+      );
+      wa.prisma.crm_segments.findFirst.mockResolvedValue({ name: 'Frecuentes' });
+      await wa.dispatcher.dispatch(30, NOW);
+      expect(wa.tokens.customerTokens).toHaveBeenCalledWith(1, [1, 2]);
+      expect(wa.prisma.crm_segments.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 4, store_id: 1 } }),
+      );
+      const sent = wa.prisma.crm_messages.create.mock.calls.map(([args]) => args.data.template_variables);
+      expect(sent[0]).toEqual(['Ana', '1020', '$ 25.000', 'ana@x.co', 'Frecuentes']);
+      // Without the data, the catalog fallback as before (never empty).
+      expect(sent[1]).toEqual(['Luis', 'tu documento', 'tu saldo', 'tu correo', 'Frecuentes']);
+    });
+
+    it('si los datos del cliente no se pueden leer, envía con los respaldos de antes', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0]] });
+      wa.tokens.customerTokens.mockRejectedValue(new Error('db down'));
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+      expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables).toEqual([
+        'Ana',
+        'tu documento',
+        'tu saldo',
+        'tu correo',
+        'nuestros clientes',
+      ]);
+    });
+
+    it('SMS no cambia: no lee datos extra del cliente', async () => {
+      const sms = setup({ row: campaign({ body: 'Hola {first_name} {customer.balance}' }), recipients: [eligible[0]] });
+      await sms.dispatcher.dispatch(30, NOW);
+      expect(sms.tokens.customerTokens).not.toHaveBeenCalled();
+      expect(sms.prisma.crm_messages.create.mock.calls[0][0].data.body).toBe('Hola Ana tu saldo');
+    });
   });
 
   it('does not start a campaign whose header file cannot be signed', async () => {

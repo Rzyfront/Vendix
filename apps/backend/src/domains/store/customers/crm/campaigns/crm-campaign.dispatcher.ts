@@ -300,9 +300,14 @@ export class CrmCampaignDispatcher {
         }
       }
     }
+    const recipientTokens =
+      channel === 'whatsapp'
+        ? await this.recipientTokens(campaign, audience.eligible)
+        : new Map<number, Record<string, string>>();
     for (const recipient of audience.eligible) {
+      const own = recipientTokens.get(recipient.customer_id);
       await this.messageFor(campaign, content, channel, recipient, store_name, now, {
-        storeTokens,
+        storeTokens: own ? { ...storeTokens, ...own } : storeTokens,
         parts,
       });
     }
@@ -533,6 +538,47 @@ export class CrmCampaignDispatcher {
     } catch (error) {
       this.logger.warn(`Store tokens unavailable for store ${storeId}: ${(error as Error)?.message}`);
       return {};
+    }
+  }
+
+  /**
+   * QUI-1199 · E-W2 · `customer.*` of each WhatsApp recipient (document,
+   * balance, email) and the campaign segment, read like an email campaign reads
+   * them (`CrmCampaignEmailService`), so a variable is never the fallback when
+   * the customer has the data. Only WhatsApp: SMS and plain email keep their
+   * rendering (an SMS estimate is priced on that length). Unavailable data
+   * falls back as before.
+   */
+  private async recipientTokens(
+    campaign: { id: number; store_id: number; segment_id?: number | null; segment_ids?: number[] | null },
+    recipients: CampaignRecipient[],
+  ): Promise<Map<number, Record<string, string>>> {
+    try {
+      const tokens = await this.tokens.customerTokens(
+        campaign.store_id,
+        recipients.map((recipient) => recipient.customer_id),
+      );
+      const segmentId = campaign.segment_ids?.[0] ?? campaign.segment_id ?? null;
+      const segment = segmentId
+        ? await this.prisma.crm_segments.findFirst({
+            where: { id: segmentId, store_id: campaign.store_id },
+            select: { name: true },
+          })
+        : null;
+      if (segment?.name) {
+        for (const recipient of recipients) {
+          tokens.set(recipient.customer_id, {
+            ...(tokens.get(recipient.customer_id) ?? {}),
+            'customer.segment': segment.name,
+          });
+        }
+      }
+      return tokens;
+    } catch (error) {
+      this.logger.warn(
+        `Recipient tokens unavailable for campaign ${campaign.id}: ${(error as Error)?.message}`,
+      );
+      return new Map();
     }
   }
 

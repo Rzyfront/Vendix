@@ -422,3 +422,56 @@ describe('TemplateTokenResolver · WhatsApp (QUI-1132)', () => {
     expect(foreign.prisma.order_items.findMany).not.toHaveBeenCalled();
   });
 });
+
+// QUI-1199 · E-W2 · a WhatsApp campaign reads `customer.*` of every recipient at once.
+describe('TemplateTokenResolver · customerTokens (QUI-1199)', () => {
+  function build() {
+    const prisma = {
+      stores: {
+        findFirst: jest.fn().mockResolvedValue({ store_settings: { settings: { general: { currency: 'COP' } } } }),
+      },
+      store_users: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            user_id: 1,
+            user: { first_name: 'Ana', last_name: 'Gil', email: 'ana@x.co', phone: '300', document_number: '1020' },
+          },
+          {
+            user_id: 2,
+            user: { first_name: 'Luis', last_name: null, email: null, phone: null, document_number: null },
+          },
+        ]),
+      },
+      wallets: { findMany: jest.fn().mockResolvedValue([{ customer_id: 1, balance: '25000' }]) },
+    };
+    const resolver = new TemplateTokenResolver(prisma as never, {} as never, {} as never);
+    return { resolver, prisma };
+  }
+
+  it('reads every customer of the same store in one query each, with the same values as resolve', async () => {
+    const { resolver, prisma } = build();
+    const tokens = await resolver.customerTokens(3, [1, 2, 1, 9]);
+    expect(prisma.store_users.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { store_id: 3, user_id: { in: [1, 2, 9] } } }),
+    );
+    expect(prisma.wallets.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { store_id: 3, customer_id: { in: [1, 2, 9] } } }),
+    );
+    expect(tokens.get(1)).toMatchObject({
+      'customer.full_name': 'Ana Gil',
+      'customer.email': 'ana@x.co',
+      'customer.document_number': '1020',
+    });
+    expect(tokens.get(1)?.['customer.balance']).toMatch(/25\.000/);
+    // No wallet and no data: empty strings, so the send uses the catalog fallback.
+    expect(tokens.get(2)).toMatchObject({ 'customer.balance': '', 'customer.document_number': '', 'customer.email': '' });
+    // A customer of another store is not read.
+    expect(tokens.has(9)).toBe(false);
+  });
+
+  it('without recipients it does not query', async () => {
+    const { resolver, prisma } = build();
+    await expect(resolver.customerTokens(3, [])).resolves.toEqual(new Map());
+    expect(prisma.store_users.findMany).not.toHaveBeenCalled();
+  });
+});
