@@ -51,6 +51,8 @@ describe('Signature requests (P4.2)', () => {
         origin: 'notification',
         origin_key: 'signature_link',
         protected_content: true,
+        // r3 H4: a signer of the store's own team is not a customer.
+        exclude_recipient: expect.any(Function),
         business_ref: { type: 'document', id: 1 },
       },
     });
