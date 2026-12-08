@@ -9,11 +9,7 @@ import {
   Query,
   UseGuards,
   UseInterceptors,
-  Res,
-  HttpCode,
-  HttpStatus,
 } from '@nestjs/common';
-import type { Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { print_format_type_enum } from '@prisma/client';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
@@ -170,39 +166,6 @@ export class PrintFormatsController {
       dto.template_id,
     );
     return this.responseService.success(preview);
-  }
-
-  /**
-   * QUI-1199 (r1 H6, D92): the same preview (draft + sample data) as a PDF
-   * file. Same permission as the preview: it reads, persists nothing.
-   */
-  @Post(':formatType/preview/pdf')
-  @HttpCode(HttpStatus.OK)
-  @Permissions('store:settings:read', 'invoicing:read', TEMPLATES_PERMISSIONS.READ)
-  @ApiOperation({ summary: 'Download the live preview of a print format as a PDF file' })
-  async previewFormatPdf(
-    @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,
-    @Body() dto: PrintPreviewRequestDto,
-    @Res() res: Response,
-  ) {
-    const storeId = RequestContextService.getContext()?.store_id;
-    if (!storeId) {
-      throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
-    }
-    const pdf = await this.gatewayService.previewPdf(
-      storeId,
-      formatType,
-      dto.overrides,
-      dto.sample_document_id,
-      dto.render_mode,
-      dto.template_id,
-    );
-    res.set({
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="${formatType}-vista-previa.pdf"`,
-      'Content-Length': pdf.length.toString(),
-    });
-    res.end(pdf);
   }
 
   @Post(':formatType/activate')

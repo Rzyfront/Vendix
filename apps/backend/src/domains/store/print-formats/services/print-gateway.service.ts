@@ -25,8 +25,6 @@ import { PrintDocumentRendererService } from './print-document-renderer.service'
 import { PrintGatewayMetricsService } from './print-gateway.metrics';
 import { S3Service } from '../../../../common/services/s3.service';
 import { resolvePrintGeometry } from '../lib/print-geometry';
-import { renderHtmlToPdf } from '../lib/html-to-pdf';
-import { PAPER_DEFINITIONS } from '../print-templates/paper-definitions';
 import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
@@ -86,6 +84,14 @@ export interface PreviewResult {
   content_width_mm: number;
   is_roll: boolean;
   definition: PrintFormatDefinition;
+  /**
+   * QUI-1199 (r2 H6, D105) · Additive. Present only when the preview of a real
+   * document is drawn with the template that document reprints with (the one
+   * its invoice profile froze), not with the store's current one.
+   */
+  template_source?: 'document_profile';
+  /** Name of that template, when known. */
+  template_name?: string | null;
 }
 
 @Injectable()
@@ -158,6 +164,7 @@ export class PrintGatewayService {
     storeId: number,
     formatType: print_format_type_enum,
     templateIdOverride?: number | null,
+    options: { seed?: boolean } = {},
   ): Promise<{
     configId?: number;
     definition: PrintFormatDefinition;
@@ -188,7 +195,11 @@ export class PrintGatewayService {
     //     `templateIdOverride` BYPASA la auto-siembra: si el caller pasó una
     //     plantilla específica, esa fila debe existir primero (la crea el Hub),
     //     y sembrar una por defecto competiría con la elección explícita.
-    if (!storeConfig && !templateIdOverride) {
+    //
+    //     QUI-1199 (r2 H16, D108): `options.seed === false` resolves the same
+    //     effective config in memory without that insert. The editor preview
+    //     and its list thumbnails pass it: looking must not write.
+    if (!storeConfig && !templateIdOverride && options.seed !== false) {
       storeConfig = await this.ensureStorePrintConfig(storeId, formatType);
     }
 
@@ -555,6 +566,14 @@ export class PrintGatewayService {
     formatType: print_format_type_enum,
     templateId: number,
   ): Promise<unknown | null> {
+    return (await this.findOwnedTemplate(storeId, formatType, templateId))?.definition ?? null;
+  }
+
+  private async findOwnedTemplate(
+    storeId: number,
+    formatType: print_format_type_enum,
+    templateId: number,
+  ): Promise<{ definition: unknown; name: string | null } | null> {
     const store = await this.prisma.stores.findFirst({
       where: { id: storeId },
       select: { organization_id: true },
@@ -574,10 +593,12 @@ export class PrintGatewayService {
           },
         ],
       },
-      select: { definition: true },
+      select: { definition: true, name: true },
     });
 
-    return template?.definition ?? null;
+    return template?.definition
+      ? { definition: template.definition, name: template.name ?? null }
+      : null;
   }
 
   /**
@@ -728,8 +749,41 @@ export class PrintGatewayService {
     // the save replaces) merged with the draft normalized as the save does.
     // Merging onto the already customized definition kept showing what the
     // draft removed (e.g. `custom_template`) and skipped the roll-paper rules.
-    let previewDef: PrintFormatDefinition;
-    if (templateId) {
+    //
+    // QUI-1199 (r2 H6, D105): a real document is previewed with the template it
+    // REPRINTS with. When its invoice profile froze another template (same
+    // `resolveProfileTemplateId` + `resolveEffectiveConfig` as `renderDocument`),
+    // that template is drawn instead of the draft and the response says so: the
+    // editor always sends its draft, and showing it would preview a paper this
+    // document never prints. Editing that very template keeps its draft.
+    const provider = this.registry.getProvider(formatType);
+    let data: StandardPrintDataModel | null = null;
+    if (sampleDocId) {
+      try {
+        data = await provider.fetchDocumentData(storeId, sampleDocId);
+      } catch {
+        data = null;
+      }
+    }
+    let templateSource: PreviewResult['template_source'];
+    let templateName: string | null | undefined;
+    let previewDef: PrintFormatDefinition | undefined;
+    if (data && sampleDocId) {
+      const profileTemplateId = await this.resolveProfileTemplateId(storeId, formatType, sampleDocId);
+      const frozen =
+        profileTemplateId && profileTemplateId !== templateId
+          ? await this.findOwnedTemplate(storeId, formatType, profileTemplateId)
+          : null;
+      if (profileTemplateId && frozen) {
+        previewDef = (await this.resolveEffectiveConfig(storeId, formatType, profileTemplateId, { seed: false }))
+          .definition;
+        templateSource = 'document_profile';
+        templateName = frozen.name;
+      }
+    }
+    if (previewDef) {
+      // Resolved above: the reprint's own template.
+    } else if (templateId) {
       const base = await this.assignableTemplateDefinition(storeId, formatType, templateId);
       previewDef = !overrides
         ? base
@@ -745,14 +799,14 @@ export class PrintGatewayService {
         normalizeRollPaper(normalizeDefinition(overrides) as Record<string, any>),
       );
     } else {
-      previewDef = (await this.resolveEffectiveConfig(storeId, formatType)).definition;
+      previewDef = (await this.resolveEffectiveConfig(storeId, formatType, undefined, { seed: false })).definition;
     }
 
     // El borrador fusionado pasa por el mismo normalize + AJV que el guardado,
     // pero sólo bloquea errores del papel (geometría): un borrador a medio
     // editar (columnas que aún no suman 100, token incompleto) debe seguir
     // previsualizándose; el guardado aplica la validación completa.
-    if (overrides && Object.keys(overrides).length > 0) {
+    if (!templateSource && overrides && Object.keys(overrides).length > 0) {
       const normalized = normalizeDefinition(previewDef) as Record<string, any>;
       const validation = validatePrintFormatDefinition(normalized);
       const paperErrors = (validation.errors ?? []).filter((e: any) =>
@@ -767,16 +821,6 @@ export class PrintGatewayService {
       }
     }
 
-    const provider = this.registry.getProvider(formatType);
-    let data: StandardPrintDataModel | null = null;
-
-    if (sampleDocId) {
-      try {
-        data = await provider.fetchDocumentData(storeId, sampleDocId);
-      } catch {
-        data = null;
-      }
-    }
     // QUI-1199 (P9, D13): a real document is previewed with exactly the data
     // the render prints (painting the store row over it made the preview lie).
     // Only the made-up sample takes the store's real logo and business data.
@@ -802,96 +846,8 @@ export class PrintGatewayService {
       content_width_mm: previewGeometry.content_width_mm,
       is_roll: previewDef.paper.is_roll,
       definition: previewDef,
+      ...(templateSource ? { template_source: templateSource, template_name: templateName ?? null } : {}),
     };
-  }
-
-  /**
-   * QUI-1199 (r1 H6, D92): the preview as a real PDF file. Same draft, same
-   * sample or real document and same render as `preview()` (it IS that preview),
-   * drawn by the pdfkit engine at the paper's geometry; nothing is persisted.
-   */
-  async previewPdf(
-    storeId: number,
-    formatType: print_format_type_enum,
-    overrides?: Record<string, any>,
-    sampleDocId?: number,
-    renderMode?: 'dummy' | 'tokenized' | 'real',
-    templateId?: number,
-  ): Promise<Buffer> {
-    const preview = await this.preview(storeId, formatType, overrides, sampleDocId, renderMode, templateId);
-    const paper = preview.definition.paper;
-    const geometry = resolvePrintGeometry(paper);
-    let widthMm = geometry.paper_width_mm;
-    let heightMm: number | null = null;
-    if (!geometry.is_roll) {
-      const known = PAPER_DEFINITIONS[geometry.format as keyof typeof PAPER_DEFINITIONS];
-      const sheetHeight = paper.height_mm ?? known?.height_mm ?? 279.4;
-      const [short, long] = [Math.min(widthMm, sheetHeight), Math.max(widthMm, sheetHeight)];
-      [widthMm, heightMm] = paper.orientation === 'landscape' ? [long, short] : [short, long];
-    }
-    const html = await this.inlineStoreImages(storeId, preview.html);
-    return renderHtmlToPdf(html, {
-      width_mm: widthMm,
-      height_mm: heightMm,
-      is_roll: geometry.is_roll,
-      margins_mm: geometry.margins,
-    });
-  }
-
-  /**
-   * Swaps the store's own images (its logo, else the organization's) for data
-   * URLs so the PDF engine can draw them. Only the two logo keys of THIS store
-   * are read, through the same S3 loader as the fiscal PDF (`downloadImage`);
-   * any other `<img>` is left as it is and the engine skips it, so a template
-   * can never make the server fetch an arbitrary URL. Best effort: an image
-   * that cannot be loaded or is not PNG/JPEG is skipped silently.
-   */
-  private async inlineStoreImages(storeId: number, html: string): Promise<string> {
-    if (!this.s3Service || !/<img\b/i.test(html)) return html;
-    try {
-      const store = await this.prisma.stores.findFirst({
-        where: { id: storeId },
-        select: { logo_url: true, organizations: { select: { logo_url: true } } },
-      });
-      const keys = [store?.logo_url, store?.organizations?.logo_url].filter(
-        (k): k is string => typeof k === 'string' && k.length > 0 && !/^[a-z]+:/i.test(k),
-      );
-      const loaded = new Map<string, string | null>();
-      for (const key of new Set(keys)) {
-        try {
-          const buffer = await this.s3Service.downloadImage(key);
-          const mime = !buffer?.length
-            ? null
-            : buffer[0] === 0x89 && buffer[1] === 0x50
-              ? 'image/png'
-              : buffer[0] === 0xff && buffer[1] === 0xd8
-                ? 'image/jpeg'
-                : null;
-          loaded.set(key, mime ? `data:${mime};base64,${buffer.toString('base64')}` : null);
-        } catch {
-          loaded.set(key, null);
-        }
-      }
-      if (![...loaded.values()].some(Boolean)) return html;
-      return html.replace(/(<img\b[^>]*?\bsrc=)(["'])(.*?)\2/gi, (whole, head: string, quote: string, src: string) => {
-        if (/^data:/i.test(src)) return whole;
-        let plain = src.replace(/&amp;/g, '&');
-        try {
-          plain = decodeURIComponent(plain.split('?')[0]);
-        } catch {
-          plain = plain.split('?')[0];
-        }
-        for (const [key, dataUrl] of loaded) {
-          if (dataUrl && (plain === key || plain.endsWith(`/${key.replace(/^\//, '')}`))) {
-            return `${head}${quote}${dataUrl}${quote}`;
-          }
-        }
-        return whole;
-      });
-    } catch (err) {
-      this.logger.warn(`PrintGateway: no se pudo incrustar el logo en el PDF de la tienda ${storeId}: ${err}`);
-      return html;
-    }
   }
 
   /**

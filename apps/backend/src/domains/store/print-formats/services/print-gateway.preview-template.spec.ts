@@ -75,7 +75,8 @@ describe('PrintGatewayService.preview — plantilla de la biblioteca', () => {
 
     const result = await service.preview(10, 'pos_sale_ticket');
 
-    expect(effective).toHaveBeenCalledWith(10, 'pos_sale_ticket');
+    // r2 H16: the preview resolves read-only (no auto-seed of the store config).
+    expect(effective).toHaveBeenCalledWith(10, 'pos_sale_ticket', undefined, { seed: false });
     expect(compose.mock.calls[0][0].sections[0].id).toBe('de-la-tienda');
     expect(result.html).toBe('<html>ticket</html>');
   });

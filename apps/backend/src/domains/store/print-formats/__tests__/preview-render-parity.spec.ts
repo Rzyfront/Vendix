@@ -12,7 +12,6 @@ import type { StandardPrintDataModel } from '../interfaces/standard-print-data.m
 import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
 import { FiscalInvoicePdfRenderService } from '../services/fiscal-invoice-pdf-render.service';
 import { PrintFiscalValidatorService } from '../services/print-fiscal-validator.service';
-import { pdfText } from '../../documents/templates/pdf-text.testutil';
 import { normalizeRollPaper } from '../lib/normalize-roll-paper';
 import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { PrintGatewayService } from '../services/print-gateway.service';
@@ -174,18 +173,6 @@ describe('PrintGatewayService · preview = render (QUI-1199 P9)', () => {
     });
   });
 
-  it('downloads the same preview (draft + sample data) as a real PDF (r1 H6)', async () => {
-    const [formatType, seed] = formats[0];
-    const base = structuredClone(seed.definition) as unknown as PrintFormatDefinition;
-    const { service, provider } = await build(formatType, base);
-
-    const pdf = await service.previewPdf(STORE_ID, formatType, { v: 2, styles: { ...(base.styles ?? {}), font_size_base_pt: 11 } });
-
-    expect(provider.getSampleData).toHaveBeenCalledWith(STORE_ID);
-    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
-    expect(pdfText(pdf)).toContain('Nombre de la fila de la tienda');
-  });
-
   it('without a document the preview keeps showing the store identity over the sample', async () => {
     const [formatType, seed] = formats[0];
     const { service, provider } = await build(
@@ -199,30 +186,142 @@ describe('PrintGatewayService · preview = render (QUI-1199 P9)', () => {
     expect(preview.html).toContain('Nombre de la fila de la tienda');
   });
 
-  it('embeds the store logo in the downloaded PDF and never fetches other images (r1 H6)', async () => {
-    const [formatType, seed] = formats[0];
-    const { service } = await build(formatType, structuredClone(seed.definition) as unknown as PrintFormatDefinition);
-    const png = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-      'base64',
-    );
-    const downloadImage = jest.fn().mockResolvedValue(png);
-    (service as unknown as { s3Service: unknown }).s3Service = { downloadImage };
-    (service as unknown as { prisma: { stores: { findFirst: jest.Mock } } }).prisma.stores.findFirst.mockResolvedValue({
-      logo_url: 'stores/10/logo.png',
-      organizations: { logo_url: null },
+  describe('without mocking the resolution (r2 H6, H16)', () => {
+    const PROFILE_TEMPLATE_ID = 77;
+    const formatType = 'fiscal_electronic_invoice' as print_format_type_enum;
+
+    /**
+     * The REAL `resolveEffectiveConfig` / `resolveBaseDefinition` run over a
+     * fake store: the system template, one template the invoice profile froze
+     * (what that invoice reprints with) and no stored config for the store.
+     */
+    async function buildReal(frozenTemplateId: number | null) {
+      const seed = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === formatType)!;
+      const system = structuredClone(seed.definition) as unknown as PrintFormatDefinition;
+      const profile = structuredClone(system);
+      profile.styles = { ...(profile.styles ?? {}), font_size_base_pt: 13 };
+      profile.sections = profile.sections.filter((section) => section.id !== system.sections[0].id);
+
+      const data = documentData(formatType);
+      const provider = {
+        fetchDocumentData: jest.fn().mockImplementation(() => Promise.resolve(structuredClone(data))),
+        getSampleData: jest.fn().mockImplementation(() => Promise.resolve(structuredClone(data))),
+      };
+      const seeded = { id: 1, overrides: null, is_active: true, gateway_enabled: false, template: { definition: system } };
+      const prisma = {
+        stores: { findFirst: jest.fn().mockResolvedValue({ organization_id: 7, name: 'Tienda', addresses: [], organizations: {} }) },
+        store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+        store_print_format_configs: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue(seeded),
+          upsert: jest.fn(),
+          update: jest.fn(),
+        },
+        invoices: {
+          findFirst: jest.fn().mockResolvedValue(
+            frozenTemplateId === null
+              ? { profile_snapshot: { config: { format: {} } } }
+              : { profile_snapshot: { config: { format: { template_id: frozenTemplateId } } } },
+          ),
+        },
+        print_templates: {
+          findFirst: jest.fn().mockImplementation(({ where }: { where: { id?: number; is_system?: boolean } }) => {
+            if (where.id === PROFILE_TEMPLATE_ID) return Promise.resolve({ definition: profile, name: 'Diseno del perfil' });
+            if (where.is_system === true) return Promise.resolve({ id: 1, definition: system, name: 'Sistema' });
+            return Promise.resolve(null);
+          }),
+        },
+      };
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          PrintGatewayService,
+          PrintLayoutComposerService,
+          PrintTemplateCompilerService,
+          { provide: StorePrismaService, useValue: prisma },
+          { provide: DocumentDataProviderRegistry, useValue: { getProvider: () => provider } },
+          { provide: PrintFiscalValidatorService, useValue: { assertFiscalCompliance: jest.fn() } },
+          { provide: FiscalInvoicePdfRenderService, useValue: { renderBuffer: jest.fn() } },
+        ],
+      }).compile();
+      return { service: module.get(PrintGatewayService), prisma };
+    }
+
+    it('previews a document whose profile froze a template with that template, as it reprints (H6)', async () => {
+      const { service } = await buildReal(PROFILE_TEMPLATE_ID);
+
+      const preview = await service.preview(STORE_ID, formatType, undefined, DOCUMENT_ID);
+      const rendered = await service.renderDocument(STORE_ID, formatType, DOCUMENT_ID);
+
+      expect(preview.html).toBe(rendered.html);
+      expect(preview.template_source).toBe('document_profile');
+      expect(preview.template_name).toBe('Diseno del perfil');
+      // It is NOT the store's template: the same document without a frozen one prints differently.
+      const plain = await (await buildReal(null)).service.preview(STORE_ID, formatType, undefined, DOCUMENT_ID);
+      expect(preview.html).not.toBe(plain.html);
+      expect(plain.template_source).toBeUndefined();
     });
-    jest.spyOn(service, 'preview').mockResolvedValue({
-      html: '<body><img src="https://bucket.s3.amazonaws.com/stores/10/logo.png?X-Amz-Signature=abc" /><img src="https://evil.example/x.png" /><div>Cuerpo</div></body>',
-      definition: structuredClone(seed.definition),
-    } as never);
 
-    const pdf = await service.previewPdf(STORE_ID, formatType);
+    it('the editor (which always sends its draft) also previews that document with its frozen template (H6)', async () => {
+      const { service } = await buildReal(PROFILE_TEMPLATE_ID);
+      const seed = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === formatType)!;
+      const storeDraft = structuredClone(seed.definition) as unknown as PrintFormatDefinition;
+      storeDraft.styles = { ...(storeDraft.styles ?? {}), font_size_base_pt: 9 };
 
-    expect(downloadImage).toHaveBeenCalledTimes(1);
-    expect(downloadImage).toHaveBeenCalledWith('stores/10/logo.png');
-    // The logo is drawn; the foreign URL was neither fetched nor drawn.
-    expect(pdf.toString('latin1')).toContain('/Subtype /Image');
-    expect(pdfText(pdf)).toContain('Cuerpo');
+      const preview = await service.preview(
+        STORE_ID,
+        formatType,
+        storeDraft as unknown as Record<string, unknown>,
+        DOCUMENT_ID,
+      );
+      const rendered = await service.renderDocument(STORE_ID, formatType, DOCUMENT_ID);
+
+      expect(preview.html).toBe(rendered.html);
+      expect(preview.template_source).toBe('document_profile');
+      expect(preview.template_name).toBe('Diseno del perfil');
+    });
+
+    it('editing the very template the profile froze previews its draft, unflagged (H6)', async () => {
+      const { service } = await buildReal(PROFILE_TEMPLATE_ID);
+      const frozen = (await service.preview(STORE_ID, formatType, undefined, DOCUMENT_ID)).html;
+      const seed = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === formatType)!;
+      const templateDraft = structuredClone(seed.definition) as unknown as PrintFormatDefinition;
+      templateDraft.styles = { ...(templateDraft.styles ?? {}), font_size_base_pt: 15 };
+
+      const preview = await service.preview(
+        STORE_ID,
+        formatType,
+        templateDraft as unknown as Record<string, unknown>,
+        DOCUMENT_ID,
+        undefined,
+        PROFILE_TEMPLATE_ID,
+      );
+
+      expect(preview.template_source).toBeUndefined();
+      expect(preview.html).not.toBe(frozen);
+    });
+
+    it('does not flag a template source when the document froze none', async () => {
+      const { service } = await buildReal(null);
+
+      const preview = await service.preview(STORE_ID, formatType, undefined, DOCUMENT_ID);
+      const rendered = await service.renderDocument(STORE_ID, formatType, DOCUMENT_ID);
+
+      expect(preview.html).toBe(rendered.html);
+      expect(preview.template_source).toBeUndefined();
+    });
+
+    it('previewing a format with no stored config writes nothing and shows the same definition (H16)', async () => {
+      const { service, prisma } = await buildReal(null);
+
+      const preview = await service.preview(STORE_ID, formatType);
+
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.upsert).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+      // The printing path still seeds, and what it seeds is what the preview showed.
+      const seededConfig = await service.resolveEffectiveConfig(STORE_ID, formatType);
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalledTimes(1);
+      expect(preview.definition).toEqual(seededConfig.definition);
+    });
   });
 });
