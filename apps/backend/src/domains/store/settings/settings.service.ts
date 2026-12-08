@@ -648,11 +648,16 @@ export class SettingsService {
           where: { store_id },
           select: { settings: true },
         });
+        const definedNotifications = notifications
+          ? Object.fromEntries(
+              Object.entries(notifications).filter(([, value]) => value !== undefined),
+            )
+          : {};
         const settings = {
           ...merged,
           notifications: {
             ...mergeStoreSettingsWithDefaults(fresh?.settings).notifications,
-            ...(notifications ?? {}),
+            ...definedNotifications,
           },
         } as StoreSettings;
         if (change) {
