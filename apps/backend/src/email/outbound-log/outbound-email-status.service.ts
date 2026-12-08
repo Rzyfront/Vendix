@@ -4,6 +4,7 @@ import { GlobalPrismaService } from '../../prisma/services/global-prisma.service
 import { CrmInboxEventsService } from '../../messaging/events/crm-inbox-events.service';
 import {
   DeliveryReasonCode,
+  PERMANENT_BOUNCE_REASON_CODES,
   TRANSIENT_BOUNCE_REASON_CODES,
   deliveryReasonText,
 } from './delivery-reason';
@@ -124,7 +125,9 @@ export class OutboundEmailStatusService {
         direction: 'outbound',
         OR: [
           { provider_message_id: { in: ids } },
-          ...(rfcIds.length ? [{ provider_message_id_alt: { in: rfcIds } }] : []),
+          // Recipients 2..n of one send keep the SES id here (r5 H4): the
+          // unique (provider, provider_message_id) holds it on one row only.
+          { provider_message_id_alt: { in: ids } },
         ],
       },
       select: {
@@ -180,10 +183,23 @@ export class OutboundEmailStatusService {
                       },
                     ],
                   }
-                : {
-                    id: message.id,
-                    status: { in: EMAIL_STATUS_PREDECESSORS[target] },
-                  },
+                : target === 'bounced' && isPermanentBounce(event.reason_code)
+                  ? {
+                      id: message.id,
+                      OR: [
+                        { status: { in: EMAIL_STATUS_PREDECESSORS.bounced } },
+                        // r5 H5: a soft bounce followed by a hard one takes
+                        // the hard reason, which blocks resending.
+                        {
+                          status: 'bounced',
+                          status_reason_code: { in: [...TRANSIENT_BOUNCE_REASON_CODES] },
+                        },
+                      ],
+                    }
+                  : {
+                      id: message.id,
+                      status: { in: EMAIL_STATUS_PREDECESSORS[target] },
+                    },
             data: {
               status: target,
               [STATUS_TIMESTAMP[target]]: event.occurred_at,
@@ -240,6 +256,10 @@ function statusTarget(type: EmailDeliveryEventType): StatusTarget | null {
 }
 
 /** `<id@host>` and `id@host`: the SMTP result and SES differ on the brackets. */
+function isPermanentBounce(code: DeliveryReasonCode | null): boolean {
+  return code != null && PERMANENT_BOUNCE_REASON_CODES.includes(code);
+}
+
 function rfcVariants(rfcMessageId: string | null): string[] {
   const trimmed = rfcMessageId?.trim();
   if (!trimmed) return [];

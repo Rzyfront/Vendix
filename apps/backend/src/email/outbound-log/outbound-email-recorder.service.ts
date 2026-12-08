@@ -275,7 +275,12 @@ export class OutboundEmailRecorderService {
       return;
     }
     const addresses = parseRecipientAddresses(snapshot.to);
-    for (const [index, address] of addresses.entries()) {
+    // One SES message id covers every recipient of the same send; the unique
+    // (provider, provider_message_id) keeps it on the first RECORDED row
+    // (an excluded staff address does not take it). The other rows carry it
+    // in provider_message_id_alt, so delivery events reach them too (r5 H4).
+    let providerIdTaken = false;
+    for (const address of addresses) {
       if (address.length > CONTACT_ADDRESS_MAX_LENGTH) {
         this.logger.warn(
           `Outbound email not recorded: address too long (store ${context.store_id}, ${context.origin_key})`,
@@ -285,9 +290,8 @@ export class OutboundEmailRecorderService {
       try {
         if (await this.isExcluded(context, address)) continue;
         assertInTime(deadline);
-        // One SES message id covers every recipient of the same send; the
-        // unique (provider, provider_message_id) keeps it on the first one.
-        await this.recordForAddress(snapshot, result, address, index === 0, deadline);
+        await this.recordForAddress(snapshot, result, address, !providerIdTaken, deadline);
+        providerIdTaken = true;
       } catch (error) {
         this.logFailure('message', context, address, error);
       }
@@ -333,7 +337,9 @@ export class OutboundEmailRecorderService {
           ? truncate(result.providerMessageId, PROVIDER_MESSAGE_ID_MAX_LENGTH)
           : null,
         provider_message_id_alt: truncate(
-          result.messageId,
+          ownsProviderMessageId
+            ? result.messageId
+            : (result.providerMessageId ?? result.messageId),
           PROVIDER_MESSAGE_ID_ALT_MAX_LENGTH,
         ),
         error_code: reason,

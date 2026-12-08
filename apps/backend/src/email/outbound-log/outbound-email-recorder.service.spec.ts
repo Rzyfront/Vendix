@@ -439,16 +439,35 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     expect(prisma.crm_messages.create.mock.calls[0][0].data.conversation_id).toBe(12);
   });
 
-  it('several recipients: one message each, the SES id only on the first', async () => {
+  it('several recipients: one message each, the unique SES id on the first and in provider_message_id_alt on the rest (r5 H4)', async () => {
+    const prisma = prismaMock();
+    prisma.crm_messages.create
+      .mockResolvedValueOnce({ id: 21 })
+      .mockResolvedValueOnce({ id: 22 })
+      .mockResolvedValueOnce({ id: 23 });
+    const { recorder } = build(prisma);
+    await recorder.capture(snapshot({ to: 'a@x.co, B <b@x.co>, c@x.co' }), SENT);
+    const calls = prisma.crm_messages.create.mock.calls.map((c) => c[0].data);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toMatchObject({ provider_message_id: 'ses-1', provider_message_id_alt: '<rfc-1@vendix.online>' });
+    expect(calls[1]).toMatchObject({ provider_message_id: null, provider_message_id_alt: 'ses-1' });
+    expect(calls[2]).toMatchObject({ provider_message_id: null, provider_message_id_alt: 'ses-1' });
+    expect(prisma.crm_conversations.upsert.mock.calls[1][0].create.contact_address).toBe('b@x.co');
+  });
+
+  it('an excluded first recipient (staff) does not take the SES id: the first recorded row does (r5 H4)', async () => {
     const prisma = prismaMock();
     prisma.crm_messages.create.mockResolvedValueOnce({ id: 21 }).mockResolvedValueOnce({ id: 22 });
     const { recorder } = build(prisma);
-    await recorder.capture(snapshot({ to: 'a@x.co, B <b@x.co>' }), SENT);
+    const exclude_recipient = jest.fn(async (address: string) => address === 'staff@x.co');
+    await recorder.capture(
+      snapshot({ to: 'staff@x.co, a@x.co, b@x.co', context: { ...snapshot().context, exclude_recipient } }),
+      SENT,
+    );
     const calls = prisma.crm_messages.create.mock.calls.map((c) => c[0].data);
     expect(calls).toHaveLength(2);
-    expect(calls[0].provider_message_id).toBe('ses-1');
-    expect(calls[1].provider_message_id).toBeNull();
-    expect(prisma.crm_conversations.upsert.mock.calls[1][0].create.contact_address).toBe('b@x.co');
+    expect(calls[0]).toMatchObject({ provider_message_id: 'ses-1' });
+    expect(calls[1]).toMatchObject({ provider_message_id: null, provider_message_id_alt: 'ses-1' });
   });
 
   describe('CRM messages (direct and campaigns) are linked, never duplicated', () => {

@@ -52,6 +52,7 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
     await expect(service.apply(event({ rfc_message_id: null }))).resolves.toEqual(['applied']);
     expect(prisma.crm_messages.findMany.mock.calls[0][0].where.OR).toEqual([
       { provider_message_id: { in: ['ses-1'] } },
+      { provider_message_id_alt: { in: ['ses-1'] } },
     ]);
   });
 
@@ -68,7 +69,7 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
           direction: 'outbound',
           OR: [
             { provider_message_id: { in: ['ses-1', '<rfc-1@vendix.online>', 'rfc-1@vendix.online'] } },
-            { provider_message_id_alt: { in: ['<rfc-1@vendix.online>', 'rfc-1@vendix.online'] } },
+            { provider_message_id_alt: { in: ['ses-1', '<rfc-1@vendix.online>', 'rfc-1@vendix.online'] } },
           ],
         },
       }),
@@ -87,7 +88,18 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
       },
     });
     expect(tx.crm_messages.updateMany).toHaveBeenCalledWith({
-      where: { id: 21, status: { in: ['queued', 'sending', 'sent'] } },
+      where: {
+        id: 21,
+        OR: [
+          { status: { in: ['queued', 'sending', 'sent'] } },
+          {
+            status: 'bounced',
+            status_reason_code: {
+              in: ['bounce_mailbox_full', 'bounce_too_large', 'bounce_content_rejected', 'bounce_temporary'],
+            },
+          },
+        ],
+      },
       data: {
         status: 'bounced',
         bounced_at: AT,
@@ -147,6 +159,15 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
     ).resolves.toEqual(['unchanged']);
     expect(tx.crm_message_events.create).toHaveBeenCalledTimes(1);
     expect(events.publish).not.toHaveBeenCalled();
+  });
+
+  it('r5 H5 · a soft bounce followed by a hard one takes the hard reason; a soft one never replaces another reason', async () => {
+    const { service, tx } = build();
+    await service.apply(event({ type: 'bounced', reason_code: 'bounce_mailbox_full' }));
+    expect(tx.crm_messages.updateMany.mock.calls[0][0].where).toEqual({
+      id: 21,
+      status: { in: ['queued', 'sending', 'sent'] },
+    });
   });
 
   it('a complaint only adds an event and keeps the status', async () => {
