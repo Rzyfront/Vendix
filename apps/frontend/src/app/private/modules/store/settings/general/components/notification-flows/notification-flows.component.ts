@@ -1,4 +1,15 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, effect, inject, input, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Observable, finalize, map } from 'rxjs';
 
@@ -177,6 +188,7 @@ export class NotificationFlowsComponent implements OnInit {
   readonly loadError = signal<string | null>(null);
   readonly criteria = signal<FlowCriteria>({});
   readonly showInactiveModules = signal(false);
+  private readonly finderBar = viewChild(NotificationFlowFinderBarComponent);
   private readonly openGroups = signal<ReadonlySet<string>>(new Set());
   /** Groups folded while searching, for the search they were folded in. */
   private readonly foldedInSearch = signal<{ criteria: FlowCriteria; keys: ReadonlySet<string> }>({
@@ -398,6 +410,13 @@ export class NotificationFlowsComponent implements OnInit {
   retryChoices(): void {
     if (!this.failedChoices().size) return;
     this.loadChoices(new Set(this.failedChoices()));
+  }
+
+  /** «Limpiar filtros» of the empty result: same path as the bar's «Limpiar», so the search box is emptied too. */
+  clearCriteria(): void {
+    const bar = this.finderBar();
+    if (bar) bar.clear();
+    else this.criteria.set({});
   }
 
   // ── Groups and rows ──

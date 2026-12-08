@@ -44,7 +44,7 @@
         title="Sin resultados"
         description="Ningún aviso coincide con la búsqueda o los filtros."
         [showActionButton]="false"
-        (clearFilters)="criteria.set({})"
+        (clearFilters)="clearCriteria()"
       />
     } @else {
       <app-empty-state

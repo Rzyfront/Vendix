@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, model, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, model, output, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import {
@@ -122,6 +122,9 @@ export class NotificationFlowFinderBarComponent {
 
   readonly active = computed(() => hasFlowCriteria(this.criteria()));
 
+  /** The search box keeps its own last emitted text (`distinctUntilChanged`); see `clear()`. */
+  private readonly searchBox = viewChild(InputsearchComponent);
+
   readonly filterValues = computed<FilterValues>(() => {
     const c = this.criteria();
     return {
@@ -192,7 +195,14 @@ export class NotificationFlowFinderBarComponent {
     this.criteria.update((c) => ({ ...c, attention: !c.attention }));
   }
 
+  /**
+   * Clears the text and every filter. The box is emptied through `setValue`,
+   * which goes through its search stream: writing '' via `[ngModel]` alone
+   * leaves the previous text as the last emitted value, so typing the same
+   * search again would be swallowed by `distinctUntilChanged` and not filter.
+   */
   clear(): void {
+    this.searchBox()?.setValue('');
     this.criteria.set({});
   }
 }
