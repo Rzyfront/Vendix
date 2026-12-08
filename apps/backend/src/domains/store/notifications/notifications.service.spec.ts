@@ -567,6 +567,38 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     expect(result).toBe(bell);
   });
 
+  // QUI-1196 r1 H2: sin fila de campana, la clave estable del emisor es lo que
+  // impide que un job vuelva a mandar el mismo correo en cada corrida.
+  it('campana apagada y clave estable del emisor: el correo se encola con esa clave', async () => {
+    const { service, create, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'membership_expiring', in_app: false, email_enabled: true }],
+    });
+    const data = { membership_id: 5, period_end: '2026-12-10T00:00:00.000Z' };
+    await service.createAndBroadcast(STORE_ID, 'membership_expiring', 'T', 'B', data, {
+      dedupe_key: 'membership_expiring:5:2026-12-10T00:00:00.000Z',
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(queueBroadcastEmail).toHaveBeenCalledWith({
+      store_id: STORE_ID,
+      type: 'membership_expiring',
+      title: 'T',
+      body: 'B',
+      data,
+      flow_key: 'membership_expiring',
+      notification: null,
+      dedupe_key: 'membership_expiring:5:2026-12-10T00:00:00.000Z',
+    });
+  });
+
+  it('destinatarios elegidos y clave estable del emisor: el despachador la recibe', async () => {
+    const { service, notify, userIdsByRoles } = buildService({
+      rows: [{ flow_key: 'new_order', in_app: false, email_enabled: true, recipients: { role_ids: [], user_ids: [9] } }],
+    });
+    userIdsByRoles.mockResolvedValue([]);
+    await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', { order_id: 1 }, { dedupe_key: 'k:1' });
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [9], dedupe_key: 'k:1' }));
+  });
+
   it('nunca lanza: si falla la fila devuelve null', async () => {
     const { service, create } = buildService();
     create.mockRejectedValue(new Error('db down'));

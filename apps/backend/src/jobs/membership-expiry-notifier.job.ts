@@ -151,6 +151,9 @@ export class MembershipExpiryNotifierJob {
             plan_id: m.plan_id,
             period_end: periodEndIso,
           } as Prisma.InputJsonValue,
+          // With the bell off there is no row to find above: the stable key
+          // keeps the e-mail to one per person and period (QUI-1196 r1 H2).
+          { dedupe_key: `membership_expiring:${m.id}:${periodEndIso}` },
         );
         if (result) notified++;
       } catch (perRowErr: any) {

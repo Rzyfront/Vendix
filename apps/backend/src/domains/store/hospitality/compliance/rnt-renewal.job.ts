@@ -84,6 +84,9 @@ export class LodgingRntRenewalJob {
       notice.title,
       notice.body,
       notice.data,
+      // With the bell off there is no row to find above: the stable key keeps
+      // the e-mail to one per person and year (QUI-1196 r1 H2).
+      { dedupe_key: `${RNT_RENEWAL_NOTIFICATION_TYPE}:${local.year}` },
     );
     return created ? 1 : 0;
   }

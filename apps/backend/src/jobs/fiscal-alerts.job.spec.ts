@@ -31,6 +31,8 @@ function makeJob(overrides: {
   stores?: any[];
   /** Recent store rows returned for the cadence look-back. */
   recentStore?: (where: any) => any[];
+  /** E-mails queued without a bell row (bell off, e-mail on). */
+  recentEmails?: (where: any) => any[];
   existingPlatform?: (where: any) => boolean;
 }) {
   const prisma = {
@@ -46,6 +48,9 @@ function makeJob(overrides: {
     },
     stores: {
       findMany: jest.fn(async () => overrides.stores ?? []),
+    },
+    notification_deliveries: {
+      findMany: jest.fn(async ({ where }: any) => overrides.recentEmails?.(where) ?? []),
     },
     notifications: {
       findMany: jest.fn(async ({ where }: any) => overrides.recentStore?.(where) ?? []),
@@ -309,6 +314,40 @@ describe('FiscalAlertsJob.runOnce', () => {
       scope: 'store',
       store_id: 10,
       type: 'certificate_expiry_fiscal',
+      created_at: { gte: new Date('2026-12-07T05:00:00.000Z') },
+    });
+  });
+
+  // QUI-1196 r1 H2: con la campana apagada y el correo encendido no hay fila
+  // de campana; el correo ya encolado hoy para el mismo hecho cuenta como aviso.
+  it('bell off, e-mail on: an e-mail queued today for the same fact means nothing is written', async () => {
+    const { job, prisma, notifications } = makeJob({
+      certConfigs: [cert()],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+      recentEmails: () => [
+        {
+          created_at: new Date('2026-12-07T13:10:00Z'),
+          payload: {
+            title: 'Certificado DIAN vence en 5 días',
+            body: 'x',
+            url: null,
+            flow_key: 'certificate_expiry_fiscal',
+            data: { items: [{ ref: 'dian_configuration:1', stage: 'tier_7' }] },
+          },
+        },
+      ],
+    });
+
+    const result = await job.runOnce(NOW);
+
+    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    expect(result.store_skipped_duplicates).toBe(1);
+    const emailWhere = (prisma.notification_deliveries.findMany.mock.calls[0] as any)[0].where;
+    expect(emailWhere).toEqual({
+      store_id: 10,
+      type: 'certificate_expiry_fiscal',
+      channel: 'email',
+      notification_id: null,
       created_at: { gte: new Date('2026-12-07T05:00:00.000Z') },
     });
   });

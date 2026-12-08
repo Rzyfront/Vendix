@@ -55,6 +55,10 @@ export class NotificationsService {
    * whole store. When the store turned the flow email on, the dispatcher
    * queues it for the recipients (S6.4). Without configuration the notice
    * goes out exactly as before.
+   *
+   * `options.dedupe_key`: stable key of a notice that must not repeat (a job
+   * that dedupes by the bell row). With the bell off there is no row, so the
+   * key keeps the e-mail to one per person across runs (QUI-1196 r1 H2).
    */
   async createAndBroadcast(
     store_id: number,
@@ -62,6 +66,7 @@ export class NotificationsService {
     title: string,
     body: string,
     data?: any,
+    options: { dedupe_key?: string } = {},
   ) {
     try {
       const flow = await this.flow_policy.resolveEmission(store_id, String(type), data);
@@ -79,6 +84,7 @@ export class NotificationsService {
           body,
           data,
           flow.recipients,
+          options.dedupe_key,
         );
       }
 
@@ -94,6 +100,7 @@ export class NotificationsService {
           data,
           flow_key: flow.flow_key,
           notification,
+          ...(options.dedupe_key ? { dedupe_key: options.dedupe_key } : {}),
         });
       }
       return notification;
@@ -158,6 +165,7 @@ export class NotificationsService {
     body: string,
     data: any,
     chosen: { role_ids: number[]; user_ids: number[] },
+    dedupe_key?: string,
   ) {
     const by_role = await this.recipients.userIdsByRoles(store_id, chosen.role_ids);
     const results = await this.dispatcher.notify({
@@ -167,6 +175,7 @@ export class NotificationsService {
       title,
       body,
       data,
+      ...(dedupe_key ? { dedupe_key } : {}),
     });
     return results.find((r) => r.notification)?.notification ?? null;
   }

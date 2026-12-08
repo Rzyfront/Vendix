@@ -106,6 +106,7 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
       'Membresía por vencer',
       `La membresía #1 vence el ${inDays(2).toISOString().slice(0, 10)}.`,
       { membership_id: 1, customer_id: 3, plan_id: 4, period_end: inDays(2).toISOString() },
+      { dedupe_key: `membership_expiring:1:${inDays(2).toISOString()}` },
     );
   });
 
@@ -196,5 +197,24 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
     await job.runExpiringPass();
     expect(settingsFindMany).toHaveBeenCalledTimes(1);
     expect(settingsFindMany.mock.calls[0][0].where.store_id.in.sort()).toEqual([7, 8]);
+  });
+
+  // QUI-1196 r1 H2: con la campana apagada y el correo encendido no queda fila
+  // de campana que el job encuentre; la clave estable que envía hace que la
+  // cola no repita el correo en la corrida siguiente.
+  it('dos corridas con la campana apagada envían la misma clave estable por membresía y periodo', async () => {
+    const { job, createAndBroadcast } = build({
+      memberships: [{ id: 5, store_id: 7, period_end: inDays(2) }],
+    });
+    createAndBroadcast.mockResolvedValue(null as never);
+
+    await job.runExpiringPass();
+    await job.runExpiringPass();
+
+    const key = `membership_expiring:5:${inDays(2).toISOString()}`;
+    expect(createAndBroadcast).toHaveBeenCalledTimes(2);
+    for (const call of createAndBroadcast.mock.calls as unknown[][]) {
+      expect(call[5]).toEqual({ dedupe_key: key });
+    }
   });
 });

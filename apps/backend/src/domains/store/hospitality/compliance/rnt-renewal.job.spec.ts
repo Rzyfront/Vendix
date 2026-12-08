@@ -41,7 +41,23 @@ describe('LodgingRntRenewalJob (H4.3)', () => {
       'Renueva el RNT del hotel',
       'Renueva el Registro Nacional de Turismo (RNT) 12345 antes del 31 de marzo de 2027. Si ya lo hiciste, ignora este aviso.',
       { kind: 'rnt_renewal', year: 2027, rnt_number: '12345', route: '/admin/settings/general/hoteleria' },
+      { dedupe_key: 'lodging_rnt_renewal:2027' },
     );
+  });
+
+  // QUI-1196 r1 H2: con la campana apagada no queda fila para la búsqueda
+  // anual; la clave estable del año evita un correo nuevo cada día de marzo.
+  it('cada corrida de marzo usa la misma clave del año para el correo', async () => {
+    const { job, notifications } = build();
+    notifications.createAndBroadcast.mockResolvedValue(null as never);
+    await job.run(MARCH);
+    await job.run(new Date('2027-03-02T13:00:00Z'));
+    const calls = notifications.createAndBroadcast.mock.calls as unknown[][];
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c[5])).toEqual([
+      { dedupe_key: 'lodging_rnt_renewal:2027' },
+      { dedupe_key: 'lodging_rnt_renewal:2027' },
+    ]);
   });
 
   it('una sola vez por año: si ya avisó este año no repite', async () => {
@@ -84,6 +100,13 @@ describe('LodgingRntRenewalJob (H4.3)', () => {
       .mockRejectedValueOnce(new Error('db down'))
       .mockResolvedValueOnce({ settings: { hospitality: { rnt_number: '12345' } } });
     await expect(job.run(MARCH)).resolves.toBe(1);
-    expect(notifications.createAndBroadcast).toHaveBeenCalledWith(11, 'lodging_rnt_renewal', expect.any(String), expect.any(String), expect.any(Object));
+    expect(notifications.createAndBroadcast).toHaveBeenCalledWith(
+      11,
+      'lodging_rnt_renewal',
+      expect.any(String),
+      expect.any(String),
+      expect.any(Object),
+      { dedupe_key: 'lodging_rnt_renewal:2027' },
+    );
   });
 });

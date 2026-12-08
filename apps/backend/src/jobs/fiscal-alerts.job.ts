@@ -384,6 +384,42 @@ export class FiscalAlertsJob {
     private readonly platformNotifications: PlatformNotificationsService,
   ) {}
 
+  /**
+   * What the store was already told since `since`: its bell rows and, when the
+   * store turned the bell off and the e-mail on, the e-mails queued without a
+   * bell row (they keep the notice data). Without the second source the same
+   * fact would go out by e-mail on every run (QUI-1196 r1 H2).
+   */
+  private async recentStoreAlerts(
+    store_id: number,
+    type: FiscalAlertType,
+    since: Date,
+  ): Promise<Array<{ created_at: Date | null; data: unknown }>> {
+    const [bell, emails] = await Promise.all([
+      this.prisma.notifications.findMany({
+        where: { scope: 'store', store_id, type, created_at: { gte: since } },
+        select: { created_at: true, data: true },
+      }),
+      this.prisma.notification_deliveries.findMany({
+        where: {
+          store_id,
+          type,
+          channel: 'email',
+          notification_id: null,
+          created_at: { gte: since },
+        },
+        select: { created_at: true, payload: true },
+      }),
+    ]);
+    return [
+      ...bell,
+      ...emails.map((row) => ({
+        created_at: row.created_at,
+        data: (row.payload as { data?: unknown } | null)?.data ?? null,
+      })),
+    ];
+  }
+
   @Cron('0 8 * * *', { timeZone: 'America/Bogota' })
   async handleFiscalAlerts(): Promise<void> {
     if (this.isRunning) {
@@ -438,15 +474,11 @@ export class FiscalAlertsJob {
     for (const { store_id, type, items: group } of byStoreType.values()) {
       try {
         const max_repeat = Math.max(...group.map((i) => i.repeat_days));
-        const recent = await this.prisma.notifications.findMany({
-          where: {
-            scope: 'store',
-            store_id,
-            type,
-            created_at: { gte: reminderWindowStart(day_start, max_repeat) },
-          },
-          select: { created_at: true, data: true },
-        });
+        const recent = await this.recentStoreAlerts(
+          store_id,
+          type,
+          reminderWindowStart(day_start, max_repeat),
+        );
         const fresh = group.filter((item) => !alreadyNotified(item, recent, day_start));
         if (fresh.length === 0) {
           result.store_skipped_duplicates++;

@@ -68,6 +68,12 @@ export interface NotificationDeliveryPayload {
    * su plantilla. `null` en filas encoladas antes del módulo de flujos.
    */
   flow_key: string | null;
+  /**
+   * Datos del aviso, solo en filas sin campana (flujo con la campana apagada y
+   * el correo encendido): sin fila en `notifications`, los jobs que no repiten
+   * un aviso miran aquí qué ya salió (QUI-1196 r1 H2).
+   */
+  data?: Record<string, unknown> | null;
 }
 
 /** Correo de un aviso difundido a toda la tienda (sin destinatarios elegidos). */
@@ -80,6 +86,13 @@ export interface QueueBroadcastEmailInput {
   flow_key: string | null;
   /** Fila de la campana, si el flujo la tiene encendida. */
   notification: notifications | null;
+  /**
+   * Clave estable del emisor para un aviso que no debe repetirse (membresía y
+   * fin de periodo, año del RNT…). Con ella el correo sale una sola vez por
+   * persona aunque el job vuelva a correr con la campana apagada. Sin ella,
+   * la fila de la campana o una clave única por llamada.
+   */
+  dedupe_key?: string | null;
   /**
    * Personas que el emisor ya eligió (administradores de una PQR). Sin la
    * lista, todo el personal activo de la tienda. Igual se descarta a quien no
@@ -233,9 +246,10 @@ export class NotificationDispatcher {
       if (targets.length === 0) return 0;
       if (!(await this.storeEmailEnabled(input.store_id, true))) return 0;
 
-      const dedupe_key = input.notification
-        ? `notification:${input.notification.id}`
-        : `notice:${randomUUID()}`;
+      const dedupe_key = (
+        input.dedupe_key ||
+        (input.notification ? `notification:${input.notification.id}` : `notice:${randomUUID()}`)
+      ).slice(0, 191);
       const { count } = await this.global_prisma.notification_deliveries.createMany({
         data: targets.map((recipient) => ({
           store_id: input.store_id,
@@ -244,7 +258,11 @@ export class NotificationDispatcher {
           channel: 'email' as const,
           type: type as notification_type_enum,
           dedupe_key,
-          payload: deliveryPayload(input, input.flow_key) as unknown as Prisma.InputJsonValue,
+          payload: deliveryPayload(
+            input,
+            input.flow_key,
+            !input.notification,
+          ) as unknown as Prisma.InputJsonValue,
         })),
         skipDuplicates: true,
       });
@@ -363,7 +381,7 @@ export class NotificationDispatcher {
     if (!recipient.email) return 'no_email';
     if (channels.storeEmail === false) return 'store_disabled';
 
-    const payload = deliveryPayload(input, flow_key);
+    const payload = deliveryPayload(input, flow_key, !notification);
     try {
       const { count } = await this.global_prisma.notification_deliveries.createMany({
         data: [
@@ -392,11 +410,20 @@ export class NotificationDispatcher {
   }
 }
 
+/** `without_bell`: the row is the only trace of the notice, so it keeps its data. */
 function deliveryPayload(
   input: { title: string; body: string; data?: Record<string, unknown> | null },
   flow_key: string | null,
+  without_bell: boolean,
 ): NotificationDeliveryPayload {
-  return { title: input.title, body: input.body, url: extractUrl(input.data), flow_key };
+  const payload: NotificationDeliveryPayload = {
+    title: input.title,
+    body: input.body,
+    url: extractUrl(input.data),
+    flow_key,
+  };
+  if (without_bell && input.data) payload.data = input.data;
+  return payload;
 }
 
 /** Ruta del aviso: `data.url` (CRM, bitácora, Flujos) o `data.route` (reparto). */

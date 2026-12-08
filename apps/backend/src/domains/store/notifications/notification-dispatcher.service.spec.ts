@@ -449,6 +449,56 @@ describe('NotificationDispatcher.queueBroadcastEmail', () => {
     expect(rows[1].dedupe_key).toBe(rows[0].dedupe_key);
   });
 
+  // QUI-1196 r1 H2: con la campana apagada no queda fila que el job pueda
+  // buscar; la clave estable del emisor y la unicidad de la cola hacen que la
+  // segunda corrida no mande otro correo.
+  it('campana apagada con clave estable: dos corridas seguidas, un solo correo por persona', async () => {
+    const { dispatcher, deliveriesCreateMany } = build({ recipients: [staff(1), staff(2)] });
+    const queued = new Set<string>();
+    deliveriesCreateMany.mockImplementation(
+      async ({ data }: { data: Array<{ store_id: number; user_id: number; channel: string; dedupe_key: string }> }) => {
+        let count = 0;
+        for (const row of data) {
+          const key = `${row.store_id}|${row.user_id}|${row.channel}|${row.dedupe_key}`;
+          if (!queued.has(key)) {
+            queued.add(key);
+            count++;
+          }
+        }
+        return { count };
+      },
+    );
+    const run = () =>
+      dispatcher.queueBroadcastEmail({
+        ...broadcast,
+        type: 'membership_expiring',
+        flow_key: 'membership_expiring',
+        data: { membership_id: 5, period_end: '2026-12-10T00:00:00.000Z' },
+        notification: null,
+        dedupe_key: 'membership_expiring:5:2026-12-10T00:00:00.000Z',
+      });
+
+    expect(await run()).toBe(2);
+    expect(await run()).toBe(0);
+    const rows = deliveriesCreateMany.mock.calls[0][0].data;
+    expect(rows[0].dedupe_key).toBe('membership_expiring:5:2026-12-10T00:00:00.000Z');
+  });
+
+  it('campana apagada: la fila guarda los datos del aviso; con campana no los repite', async () => {
+    const { dispatcher, deliveriesCreateMany } = build({ recipients: [staff(1)] });
+    await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null });
+    expect(deliveriesCreateMany.mock.calls[0][0].data[0].payload).toEqual({
+      title: 'Nueva orden',
+      body: 'Orden #ORD-1 por $ 10.000',
+      url: '/admin/orders/sales',
+      flow_key: 'new_order',
+      data: { url: '/admin/orders/sales' },
+    });
+
+    await dispatcher.queueBroadcastEmail({ ...broadcast, notification: { id: 56 } as any });
+    expect(deliveriesCreateMany.mock.calls[1][0].data[0].payload).not.toHaveProperty('data');
+  });
+
   it('maestro de correo de la tienda apagado: no encola nada', async () => {
     const { dispatcher, deliveriesCreateMany } = build({ storeEmail: false });
     expect(await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null })).toBe(0);
