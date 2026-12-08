@@ -27,7 +27,14 @@ function build(
         .mockResolvedValue('channel' in overrides ? overrides.channel : { id: 3 }),
     },
     workflow_definitions: { findFirst: jest.fn().mockResolvedValue({ name: 'Alta de clientes' }) },
-    users: { findMany: jest.fn().mockResolvedValue('staff' in overrides ? overrides.staff : []) },
+    // Staff lookup of the recorder's `exclude_recipient` (r2 H3): exact, lower-cased address.
+    users: {
+      count: jest.fn(async ({ where }: { where: { email: string } }) =>
+        (('staff' in overrides ? overrides.staff : []) as Array<{ email: string }>).filter(
+          (row) => row.email === where.email,
+        ).length,
+      ),
+    },
   };
   const prisma = {
     withoutScope: () => base,
@@ -94,19 +101,34 @@ describe('WorkflowConnectorsActions', () => {
     const run = (k: ReturnType<typeof build>, map: Record<string, unknown>) =>
       k.actions.handlers['vendix.email.send_template']!(ctx(map));
 
-    it('dispatches customer copies with the «Flujo» inbox context and staff copies unrecorded (QUI-1198)', async () => {
+    it('dispatches every copy with the «Flujo» inbox context, the customer resolved by address (QUI-1198, r2 H2)', async () => {
       const k = build({ staff: [{ email: 'equipo@tienda.co' }] });
-      await run(k, { node_key: 'n_ab12', to: 'cliente@b.co, equipo@tienda.co', customer_id: '4' });
-      const [customerCall, staffCall] = k.templates.dispatch.mock.calls.map(([request]) => request);
-      expect(customerCall.outbound_log).toEqual({
-        store_id: STORE_ID,
-        origin: 'flow',
-        origin_key: 'workflow_email',
-        origin_name: 'Alta de clientes',
-        business_ref: { type: 'workflow_instance', id: 70 },
-        customer_id: 4,
-      });
-      expect(staffCall.outbound_log).toBe(false);
+      await run(k, { node_key: 'n_ab12', to: 'cliente@b.co, contador@b.co, equipo@tienda.co', customer_id: '4' });
+      const calls = k.templates.dispatch.mock.calls.map(([request]) => request);
+      expect(calls).toHaveLength(3);
+      for (const call of calls) {
+        expect(call.outbound_log).toEqual({
+          origin: 'flow',
+          origin_key: 'workflow_email',
+          origin_name: 'Solicitud 70',
+          business_ref: { type: 'workflow_instance', id: 70 },
+          // The node's customer never owns the accountant's copy: the recorder
+          // links each copy to the customer of its own address.
+          customer_id: null,
+          resolve_origin_name: expect.any(Function),
+          exclude_recipient: expect.any(Function),
+        });
+        // The template still renders with the node's customer data.
+        expect(call.context.customer_id).toBe(4);
+      }
+      // Nothing of the inbox is read before the send (r2 H3).
+      expect(k.base.users.count).not.toHaveBeenCalled();
+      expect(k.base.workflow_definitions.findFirst).not.toHaveBeenCalled();
+      // The recorder's deferred checks: staff copy excluded, the flow name read.
+      const log = calls[0].outbound_log;
+      await expect(log.exclude_recipient('equipo@tienda.co')).resolves.toBe(true);
+      await expect(log.exclude_recipient('Contador@B.co')).resolves.toBe(false);
+      await expect(log.resolve_origin_name()).resolves.toBe('Alta de clientes');
     });
 
     it('resolves the workflow_node assignment of the node and dispatches its template', async () => {
@@ -196,44 +218,46 @@ describe('WorkflowConnectorsActions', () => {
       store_id: STORE_ID,
       origin: 'flow',
       origin_key: 'workflow_email',
-      origin_name: 'Alta de clientes',
+      origin_name: 'Solicitud 70',
       business_ref: { type: 'workflow_instance', id: 70 },
+      customer_id: null,
+      resolve_origin_name: expect.any(Function),
+      exclude_recipient: expect.any(Function),
     };
 
-    it('records customer copies in the inbox as «Flujo» and leaves the store staff out (QUI-1198)', async () => {
-      const k = build({ staff: [{ email: 'Equipo@Tienda.co' }] });
-      await run(k, { to: 'cliente@b.co, equipo@tienda.co', subject: 's', body: 'b' });
-      expect(k.base.users.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ organization_id: ORG_ID, state: 'active' }),
-        }),
-      );
+    it('sends every copy with the «Flujo» context; the store staff is left out by the recorder after the send (QUI-1198, r2 H3)', async () => {
+      const k = build({ staff: [{ email: 'equipo@tienda.co' }] });
+      await run(k, { to: 'cliente@b.co, Equipo@Tienda.co', subject: 's', body: 'b' });
+      // Nothing of the inbox is read before the send.
+      expect(k.base.users.count).not.toHaveBeenCalled();
+      expect(k.base.workflow_definitions.findFirst).not.toHaveBeenCalled();
       const [customerCall, staffCall] = k.email.sendEmail.mock.calls;
       expect(customerCall[0]).toBe('cliente@b.co');
       expect(customerCall[5]).toEqual({ outbound_log: FLOW_LOG });
-      expect(staffCall[0]).toBe('equipo@tienda.co');
-      expect(staffCall[5]).toEqual({ outbound_log: null });
-      // The send itself is the same as before: same address, subject, html and text.
+      expect(staffCall[5]).toEqual({ outbound_log: FLOW_LOG });
+      // The send itself is the same as before: same subject, html and text.
       expect(staffCall.slice(1, 4)).toEqual(customerCall.slice(1, 4));
+      const log = customerCall[5].outbound_log;
+      await expect(log.exclude_recipient('equipo@tienda.co')).resolves.toBe(true);
+      await expect(log.exclude_recipient('cliente@b.co')).resolves.toBe(false);
+      expect(k.base.users.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({ organization_id: ORG_ID, state: 'active', email: 'cliente@b.co' }),
+      });
     });
 
-    it('still sends, unrecorded, when the staff lookup fails (QUI-1198)', async () => {
+    it('a failed staff lookup or flow name read never touches the send; the recorder handles them (QUI-1198)', async () => {
       const k = build();
-      k.base.users.findMany.mockRejectedValue(new Error('db down'));
+      k.base.users.count.mockRejectedValue(new Error('db down'));
+      k.base.workflow_definitions.findFirst.mockRejectedValue(new Error('db down'));
       await expect(run(k, { to: 'cliente@b.co', subject: 's', body: 'b' })).resolves.toEqual({
         record_id: null,
       });
       expect(k.email.sendEmail).toHaveBeenCalledTimes(1);
-      expect(k.email.sendEmail.mock.calls[0][5]).toEqual({ outbound_log: null });
-    });
-
-    it('falls back to the instance title when the flow name cannot be read (QUI-1198)', async () => {
-      const k = build();
-      k.base.workflow_definitions.findFirst.mockRejectedValue(new Error('db down'));
-      await run(k, { to: 'cliente@b.co', subject: 's', body: 'b' });
-      expect(k.email.sendEmail.mock.calls[0][5]).toEqual({
-        outbound_log: { ...FLOW_LOG, origin_name: 'Solicitud 70' },
-      });
+      const log = k.email.sendEmail.mock.calls[0][5].outbound_log;
+      // The recorder treats a rejected check as internal and keeps the title.
+      await expect(log.exclude_recipient('cliente@b.co')).rejects.toThrow('db down');
+      await expect(log.resolve_origin_name()).rejects.toThrow('db down');
+      expect(log.origin_name).toBe('Solicitud 70');
     });
 
     it.each([

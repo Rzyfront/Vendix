@@ -106,8 +106,12 @@ export interface OutboundEmailLogContext {
   origin_name?: string;
   template_key?: string;
   email_template_id?: number;
-  /** Known customer; otherwise it is resolved by address among the store customers. */
-  customer_id?: number;
+  /**
+   * Known customer of THIS recipient. Absent or `null`: resolved by address
+   * among the store customers (r2 H2: a send to several addresses, like a
+   * flow, passes `null` so a copy to someone else never lands on the customer).
+   */
+  customer_id?: number | null;
   business_ref?: { type: OutboundEmailBusinessRefType; id: number };
   /** Staff member who triggered it (direct message, manual reminder, resend). */
   sent_by_user_id?: number;
@@ -116,6 +120,16 @@ export interface OutboundEmailLogContext {
   resent_from_message_id?: number;
   /** OTP, PIN, token or credential: the send is recorded, the content is not. */
   protected_content?: boolean;
+  /**
+   * r2 H3: lookups that only matter to the inbox run in the recorder, after
+   * the send and off its path (the send never waits for them).
+   *
+   * `exclude_recipient`: `true` (or a failure) means the address is internal
+   * (e.g. the store's own staff in a flow) and nothing is recorded for it.
+   */
+  exclude_recipient?: (address: string) => Promise<boolean>;
+  /** Current visible name (e.g. the flow's); `origin_name` is the fallback. */
+  resolve_origin_name?: () => Promise<string | null | undefined>;
 }
 
 export interface EmailSendOptions {

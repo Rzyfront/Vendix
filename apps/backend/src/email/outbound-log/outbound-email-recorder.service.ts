@@ -218,10 +218,12 @@ export class OutboundEmailRecorderService {
   }
 
   private async record(
-    snapshot: OutboundEmailSnapshot,
+    original: OutboundEmailSnapshot,
     result: EmailResult,
     deadline: number,
   ): Promise<void> {
+    const snapshot = await this.withResolvedOriginName(original);
+    assertInTime(deadline);
     const { context } = snapshot;
     if (context.crm_message_id) {
       await this.linkCrmMessage(snapshot, result, deadline);
@@ -236,6 +238,8 @@ export class OutboundEmailRecorderService {
         continue;
       }
       try {
+        if (await this.isExcluded(context, address)) continue;
+        assertInTime(deadline);
         // One SES message id covers every recipient of the same send; the
         // unique (provider, provider_message_id) keeps it on the first one.
         await this.recordForAddress(snapshot, result, address, index === 0, deadline);
@@ -364,6 +368,46 @@ export class OutboundEmailRecorderService {
     // A worker retry sends the same message again: store its content once.
     if (!existing.html_s3_key && existing._count.attachments === 0) {
       await this.storeContent(snapshot, existing.id, now, isProtected);
+    }
+  }
+
+  /**
+   * r2 H3: the sender's deferred name lookup (e.g. the flow name), run here,
+   * after the send. A failure keeps `origin_name`.
+   */
+  private async withResolvedOriginName(
+    snapshot: OutboundEmailSnapshot,
+  ): Promise<OutboundEmailSnapshot> {
+    const resolve = snapshot.context.resolve_origin_name;
+    if (!resolve) return snapshot;
+    try {
+      const name = await resolve();
+      return name ? { ...snapshot, context: { ...snapshot.context, origin_name: name } } : snapshot;
+    } catch (error) {
+      this.logger.warn(
+        `Outbound email capture: origin name lookup failed (store ${snapshot.context.store_id}, ${snapshot.context.origin_key}): ${errorMessage(error)}`,
+      );
+      return snapshot;
+    }
+  }
+
+  /**
+   * r2 H3: internal recipients (a flow copy to the store staff) are never
+   * recorded. A failed check counts as internal: better a missing record
+   * than a staff email in the customer inbox.
+   */
+  private async isExcluded(
+    context: OutboundEmailLogContext,
+    address: string,
+  ): Promise<boolean> {
+    if (!context.exclude_recipient) return false;
+    try {
+      return (await context.exclude_recipient(address)) === true;
+    } catch (error) {
+      this.logger.warn(
+        `Outbound email not recorded: recipient check failed (store ${context.store_id}, ${context.origin_key}, ${maskEmail(address)}): ${errorMessage(error)}`,
+      );
+      return true;
     }
   }
 

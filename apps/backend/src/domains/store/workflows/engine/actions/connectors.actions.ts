@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
+import { normalizeEmail } from '../../../../../common/utils/email.util';
 import { EmailService } from '../../../../../email/email.service';
 import type { OutboundEmailLogContext } from '../../../../../email/interfaces/email.interface';
 import { MessagingService } from '../../../../../messaging/messaging.service';
@@ -93,21 +94,21 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
       select: { name: true },
     });
     const html = buildEmailHtml(store?.name ?? 'Vendix', body);
-    const outboundLog = await this.flowOutboundLog(ctx);
-    const staff = await this.staffAddresses(ctx, recipients);
+    // QUI-1198: nothing of the inbox is read before the send (r2 H3); the
+    // recorder leaves out the store's staff afterwards.
+    const outboundLog = this.flowOutboundLog(ctx);
 
     const failed: string[] = [];
     let firstError = 'Unknown email error';
     let sent = 0;
     for (const to of recipients) {
-      // QUI-1198: an email to the store's own staff is internal (not in the inbox).
       const result = await this.email.sendEmail(
         to,
         subject,
         html,
         body,
         undefined,
-        { outbound_log: staff === null || staff.has(to.toLowerCase()) ? null : outboundLog },
+        { outbound_log: outboundLog },
       );
       if (result.success) {
         sent += 1;
@@ -159,8 +160,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     );
     if (!assignment) return { record_id: null };
     const templateId = assignment.template_id;
-    const outboundLog = await this.flowOutboundLog(ctx, customerId);
-    const staff = await this.staffAddresses(ctx, recipients);
+    const { store_id: _storeId, ...outboundLog } = this.flowOutboundLog(ctx);
 
     const failed: string[] = [];
     let firstReason = 'unknown';
@@ -178,8 +178,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
           booking_id: bookingId ?? null,
         },
         source: `workflow:${ctx.instance.id}`,
-        // QUI-1198: a copy to the store's own staff is internal (not in the inbox).
-        outbound_log: staff === null || staff.has(to.toLowerCase()) ? false : outboundLog,
+        outbound_log: outboundLog,
       });
       if (result.sent) {
         sent += 1;
@@ -212,56 +211,44 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
   }
 
   /**
-   * QUI-1198: inbox context of an email the flow sends (origin «Flujo» with
-   * the flow name). Never throws: without the name the email is still recorded.
+   * QUI-1198: inbox context of an email the flow sends (origin «Flujo»). Pure:
+   * the send never waits for the inbox (r2 H3). The recorder, after the send:
+   * - reads the current flow name (`resolve_origin_name`; the instance title
+   *   is the fallback);
+   * - leaves out the copies to the store's staff (`exclude_recipient`, D12;
+   *   a failed lookup records nothing for that copy);
+   * - resolves the customer by each address (`customer_id: null`, r2 H2): the
+   *   node's customer is not the owner of a copy to an accountant or a relative.
    */
-  private async flowOutboundLog(
-    ctx: WorkflowActionContext,
-    customerId?: number | null,
-  ): Promise<OutboundEmailLogContext> {
-    let flowName: string | null = null;
-    try {
-      const definition = await this.prisma.withoutScope().workflow_definitions.findFirst({
-        where: { id: ctx.instance.definition_id, store_id: ctx.instance.store_id },
-        select: { name: true },
-      });
-      flowName = definition?.name ?? null;
-    } catch {
-      flowName = null;
-    }
+  private flowOutboundLog(ctx: WorkflowActionContext): OutboundEmailLogContext {
+    const { store_id: storeId, organization_id: organizationId, definition_id: definitionId } =
+      ctx.instance;
+    const db = this.prisma.withoutScope();
     return {
-      store_id: ctx.instance.store_id,
+      store_id: storeId,
       origin: 'flow',
       origin_key: 'workflow_email',
-      origin_name: flowName ?? ctx.instance.title,
+      origin_name: ctx.instance.title,
       business_ref: { type: 'workflow_instance', id: ctx.instance.id },
-      ...(customerId ? { customer_id: customerId } : {}),
+      customer_id: null,
+      resolve_origin_name: async () =>
+        (
+          await db.workflow_definitions.findFirst({
+            where: { id: definitionId, store_id: storeId },
+            select: { name: true },
+          })
+        )?.name,
+      exclude_recipient: async (address) =>
+        (await db.users.count({
+          where: {
+            organization_id: organizationId,
+            state: 'active',
+            // Stored lower-cased: exact match uses `users_email_idx` (r2 H6).
+            email: normalizeEmail(address),
+            user_roles: { some: { roles: { name: { notIn: NON_STAFF_ROLES } } } },
+          },
+        })) > 0,
     };
-  }
-
-  /**
-   * QUI-1198 (D12): lower-cased recipients that are active staff of the
-   * store's organization; their copy is internal and is not recorded. `null`
-   * when the lookup failed: then nothing is recorded (the email still goes).
-   */
-  private async staffAddresses(
-    ctx: WorkflowActionContext,
-    recipients: string[],
-  ): Promise<Set<string> | null> {
-    try {
-      const rows: Array<{ email: string | null }> = await this.prisma.withoutScope().users.findMany({
-        where: {
-          organization_id: ctx.instance.organization_id,
-          state: 'active',
-          email: { in: recipients, mode: 'insensitive' },
-          user_roles: { some: { roles: { name: { notIn: NON_STAFF_ROLES } } } },
-        },
-        select: { email: true },
-      });
-      return new Set(rows.map((row) => (row.email ?? '').toLowerCase()));
-    } catch {
-      return null;
-    }
   }
 
   private async sendWhatsapp(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {

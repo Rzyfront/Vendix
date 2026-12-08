@@ -130,6 +130,67 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     });
   });
 
+  it('customer_id null (a flow with several recipients): each copy resolves its own customer by address (r2 H2)', async () => {
+    const prisma = prismaMock();
+    prisma.users.findFirst.mockImplementation(async ({ where }: any) =>
+      where.email === 'cliente@x.co' ? { id: 4 } : null,
+    );
+    const { recorder } = build(prisma);
+    await recorder.capture(
+      snapshot({
+        to: 'cliente@x.co, contador@x.co',
+        context: { store_id: 7, origin: 'flow', origin_key: 'workflow_email', customer_id: null },
+      }),
+      SENT,
+    );
+    const created = prisma.crm_conversations.upsert.mock.calls.map(([arg]: any) => arg.create);
+    expect(created).toEqual([
+      expect.objectContaining({ contact_address: 'cliente@x.co', customer_id: 4 }),
+      expect.objectContaining({ contact_address: 'contador@x.co', customer_id: null }),
+    ]);
+  });
+
+  it('exclude_recipient runs after the send: an internal address (or a failed check) is not recorded (r2 H3)', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const prisma = prismaMock();
+    const { recorder } = build(prisma);
+    const exclude_recipient = jest.fn(async (address: string) => {
+      if (address === 'roto@x.co') throw new Error('db down');
+      return address === 'equipo@tienda.co';
+    });
+    await recorder.capture(
+      snapshot({
+        to: 'equipo@tienda.co, roto@x.co, cliente@x.co',
+        context: { store_id: 7, origin: 'flow', origin_key: 'workflow_email', exclude_recipient },
+      }),
+      SENT,
+    );
+    expect(exclude_recipient).toHaveBeenCalledTimes(3);
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+    expect(prisma.crm_messages.create.mock.calls[0][0].data.to_address).toBe('equipo@tienda.co, roto@x.co, cliente@x.co');
+    expect(prisma.crm_conversations.upsert.mock.calls[0][0].create.contact_address).toBe('cliente@x.co');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('recipient check failed'));
+    warn.mockRestore();
+  });
+
+  it('resolve_origin_name runs after the send; a failure keeps origin_name (r2 H3)', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const base = { store_id: 7, origin: 'flow' as const, origin_key: 'workflow_email', origin_name: 'Solicitud 70' };
+    const ok = build();
+    await ok.recorder.capture(
+      snapshot({ context: { ...base, resolve_origin_name: async () => 'Alta de clientes' } }),
+      SENT,
+    );
+    expect(ok.prisma.crm_messages.create.mock.calls[0][0].data.origin_name).toBe('Alta de clientes');
+    const failing = build();
+    await failing.recorder.capture(
+      snapshot({ context: { ...base, resolve_origin_name: async () => { throw new Error('db down'); } } }),
+      SENT,
+    );
+    expect(failing.prisma.crm_messages.create.mock.calls[0][0].data.origin_name).toBe('Solicitud 70');
+    warn.mockRestore();
+  });
+
   it('uses the customer from the context without a lookup', async () => {
     const { recorder, prisma } = build();
     await recorder.capture(

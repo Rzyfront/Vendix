@@ -276,6 +276,24 @@ describe('EmailTemplateSender + TemplateTokenResolver (QUI-1131)', () => {
       });
     });
 
+    it('a flow copy (customer_id: null) renders with the customer data but is linked by its own address (r2 H2)', async () => {
+      const { sender, email } = makeSender(named());
+      await sender.send({
+        storeId: STORE_ID,
+        channel: 'email',
+        templateId: 9,
+        recipient: { email: 'contador@correo.co', customer_id: 5 },
+        context: { customer_id: 5 },
+        source: 'workflow:70',
+        outbound_log: { origin: 'flow', origin_key: 'workflow_email', customer_id: null },
+      });
+      expect(email.sendEmail.mock.calls[0][5].outbound_log).toMatchObject({
+        store_id: STORE_ID,
+        origin: 'flow',
+        customer_id: null,
+      });
+    });
+
     it('outbound_log: false sends the same email marked internal (never recorded)', async () => {
       const { sender, email } = makeSender(named());
       const result = await sender.send({
