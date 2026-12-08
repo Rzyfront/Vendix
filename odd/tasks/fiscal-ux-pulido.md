@@ -36,14 +36,14 @@ Historia: Como dueño de una tienda (o de una organización) en el panel web, qu
 
 | ID | Specs | Ruta | Estado | Commit |
 |----|-------|------|--------|--------|
-| T0 | plan | inline | hecho | (este commit) |
-| T1 | S4 | inline | pendiente | |
-| T2 | S5 | inline | pendiente | |
-| T3 | S1 | inline | pendiente | |
-| T4 | S2 | inline | pendiente | |
-| T5 | S3 | inline | pendiente | |
-| T6 | S6 | inline | pendiente | |
-| T7 | verificación final | inline | pendiente | |
+| T0 | plan | inline | hecho | 862086967 |
+| T1 | S4 | inline | hecho | 95d910c71 |
+| T2 | S5 | inline | hecho | eb8a50838 |
+| T3 | S1 | inline | hecho (RED 3 → GREEN) | e95f41d0d |
+| T4 | S2 | inline | hecho (RED → GREEN) | e0ca1adc0 |
+| T5 | S3 | inline | hecho (RED → GREEN) | 8784729a2 |
+| T6 | S6 | inline | hecho | 73c00d092 |
+| T7 | verificación final | inline | hecho | (este commit) |
 
 Ruta inline: cambios pequeños y dependientes en los mismos archivos; ningún trigger de delegación (sopus cargado, sin workers).
 
@@ -51,3 +51,9 @@ Ruta inline: cambios pequeños y dependientes en los mismos archivos; ningún tr
 
 - L1 (2026-12-08, pedido): `/Users/rzy/.openclaw/tmp/encargos/fiscal-pulido/TICKET.md` — «limpiemos esos detalles pequeños, que no quede ningún detalle, que quede todo perfecto».
 - L2: exploración hecha; hallazgos ubicados (arriba).
+- L3 (T3): el par «Referencia geográfica (api-colombia)» se oculta también en modo por secciones (repetía Departamento/Ciudad); va en el mismo commit que el CIIU porque es la misma deduplicación de Ubicación fiscal. Los asistentes de activación conservan ambos campos y el par auxiliar.
+- L4 (T5): la tabla usa `@defer (on viewport)`; el spec renderiza el bloque con `getDeferBlocks()` para verificar las 3 columnas y la celda apilada.
+- L5 (T6): textos ajustados además de lo planeado: «Volver a escanear RUT» (antes «Re-escanear RUT») y «No se pudo cargar la configuración fiscal» (antes «…el checklist…»); icono del error de carga en rojo.
+- L6 (T7, verificación): specs con heavy-lock y tsconfig acotado (stubs de `grapesjs`, ajeno y sin instalar en el node_modules compartido): legal-data-form 26/26, fiscal-identity-panel 13/13, fiscal-dashboard 10/10, fiscal-setup-banner 9/9. `ngc` acotado sobre los 4 componentes + servicio: 0 errores (único aviso NG8011 en `fiscal-module-notice`, ajeno y previo). Sin líneas en blanco dobles ni espacios finales en los archivos de #1792; un solo `viewChild`; sin `title` en las responsabilidades; iconos todos registrados, cero emojis. Playwright MCP no disponible en la sesión (no conecta: falta `npx` en su PATH): sin verificación visual contra el vhost.
+
+Risk: none de los ítems 1-5 (solo UI; el guardado de CIIU envía el mismo valor en `ciiu` y `ciiu_code`, campos que el endpoint ya acepta). Área fiscal: marcar para la revisión del gate.
