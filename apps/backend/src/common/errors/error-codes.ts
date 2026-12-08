@@ -9714,6 +9714,12 @@ export const ErrorCodes = {
     devMessage:
       'El cliente marcó un correo de esta tienda como correo no deseado. No se le puede reenviar.',
   },
+  CRM_EMAIL_RESEND_IN_PROGRESS: {
+    code: 'CRM_EMAIL_RESEND_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage:
+      'Este correo todavía se está enviando. Podrás reenviarlo cuando termine.',
+  },
   CRM_EMAIL_RESEND_RATE_LIMITED: {
     code: 'CRM_EMAIL_RESEND_RATE_LIMITED',
     httpStatus: 429,

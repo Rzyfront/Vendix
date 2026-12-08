@@ -24,6 +24,7 @@ import type { ReportColumn } from '../../../../../common/reports/report-column.t
 import { resolveStoreTimezone } from '../../../../../common/utils/store-timezone.util';
 import {
   CrmEmailOrigin,
+  emailDateWhere,
   emailStatusWhere,
   resolveCreatedRange,
   statusReasonText,
@@ -174,6 +175,7 @@ const EXPORT_COLUMNS: ReportColumn[] = [
 
 export type ResendBlockReason =
   | 'protected'
+  | 'in_progress'
   | 'content_unavailable'
   | 'attachment_unavailable'
   | 'invalid_address'
@@ -475,6 +477,9 @@ export class CrmEmailsService {
     if (blocked === 'protected') {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_CONTENT_PROTECTED);
     }
+    if (blocked === 'in_progress') {
+      throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_IN_PROGRESS);
+    }
     if (blocked) {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_UNAVAILABLE);
     }
@@ -489,16 +494,11 @@ export class CrmEmailsService {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_BOUNCED);
     }
 
-    // Content is read before taking a slot: missing S3 content must not spend
-    // one of the advisor's resends.
-    const [storedHtml, attachments, from] = await Promise.all([
-      this.readHtml(row),
-      this.readAttachments(row),
-      this.sender(viewer.store_id),
-    ]);
-
     // Resends of a resend hang from the first email: one flat chain.
     const originalId = row.resent_from_message_id ?? row.id;
+    // The slot is taken before reading S3 (r5 H8): a double click or an
+    // abusive client cannot download the stored body and attachments over
+    // and over. Missing content gives the slot back.
     const slot = await this.limiter.acquire(
       viewer.store_id,
       viewer.user_id,
@@ -506,6 +506,19 @@ export class CrmEmailsService {
     );
     if (slot !== 'ok') {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_RATE_LIMITED);
+    }
+    let storedHtml: string;
+    let attachments: EmailAttachment[];
+    let from: { name: string; email: string } | undefined;
+    try {
+      [storedHtml, attachments, from] = await Promise.all([
+        this.readHtml(row),
+        this.readAttachments(row),
+        this.sender(viewer.store_id),
+      ]);
+    } catch (error) {
+      await this.limiter.release(viewer.store_id, viewer.user_id, originalId);
+      throw error;
     }
 
     // The campaign pixel carries the token of the original message: a resend
@@ -575,7 +588,7 @@ export class CrmEmailsService {
       viewer.store_id,
       query,
     );
-    if (created) and.push({ created_at: created });
+    if (created) and.push(emailDateWhere(created));
     const q = query.q?.trim();
     if (q) {
       and.push({
@@ -719,6 +732,8 @@ export class CrmEmailsService {
 }
 
 export function resendBlockReason(row: {
+  /** Absent only in callers that predate r5 H7; then it is not checked. */
+  status?: string;
   content_protected: boolean;
   storage_status: string | null;
   html_s3_key: string | null;
@@ -726,6 +741,9 @@ export function resendBlockReason(row: {
   conversation: { contact_address: string };
 }): ResendBlockReason | null {
   if (isProtected(row)) return 'protected';
+  // The original is still in the queue or with the worker: a resend now
+  // would hand the customer two copies of the same email (r5 H7).
+  if (row.status === 'queued' || row.status === 'sending') return 'in_progress';
   if (!hasStoredBody(row)) return 'content_unavailable';
   if (row.attachments.some((attachment) => !attachment.s3_key)) {
     return 'attachment_unavailable';

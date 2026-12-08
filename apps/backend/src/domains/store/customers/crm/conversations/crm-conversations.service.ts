@@ -23,6 +23,7 @@ import { isActiveStoreStaff } from '../shared/crm-access';
 import {
   emailStatusWhere,
   resolveCreatedRange,
+  emailDateWhere,
   statusReasonText,
 } from './crm-email-filters';
 import {
@@ -476,7 +477,7 @@ export class CrmConversationsService {
       ...(query.message_status
         ? { status: emailStatusWhere(query.message_status) }
         : {}),
-      ...(created ? { created_at: created } : {}),
+      ...(created ? emailDateWhere(created) : {}),
     };
   }
 

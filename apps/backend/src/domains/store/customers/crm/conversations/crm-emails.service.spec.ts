@@ -114,10 +114,10 @@ function setup() {
     { ...email(30, 103, STORE_A), channel: 'whatsapp' },
     email(31, 100, STORE_A, { direction: 'inbound', status: 'received' }),
     // List and filters (P7): 40 is 2026-12-01 23:30 in Bogotá, 41 is 2026-12-02 00:00.
-    email(40, 100, STORE_A, { status: 'failed', status_reason_code: 'provider_error', error_message: 'SMTP 554', created_at: new Date('2026-12-02T04:30:00Z') }),
-    email(41, 100, STORE_A, { status: 'sending', created_at: new Date('2026-12-02T05:00:00Z') }),
-    email(42, 100, STORE_A, { status: 'delivered', created_at: new Date('2026-11-30T15:00:00Z') }),
-    email(43, 101, STORE_A, { status: 'read', origin: 'campaign', origin_key: 'crm_campaign', campaign_id: 5, is_automatic: false, created_at: new Date('2026-11-30T16:00:00Z') }),
+    email(40, 100, STORE_A, { status: 'failed', status_reason_code: 'provider_error', error_message: 'SMTP 554', created_at: new Date('2026-12-02T04:30:00Z'), sent_at: null }),
+    email(41, 100, STORE_A, { status: 'sending', created_at: new Date('2026-12-02T05:00:00Z'), sent_at: null }),
+    email(42, 100, STORE_A, { status: 'delivered', created_at: new Date('2026-11-30T15:00:00Z'), sent_at: new Date('2026-11-30T15:00:00Z') }),
+    email(43, 101, STORE_A, { status: 'read', origin: 'campaign', origin_key: 'crm_campaign', campaign_id: 5, is_automatic: false, created_at: new Date('2026-11-30T16:00:00Z'), sent_at: new Date('2026-11-30T16:00:00Z') }),
   ];
   const attachments: Row[] = [
     attachment(11, 1, STORE_A),
@@ -181,6 +181,8 @@ function setup() {
       if ('contains' in condition) {
         return String(value ?? '').toLowerCase().includes(String(condition.contains).toLowerCase());
       }
+      // SQL: a NULL column never falls inside a range.
+      if (value == null) return false;
       return (
         (condition.gt === undefined || (value != null && value > condition.gt)) &&
         (condition.gte === undefined || value >= condition.gte) &&
@@ -400,6 +402,29 @@ describe('CrmEmailsService', () => {
       expect(await ids(service, { date_to: '2026-12-01' })).not.toContain(41);
       expect(await ids(service, { date_to: '2026-12-01' })).toContain(40);
       expect(await ids(service, { date_from: '2026-11-30', date_to: '2026-11-30' })).toEqual([43, 42]);
+    });
+
+    it('r5 H11 · el rango de fechas usa la fecha que se muestra: envío, o creación si aún no salió', async () => {
+      const { service, messages } = setup();
+      as('ownerA');
+      // Queued on the 1st (Bogotá) but sent on the 3rd: it is listed on the 3rd.
+      messages.push(email(44, 100, STORE_A, { created_at: new Date('2026-12-01T20:00:00Z'), sent_at: new Date('2026-12-03T15:00:00Z') }));
+      expect(await ids(service, { date_from: '2026-12-03', date_to: '2026-12-03' })).toEqual([44]);
+      expect(await ids(service, { date_from: '2026-12-01', date_to: '2026-12-01' })).not.toContain(44);
+      // Not sent yet: its creation day counts.
+      expect(await ids(service, { date_from: '2026-12-02', date_to: '2026-12-02' })).toEqual([41]);
+    });
+
+    it('r5 H3 · cada tarjeta lista las mismas filas que cuenta: enviados incluye entregados y abiertos', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const stats = await service.stats({});
+      expect(await ids(service, { status: 'sent' })).toHaveLength(stats.sent);
+      expect(await ids(service, { status: 'delivered' })).toHaveLength(stats.delivered);
+      expect(await ids(service, { status: 'read' })).toHaveLength(stats.opened);
+      expect(await ids(service, { status: 'failed_or_bounced' })).toHaveLength(stats.failed_or_bounced);
+      expect(await ids(service, { status: 'queued' })).toHaveLength(stats.queued);
+      expect(await ids(service, { status: 'delivered' })).toEqual([43, 42]);
     });
 
     it('rango invertido o día inexistente: CRM_EMAIL_INVALID_DATE_RANGE sin consultar', async () => {
@@ -901,7 +926,7 @@ describe('CrmEmailsService', () => {
       expect(limiter.release).toHaveBeenCalledWith(STORE_A, OWNER_A, 1);
     });
 
-    it('adjunto que ya no está en S3: 409 sin enviar y sin gastar cupo de reenvío', async () => {
+    it('adjunto que ya no está en S3: 409 sin enviar y devuelve el cupo de reenvío', async () => {
       const { service, s3, emailService, limiter } = setup();
       as('ownerA');
       s3.downloadFile.mockImplementation(async (key: string) => {
@@ -910,7 +935,31 @@ describe('CrmEmailsService', () => {
       });
       await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_UNAVAILABLE'));
       expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+      expect(limiter.release).toHaveBeenCalledWith(STORE_A, OWNER_A, 1);
+    });
+
+    it('r5 H8 · sin cupo no lee S3: un doble clic o un abuso no descargan el contenido', async () => {
+      const { service, s3, emailService, limiter } = setup();
+      as('ownerA');
+      limiter.acquire.mockResolvedValueOnce('store_limit' as never);
+      await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_RATE_LIMITED'));
+      expect(s3.downloadFile).not.toHaveBeenCalled();
+      expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+      expect(limiter.release).not.toHaveBeenCalled();
+    });
+
+    it('r5 H7 · un correo que sigue en cola o en envío no se reenvía: 409 sin cupo ni S3', async () => {
+      const { service, s3, emailService, limiter, messages } = setup();
+      as('ownerA');
+      messages.push(email(45, 100, STORE_A, { status: 'queued', sent_at: null }));
+      await expect(service.findOne(41)).resolves.toMatchObject({ can_resend: false, resend_blocked_reason: 'in_progress' });
+      await expect(service.findOne(45)).resolves.toMatchObject({ can_resend: false, resend_blocked_reason: 'in_progress' });
+      await expect(service.resend(41)).rejects.toEqual(error('CRM_EMAIL_RESEND_IN_PROGRESS'));
+      await expect(service.resend(45)).rejects.toEqual(error('CRM_EMAIL_RESEND_IN_PROGRESS'));
       expect(limiter.acquire).not.toHaveBeenCalled();
+      expect(s3.downloadFile).not.toHaveBeenCalled();
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+      expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
     });
 
     it('el vendedor no puede reenviar un correo de una conversación que no ve', async () => {

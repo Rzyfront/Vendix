@@ -36,14 +36,19 @@ export const CRM_EMAIL_STATUS_FILTERS = [
 ] as const;
 export type CrmEmailStatusFilter = (typeof CRM_EMAIL_STATUS_FILTERS)[number];
 
-/** `queued` covers the worker claim (`sending`): both read «En cola». */
+/**
+ * `queued` covers the worker claim (`sending`): both read «En cola».
+ * `sent` and `delivered` are cumulative, like the stats cards (r5 H3): an
+ * opened email was also delivered and sent, so the card «Entregados (40)»
+ * lists the same 40 rows.
+ */
 const STATUSES_BY_FILTER: Record<
   CrmEmailStatusFilter,
   crm_message_status_enum[]
 > = {
   queued: ['queued', 'sending'],
-  sent: ['sent'],
-  delivered: ['delivered'],
+  sent: ['sent', 'delivered', 'read'],
+  delivered: ['delivered', 'read'],
   read: ['read'],
   bounced: ['bounced'],
   failed: ['failed'],
@@ -95,6 +100,18 @@ export async function resolveCreatedRange(
     ).endDate;
   }
   return range;
+}
+
+/**
+ * Date filter on the moment every view shows: `sent_at`, or `created_at`
+ * while the email has not left yet (r5 H11).
+ */
+export function emailDateWhere(range: CreatedRange): {
+  OR: Array<{ sent_at: CreatedRange } | { sent_at: null; created_at: CreatedRange }>;
+} {
+  return {
+    OR: [{ sent_at: range }, { sent_at: null, created_at: range }],
+  };
 }
 
 /** `YYYY-MM-DD` naming a day that exists (`2026-02-30` does not). */

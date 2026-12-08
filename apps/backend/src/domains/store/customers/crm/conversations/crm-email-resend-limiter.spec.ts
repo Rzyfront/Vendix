@@ -6,6 +6,8 @@ import {
   RESEND_MAX_PER_USER,
   RESEND_ORIGINAL_WINDOW_MS,
   RESEND_USER_WINDOW_MS,
+  RESEND_MAX_PER_STORE,
+  RESEND_STORE_WINDOW_MS,
 } from './crm-email-resend-limiter';
 
 describe('CrmEmailResendLimiter', () => {
@@ -20,6 +22,8 @@ describe('CrmEmailResendLimiter', () => {
     expect(RESEND_ORIGINAL_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
     expect(RESEND_MAX_PER_USER).toBe(30);
     expect(RESEND_USER_WINDOW_MS).toBe(60 * 60 * 1000);
+    expect(RESEND_MAX_PER_STORE).toBe(300);
+    expect(RESEND_STORE_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
   });
 
   it('Redis: un solo paso atómico con claves por tienda, original y usuario', async () => {
@@ -28,15 +32,18 @@ describe('CrmEmailResendLimiter', () => {
     await expect(limiter.acquire(10, 1, 55)).resolves.toBe('ok');
     expect(redis.eval).toHaveBeenCalledWith(
       expect.any(String),
-      3,
+      4,
       'crm:email:resend:cooldown:10:55',
       'crm:email:resend:original:10:55',
       'crm:email:resend:user:10:1',
+      'crm:email:resend:store:10',
       RESEND_COOLDOWN_MS,
       RESEND_MAX_PER_ORIGINAL,
       RESEND_ORIGINAL_WINDOW_MS,
       RESEND_MAX_PER_USER,
       RESEND_USER_WINDOW_MS,
+      RESEND_MAX_PER_STORE,
+      RESEND_STORE_WINDOW_MS,
     );
   });
 
@@ -45,10 +52,11 @@ describe('CrmEmailResendLimiter', () => {
     await new CrmEmailResendLimiter(redis as never).release(10, 1, 55);
     expect(redis.eval).toHaveBeenCalledWith(
       expect.stringContaining("redis.call('DEL', KEYS[1])"),
-      3,
+      4,
       'crm:email:resend:cooldown:10:55',
       'crm:email:resend:original:10:55',
       'crm:email:resend:user:10:1',
+      'crm:email:resend:store:10',
     );
   });
 
@@ -61,6 +69,7 @@ describe('CrmEmailResendLimiter', () => {
     [1, 'cooldown'],
     [2, 'original_limit'],
     [3, 'user_limit'],
+    [4, 'store_limit'],
   ])('Redis responde %s → %s', async (code, result) => {
     const limiter = new CrmEmailResendLimiter({ eval: jest.fn(async () => code) } as never);
     await expect(limiter.acquire(10, 1, 55)).resolves.toBe(result);
@@ -104,6 +113,18 @@ describe('CrmEmailResendLimiter', () => {
       await expect(limiter.acquire(10, 1, 31, t0)).resolves.toBe('user_limit');
       await expect(limiter.acquire(20, 1, 31, t0)).resolves.toBe('ok');
       await expect(limiter.acquire(10, 1, 31, t0 + RESEND_USER_WINDOW_MS)).resolves.toBe('ok');
+    });
+
+    it('r5 H8 · máximo 300 reenvíos por tienda en 24 h, sumando a todos sus asesores', async () => {
+      const limiter = down();
+      const t0 = 1_000_000;
+      for (let n = 0; n < RESEND_MAX_PER_STORE; n++) {
+        const user = 1 + Math.floor(n / RESEND_MAX_PER_USER);
+        await expect(limiter.acquire(10, user, 1000 + n, t0)).resolves.toBe('ok');
+      }
+      await expect(limiter.acquire(10, 99, 5000, t0)).resolves.toBe('store_limit');
+      await expect(limiter.acquire(20, 99, 5000, t0)).resolves.toBe('ok');
+      await expect(limiter.acquire(10, 99, 5000, t0 + RESEND_STORE_WINDOW_MS)).resolves.toBe('ok');
     });
 
     it('un intento rechazado no consume cupo', async () => {

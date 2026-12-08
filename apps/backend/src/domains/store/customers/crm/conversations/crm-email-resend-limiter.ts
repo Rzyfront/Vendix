@@ -10,32 +10,41 @@ export const RESEND_ORIGINAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** Resends per user and store in one hour. */
 export const RESEND_MAX_PER_USER = 30;
 export const RESEND_USER_WINDOW_MS = 60 * 60 * 1000;
+/**
+ * Resends of the whole store in 24 h (r5 H8): a ceiling on what one store can
+ * push through the shared SES account, whatever the number of advisors.
+ */
+export const RESEND_MAX_PER_STORE = 300;
+export const RESEND_STORE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type ResendLimitResult =
   | 'ok'
   | 'cooldown'
   | 'original_limit'
-  | 'user_limit';
+  | 'user_limit'
+  | 'store_limit';
 
 /**
- * Checks the three limits and, only when all pass, takes one slot of each in
+ * Checks the four limits and, only when all pass, takes one slot of each in
  * the same atomic step: a rejected attempt never consumes quota.
- * Returns 0 (ok), 1 (cooldown), 2 (per original) or 3 (per user).
+ * Returns 0 (ok), 1 (cooldown), 2 (per original), 3 (per user) or 4 (per store).
  */
 const ACQUIRE_SCRIPT = `
 if redis.call('EXISTS', KEYS[1]) == 1 then return 1 end
 if tonumber(redis.call('GET', KEYS[2]) or '0') >= tonumber(ARGV[2]) then return 2 end
 if tonumber(redis.call('GET', KEYS[3]) or '0') >= tonumber(ARGV[4]) then return 3 end
+if tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[6]) then return 4 end
 redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
 if redis.call('INCR', KEYS[2]) == 1 then redis.call('PEXPIRE', KEYS[2], ARGV[3]) end
 if redis.call('INCR', KEYS[3]) == 1 then redis.call('PEXPIRE', KEYS[3], ARGV[5]) end
+if redis.call('INCR', KEYS[4]) == 1 then redis.call('PEXPIRE', KEYS[4], ARGV[7]) end
 return 0
 `;
 
 /** Gives back one slot of each limit (never below zero): a failed send. */
 const RELEASE_SCRIPT = `
 redis.call('DEL', KEYS[1])
-for i = 2, 3 do
+for i = 2, #KEYS do
   if tonumber(redis.call('GET', KEYS[i]) or '0') > 0 then redis.call('DECR', KEYS[i]) end
 end
 return 0
@@ -46,6 +55,7 @@ const RESULTS: ResendLimitResult[] = [
   'cooldown',
   'original_limit',
   'user_limit',
+  'store_limit',
 ];
 
 interface MemoryCounter {
@@ -56,8 +66,10 @@ interface MemoryCounter {
 /**
  * Anti-abuse limits of the inbox resend (QUI-1198, plan S7), shared by every
  * API replica through Redis. If Redis is unreachable it falls back to this
- * process' memory with the same limits, so the button keeps working without
- * ever lifting them.
+ * process' memory with the same figures, so the button keeps working. In
+ * that fallback each replica counts on its own: the effective ceiling is the
+ * figure times the number of API replicas until Redis is back (accepted,
+ * plan D100).
  */
 @Injectable()
 export class CrmEmailResendLimiter {
@@ -83,6 +95,8 @@ export class CrmEmailResendLimiter {
         RESEND_ORIGINAL_WINDOW_MS,
         RESEND_MAX_PER_USER,
         RESEND_USER_WINDOW_MS,
+        RESEND_MAX_PER_STORE,
+        RESEND_STORE_WINDOW_MS,
       );
       return RESULTS[Number(code)] ?? 'cooldown';
     } catch (error) {
@@ -118,6 +132,7 @@ export class CrmEmailResendLimiter {
       `crm:email:resend:cooldown:${store_id}:${original_message_id}`,
       `crm:email:resend:original:${store_id}:${original_message_id}`,
       `crm:email:resend:user:${store_id}:${user_id}`,
+      `crm:email:resend:store:${store_id}`,
     ];
   }
 
@@ -131,15 +146,17 @@ export class CrmEmailResendLimiter {
   }
 
   private acquireInMemory(keys: string[], now: number): ResendLimitResult {
-    const [cooldownKey, originalKey, userKey] = keys;
+    const [cooldownKey, originalKey, userKey, storeKey] = keys;
     if (this.current(cooldownKey, now) > 0) return 'cooldown';
     if (this.current(originalKey, now) >= RESEND_MAX_PER_ORIGINAL) {
       return 'original_limit';
     }
     if (this.current(userKey, now) >= RESEND_MAX_PER_USER) return 'user_limit';
+    if (this.current(storeKey, now) >= RESEND_MAX_PER_STORE) return 'store_limit';
     this.memory.set(cooldownKey, { count: 1, expires_at: now + RESEND_COOLDOWN_MS });
     this.increment(originalKey, now, RESEND_ORIGINAL_WINDOW_MS);
     this.increment(userKey, now, RESEND_USER_WINDOW_MS);
+    this.increment(storeKey, now, RESEND_STORE_WINDOW_MS);
     return 'ok';
   }
 
