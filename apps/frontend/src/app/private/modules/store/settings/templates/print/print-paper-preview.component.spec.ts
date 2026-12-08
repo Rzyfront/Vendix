@@ -16,6 +16,7 @@ function fakeFacade() {
   const facade = {
     draftDefinition: signal<{ paper: Paper } | null>({ paper: { format: 'thermal_80', is_roll: true } }),
     zoomLevel: signal(100),
+    openToken: signal(0),
     previewMode: signal<PrintPreviewMode>('dummy'),
     previewConfigError: signal<string | null>(null),
     safePreviewHtml: signal<SafeHtml | null>(null),
@@ -69,6 +70,25 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
     { paper: { format: 'letter', is_roll: false }, label: 'Hoja de 216 mm', width: '216mm', height: '279mm', band: 0 },
     { paper: { format: 'half_letter', is_roll: false }, label: 'Hoja de 216 mm', width: '216mm', height: '140mm', band: 0 },
   ];
+
+  // QUI-1199 r3 H15: a paper wider than its column opens fitted, once per editor opened.
+  it('al abrir un editor con la hoja más ancha que la columna, ajusta el zoom al ancho (y no vuelve a ajustar al redimensionar)', async () => {
+    await usePaper({ format: 'letter', is_roll: false });
+    root().style.display = 'block';
+    root().style.width = '420px';
+
+    facade.openToken.set(1);
+    await settle();
+
+    expect(facade.setZoom).toHaveBeenCalledTimes(1);
+    const level = facade.setZoom.calls.mostRecent().args[0] as number;
+    expect(level).toBeLessThan(100);
+    expect(level).toBeGreaterThanOrEqual(30);
+
+    root().style.width = '300px';
+    await settle();
+    expect(facade.setZoom).toHaveBeenCalledTimes(1);
+  });
 
   for (const sample of cases) {
     it(`${sample.paper.format}: el papel va a su tamaño real, con sus márgenes y la franja no imprimible del rollo`, async () => {

@@ -1,4 +1,16 @@
-import { ChangeDetectionStrategy, Component, computed, inject, output } from '@angular/core';
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  DestroyRef,
+  effect,
+  ElementRef,
+  inject,
+  output,
+  untracked,
+  viewChild,
+} from '@angular/core';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { PAPER_GEOMETRY } from '../../../../../../core/lib/page-geometry';
@@ -114,6 +126,7 @@ const MM_PER_PX = 25.4 / 96;
       <div
         class="relative max-h-[calc(100vh-14rem)] min-h-[420px] overflow-auto bg-surface-secondary p-4 md:p-6"
         data-testid="print-preview-viewport"
+        #viewport
         (click)="onViewportClick($event)"
       >
         <div
@@ -283,6 +296,43 @@ export class PrintPaperPreviewComponent {
 
   /** A block of the paper was clicked (the editor opens its properties). */
   readonly blockSelected = output<void>();
+
+  private readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
+  /** `openToken` the zoom was last fitted for (r3 H15): once per editor that opens. */
+  private fittedToken = 0;
+
+  constructor() {
+    const destroyRef = inject(DestroyRef);
+    // A paper wider than its column (letter or half-letter on a phone) opens
+    // zoomed out to fit it, instead of at 100 % with a horizontal scroll.
+    effect(() => {
+      this.facade.openToken();
+      untracked(() => this.fitZoomToColumn());
+    });
+    afterNextRender(() => {
+      this.fitZoomToColumn();
+      const element = this.viewport()?.nativeElement;
+      if (!element || typeof ResizeObserver === 'undefined') return;
+      // The column has no width while its tab is hidden (phone): fit when it gets one.
+      const observer = new ResizeObserver(() => this.fitZoomToColumn());
+      observer.observe(element);
+      destroyRef.onDestroy(() => observer.disconnect());
+    });
+  }
+
+  /** Fits the paper to the width of the column once for each editor opened; never zooms in past 100 %. */
+  private fitZoomToColumn(): void {
+    const token = this.facade.openToken();
+    if (token === 0 || token === this.fittedToken || !this.facade.draftDefinition()) return;
+    const element = this.viewport()?.nativeElement;
+    if (!element) return;
+    const style = getComputedStyle(element);
+    const available = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (!(available > 0)) return;
+    this.fittedToken = token;
+    const paperPx = this.paperWidthMm() / MM_PER_PX + 2;
+    this.facade.setZoom(Math.min(100, Math.floor((available / paperPx) * 100)));
+  }
 
   protected readonly zoomMin = PRINT_PREVIEW_ZOOM_MIN;
   protected readonly zoomMax = PRINT_PREVIEW_ZOOM_MAX;

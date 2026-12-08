@@ -16,6 +16,11 @@ import type {
 } from '../../../../../../core/models/print-formats.model';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
+import {
+  PRINT_DIALOG_HINT_DISMISSED_KEY,
+  PRINT_DIALOG_MODE_KEY,
+  PrintDialogDetectorService,
+} from '../../../../../../shared/services/print/print-dialog-detector.service';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
@@ -113,7 +118,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
   let vexEnabled: boolean;
   let requireFeature: jasmine.Spy;
 
-  async function setup(route: Record<string, string>): Promise<void> {
+  async function setup(route: Record<string, string>, configure?: () => void): Promise<void> {
     params = new BehaviorSubject(convertToParamMap(route));
     client = jasmine.createSpyObj<PrintGatewayClientService>('PrintGatewayClientService', [
       'getFormatDetail',
@@ -133,6 +138,8 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     client.listFormats.and.returnValue(of([]));
     client.getRecentDocuments.and.returnValue(of([]));
     client.listLibraryTemplates.and.returnValue(of([]));
+    // A test's own answers of the backend, set once the defaults exist.
+    configure?.();
     api = jasmine.createSpyObj<TemplatesApiService>('TemplatesApiService', ['duplicate', 'versions']);
     api.duplicate.and.returnValue(of({ id: 30 }));
     api.versions.and.returnValue(of([]));
@@ -420,7 +427,9 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     button('Prueba de impresión').click();
     await settle();
 
-    expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith('<html><body><p>cotización</p></body></html>', 2);
+    expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith('<html><body><p>cotización</p></body></html>', 2, {
+      detectDialog: false,
+    });
   });
 
   it('«Guardar como PDF» manda al mismo diálogo el mismo HTML y papel que la prueba de impresión, y avisa del destino (r2 H2)', async () => {
@@ -430,13 +439,15 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
 
     button('Prueba de impresión').click();
     await settle();
-    const [testHtml, testCopies] = printer.printGatewayHtml.calls.mostRecent().args;
+    const [testHtml, testCopies, testOptions] = printer.printGatewayHtml.calls.mostRecent().args;
     printer.printGatewayHtml.calls.reset();
 
     button('Guardar como PDF').click();
     await settle();
 
-    expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith(testHtml, testCopies);
+    expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith(testHtml, testCopies, testOptions);
+    // An editor print says nothing about how this device prints (r3 H1).
+    expect(testOptions).toEqual({ detectDialog: false });
     expect(toast.info).toHaveBeenCalledWith(
       'En el diálogo de impresión elige «Guardar como PDF» como destino.',
       undefined,
@@ -726,6 +737,139 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       expect(toast.warning).toHaveBeenCalledWith(
         'Propuesta aplicada, pero aún no se puede guardar: Corrige la variable que no existe antes de guardar.',
       );
+    });
+  });
+
+  describe('QUI-1199 r3', () => {
+    // The detector remembers per device in localStorage: leave none behind.
+    afterEach(() => {
+      localStorage.removeItem(PRINT_DIALOG_MODE_KEY);
+      localStorage.removeItem(PRINT_DIALOG_HINT_DISMISSED_KEY);
+    });
+
+    /** The POS ticket as the facade repairs it: a footer with the non-fiscal legend. */
+    function posDetail(): StorePrintFormatDetail {
+      return {
+        ...detail(),
+        format_type: 'pos_sale_ticket',
+        name: 'Ticket de venta POS',
+        definition: {
+          ...definition(),
+          sections: [
+            {
+              id: 'sec_footer',
+              type: 'footer',
+              title: 'Pie',
+              enabled: true,
+              order: 1,
+              fields: [{ id: 'f_disclaimer', key: 'document.non_fiscal_disclaimer', label: 'Leyenda', enabled: true }],
+            },
+          ],
+        } as unknown as PrintFormatDefinition,
+      };
+    }
+
+    it('H1: con impresión directa «Guardar como PDF» queda desactivado, lo explica y no envía nada a la impresora', async () => {
+      await setup({ formatType: 'quotation' });
+      TestBed.inject(PrintDialogDetectorService).recordPrintDuration(100);
+      await settle();
+
+      expect(isDisabled('Guardar como PDF')).toBeTrue();
+      expect(isDisabled('Prueba de impresión')).toBeFalse();
+      expect(button('Guardar como PDF').closest('app-button')?.getAttribute('title')).toContain('imprime sin diálogo');
+      expect(root().querySelector('[data-testid="print-editor-direct-print"]')?.textContent).toContain(
+        'Guardar como PDF',
+      );
+
+      page()['onAction']('pdf');
+      await settle();
+      expect(printer.printGatewayHtml).not.toHaveBeenCalled();
+    });
+
+    it('H5: una propuesta de Vex que quita la leyenda se descarta con aviso y Aplicar no guarda una versión idéntica', async () => {
+      await setup({ formatType: 'pos_sale_ticket' }, () => client.getFormatDetail.and.callFake(() => of(posDetail())));
+      // The proposal comes from the Vex panel, so it is open when it is refused.
+      page()['sidePanel'].set('vex');
+      await settle();
+      const vexPage = fixture.componentInstance as unknown as {
+        onVexPreview(event: unknown): void;
+        onVexApply(event: unknown): Promise<void>;
+      };
+      const withoutLegend = {
+        document: {
+          definition: {
+            ...posDetail().definition,
+            sections: [{ id: 'sec_footer', type: 'footer', title: 'Pie', enabled: true, order: 1, fields: [] }],
+          },
+        },
+        summary: 'Sin leyenda',
+        touchedBlockId: null,
+      };
+
+      vexPage.onVexPreview(withoutLegend);
+      await settle();
+
+      expect(page()['vex'].proposal()).toBeNull();
+      expect(root().querySelector('[data-testid="print-editor-vex-rejected"]')?.textContent).toContain(
+        'Leyenda No Fiscal',
+      );
+      expect(root().querySelector('[data-testid="template-vex-proposal-bar"]')).toBeNull();
+      expect(facade().draftDefinition()?.sections[0].fields?.[0].enabled).toBeTrue();
+
+      await vexPage.onVexApply(withoutLegend);
+      await settle();
+      expect(client.updateFormat).not.toHaveBeenCalled();
+    });
+
+    it('H14: un ticket reparado al abrir no avisa de cambios sin guardar a quien no puede editarlo', async () => {
+      permissions = ['store:templates:read'];
+      await setup({ formatType: 'pos_sale_ticket' }, () =>
+        client.getFormatDetail.and.callFake(() =>
+          of({
+            ...posDetail(),
+            definition: {
+              ...posDetail().definition,
+              sections: [{ id: 'sec_footer', type: 'footer', title: 'Pie', enabled: true, order: 1, fields: [] }],
+            },
+          }),
+        ),
+      );
+
+      expect(facade().isDirty()).toBeTrue();
+      expect(page().hasUnsavedChanges()).toBeFalse();
+    });
+
+    it('H17: un formato «No editable aquí» abierto por URL es de solo lectura y muestra el aviso de D17', async () => {
+      await setup({ formatType: 'quotation' }, () =>
+        client.listFormats.and.returnValue(
+          of([{ format_type: 'quotation', name: 'Cotización', availability: 'not_editable_here' } as never]),
+        ),
+      );
+
+      expect(root().querySelector('[data-testid="print-editor-read-only"]')?.textContent).toContain(
+        'se imprime desde su propio módulo',
+      );
+      expect(tooltip('Esta plantilla es de solo lectura: duplícala para editarla.')).not.toBeNull();
+      await page()['save']();
+      expect(client.updateFormat).not.toHaveBeenCalled();
+    });
+
+    it('H10: la revisión de variables manda lo guardado como baseline', async () => {
+      await setup({ formatType: 'quotation' });
+      await afterValidation();
+
+      const request = validate.calls.mostRecent().args[0] as { baseline?: { definition?: unknown } };
+      expect(request.baseline?.definition).toEqual(definition());
+    });
+
+    it('H25: el aviso de bloqueos es un estado cortés, no una alerta', async () => {
+      await setup({ formatType: 'pos_sale_ticket' }, () => client.getFormatDetail.and.callFake(() => of(posDetail())));
+      facade().draftDefinition.update((draft) => ({ ...draft!, columns: [{ id: 'c', key: 'a', label: 'A', enabled: true, width_percent: 50, align: 'left' }] }));
+      await settle();
+
+      const blockers = root().querySelector('[data-testid="print-editor-blockers"]');
+      expect(blockers?.getAttribute('role')).toBe('status');
+      expect(blockers?.getAttribute('aria-live')).toBe('polite');
     });
   });
 });

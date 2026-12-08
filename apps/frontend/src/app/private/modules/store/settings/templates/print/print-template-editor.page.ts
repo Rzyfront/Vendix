@@ -17,6 +17,7 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import type { StickyHeaderActionButton } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
+import { PrintDialogDetectorService } from '../../../../../../shared/services/print/print-dialog-detector.service';
 import { printTemplateEditorUrl, templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
@@ -93,6 +94,19 @@ const VEX_PANEL: TemplateEditorSidePanel = { id: 'vex', label: 'Diseñar con Vex
 
 const BACK_ROUTE = templatesUrl('print');
 
+/** D17: why a format is listed but not edited here (same copy as the list). */
+const VEX_REJECTED_MESSAGE =
+  'La propuesta quitaba la Leyenda No Fiscal del ticket, que no se puede ocultar. Se descartó: pídele a Vex otro diseño que la conserve.';
+
+const PDF_UNAVAILABLE_TITLE =
+  'Este equipo imprime sin diálogo: «Guardar como PDF» no está disponible aquí. Desactiva la impresión sin diálogo del navegador o usa otro equipo.';
+
+const DIRECT_PRINT_NOTE =
+  'Este equipo imprime sin diálogo (impresión directa): «Prueba de impresión» sale por la impresora y «Guardar como PDF» no está disponible, porque el navegador no deja elegir PDF como destino. Para guardar un PDF, desactiva «Imprimir sin diálogo» en el navegador o abre este editor en otro equipo.';
+
+const NOT_EDITABLE_HERE_NOTE =
+  'Este documento se imprime desde su propio módulo; cambiar esta plantilla no cambia lo que sale impreso.';
+
 /**
  * QUI-1199 (S6, P9) · Editor of a print format of the store
  * (`print/:formatType`) or of a library template (`print/library/:id`).
@@ -137,7 +151,7 @@ const BACK_ROUTE = templatesUrl('print');
       icon="printer"
       [backRoute]="backRoute"
       [status]="status()"
-      [dirty]="facade.isDirty()"
+      [dirty]="unsavedChanges()"
       [saving]="facade.isSaving()"
       [canSave]="canSave()"
       [saveBlockedReason]="saveBlockedReason()"
@@ -195,10 +209,21 @@ const BACK_ROUTE = templatesUrl('print');
           </div>
         }
 
+        @if (directPrint()) {
+          <div
+            class="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
+            role="note"
+            data-testid="print-editor-direct-print"
+          >
+            <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-primary" />
+            <p class="min-w-0 flex-1">{{ directPrintNote }}</p>
+          </div>
+        }
+
         @if (facade.saveBlockers().length > 0) {
           <div
             class="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text-primary"
-            role="alert"
+            role="status"
             aria-live="polite"
             data-testid="print-editor-blockers"
           >
@@ -224,7 +249,7 @@ const BACK_ROUTE = templatesUrl('print');
           @if (facade.draftDefinition(); as draft) {
             @switch (editTab()) {
               @case ('blocks') {
-                <app-print-sections-editor [readOnly]="!canEdit()" />
+                <app-print-sections-editor [readOnly]="!canEdit()" (propertiesRequested)="onBlockSelected()" />
               }
               @case ('columns') {
                 <app-print-columns-editor [readOnly]="!canEdit()" />
@@ -236,6 +261,7 @@ const BACK_ROUTE = templatesUrl('print');
                   [availableTokens]="availableTokens()"
                   [selectedRegion]="selectedRegion()"
                   [readOnly]="!canEdit()"
+                  [sectionRemoval]="isFormat() ? 'hide' : 'delete'"
                   (definitionChanged)="onDefinitionChanged($event)"
                   (unselectRequested)="facade.selectElement(null)"
                 />
@@ -280,6 +306,17 @@ const BACK_ROUTE = templatesUrl('print');
             [fieldLabels]="fieldLabels()"
             (issueSelected)="onIssueSelected($event)"
           />
+        }
+        @if (vexRejection(); as rejection) {
+          <div
+            class="mb-2 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text-primary"
+            role="status"
+            aria-live="polite"
+            data-testid="print-editor-vex-rejected"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" />
+            <p class="min-w-0 flex-1">{{ rejection }}</p>
+          </div>
         }
         <app-template-vex-host
           [session]="vex"
@@ -327,6 +364,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   private readonly printService = inject(DocumentPrintService);
   private readonly toast = inject(ToastService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly printDialogDetector = inject(PrintDialogDetectorService);
   private readonly paywall = inject(PlanPaywallService);
   protected readonly vexChat = inject(PrintTemplateDesignChatService);
   protected readonly vexCopy = PRINT_TEMPLATE_DESIGN_CHAT_COPY;
@@ -353,8 +391,26 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
       const definition = this.facade.draftDefinition();
       return definition ? { definition } : null;
     },
-    load: (document) => this.facade.updateDraftDefinition(() => document.definition),
+    load: (document, reason) => {
+      const applied = this.facade.updateDraftDefinition(() => document.definition);
+      if (applied) {
+        // Putting the previous design back (`restore`) must not hide why the proposal was dropped.
+        if (reason === 'preview' || reason === 'apply') this.vexRejection.set('');
+        return;
+      }
+      // QUI-1199 (r3 H5): the draft refused the proposal (it hides the POS
+      // legend). It is not a proposal anymore: Aplicar would save a version
+      // identical to the previous one.
+      if (reason === 'preview' || reason === 'apply') {
+        this.vexRejected = true;
+        this.vexRejection.set(VEX_REJECTED_MESSAGE);
+        if (reason === 'preview') this.vex.preview(null);
+      }
+    },
   });
+  private vexRejected = false;
+  /** Why the last Vex proposal was dropped, shown in the Vex panel; '' while there is none. */
+  protected readonly vexRejection = signal('');
 
   protected readonly target = toSignal(
     this.route.paramMap.pipe(map((params): EditorTarget => editorTarget(params.get('formatType'), params.get('id')))),
@@ -408,12 +464,22 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly canEdit = computed(() => {
     if (!this.canManage()) return false;
     const template = this.facade.editingTemplate();
-    return template ? template.editable : true;
+    if (template) return template.editable;
+    // A format printed from its own module is not edited here, not even by URL (D17, r3 H17).
+    return !this.notEditableHere();
+  });
+
+  /** D17: the format is listed but printed from its own module (the list tells it by `availability`). */
+  protected readonly notEditableHere = computed(() => {
+    const type = this.facade.selectedFormatDetail()?.format_type;
+    if (!type) return false;
+    return this.facade.formats().find((format) => format.format_type === type)?.availability === 'not_editable_here';
   });
 
   protected readonly readOnlyReason = computed(() => {
     if (this.loading() || this.error()) return '';
     if (!this.canManage()) return 'Puedes ver esta plantilla, pero no tienes permiso para cambiarla.';
+    if (this.notEditableHere()) return NOT_EDITABLE_HERE_NOTE;
     const template = this.facade.editingTemplate();
     if (template && !template.editable) {
       return template.is_system
@@ -427,10 +493,14 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     const formatType = this.facade.editorFormatType();
     const draft = this.facade.draftDefinition();
     if (!formatType || !draft) return null;
+    // What the editor opened (or last saved) is the baseline (r3 H10): a variable
+    // already in it only warns, so only what the person adds blocks the save.
+    const baseline = this.facade.baselineDefinition();
     return {
       channel: 'print',
       formatType,
       definition: draft as unknown as Record<string, unknown>,
+      ...(baseline ? { baseline: { definition: baseline as unknown as Record<string, unknown> } } : {}),
     };
   });
 
@@ -467,6 +537,8 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     const reason = this.printBlockedReason();
     const blocked = reason !== '';
+    // In direct print the browser has no destination to pick: the PDF would go to the printer (r3 H1).
+    const pdfOff = blocked || this.directPrint();
     return [
       {
         id: 'print-test',
@@ -481,11 +553,19 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
         label: 'Guardar como PDF',
         variant: 'outline',
         icon: 'file-down',
-        disabled: blocked,
-        title: blocked ? reason : 'Abre el diálogo de impresión: elige «Guardar como PDF» como destino.',
+        disabled: pdfOff,
+        title: blocked
+          ? reason
+          : this.directPrint()
+            ? PDF_UNAVAILABLE_TITLE
+            : 'Abre el diálogo de impresión: elige «Guardar como PDF» como destino.',
       },
     ];
   });
+
+  /** This device prints without the browser dialog (kiosk printing), as the last print showed. */
+  protected readonly directPrint = computed(() => this.printDialogDetector.mode() === 'direct');
+  protected readonly directPrintNote = DIRECT_PRINT_NOTE;
 
   protected readonly menuActions = computed<TemplateCardAction[]>(() => {
     const actions: TemplateCardAction[] = [{ id: 'history', label: 'Historial', icon: 'history' }];
@@ -579,18 +659,28 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
       const target = this.target();
       untracked(() => void this.open(target));
     });
-    warnOnUnload(this.facade.isDirty);
+    warnOnUnload(this.unsavedChanges);
     inject(DestroyRef).onDestroy(() => this.facade.clearSelection());
   }
 
+  /**
+   * Only a person who can save has something to lose: a read-only ticket the
+   * editor repaired on open is not «sin guardar» (r3 H14).
+   */
+  protected readonly unsavedChanges = computed(() => this.canEdit() && this.facade.isDirty());
+
   hasUnsavedChanges(): boolean {
-    return this.facade.isDirty();
+    return this.unsavedChanges();
   }
 
   protected async open(target: EditorTarget): Promise<void> {
     this.facade.clearSelection();
     // An unknown format reaches the backend, whose 404 the editor shows.
-    if (target.kind === 'format') await this.facade.selectFormat(target.formatType as PrintFormatType);
+    if (target.kind === 'format') {
+      // The list tells which formats are not edited here (D17); fetch it if nobody did yet.
+      if (this.facade.formats().length === 0) void this.facade.loadFormats();
+      await this.facade.selectFormat(target.formatType as PrintFormatType);
+    }
     else if (target.kind === 'template') await this.facade.openLibraryTemplate(target.id);
   }
 
@@ -639,13 +729,18 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   }
 
   protected onVexPreview(event: VexDesignPreviewEvent<PrintTemplateDraftDocument> | null): void {
+    this.vexRejected = false;
+    if (event) this.vexRejection.set('');
     this.vex.preview(event);
   }
 
   /** «Aplicar»: the paper keeps the proposal and it is saved as a Vex version (D14). */
   protected async onVexApply(event: VexDesignApplyEvent<PrintTemplateDraftDocument>): Promise<void> {
+    this.vexRejected = false;
     this.vex.apply(event);
     if (!this.canEdit()) return;
+    // The draft refused the proposal (r3 H5): there is nothing new to save.
+    if (this.vexRejected) return;
     // The proposal changed the texts: wait for their variable check, as Guardar does.
     await this.validation.settled();
     if (!this.canSave()) {
@@ -722,7 +817,11 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     if (this.printBlockedReason()) return;
     const html = this.facade.printableHtml();
     if (!html) return;
-    await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1);
+    // `detectDialog: false`: a print from the editor says nothing about how this
+    // device prints, so it must not feed the dialog reading the POS decides with (r3 H1).
+    await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1, {
+      detectDialog: false,
+    });
   }
 
   /**
@@ -731,7 +830,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
    * size; the person picks «Guardar como PDF» as the destination.
    */
   protected async saveAsPdf(): Promise<void> {
-    if (this.printBlockedReason()) return;
+    if (this.printBlockedReason() || this.directPrint()) return;
     this.toast.info('En el diálogo de impresión elige «Guardar como PDF» como destino.', undefined, 4000);
     await this.printTest();
   }
