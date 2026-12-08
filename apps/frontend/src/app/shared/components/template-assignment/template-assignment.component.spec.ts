@@ -7,12 +7,16 @@ import {
   TemplateChannelSource,
 } from './template-assignment.service';
 import { ToastService } from '../toast/toast.service';
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { MenuFilterService } from '../../../core/services/menu-filter.service';
 
 describe('TemplateAssignmentComponent (QUI-1131)', () => {
   let fixture: ComponentFixture<TemplateAssignmentComponent>;
   let component: TemplateAssignmentComponent;
   let service: jasmine.SpyObj<TemplateAssignmentService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let permissions: string[];
+  let panelVisible: boolean;
   const emailSource: TemplateChannelSource = {
     toggleLabel: 'Enviar este correo',
     selectorLabel: 'Plantilla de correo',
@@ -22,6 +26,11 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
       { id: 10, name: 'Promo' },
     ]),
   };
+
+  beforeEach(() => {
+    permissions = ['store:templates:read'];
+    panelVisible = true;
+  });
 
   async function setup(scopeRef: string | number | null, assignments: unknown[] = []) {
     service = jasmine.createSpyObj<TemplateAssignmentService>('TemplateAssignmentService', [
@@ -40,6 +49,11 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
         provideRouter([]),
         { provide: TemplateAssignmentService, useValue: service },
         { provide: ToastService, useValue: toast },
+        {
+          provide: AuthFacade,
+          useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
+        },
+        { provide: MenuFilterService, useValue: { isPanelPathVisible: () => panelVisible } },
       ],
     }).compileComponents();
 
@@ -81,6 +95,22 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
     ) as HTMLAnchorElement | null;
     expect(link?.textContent?.trim()).toBe('Editar plantilla');
     expect(link?.getAttribute('href')).toBe('/admin/settings/templates/email/9');
+  });
+
+  it('H21: hides «Editar plantilla» and «Crear una plantilla» when the role cannot open the channel tab', async () => {
+    permissions = ['store:other:read'];
+    await setup(15, [
+      { id: 1, scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true },
+    ]);
+    expect(fixture.nativeElement.querySelector('[data-testid="template-assignment-edit"]')).toBeNull();
+  });
+
+  it('H21: hides the link when the sidebar entry the tab replaces is hidden for the store', async () => {
+    panelVisible = false;
+    await setup(15, [
+      { id: 1, scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true },
+    ]);
+    expect(fixture.nativeElement.querySelector('[data-testid="template-assignment-edit"]')).toBeNull();
   });
 
   it('QUI-1199: offers no «Editar plantilla» while no template is chosen', async () => {

@@ -94,4 +94,45 @@ describe('StickyHeaderComponent action identity and accessibility', () => {
     expect(legacy.textContent?.trim()).toBe('Activo');
     expect(legacy.parentElement?.className).toContain('bg-green-100');
   });
+  describe('keyboard navigation of the main tabs (H20)', () => {
+    const tabs = [
+      { id: 'a', label: 'Uno' },
+      { id: 'b', label: 'Dos', disabled: true },
+      { id: 'c', label: 'Tres' },
+      { id: 'd', label: 'Cuatro' },
+    ];
+
+    async function press(key: string): Promise<string[]> {
+      fixture.componentRef.setInput('tabs', tabs);
+      fixture.componentRef.setInput('activeTab', 'c');
+      await render();
+      const emitted: string[] = [];
+      fixture.componentInstance.tabChanged.subscribe((id) => emitted.push(id));
+      const nav = fixture.nativeElement.querySelector('[role="tablist"]') as HTMLElement;
+      nav.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      return emitted;
+    }
+
+    it('keeps only the active tab in the Tab order', async () => {
+      await press('Shift');
+      const tabIndexes = Array.from(
+        fixture.nativeElement.querySelectorAll('[role="tab"]') as NodeListOf<HTMLElement>,
+      ).map((el) => el.getAttribute('tabindex'));
+      expect(tabIndexes).toEqual(['-1', '-1', '0', '-1']);
+    });
+
+    it('ArrowRight and ArrowLeft move to the next and previous enabled tab, wrapping around', async () => {
+      expect(await press('ArrowRight')).toEqual(['d']);
+      expect(await press('ArrowLeft')).toEqual(['a']);
+    });
+
+    it('Home and End jump to the first and last enabled tab', async () => {
+      expect(await press('Home')).toEqual(['a']);
+      expect(await press('End')).toEqual(['d']);
+    });
+
+    it('ignores any other key', async () => {
+      expect(await press('x')).toEqual([]);
+    });
+  });
 });

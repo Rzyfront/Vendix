@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  Injector,
   computed,
   effect,
   inject,
@@ -17,6 +18,12 @@ import { ToggleComponent } from '../toggle/toggle.component';
 import { SelectorComponent, SelectorOption } from '../selector/selector.component';
 import { IconComponent } from '../icon/icon.component';
 import { ToastService } from '../toast/toast.service';
+import { canOpenModuleTab } from '../module-tabs-shell/module-tab.model';
+import { moduleTabAccess } from '../module-tabs-shell/module-tab-permission.guard';
+import {
+  TEMPLATES_LEGACY_PANEL_PATHS,
+  TEMPLATES_READ_PERMISSIONS,
+} from '../../constants/templates-module.constant';
 import {
   TemplateAssignmentScope,
   TemplateAssignmentService,
@@ -85,10 +92,12 @@ interface ChannelState {
             <p class="flex items-center gap-2 text-xs text-text-secondary">
               <app-icon name="info" [size]="14" />
               Aún no tienes plantillas.
-              <a class="font-medium text-primary underline" [routerLink]="row.manageRoute">Crear una plantilla</a>
+              @if (canOpenTab(row.channel)) {
+                <a class="font-medium text-primary underline" [routerLink]="row.manageRoute">Crear una plantilla</a>
+              }
             </p>
           }
-          @if (row.template_id) {
+          @if (row.template_id && canOpenTab(row.channel)) {
             <a
               class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary underline underline-offset-2"
               [routerLink]="[row.manageRoute, row.template_id]"
@@ -112,6 +121,7 @@ export class TemplateAssignmentComponent {
   private readonly service = inject(TemplateAssignmentService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
 
   readonly scope = input.required<TemplateAssignmentScope>();
   /** Record the flow belongs to; null while it does not exist yet. */
@@ -135,6 +145,23 @@ export class TemplateAssignmentComponent {
       const ref = this.scopeRef();
       untracked(() => this.load(scope, channels, ref));
     });
+  }
+
+  /**
+   * The link goes to the channel tab of Configuración → Plantillas, whose guard
+   * sends a role without access to another tab in silence: the link is shown
+   * only when that tab opens (H21).
+   */
+  canOpenTab(channel: TemplateChannel): boolean {
+    return canOpenModuleTab(
+      {
+        id: channel,
+        label: channel,
+        permissionAnyOf: TEMPLATES_READ_PERMISSIONS[channel],
+        panelUiPath: TEMPLATES_LEGACY_PANEL_PATHS[channel],
+      },
+      moduleTabAccess(this.injector),
+    );
   }
 
   optionsFor(row: ChannelState): SelectorOption[] {
