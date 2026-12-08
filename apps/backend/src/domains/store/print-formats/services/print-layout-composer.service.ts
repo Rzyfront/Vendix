@@ -204,6 +204,33 @@ export class PrintLayoutComposerService {
       }
     }
 
+    // S7 (abono general): ABONO/SALDO de la venta de contado abonada, justo
+    // debajo del TOTAL. La presencia de `custom_variables.partial_payment` ES
+    // el gate: sin ella la salida queda byte-idéntica. Antes del pie si no hay
+    // bloque de totales; la ruta `custom_template` no la recibe.
+    const partialHtml = this.renderPartialPaymentSection(data);
+    if (partialHtml) {
+      const partialEntry = {
+        section: { type: 'partial_payment_section' },
+        html: partialHtml,
+      };
+      const partialTotalsIdx = rendered.findIndex(
+        (r) => r.section?.type === 'totals_summary',
+      );
+      if (partialTotalsIdx >= 0) {
+        rendered.splice(partialTotalsIdx + 1, 0, partialEntry);
+      } else {
+        const partialFooterIdx = rendered.findIndex(
+          (r) => r.section?.type === 'footer',
+        );
+        if (partialFooterIdx >= 0) {
+          rendered.splice(partialFooterIdx, 0, partialEntry);
+        } else {
+          rendered.push(partialEntry);
+        }
+      }
+    }
+
     const renderedSections: string[] = rendered.map((r) => r.html);
 
     const bodyContent = `
@@ -1440,6 +1467,50 @@ export class PrintLayoutComposerService {
         </table>
         ${historyLines}
         ${pendingTable}
+      </div>
+    `;
+  }
+
+  /**
+   * S7 (abono general): pintado de ABONO y SALDO de la venta abonada.
+   *
+   * Lee `custom_variables.partial_payment` y NO toca `totals`, `items` ni
+   * `taxes`: el TOTAL impreso arriba es el de la venta. Sin la llave devuelve
+   * `''` y la salida queda byte-idéntica. Solo reusa clases CSS existentes y
+   * cero colores inline (ver `renderCreditSection`).
+   */
+  private renderPartialPaymentSection(data: StandardPrintDataModel): string {
+    const partial = (data.custom_variables as any)?.partial_payment as
+      | {
+          is_partial?: boolean;
+          status_label?: string;
+          amount_paid: number;
+          amount_paid_formatted?: string;
+          balance_due: number;
+          balance_due_formatted?: string;
+        }
+      | undefined;
+    if (!partial?.is_partial) return '';
+
+    const money = (formatted: unknown, raw: unknown): string =>
+      typeof formatted === 'string' && formatted
+        ? formatted
+        : `$${Number(raw || 0).toLocaleString('es-CO')}`;
+    const esc = (v: unknown): string => this.compiler.escapeHtml(v);
+
+    return `
+      <div class="print-section section-partial-payment" data-section-id="sec_partial_payment">
+        <div class="section-label">${esc(partial.status_label || 'ABONADA')}</div>
+        <table class="totals-table">
+          <tr data-element-id="pp_paid" data-section-id="sec_partial_payment" data-token="custom_variables.partial_payment.amount_paid_formatted">
+            <td class="total-label">ABONO:</td>
+            <td class="total-val">${esc(money(partial.amount_paid_formatted, partial.amount_paid))}</td>
+          </tr>
+          <tr data-element-id="pp_balance" data-section-id="sec_partial_payment" data-token="custom_variables.partial_payment.balance_due_formatted">
+            <td class="total-label">SALDO:</td>
+            <td class="total-val">${esc(money(partial.balance_due_formatted, partial.balance_due))}</td>
+          </tr>
+        </table>
       </div>
     `;
   }

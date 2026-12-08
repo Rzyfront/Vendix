@@ -2042,6 +2042,23 @@ export const ErrorCodes = {
     devMessage:
       'A draft (is_draft=true) cannot be combined with requires_payment=true; save the order first, then charge it via flow/pay',
   },
+  // S7 (abono general) — `is_partial_payment` only makes sense on a cash sale
+  // that is charged now: a draft, a credit sale, a table bill, a serialized
+  // hand-over or a sale with customer withholding cannot be left open with a
+  // balance by the POS charge.
+  POS_PARTIAL_NOT_ALLOWED_001: {
+    code: 'POS_PARTIAL_NOT_ALLOWED_001',
+    httpStatus: 422,
+    devMessage:
+      'is_partial_payment is only allowed on a cash POS sale charged now (not a draft, credit sale, table bill, serialized hand-over or sale with withholding)',
+  },
+  // S7 — a partial payment must register a real amount (> 0 and < total).
+  POS_PARTIAL_AMOUNT_001: {
+    code: 'POS_PARTIAL_AMOUNT_001',
+    httpStatus: 422,
+    devMessage:
+      'is_partial_payment requires a paid amount greater than 0 (payments[].amount, or amount_received for a single method)',
+  },
   POS_DRAFT_DUPLICATE_ORDER_001: {
     code: 'POS_DRAFT_DUPLICATE_ORDER_001',
     httpStatus: 409,

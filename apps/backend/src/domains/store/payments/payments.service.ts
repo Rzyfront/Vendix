@@ -1227,6 +1227,27 @@ export class PaymentsService {
         );
       }
 
+      // S7 (abono general): `is_partial_payment` solo aplica a una venta de
+      // contado que se cobra ahora. Un borrador no recibe dinero y una venta a
+      // crédito (`requires_payment=false`) ya tiene su propio saldo (CxC):
+      // se rechazan antes de abrir la `$transaction`. El resto de condiciones
+      // (mesa, retención, serializados) depende de la orden ya calculada y se
+      // valida dentro de ella (`resolvePosPartialPlan`).
+      if (
+        createPosPaymentDto.is_partial_payment === true &&
+        (createPosPaymentDto.is_draft === true ||
+          createPosPaymentDto.requires_payment === false)
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.POS_PARTIAL_NOT_ALLOWED_001,
+          undefined,
+          {
+            reason:
+              createPosPaymentDto.is_draft === true ? 'draft' : 'credit_sale',
+          },
+        );
+      }
+
       // Gate único de caja (`assertSessionForSales`): guardar un borrador no
       // recibe dinero y no exige caja; ventas, crédito y envío sí. Corre
       // DESPUÉS del invariante B.2 a propósito: un payload contradictorio
@@ -1336,6 +1357,9 @@ export class PaymentsService {
       const lineDepositEvents: ServiceDepositReceivedEvent[] = [];
       // QUI-1160: the sale committed with nothing to charge (see `noChargeSale`).
       let committedNoChargeSale = false;
+      // S7: the sale committed OPEN with a balance (abono). It is not a closed
+      // sale: no `order.paid`, no fiscal emission (both happen when it settles).
+      let committedPartialSale = false;
       const result = await this.prisma.$transaction(async (tx) => {
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
@@ -1415,23 +1439,37 @@ export class PaymentsService {
           orderCreation.tableSessionOrderId == null &&
           isValuelessOrder(order);
         committedNoChargeSale = noChargeSale;
+        const directPayable = this.resolveDirectPayable(
+          this.roundMoney(
+            Number(
+              order?.grand_total ??
+                order?.total_amount ??
+                createPosPaymentDto.total_amount ??
+                0,
+            ),
+          ),
+          wh.lines,
+          createPosPaymentDto.collect_net_of_withholding === true,
+        ).payable;
+        // S7 (abono general): `null` for every sale that is not a deliberate
+        // partial payment, so the rest of the flow is the historical one.
+        const partialPlan = noChargeSale
+          ? null
+          : this.resolvePosPartialPlan(createPosPaymentDto, directPayable, {
+              hasWithholding: wh.lines.length > 0,
+              isTableBill: orderCreation.tableSessionOrderId != null,
+              isImmediateSerialized: immediateSerialized,
+            });
+        committedPartialSale = partialPlan != null;
+        // The charge DTO: the partial plan turns a scalar charge into one leg,
+        // so the single multi-tender path persists it (leg = paid amount).
+        const chargeDto = partialPlan?.dto ?? createPosPaymentDto;
         const paymentRoute = noChargeSale
           ? { isDigitalPayment: false, isOnDelivery: false }
           : await this.resolvePosPaymentRoute(
               tx,
-              createPosPaymentDto,
-              this.resolveDirectPayable(
-                this.roundMoney(
-                  Number(
-                    order?.grand_total ??
-                      order?.total_amount ??
-                      createPosPaymentDto.total_amount ??
-                      0,
-                  ),
-                ),
-                wh.lines,
-                createPosPaymentDto.collect_net_of_withholding === true,
-              ).payable,
+              chargeDto,
+              partialPlan ? partialPlan.paid : directPayable,
             );
         if (immediateSerialized) {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
@@ -2078,10 +2116,11 @@ export class PaymentsService {
           payment = await this.processPosPaymentTransaction(
             tx,
             order,
-            createPosPaymentDto,
+            chargeDto,
             isOnDelivery,
             orderCreation.discount_already_applied_to_lines,
             wh.lines,
+            partialPlan?.paid,
           );
           if (
             orderCreation.tableSessionOrderId != null &&
@@ -2117,7 +2156,9 @@ export class PaymentsService {
           await this.updateOrderPaymentStatus(
             tx,
             order.id,
-            isOnDelivery ? 'pending_payment' : 'succeeded',
+            // S7: an abono leaves the order open (`pending_payment`), the
+            // state `flow/pay` expects to settle the balance later.
+            isOnDelivery || partialPlan ? 'pending_payment' : 'succeeded',
             // Home delivery and non-immediate serialized flows defer stock;
             // serialized direct_delivery is committed before this tx finishes.
             deferToFulfillment,
@@ -2193,11 +2234,14 @@ export class PaymentsService {
         // (`OrderStockCommitService.commitOrderDelivery`). Es idempotente vía
         // `order_items.inventory_committed`, así que una orden que sí alcance
         // `finished` más tarde no vuelve a descontar.
+        // S7: an abono keeps its stock RESERVED (reserved above like any open
+        // order); the commit happens when `flow/pay` settles the balance.
         const isDirectDeliveryFinished =
           createPosPaymentDto.requires_payment &&
           !isDigitalPayment &&
           !isOnDelivery &&
-          isImmediateHandover;
+          isImmediateHandover &&
+          !partialPlan;
 
 
         if (isDirectDeliveryFinished) {
@@ -2844,14 +2888,17 @@ export class PaymentsService {
         if (refreshed) {
           order.state = refreshed.state;
         }
-        // Same fact as the `order.paid` emitted after the commit.
-        await recordTriggerEvent(tx, 'order.paid', {
-          store_id: ctxStoreId,
-          order_id: order.id,
-          payment_id: payment?.id ?? null,
-          grand_total: Number(order.grand_total || 0),
-          currency: order.currency,
-        });
+        // Same fact as the `order.paid` emitted after the commit. An abono is
+        // not a paid order yet: it is announced when the balance is settled.
+        if (!partialPlan) {
+          await recordTriggerEvent(tx, 'order.paid', {
+            store_id: ctxStoreId,
+            order_id: order.id,
+            payment_id: payment?.id ?? null,
+            grand_total: Number(order.grand_total || 0),
+            currency: order.currency,
+          });
+        }
         const settlementSnapshot = refreshed
           ? {
               ...(refreshed.grand_total?.isFinite()
@@ -2877,9 +2924,11 @@ export class PaymentsService {
             : {}),
           message: isDigitalPayment
             ? 'Order created, processing payment...'
-            : createPosPaymentDto.requires_payment
-              ? 'Payment processed successfully'
-              : 'Order created successfully (credit sale)',
+            : partialPlan
+              ? 'Order created with a partial payment (abono)'
+              : createPosPaymentDto.requires_payment
+                ? 'Payment processed successfully'
+                : 'Order created successfully (credit sale)',
           order: {
             id: order.id,
             order_number: order.order_number,
@@ -2894,6 +2943,9 @@ export class PaymentsService {
                 : 'pending',
             total_amount: order.grand_total,
             ...settlementSnapshot,
+            ...(partialPlan
+              ? { is_partial: true, amount_paid: partialPlan.paid }
+              : {}),
             subtotal: order.subtotal_amount,
             tax_amount: order.tax_amount,
             discount_amount: order.discount_amount,
@@ -3116,7 +3168,7 @@ export class PaymentsService {
       const paidSessionIdResolved =
         (result as { paid_session_id?: number | null }).paid_session_id ??
         null;
-      if (orderPaidId) {
+      if (orderPaidId && !committedPartialSale) {
         try {
           this.eventEmitter.emit('order.paid', {
             store_id: ctxStoreId,
@@ -3304,7 +3356,9 @@ export class PaymentsService {
         //
         // El estado resultante se consulta aparte:
         // `GET /store/invoicing/pos/orders/:orderId/fiscal-status`.
-        if (result.order?.id) {
+        // S7: an abono is not a closed sale. `flow/pay` emits this same event
+        // (`emitPosSaleCompletedIfFullyPaid`) when the balance is settled.
+        if (result.order?.id && !committedPartialSale) {
           this.eventEmitter.emit(POS_SALE_COMPLETED_EVENT, {
             organization_id: Number(context?.organization_id),
             store_id: ctxStoreId,
@@ -5593,6 +5647,101 @@ export class PaymentsService {
    * `resolvePosPaymentRoute`, without its validations (they run later, unchanged).
    */
   private async posSalePaidNow(tx: any, dto: CreatePosPaymentDto): Promise<'full' | number> {
+    const paidNow = await this.posSalePaidNowBase(tx, dto);
+    // S7 (abono): a partial payment settles ONLY what was paid in the act, so a
+    // reservation deposit is measured against that amount, never as 'full'.
+    if (paidNow === 'full' && dto.is_partial_payment === true) {
+      const paid = this.posRequestedPaidAmount(dto);
+      if (Number.isFinite(paid) && paid > 0) return Math.round(paid * 100);
+    }
+    return paidNow;
+  }
+
+  /**
+   * Amount the cashier says is paid now: Σ `payments[].amount` (change is not a
+   * leg amount) or, for a single method, `amount_received`.
+   */
+  private posRequestedPaidAmount(dto: CreatePosPaymentDto): number {
+    if (Array.isArray(dto.payments) && dto.payments.length > 0) {
+      return dto.payments.reduce((sum, leg) => sum + Number(leg.amount || 0), 0);
+    }
+    return Number(dto.amount_received ?? 0);
+  }
+
+  /**
+   * S7 (abono general): decides whether this charge is a deliberate partial
+   * payment. Returns `null` for everything else (flag off, zero-total sale or
+   * paid >= total), so those keep the historical path byte for byte.
+   *
+   * For a real abono it returns the amount paid now and the DTO to charge: the
+   * scalar contract becomes ONE leg (amount = paid) so the existing multi-tender
+   * helpers persist the payment, its sale share, balance and cash movement.
+   */
+  private resolvePosPartialPlan(
+    dto: CreatePosPaymentDto,
+    payable: number,
+    ctx: {
+      hasWithholding: boolean;
+      isTableBill: boolean;
+      isImmediateSerialized: boolean;
+    },
+  ): { paid: number; dto: CreatePosPaymentDto } | null {
+    if (dto.is_partial_payment !== true) return null;
+    const payableCents = Math.round(Number(payable || 0) * 100);
+    // Nothing to split on a $0 sale: it follows its normal path.
+    if (payableCents <= 0) return null;
+
+    const paid = this.posRequestedPaidAmount(dto);
+    const paidCents = Math.round(paid * 100);
+    if (!Number.isFinite(paid) || paidCents <= 0) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_PARTIAL_AMOUNT_001,
+        undefined,
+        { payable_amount: payable },
+      );
+    }
+    // Paid >= total is a normal full payment, whatever the flag says.
+    if (paidCents >= payableCents) return null;
+
+    const reason = ctx.isTableBill
+      ? 'table_bill'
+      : ctx.hasWithholding
+        ? 'withholding'
+        : ctx.isImmediateSerialized
+          ? 'serialized_hand_over'
+          : null;
+    if (reason) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_PARTIAL_NOT_ALLOWED_001,
+        undefined,
+        { reason },
+      );
+    }
+
+    const requestedLegs = Array.isArray(dto.payments) ? dto.payments : [];
+    if (requestedLegs.length === 0 && dto.store_payment_method_id == null) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_METHOD_DISABLED_001,
+        'Selecciona un método de pago para continuar.',
+        { reason: 'payment_method_required' },
+      );
+    }
+    const legs =
+      requestedLegs.length > 0
+        ? requestedLegs
+        : [
+            {
+              store_payment_method_id: dto.store_payment_method_id as number,
+              amount: paid,
+              amount_received: paid,
+              payment_reference: dto.payment_reference,
+              bank_account_id: dto.bank_account_id,
+            },
+          ];
+    return { paid: paidCents / 100, dto: { ...dto, payments: legs } };
+  }
+
+  private async posSalePaidNowBase(tx: any, dto: CreatePosPaymentDto): Promise<'full' | number> {
     if (dto.is_draft) return 0;
     if (dto.requires_payment === false) {
       return Math.round(Number(dto.installment_terms?.initial_payment ?? 0) * 100);
@@ -7955,6 +8104,12 @@ export class PaymentsService {
      * se cobra el neto. Pasarela y contra entrega cobran el total, como antes.
      */
     withholdingLines: WithholdingLine[] = [],
+    /**
+     * S7 (abono): amount actually charged by a partial payment. The legs
+     * (`dto.payments`) must add up to it, not to the order total; the order
+     * keeps the balance (`applyOrderBalanceOnPayment` per leg).
+     */
+    partialPaidAmount?: number,
   ) {
     // store_id is guaranteed by processPosPayment (resolved from RequestContext).
     // Re-assert here so PaymentGateway gets a non-null storeId.
@@ -8003,17 +8158,19 @@ export class PaymentsService {
     );
 
     if (Array.isArray(dto.payments) && dto.payments.length > 0) {
+      const isPartial = partialPaidAmount != null;
       const multi = await this.processMultiLegDirectPayment(
         tx,
         order,
         dto,
         dtoStoreId,
-        direct.payable,
+        isPartial ? partialPaidAmount : direct.payable,
         discountAlreadyApplied,
-        direct.lines,
+        // An abono is never combined with withholding (rejected by the plan).
+        isPartial ? [] : direct.lines,
       );
       // Retención que de verdad redujo el cobro (la que se persiste).
-      multi.withholding_applied_lines = direct.lines;
+      multi.withholding_applied_lines = isPartial ? [] : direct.lines;
       return multi;
     }
 
