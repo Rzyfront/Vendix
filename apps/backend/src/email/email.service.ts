@@ -243,7 +243,7 @@ export class EmailService implements OnModuleInit {
     const snapshot = this.takeSnapshot(context, { to, subject, html, text });
     let result: EmailResult;
     try {
-      const sender = context ? await this.inboxReplySender(context, from) : from;
+      const sender = context ? this.inboxReplySender(context, from) : from;
       result = await this.provider.sendEmail(to, subject, html, text, sender);
 
       if (result.success) {
@@ -283,7 +283,7 @@ export class EmailService implements OnModuleInit {
     });
     let result: EmailResult;
     try {
-      const sender = context ? await this.inboxReplySender(context, from) : from;
+      const sender = context ? this.inboxReplySender(context, from) : from;
       result = await this.provider.sendEmailWithAttachments(
         to,
         subject,
@@ -443,13 +443,14 @@ export class EmailService implements OnModuleInit {
    * becomes the store's inbox mailbox. Otherwise, or if the lookup fails or
    * takes too long, the provider receives the very same `from`.
    */
-  private async inboxReplySender(
+  /** Synchronous on purpose (golden rule): the send never waits for the Reply-To. */
+  private inboxReplySender(
     context: OutboundEmailLogContext,
     from: { name: string; email: string } | undefined,
-  ): Promise<{ name: string; email: string } | undefined> {
+  ): { name: string; email: string } | undefined {
     if (!this.outboundReplyTo) return from;
     try {
-      const mailbox = await this.outboundReplyTo.resolve(context.store_id);
+      const mailbox = this.outboundReplyTo.resolve(context.store_id);
       if (!mailbox) return from;
       return { name: from?.name ?? this.config.fromName, email: mailbox };
     } catch (error) {

@@ -9,6 +9,7 @@ import type {
   OutboundEmailLogContext,
 } from './interfaces/email.interface';
 import { OutboundEmailContext } from './outbound-log/outbound-email-context';
+import { OutboundEmailReplyToService } from './outbound-log/outbound-email-reply-to.service';
 import {
   OutboundEmailRecorderService,
   OutboundEmailSnapshot,
@@ -313,7 +314,7 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
     }
 
     it('setting off (resolver answers null): the provider gets the very same from object (differential)', async () => {
-      const resolve = jest.fn().mockResolvedValue(null);
+      const resolve = jest.fn().mockReturnValue(null);
       const { service, provider } = buildWithReplyTo(resolve);
       const plain = build({ capture: jest.fn().mockResolvedValue(undefined) });
       await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
@@ -324,7 +325,7 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
     });
 
     it('setting on: same visible name, Reply-To to the store inbox mailbox (also with attachments)', async () => {
-      const { service, provider } = buildWithReplyTo(jest.fn().mockResolvedValue(MAILBOX));
+      const { service, provider } = buildWithReplyTo(jest.fn().mockReturnValue(MAILBOX));
       await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
       await service.sendEmailWithAttachments('a@x.co', 'S', '<p>h</p>', attachments, 't', from, {
         outbound_log: ctx,
@@ -340,7 +341,7 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
     });
 
     it('setting on without a caller from: keeps the platform name', async () => {
-      const { service, provider } = buildWithReplyTo(jest.fn().mockResolvedValue(MAILBOX));
+      const { service, provider } = buildWithReplyTo(jest.fn().mockReturnValue(MAILBOX));
       await service.sendEmail('a@x.co', 'S', '<p>h</p>', undefined, undefined, { outbound_log: ctx });
       expect(provider.sendEmail.mock.calls[0][4]).toEqual({
         name: (service as any).config.fromName,
@@ -348,17 +349,12 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       });
     });
 
-    it.each([
-      ['rejects', () => jest.fn().mockRejectedValue(new Error('db down'))],
-      [
-        'throws synchronously',
-        () =>
-          jest.fn(() => {
-            throw new Error('boom');
-          }),
-      ],
-    ])('a resolver that %s never stops the send: same from, same result', async (_name, make) => {
-      const { service, provider } = buildWithReplyTo(make());
+    it('a resolver that throws never stops the send: same from, same result', async () => {
+      const { service, provider } = buildWithReplyTo(
+        jest.fn(() => {
+          throw new Error('boom');
+        }),
+      );
       const result = await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, {
         outbound_log: ctx,
       });
@@ -367,8 +363,31 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       expect(result).toEqual(SENT);
     });
 
+    it('golden rule: a store whose Reply-To lookup hangs (cold cache, slow database) is sent at once with its current from', async () => {
+      const prisma = {
+        store_settings: { findUnique: jest.fn(() => new Promise(() => undefined)) },
+        crm_email_mailboxes: { findUnique: jest.fn(), create: jest.fn() },
+      };
+      const env: Record<string, string> = {
+        EMAIL_RECEPTION_ENABLED: 'true',
+        EMAIL_RECEPTION_ENVIRONMENT: 'production',
+        EMAIL_RECEPTION_DOMAIN: 'recepcion.vendix.online',
+      };
+      const replyTo = new OutboundEmailReplyToService(
+        prisma as any,
+        { get: jest.fn((key: string, fallback?: string) => env[key] ?? fallback) } as any,
+      );
+      const { service, provider } = buildWithReplyTo(jest.fn((id: number) => replyTo.resolve(id)));
+      const sending = service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: ctx });
+      // The provider is called in the same tick: nothing was awaited before it.
+      expect(provider.sendEmail).toHaveBeenCalledTimes(1);
+      expect(provider.sendEmail.mock.calls[0][4]).toBe(from);
+      await expect(sending).resolves.toEqual(SENT);
+      expect(prisma.store_settings.findUnique).toHaveBeenCalledTimes(1);
+    });
+
     it('emails that are not registered (no context or outbound_log: null) never ask for a Reply-To', async () => {
-      const resolve = jest.fn().mockResolvedValue(MAILBOX);
+      const resolve = jest.fn().mockReturnValue(MAILBOX);
       const { service, provider } = buildWithReplyTo(resolve);
       await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from);
       await service.sendEmail('a@x.co', 'S', '<p>h</p>', 't', from, { outbound_log: null });

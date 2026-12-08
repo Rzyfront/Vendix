@@ -8,9 +8,7 @@ import {
   generateCrmReplyLocalPart,
 } from './crm-reply-mailbox';
 
-/** The send waits at most this for the Reply-To; past it, it keeps the current one. */
-export const REPLY_TO_RESOLVE_TIMEOUT_MS = 250;
-/** A store's answer (mailbox or "keep the Reply-To") is reused this long. */
+/** A store's answer (mailbox or "keep the Reply-To") is fresh this long. */
 export const REPLY_TO_CACHE_TTL_MS = 60_000;
 /** After a lookup failure the store keeps its Reply-To this long before retrying. */
 export const REPLY_TO_ERROR_TTL_MS = 15_000;
@@ -23,9 +21,13 @@ export const REPLY_TO_ERROR_TTL_MS = 15_000;
  * Only when the environment receives email (`EMAIL_RECEPTION_ENABLED=true`)
  * and the store turned on `crm.email_replies_to_inbox`. With the environment
  * off it answers `null` without any I/O, so the send is the same as before.
- * It never rejects and never makes a send wait more than
- * {@link REPLY_TO_RESOLVE_TIMEOUT_MS}: on a timeout or an error the email
- * keeps its current Reply-To.
+ *
+ * Golden rule: the send never waits for this. `resolve` is synchronous and
+ * only reads an in-memory cache; a missing or stale entry starts one lookup
+ * in the background. Until a store's first lookup finishes (once per process)
+ * its emails keep their current Reply-To; a stale entry keeps being served
+ * while it refreshes. A lookup failure never rejects: the email keeps its
+ * current Reply-To.
  */
 @Injectable()
 export class OutboundEmailReplyToService {
@@ -38,21 +40,24 @@ export class OutboundEmailReplyToService {
     private readonly config: ConfigService,
   ) {}
 
-  /** Inbox mailbox address for the store, or `null` to keep the current Reply-To. */
-  async resolve(storeId: number): Promise<string | null> {
+  /**
+   * Inbox mailbox address for the store, or `null` to keep the current
+   * Reply-To. Never does I/O on the caller's path and never throws.
+   */
+  resolve(storeId: number): string | null {
     try {
       if (!emailReceptionEnabled(this.config)) return null;
       if (!Number.isInteger(storeId) || storeId <= 0) return null;
       const cached = this.cache.get(storeId);
-      if (cached && cached.expires > Date.now()) return cached.address;
-      return await withTimeout(this.lookupOnce(storeId), REPLY_TO_RESOLVE_TIMEOUT_MS);
+      if (!cached || cached.expires <= Date.now()) void this.lookupOnce(storeId);
+      return cached?.address ?? null;
     } catch (error) {
       this.logger.error(`Reply-To lookup failed (store ${storeId}): ${errorMessage(error)}`);
       return null;
     }
   }
 
-  /** One lookup per store at a time; a slow one still fills the cache for the next send. */
+  /** One background lookup per store at a time; it never rejects. */
   private lookupOnce(storeId: number): Promise<string | null> {
     const running = this.pending.get(storeId);
     if (running) return running;
@@ -126,17 +131,6 @@ function repliesToInbox(settings: unknown): boolean {
     typeof crm === 'object' &&
     (crm as { email_replies_to_inbox?: unknown }).email_replies_to_inbox === true
   );
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), ms);
-    timer.unref?.();
-  });
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
 }
 
 function errorMessage(error: unknown): string {
