@@ -215,6 +215,45 @@ describe('WhatsappTemplateDraftStore (QUI-1199 H14)', () => {
     expect(store.dirty()).toBeFalse();
   });
 
+  it('H30 · setName devuelve el nombre normalizado que se guarda', () => {
+    setup();
+    store.reset(null);
+    expect(store.setName('Oferta-Nov')).toBe('ofertanov');
+    expect(store.name()).toBe('ofertanov');
+  });
+
+  it('H24 · una rechazada que se guarda no dice que quedo como borrador', async () => {
+    setup();
+    api.update.and.callFake((id, payload) => of({ ...row({ id, status: 'REJECTED' }), design: payload.design }));
+    store.routeId = '7';
+    api.get.and.returnValue(of(row({ status: 'REJECTED' })));
+    await store.load();
+    store.setBodyText('Hola {{1}}, gracias');
+    expect(await store.saveDraft()).toBeTrue();
+    expect(toast.success).toHaveBeenCalledWith('Plantilla guardada.');
+  });
+
+  it('H29 · guardar justo despues de un cambio espera la validacion que ese cambio dispara', async () => {
+    setup();
+    const validate = jasmine.createSpy('validate').and.callFake((req: unknown) =>
+      of({
+        valid: !JSON.stringify(req).includes('x.y'),
+        issues: JSON.stringify(req).includes('x.y')
+          ? [{ key: 'x.y', field: 'body.1', index: 0, line: 1, column: 1, message: 'No existe' }]
+          : [],
+      }),
+    );
+    TestBed.inject(TemplateVariablesService).validate = validate;
+    store.routeId = '7';
+    await store.load();
+    store.applyDocument({
+      design: { ...row().design, body: { text: 'Hola {{1}}', examples: ['Ana'] } },
+      variable_bindings: { header: '', body: ['x.y'], buttons: [] },
+    });
+    expect(await store.saveDraft()).toBeFalse();
+    expect(api.update).not.toHaveBeenCalled();
+  });
+
   it('a Vex proposal loads into the form without saving it', async () => {
     setup();
     store.routeId = '7';

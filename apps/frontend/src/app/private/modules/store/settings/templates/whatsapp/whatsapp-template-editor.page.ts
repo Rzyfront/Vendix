@@ -103,7 +103,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
  * QUI-1199 (S6, P11) · WhatsApp editor of Configuración → Plantillas
  * (`whatsapp/new`, `whatsapp/:id`), on the shared editor frame: sticky header
  * with the Meta state, «Enviar a Meta», Guardar (draft) and «Más» (Historial,
- * Duplicar, Restaurar de fábrica); the form and the chat preview side by side,
+ * Duplicar; «Volver a la primera versión» lives in Historial); the form and the chat preview side by side,
  * Editar / Vista previa on a phone; Variables and Diseñar con Vex panels.
  *
  * Validation is the one Meta enforces (`validateWaTemplate`, the API checks
@@ -213,6 +213,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
             label="Nombre de la plantilla"
             placeholder="oferta_noviembre"
             data-testid="wa-name"
+            #nameInput
             [maxlength]="limits.NAME_MAX"
             [disabled]="draft.readOnly() || draft.nameLocked()"
             [error]="draft.fieldError('name')"
@@ -222,7 +223,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
                 : 'Se escribe en minúsculas, con guion bajo en lugar de espacios.'
             "
             [ngModel]="draft.name()"
-            (ngModelChange)="draft.setName($event)"
+            (ngModelChange)="onNameChange($event, nameInput)"
           ></app-input>
 
           <div class="grid gap-3 sm:grid-cols-2">
@@ -351,7 +352,12 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
         }
 
         @if (draft.summaryIssues().length) {
-          <div class="rounded-xl bg-warning/10 p-3 text-sm text-text-primary" role="alert" data-testid="wa-issues">
+          <div
+            class="rounded-xl bg-warning/10 p-3 text-sm text-text-primary"
+            role="group"
+            aria-label="Pendientes antes de enviarla a Meta"
+            data-testid="wa-issues"
+          >
             <p class="mb-1 font-medium">Antes de enviarla a Meta, corrige:</p>
             <ul class="list-disc pl-5">
               @for (issue of draft.summaryIssues(); track $index) {
@@ -370,7 +376,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
           <app-template-vex-proposal-bar
             [summary]="summary"
             [busy]="vexHost()?.streaming() ?? false"
-            applyHint="Al aplicarla se guarda como borrador con su versión en el historial: envíala a Meta para aprobarla."
+            [applyHint]="vexApplyHint()"
             (apply)="vexHost()?.applyPendingProposal()"
             (discard)="vexHost()?.discardPendingProposal()"
           />
@@ -599,7 +605,18 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     { id: 'variables', label: 'Variables', icon: 'tags' },
     ...(this.canUseVex() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
   ]);
-  protected readonly vexKind = computed(() => whatsappTemplateDesignKind(this.draft.template()?.id));
+  /**
+   * Changes only when a template is loaded: the first save of a new one gives it
+   * an id without remounting the Vex panel (its chat and «Descartar» survive, H5).
+   */
+  protected readonly vexKind = signal(whatsappTemplateDesignKind(null));
+  /** Where «Aplicar» leaves the template: only a draft stays «borrador» (H24). */
+  protected readonly vexApplyHint = computed(() => {
+    const status = this.draft.template()?.status;
+    return !status || status === 'DRAFT'
+      ? 'Al aplicarla se guarda como borrador con su versión en el historial: envíala a Meta para aprobarla.'
+      : 'Al aplicarla se guarda con su versión en el historial y conserva su estado: envíala a Meta para que la revise de nuevo.';
+  });
   /** The bubble shows a pending Vex proposal before the person decides (D14). */
   protected readonly vex = new TemplateVexSession<WaTemplateDraftDocument>({
     read: () => ({ design: this.draft.design(), variable_bindings: this.draft.bindingsPayload() }),
@@ -643,6 +660,16 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     this.sidePanel.set(null);
     this.caret = null;
     await this.draft.load();
+    this.vexKind.set(whatsappTemplateDesignKind(this.draft.template()?.id));
+  }
+
+  /** H30 · The field shows the normalized name that is saved, even when it equals the previous one. */
+  protected onNameChange(value: string, field: InputComponent): void {
+    const normalized = this.draft.setName(value);
+    if (normalized === value) return;
+    // The value signal may return to what the template last bound: the DOM is written as well.
+    field.writeValue(normalized);
+    field.inputRef().nativeElement.value = normalized;
   }
 
   private async loadSample(customerId: number | null, orderId: number | null): Promise<void> {

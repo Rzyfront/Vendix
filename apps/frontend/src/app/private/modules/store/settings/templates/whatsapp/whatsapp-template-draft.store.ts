@@ -1,5 +1,5 @@
 import { Router } from '@angular/router';
-import { ApplicationRef, Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, Injector, afterNextRender, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -75,7 +75,7 @@ export class WhatsappTemplateDraftStore {
   private readonly api = inject(WhatsappTemplatesService);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
-  private readonly appRef = inject(ApplicationRef);
+  private readonly injector = inject(Injector);
 
   /** Meta's body variable limit, the same one the API enforces (QUI-1199 · E-W4). */
   readonly bodyVariablesMax = WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX;
@@ -369,7 +369,8 @@ export class WhatsappTemplateDraftStore {
     return this.bindings().body[index] ?? '';
   }
 
-  setName(value: string): void {
+  /** Returns the normalized name: the field shows what is saved (H30). */
+  setName(value: string): string {
     const normalized = String(value ?? '')
       .toLowerCase()
       .replace(/\s+/g, '_')
@@ -377,6 +378,7 @@ export class WhatsappTemplateDraftStore {
       .slice(0, WA_TEMPLATE_LIMITS.NAME_MAX);
     this.name.set(normalized);
     this.touch('name');
+    return normalized;
   }
 
   setLanguage(value: string | number | null): void {
@@ -538,11 +540,13 @@ export class WhatsappTemplateDraftStore {
     try {
       // The live check does not block Guardar while it runs: wait for it and re-check (H22).
       if (!(await this.variablesSettled())) return false;
-      await this.persist(options);
+      const row = await this.persist(options);
+      // Only a draft becomes (or stays) a draft; a rejected or paused one keeps its status (H24).
+      const asDraft = row.status === 'DRAFT' ? ' como borrador' : '';
       this.toast.success(
         options.versionSource === 'vex'
-          ? 'Propuesta de Vex aplicada y guardada como borrador.'
-          : 'Plantilla guardada como borrador.',
+          ? `Propuesta de Vex aplicada y guardada${asDraft}.`
+          : `Plantilla guardada${asDraft}.`,
       );
       return true;
     } catch (error) {
@@ -577,9 +581,18 @@ export class WhatsappTemplateDraftStore {
    * check yet until the pending effects run, so flush them first.
    */
   async variablesSettled(): Promise<boolean> {
-    this.appRef.tick();
+    await this.pendingEffects();
     await this.validation.settled();
     return !this.saveBlockedReason();
+  }
+
+  /**
+   * Resolves once the effects scheduled by a change made a moment ago have run
+   * (the variable check starts from one): the next render hook runs after them
+   * (H29; no manual `ApplicationRef.tick()`).
+   */
+  private pendingEffects(): Promise<void> {
+    return new Promise((resolve) => afterNextRender({ read: () => resolve() }, { injector: this.injector }));
   }
 
   private async persist(options: TemplateSaveRequestOptions = {}): Promise<WaTemplateRow> {

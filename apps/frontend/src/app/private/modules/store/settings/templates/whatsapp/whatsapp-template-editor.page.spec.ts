@@ -570,6 +570,43 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       expect(api.submit).not.toHaveBeenCalled();
     });
 
+    it('H5 · el primer guardado de una nueva no vuelve a montar el panel de Vex (su chat sobrevive)', async () => {
+      permissions = ['store:social_sales:manage'];
+      vexEnabled = true;
+      await setup({ id: 'new' });
+      requireFeature.and.returnValue(true);
+      page().onSidePanel('vex');
+      await settle();
+      const panel = root().querySelector('app-vex-design-chat-panel');
+      expect(panel).not.toBeNull();
+      const kind = page().vexKind();
+
+      page().setName('Aviso Pedido');
+      page().setBodyText('Hola {{1}}');
+      page().setBinding(0, 'customer.first_name');
+      page().setExample(0, 'Laura');
+      await afterDebounce();
+      expect(await page().saveDraft()).toBeTrue();
+      await settle();
+
+      expect(page().template().id).toBe(9);
+      expect(page().vexKind()).toBe(kind);
+      expect(root().querySelector('app-vex-design-chat-panel')).toBe(panel);
+    });
+
+    it('H30 · el campo de nombre muestra el nombre normalizado que se guarda', async () => {
+      await setup({ id: 'new' });
+      const field = () => byTestId('wa-name')!.querySelector('input') as HTMLInputElement;
+      field().value = 'oferta';
+      field().dispatchEvent(new Event('input'));
+      await settle();
+      field().value = 'oferta-';
+      field().dispatchEvent(new Event('input'));
+      await settle();
+      expect(page().name()).toBe('oferta');
+      expect(field().value).toBe('oferta');
+    });
+
     describe('«Aplicar» de Vex guarda el borrador (H20 · D109)', () => {
       const proposal = (body: string, bindings: string[] = ['customer.first_name'], name = 'oferta') => ({
         document: {
