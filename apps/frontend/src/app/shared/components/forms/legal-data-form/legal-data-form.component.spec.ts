@@ -393,6 +393,30 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
     });
   });
 
+  it('«Otras responsabilidades» muestra la descripción de cada código a la vista (sin tooltip)', () => {
+    fixture.componentRef.setInput('catalog', {
+      version: 1,
+      responsibilities: [
+        {
+          code: 'O-14',
+          label: 'Informante de exógena',
+          description: 'Reporta información exógena a la DIAN',
+          effects: [],
+        },
+      ],
+    } satisfies FiscalResponsibilitiesCatalog);
+    fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } as never);
+    fixture.detectChanges();
+
+    const chip = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="secondary-responsibility-chip"]',
+    )!;
+    expect(chip.hasAttribute('title')).toBe(false);
+    const description = chip.querySelector('[data-testid="secondary-responsibility-description"]');
+    expect(description?.textContent?.trim()).toBe('Reporta información exógena a la DIAN');
+    expect(chip.querySelector('button')!.getAttribute('aria-label')).toBe('Quitar O-14');
+  });
+
   describe('Código CIIU en modo por secciones (Identidad fiscal)', () => {
     const ciiuInputs = () =>
       Array.from(

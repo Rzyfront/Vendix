@@ -664,28 +664,41 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
             </div>
 
             @if (selectedSecondaryCodes().length > 0) {
-              <div class="flex flex-wrap gap-2 pt-1">
+              <!-- Compact cards: the description is always visible (touch
+                   screens have no hover), clamped to two lines. -->
+              <ul class="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
                 @for (code of selectedSecondaryCodes(); track code) {
-                  <span
+                  <li
                     data-testid="secondary-responsibility-chip"
                     [attr.data-code]="code"
-                    [attr.title]="getResponsibilityDescription(code) || null"
-                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--color-surface-secondary)] border border-border text-xs text-text-primary"
+                    class="flex min-w-0 items-start gap-2 rounded-lg border border-border bg-[var(--color-surface-secondary)] px-2.5 py-1.5 text-xs text-text-primary"
                   >
-                    <span class="font-semibold text-[var(--color-primary)]">{{ code }}</span>
-                    <span>{{ getResponsibilityLabel(code) }}</span>
+                    <span class="min-w-0 flex-1">
+                      <span class="block leading-5">
+                        <span class="font-semibold text-[var(--color-primary)]">{{ code }}</span>
+                        <span class="ml-1">{{ getResponsibilityLabel(code) }}</span>
+                      </span>
+                      @if (getResponsibilityDescription(code); as description) {
+                        <span
+                          class="mt-0.5 line-clamp-2 text-[11px] leading-snug text-text-secondary"
+                          data-testid="secondary-responsibility-description"
+                        >
+                          {{ description }}
+                        </span>
+                      }
+                    </span>
                     <button
                       type="button"
-                      class="text-text-secondary hover:text-[var(--color-destructive)] p-0.5 rounded-full transition-colors cursor-pointer"
+                      class="shrink-0 cursor-pointer rounded-full p-0.5 text-text-secondary transition-colors hover:text-[var(--color-destructive)]"
                       [disabled]="disabled()"
                       (click)="removeSecondaryResponsibility(code)"
-                      aria-label="Remover responsabilidad"
+                      [attr.aria-label]="'Quitar ' + code"
                     >
-                      <app-icon name="x" [size]="12"></app-icon>
+                      <app-icon name="x" [size]="14"></app-icon>
                     </button>
-                  </span>
+                  </li>
                 }
-              </div>
+              </ul>
             }
           </div>
         </fieldset>
@@ -1451,7 +1464,7 @@ export class LegalDataFormComponent implements OnInit {
     return label.startsWith(prefix) ? label.slice(prefix.length) : label;
   }
 
-  /** Catalog description of a code (chip tooltip), empty when unknown. */
+  /** Catalog description of a code (shown under its card), empty when unknown. */
   getResponsibilityDescription(code: string): string {
     const normalized = normalizeFiscalResponsibilityCode(code) || code;
     return (
