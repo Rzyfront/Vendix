@@ -11,6 +11,7 @@ import { TEMPLATES_ROUTES, TEMPLATES_TABS } from './templates.routes';
 import { PrintTemplatesListPage } from './print/print-templates-list.page';
 import { EmailTemplatesListPage } from './email/email-templates-list.page';
 import { WhatsappTemplatesListPage } from './whatsapp/whatsapp-templates-list.page';
+import { WhatsappTemplateEditorPage } from './whatsapp/whatsapp-template-editor.page';
 import {
   LEGACY_EMAIL_TEMPLATES_REDIRECTS,
   LEGACY_PRINT_FORMATS_REDIRECTS,
@@ -75,11 +76,12 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       expect(children.find((child) => child.path === '')?.redirectTo).toBe('print');
       expect(children.find((child) => child.path === '**')?.redirectTo).toBe('print');
       expect(children.map((child) => child.path)).toEqual(
-        jasmine.arrayContaining(['print', 'email', 'whatsapp', 'whatsapp/:id']),
+        jasmine.arrayContaining(['print', 'email', 'whatsapp']),
       );
+      expect(children.map((child) => child.path)).not.toContain('whatsapp/:id');
     });
 
-    it('cada pestaña carga su listado del módulo (P7); whatsapp/:id abre el editor sobre el listado', async () => {
+    it('cada pestaña carga su listado del módulo (P7)', async () => {
       const pageOf = async (path: string) => {
         const child = shell.children!.find((candidate) => candidate.path === path)!;
         return (child.loadComponent as () => Promise<unknown>)();
@@ -87,7 +89,21 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       expect(await pageOf('print')).toBe(PrintTemplatesListPage);
       expect(await pageOf('email')).toBe(EmailTemplatesListPage);
       expect(await pageOf('whatsapp')).toBe(WhatsappTemplatesListPage);
-      expect(await pageOf('whatsapp/:id')).toBe(WhatsappTemplatesListPage);
+    });
+
+    it('P11 · el editor de WhatsApp es una página fuera del shell, con guard de pestaña y de cambios sin guardar', async () => {
+      for (const path of ['whatsapp/new', 'whatsapp/:id']) {
+        const route = TEMPLATES_ROUTES.find((candidate) => candidate.path === path)!;
+        expect(route.component).withContext(path).toBeUndefined();
+        expect(route.canActivateChild).withContext(path).toEqual([moduleTabPermissionGuard]);
+        expect(route.data?.['moduleTabs']).withContext(path).toBe(TEMPLATES_TABS);
+        const page = route.children![0];
+        expect(page.canDeactivate?.length).withContext(path).toBe(1);
+        expect(await (page.loadComponent as () => Promise<unknown>)()).withContext(path).toBe(WhatsappTemplateEditorPage);
+      }
+      const order = TEMPLATES_ROUTES.map((route) => route.path);
+      expect(order.indexOf('whatsapp/new')).toBeLessThan(order.indexOf(''));
+      expect(order.indexOf('whatsapp/:id')).toBeLessThan(order.indexOf(''));
     });
 
     it('el editor de correo vive fuera del shell (una sola cabecera), con su guard y aviso de cambios sin guardar', () => {

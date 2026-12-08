@@ -51,8 +51,8 @@ const loadEmailEditor = () =>
 const loadPrintEditor = () =>
   import('./print/print-template-editor.page').then((c) => c.PrintTemplateEditorPage);
 
-const loadWhatsappList = () =>
-  import('./whatsapp/whatsapp-templates-list.page').then((c) => c.WhatsappTemplatesListPage);
+const loadWhatsappEditor = () =>
+  import('./whatsapp/whatsapp-template-editor.page').then((c) => c.WhatsappTemplateEditorPage);
 
 export const TEMPLATES_ROUTES: Routes = [
   // The editors paint their own sticky header: they are SIBLINGS of the
@@ -87,6 +87,20 @@ export const TEMPLATES_ROUTES: Routes = [
     children: [{ path: '', loadComponent: loadEmailEditor, canDeactivate: [unsavedChangesGuard] }],
   },
   {
+    path: 'whatsapp/new',
+    title: 'Nueva plantilla de WhatsApp - Vendix',
+    data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
+    canActivateChild: [moduleTabPermissionGuard],
+    children: [{ path: '', loadComponent: loadWhatsappEditor, canDeactivate: [unsavedChangesGuard] }],
+  },
+  {
+    path: 'whatsapp/:id',
+    title: 'Plantilla de WhatsApp - Vendix',
+    data: { moduleTitle: 'Plantillas', moduleTabs: TEMPLATES_TABS },
+    canActivateChild: [moduleTabPermissionGuard],
+    children: [{ path: '', loadComponent: loadWhatsappEditor, canDeactivate: [unsavedChangesGuard] }],
+  },
+  {
     path: '',
     component: ModuleTabsShellComponent,
     canActivateChild: [moduleTabPermissionGuard],
@@ -110,10 +124,12 @@ export const TEMPLATES_ROUTES: Routes = [
         loadComponent: () =>
           import('./email/email-templates-list.page').then((c) => c.EmailTemplatesListPage),
       },
-      // `new` and `:id` open the WhatsApp editor over the list, so the
-      // «Editar plantilla» links of the selectors land on the template.
-      { path: 'whatsapp', title: 'Plantillas de WhatsApp - Vendix', loadComponent: loadWhatsappList },
-      { path: 'whatsapp/:id', title: 'Plantillas de WhatsApp - Vendix', loadComponent: loadWhatsappList },
+      {
+        path: 'whatsapp',
+        title: 'Plantillas de WhatsApp - Vendix',
+        loadComponent: () =>
+          import('./whatsapp/whatsapp-templates-list.page').then((c) => c.WhatsappTemplatesListPage),
+      },
       { path: '**', redirectTo: 'print' },
     ],
   },

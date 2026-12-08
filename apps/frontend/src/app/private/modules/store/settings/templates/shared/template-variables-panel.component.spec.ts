@@ -197,6 +197,18 @@ describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
     expect(host().picked[0].key).toBe('orden.numero_malo');
   });
 
+  it('P11 · en WhatsApp la variable inválida se ubica por su dato, sin línea ni columna', async () => {
+    await setup();
+    host().channel.set('whatsapp');
+    host().issues.set([
+      { key: 'customer.apodo', field: 'subject', index: 0, line: 1, column: 1, message: 'La variable customer.apodo no existe.' },
+    ]);
+    await settle();
+    const issues = root().querySelector('[data-testid="template-variables-issues"]') as HTMLElement;
+    expect(issues.textContent).toContain('Asunto');
+    expect(issues.textContent).not.toContain('línea');
+  });
+
   it('explains the variables that need the data of the send', async () => {
     await setup(of(EMAIL_CATALOG));
     host().channel.set('email');

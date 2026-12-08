@@ -9,9 +9,8 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router } from '@angular/router';
-import { firstValueFrom, map } from 'rxjs';
+import { Router } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
 import { ConfirmationModalComponent } from '../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
@@ -37,7 +36,6 @@ import {
 } from '../../../../../../shared/constants/whatsapp-templates';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
-import { WhatsappTemplateEditorModalComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-editor-modal.component';
 import { WhatsappTemplatePreviewComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-preview.component';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import type { TemplatesWhatsappRow } from '../shared/templates.model';
@@ -91,8 +89,8 @@ function baseLanguageLabel(code: string): string {
 /**
  * QUI-1199 (S5) · Configuración → Plantillas → WhatsApp: the message
  * templates of the store with their Meta review state. Only approved and
- * active templates are sent. `whatsapp/new` and `whatsapp/:id` open the
- * editor over the list (P11 turns it into a page).
+ * active templates are sent. «Nueva plantilla», «Editar» and «Ver» open the
+ * editor page (`whatsapp/new`, `whatsapp/:id`).
  *
  * Pagination exception (`vendix-frontend-data-display`): Meta caps a WhatsApp
  * account at 250 templates and the API returns them all; search and filters
@@ -113,7 +111,6 @@ function baseLanguageLabel(code: string): string {
     TemplateDefaultDialogComponent,
     TemplatePreviewModalComponent,
     TemplateRemovalComponent,
-    WhatsappTemplateEditorModalComponent,
     WhatsappTemplatePreviewComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -237,13 +234,6 @@ function baseLanguageLabel(code: string): string {
       </app-card>
     </section>
 
-    <app-wa-template-editor-modal
-      [isOpen]="editorOpen()"
-      (isOpenChange)="onEditorOpenChange($event)"
-      [template]="editing()"
-      (saved)="load(true)"
-    />
-
     <app-template-preview-modal [(isOpen)]="previewOpen" [request]="previewRequest()" />
     <app-template-removal (removed)="load(true)" />
     <app-template-default-dialog channel="whatsapp" (assigned)="load(true)" />
@@ -279,12 +269,6 @@ export class WhatsappTemplatesListPage {
   private readonly defaultDialog = viewChild(TemplateDefaultDialogComponent);
   private readonly searchBar = viewChild(ListSearchBarComponent);
 
-  /** `whatsapp/:id` (`'new'` = blank template); absent on the list URL. */
-  private readonly routeId = toSignal(
-    inject(ActivatedRoute).paramMap.pipe(map((params) => params.get('id'))),
-    { initialValue: null },
-  );
-
   protected readonly canManage = injectCanManageTemplates('whatsapp');
 
   protected readonly rows = signal<TemplatesWhatsappRow[]>([]);
@@ -294,8 +278,6 @@ export class WhatsappTemplatesListPage {
   protected readonly search = signal('');
   protected readonly filterValues = signal<FilterValues>({});
 
-  protected readonly editorOpen = signal(false);
-  protected readonly editing = signal<TemplatesWhatsappRow | null>(null);
   protected readonly previewOpen = signal(false);
   protected readonly previewRequest = signal<TemplatePreviewRequest | null>(null);
   protected readonly deactivating = signal<TemplatesWhatsappRow | null>(null);
@@ -413,7 +395,7 @@ export class WhatsappTemplatesListPage {
       onCleanup(() => clearInterval(timer));
     });
 
-    void this.load().then(() => this.openFromRoute());
+    void this.load();
   }
 
   async load(silent = false): Promise<void> {
@@ -436,16 +418,7 @@ export class WhatsappTemplatesListPage {
   }
 
   protected openNew(): void {
-    this.editing.set(null);
-    this.editorOpen.set(true);
-  }
-
-  /** Closing the editor opened by URL goes back to the list URL. */
-  protected onEditorOpenChange(open: boolean): void {
-    this.editorOpen.set(open);
-    if (!open && this.routeId()) {
-      void this.router.navigateByUrl(templatesUrl('whatsapp'), { replaceUrl: true });
-    }
+    void this.router.navigateByUrl(templatesUrl('whatsapp', 'new'));
   }
 
   // ------------------------------------------------------------ card view
@@ -515,8 +488,7 @@ export class WhatsappTemplatesListPage {
     switch (id) {
       case 'edit':
       case 'view':
-        this.editing.set(row);
-        this.editorOpen.set(true);
+        void this.router.navigateByUrl(templatesUrl('whatsapp', row.ref));
         return;
       case 'preview':
         return this.openPreview(row);
@@ -583,25 +555,6 @@ export class WhatsappTemplatesListPage {
       }),
     });
     this.previewOpen.set(true);
-  }
-
-  /** `whatsapp/new` and `whatsapp/:id` (the selectors' «Editar plantilla» link). */
-  private openFromRoute(): void {
-    const id = this.routeId();
-    if (!id || this.error()) return;
-    if (id === 'new') {
-      if (this.canManage()) this.openNew();
-      else void this.router.navigateByUrl(templatesUrl('whatsapp'), { replaceUrl: true });
-      return;
-    }
-    const row = this.rows().find((candidate) => candidate.ref === id);
-    if (row) {
-      this.editing.set(row);
-      this.editorOpen.set(true);
-      return;
-    }
-    this.toast.error('No encontramos esa plantilla de WhatsApp. Puede que se haya eliminado.');
-    void this.router.navigateByUrl(templatesUrl('whatsapp'), { replaceUrl: true });
   }
 
   /** Manual «Actualizar estados»: asks Meta, then reloads. */

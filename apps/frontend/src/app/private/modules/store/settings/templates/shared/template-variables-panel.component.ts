@@ -273,6 +273,8 @@ export class TemplateVariablesPanelComponent {
 
   protected issuePlace(issue: TemplateVariableIssue): string {
     const field = this.fieldLabels()[issue.field] ?? issue.field;
+    // WhatsApp binds data to numbered parameters: there is no text position.
+    if (this.channel() === 'whatsapp') return field;
     return `${field} · línea ${issue.line}, columna ${issue.column}`;
   }
 

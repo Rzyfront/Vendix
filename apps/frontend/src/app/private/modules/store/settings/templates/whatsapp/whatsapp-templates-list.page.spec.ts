@@ -1,26 +1,15 @@
-import { Component, input, model, output } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
-import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
+import { Router, provideRouter } from '@angular/router';
+import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { TemplateAssignmentService } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import type { WaTemplateDesign } from '../../../../../../shared/constants/whatsapp-templates';
-import { WhatsappTemplateEditorModalComponent } from '../../../customers/crm/whatsapp-templates/whatsapp-template-editor-modal.component';
-import type { WaTemplateRow } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
 import { WhatsappTemplatesService } from '../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import type { TemplatesListResponse, TemplatesWhatsappRow } from '../shared/templates.model';
 import { WhatsappTemplatesListPage } from './whatsapp-templates-list.page';
-
-/** The real editor (P11 makes it a page) is out of scope: only its inputs matter here. */
-@Component({ selector: 'app-wa-template-editor-modal', standalone: true, template: '' })
-class EditorModalStub {
-  readonly isOpen = model(false);
-  readonly template = input<WaTemplateRow | null>(null);
-  readonly saved = output<WaTemplateRow>();
-}
 
 function design(name: string): WaTemplateDesign {
   return {
@@ -83,10 +72,9 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
   let whatsapp: jasmine.SpyObj<WhatsappTemplatesService>;
   let toast: jasmine.SpyObj<ToastService>;
   let permissions: string[];
-  let params: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
+  let navigate: jasmine.Spy;
 
-  async function setup(listResult: unknown = of(RESPONSE), routeId: string | null = null) {
-    params = new BehaviorSubject(convertToParamMap(routeId ? { id: routeId } : {}));
+  async function setup(listResult: unknown = of(RESPONSE)) {
     api = jasmine.createSpyObj<TemplatesApiService>('TemplatesApiService', [
       'list',
       'usage',
@@ -106,9 +94,7 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     TestBed.configureTestingModule({
       imports: [WhatsappTemplatesListPage],
       providers: [
-        // Any URL resolves: the page navigates back to the list on its own.
         provideRouter([{ path: '**', children: [] }]),
-        { provide: ActivatedRoute, useValue: { paramMap: params } },
         { provide: TemplatesApiService, useValue: api },
         { provide: WhatsappTemplatesService, useValue: whatsapp },
         { provide: TemplateAssignmentService, useValue: jasmine.createSpyObj('TemplateAssignmentService', ['upsert']) },
@@ -119,11 +105,8 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
         },
       ],
     });
-    TestBed.overrideComponent(WhatsappTemplatesListPage, {
-      remove: { imports: [WhatsappTemplateEditorModalComponent] },
-      add: { imports: [EditorModalStub] },
-    });
     await TestBed.compileComponents();
+    navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
 
     fixture = TestBed.createComponent(WhatsappTemplatesListPage);
     await settle();
@@ -138,9 +121,6 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
 
   const page = () => fixture.componentInstance;
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
-  const editor = () =>
-    fixture.debugElement.query((element) => element.name === 'app-wa-template-editor-modal')
-      .componentInstance as EditorModalStub;
   const cardRefs = () =>
     Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('[data-testid^="template-card-"]'))
       .map((card) => card.getAttribute('data-testid')!.replace('template-card-', ''))
@@ -244,8 +224,7 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     expect(text()).toContain('Aún no tienes plantillas de WhatsApp');
     clickButton('Nueva plantilla');
     await settle();
-    expect(editor().isOpen()).toBeTrue();
-    expect(editor().template()).toBeNull();
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/new');
   });
 
   it('un error de carga se muestra con «Reintentar»', async () => {
@@ -257,29 +236,15 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     expect(cardRefs().length).toBe(3);
   });
 
-  it('«Editar» abre el editor con la plantilla; una aprobada solo se ve', async () => {
+  it('P11 · «Editar» y «Ver» abren la página del editor de esa plantilla; una aprobada solo se ve', async () => {
     await setup();
-    expect(fixture.nativeElement.querySelector('[aria-label="Ver: pedido_listo"]')).not.toBeNull();
     (fixture.nativeElement.querySelector('[aria-label="Editar: borrador_nuevo"]') as HTMLElement).click();
     await settle();
-    expect(editor().isOpen()).toBeTrue();
-    expect(editor().template()?.id).toBe(11);
-  });
-
-  it('whatsapp/:id abre el editor de esa plantilla y al cerrarlo vuelve al listado', async () => {
-    await setup(of(RESPONSE), '10');
-    expect(editor().isOpen()).toBeTrue();
-    expect(editor().template()?.id).toBe(10);
-    const navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
-    editor().isOpen.set(false);
-    page()['onEditorOpenChange'](false);
-    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp', { replaceUrl: true });
-  });
-
-  it('whatsapp/:id de una plantilla que no existe avisa y vuelve al listado', async () => {
-    await setup(of(RESPONSE), '999');
-    expect(toast.error).toHaveBeenCalledWith('No encontramos esa plantilla de WhatsApp. Puede que se haya eliminado.');
-    expect(editor().isOpen()).toBeFalse();
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/11');
+    (fixture.nativeElement.querySelector('[aria-label="Ver: pedido_listo"]') as HTMLElement).click();
+    await settle();
+    expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/9');
+    expect(fixture.nativeElement.querySelector('app-wa-template-editor-modal')).toBeNull();
   });
 
   it('acciones por estado: solo las aprobadas se marcan como predeterminadas; borradores y rechazadas se envían a Meta', async () => {
