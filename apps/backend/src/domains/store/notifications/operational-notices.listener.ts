@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { NotificationsService } from './notifications.service';
+import {
+  EffectiveNotificationFlow,
+  NotificationFlowPolicyService,
+} from './flows/notification-flow-policy.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 
 /** Payload of `payment.failed` (also read by the customer message). */
@@ -39,17 +43,32 @@ export class OperationalNoticesListener {
   constructor(
     private readonly notifications: NotificationsService,
     private readonly global_prisma: GlobalPrismaService,
+    private readonly flow_policy: NotificationFlowPolicyService,
   ) {}
 
+  /**
+   * `flow`: already resolved by the handler (`flowFor`), so it is not read again.
+   */
   private async notify(
     store_id: number | null | undefined,
     type: string,
     title: string,
     body: string,
     data: Record<string, unknown>,
+    flow?: EffectiveNotificationFlow,
   ): Promise<void> {
     if (!store_id) return;
-    await this.notifications.createAndBroadcast(store_id, type, title, body, data);
+    await this.notifications.createAndBroadcast(store_id, type, title, body, data, flow ? { flow } : {});
+  }
+
+  /**
+   * Flow of a frequent emission, read before the handler looks anything up:
+   * a flow the store keeps off (the new ones start off) costs no query.
+   * `null` = nothing would be sent.
+   */
+  private async flowFor(store_id: number, type: string): Promise<EffectiveNotificationFlow | null> {
+    const flow = await this.flow_policy.resolveEmission(store_id, type);
+    return flow.enabled ? flow : null;
   }
 
   private async safely(label: string, work: () => Promise<void>): Promise<void> {
@@ -91,6 +110,9 @@ export class OperationalNoticesListener {
     product_name: string;
   }): Promise<void> {
     await this.safely('stock.out', async () => {
+      if (!event.store_id) return;
+      const flow = await this.flowFor(event.store_id, 'out_of_stock');
+      if (!flow) return;
       let location: string | null = null;
       if (event.location_id != null) {
         const found = await this.global_prisma.inventory_locations.findFirst({
@@ -110,6 +132,7 @@ export class OperationalNoticesListener {
           location_id: event.location_id ?? null,
           route: `/admin/inventory/stock/${event.product_id}`,
         },
+        flow,
       );
     });
   }
@@ -126,6 +149,8 @@ export class OperationalNoticesListener {
     await this.safely('stock_transfer.completed', async () => {
       const store_id = event.to_store_id ?? event.store_id;
       if (!store_id) return;
+      const flow = await this.flowFor(store_id, 'stock_transfer_received');
+      if (!flow) return;
       let location: string | null = null;
       if (event.to_location_id != null) {
         const found = await this.global_prisma.inventory_locations.findFirst({
@@ -147,6 +172,7 @@ export class OperationalNoticesListener {
           to_location_id: event.to_location_id ?? null,
           route: '/admin/inventory/transfers',
         },
+        flow,
       );
     });
   }
@@ -294,6 +320,13 @@ export class OperationalNoticesListener {
     blind_close?: boolean;
   }): Promise<void> {
     await this.safely('cash_register.closed', async () => {
+      const difference = Number(event.difference);
+      const discrepancy = Number.isFinite(difference) && difference !== 0;
+      const [closedFlow, discrepancyFlow] = await Promise.all([
+        this.flowFor(event.store_id, 'cash_session_closed'),
+        discrepancy ? this.flowFor(event.store_id, 'cash_session_discrepancy') : null,
+      ]);
+      if (!closedFlow && !discrepancyFlow) return;
       // Not exposed by GlobalPrismaService: the base client, filtered by store.
       const session = await this.global_prisma.withoutScope().cash_register_sessions.findFirst({
         where: { id: event.session_id, store_id: event.store_id },
@@ -309,16 +342,18 @@ export class OperationalNoticesListener {
       const who = closer ? ` por ${closer}` : '';
       const route = '/admin/cash-registers';
 
-      await this.notify(
-        event.store_id,
-        'cash_session_closed',
-        'Cierre de caja',
-        `Se cerró la caja${register}${who}.`,
-        { session_id: event.session_id, route },
-      );
+      if (closedFlow) {
+        await this.notify(
+          event.store_id,
+          'cash_session_closed',
+          'Cierre de caja',
+          `Se cerró la caja${register}${who}.`,
+          { session_id: event.session_id, route },
+          closedFlow,
+        );
+      }
 
-      const difference = Number(event.difference);
-      if (!Number.isFinite(difference) || difference === 0) return;
+      if (!discrepancyFlow) return;
       // A blind close hides the expected amount from the cashier: the bell is
       // seen by the whole team, so it only says there is a difference.
       const detail = event.blind_close
@@ -334,6 +369,7 @@ export class OperationalNoticesListener {
           ...(event.blind_close ? {} : { difference }),
           route,
         },
+        discrepancyFlow,
       );
     });
   }
@@ -353,6 +389,8 @@ export class OperationalNoticesListener {
     stage: 'calculated' | 'approved',
   ): Promise<void> {
     await this.safely(`payroll.${stage}`, async () => {
+      // With the store in the event, the flow is read first: off, the run is never looked up.
+      if (event.store_id && !(await this.flowFor(event.store_id, 'payroll_pending'))) return;
       const run = await this.global_prisma.payroll_runs.findFirst({
         where: { id: event.payroll_run_id },
         select: { store_id: true, payroll_number: true },

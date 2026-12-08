@@ -1,7 +1,10 @@
 import { OperationalNoticesListener } from './operational-notices.listener';
 
 describe('OperationalNoticesListener', () => {
-  const make = () => {
+  const make = (off: string[] = []) => {
+    const flow_policy = {
+      resolveEmission: jest.fn(async (_store: number, type: string) => ({ flow_key: type, enabled: !off.includes(type) })),
+    };
     const notifications = { createAndBroadcast: jest.fn().mockResolvedValue({ id: 1 }) };
     const prisma: any = {
       inventory_locations: { findFirst: jest.fn().mockResolvedValue({ name: 'Bodega Norte' }) },
@@ -18,8 +21,8 @@ describe('OperationalNoticesListener', () => {
     };
     // Models GlobalPrismaService does not expose are read from its base client.
     prisma.withoutScope = jest.fn(() => prisma);
-    const listener = new OperationalNoticesListener(notifications as any, prisma);
-    return { listener, notifications, prisma };
+    const listener = new OperationalNoticesListener(notifications as any, prisma, flow_policy as any);
+    return { listener, notifications, prisma, flow_policy };
   };
 
   const call = (n: ReturnType<typeof make>, index = 0) => n.notifications.createAndBroadcast.mock.calls[index];
@@ -52,6 +55,48 @@ describe('OperationalNoticesListener', () => {
     const [store, type, title, body] = call(n);
     expect([store, type, title]).toEqual([3, 'out_of_stock', 'Producto agotado — Bodega Norte']);
     expect(body).toContain('Cable HDMI');
+  });
+
+  it('a frequent notice whose flow is off reads nothing and sends nothing', async () => {
+    const stock = make(['out_of_stock']);
+    await stock.listener.handleStockOut({ store_id: 3, location_id: 9, product_id: 40, product_name: 'Cable HDMI' });
+    expect(stock.prisma.inventory_locations.findFirst).not.toHaveBeenCalled();
+    expect(stock.notifications.createAndBroadcast).not.toHaveBeenCalled();
+
+    const transfer = make(['stock_transfer_received']);
+    await transfer.listener.handleStockTransferReceived({ transfer_id: 8, to_store_id: 4, to_location_id: 2 });
+    expect(transfer.prisma.inventory_locations.findFirst).not.toHaveBeenCalled();
+    expect(transfer.notifications.createAndBroadcast).not.toHaveBeenCalled();
+
+    const cash = make(['cash_session_closed', 'cash_session_discrepancy']);
+    await cash.listener.handleCashSessionClosed({
+      session_id: 1,
+      store_id: 3,
+      expected_amount: 100,
+      actual_amount: 90,
+      difference: -10,
+    });
+    expect(cash.prisma.cash_register_sessions.findFirst).not.toHaveBeenCalled();
+    expect(cash.notifications.createAndBroadcast).not.toHaveBeenCalled();
+
+    const payroll = make(['payroll_pending']);
+    await payroll.listener.handlePayrollCalculated({ payroll_run_id: 2, store_id: 5 });
+    expect(payroll.prisma.payroll_runs.findFirst).not.toHaveBeenCalled();
+    expect(payroll.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('the flow read first is handed to the hub, so it is not read twice', async () => {
+    const n = make(['cash_session_closed']);
+    await n.listener.handleCashSessionClosed({
+      session_id: 1,
+      store_id: 3,
+      expected_amount: 100,
+      actual_amount: 90,
+      difference: -10,
+    });
+    // Closing notice off, discrepancy on: only the discrepancy, with its flow.
+    expect(n.notifications.createAndBroadcast.mock.calls.map((c: unknown[]) => c[1])).toEqual(['cash_session_discrepancy']);
+    expect(call(n)[5]).toEqual({ flow: { flow_key: 'cash_session_discrepancy', enabled: true } });
   });
 
   it('stock_transfer.completed -> stock_transfer_received to the receiving store', async () => {
