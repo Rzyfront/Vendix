@@ -1,5 +1,5 @@
 import { StoresService } from './stores.service';
-import { createPrismaMock } from '../../../testing/prisma-mock';
+import { createPrismaMock, type PrismaMock } from '../../../testing/prisma-mock';
 
 /** F8 · mismo 409 en la consola de super admin. */
 describe('Superadmin StoresService.remove — resolución asignada (F8)', () => {
@@ -25,7 +25,8 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
       {} as never,
       { signUrl: jest.fn() } as never,
     );
-    const prisma = { ...base, stores: global.stores };
+    // Annotated: a spread drops the index signature of the mock models.
+    const prisma: PrismaMock = { ...base, stores: global.stores };
     return { service, prisma };
   };
 
