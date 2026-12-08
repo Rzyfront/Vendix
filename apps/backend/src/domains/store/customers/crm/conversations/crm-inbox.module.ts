@@ -3,7 +3,10 @@ import { ResponseModule } from '../../../../../common/responses/response.module'
 import { EmailModule } from '../../../../../email/email.module';
 import { CrmConversationsController } from './crm-conversations.controller';
 import { CrmConversationsService } from './crm-conversations.service';
-import { CrmEmailsController } from './crm-emails.controller';
+import {
+  CrmEmailsController,
+  CustomerCrmEmailsController,
+} from './crm-emails.controller';
 import { CrmEmailsService } from './crm-emails.service';
 import { CrmEmailResendLimiter } from './crm-email-resend-limiter';
 import { DocumentEmailMimeService } from '../../../../received-documents/services/document-email-mime.service';
@@ -19,7 +22,11 @@ import { CRM_EMAIL_REPLY_RECEIVER } from '../inbound/crm-email-reply.types';
  */
 @Module({
   imports: [ResponseModule, EmailModule],
-  controllers: [CrmConversationsController, CrmEmailsController],
+  controllers: [
+    CrmConversationsController,
+    CrmEmailsController,
+    CustomerCrmEmailsController,
+  ],
   providers: [
     CrmConversationsService,
     CrmEmailsService,

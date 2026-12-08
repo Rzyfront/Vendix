@@ -21,6 +21,11 @@ import {
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
 import {
+  emailStatusWhere,
+  resolveCreatedRange,
+  statusReasonText,
+} from './crm-email-filters';
+import {
   CRM_INBOX_READ_PERMISSION,
   InboxViewer,
   inboxVisibility,
@@ -48,8 +53,24 @@ type ConversationRow = Prisma.crm_conversationsGetPayload<{
   include: typeof CONVERSATION_INCLUDE;
 }>;
 
+/** Attachments go without their S3 key: they are downloaded through signed URLs. */
+const MESSAGE_INCLUDE = {
+  sent_by: { select: PERSON_SELECT },
+  campaign: { select: { name: true } },
+  attachments: {
+    select: {
+      id: true,
+      filename: true,
+      content_type: true,
+      size_bytes: true,
+      content_id: true,
+    },
+    orderBy: { id: 'asc' },
+  },
+} satisfies Prisma.crm_messagesInclude;
+
 type MessageRow = Prisma.crm_messagesGetPayload<{
-  include: { sent_by: { select: typeof PERSON_SELECT } };
+  include: typeof MESSAGE_INCLUDE;
 }>;
 
 /**
@@ -84,7 +105,7 @@ export class CrmConversationsService {
     const viewer = this.viewer();
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const where = this.listWhere(viewer, query);
+    const where = await this.listWhere(viewer, query);
 
     const [total, rows] = await Promise.all([
       this.prisma.crm_conversations.count({ where }),
@@ -146,7 +167,7 @@ export class CrmConversationsService {
         conversation_id: id,
         ...(query.before_id ? { id: { lt: query.before_id } } : {}),
       },
-      include: { sent_by: { select: PERSON_SELECT } },
+      include: MESSAGE_INCLUDE,
       orderBy: { id: 'desc' },
       take: limit + 1,
     });
@@ -205,7 +226,7 @@ export class CrmConversationsService {
           sent_by_user_id: viewer.user_id,
           created_at: now,
         },
-        include: { sent_by: { select: PERSON_SELECT } },
+        include: MESSAGE_INCLUDE,
       });
       message = created;
       // Answering a closed conversation reopens it.
@@ -279,7 +300,7 @@ export class CrmConversationsService {
         sent_at: now,
         created_at: now,
       },
-      include: { sent_by: { select: PERSON_SELECT } },
+      include: MESSAGE_INCLUDE,
     });
     await this.publishMessage(conversation, note.id, 'sent');
     return this.toMessage(note);
@@ -382,10 +403,10 @@ export class CrmConversationsService {
     return inboxVisibility(viewer);
   }
 
-  private listWhere(
+  private async listWhere(
     viewer: InboxViewer,
     query: CrmConversationsQueryDto,
-  ): Prisma.crm_conversationsWhereInput {
+  ): Promise<Prisma.crm_conversationsWhereInput> {
     const and: Prisma.crm_conversationsWhereInput[] = [this.visibility(viewer)];
     if (query.status) and.push({ status: query.status });
     if (query.channel) and.push({ channel: query.channel });
@@ -403,10 +424,50 @@ export class CrmConversationsService {
           { contact_address: { contains: q, mode: 'insensitive' } },
           { customer: { first_name: { contains: q, mode: 'insensitive' } } },
           { customer: { last_name: { contains: q, mode: 'insensitive' } } },
+          {
+            messages: {
+              some: {
+                store_id: viewer.store_id,
+                channel: 'email',
+                OR: [
+                  { subject: { contains: q, mode: 'insensitive' } },
+                  { to_address: { contains: q, mode: 'insensitive' } },
+                ],
+              },
+            },
+          },
         ],
       });
     }
+    const email = await this.emailFilter(viewer, query);
+    if (email) and.push({ messages: { some: email } });
     return { AND: and };
+  }
+
+  /**
+   * QUI-1198 · Origin, delivery state and dates of the emails (plan S1.6),
+   * applied together to the same outbound email. Null when none is set.
+   */
+  private async emailFilter(
+    viewer: InboxViewer,
+    query: CrmConversationsQueryDto,
+  ): Promise<Prisma.crm_messagesWhereInput | null> {
+    const created = await resolveCreatedRange(
+      this.prisma,
+      viewer.store_id,
+      query,
+    );
+    if (!query.origin && !query.message_status && !created) return null;
+    return {
+      store_id: viewer.store_id,
+      channel: 'email',
+      direction: 'outbound',
+      ...(query.origin ? { origin: query.origin } : {}),
+      ...(query.message_status
+        ? { status: emailStatusWhere(query.message_status) }
+        : {}),
+      ...(created ? { created_at: created } : {}),
+    };
   }
 
   private async findVisible(
@@ -468,7 +529,7 @@ export class CrmConversationsService {
     }
     const existing = await this.prisma.crm_messages.findFirst({
       where: { id: existingId },
-      include: { sent_by: { select: PERSON_SELECT } },
+      include: MESSAGE_INCLUDE,
     });
     if (!existing) throw new VendixHttpException(ErrorCodes.CRM_INBOX_003);
     return this.toMessage(existing);
@@ -571,6 +632,24 @@ export class CrmConversationsService {
       template_language: row.template_language,
       media: signed,
       sent_by: row.sent_by,
+      // QUI-1198 · Email data of the message card (plan S10); null for other channels.
+      subject: row.subject,
+      from_address: row.from_address,
+      origin: row.origin,
+      origin_name: row.origin_name ?? row.campaign?.name ?? null,
+      template_key: row.template_key,
+      is_automatic: row.is_automatic,
+      content_protected: row.content_protected,
+      status_reason: statusReasonText(row),
+      has_attachments: row.attachments.length > 0,
+      attachments: row.attachments.map((attachment) => ({
+        id: attachment.id,
+        filename: attachment.filename,
+        content_type: attachment.content_type,
+        size_bytes: attachment.size_bytes,
+        inline: !!attachment.content_id,
+      })),
+      resent_from_message_id: row.resent_from_message_id,
       error_code: row.error_code,
       error_message: row.error_message,
       created_at: row.created_at,
@@ -578,6 +657,7 @@ export class CrmConversationsService {
       delivered_at: row.delivered_at,
       read_at: row.read_at,
       failed_at: row.failed_at,
+      bounced_at: row.bounced_at,
     };
   }
 

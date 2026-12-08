@@ -9712,6 +9712,19 @@ export const ErrorCodes = {
     devMessage:
       'No pudimos reenviar el correo. Quedó registrado como fallido; intenta de nuevo en unos minutos.',
   },
+  CRM_EMAIL_INVALID_DATE_RANGE: {
+    code: 'CRM_EMAIL_INVALID_DATE_RANGE',
+    httpStatus: 400,
+    devMessage:
+      'Las fechas del filtro no son válidas: usa días reales y una fecha inicial que no sea posterior a la final.',
+  },
+  // La exportación a Excel tiene tope de filas (plan S10).
+  CRM_EMAIL_EXPORT_TOO_LARGE: {
+    code: 'CRM_EMAIL_EXPORT_TOO_LARGE',
+    httpStatus: 422,
+    devMessage:
+      'Hay demasiados correos para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
+  },
 
   // CRM 360, tareas y pipeline (PLAN-CRM §4.4-§4.6). Igual que la bandeja,
   // lo que es de otra tienda o no es visible para quien pregunta responde 404.

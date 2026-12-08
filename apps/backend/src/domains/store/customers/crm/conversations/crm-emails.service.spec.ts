@@ -1,8 +1,10 @@
 import { Logger } from '@nestjs/common';
 import { gzipSync } from 'zlib';
+import { Workbook } from 'exceljs';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   CrmEmailsService,
+  MAX_EXPORT_ROWS,
   SIGNED_URL_TTL_SECONDS,
   removeOpenTrackingPixel,
   rewriteInlineImages,
@@ -110,6 +112,11 @@ function setup() {
     email(20, 200, STORE_B),
     { ...email(30, 103, STORE_A), channel: 'whatsapp' },
     email(31, 100, STORE_A, { direction: 'inbound', status: 'received' }),
+    // List and filters (P7): 40 is 2026-12-01 23:30 in Bogotá, 41 is 2026-12-02 00:00.
+    email(40, 100, STORE_A, { status: 'failed', status_reason_code: 'provider_error', error_message: 'SMTP 554', created_at: new Date('2026-12-02T04:30:00Z') }),
+    email(41, 100, STORE_A, { status: 'sending', created_at: new Date('2026-12-02T05:00:00Z') }),
+    email(42, 100, STORE_A, { status: 'delivered', created_at: new Date('2026-11-30T15:00:00Z') }),
+    email(43, 101, STORE_A, { status: 'read', origin: 'campaign', origin_key: 'crm_campaign', campaign_id: 5, is_automatic: false, created_at: new Date('2026-11-30T16:00:00Z') }),
   ];
   const attachments: Row[] = [
     attachment(11, 1, STORE_A),
@@ -158,8 +165,50 @@ function setup() {
     };
   };
 
+  /** Evaluates the `where` shapes of the list: AND/OR, equality, in, ranges, contains and the conversation relation. */
+  const matches = (row: Row, where: Row | undefined): boolean =>
+    !where ||
+    Object.entries(where).every(([key, condition]) => {
+      if (key === 'AND') return (condition as Row[]).every((w) => matches(row, w));
+      if (key === 'OR') return (condition as Row[]).some((w) => matches(row, w));
+      if (key === 'conversation') return matches(conversationOf(row), condition);
+      const value = row[key];
+      if (condition === null || typeof condition !== 'object' || condition instanceof Date) {
+        return (value ?? null) === condition;
+      }
+      if ('in' in condition) return condition.in.includes(value);
+      if ('contains' in condition) {
+        return String(value ?? '').toLowerCase().includes(String(condition.contains).toLowerCase());
+      }
+      return (
+        (condition.gte === undefined || value >= condition.gte) &&
+        (condition.lte === undefined || value <= condition.lte)
+      );
+    });
+  const listed = (where: Row) =>
+    messages
+      .filter((m) => m.store_id === currentStore() && matches(m, where))
+      .sort((a, b) => b.created_at - a.created_at || b.id - a.id);
+
   const prisma = {
+    store_settings: {
+      findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: 'America/Bogota' } })),
+    },
     crm_messages: {
+      count: jest.fn(async ({ where }: Row) => listed(where).length),
+      findMany: jest.fn(async ({ where, skip = 0, take }: Row) =>
+        listed(where)
+          .slice(skip, take === undefined ? undefined : skip + take)
+          .map((row) => {
+            const { attachments: rowAttachments, ...rest } = hydrate(row);
+            return { ...rest, _count: { attachments: rowAttachments.length } };
+          }),
+      ),
+      groupBy: jest.fn(async ({ where }: Row) => {
+        const counts = new Map<string, number>();
+        for (const row of listed(where)) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
+        return [...counts].map(([status, all]) => ({ status, _count: { _all: all } }));
+      }),
       findFirst: jest.fn(async ({ where }: Row) => {
         const found = messages.find(
           (m) =>
@@ -231,6 +280,14 @@ function setup() {
   return { service, prisma, s3, emailService, limiter, html, htmlWithoutPixel };
 }
 
+async function readSheet(buffer: Buffer): Promise<unknown[][]> {
+  const workbook = new Workbook();
+  await workbook.xlsx.load(buffer as never);
+  const rows: unknown[][] = [];
+  workbook.worksheets[0].eachRow((row) => rows.push((row.values as unknown[]).slice(1)));
+  return rows;
+}
+
 function as(user: 'ownerA' | 'sellerA' | 'ownerB') {
   const contexts = {
     ownerA: { store_id: STORE_A, user_id: OWNER_A, is_owner: true, permissions: [] },
@@ -257,6 +314,153 @@ describe('CrmEmailsService', () => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   });
   afterEach(() => jest.restoreAllMocks());
+
+  describe('lista plana, filtros, conteos y exportación (P7)', () => {
+    const ids = async (service: CrmEmailsService, query: Row = {}) =>
+      (await service.list(query)).data.map((item) => item.id);
+
+    it('lista solo correos salientes de la tienda, del más nuevo al más viejo, sin HTML ni llaves de S3', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const result = await service.list({});
+      expect(result.data.map((item) => item.id)).toEqual([41, 40, 9, 8, 7, 6, 5, 4, 3, 2, 1, 43, 42]);
+      expect(result).toMatchObject({ total: 13, page: 1, limit: 25 });
+      expect(result.data.find((item) => item.id === 1)).toMatchObject({
+        to_address: 'cliente100@correo.co',
+        customer: { id: CUSTOMER_A, first_name: 'Ana', last_name: 'Cliente' },
+        subject: 'Asunto 1',
+        origin: 'notification',
+        template_key: 'invoice',
+        is_automatic: true,
+        attachments_count: 2,
+      });
+      expect(result.data.find((item) => item.id === 9)).toMatchObject({
+        status: 'bounced',
+        status_reason: 'El buzón del cliente está lleno.',
+      });
+      // Campaign without its own name: the campaign's.
+      expect(result.data.find((item) => item.id === 8)?.origin_name).toBe('Campaña 5');
+      const json = JSON.stringify(result);
+      expect(json).not.toContain('s3_key');
+      expect(json).not.toContain('outbound-email/');
+    });
+
+    it('la tienda B solo ve lo suyo y el vendedor solo lo asignado', async () => {
+      const { service } = setup();
+      as('ownerB');
+      expect(await ids(service)).toEqual([20]);
+      as('sellerA');
+      expect(await ids(service)).toEqual([2, 43]);
+    });
+
+    it('filtra por origen, estado (con en cola y fallidos o rebotados), texto y cliente, combinados', async () => {
+      const { service } = setup();
+      as('ownerA');
+      expect(await ids(service, { origin: 'campaign' })).toEqual([8, 2, 43]);
+      expect(await ids(service, { status: 'failed_or_bounced' })).toEqual([40, 9]);
+      expect(await ids(service, { status: 'queued' })).toEqual([41]);
+      expect(await ids(service, { status: 'read' })).toEqual([43]);
+      expect(await ids(service, { q: 'ASUNTO 9' })).toEqual([9]);
+      expect(await ids(service, { q: 'cliente101@' })).toEqual([2, 43]);
+      expect(await ids(service, { customer_id: CUSTOMER_A })).toEqual([41, 40, 9, 8, 6, 5, 4, 3, 1, 42]);
+      expect(await ids(service, { origin: 'campaign', status: 'read', customer_id: CUSTOMER_A })).toEqual([]);
+      expect(await ids(service, { origin: 'campaign', status: 'read' })).toEqual([43]);
+    });
+
+    it('las fechas son días de la tienda (America/Bogota), no de UTC', async () => {
+      const { service } = setup();
+      as('ownerA');
+      expect(await ids(service, { date_from: '2026-12-02' })).toEqual([41]);
+      expect(await ids(service, { date_to: '2026-12-01' })).not.toContain(41);
+      expect(await ids(service, { date_to: '2026-12-01' })).toContain(40);
+      expect(await ids(service, { date_from: '2026-11-30', date_to: '2026-11-30' })).toEqual([43, 42]);
+    });
+
+    it('rango invertido o día inexistente: CRM_EMAIL_INVALID_DATE_RANGE sin consultar', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      await expect(service.list({ date_from: '2026-12-03', date_to: '2026-12-01' })).rejects.toEqual(
+        error('CRM_EMAIL_INVALID_DATE_RANGE'),
+      );
+      await expect(service.list({ date_from: '2026-02-30' })).rejects.toEqual(error('CRM_EMAIL_INVALID_DATE_RANGE'));
+      expect(prisma.crm_messages.findMany).not.toHaveBeenCalled();
+    });
+
+    it('pagina con skip/take y un solo findMany + count (sin consultas por fila)', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const result = await service.list({ page: 2, limit: 2 });
+      expect(result.data.map((item) => item.id)).toEqual([9, 8]);
+      expect(result).toMatchObject({ total: 13, page: 2, limit: 2 });
+      expect(prisma.crm_messages.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.crm_messages.findMany.mock.calls[0][0]).toMatchObject({ skip: 2, take: 2 });
+      expect(prisma.crm_messages.count).toHaveBeenCalledTimes(1);
+      expect(prisma.crm_messages.findFirst).not.toHaveBeenCalled();
+      expect(prisma.crm_message_events.findMany).not.toHaveBeenCalled();
+      // Without dates the store timezone is not read.
+      expect(prisma.store_settings.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('conteos por estado con los mismos filtros, ignorando el filtro de estado', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const all = { total: 13, queued: 1, sent: 10, delivered: 2, opened: 1, failed_or_bounced: 2 };
+      expect(await service.stats({})).toEqual(all);
+      expect(await service.stats({ status: 'failed' })).toEqual(all);
+      expect(await service.stats({ origin: 'campaign' })).toEqual({
+        total: 3, queued: 0, sent: 3, delivered: 1, opened: 1, failed_or_bounced: 0,
+      });
+      expect(prisma.crm_messages.groupBy).toHaveBeenCalledTimes(3);
+      as('ownerB');
+      expect((await service.stats({})).total).toBe(1);
+    });
+
+    it('exporta a Excel con los filtros, etiquetas en español y sin contenido', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const { buffer, filename } = await service.exportReport({ status: 'failed_or_bounced' });
+      expect(filename).toMatch(/^correos-enviados_\d{4}-\d{2}-\d{2}\.xlsx$/);
+      const rows = await readSheet(buffer);
+      expect(rows[0]).toEqual([
+        'Fecha', 'Destinatario', 'Cliente', 'Asunto', 'Origen', 'Nombre del origen', 'Plantilla',
+        'Automático', 'Estado', 'Motivo', 'Adjuntos', 'Enviado por',
+      ]);
+      expect(rows).toHaveLength(3);
+      expect(rows[1].slice(1, 11)).toEqual([
+        'cliente100@correo.co', 'Ana Cliente', 'Asunto 40', 'Notificación', '', 'invoice', 'Sí',
+        'Fallido', 'No se pudo enviar: el proveedor de correo no respondió.', 0,
+      ]);
+      expect(rows[2].slice(8, 10)).toEqual(['Rebotado', 'El buzón del cliente está lleno.']);
+      expect(JSON.stringify(rows)).not.toContain('outbound-email/');
+    });
+
+    it(`con más de ${MAX_EXPORT_ROWS} filas: CRM_EMAIL_EXPORT_TOO_LARGE y no lee filas`, async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      prisma.crm_messages.count.mockResolvedValueOnce(MAX_EXPORT_ROWS + 1);
+      await expect(service.exportReport({})).rejects.toEqual(error('CRM_EMAIL_EXPORT_TOO_LARGE'));
+      expect(prisma.crm_messages.findMany).not.toHaveBeenCalled();
+    });
+
+    it('la tienda B exporta solo lo suyo', async () => {
+      const { service } = setup();
+      as('ownerB');
+      const rows = await readSheet((await service.exportReport({})).buffer);
+      expect(rows).toHaveLength(2);
+      expect(rows[1][1]).toBe('cliente200@correo.co');
+    });
+
+    it('ficha del cliente: sus correos; un cliente de otra tienda responde CRM_CUSTOMER_001', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const result = await service.listForCustomer(CUSTOMER_A, { limit: 3 });
+      expect(result.data.map((item) => item.id)).toEqual([41, 40, 9]);
+      expect(result.total).toBe(10);
+      as('ownerB');
+      await expect(service.listForCustomer(CUSTOMER_A, {})).rejects.toEqual(error('CRM_CUSTOMER_001'));
+      expect(prisma.crm_messages.findMany).toHaveBeenCalledTimes(1);
+    });
+  });
 
   describe('aislamiento entre tiendas y visibilidad', () => {
     it.each([

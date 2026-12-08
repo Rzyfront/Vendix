@@ -15,11 +15,18 @@ import {
   isValidEmailAddress,
   maskEmail,
 } from '../../../../../email/outbound-log/outbound-email-address';
-import {
-  DELIVERY_REASON_TEXT,
-  DeliveryReasonCode,
-} from '../../../../../email/outbound-log/delivery-reason';
 import { CrmEmailResendLimiter } from './crm-email-resend-limiter';
+import { buildReportBuffer } from '../../../../../common/reports/report-builder';
+import { buildReportFilename } from '../../../../../common/reports/report-response.util';
+import type { ReportColumn } from '../../../../../common/reports/report-column.types';
+import { resolveStoreTimezone } from '../../../../../common/utils/store-timezone.util';
+import {
+  CrmEmailOrigin,
+  emailStatusWhere,
+  resolveCreatedRange,
+  statusReasonText,
+} from './crm-email-filters';
+import { CrmEmailsFilterDto, CrmEmailsQueryDto } from './dto/crm-emails.dto';
 import {
   InboxViewer,
   inboxVisibility,
@@ -32,6 +39,9 @@ const gunzipAsync = promisify(gunzip);
 export const SIGNED_URL_TTL_SECONDS = 300;
 /** A stored body never decompresses beyond this (zip-bomb guard). */
 export const MAX_PREVIEW_HTML_BYTES = 5 * 1024 * 1024;
+/** Rows of one Excel export (plan S10); above it the store narrows the filters. */
+export const MAX_EXPORT_ROWS = 10_000;
+const DEFAULT_PAGE_SIZE = 25;
 
 const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
 
@@ -90,6 +100,76 @@ type EmailRow = Prisma.crm_messagesGetPayload<{
   select: typeof EMAIL_DETAIL_SELECT;
 }>;
 
+/** One row of the flat list and of the export: no body, HTML or S3 key. */
+const EMAIL_LIST_SELECT = {
+  id: true,
+  conversation_id: true,
+  status: true,
+  subject: true,
+  origin: true,
+  origin_key: true,
+  origin_name: true,
+  template_key: true,
+  is_automatic: true,
+  status_reason_code: true,
+  error_message: true,
+  resent_from_message_id: true,
+  created_at: true,
+  sent_at: true,
+  delivered_at: true,
+  read_at: true,
+  failed_at: true,
+  bounced_at: true,
+  sent_by: { select: PERSON_SELECT },
+  campaign: { select: { name: true } },
+  conversation: {
+    select: {
+      id: true,
+      contact_address: true,
+      customer: { select: PERSON_SELECT },
+    },
+  },
+  _count: { select: { attachments: true } },
+} satisfies Prisma.crm_messagesSelect;
+
+type EmailListRow = Prisma.crm_messagesGetPayload<{
+  select: typeof EMAIL_LIST_SELECT;
+}>;
+
+/** Spanish labels of the export (the screen translates on the client). */
+const ORIGIN_LABEL: Record<CrmEmailOrigin, string> = {
+  notification: 'Notificación',
+  direct: 'Mensaje directo',
+  campaign: 'Campaña',
+  flow: 'Flujo',
+  resend: 'Reenvío',
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  queued: 'En cola',
+  sending: 'En cola',
+  sent: 'Enviado',
+  delivered: 'Entregado',
+  read: 'Abierto',
+  bounced: 'Rebotado',
+  failed: 'Fallido',
+};
+
+const EXPORT_COLUMNS: ReportColumn[] = [
+  { key: 'created_at', header: 'Fecha', type: 'datetime', width: 18 },
+  { key: 'to_address', header: 'Destinatario', type: 'text', width: 32 },
+  { key: 'customer', header: 'Cliente', type: 'text', width: 26 },
+  { key: 'subject', header: 'Asunto', type: 'text', width: 44 },
+  { key: 'origin', header: 'Origen', type: 'text', width: 16 },
+  { key: 'origin_name', header: 'Nombre del origen', type: 'text', width: 26 },
+  { key: 'template_key', header: 'Plantilla', type: 'text', width: 22 },
+  { key: 'automatic', header: 'Automático', type: 'text', width: 12 },
+  { key: 'status', header: 'Estado', type: 'text', width: 14 },
+  { key: 'status_reason', header: 'Motivo', type: 'text', width: 44 },
+  { key: 'attachments', header: 'Adjuntos', type: 'number', width: 10 },
+  { key: 'sent_by', header: 'Enviado por', type: 'text', width: 24 },
+];
+
 export type ResendBlockReason =
   | 'protected'
   | 'content_unavailable'
@@ -117,6 +197,109 @@ export class CrmEmailsService {
     private readonly email: EmailService,
     private readonly limiter: CrmEmailResendLimiter,
   ) {}
+
+  /**
+   * Flat list of the emails sent by the store (plan S1.7, S10), newest first:
+   * one `findMany` with a narrow `select` plus one `count`, no per-row reads.
+   */
+  async list(query: CrmEmailsQueryDto) {
+    const viewer = this.viewer();
+    const page = query.page ?? 1;
+    const limit = query.limit ?? DEFAULT_PAGE_SIZE;
+    const where = await this.listWhere(viewer, query);
+    const [total, rows] = await Promise.all([
+      this.prisma.crm_messages.count({ where }),
+      this.prisma.crm_messages.findMany({
+        where,
+        select: EMAIL_LIST_SELECT,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+    return { data: rows.map(toListItem), total, page, limit };
+  }
+
+  /** Emails received by one customer of the store (customer profile, S1.8). */
+  async listForCustomer(
+    customerId: number,
+    query: Pick<CrmEmailsQueryDto, 'page' | 'limit'>,
+  ) {
+    const viewer = this.viewer();
+    const member = await this.prisma.store_users.findFirst({
+      where: { store_id: viewer.store_id, user_id: customerId },
+      select: { id: true },
+    });
+    if (!member) throw new VendixHttpException(ErrorCodes.CRM_CUSTOMER_001);
+    return this.list({ ...query, customer_id: customerId });
+  }
+
+  /**
+   * Counters of the stats cards with the same filters as the list (except
+   * the status, which is what they break down): one `groupBy` by status.
+   * `sent` counts every email the provider accepted (also delivered and
+   * opened ones); `delivered` includes the opened ones.
+   */
+  async stats(query: CrmEmailsFilterDto) {
+    const viewer = this.viewer();
+    const where = await this.listWhere(viewer, { ...query, status: undefined });
+    const grouped = await this.prisma.crm_messages.groupBy({
+      by: ['status'],
+      where,
+      _count: { _all: true },
+    });
+    const count = (statuses: string[]) =>
+      grouped
+        .filter((row) => statuses.includes(row.status))
+        .reduce((sum, row) => sum + row._count._all, 0);
+    return {
+      total: count(['queued', 'sending', 'sent', 'delivered', 'read', 'bounced', 'failed']),
+      queued: count(['queued', 'sending']),
+      sent: count(['sent', 'delivered', 'read']),
+      delivered: count(['delivered', 'read']),
+      opened: count(['read']),
+      failed_or_bounced: count(['failed', 'bounced']),
+    };
+  }
+
+  /**
+   * Excel of the filtered list (metadata only: no body, HTML or attachments,
+   * plan S12). Dates in the store's timezone. Above {@link MAX_EXPORT_ROWS}
+   * it refuses instead of handing a silently truncated file.
+   */
+  async exportReport(
+    query: CrmEmailsFilterDto,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const viewer = this.viewer();
+    const where = await this.listWhere(viewer, query);
+    const total = await this.prisma.crm_messages.count({ where });
+    if (total > MAX_EXPORT_ROWS) {
+      throw new VendixHttpException(ErrorCodes.CRM_EMAIL_EXPORT_TOO_LARGE);
+    }
+    const [rows, tz] = await Promise.all([
+      this.prisma.crm_messages.findMany({
+        where,
+        select: EMAIL_LIST_SELECT,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+        take: MAX_EXPORT_ROWS,
+      }),
+      resolveStoreTimezone(this.prisma, viewer.store_id),
+    ]);
+    const buffer = await buildReportBuffer({
+      sheets: [
+        {
+          name: 'Correos enviados',
+          tz,
+          columns: EXPORT_COLUMNS,
+          rows: rows.map(toExportRow),
+        },
+      ],
+    });
+    return {
+      buffer,
+      filename: buildReportFilename('correos-enviados', { tz }),
+    };
+  }
 
   async findOne(messageId: number) {
     const row = await this.findVisible(this.viewer(), messageId);
@@ -334,6 +517,44 @@ export class CrmEmailsService {
     };
   }
 
+  /** Outbound emails of the viewer's store in conversations they can see. */
+  private async listWhere(
+    viewer: InboxViewer,
+    query: CrmEmailsFilterDto,
+  ): Promise<Prisma.crm_messagesWhereInput> {
+    const and: Prisma.crm_messagesWhereInput[] = [
+      {
+        store_id: viewer.store_id,
+        channel: 'email',
+        direction: 'outbound',
+        conversation: {
+          store_id: viewer.store_id,
+          ...inboxVisibility(viewer),
+          ...(query.customer_id ? { customer_id: query.customer_id } : {}),
+        },
+      },
+    ];
+    if (query.origin) and.push({ origin: query.origin });
+    if (query.status) and.push({ status: emailStatusWhere(query.status) });
+    const created = await resolveCreatedRange(
+      this.prisma,
+      viewer.store_id,
+      query,
+    );
+    if (created) and.push({ created_at: created });
+    const q = query.q?.trim();
+    if (q) {
+      and.push({
+        OR: [
+          { subject: { contains: q, mode: 'insensitive' } },
+          { to_address: { contains: q, mode: 'insensitive' } },
+          { conversation: { contact_address: { contains: q, mode: 'insensitive' } } },
+        ],
+      });
+    }
+    return { AND: and };
+  }
+
   private viewer(): InboxViewer {
     return resolveInboxViewer(ErrorCodes.CRM_EMAIL_NOT_FOUND);
   }
@@ -456,14 +677,56 @@ function isMarketing(row: EmailRow): boolean {
   );
 }
 
-function statusReasonText(row: EmailRow): string | null {
-  const code = row.status_reason_code;
-  if (code && code in DELIVERY_REASON_TEXT) {
-    return DELIVERY_REASON_TEXT[code as DeliveryReasonCode];
-  }
-  return row.status === 'failed' || row.status === 'bounced'
-    ? row.error_message
-    : null;
+function toListItem(row: EmailListRow) {
+  return {
+    id: row.id,
+    conversation_id: row.conversation_id,
+    to_address: row.conversation.contact_address,
+    customer: row.conversation.customer,
+    subject: row.subject,
+    status: row.status,
+    status_reason_code: row.status_reason_code,
+    status_reason: statusReasonText(row),
+    origin: row.origin,
+    origin_key: row.origin_key,
+    origin_name: row.origin_name ?? row.campaign?.name ?? null,
+    template_key: row.template_key,
+    is_automatic: row.is_automatic,
+    sent_by: row.sent_by,
+    attachments_count: row._count.attachments,
+    resent_from_message_id: row.resent_from_message_id,
+    created_at: row.created_at,
+    sent_at: row.sent_at,
+    delivered_at: row.delivered_at,
+    read_at: row.read_at,
+    failed_at: row.failed_at,
+    bounced_at: row.bounced_at,
+  };
+}
+
+function toExportRow(row: EmailListRow): Record<string, unknown> {
+  const item = toListItem(row);
+  return {
+    created_at: item.created_at,
+    to_address: item.to_address,
+    customer: personName(item.customer),
+    subject: item.subject ?? '',
+    origin: item.origin ? ORIGIN_LABEL[item.origin] : '',
+    origin_name: item.origin_name ?? '',
+    template_key: item.template_key ?? '',
+    automatic: item.is_automatic ? 'Sí' : 'No',
+    status: STATUS_LABEL[item.status] ?? item.status,
+    status_reason: item.status_reason ?? '',
+    attachments: item.attachments_count,
+    sent_by: personName(item.sent_by),
+  };
+}
+
+function personName(
+  person: { first_name: string | null; last_name: string | null } | null,
+): string {
+  if (!person) return '';
+  return [person.first_name, person.last_name].filter(Boolean).join(' ');
 }
 
 function resendLog(
