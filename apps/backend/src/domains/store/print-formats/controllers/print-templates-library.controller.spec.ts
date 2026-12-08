@@ -136,6 +136,39 @@ describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
     );
   });
 
+  describe('abrir en el editor (GET :id, P9)', () => {
+    it('devuelve la plantilla de la tienda como editable', async () => {
+      const { controller, printTemplates } = await build(row());
+      const response = (await controller.getTemplate(4)) as { data: { id: number; editable: boolean } };
+      expect(response.data).toMatchObject({ id: 4, editable: true });
+      expect(printTemplates.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 4,
+          OR: [
+            { is_system: true },
+            { organization_id: ORG, OR: [{ store_id: null }, { store_id: STORE }] },
+          ],
+        },
+      });
+    });
+
+    it.each([
+      ['de sistema', row({ is_system: true, store_id: null, organization_id: null })],
+      ['de la organización creada por otra persona', row({ store_id: null, created_by: 99 })],
+    ])('abre la plantilla %s solo para usar o duplicar (editable: false)', async (_label, found) => {
+      context(['store:templates:manage']);
+      const { controller } = await build(found);
+      const response = (await controller.getTemplate(4)) as { data: { editable: boolean } };
+      expect(response.data.editable).toBe(false);
+    });
+
+    it('una plantilla que la tienda no ve responde 404 PRINT_TEMPLATE_NOT_FOUND_001', async () => {
+      const { controller } = await build(null);
+      const error = await failure(controller.getTemplate(4));
+      expect(error.errorCode).toBe('PRINT_TEMPLATE_NOT_FOUND_001');
+    });
+  });
+
   describe('editar (PATCH :id)', () => {
     it('renombra una plantilla de la tienda y deja versión con lo anterior', async () => {
       const { controller, printTemplates, versions } = await build(row());

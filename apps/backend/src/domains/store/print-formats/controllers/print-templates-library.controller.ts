@@ -128,6 +128,27 @@ export class PrintTemplatesLibraryController {
     return this.responseService.success(updated, 'Estado de visibilidad de plantilla actualizado.');
   }
 
+  /**
+   * QUI-1199 (P9): one template for its editor, with `editable` (D44): the
+   * editor opens read-only what the store may only use or duplicate.
+   */
+  @Get(':id')
+  @Permissions(
+    'organization:settings:read',
+    'store:settings:read',
+    'invoicing:read',
+    TEMPLATES_PERMISSIONS.READ,
+  )
+  @ApiOperation({ summary: 'Get one print template visible to the store' })
+  async getTemplate(@Param('id', ParseIntPipe) templateId: number) {
+    const { storeId, organizationId } = requireTemplatesStoreScope();
+    const template = await this.printFormatsService.getLibraryTemplate(storeId, organizationId, templateId);
+    return this.responseService.success({
+      ...template,
+      editable: this.printFormatsService.canEditLibraryTemplate(template, storeId),
+    });
+  }
+
   /** QUI-1199 (E-P16): rename, describe or redesign a template the store can edit. */
   @Patch(':id')
   @Permissions('organization:settings:update', 'store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)

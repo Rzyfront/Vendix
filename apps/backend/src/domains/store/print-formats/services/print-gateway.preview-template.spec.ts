@@ -15,7 +15,7 @@ import { PrintFormatDefinition } from '../interfaces/print-format.interface';
  */
 describe('PrintGatewayService.preview — plantilla de la biblioteca', () => {
   const definition = (id: string): PrintFormatDefinition => ({
-    paper: { format: '80mm', width_mm: 80, is_roll: true, margin_mm: 2, copies: 1 },
+    paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 2, copies: 1 },
     sections: [{ id, type: 'custom', order: 1, visible: true } as never],
   });
 
@@ -92,6 +92,31 @@ describe('PrintGatewayService.preview — plantilla de la biblioteca', () => {
     expect(compose).toHaveBeenCalledTimes(1);
     expect(result.definition.sections[0].id).toBe(`lib-${templateId}`);
     expect(result.width_mm).toBe(80);
+  });
+
+  it('el editor de la plantilla (P9) previsualiza su borrador completo tal como se guardará, sin fundirlo', async () => {
+    const { service, compose } = await build();
+    const draft = {
+      paper: { format: 'thermal_80', width_mm: 80, is_roll: false, margin_mm: 2, copies: 1, orientation: 'portrait' },
+      sections: [{ id: 'solo-el-borrador', type: 'custom', order: 1, enabled: true }],
+    };
+
+    const result = await service.preview(10, 'pos_sale_ticket', draft, undefined, undefined, 22);
+
+    const composed = compose.mock.calls[0][0];
+    expect(composed.sections.map((s: { id: string }) => s.id)).toEqual(['solo-el-borrador']);
+    // Same normalization as PATCH library/:id (thermal paper is always a roll).
+    expect(composed.paper.is_roll).toBe(true);
+    expect(composed.paper.orientation).toBeUndefined();
+    expect(result.definition).toBe(composed);
+  });
+
+  it('el borrador de una plantilla que la tienda no ve no se pinta (404)', async () => {
+    const { service, compose } = await build();
+    await expect(
+      service.preview(10, 'pos_sale_ticket', { paper: definition('x').paper }, undefined, undefined, 23),
+    ).rejects.toMatchObject({ errorCode: 'PRINT_TEMPLATE_NOT_FOUND_001' });
+    expect(compose).not.toHaveBeenCalled();
   });
 
   it.each([

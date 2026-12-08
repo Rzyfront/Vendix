@@ -27,6 +27,7 @@ import { S3Service } from '../../../../common/services/s3.service';
 import { resolvePrintGeometry } from '../lib/print-geometry';
 import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 import { normalizeDefinition } from '../schemas/definition-normalizer';
+import { normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
   PrintColumnDefinition,
@@ -130,6 +131,22 @@ export class PrintGatewayService {
     } catch {
       return DEFAULT_STORE_TIMEZONE;
     }
+  }
+
+  /**
+   * QUI-1199 (P9, D13) · The one place a document becomes HTML, for the
+   * render and for the editor preview alike: same composer, same store time
+   * zone (Step 8). Lo que se imprime coincide con la vista previa because
+   * there is no second path.
+   */
+  private async composeForStore(
+    storeId: number,
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    mode: 'dummy' | 'tokenized' = 'dummy',
+  ): Promise<string> {
+    const tz = await this.resolveGatewayTimezone(storeId);
+    return this.composer.compose(definition, data, mode, tz);
   }
 
   /**
@@ -395,9 +412,7 @@ export class PrintGatewayService {
     const provider = this.registry.getProvider(formatType);
     const data = await provider.fetchDocumentData(storeId, documentId);
 
-    // Componer HTML — Step 8: fecha del compositor en la zona de la tienda.
-    const gateway_tz = await this.resolveGatewayTimezone(storeId);
-    const html = this.composer.compose(effective.definition, data, undefined, gateway_tz);
+    const html = await this.composeForStore(storeId, effective.definition, data);
 
     const elapsed = Date.now() - start;
     this.logger.log(
@@ -702,10 +717,17 @@ export class PrintGatewayService {
     // QUI-1199 (P7): with `templateId` the base is that template, exactly what
     // the format would print once it is assigned; it must be assignable by
     // this store (system, its organization or its own) and of this format.
+    // With `templateId` AND `overrides` (P9, the template editor) the
+    // overrides are the whole draft of that template: it is what PATCH
+    // `library/:id` stores, so it is previewed as it will be saved, not merged.
     const base = templateId
       ? await this.assignableTemplateDefinition(storeId, formatType, templateId)
       : (await this.resolveEffectiveConfig(storeId, formatType)).definition;
-    const previewDef = overrides ? this.mergeDefinition(base, overrides) : base;
+    const previewDef: PrintFormatDefinition = !overrides
+      ? base
+      : templateId
+        ? (normalizeTemplateDefinition(overrides) as unknown as PrintFormatDefinition)
+        : this.mergeDefinition(base, overrides);
 
     // El borrador fusionado pasa por el mismo normalize + AJV que el guardado,
     // pero sólo bloquea errores del papel (geometría): un borrador a medio
@@ -727,28 +749,27 @@ export class PrintGatewayService {
     }
 
     const provider = this.registry.getProvider(formatType);
-    let data: StandardPrintDataModel;
+    let data: StandardPrintDataModel | null = null;
 
     if (sampleDocId) {
       try {
         data = await provider.fetchDocumentData(storeId, sampleDocId);
-      } catch (e) {
-        data = await provider.getSampleData(storeId);
+      } catch {
+        data = null;
       }
-    } else {
-      data = await provider.getSampleData(storeId);
+    }
+    // QUI-1199 (P9, D13): a real document is previewed with exactly the data
+    // the render prints (painting the store row over it made the preview lie).
+    // Only the made-up sample takes the store's real logo and business data.
+    if (!data) {
+      data = await this.enrichDataWithStoreIdentity(storeId, await provider.getSampleData(storeId));
     }
 
-    // Always enrich sample preview with the real store logo and business data if available
-    data = await this.enrichDataWithStoreIdentity(storeId, data);
-
-    // Step 8 — fecha del compositor en la zona de la tienda.
-    const preview_tz = await this.resolveGatewayTimezone(storeId);
-    const html = this.composer.compose(
+    const html = await this.composeForStore(
+      storeId,
       previewDef,
       data,
       renderMode === 'tokenized' ? 'tokenized' : 'dummy',
-      preview_tz,
     );
 
     const previewGeometry = resolvePrintGeometry(previewDef.paper);
