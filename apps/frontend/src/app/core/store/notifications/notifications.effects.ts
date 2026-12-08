@@ -23,14 +23,14 @@ import { NotificationSoundPlayerService } from '../../services/notification-soun
 import { NotificationSoundsCatalogService } from '../../services/notification-sounds-catalog.service';
 import * as NotificationsActions from './notifications.actions';
 import * as AuthActions from '../auth/auth.actions';
-import { AppNotification, AppNotificationSound } from './notifications.actions';
+import { AppNotification } from './notifications.actions';
 import { AuthFacade } from '../auth/auth.facade';
 import { StoreSettingsFacade } from '../store-settings/store-settings.facade';
 import { StaffScanApprovalService } from '../../../private/modules/store/restaurant-ops/tables/services/staff-scan-approval.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import * as SubscriptionActions from '../subscription/subscription.actions';
 import { isBellNotificationEvent } from './notification-bell-event';
-import { catalogSoundFor, noticeSoundId } from './notification-sound-choice';
+import { catalogSoundFor, noticeSoundId, parseNoticeSound } from './notification-sound-choice';
 
 /**
  * Public single-purpose apps (booking, landing, store home, product and
@@ -239,7 +239,7 @@ export class NotificationsEffects {
                   data: data.data,
                   is_read: false,
                   created_at: data.created_at,
-                  sound: parseSound(data.sound),
+                  sound: parseNoticeSound(data.sound),
                 };
                 observer.next(
                   NotificationsActions.receivedNotification({ notification }),
@@ -479,9 +479,4 @@ export class NotificationsEffects {
 }
 
 /** `sound` of a live SSE event; anything malformed counts as absent. */
-function parseSound(value: unknown): AppNotificationSound | undefined {
-  if (!value || typeof value !== 'object' || !('id' in value)) return undefined;
-  const id = (value as { id: unknown }).id;
-  if (id === null) return { id: null };
-  return typeof id === 'string' && id ? { id } : undefined;
-}
+

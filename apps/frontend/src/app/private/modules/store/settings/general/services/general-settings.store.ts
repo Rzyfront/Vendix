@@ -1,6 +1,7 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
+import { persistedSettingPath, withPersistedSetting } from './persisted-setting';
 
 import {
   StoreSettingsRequestOptions,
@@ -442,16 +443,13 @@ export class GeneralSettingsStore {
    * la persona tenga sin guardar en el resto de la sección se conserva.
    */
   syncPersistedSetting(path: string, value: unknown): void {
-    const [section, field, ...rest] = path.split('.');
-    if (!section || !field || rest.length) return;
-    const key = section as keyof StoreSettings;
-    this.settings.update((s) => ({
-      ...s,
-      [key]: { ...((s[key] as Record<string, unknown> | undefined) ?? {}), [field]: value },
-    }));
+    const target = persistedSettingPath(path);
+    if (!target) return;
+    const key = target.section as keyof StoreSettings;
+    this.settings.update((s) => withPersistedSetting(s, target.section, target.field, value));
     if (this.confirmedSections.has(key)) {
-      const confirmed = this.confirmedSections.get(key) as Record<string, unknown> | undefined;
-      this.confirmedSections.set(key, { ...(confirmed ?? {}), [field]: value });
+      const confirmed = { section: this.confirmedSections.get(key) ?? {} };
+      this.confirmedSections.set(key, withPersistedSetting(confirmed, 'section', target.field, value).section);
     }
   }
 

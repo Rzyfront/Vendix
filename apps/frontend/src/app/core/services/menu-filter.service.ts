@@ -17,6 +17,11 @@ import {
   isIndustryAlwaysEnforced,
 } from '../../shared/constants/module-industries';
 import {
+  type StoreLayerInput,
+  isModuleActiveForStore,
+  storeLayerAllowsKey,
+} from './menu-store-layer';
+import {
   MODULE_GATE_ROUTES,
   MODULE_ROUTES,
   MODULE_ROUTE_ALIASES,
@@ -1857,6 +1862,32 @@ export class MenuFilterService {
   }
 
   /**
+   * Whether the STORE has the module active: its panel ceiling and its
+   * industry, leaving out the person's own panel (QUI-1196 r2 H9). The
+   * notice flows of a module the store uses stay listed even when the person
+   * hid it from their own menu.
+   */
+  isKeyActiveForStore(key: string): boolean {
+    const app = this.accessGate.currentApp();
+    return isModuleActiveForStore(key, this.storeLayerInput(app), this.gateIndustries(app));
+  }
+
+  /** Store layer of `canSeeKey`: org ceiling in ORG_ADMIN, store ceiling otherwise. */
+  private storeAllowsKey(key: string, app: AccessGateApp): boolean {
+    return storeLayerAllowsKey(key, this.storeLayerInput(app));
+  }
+
+  private storeLayerInput(app: AccessGateApp): StoreLayerInput {
+    if (app === 'ORG_ADMIN') return { app, orgPanelUi: this.accessGate.orgPanelUi(), hiddenBySettings: [] };
+    const settings = this.authFacade.storeSettings();
+    return {
+      app,
+      storePanel: settings?.panel_ui?.STORE_ADMIN as Record<string, boolean> | undefined,
+      hiddenBySettings: this.hiddenBySettings(settings),
+    };
+  }
+
+  /**
    * The access gate, one key (apps-f4 S4):
    * `canSeeKey(key) = user(key) ∧ store(key) ∧ industryAllows(key)`.
    *
@@ -1874,25 +1905,6 @@ export class MenuFilterService {
    * Pure verdict: it neither hides nor logs. `applyAccessGate` decides what a
    * surface does with it according to the mode.
    */
-  /**
-   * Whether the STORE has the module active: its panel ceiling and its
-   * industry, leaving out the person's own panel (QUI-1196 r2 H9). The
-   * notice flows of a module the store uses stay listed even when the person
-   * hid it from their own menu.
-   */
-  isKeyActiveForStore(key: string): boolean {
-    const app = this.accessGate.currentApp();
-    return this.storeAllowsKey(key, app) && industryAllowsKey(key, this.gateIndustries(app));
-  }
-
-  /** Store layer of `canSeeKey`: org ceiling in ORG_ADMIN, store ceiling otherwise. */
-  private storeAllowsKey(key: string, app: AccessGateApp): boolean {
-    if (app === 'ORG_ADMIN') return this.accessGate.orgPanelUi()?.[key] !== false;
-    const settings = this.authFacade.storeSettings();
-    const storePanel = settings?.panel_ui?.STORE_ADMIN as Record<string, boolean> | undefined;
-    return storePanel?.[key] !== false && !this.hiddenBySettings(settings).includes(key);
-  }
-
   canSeeKey(key: string, surface: AccessSurface = 'sidebar'): AccessVerdict {
     const app = this.accessGate.currentApp();
     const isOwner = this.authFacade.isOwner();

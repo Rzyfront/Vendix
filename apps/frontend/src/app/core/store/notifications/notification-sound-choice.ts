@@ -34,3 +34,15 @@ export function catalogSoundFor<T extends CatalogSound>(
 ): T | null {
   return catalog.find((s) => s.id === soundId) ?? catalog.find((s) => s.id === settings.sound_id) ?? null;
 }
+
+/**
+ * `sound` of a live SSE event (S6.3), validated: `{ id: null }` is a silent
+ * flow, `{ id }` its sound, anything else (absent, malformed) = no flow
+ * sound, so the store default plays as before.
+ */
+export function parseNoticeSound(value: unknown): { id: string | null } | undefined {
+  if (!value || typeof value !== 'object' || !('id' in value)) return undefined;
+  const id = (value as { id: unknown }).id;
+  if (id === null) return { id: null };
+  return typeof id === 'string' && id ? { id } : undefined;
+}
