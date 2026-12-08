@@ -233,4 +233,65 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     expect(grid.className).not.toContain('lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_320px]');
     expect(pane('side')!.className).toContain('lg:max-xl:fixed');
   });
+  describe('floating side panel (1024-1279 px, H13)', () => {
+    function floatingAt(matches: boolean) {
+      return spyOn(window, 'matchMedia').and.callFake(
+        (query: string) =>
+          ({
+            matches: query.includes('1279') ? matches : false,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+          }) as unknown as MediaQueryList,
+      );
+    }
+
+    const opener = () => fixture.nativeElement.querySelector('[data-testid="template-editor-panel-variables"] button') as HTMLButtonElement;
+    const side = () => pane('side') as HTMLElement;
+    const escape = () => side().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
+    it('is a labelled modal dialog that takes focus, closes with Escape and returns focus to its opener', async () => {
+      floatingAt(true);
+      await setup();
+      const button = opener();
+      button.focus();
+      button.click();
+      await settle();
+
+      expect(side().getAttribute('role')).toBe('dialog');
+      expect(side().getAttribute('aria-modal')).toBe('true');
+      expect(side().getAttribute('aria-label')).toBe('Variables');
+      expect(document.activeElement).toBe(side());
+
+      escape();
+      await settle();
+      expect(host().sidePanel()).toBeNull();
+      expect(document.activeElement).toBe(button);
+    });
+
+    it('keeps Tab inside the floating panel', async () => {
+      floatingAt(true);
+      await setup();
+      opener().click();
+      await settle();
+      const close = side().querySelector('[data-testid="template-editor-side-close"] button') as HTMLButtonElement;
+      close.focus();
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+      side().dispatchEvent(tab);
+      expect(tab.defaultPrevented).toBeTrue();
+      expect(side().contains(document.activeElement)).toBeTrue();
+    });
+
+    it('docked widths keep the plain complementary region: no dialog role, Escape does not close it', async () => {
+      floatingAt(false);
+      await setup();
+      opener().click();
+      await settle();
+
+      expect(side().getAttribute('role')).toBeNull();
+      expect(side().getAttribute('aria-modal')).toBeNull();
+      escape();
+      await settle();
+      expect(host().sidePanel()).toBe('variables');
+    });
+  });
 });

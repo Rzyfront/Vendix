@@ -78,6 +78,13 @@ class HostComponent {
   readonly picked: TemplateVariableIssue[] = [];
 }
 
+/** Every class attribute under the root, joined (SVG-safe). */
+function allClasses(root: HTMLElement): string {
+  return Array.from(root.querySelectorAll('[class]'))
+    .map((el) => el.getAttribute('class'))
+    .join(' ');
+}
+
 describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
   let fixture: ComponentFixture<HostComponent>;
   let service: jasmine.SpyObj<TemplateVariablesService>;
@@ -218,6 +225,21 @@ describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
     expect(service.catalog).toHaveBeenCalledWith({ channel: 'email', formatType: null, scope: null });
     expect(variableButton('customer.segment')?.textContent).toContain('Solo se llena en campañas.');
     expect(root().textContent).toContain('Al enviar se reemplaza por el dato real');
+  });
+
+  it('H12/H27 · the context note and the panel text stay on readable tokens and the Soft UI scale', async () => {
+    await setup(of(EMAIL_CATALOG));
+    host().channel.set('email');
+    host().formatType.set(null);
+    await settle();
+
+    const note = Array.from(variableButton('customer.segment')!.querySelectorAll('span')).find((span) =>
+      span.textContent?.includes('Solo se llena en campañas.'),
+    )!;
+    expect(note.className).toContain('text-text-primary');
+    expect(note.className).not.toContain('text-warning');
+    expect(note.querySelector('app-icon')?.className).toContain('text-warning');
+    expect(allClasses(root())).not.toMatch(/text-\[11px\]|rounded-\[10px\]|\/40/);
   });
 
   it('shows the error with a retry that asks again', async () => {

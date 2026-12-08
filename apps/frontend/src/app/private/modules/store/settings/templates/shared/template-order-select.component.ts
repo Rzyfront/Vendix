@@ -46,7 +46,7 @@ interface OrderResult extends TemplateSampleOrder {
       <label class="block text-sm font-medium text-text-primary" [attr.for]="inputId">{{ label() }}</label>
       <div class="relative">
         @if (selected(); as order) {
-          <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface p-2" data-testid="template-order-selected">
+          <div class="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface p-2" data-testid="template-order-selected">
             <div class="flex min-w-0 items-center gap-2">
               <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
                 <app-icon name="shopping-cart" [size]="14" />
@@ -55,7 +55,7 @@ interface OrderResult extends TemplateSampleOrder {
             </div>
             <button
               type="button"
-              class="shrink-0 rounded p-1 text-text-secondary hover:text-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              class="shrink-0 rounded-md p-1 text-text-secondary hover:text-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
               aria-label="Quitar la orden"
               data-testid="template-order-clear"
               (click)="clear()"
@@ -67,7 +67,7 @@ interface OrderResult extends TemplateSampleOrder {
           <div class="relative">
             <input
               type="text"
-              class="w-full rounded-lg border border-border bg-surface px-3 py-2 pr-8 text-sm text-text-primary outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+              class="w-full rounded-xl border border-border bg-surface px-3 py-2 pr-8 text-sm text-text-primary outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
               [id]="inputId"
               [placeholder]="placeholder()"
               autocomplete="off"
@@ -87,7 +87,7 @@ interface OrderResult extends TemplateSampleOrder {
 
         @if (isOpen() && !selected()) {
           <div
-            class="absolute left-0 right-0 top-full z-[10000] mt-1 max-h-64 overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
+            class="absolute left-0 right-0 top-full z-[10000] mt-1 max-h-64 overflow-y-auto rounded-xl border border-border bg-surface shadow-md"
             data-testid="template-order-results"
           >
             @if (loading()) {

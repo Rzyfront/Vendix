@@ -62,7 +62,7 @@ export interface TemplateRemovalTarget {
         <ul class="divide-y divide-border rounded-xl border border-border">
           @for (use of uses(); track use.kind + ':' + use.ref) {
             <li class="flex items-center gap-3 px-3 py-2.5">
-              <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-secondary text-text-secondary">
+              <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-secondary text-text-secondary">
                 <app-icon [name]="kindIcon[use.kind]" [size]="16" />
               </span>
               <div class="min-w-0 flex-1">

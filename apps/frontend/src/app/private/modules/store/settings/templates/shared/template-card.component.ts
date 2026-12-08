@@ -29,7 +29,7 @@ export interface TemplateCardAction {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <article
-      class="group flex h-full flex-col rounded-2xl border border-border bg-surface shadow-sm transition hover:border-primary/40 hover:shadow-md"
+      class="group flex h-full flex-col rounded-2xl border border-border bg-surface transition hover:border-primary hover:shadow-sm"
       [attr.data-testid]="'template-card-' + cardId()"
     >
       <!-- The thumbnail may hold a frame: the click area sits beside it, never
@@ -96,8 +96,8 @@ export interface TemplateCardAction {
           <p class="line-clamp-2 text-xs text-text-secondary" [title]="note()">{{ note() }}</p>
         }
 
-        <div class="mt-auto flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-          <span class="min-w-0 truncate text-[11px] text-text-secondary" [title]="footer()">{{ footer() }}</span>
+        <div class="mt-auto flex items-center justify-between gap-2 border-t border-border pt-2">
+          <span class="min-w-0 truncate text-xs text-text-secondary" [title]="footer()">{{ footer() }}</span>
           @if (primaryAction(); as primary) {
             <app-button
               size="sm"

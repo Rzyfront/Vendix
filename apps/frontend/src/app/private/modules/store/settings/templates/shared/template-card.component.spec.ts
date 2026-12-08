@@ -1,6 +1,13 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { TemplateCardComponent } from './template-card.component';
 
+/** Every class attribute under the root, joined (SVG-safe). */
+function allClasses(root: HTMLElement): string {
+  return Array.from(root.querySelectorAll('[class]'))
+    .map((el) => el.getAttribute('class'))
+    .join(' ');
+}
+
 describe('TemplateCardComponent (QUI-1199 r1 H26)', () => {
   let fixture: ComponentFixture<TemplateCardComponent>;
 
@@ -19,5 +26,13 @@ describe('TemplateCardComponent (QUI-1199 r1 H26)', () => {
     expect(trigger.type).toBe('button');
     expect(trigger.textContent).toContain('Más acciones de Navidad');
     expect(root.querySelector('[aria-label="Más acciones de Navidad"]')).toBeNull();
+  });
+
+  it('H27 · stays flat at rest and uses only Soft UI scale classes', () => {
+    const card = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="template-card-email-5"]') as HTMLElement;
+    const classes = card.className.split(/\s+/);
+    expect(classes).not.toContain('shadow-sm');
+    expect(classes).toContain('hover:shadow-sm');
+    expect(allClasses(fixture.nativeElement as HTMLElement)).not.toMatch(/text-\[11px\]|\/40/);
   });
 });

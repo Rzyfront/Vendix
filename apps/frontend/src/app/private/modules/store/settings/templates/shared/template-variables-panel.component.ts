@@ -57,7 +57,7 @@ import { TemplateVariablesService } from './template-variables.service';
       </header>
 
       @if (issues().length) {
-        <div class="rounded-xl border border-error/40 bg-error/5 p-3" role="alert" data-testid="template-variables-issues">
+        <div class="rounded-xl border border-error/25 bg-error/5 p-3" role="alert" data-testid="template-variables-issues">
           <p class="flex items-center gap-1.5 text-sm font-medium text-error">
             <app-icon name="alert-triangle" [size]="15" />
             {{ issuesTitle() }}
@@ -67,12 +67,12 @@ import { TemplateVariablesService } from './template-variables.service';
               <li>
                 <button
                   type="button"
-                  class="w-full rounded-lg px-2 py-1 text-left text-xs text-text-primary hover:bg-error/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-error"
+                  class="w-full rounded-xl px-2 py-1 text-left text-xs text-text-primary hover:bg-error/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-error"
                   [attr.data-testid]="'template-variable-issue-' + issue.key"
                   (click)="issueSelected.emit(issue)"
                 >
                   {{ issue.message }}
-                  <span class="block text-[11px] text-text-secondary">{{ issuePlace(issue) }}</span>
+                  <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
                 </button>
               </li>
             }
@@ -89,7 +89,7 @@ import { TemplateVariablesService } from './template-variables.service';
       />
 
       @if (hint()) {
-        <p class="flex items-start gap-1.5 rounded-lg bg-warning/10 px-2 py-1.5 text-xs text-text-primary" role="status" data-testid="template-variables-hint">
+        <p class="flex items-start gap-1.5 rounded-xl bg-warning/10 px-2 py-1.5 text-xs text-text-primary" role="status" data-testid="template-variables-hint">
           <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-warning" />
           {{ hint() }}
         </p>
@@ -99,7 +99,7 @@ import { TemplateVariablesService } from './template-variables.service';
         @if (loading()) {
           <div class="flex flex-col gap-2" role="status" aria-label="Cargando variables">
             @for (row of skeletonRows; track row) {
-              <div class="h-10 animate-pulse rounded-lg bg-surface-secondary"></div>
+              <div class="h-10 animate-pulse rounded-xl bg-surface-secondary"></div>
             }
           </div>
         } @else if (error()) {
@@ -140,28 +140,31 @@ import { TemplateVariablesService } from './template-variables.service';
                   </span>
                 </button>
                 @if (isOpen(group.key)) {
-                  <ul [id]="'template-variables-group-' + group.key" class="flex flex-col border-t border-border/60 p-1">
+                  <ul [id]="'template-variables-group-' + group.key" class="flex flex-col border-t border-border p-1">
                     @for (variable of group.variables; track variable.key) {
                       <li>
                         <button
                           type="button"
-                          class="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-primary/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                          class="flex w-full flex-col gap-0.5 rounded-xl px-2 py-1.5 text-left hover:bg-primary/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                           [title]="'Insertar ' + variable.label"
                           [attr.data-testid]="'template-variable-' + variable.key"
                           (click)="pick(variable)"
                         >
                           <span class="flex items-center justify-between gap-2">
                             <span class="text-sm text-text-primary">{{ variable.label }}</span>
-                            <code class="truncate rounded bg-surface-secondary px-1.5 py-0.5 text-[11px] text-text-secondary">{{ tokenOf(variable) }}</code>
+                            <code class="truncate rounded-md bg-surface-secondary px-1.5 py-0.5 text-xs text-text-secondary">{{ tokenOf(variable) }}</code>
                           </span>
                           @if (variable.description) {
                             <span class="text-xs text-text-secondary">{{ variable.description }}</span>
                           }
                           @if (variable.sample) {
-                            <span class="text-[11px] text-text-secondary">Ejemplo: {{ variable.sample }}</span>
+                            <span class="text-xs text-text-secondary">Ejemplo: {{ variable.sample }}</span>
                           }
                           @if (contextNote(variable); as note) {
-                            <span class="text-[11px] text-warning">{{ note }}</span>
+                            <span class="flex items-start gap-1 text-xs text-text-primary">
+                              <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0 text-warning" />
+                              {{ note }}
+                            </span>
                           }
                         </button>
                       </li>

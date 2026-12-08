@@ -1,4 +1,20 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, model, output, untracked } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  input,
+  model,
+  output,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { DropdownComponent } from '../../../../../../shared/components/dropdown/dropdown.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
@@ -159,7 +175,7 @@ export const TEMPLATE_EDITOR_SAVE_ACTION = 'save';
             <section [class]="mainClass()" aria-label="Edición" data-testid="template-editor-main">
               @if (variableIssues().length; as count) {
                 <div
-                  class="mb-3 flex flex-wrap items-start gap-2 rounded-xl border border-error/40 bg-error/5 px-3 py-2 text-sm text-text-primary"
+                  class="mb-3 flex flex-wrap items-start gap-2 rounded-xl border border-error/25 bg-error/5 px-3 py-2 text-sm text-text-primary"
                   role="alert"
                   data-testid="template-editor-variable-issues"
                 >
@@ -195,12 +211,17 @@ export const TEMPLATE_EDITOR_SAVE_ACTION = 'save';
             </section>
             @if (activeSidePanel() || keepSideMounted()) {
               <aside
-                class="min-h-0 flex-col gap-2 rounded-2xl border border-border bg-surface p-3 lg:max-xl:fixed lg:max-xl:bottom-4 lg:max-xl:right-4 lg:max-xl:top-24 lg:max-xl:z-30 lg:max-xl:w-[min(380px,calc(100vw-2rem))] lg:max-xl:shadow-xl xl:sticky xl:top-24 xl:max-h-[calc(100vh-8rem)]"
+                #side
+                class="min-h-0 flex-col gap-2 rounded-2xl border border-border bg-surface p-3 focus-visible:outline-none lg:max-xl:fixed lg:max-xl:bottom-4 lg:max-xl:right-4 lg:max-xl:top-24 lg:max-xl:z-30 lg:max-xl:w-[min(380px,calc(100vw-2rem))] lg:max-xl:shadow-lg xl:sticky xl:top-24 xl:max-h-[calc(100vh-8rem)]"
                 [class.flex]="!!activeSidePanel()"
                 [class.hidden]="!activeSidePanel()"
+                [attr.role]="floating() && activeSidePanel() ? 'dialog' : null"
+                [attr.aria-modal]="floating() && activeSidePanel() ? 'true' : null"
+                [attr.tabindex]="floating() && activeSidePanel() ? -1 : null"
                 [attr.aria-label]="activeSidePanel()?.label ?? null"
                 [attr.aria-hidden]="activeSidePanel() ? null : 'true'"
                 data-testid="template-editor-side"
+                (keydown)="onSideKeydown($event)"
               >
                 <div class="flex items-center justify-end">
                   <app-button
@@ -266,7 +287,40 @@ export class TemplateEditorLayoutComponent {
   readonly actionClicked = output<string>();
   readonly retry = output<void>();
 
+  /** True between 1024 and 1279 px, where the side panel floats over the preview. */
+  protected readonly floating = signal(false);
+
+  private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly side = viewChild<ElementRef<HTMLElement>>('side');
+  /** Element that had focus when the floating panel opened; focus returns there on close. */
+  private opener: HTMLElement | null = null;
+  private sideWasOpen = false;
+
   constructor() {
+    this.watchFloating();
+
+    // A floating panel behaves as a modal dialog: focus moves in on open and
+    // comes back to the opener on close. Docked panels keep their behavior.
+    effect(() => {
+      const open = !!this.activeSidePanel();
+      untracked(() => {
+        if (open && !this.sideWasOpen) {
+          if (this.floating()) {
+            this.opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            afterNextRender(() => this.side()?.nativeElement.focus(), { injector: this.injector });
+          } else {
+            this.opener = null;
+          }
+        } else if (!open && this.sideWasOpen) {
+          const opener = this.opener;
+          this.opener = null;
+          if (opener?.isConnected) opener.focus();
+        }
+        this.sideWasOpen = open;
+      });
+    });
+
     // On a phone the side panel hides the preview: show the proposal there.
     effect(() => {
       if (!this.vexProposalPending()) return;
@@ -329,6 +383,50 @@ export class TemplateEditorLayoutComponent {
       ? 'block min-w-0 lg:sticky lg:top-24'
       : 'hidden min-w-0 lg:sticky lg:top-24 lg:block',
   );
+
+  /** Escape closes a floating panel; Tab stays inside it (it is modal while floating). */
+  protected onSideKeydown(event: KeyboardEvent): void {
+    if (!this.floating() || !this.activeSidePanel()) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.sidePanel.set(null);
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const container = this.side()?.nativeElement;
+    if (!container) return;
+    const focusable = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.getClientRects().length > 0);
+    if (!focusable.length) {
+      event.preventDefault();
+      container.focus();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || active === container)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  private watchFloating(): void {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const query = window.matchMedia('(min-width: 1024px) and (max-width: 1279.98px)');
+    this.floating.set(!!query?.matches);
+    if (!query?.addEventListener) return;
+    const onChange = (event: MediaQueryListEvent) => this.floating.set(event.matches);
+    query.addEventListener('change', onChange);
+    this.destroyRef.onDestroy(() => query.removeEventListener('change', onChange));
+  }
 
   protected onHeaderAction(id: string): void {
     if (id === TEMPLATE_EDITOR_SAVE_ACTION) this.save.emit();

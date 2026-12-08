@@ -120,7 +120,7 @@ const EMAIL_WIDTH = { desktop: 600, mobile: 375 } as const;
               <iframe
                 [title]="request()?.title ?? 'Vista previa'"
                 sandbox=""
-                class="h-[65vh] max-w-full rounded-lg border border-border bg-white shadow-sm"
+                class="h-[65vh] max-w-full rounded-xl border border-border bg-white shadow-2xs"
                 [style.width.px]="frameWidth()"
                 [srcdoc]="frameDocument()"
               ></iframe>

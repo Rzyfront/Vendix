@@ -45,10 +45,10 @@ let nextTabsId = 0;
             #tabButton
             type="button"
             role="tab"
-            class="flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            class="flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             [class.bg-surface]="active() === tab.id"
             [class.text-primary]="active() === tab.id"
-            [class.shadow-sm]="active() === tab.id"
+            [class.shadow-2xs]="active() === tab.id"
             [class.text-text-secondary]="active() !== tab.id"
             [id]="tabId(tab.id)"
             [attr.aria-selected]="active() === tab.id"
