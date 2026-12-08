@@ -269,7 +269,7 @@ function setup() {
     sendEmail: jest.fn(sent),
     sendEmailWithAttachments: jest.fn(sent),
   };
-  const limiter = { acquire: jest.fn(async () => 'ok') };
+  const limiter = { acquire: jest.fn(async () => 'ok'), release: jest.fn(async () => undefined) };
 
   const service = new CrmEmailsService(
     prisma as never,
@@ -773,11 +773,12 @@ describe('CrmEmailsService', () => {
       },
     );
 
-    it('el proveedor rechaza: 502 (el registro lo deja como fallido)', async () => {
-      const { service, emailService } = setup();
+    it('el proveedor rechaza: 502 (el registro lo deja como fallido) y devuelve el cupo del asesor', async () => {
+      const { service, emailService, limiter } = setup();
       as('ownerA');
       emailService.sendEmailWithAttachments.mockResolvedValueOnce({ success: false, error: 'boom' } as never);
       await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_FAILED'));
+      expect(limiter.release).toHaveBeenCalledWith(STORE_A, OWNER_A, 1);
     });
 
     it('adjunto que ya no está en S3: 409 sin enviar y sin gastar cupo de reenvío', async () => {

@@ -32,6 +32,15 @@ if redis.call('INCR', KEYS[3]) == 1 then redis.call('PEXPIRE', KEYS[3], ARGV[5])
 return 0
 `;
 
+/** Gives back one slot of each limit (never below zero): a failed send. */
+const RELEASE_SCRIPT = `
+redis.call('DEL', KEYS[1])
+for i = 2, 3 do
+  if tonumber(redis.call('GET', KEYS[i]) or '0') > 0 then redis.call('DECR', KEYS[i]) end
+end
+return 0
+`;
+
 const RESULTS: ResendLimitResult[] = [
   'ok',
   'cooldown',
@@ -63,11 +72,7 @@ export class CrmEmailResendLimiter {
     original_message_id: number,
     now: number = Date.now(),
   ): Promise<ResendLimitResult> {
-    const keys = [
-      `crm:email:resend:cooldown:${store_id}:${original_message_id}`,
-      `crm:email:resend:original:${store_id}:${original_message_id}`,
-      `crm:email:resend:user:${store_id}:${user_id}`,
-    ];
+    const keys = this.keys(store_id, user_id, original_message_id);
     try {
       const code = await this.redis.eval(
         ACQUIRE_SCRIPT,
@@ -85,6 +90,43 @@ export class CrmEmailResendLimiter {
         `Resend limits fall back to memory: ${(error as Error)?.message}`,
       );
       return this.acquireInMemory(keys, now);
+    }
+  }
+
+  /**
+   * Returns the slot `acquire` took when the provider did not send the email,
+   * so a provider failure never spends the advisor's quota. Best effort: it
+   * never throws (a lost release only keeps the stricter limit).
+   */
+  async release(
+    store_id: number,
+    user_id: number,
+    original_message_id: number,
+  ): Promise<void> {
+    const keys = this.keys(store_id, user_id, original_message_id);
+    // The slot may have been taken in memory while Redis was down.
+    this.releaseInMemory(keys);
+    try {
+      await this.redis.eval(RELEASE_SCRIPT, keys.length, ...keys);
+    } catch (error) {
+      this.logger.warn(`Resend slot not returned to Redis: ${(error as Error)?.message}`);
+    }
+  }
+
+  private keys(store_id: number, user_id: number, original_message_id: number): string[] {
+    return [
+      `crm:email:resend:cooldown:${store_id}:${original_message_id}`,
+      `crm:email:resend:original:${store_id}:${original_message_id}`,
+      `crm:email:resend:user:${store_id}:${user_id}`,
+    ];
+  }
+
+  private releaseInMemory(keys: string[]): void {
+    const [cooldownKey, ...counters] = keys;
+    this.memory.delete(cooldownKey);
+    for (const key of counters) {
+      const entry = this.memory.get(key);
+      if (entry && entry.count > 0) entry.count -= 1;
     }
   }
 

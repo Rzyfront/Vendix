@@ -510,6 +510,8 @@ export class CrmEmailsService {
       this.logger.error(
         `Resend of email ${row.id} (store ${viewer.store_id}, ${maskEmail(to)}) failed: ${result.error}`,
       );
+      // Nothing went out: the advisor keeps the quota and may retry now.
+      await this.limiter.release(viewer.store_id, viewer.user_id, originalId);
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_FAILED);
     }
     return {

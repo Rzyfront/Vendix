@@ -40,6 +40,23 @@ describe('CrmEmailResendLimiter', () => {
     );
   });
 
+  it('Redis: release borra la espera y descuenta los contadores sin bajar de cero', async () => {
+    const redis = { eval: jest.fn(async () => 0) };
+    await new CrmEmailResendLimiter(redis as never).release(10, 1, 55);
+    expect(redis.eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('DEL', KEYS[1])"),
+      3,
+      'crm:email:resend:cooldown:10:55',
+      'crm:email:resend:original:10:55',
+      'crm:email:resend:user:10:1',
+    );
+  });
+
+  it('release nunca lanza aunque Redis esté caído', async () => {
+    const limiter = new CrmEmailResendLimiter({ eval: jest.fn(async () => { throw new Error('down'); }) } as never);
+    await expect(limiter.release(10, 1, 55)).resolves.toBeUndefined();
+  });
+
   it.each([
     [1, 'cooldown'],
     [2, 'original_limit'],
@@ -97,6 +114,20 @@ describe('CrmEmailResendLimiter', () => {
       await expect(limiter.acquire(10, 1, 55, t0 + RESEND_COOLDOWN_MS)).resolves.toBe('ok');
       await expect(limiter.acquire(10, 1, 55, t0 + 2 * RESEND_COOLDOWN_MS)).resolves.toBe('ok');
       await expect(limiter.acquire(10, 1, 55, t0 + 3 * RESEND_COOLDOWN_MS)).resolves.toBe(
+        'original_limit',
+      );
+    });
+
+    it('release devuelve el cupo de un envío que falló: se puede reintentar ya y no cuenta', async () => {
+      const limiter = down();
+      const t0 = 1_000_000;
+      await expect(limiter.acquire(10, 1, 55, t0)).resolves.toBe('ok');
+      await limiter.release(10, 1, 55);
+      // Sin espera de 60 s y sin gastar uno de los 3 del original.
+      for (let i = 0; i < 3; i++) {
+        await expect(limiter.acquire(10, 1, 55, t0 + 1_000 + i * RESEND_COOLDOWN_MS)).resolves.toBe('ok');
+      }
+      await expect(limiter.acquire(10, 1, 55, t0 + 1_000 + 3 * RESEND_COOLDOWN_MS)).resolves.toBe(
         'original_limit',
       );
     });
