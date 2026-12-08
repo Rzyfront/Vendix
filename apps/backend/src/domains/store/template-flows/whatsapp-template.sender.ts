@@ -125,7 +125,9 @@ export class WhatsappTemplateSender implements TemplateSender {
         })
       : null;
     if (consent?.whatsapp_consent === 'opted_out') return fail('opted_out');
-    if (!request.test && template.category === 'MARKETING' && consent?.whatsapp_consent !== 'opted_in') {
+    // A test goes to an unverified profile phone: a MARKETING template needs
+    // the explicit opt-in there too, so a test is never a marketing send.
+    if (template.category === 'MARKETING' && consent?.whatsapp_consent !== 'opted_in') {
       return fail('no_marketing_consent');
     }
 

@@ -95,8 +95,8 @@ export interface TemplateDispatchRequest {
   required_tokens?: readonly string[];
   /**
    * «Enviar prueba» of the notification flows: the person asking gets it on
-   * their own phone, so a MARKETING template does not wait for a customer
-   * opt-in that this person is not.
+   * their own (unverified) phone. Consent rules still apply: a MARKETING
+   * template needs the explicit opt-in of that number.
    */
   test?: boolean;
 }

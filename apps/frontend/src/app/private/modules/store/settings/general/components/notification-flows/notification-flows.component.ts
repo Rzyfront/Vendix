@@ -113,6 +113,18 @@ const TEST_STATUS_TEXT: Record<NotificationFlowTestResult['status'], string> = {
   store_disabled: 'Los correos de avisos al personal están apagados en Preferencias generales',
 };
 
+/** Why a failed test did not go out (closed set of the API, QUI-1196). */
+const TEST_REASON_TEXT: Readonly<Record<string, string>> = {
+  no_marketing_consent: 'la plantilla es de marketing y tu número no aceptó mensajes de marketing',
+  opted_out: 'tu número pidió no recibir mensajes de WhatsApp de la tienda',
+  template_not_sendable: 'la plantilla no está lista para enviarse',
+  template_not_found: 'la plantilla ya no existe',
+  template_inactive: 'la plantilla está inactiva',
+  missing_required_token: 'a la plantilla le falta un dato obligatorio del aviso',
+  media_unavailable: 'no se pudo cargar el archivo del encabezado',
+  channel_unavailable: 'el canal no está disponible',
+};
+
 /**
  * QUI-1196 · One section of Configuración → Notificaciones (administrativas
  * or a clientes): search and filters, groups by module with counter and
@@ -602,7 +614,8 @@ export class NotificationFlowsComponent implements OnInit {
           if (result.status === 'sent') {
             this.toast.success(result.to ? `${text} a ${result.to}` : text);
           } else {
-            this.toast.warning(text);
+            const reason = result.status === 'failed' && result.reason ? TEST_REASON_TEXT[result.reason] : undefined;
+            this.toast.warning(reason ? `${text}: ${reason}` : text);
           }
         },
         error: (error) => this.toast.error(parseApiError(error).userMessage),
