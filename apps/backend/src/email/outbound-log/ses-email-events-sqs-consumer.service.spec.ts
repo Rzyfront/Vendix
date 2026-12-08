@@ -15,6 +15,8 @@ jest.mock(
 
 import { SQSClient } from '@aws-sdk/client-sqs';
 import {
+  EARLY_EVENT_RETRY_WINDOW_MS,
+  EarlyEmailEventError,
   SesEmailEventsSqsConsumer,
   parseSesEmailEvent,
 } from './ses-email-events-sqs-consumer.service';
@@ -226,6 +228,36 @@ describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
 
       expect(status.apply).not.toHaveBeenCalled();
       expect(deletedHandles(send)).toEqual(['h1', 'h2']);
+    });
+
+    it('an event that arrives before its inbox row is kept in the queue for a retry; an old one is deleted', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-08T15:01:00.000Z') });
+      try {
+        const { consumer, status, send } = withQueue([{ Body: sns(BOUNCE), ReceiptHandle: 'recent' }]);
+        status.apply.mockResolvedValue(['missing']);
+        // Recent: the bounce happened 1 min ago; the capture may still be writing.
+        await consumer.receiveOnce();
+        expect(deletedHandles(send)).toEqual([]);
+
+        jest.setSystemTime(new Date(Date.parse('2026-12-08T15:00:00.000Z') + EARLY_EVENT_RETRY_WINDOW_MS + 1));
+        send.mockClear();
+        send.mockResolvedValueOnce({ Messages: [{ Body: sns(BOUNCE, { MessageId: 'sns-2' }), ReceiptHandle: 'old' }] });
+        await consumer.receiveOnce();
+        expect(deletedHandles(send)).toEqual(['old']);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('handleMessage: a recent unmatched event rejects with EarlyEmailEventError; a matched one resolves', async () => {
+      const { consumer, status } = build(ENABLED);
+      const now = new Date('2026-12-08T15:00:30.000Z');
+      status.apply.mockResolvedValueOnce(['missing']);
+      await expect(consumer.handleMessage(sns(BOUNCE), now)).rejects.toBeInstanceOf(EarlyEmailEventError);
+      status.apply.mockResolvedValueOnce(['applied']);
+      await expect(consumer.handleMessage(sns(BOUNCE), now)).resolves.toBe('processed');
+      status.apply.mockResolvedValueOnce(['duplicate']);
+      await expect(consumer.handleMessage(sns(BOUNCE), now)).resolves.toBe('processed');
     });
 
     it('keeps the message in the queue when the database fails, and goes on', async () => {

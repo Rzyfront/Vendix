@@ -29,6 +29,22 @@ const RAW_VALUE_MAX_LENGTH = 120;
 const SES_MESSAGE_ID_MAX_LENGTH = 160;
 const RFC_MESSAGE_ID_MAX_LENGTH = 255;
 const BACKOFF_MS = 5_000;
+/**
+ * The inbox row is written after the send without blocking it, so a fast
+ * event (an immediate bounce) may arrive first. An unmatched event younger
+ * than this stays in the queue and SQS redelivers it after the visibility
+ * timeout; an older one is discarded (emails that are not recorded, such as
+ * staff emails, also produce events). Keep the queue's maxReceiveCount >= 4.
+ */
+export const EARLY_EVENT_RETRY_WINDOW_MS = 2 * 60_000;
+
+/** An event that may belong to a row still being recorded: retried by SQS. */
+export class EarlyEmailEventError extends Error {
+  constructor(type: string) {
+    super(`${type} event arrived before its inbox row; retried by the queue`);
+    this.name = 'EarlyEmailEventError';
+  }
+}
 
 type JsonRecord = Record<string, unknown>;
 
@@ -121,9 +137,9 @@ export class SesEmailEventsSqsConsumer implements OnModuleInit, OnModuleDestroy 
         await this.handleMessage(message.Body ?? '');
       } catch (error) {
         // Kept in the queue: SQS redelivers it after the visibility timeout.
-        this.logger.warn(
-          `Email delivery event deferred: ${(error as Error)?.message ?? error}`,
-        );
+        const text = `Email delivery event deferred: ${(error as Error)?.message ?? error}`;
+        if (error instanceof EarlyEmailEventError) this.logger.debug(text);
+        else this.logger.warn(text);
         continue;
       }
       await this.sqs(binding).send(
@@ -137,18 +153,25 @@ export class SesEmailEventsSqsConsumer implements OnModuleInit, OnModuleDestroy 
   }
 
   /**
-   * Applies one SQS message body. Resolves for applied, duplicated,
-   * unmatched, ignored and invalid notifications (all deletable); rejects
-   * only when the database failed.
+   * Applies one SQS message body. Resolves for applied, duplicated, ignored,
+   * invalid and old unmatched notifications (all deletable); rejects when the
+   * database failed or when a recent event matched no row yet
+   * ({@link EARLY_EVENT_RETRY_WINDOW_MS}), so the queue retries it.
    */
-  async handleMessage(body: string): Promise<SesEmailEventHandling> {
+  async handleMessage(body: string, now: Date = new Date()): Promise<SesEmailEventHandling> {
     const parsed = parseSesEmailEvent(body, this.binding()?.topicArn ?? null);
     if (parsed.kind === 'invalid') {
       this.logger.warn(`Invalid email delivery notification discarded: ${parsed.reason}`);
       return 'invalid';
     }
     if (parsed.kind === 'ignored') return 'ignored';
-    await this.status.apply(parsed.event);
+    const outcomes = await this.status.apply(parsed.event);
+    if (
+      outcomes.every((outcome) => outcome === 'missing') &&
+      Math.abs(now.getTime() - parsed.event.occurred_at.getTime()) < EARLY_EVENT_RETRY_WINDOW_MS
+    ) {
+      throw new EarlyEmailEventError(parsed.event.type);
+    }
     return 'processed';
   }
 
