@@ -37,6 +37,8 @@ export interface ImportJobSnapshot {
 
 export interface ImportValidateScope {
   table_id: string;
+  /** Run of the subset; when set, rows of other runs are ignored. */
+  run_id?: number;
   movement?: MovementKind;
 }
 
@@ -70,6 +72,9 @@ export interface ImportTargetHandler extends Omit<
   /**
    * Revalidates an edited subset of staging rows, plus the sibling rows that
    * share an old or new match key, to recompute in-file duplicates (§4.2).
+   * The output is not one entry per input: rows with `status: 'excluded'` get
+   * no entry, and siblings may be added (or left out when there are too many
+   * to recompute exactly; they keep their stored validation).
    */
   validateRows(
     rows: ImportStagingRow[],
@@ -81,6 +86,16 @@ export interface ImportTargetHandler extends Omit<
     ids: number[],
     fields: string[],
   ): Promise<Record<number, Record<string, unknown>>>;
+
+  /**
+   * `after_hash` of each written record, computed after `applyPage` over the
+   * same fields given to `snapshotBefore` (§9.1 regla 1). Lives in the
+   * contract so `before` and the hash share columns and canonical form.
+   */
+  computeAfterHashes(
+    ids: number[],
+    fields: string[],
+  ): Promise<Record<number, string>>;
 
   /** Undoes one affected record; never deletes stock or accounting (§9.2). */
   revert(item: ImportRunItem): Promise<RevertOutcome>;

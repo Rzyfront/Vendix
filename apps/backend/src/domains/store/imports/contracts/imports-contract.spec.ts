@@ -339,6 +339,8 @@ describe('imports contracts (ODD importador-universal T0.4/T0.5, S4 S7 S12)', ()
         })),
       snapshotBefore: async (ids) =>
         Object.fromEntries(ids.map((id) => [id, {}])),
+      computeAfterHashes: async (ids) =>
+        Object.fromEntries(ids.map((id) => [id, 'hash'])),
       revert: async (): Promise<RevertOutcome> => ({ status: 'reverted' }),
     };
     const extractor: Extractor = {
