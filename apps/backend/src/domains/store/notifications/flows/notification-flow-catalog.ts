@@ -735,6 +735,8 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     // The PQR module mails the store address itself, as today.
     email_default: true,
     email_sender: 'emitter',
+    // The emitter mails the store address, never the copies: say so.
+    email_note: 'El correo va a la dirección de correo de la tienda. Las copias que elijas solo reciben la campana.',
     // It writes the bell rows itself, without the stream: no sound.
     bell_sound: false,
   }),
@@ -845,6 +847,8 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     delivery: 'targeted',
     email_default: true,
     email_sender: 'emitter',
+    // The emitter mails whoever created the reminder, never the copies.
+    email_note: 'El correo le llega a quien creó el recordatorio. Las copias que elijas solo reciben la campana.',
     module_keys: [],
   }),
   admin(
@@ -857,7 +861,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
       match: [{ type: 'workflow_task' }],
       // Approvals and exports only reach the bell; their emitters send no email.
       email_note:
-        'El correo sale cuando un flujo te asigna un paso; las aprobaciones y las exportaciones solo llegan a la campana.',
+        'El correo sale cuando un flujo te asigna un paso; las aprobaciones y las exportaciones solo llegan a la campana. Las copias que elijas solo reciben la campana.',
       delivery: 'targeted',
       email_default: true,
       email_sender: 'emitter',
@@ -929,8 +933,9 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
       email_sender: 'emitter',
       module_keys: [],
       // One e-mail per organization, while the switch is per store: say so (S8.7).
+      // The roles or people chosen here only narrow the bell.
       email_note:
-        'Es un solo correo para toda la organización: sale mientras al menos una de sus tiendas lo tenga encendido. Para no recibirlo, apágalo en todas las tiendas.',
+        'Es un solo correo para toda la organización y siempre va a sus administradores: sale mientras al menos una de sus tiendas lo tenga encendido. Para no recibirlo, apágalo en todas las tiendas. Los roles o personas que elijas solo cambian quién recibe la campana.',
     },
   ),
 

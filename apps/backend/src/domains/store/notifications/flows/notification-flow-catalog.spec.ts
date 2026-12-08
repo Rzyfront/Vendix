@@ -519,6 +519,22 @@ describe('notification flow catalog', () => {
       expect(NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer' && f.channels.email && !f.templates && !f.email_note).map((f) => f.key)).toEqual([]);
     });
 
+    it('a staff email sent by its own emitter says that the chosen roles or copies only get the bell', () => {
+      const emitterEmails = adminFlows.filter(
+        (f) =>
+          f.email_sender === 'emitter' &&
+          f.channels.email &&
+          !f.lock &&
+          (f.delivery === 'targeted' || f.delivery === 'broadcast'),
+      );
+      expect(emitterEmails.map((f) => f.key).sort()).toEqual(
+        ['fiscal_scope_changed', 'pqr_new', 'reminder_due', 'workflow_step_notice'].sort(),
+      );
+      for (const flow of emitterEmails) {
+        expect([flow.key, flow.email_note]).toEqual([flow.key, expect.stringMatching(/solo (reciben|cambian quién recibe) la campana\.$/)]);
+      }
+    });
+
     it('broadcast notices and live signals reach the whole staff; targeted ones, their own people', () => {
       for (const flow of adminFlows) {
         expect({ key: flow.key, all: flow.default_recipients === 'all_staff' }).toEqual({
