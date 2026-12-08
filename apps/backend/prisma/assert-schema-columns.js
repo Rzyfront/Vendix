@@ -91,6 +91,8 @@ const REQUIRED_COLUMNS = [
   'crm_messages.from_address',
   'crm_messages.sender_verified',
   'crm_email_mailboxes.local_part',
+  // Descripción del adjunto tal como salió (QUI-1198 r10 H3, 20270304090600).
+  'crm_message_attachments.description',
   // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // órdenes, la agenda y el checkout dan 500.

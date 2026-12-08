@@ -130,7 +130,9 @@ describe('QUI-1198 · migraciones del registro de correos salientes', () => {
         new RegExp(`CREATE TABLE IF NOT EXISTS "${table}" \\(([\\s\\S]*?)\\n\\);`),
       );
       expect(create).not.toBeNull();
-      const sqlColumns = [...create![1].matchAll(/^\s+"(\w+)"/gm)].map((m) => m[1]).sort();
+      // Columns added by a later migration (r10 H3: 20270304090600).
+      const addedLater = table === 'crm_message_attachments' ? ['description'] : [];
+      const sqlColumns = [...[...create![1].matchAll(/^\s+"(\w+)"/gm)].map((m) => m[1]), ...addedLater].sort();
       const modelColumns = [
         ...modelBlock(schema, table).matchAll(/^\s{2}(\w+)\s+(Int|String|Json|DateTime)/gm),
       ]
@@ -298,5 +300,25 @@ describe('QUI-1198 r6 H5 · índices trigram de la búsqueda de correos', () => 
     const gate = readFileSync(join(PRISMA_DIR, 'assert-schema-columns.js'), 'utf8');
     expect(gate).toContain("'crm_messages_email_subject_trgm_idx'");
     expect(gate).toContain("'crm_messages_email_to_address_trgm_idx'");
+  });
+});
+
+describe('QUI-1198 r10 H3 · descripción de los adjuntos registrados', () => {
+  const schema = readFileSync(join(PRISMA_DIR, 'schema.prisma'), 'utf8');
+  const DIR = '20270304090600_crm_message_attachments_description';
+  const sql = sqlOf(DIR);
+
+  it('es aditiva, idempotente, documenta su DATA IMPACT y limita la espera del bloqueo', () => {
+    expect(sql).toMatch(/-- DATA IMPACT:/);
+    expect(statementsOf(sql)).toEqual([
+      "SET LOCAL lock_timeout = '5s';",
+      'ALTER TABLE "crm_message_attachments" ADD COLUMN IF NOT EXISTS "description" VARCHAR(160);',
+    ]);
+  });
+
+  it('la columna coincide con schema.prisma (nula, sin DEFAULT) y la vigila assert-schema-columns', () => {
+    expect(modelBlock(schema, 'crm_message_attachments')).toMatch(/\n\s+description\s+String\?\s+@db\.VarChar\(160\)\n/);
+    const guard = readFileSync(join(PRISMA_DIR, 'assert-schema-columns.js'), 'utf8');
+    expect(guard).toContain("'crm_message_attachments.description'");
   });
 });
