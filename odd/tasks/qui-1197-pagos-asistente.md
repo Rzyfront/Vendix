@@ -46,11 +46,12 @@ Criterios observables:
 
 | ID | S# | Ruta | Estado | Commit / evidencia |
 |---|---|---|---|---|
-| U1 | S6 | inline: endpoint `assistant/test-result` + spec | pendiente | |
-| U2 | S1-S8 | inline: página Asistente (servicio, interfaz, componentes, specs) | pendiente | |
+| U1 | S6 | inline: endpoint `assistant/test-result` + spec | hecho | 2465ea896 · jest 10/10 |
+| U2 | S1-S8 | inline: página Asistente (servicio, interfaz, componentes, specs) | hecho | b329af6d3, 77f8305c6 · karma página 14/14 |
 | U3 | todos | revisión ciega ≥95 sin P0/P1 (proceso nuevo, Opus) | pendiente | |
 
 ## Log
 
 - L1 (2026-12-08, pedido original): brief `QUI-1197 · Fases 2 y 3 — módulo Pagos USABLE en la web + asistente y configuración`, sección «Fase 3 — Asistente y configuración (sección C del ticket, sin IA)», citada en las Specs.
 - L2 (2026-12-08): exploración de la API del PR1. `assistant/settings` GET/PATCH, `mailbox/rotate`, `gmail-code`, `status`. Hay 5 bancos en `SUPPORTED_BANKS`. La recepción guarda los descartes como `bank_payment_notices` con `status=discarded` y `status_reason`. Los avisos no reconocidos quedan con `parse_status=unrecognized`.
+- L3 (2026-12-08): F3 rebasada sobre la punta de F2 tras la ronda 2 de F2 (9f4e864a2). Arreglo del spec: `Validators.email` rechaza un correo con espacios, el test usa 'Pagos@Tienda.co'. Specs de `payment-center` con `--aot` sobre la rama rebasada: 56/56. Siguiente: revisión ciega R1.
