@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -197,6 +197,87 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
 
     expect(facade.previewHtml()).toContain('<script>');
     expect(facade.printableHtml()).toBe('<html><body><p>ticket</p></body></html>');
+  });
+
+  // QUI-1199 r3 H3: the caller needs to know a change was refused.
+  it('updateDraftDefinition devuelve false cuando rechaza ocultar la leyenda y true cuando aplica', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+
+    const hidden = facade.updateDraftDefinition((def) => {
+      def.sections[0].enabled = false;
+      return def;
+    });
+    const renamed = facade.updateDraftDefinition((def) => {
+      def.sections[0].title = 'Otro pie';
+      return def;
+    });
+
+    expect(hidden).toBeFalse();
+    expect(renamed).toBeTrue();
+    expect(facade.draftDefinition()?.sections[0].enabled).toBeTrue();
+  });
+
+  // QUI-1199 r3 H11: a response that arrives after another template opened is ignored.
+  it('la respuesta tardía de un formato anterior no pisa al que se abrió después', async () => {
+    const slow = new Subject<StorePrintFormatDetail>();
+    client.getFormatDetail.and.callFake((type) =>
+      type === 'quotation' ? slow.asObservable() : of(detail()),
+    );
+
+    const first = facade.selectFormat('quotation');
+    await facade.selectFormat('pos_sale_ticket');
+    slow.next({ ...detail(), format_type: 'quotation', name: 'Cotización' });
+    slow.complete();
+    await first;
+
+    expect(facade.selectedFormatDetail()?.format_type).toBe('pos_sale_ticket');
+    expect(facade.isLoading()).toBeFalse();
+  });
+
+  it('una vista previa que termina tarde, después de cerrar el editor, no pinta nada', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    const late = new Subject<{ html: string; width_mm: number; is_roll: boolean; definition: unknown }>();
+    client.previewFormat.and.returnValue(late.asObservable() as never);
+
+    const pending = facade.refreshPreview(undefined, true);
+    facade.clearSelection();
+    late.next({ html: '<p>viejo</p>', width_mm: 80, is_roll: true, definition: {} });
+    late.complete();
+    await pending;
+
+    expect(facade.previewHtml()).toBe('');
+    expect(facade.isPreviewLoading()).toBeFalse();
+  });
+
+  // QUI-1199 r3 H15: nothing of the previous editor stays on the next one.
+  it('abrir un editor reinicia el modo «Ver variables» y el zoom del anterior', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    facade.setPreviewMode('tokenized');
+    facade.setZoom(150);
+
+    await facade.selectFormat('pos_sale_ticket');
+
+    expect(facade.previewMode()).toBe('dummy');
+    expect(facade.zoomLevel()).toBe(100);
+  });
+
+  // QUI-1199 r3 H10: the editor asks the variable check with what it opened as baseline.
+  it('baselineDefinition es lo guardado: no cambia al editar y sigue al guardar', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    client.updateFormat.and.returnValue(of(detail()));
+
+    facade.updateDraftDefinition((def) => {
+      def.sections[0].title = 'Editado';
+      return def;
+    });
+    expect(facade.baselineDefinition()?.sections[0].title).toBe('Mi pie');
+
+    await facade.saveCurrentFormat();
+    expect(facade.baselineDefinition()?.sections[0].title).toBe('Editado');
   });
 
 });

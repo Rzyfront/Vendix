@@ -1,4 +1,4 @@
-import { Component, inject, computed, input, signal } from '@angular/core';
+import { Component, inject, computed, input, output, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList } from '@angular/cdk/drag-drop';
@@ -29,6 +29,38 @@ import {
           </p>
         </div>
       </div>
+
+      <!-- QUI-1199 (r3 H4): the logo and the company data open their properties
+           from here too, so the keyboard reaches what a click on the paper opens. -->
+      @if (hasLogo() || hasCompanyFields()) {
+        <div class="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-3" data-testid="print-brand-blocks">
+          <span class="flex-1 text-xs font-bold text-text-primary">Logo y datos de la empresa</span>
+          @if (hasLogo()) {
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-secondary px-2 py-1 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
+              aria-label="Propiedades del logo"
+              data-testid="print-logo-properties"
+              (click)="openLogoProperties()"
+            >
+              <app-icon name="image" [size]="12"></app-icon>
+              Logo
+            </button>
+          }
+          @if (hasCompanyFields()) {
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-secondary px-2 py-1 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
+              aria-label="Propiedades de los datos de la empresa"
+              data-testid="print-company-properties"
+              (click)="openCompanyProperties()"
+            >
+              <app-icon name="building" [size]="12"></app-icon>
+              Datos de la empresa
+            </button>
+          }
+        </div>
+      }
 
       <!-- QUI-1199 (S6): blocks are reordered by dragging their grip or, from
            the keyboard, with the up/down buttons; both go through moveSectionTo. -->
@@ -117,6 +149,17 @@ import {
                 </button>
               </div>
 
+              <button
+                type="button"
+                class="shrink-0 rounded p-1 text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer"
+                [attr.aria-label]="'Propiedades del bloque ' + (section.title || sectionName(section.type))"
+                title="Propiedades del bloque"
+                [attr.data-testid]="'print-section-properties-' + section.id"
+                (click)="openSectionProperties(section.id)"
+              >
+                <app-icon name="sliders" [size]="14"></app-icon>
+              </button>
+
               <!-- Toggle switch -->
               <label class="relative inline-flex items-center cursor-pointer shrink-0">
                 <input
@@ -170,6 +213,8 @@ import {
                               <input
                                 type="checkbox"
                                 [checked]="field.enabled !== false"
+                                [attr.aria-label]="'Mostrar ' + (field.label || field.key)"
+                                [attr.data-testid]="'print-field-toggle-' + field.id"
                                 (change)="toggleField(section.id, field.id, $event)"
                                 class="rounded border-border text-primary-600 focus:ring-primary-500 w-3.5 h-3.5 cursor-pointer"
                               />
@@ -178,9 +223,23 @@ import {
                               </span>
                             </label>
 
-                            <span class="text-xs font-mono text-primary-500 bg-primary-500/10 px-1.5 py-0.5 rounded">
-                              {{ '{{ ' + field.key + ' }}' }}
-                            </span>
+                            <div class="flex items-center gap-1.5">
+                              @if (field.enabled !== false) {
+                                <button
+                                  type="button"
+                                  class="rounded p-1 text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer"
+                                  [attr.aria-label]="'Propiedades de ' + (field.label || field.key)"
+                                  title="Propiedades del campo"
+                                  [attr.data-testid]="'print-field-properties-' + field.id"
+                                  (click)="openFieldProperties(section.id, field.id || field.key)"
+                                >
+                                  <app-icon name="sliders" [size]="12"></app-icon>
+                                </button>
+                              }
+                              <span class="text-xs font-mono text-primary-500 bg-primary-500/10 px-1.5 py-0.5 rounded">
+                                {{ '{{ ' + field.key + ' }}' }}
+                              </span>
+                            </div>
                           </div>
 
                           @if (field.enabled !== false) {
@@ -263,7 +322,7 @@ import {
                           <input
                             type="checkbox"
                             checked
-                            (change)="disableDefault(section.id, d.id)"
+                            (change)="disableDefault(section.id, d.id, $event)"
                             class="rounded border-border text-primary-600 focus:ring-primary-500 w-3.5 h-3.5 cursor-pointer"
                           />
                           <span class="text-xs font-semibold text-text-primary flex-1">{{ d.label }}</span>
@@ -316,9 +375,16 @@ export class PrintSectionsEditorComponent {
    */
   readonly readOnly = input(false);
 
-  private update(updater: Parameters<PrintFormatsFacade['updateDraftDefinition']>[0]): void {
-    if (this.readOnly()) return;
-    this.facade.updateDraftDefinition(updater);
+  /**
+   * A block or field asked for its properties (the editor opens its Diseño tab,
+   * the same panels a click on the paper opens). QUI-1199 (r3 H4).
+   */
+  readonly propertiesRequested = output<void>();
+
+  /** `false` when the change did not reach the draft (read-only, or rejected). */
+  private update(updater: Parameters<PrintFormatsFacade['updateDraftDefinition']>[0]): boolean {
+    if (this.readOnly()) return false;
+    return this.facade.updateDraftDefinition(updater);
   }
   readonly expandedSections = signal<Set<string>>(new Set(['sec_header', 'header', 'sec_doc_info', 'document_info']));
 
@@ -333,6 +399,12 @@ export class PrintSectionsEditorComponent {
     { value: 'right', label: 'Der', ariaLabel: 'Alinear a la derecha', icon: 'align-right' },
     { value: 'full', label: 'Ancho', ariaLabel: 'Ocupar todo el ancho', icon: 'maximize' },
   ];
+
+  readonly hasLogo = computed<boolean>(() => !!this.facade.draftDefinition()?.logo);
+
+  readonly hasCompanyFields = computed<boolean>(() =>
+    (this.facade.draftDefinition()?.company_block?.fields ?? []).some((field) => field.enabled),
+  );
 
   readonly sections = computed<PrintSectionDefinition[]>(() => {
     const draft = this.facade.draftDefinition();
@@ -389,12 +461,18 @@ export class PrintSectionsEditorComponent {
   }
 
   toggleSection(sectionId: string, event: Event): void {
-    const enabled = (event.target as HTMLInputElement).checked;
-    this.update((def) => {
+    const input = event.target as HTMLInputElement;
+    const enabled = input.checked;
+    const applied = this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s) s.enabled = enabled;
       return def;
     });
+    // A rejected change (the POS legend cannot be hidden) leaves the draft as it
+    // was: the checkbox must not keep showing what did not happen (r3 H3).
+    if (!applied) {
+      input.checked = this.sections().find((item) => item.id === sectionId)?.enabled ?? !enabled;
+    }
   }
 
   updateSectionTitle(sectionId: string, title: string): void {
@@ -406,8 +484,9 @@ export class PrintSectionsEditorComponent {
   }
 
   toggleField(sectionId: string, fieldId: string, event: Event): void {
-    const enabled = (event.target as HTMLInputElement).checked;
-    this.update((def) => {
+    const input = event.target as HTMLInputElement;
+    const enabled = input.checked;
+    const applied = this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (s && s.fields) {
         const f = s.fields.find((field) => field.id === fieldId || field.key === fieldId);
@@ -415,6 +494,34 @@ export class PrintSectionsEditorComponent {
       }
       return def;
     });
+    if (!applied) {
+      const current = this.sections()
+        .find((item) => item.id === sectionId)
+        ?.fields?.find((field) => field.id === fieldId || field.key === fieldId);
+      input.checked = current ? current.enabled !== false : !enabled;
+    }
+  }
+
+  openSectionProperties(sectionId: string): void {
+    this.facade.selectElement({ sectionId });
+    this.propertiesRequested.emit();
+  }
+
+  openFieldProperties(sectionId: string, fieldId: string): void {
+    this.facade.selectElement({ elementId: fieldId, sectionId });
+    this.propertiesRequested.emit();
+  }
+
+  openLogoProperties(): void {
+    this.facade.selectElement({ elementId: 'f_logo' });
+    this.propertiesRequested.emit();
+  }
+
+  openCompanyProperties(): void {
+    const first = this.facade.draftDefinition()?.company_block?.fields?.find((field) => field.enabled);
+    if (!first) return;
+    this.facade.selectElement({ elementId: `comp_${first.key}` });
+    this.propertiesRequested.emit();
   }
 
   updateFieldLabel(sectionId: string, fieldId: string, custom_label: string): void {
@@ -481,7 +588,7 @@ export class PrintSectionsEditorComponent {
   }
 
   /** Apagar un "Por defecto" lo persiste con `enabled:false` (no duplica). */
-  disableDefault(sectionId: string, catalogId: string): void {
+  disableDefault(sectionId: string, catalogId: string, event?: Event): void {
     const draft = this.facade.draftDefinition();
     const sec = draft?.sections.find((s) => s.id === sectionId);
     if (!sec) return;
@@ -489,7 +596,7 @@ export class PrintSectionsEditorComponent {
       defaultFieldsForSectionType(sec.type).find((c) => c.id === catalogId) ??
       catalogFieldsForSectionType(sec.type).find((c) => c.id === catalogId);
     if (!opt) return;
-    this.update((def) => {
+    const applied = this.update((def) => {
       const s = def.sections.find((item) => item.id === sectionId);
       if (!s) return def;
       s.fields = s.fields ?? [];
@@ -504,6 +611,8 @@ export class PrintSectionsEditorComponent {
       } as any);
       return def;
     });
+    // Rejected (the legend of the POS ticket): the box goes back to checked (r3 H3).
+    if (!applied && event) (event.target as HTMLInputElement).checked = true;
   }
 
   addField(sectionId: string, catalogId: string): void {

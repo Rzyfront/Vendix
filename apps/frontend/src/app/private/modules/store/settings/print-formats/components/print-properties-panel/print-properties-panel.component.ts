@@ -90,6 +90,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
             <app-print-section-panel
               [definition]="definition()"
               [sectionId]="selectedRegion()!.anchorId"
+              [removal]="sectionRemoval()"
               (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-section-panel>
           }
@@ -185,6 +186,12 @@ export class PrintPropertiesPanelComponent {
 
   /** Variables del formato (`detail.available_tokens`) para los subpaneles. */
   readonly availableTokens = input<PrintTokenDefinition[]>([]);
+
+  /**
+   * QUI-1199 (r3 H16): a format of the store hides a block (its base brings a
+   * removed one back); a library template deletes it.
+   */
+  readonly sectionRemoval = input<'hide' | 'delete'>('delete');
 
   /** Currently selected canvas region, or `null` for the global view. */
   readonly selectedRegion = input<CanvasRegion | null>(null);

@@ -53,6 +53,15 @@ export class PrintFormatsFacade {
   /** The definition as last opened or saved: anything else is unsaved. */
   private readonly savedDefinition = signal<string | null>(null);
   readonly draftDefinition = signal<PrintFormatDefinition | null>(null);
+  /**
+   * QUI-1199 (r3 H10): the definition as the editor opened it or last saved it.
+   * The variable check sends it as the baseline, so what was already saved
+   * never blocks a save and only what the person adds does.
+   */
+  readonly baselineDefinition = computed<PrintFormatDefinition | null>(() => {
+    const saved = this.savedDefinition();
+    return saved === null ? null : (JSON.parse(saved) as PrintFormatDefinition);
+  });
   readonly previewHtml = signal<string>('');
   /**
    * The backend render without its legacy click bridge (`<script>`): what the
@@ -84,7 +93,6 @@ export class PrintFormatsFacade {
   /** A draft change waits out the 300 ms debounce: the paper still shows the previous render (r2 H7). */
   readonly isPreviewScheduled = signal<boolean>(false);
   readonly previewMode = signal<PrintPreviewMode>('dummy');
-  readonly selectedElement = signal<PrintSelectedElement | null>(null);
   readonly selectedRegionId = signal<string | null>(null);
   readonly libraryTemplates = signal<PrintTemplate[]>([]);
   readonly zoomLevel = signal<number>(100);
@@ -92,8 +100,6 @@ export class PrintFormatsFacade {
   readonly recentDocuments = signal<PrintRecentDocument[]>([]);
   /** [print-editor-dsk P3.3] — Document id currently feeding the preview, or null for fabricated sample data. */
   readonly previewDocumentId = signal<number | null>(null);
-  /** [print-editor-dsk P3.3] — Loading flag for the sample picker. */
-  readonly isLoadingRecentDocuments = signal<boolean>(false);
 
   /**
    * [print-editor-dsk P3.4] — Debounce handle for `refreshPreview`. Cancellable
@@ -106,6 +112,17 @@ export class PrintFormatsFacade {
    * settles. The latest `refreshPreviewNow` always wins.
    */
   private previewGeneration = 0;
+  /**
+   * QUI-1199 (r3 H11): generation of the last open (`selectFormat`,
+   * `openLibraryTemplate`, `clearSelection`). A response of an older open
+   * arrives late and is ignored instead of stepping on the template shown now.
+   */
+  private openGeneration = 0;
+  /**
+   * QUI-1199 (r3 H15): grows with every draft that opens, so the paper can fit
+   * its zoom to the column once per open (and not on every render).
+   */
+  readonly openToken = signal<number>(0);
 
   /** Document type of what the editor shows: the format, or the template's format. */
   readonly editorFormatType = computed<PrintFormatType | null>(
@@ -148,25 +165,28 @@ export class PrintFormatsFacade {
     try {
       const data = await firstValueFrom(this.client.listFormats());
       this.formats.set(data);
-    } catch (err: any) {
-      this.toast.error(err?.error?.message || 'Error al cargar los formatos de impresión.');
+    } catch (err: unknown) {
+      this.toast.error(parseApiError(err).userMessage);
     } finally {
       this.isLoading.set(false);
     }
   }
 
   async selectFormat(formatType: PrintFormatType): Promise<void> {
+    const generation = ++this.openGeneration;
     this.isLoading.set(true);
     this.editorError.set(null);
     this.editingTemplate.set(null);
     try {
       const detail = await firstValueFrom(this.client.getFormatDetail(formatType));
+      if (generation !== this.openGeneration) return;
       this.selectedFormatDetail.set(detail);
       this.startDraft(detail.format_type, detail.definition);
       this.isLoading.set(false);
       // Immediate preview on format selection — no debounce.
       await this.refreshPreview(undefined, true);
     } catch (err: unknown) {
+      if (generation !== this.openGeneration) return;
       this.editorError.set(parseApiError(err).userMessage);
       this.isLoading.set(false);
     }
@@ -178,16 +198,19 @@ export class PrintFormatsFacade {
    * will store it (`template_id` + whole definition, see the gateway).
    */
   async openLibraryTemplate(templateId: number): Promise<void> {
+    const generation = ++this.openGeneration;
     this.isLoading.set(true);
     this.editorError.set(null);
     this.selectedFormatDetail.set(null);
     try {
       const template = await firstValueFrom(this.client.getLibraryTemplate(templateId));
+      if (generation !== this.openGeneration) return;
       this.editingTemplate.set(template);
       this.startDraft(template.format_type, template.definition);
       this.isLoading.set(false);
       await this.refreshPreview(undefined, true);
     } catch (err: unknown) {
+      if (generation !== this.openGeneration) return;
       this.editorError.set(parseApiError(err).userMessage);
       this.isLoading.set(false);
     }
@@ -206,9 +229,19 @@ export class PrintFormatsFacade {
     // Reset sample picker state on every format switch.
     this.previewDocumentId.set(null);
     this.recentDocuments.set([]);
+    // QUI-1199 (r3 H15): every editor opens in the normal mode (an inherited
+    // «Ver variables» would block its print) and refits the paper to its column.
+    this.previewMode.set('dummy');
+    this.zoomLevel.set(100);
+    this.openToken.update((token) => token + 1);
   }
 
   clearSelection(): void {
+    // A late open or preview of what was shown before must not land after this.
+    this.openGeneration++;
+    this.previewGeneration++;
+    this.isLoading.set(false);
+    this.isPreviewLoading.set(false);
     this.selectedFormatDetail.set(null);
     this.editingTemplate.set(null);
     this.editorError.set(null);
@@ -227,18 +260,25 @@ export class PrintFormatsFacade {
     this.isPreviewScheduled.set(false);
   }
 
-  updateDraftDefinition(updater: (current: PrintFormatDefinition) => PrintFormatDefinition): void {
+  /**
+   * Applies a change to the draft. Returns `false` when it was rejected (the
+   * POS ticket cannot lose its non-fiscal legend, D22) or there is no draft:
+   * the caller then puts back whatever control showed the change (r3 H3) or
+   * drops the proposal it came from (r3 H5).
+   */
+  updateDraftDefinition(updater: (current: PrintFormatDefinition) => PrintFormatDefinition): boolean {
     const current = this.draftDefinition();
-    if (!current) return;
+    if (!current) return false;
     const updated = updater(JSON.parse(JSON.stringify(current)));
     if (this.hidesPosDisclaimer(current, updated)) {
       this.toast.info(`${POS_DISCLAIMER_REQUIRED_MESSAGE} No se puede ocultar.`);
-      return;
+      return false;
     }
     this.draftDefinition.set(updated);
     // Debounced preview — keeps the editor responsive while the user drags
     // margins / toggles sections / edits columns.
     void this.refreshPreview();
+    return true;
   }
 
   /**
@@ -300,7 +340,7 @@ export class PrintFormatsFacade {
       this.previewProfileTemplate.set(
         preview.template_source === 'document_profile' ? { name: preview.template_name ?? null } : null,
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Papel inválido (422 PRINT_CONFIG_VALIDATION_001) o sintaxis de la
       // plantilla (422 PRINT_TOKEN_SYNTAX_001): mensaje en línea y se conserva
       // el último preview bueno. Otros errores: silencio (debounce).
@@ -334,7 +374,6 @@ export class PrintFormatsFacade {
   }
 
   selectElement(el: PrintSelectedElement | null): void {
-    this.selectedElement.set(el);
     if (el?.columnId) {
       this.selectedRegionId.set(`col-${el.columnId}`);
     } else if (el?.elementId?.startsWith('comp_')) {
@@ -365,23 +404,6 @@ export class PrintFormatsFacade {
       }
       this.draftDefinition.set(cloned);
       void this.refreshPreview();
-    }
-  }
-
-  /**
-   * [print-editor-dsk P3.3] — Loads recent real documents for the picker.
-   * Cached per `formatType` so opening the dropdown twice does not refetch.
-   */
-  async loadRecentDocuments(formatType: PrintFormatType, limit = 20): Promise<void> {
-    if (this.isLoadingRecentDocuments()) return;
-    this.isLoadingRecentDocuments.set(true);
-    try {
-      const docs = await firstValueFrom(this.client.getRecentDocuments(formatType, limit));
-      this.recentDocuments.set(docs ?? []);
-    } catch {
-      this.recentDocuments.set([]);
-    } finally {
-      this.isLoadingRecentDocuments.set(false);
     }
   }
 
@@ -476,8 +498,8 @@ export class PrintFormatsFacade {
       if (this.selectedFormatDetail()?.format_type === formatType) {
         await this.selectFormat(formatType);
       }
-    } catch (err: any) {
-      this.toast.error(err?.error?.message || 'Error al cambiar estado del Print Gateway.');
+    } catch (err: unknown) {
+      this.toast.error(parseApiError(err).userMessage);
     }
   }
 
@@ -529,31 +551,14 @@ export class PrintFormatsFacade {
     }
   }
 
-  async resetCurrentFormat(): Promise<void> {
-    const detail = this.selectedFormatDetail();
-    if (!detail) return;
-
-    this.isSaving.set(true);
-    try {
-      await firstValueFrom(this.client.resetFormat(detail.format_type));
-      this.toast.info('Formato restablecido a los valores por defecto del sistema.');
-      await this.selectFormat(detail.format_type);
-      await this.loadFormats();
-    } catch (err: any) {
-      this.toast.error(err?.error?.message || 'Error al restablecer el formato.');
-    } finally {
-      this.isSaving.set(false);
-    }
-  }
-
   // Library
   async loadLibraryTemplates(formatType?: PrintFormatType): Promise<void> {
     this.isLoading.set(true);
     try {
       const templates = await firstValueFrom(this.client.listLibraryTemplates(formatType));
       this.libraryTemplates.set(templates);
-    } catch (err: any) {
-      this.toast.error(err?.error?.message || 'Error al cargar plantillas de la biblioteca.');
+    } catch (err: unknown) {
+      this.toast.error(parseApiError(err).userMessage);
     } finally {
       this.isLoading.set(false);
     }
@@ -579,7 +584,7 @@ export class PrintFormatsFacade {
     format_type: PrintFormatType;
     name: string;
     description?: string;
-    definition: Record<string, any>;
+    definition: Record<string, unknown>;
     is_shared?: boolean;
   }): Promise<void> {
     this.isSaving.set(true);
@@ -587,8 +592,8 @@ export class PrintFormatsFacade {
       await firstValueFrom(this.client.createLibraryTemplate(dto));
       this.toast.success('Plantilla guardada en la biblioteca de la organización.');
       await this.loadLibraryTemplates(dto.format_type);
-    } catch (err: any) {
-      this.toast.error(err?.error?.message || 'Error al crear plantilla en la biblioteca.');
+    } catch (err: unknown) {
+      this.toast.error(parseApiError(err).userMessage);
     } finally {
       this.isSaving.set(false);
     }

@@ -135,6 +135,16 @@ export interface PrintSectionDefinition {
   show_notes?: boolean;
   show_item_discounts?: boolean;
   show_item_taxes?: boolean;
+  /**
+   * QUI-1199 (r3 H4): tamano y peso de la letra de este bloque. Ausente = el
+   * bloque se imprime como siempre.
+   */
+  style?: PrintSectionStyle;
+}
+
+export interface PrintSectionStyle {
+  font_size_pt?: number;
+  font_weight?: 'normal' | 'bold';
 }
 
 export interface PrintColumnDefinition {
@@ -203,6 +213,8 @@ export interface StorePrintFormatSummary {
   gateway_enabled: boolean;
   template_name: string;
   updated_at: string | null;
+  /** D17: `not_editable_here` formats are printed from their own module. */
+  availability?: 'editable' | 'not_editable_here' | 'no_current_use';
 }
 
 export interface StorePrintFormatDetail {

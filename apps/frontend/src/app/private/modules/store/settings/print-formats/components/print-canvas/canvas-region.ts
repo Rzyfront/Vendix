@@ -80,7 +80,8 @@ export function definitionToRegions(
 
     if (sec.fields && sec.fields.length > 0) {
       for (const f of sec.fields) {
-        if (!f.enabled) continue;
+        // `enabled` absent counts as on, like the composer and the blocks list.
+        if (f.enabled === false) continue;
         regions.push({
           id: `field-${f.id || f.key}`,
           kind: 'field',

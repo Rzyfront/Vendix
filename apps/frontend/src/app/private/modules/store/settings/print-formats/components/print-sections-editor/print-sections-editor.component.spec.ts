@@ -28,16 +28,24 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
   let fixture: ComponentFixture<PrintSectionsEditorComponent>;
   let draft: ReturnType<typeof signal<PrintFormatDefinition | null>>;
   let updates: number;
+  let rejectNext: boolean;
+  let selectElement: jasmine.Spy;
 
   beforeEach(async () => {
     draft = signal<PrintFormatDefinition | null>(definition());
     updates = 0;
+    rejectNext = false;
+    selectElement = jasmine.createSpy('selectElement');
     // Same contract as the facade: the updater gets a copy, the result replaces the draft.
     const facade = {
       draftDefinition: draft,
-      updateDraftDefinition: (updater: (current: PrintFormatDefinition) => PrintFormatDefinition) => {
+      selectElement,
+      updateDraftDefinition: (updater: (current: PrintFormatDefinition) => PrintFormatDefinition): boolean => {
+        // A refusal (the POS legend) leaves the draft untouched and tells the caller.
+        if (rejectNext) return false;
         updates++;
         draft.set(updater(JSON.parse(JSON.stringify(draft()))));
+        return true;
       },
     };
     await TestBed.configureTestingModule({
@@ -113,6 +121,57 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
     const down = root().querySelectorAll<HTMLButtonElement>('button[title="Bajar sección"]');
     expect(up[1].getAttribute('aria-label')).toBe('Subir el bloque Cliente');
     expect(down[0].getAttribute('aria-label')).toBe('Bajar el bloque Encabezado');
+  });
+
+  // QUI-1199 r3 H3: a refused change must not leave the box showing what did not happen.
+  it('ocultar la leyenda deja la casilla marcada y muestra el aviso', async () => {
+    rejectNext = true;
+    const toggle = byTestId<HTMLInputElement>('print-section-toggle-customer');
+    expect(toggle.checked).toBeTrue();
+
+    toggle.click();
+    await settle();
+
+    expect(section('customer').enabled).toBeTrue();
+    expect(toggle.checked).toBeTrue();
+  });
+
+  it('un dato cuyo cambio se rechazó también vuelve a quedar marcado', async () => {
+    rejectNext = true;
+    const toggle = byTestId<HTMLInputElement>('print-field-toggle-f_name');
+    expect(toggle.checked).toBeTrue();
+
+    toggle.click();
+    await settle();
+
+    expect(section('header').fields![0].enabled).toBeTrue();
+    expect(toggle.checked).toBeTrue();
+  });
+
+  // QUI-1199 r3 H4: the keyboard reaches what a click on the paper opens.
+  it('cada bloque y cada dato tienen un botón «Propiedades» que selecciona el elemento y pide abrir el panel', async () => {
+    const requested = jasmine.createSpy('requested');
+    fixture.componentInstance.propertiesRequested.subscribe(requested);
+
+    byTestId<HTMLButtonElement>('print-section-properties-customer').click();
+    expect(selectElement).toHaveBeenCalledWith({ sectionId: 'customer' });
+
+    byTestId<HTMLButtonElement>('print-field-properties-f_name').click();
+    expect(selectElement).toHaveBeenCalledWith({ elementId: 'f_name', sectionId: 'header' });
+    expect(requested).toHaveBeenCalledTimes(2);
+    expect(byTestId<HTMLButtonElement>('print-section-properties-customer').getAttribute('aria-label')).toBe(
+      'Propiedades del bloque Cliente',
+    );
+  });
+
+  it('con logo en la definición aparece su botón de propiedades', async () => {
+    expect(byTestId('print-logo-properties')).toBeNull();
+    draft.set({ ...definition(), logo: { url: 'x', position: 'left', size_mm: 20, opacity: 100 } } as PrintFormatDefinition);
+    await settle();
+
+    byTestId<HTMLButtonElement>('print-logo-properties').click();
+
+    expect(selectElement).toHaveBeenCalledWith({ elementId: 'f_logo' });
   });
 
   describe('solo lectura (r1 H5)', () => {
