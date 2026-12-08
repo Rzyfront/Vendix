@@ -5,6 +5,7 @@ import { SelectorComponent, SelectorOption } from '../selector/selector.componen
 import {
   INVERTED_DATE_RANGE_MESSAGE,
   isInvertedDateRange,
+  storeToday,
   toLocalDateString,
 } from '../../utils/date.util';
 import {
@@ -124,9 +125,23 @@ export class DateRangeFilterComponent {
   /** Deshabilita el selector de período y las entradas de fecha. */
   disabled = input<boolean>(false);
 
+  /**
+   * Zona horaria IANA de la tienda. Con ella «Hoy», «Este mes»... se calculan
+   * con el día de la tienda (el mismo con el que el backend interpreta las
+   * fechas), no con el del navegador. Sin ella, el día del navegador.
+   */
+  timezone = input<string | null>(null);
+
+  /**
+   * Sin `value`, el selector queda vacío («Período») en vez de mostrar «Este
+   * Mes» sin que ese filtro esté aplicado, y un `value` que se limpia vuelve a
+   * vacío. Para filtros opcionales (p. ej. dentro de `<app-options-dropdown>`).
+   */
+  emptyWhenUnset = input<boolean>(false);
+
   valueChange = output<DateRangeFilter>();
 
-  selectedPreset = signal<DatePreset>('thisMonth');
+  selectedPreset = signal<DatePreset | null>('thisMonth');
   customStartDate = signal<string>('');
   customEndDate = signal<string>('');
 
@@ -201,6 +216,12 @@ export class DateRangeFilterComponent {
   }
 
   private syncFromValue(incoming: DateRangeFilter | undefined): void {
+    if (!incoming && this.emptyWhenUnset()) {
+      this.selectedPreset.set(null);
+      this.customStartDate.set('');
+      this.customEndDate.set('');
+      return;
+    }
     if (incoming?.preset && incoming.preset !== this.selectedPreset()) {
       this.selectedPreset.set(incoming.preset);
     }
@@ -224,7 +245,7 @@ export class DateRangeFilterComponent {
     this.selectedPreset.set(preset as DatePreset);
     if (preset === 'day') {
       if (!this.customStartDate()) {
-        const today = toLocalDateString(new Date());
+        const today = this.todayString();
         this.customStartDate.set(today);
         this.customEndDate.set(today);
       } else {
@@ -284,9 +305,23 @@ export class DateRangeFilterComponent {
     }
   }
 
-  private getDateRange(preset: DatePreset): DateRangeFilter | null {
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  /** `YYYY-MM-DD` de hoy: en la zona de la tienda si se conoce. */
+  private todayString(): string {
+    const tz = this.timezone();
+    if (tz) {
+      try {
+        return storeToday(tz);
+      } catch {
+        // Zona inválida: se usa el día del navegador.
+      }
+    }
+    return toLocalDateString(new Date());
+  }
+
+  private getDateRange(preset: DatePreset | null): DateRangeFilter | null {
+    // Fecha civil (sin hora) de hoy como `Date` local, para operar por días.
+    const [year, month, day] = this.todayString().split('-').map(Number);
+    const today = new Date(year, month - 1, day);
     const fullPeriod = this.presetRange() === 'fullPeriod';
     let start: Date;
     let end: Date;

@@ -181,6 +181,8 @@
                 [presetRange]="filter.presetRange ?? 'toDate'"
                 [stacked]="true"
                 [disabled]="filter.disabled || false"
+                [timezone]="filter.timezone ?? null"
+                [emptyWhenUnset]="filter.emptyWhenUnset ?? false"
                 (valueChange)="onDateRangeChange(filter, $event)"
               ></vendix-date-range-filter>
             }
