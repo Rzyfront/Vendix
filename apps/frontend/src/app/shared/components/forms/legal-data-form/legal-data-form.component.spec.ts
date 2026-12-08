@@ -417,6 +417,17 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
     expect(chip.querySelector('button')!.getAttribute('aria-label')).toBe('Quitar O-14');
   });
 
+  it('el botón «Quitar» de cada responsabilidad tiene área táctil de al menos 24 × 24 px (WCAG 2.5.8)', () => {
+    fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } as never);
+    fixture.detectChanges();
+    const button = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="secondary-responsibility-chip"] button',
+    ) as HTMLElement;
+    const { width, height } = button.getBoundingClientRect();
+    expect(width).toBeGreaterThanOrEqual(24);
+    expect(height).toBeGreaterThanOrEqual(24);
+  });
+
   describe('Código CIIU en modo por secciones (Identidad fiscal)', () => {
     const ciiuInputs = () =>
       Array.from(

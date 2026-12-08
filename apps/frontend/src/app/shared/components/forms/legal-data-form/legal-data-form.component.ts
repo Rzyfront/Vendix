@@ -711,7 +711,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                     </span>
                     <button
                       type="button"
-                      class="shrink-0 cursor-pointer rounded-full p-0.5 text-text-secondary transition-colors hover:text-[var(--color-destructive)]"
+                      class="-my-1 -mr-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-text-secondary transition-colors hover:text-[var(--color-destructive)]"
                       [disabled]="disabled()"
                       (click)="removeSecondaryResponsibility(code)"
                       [attr.aria-label]="'Quitar ' + code"
