@@ -15,7 +15,7 @@ import { TemplateVariablesController } from './template-variables.controller';
  * → elegir la orden: el mensaje muestra el número, el total y los productos.
  */
 describe('TemplateSampleDataService (QUI-1199 D93)', () => {
-  const build = (permissions: string[] = ['store:templates:read']) => {
+  const build = (permissions: string[] = ['store:templates:read', 'store:customers:read', 'store:orders:read']) => {
     const tokens = {
       assertOrderOfStore: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({}),
@@ -126,5 +126,35 @@ describe('TemplateSampleDataService (QUI-1199 D93)', () => {
     expect(Reflect.getMetadata('permissions', handler)).toEqual(
       expect.arrayContaining(['store:templates:read', 'store:email_templates:read', 'store:social_sales:read']),
     );
+  });
+
+  describe('r4 H5 · datos reales solo con el permiso de esos datos', () => {
+    it('un cliente real sin store:customers:read responde 403 y no lee nada', async () => {
+      const { service, tokens } = build(['store:templates:read', 'store:orders:read']);
+
+      const error: any = await service.sample({ channel: 'email', customer_id: 31 }).catch((e) => e);
+
+      expect(error.errorCode).toBe('AUTH_PERM_001');
+      expect(error.getStatus()).toBe(403);
+      expect(tokens.resolve).not.toHaveBeenCalled();
+    });
+
+    it('una orden real sin store:orders:read responde 403 y no lee nada', async () => {
+      const { service, tokens } = build(['store:templates:read', 'store:customers:read']);
+
+      const error: any = await service.sample({ channel: 'whatsapp', order_id: 77 }).catch((e) => e);
+
+      expect(error.errorCode).toBe('AUTH_PERM_001');
+      expect(error.getStatus()).toBe(403);
+      expect(tokens.assertOrderOfStore).not.toHaveBeenCalled();
+      expect(tokens.resolve).not.toHaveBeenCalled();
+    });
+
+    it('sin cliente ni orden basta el permiso de plantillas: solo ejemplos del catálogo', async () => {
+      const { service, tokens } = build(['store:templates:read']);
+
+      await expect(service.sample({ channel: 'email' })).resolves.toEqual({ values: expect.any(Object) });
+      expect(tokens.resolve).not.toHaveBeenCalled();
+    });
   });
 });

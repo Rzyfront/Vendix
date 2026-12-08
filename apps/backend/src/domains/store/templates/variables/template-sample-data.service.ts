@@ -14,6 +14,11 @@ import type { SampleTemplateVariablesDto } from './template-variables.dto';
  * Always per store: a customer or order of another store fills nothing (the
  * order answers 404).
  */
+/** Permission to preview with a real customer (the one of the customers list). */
+export const SAMPLE_CUSTOMER_PERMISSION = 'store:customers:read';
+/** Permission to preview with a real order (the one of the orders list). */
+export const SAMPLE_ORDER_PERMISSION = 'store:orders:read';
+
 @Injectable()
 export class TemplateSampleDataService {
   constructor(private readonly tokens: TemplateTokenResolver) {}
@@ -26,6 +31,21 @@ export class TemplateSampleDataService {
     }
     const storeId = context?.store_id;
     if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+
+    // r4 H5 · real data of a customer or an order is read with the permission
+    // of that data, not only with the templates one: holding a template
+    // permission must not open every customer's contact data by id.
+    const granted = new Set(context?.permissions ?? []);
+    const requires = (permission: string, what: string) => {
+      if (!context?.is_super_admin && !granted.has(permission)) {
+        throw new VendixHttpException(
+          ErrorCodes.AUTH_PERM_001,
+          `Para ver la vista previa con ${what} reales necesitas el permiso de ver ${what}.`,
+        );
+      }
+    };
+    if (dto.customer_id) requires(SAMPLE_CUSTOMER_PERMISSION, 'clientes');
+    if (dto.order_id) requires(SAMPLE_ORDER_PERMISSION, 'órdenes');
 
     const real: Record<string, unknown> = {};
     if (dto.customer_id || dto.order_id) {

@@ -5,7 +5,9 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { CustomerSelectComponent } from '../../../../../../shared/components/customer-select/customer-select.component';
 import { PrintSamplePickerComponent } from '../../print-formats/components/print-sample-picker/print-sample-picker.component';
+import { signal } from '@angular/core';
 import { of } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreOrdersService } from '../../../orders/services/store-orders.service';
 import { TemplateOrderSelectComponent } from './template-order-select.component';
 import {
@@ -18,14 +20,20 @@ import {
 
 describe('TemplateSampleDataPickerComponent (QUI-1199 P8)', () => {
   let fixture: ComponentFixture<TemplateSampleDataPickerComponent>;
+  const ALL = ['store:customers:read', 'store:orders:read'];
 
-  async function setup(channel: 'print' | 'email' | 'whatsapp') {
+  async function setup(channel: 'print' | 'email' | 'whatsapp', permissions: string[] = ALL) {
+    const held = signal(permissions);
     await TestBed.configureTestingModule({
       imports: [TemplateSampleDataPickerComponent],
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        {
+          provide: AuthFacade,
+          useValue: { isOwner: () => false, hasPermission: (name: string) => held().includes(name) },
+        },
         { provide: StoreOrdersService, useValue: { getOrders: () => of({ data: [], pagination: {} }) } },
       ],
     }).compileComponents();
@@ -140,5 +148,19 @@ describe('TemplateSampleDataPickerComponent (QUI-1199 P8)', () => {
       .componentInstance as CustomerSelectComponent;
     expect(select.selected()?.id).toBe(7);
     expect(root().querySelector('[data-testid="template-order-selected"]')?.textContent).toContain('Orden 12');
+  });
+
+  it('r4 H5 · without the customers permission only the order search is offered, and the other way round', async () => {
+    await setup('email', ['store:orders:read']);
+    (root().querySelector('[data-testid="template-sample-real"] button') as HTMLButtonElement).click();
+    await settle();
+    expect(fixture.debugElement.query(By.directive(CustomerSelectComponent))).toBeNull();
+    expect(fixture.debugElement.query(By.directive(TemplateOrderSelectComponent))).not.toBeNull();
+  });
+
+  it('r4 H5 · without customers nor orders permission «Datos reales» is not offered: examples only', async () => {
+    await setup('whatsapp', []);
+    expect(root().querySelector('[data-testid="template-sample-real"]')).toBeNull();
+    expect(root().textContent).toContain('Vista previa con datos de ejemplo');
   });
 });

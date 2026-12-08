@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, computed, input, model } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, model } from '@angular/core';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import {
   CustomerSelectComponent,
@@ -23,6 +24,10 @@ export type TemplateSampleData =
   | { kind: 'real'; customer: CustomerSelectOption | null; order: TemplateSampleOrder | null };
 
 export const DEMO_SAMPLE_DATA: TemplateSampleData = { kind: 'demo' };
+
+/** Same permissions the API demands to preview with a real customer / order. */
+export const SAMPLE_CUSTOMER_PERMISSION = 'store:customers:read';
+export const SAMPLE_ORDER_PERMISSION = 'store:orders:read';
 
 /** `sample_document_id` of the print preview, or null for the examples. */
 export function sampleDocumentId(sample: TemplateSampleData): number | null {
@@ -70,6 +75,7 @@ export function sampleOrderId(sample: TemplateSampleData): number | null {
           />
         </div>
       } @else {
+        @if (canReadCustomers() || canReadOrders()) {
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-xs font-medium text-text-secondary">Ver como</span>
           <div class="flex rounded-xl border border-border p-0.5" role="group" aria-label="Datos de la vista previa">
@@ -95,16 +101,21 @@ export function sampleOrderId(sample: TemplateSampleData): number | null {
             </app-button>
           </div>
         </div>
+        }
         @if (isReal()) {
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <app-customer-select
-              label="Cliente para la vista previa"
-              placeholder="Buscar por nombre o correo..."
-              [allowCreate]="false"
-              [selected]="customer()"
-              (selectedChange)="pickCustomer($event)"
-            />
-            <app-template-order-select [selected]="order()" (selectedChange)="pickOrder($event)" />
+            @if (canReadCustomers()) {
+              <app-customer-select
+                label="Cliente para la vista previa"
+                placeholder="Buscar por nombre o correo..."
+                [allowCreate]="false"
+                [selected]="customer()"
+                (selectedChange)="pickCustomer($event)"
+              />
+            }
+            @if (canReadOrders()) {
+              <app-template-order-select [selected]="order()" (selectedChange)="pickOrder($event)" />
+            }
           </div>
         }
         <p class="text-xs text-text-secondary" data-testid="template-sample-note">{{ note() }}</p>
@@ -117,6 +128,19 @@ export class TemplateSampleDataPickerComponent {
   /** Print: the format whose recent documents are offered. */
   readonly formatType = input<PrintFormatType | null>(null);
   readonly value = model<TemplateSampleData>(DEMO_SAMPLE_DATA);
+
+  private readonly auth = inject(AuthFacade);
+  /**
+   * r4 H5 · real customers and orders are offered with the permission of that
+   * data (the one `POST store/templates/variables/sample` demands), so the
+   * picker never offers what the preview would answer with a 403.
+   */
+  protected readonly canReadCustomers = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission(SAMPLE_CUSTOMER_PERMISSION),
+  );
+  protected readonly canReadOrders = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission(SAMPLE_ORDER_PERMISSION),
+  );
 
   protected readonly documentId = computed(() => sampleDocumentId(this.value()));
   /** «Datos reales» stays chosen while the person searches, before picking anything. */
