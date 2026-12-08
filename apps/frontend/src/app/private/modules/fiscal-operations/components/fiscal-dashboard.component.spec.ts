@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { DeferBlockState, TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { NEVER, of } from 'rxjs';
 import { Router, provideRouter } from '@angular/router';
@@ -181,5 +181,45 @@ describe('FiscalDashboardComponent — prioridad: configuración y próximas obl
     } finally {
       checklist.items[0].complete = false;
     }
+  });
+
+  it('«Próximas obligaciones» cabe a media pantalla: 3 columnas con periodo y entidad apilados bajo el tipo', async () => {
+    service['getOverview'].and.returnValue(
+      of({
+        data: {
+          ...overview,
+          next_obligations: [
+            {
+              id: 1,
+              type: 'vat_return',
+              period_year: 2026,
+              period_month: 11,
+              due_date: '2026-12-15',
+              status: 'pending',
+              accounting_entity: { business_name: 'Tienda Centro' },
+              store: { name: 'Sede Norte' },
+            },
+          ],
+        },
+      }),
+    );
+    const fixture = TestBed.createComponent(FiscalDashboardComponent);
+    fixture.componentRef.setInput('scope', 'store');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    // The table body is `@defer (on viewport)`: render it as the browser would.
+    for (const block of await fixture.getDeferBlocks()) {
+      await block.render(DeferBlockState.Complete);
+    }
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const table = el.querySelector('[data-testid="fiscal-next-obligations"] app-table')!;
+    const headers = Array.from(table.querySelectorAll('th')).map((th) => th.textContent!.trim());
+    expect(headers).toEqual(['Obligación', 'Vence', 'Estado']);
+    const cell = table.querySelector('[data-testid="obligation-cell"]')!;
+    expect(cell.querySelector('[data-testid="obligation-type"]')!.textContent!.trim()).toBe('IVA');
+    expect(cell.querySelector('[data-testid="obligation-meta"]')!.textContent!.replace(/\s+/g, ' ').trim()).toBe(
+      '2026-11 · Tienda Centro · Sede Norte',
+    );
   });
 });

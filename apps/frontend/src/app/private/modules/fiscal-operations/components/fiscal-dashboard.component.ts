@@ -2,12 +2,14 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  TemplateRef,
   computed,
   effect,
   inject,
   input,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -228,7 +230,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
             <div class="px-2 pb-2 pt-3 md:p-4">
               <app-responsive-data-view
                 [data]="overview()?.next_obligations || []"
-                [columns]="dashboardObligationColumns"
+                [columns]="dashboardObligationColumns()"
                 [cardConfig]="obligationCardConfig"
                 [loading]="overviewLoading()"
                 emptyTitle="Sin obligaciones próximas"
@@ -301,6 +303,18 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
         </div>
       </app-card>
     </div>
+
+    <!-- Half-width card: type on top, period and entity stacked below. -->
+    <ng-template #obligationCell let-item>
+      <div class="min-w-0" data-testid="obligation-cell">
+        <span class="block truncate font-medium text-text-primary" data-testid="obligation-type">
+          {{ typeLabel(item.type) }}
+        </span>
+        <span class="block truncate text-xs text-text-secondary" data-testid="obligation-meta">
+          {{ obligationPeriodLabel(item) }} · {{ entityLabel(item) }}
+        </span>
+      </div>
+    </ng-template>
   `,
 })
 export class FiscalDashboardComponent {
@@ -352,13 +366,23 @@ export class FiscalDashboardComponent {
     colorFn: (value: unknown) => this.statusColor(String(value ?? '')),
   };
 
-  readonly dashboardObligationColumns: TableColumn[] = [
-    { key: 'type', label: 'Tipo', priority: 1, transform: (_v, r) => this.typeLabel(r.type) },
-    { key: 'period_year', label: 'Periodo', priority: 2, transform: (_v, r) => this.obligationPeriodLabel(r) },
-    { key: 'accounting_entity', label: 'Entidad', priority: 3, transform: (_v, r) => this.entityLabel(r) },
-    { key: 'due_date', label: 'Vence', priority: 2, transform: (v) => this.formatDate(v) },
+  private readonly obligationCell = viewChild<TemplateRef<unknown>>('obligationCell');
+
+  /**
+   * Three columns so the table fits the half-width card (lg+): period and
+   * entity are stacked under the type. Phones get the card list.
+   */
+  readonly dashboardObligationColumns = computed<TableColumn[]>(() => [
+    {
+      key: 'type',
+      label: 'Obligación',
+      priority: 1,
+      template: this.obligationCell(),
+      transform: (_v, r) => `${this.typeLabel(r.type)} · ${this.obligationPeriodLabel(r)} · ${this.entityLabel(r)}`,
+    },
+    { key: 'due_date', label: 'Vence', priority: 1, transform: (v) => this.formatDate(v) },
     { key: 'status', label: 'Estado', align: 'center', priority: 1, badgeConfig: this.statusBadge, transform: (v) => this.obligationStatusLabel(String(v ?? '')) },
-  ];
+  ]);
 
   readonly obligationCardConfig: ItemListCardConfig = {
     titleKey: 'type',
