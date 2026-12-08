@@ -23,6 +23,24 @@ const SRC = join(__dirname, '..', '..');
 const SEND_CALL =
   /\.(sendEmail|sendEmailWithAttachments|sendVerificationEmail|sendPasswordResetEmail|sendWelcomeEmail|sendOnboardingEmail|sendInvitationEmail)\(/g;
 const CONTEXT_MARK = /outbound_?log|OutboundEmailContext\.run/i;
+/**
+ * r5 H12: a REGISTERED call must hand a context, not a literal nothing. The
+ * mark is searched with comments removed, so a comment that says
+ * `outbound_log` does not count, and `outbound_log: null | undefined | false`
+ * fails.
+ */
+const NULL_CONTEXT = /outbound_?log\w*\s*:\s*(null|undefined|false)\b/i;
+
+/** Source without line and block comments (string contents are kept). */
+function withoutComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`])\/\/[^\n]*/g, '$1');
+}
+
+/** True when the text hands the inbox a real (non-null) context. */
+function carriesContext(text: string): boolean {
+  const code = withoutComments(text);
+  return CONTEXT_MARK.test(code) && !NULL_CONTEXT.test(code);
+}
 
 /** The send layer itself: providers and EmailService internals. */
 const INTERNAL_PREFIXES = ['email/providers/', 'email/email.service.ts'];
@@ -305,7 +323,7 @@ function findTemplateDispatchCalls(): FoundCall[] {
   return findFieldCalls('TemplateDispatchService', 'dispatch|dispatchAssigned|dispatchAutomaticEmail', TEMPLATE_DISPATCH_INTERNAL);
 }
 
-/** Calls `this.<field>?.<method>(` of every field typed `typeName`. */
+/** Calls `[this.]<name>?.<method>(` of every field, parameter or local typed `typeName`. */
 function findFieldCalls(typeName: string, methods: string, internal: string[]): FoundCall[] {
   const calls: FoundCall[] = [];
   for (const path of walk(SRC)) {
@@ -315,7 +333,8 @@ function findFieldCalls(typeName: string, methods: string, internal: string[]): 
     const fields = [...source.matchAll(new RegExp(`(\\w+)\\??:\\s*${typeName}\\b`, 'g'))].map((m) => m[1]);
     const lines = source.split('\n');
     for (const field of fields) {
-      const pattern = new RegExp(`this\\.${field}\\??\\.(${methods})\\(`, 'g');
+      // r5 H12: a field (`this.x`), a parameter or a local typed `typeName`.
+      const pattern = new RegExp(`(?<![\\w$.])(?:this\\.)?${field}\\??\\.(${methods})\\(`, 'g');
       for (const match of source.matchAll(pattern)) {
         const start = match.index ?? 0;
         const open = start + match[0].length - 1;
@@ -374,12 +393,12 @@ describe('Email send sites audit (QUI-1198)', () => {
   it('every customer send carries the inbox context', () => {
     const missing = REGISTERED_SEND_SITES.flatMap((site) => {
       if (site.contextIn) {
-        return CONTEXT_MARK.test(memberSource(site.file, site.contextIn))
+        return carriesContext(memberSource(site.file, site.contextIn))
           ? []
           : [`${site.file} ${site.contextIn} (context for ${site.member})`];
       }
       return calls
-        .filter((call) => same(call, site) && !CONTEXT_MARK.test(call.text))
+        .filter((call) => same(call, site) && !carriesContext(call.text))
         .map((call) => `${call.file}:${call.line} (${call.member})`);
     });
     expect(missing).toEqual([]);
@@ -388,7 +407,7 @@ describe('Email send sites audit (QUI-1198)', () => {
   it('internal, Vendix and diagnostic sends never carry the inbox context', () => {
     const leaking = calls
       .filter((call) => EXCLUDED_SEND_SITES.some((site) => same(call, site)))
-      .filter((call) => CONTEXT_MARK.test(call.text))
+      .filter((call) => carriesContext(call.text))
       .map((call) => `${call.file}:${call.line} (${call.member})`);
     expect(leaking).toEqual([]);
   });
@@ -462,6 +481,67 @@ describe('Email send sites audit (QUI-1198)', () => {
         return ok ? [] : [`${call.file}:${call.line} (${site.origin})`];
       });
       expect(wrong).toEqual([]);
+    });
+  });
+
+  it('r5 H12: a null context or a comment never passes as the inbox context', () => {
+    expect(carriesContext('sendEmail(a, b, c, undefined, from, { outbound_log: ctx })')).toBe(true);
+    expect(carriesContext('sendEmail(a, b, c, undefined, from, { outbound_log: this.outboundLog(m) })')).toBe(true);
+    expect(carriesContext('sendEmail(a, b, c, undefined, from, { outbound_log: null })')).toBe(false);
+    expect(carriesContext('sendEmail(a, b, c, undefined, from, { outbound_log: undefined })')).toBe(false);
+    expect(carriesContext('sendEmail(a, b, // outbound_log pending\n c)')).toBe(false);
+    expect(carriesContext('sendEmail(a, b, /* outbound_log */ c)')).toBe(false);
+  });
+
+  it('r5 H12: the scanner also finds calls on a parameter or a local, not only on this.<field>', () => {
+    const fields = [...'fn(dispatcher: TemplateDispatchService) {'.matchAll(/(\w+)\??:\s*TemplateDispatchService\b/g)].map(
+      (m) => m[1],
+    );
+    expect(fields).toEqual(['dispatcher']);
+    const pattern = new RegExp(`(?<![\\w$.])(?:this\\.)?${fields[0]}\\??\\.(dispatch)\\(`, 'g');
+    expect('  await dispatcher.dispatch(x);'.match(pattern)).toHaveLength(1);
+    expect('  await this.dispatcher?.dispatch(x);'.match(pattern)).toHaveLength(1);
+    expect('  await other.dispatcher.dispatch(x);'.match(pattern)).toBeNull();
+  });
+
+  describe('MessagingService callers (r5 H12)', () => {
+    // `send` may go out by email (SesEmailMessagingProvider) and only records
+    // with `crm_message_id`; `sendTemplate` is WhatsApp only.
+    const MESSAGING_CALLERS: Array<Site & { calls: number; method: 'send' | 'sendTemplate' }> = [
+      { file: 'messaging/queue/crm-outbound.processor.ts', member: 'process', calls: 1, method: 'send' },
+      { file: 'domains/store/workflows/connectors/connectors.service.ts', member: '*', calls: 1, method: 'sendTemplate' },
+      { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: '*', calls: 1, method: 'sendTemplate' },
+      { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: '*', calls: 1, method: 'sendTemplate' },
+    ];
+    const found = findFieldCalls('MessagingService', 'send|sendTemplate', ['messaging/messaging.service.ts']);
+
+    it('every caller is classified and still exists with its exact number of calls', () => {
+      const isCall = (call: FoundCall, site: (typeof MESSAGING_CALLERS)[number]) =>
+        same(call, site) && new RegExp(`\\.${site.method}\\(`).test(call.text);
+      const unclassified = found
+        .filter((call) => !MESSAGING_CALLERS.some((site) => isCall(call, site)))
+        .map((call) => `${call.file}:${call.line} (${call.member})`);
+      expect(unclassified).toEqual([]);
+      const stale = MESSAGING_CALLERS.map((site) => ({
+        site,
+        n: found.filter((call) => isCall(call, site)).length,
+      }))
+        .filter(({ site, n }) => n !== site.calls)
+        .map(({ site, n }) => `${site.file} ${site.member}: expected ${site.calls}, found ${n}`);
+      expect(stale).toEqual([]);
+    });
+
+    it('a send that may go by email always carries the CRM row id, so the inbox links it', () => {
+      const processor = readFileSync(join(SRC, 'messaging/queue/crm-outbound.processor.ts'), 'utf8');
+      expect(processor).toMatch(/crm_message_id:\s*message\.id/);
+      expect(processor).toMatch(/const outbound = this\.toOutbound\(/);
+      expect(processor).toMatch(/this\.messaging\.send\(outbound\)/);
+    });
+
+    it('sendTemplate only sends WhatsApp templates (never email)', () => {
+      const source = memberSource('messaging/messaging.service.ts', 'sendTemplate');
+      expect(source).toMatch(/channel: 'whatsapp'/);
+      expect(source).not.toMatch(/channel: 'email'/);
     });
   });
 
