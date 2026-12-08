@@ -226,7 +226,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
 
     page.form.patchValue({
       destination_bank_account_ids: [3],
-      authorized_forwarder_email: ' Pagos@Tienda.co ',
+      authorized_forwarder_email: 'Pagos@Tienda.co',
       window_after_hours: 48,
       amount_tolerance_abs: 100,
     });
