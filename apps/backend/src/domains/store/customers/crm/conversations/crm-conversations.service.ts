@@ -55,7 +55,10 @@ type ConversationRow = Prisma.crm_conversationsGetPayload<{
   include: typeof CONVERSATION_INCLUDE;
 }>;
 
-/** Attachments go without their S3 key: they are downloaded through signed URLs. */
+/**
+ * Attachments go out without their S3 key (they are downloaded through signed
+ * URLs); the key is read only to say whether the file can be downloaded.
+ */
 const MESSAGE_INCLUDE = {
   sent_by: { select: PERSON_SELECT },
   campaign: { select: { name: true } },
@@ -66,6 +69,7 @@ const MESSAGE_INCLUDE = {
       content_type: true,
       size_bytes: true,
       content_id: true,
+      s3_key: true,
     },
     orderBy: { id: 'asc' },
   },
@@ -662,6 +666,9 @@ export class CrmConversationsService {
         content_type: attachment.content_type,
         size_bytes: attachment.size_bytes,
         inline: !!attachment.content_id,
+        // r7 H15: same rule as the email detail (protected content or no stored file).
+        available:
+          !row.content_protected && row.storage_status !== 'protected' && !!attachment.s3_key,
       })),
       resent_from_message_id: row.resent_from_message_id,
       error_code: row.error_code,

@@ -563,7 +563,8 @@ describe('CrmConversationsService', () => {
         status_reason_code: 'bounce_no_email',
         error_message: 'La dirección de correo no existe.',
         attachments: [
-          { id: 7, filename: 'FE-77.zip', content_type: 'application/zip', size_bytes: 1200, content_id: null },
+          { id: 7, filename: 'FE-77.zip', content_type: 'application/zip', size_bytes: 1200, content_id: null, s3_key: 'stores/1/outbound-email/FE-77.zip' },
+          { id: 8, filename: 'FE-77.pdf', content_type: 'application/pdf', size_bytes: 900, content_id: null, s3_key: null },
         ],
       });
       const { data } = await service.messages(2, {});
@@ -579,10 +580,28 @@ describe('CrmConversationsService', () => {
         status_reason: 'La dirección de correo no existe.',
         has_attachments: true,
         attachments: [
-          { id: 7, filename: 'FE-77.zip', content_type: 'application/zip', size_bytes: 1200, inline: false },
+          { id: 7, filename: 'FE-77.zip', content_type: 'application/zip', size_bytes: 1200, inline: false, available: true },
+          { id: 8, filename: 'FE-77.pdf', content_type: 'application/pdf', size_bytes: 900, inline: false, available: false },
         ],
       });
       expect(JSON.stringify(data[0])).not.toContain('s3_key');
+      expect(JSON.stringify(data[0])).not.toContain('outbound-email/FE-77');
+    });
+
+    it('r7 H15: un adjunto de contenido protegido nunca se ofrece para descargar', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((m: Row) => m.id === 300) as Row, {
+        content_protected: true,
+        storage_status: 'protected',
+        attachments: [
+          { id: 9, filename: 'pin.pdf', content_type: 'application/pdf', size_bytes: 10, content_id: null, s3_key: 'stores/1/x.pdf' },
+        ],
+      });
+      const { data } = await service.messages(2, {});
+      expect(data[0].attachments).toEqual([
+        { id: 9, filename: 'pin.pdf', content_type: 'application/pdf', size_bytes: 10, inline: false, available: false },
+      ]);
     });
 
     it('un mensaje de WhatsApp sigue igual y sin datos de correo', async () => {
