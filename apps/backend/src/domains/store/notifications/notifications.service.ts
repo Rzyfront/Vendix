@@ -9,7 +9,10 @@ import {
   NotificationDispatcher,
   NotifyRecipientResult,
 } from './notification-dispatcher.service';
-import { resolveEffectiveChannels } from './notification-catalog';
+import {
+  getNotificationCatalogEntry,
+  resolveEffectiveChannels,
+} from './notification-catalog';
 import { NotificationRecipientsService } from './notification-recipients.service';
 import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
 import { NotificationQueryDto, UpdateSubscriptionDto } from './dto';
@@ -62,7 +65,12 @@ export class NotificationsService {
   ) {
     try {
       const flow = await this.flow_policy.resolveEmission(store_id, String(type), data);
-      if (!flow.in_app && !flow.hub_email) return null;
+      // A type with a per-person e-mail switch (CRM tasks, routes) only mails
+      // the person it targets, through the dispatcher: a store-wide emission
+      // never mails the whole staff with it, as before the flows.
+      const broadcast_email =
+        flow.hub_email && !(getNotificationCatalogEntry(String(type))?.channels.email ?? false);
+      if (!flow.in_app && !broadcast_email) return null;
       if (flow.recipients) {
         return await this.sendToChosenRecipients(
           store_id,
@@ -77,7 +85,7 @@ export class NotificationsService {
       const notification = flow.in_app
         ? await this.broadcastToBell(store_id, type, title, body, data, flow.sound_id)
         : null;
-      if (flow.hub_email) {
+      if (broadcast_email) {
         await this.dispatcher.queueBroadcastEmail({
           store_id,
           type,

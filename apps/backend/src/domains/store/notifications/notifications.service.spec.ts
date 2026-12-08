@@ -4,6 +4,7 @@ jest.mock('./notification-dispatcher.service', () => ({ NotificationDispatcher: 
 
 import { NotificationsService } from './notifications.service';
 import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
+import { NOTIFICATION_FLOWS } from './flows/notification-flow-catalog';
 import { RequestContextService } from '@common/context/request-context.service';
 import { notification_type_enum } from '@prisma/client';
 
@@ -389,6 +390,37 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
       expect(result).toMatchObject({ id: 501 });
     },
   );
+
+  it('sin configuración ninguna emisión del catálogo encola correo a toda la tienda (S1.15)', async () => {
+    for (const flow of NOTIFICATION_FLOWS) {
+      for (const match of flow.match) {
+        const { service, create, queueBroadcastEmail } = buildService();
+        const data = match.variant ? { flow_variant: match.variant } : { url: '/admin' };
+        await service.createAndBroadcast(STORE_ID, match.type, 'T', 'B', data);
+        expect([flow.key, match.type, create.mock.calls.length, queueBroadcastEmail.mock.calls.length])
+          .toEqual([flow.key, match.type, 1, 0]);
+      }
+    }
+  });
+
+  it('un tipo con correo por persona nunca se manda por correo a toda la tienda, aunque su correo esté encendido', async () => {
+    const { service, create, sse, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'crm_task_assigned', email_enabled: true }],
+    });
+    await service.createAndBroadcast(STORE_ID, 'crm_task_assigned', 'T', 'B', {});
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(sse.push).toHaveBeenCalledTimes(1);
+    expect(queueBroadcastEmail).not.toHaveBeenCalled();
+  });
+
+  it('tipo con correo por persona y campana apagada: nada a toda la tienda', async () => {
+    const { service, create, queueBroadcastEmail } = buildService({
+      rows: [{ flow_key: 'crm_task_assigned', in_app: false, email_enabled: true }],
+    });
+    expect(await service.createAndBroadcast(STORE_ID, 'crm_task_assigned', 'T', 'B', {})).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(queueBroadcastEmail).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['sonido propio del flujo', { sound: OTHER_SOUND }, undefined, OTHER_SOUND],
