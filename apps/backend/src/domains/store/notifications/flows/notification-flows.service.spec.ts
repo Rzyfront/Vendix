@@ -63,7 +63,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
   let dispatch: { dispatch: jest.Mock };
   let recipients: { classify: jest.Mock };
   let email: { isStoreEmailEnabled: jest.Mock; send: jest.Mock; renderDefault: jest.Mock };
-  let redis: { set: jest.Mock };
+  let redis: { set: jest.Mock; incr: jest.Mock; expire: jest.Mock };
   let events: { emit: jest.Mock };
   let service: NotificationFlowsService;
 
@@ -125,7 +125,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       send: jest.fn().mockResolvedValue({ success: true }),
       renderDefault: jest.fn().mockResolvedValue({ subject: 'S', html: '<p>H</p>' }),
     };
-    redis = { set: jest.fn().mockResolvedValue('OK') };
+    redis = { set: jest.fn().mockResolvedValue('OK'), incr: jest.fn().mockResolvedValue(1), expire: jest.fn() };
     jest
       .spyOn(RequestContextService, 'getContext')
       .mockReturnValue({
@@ -1131,6 +1131,15 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         }),
       );
       expect(result).toEqual({ channel: 'whatsapp', status: 'sent', to: '***4567' });
+    });
+
+    it('caps the WhatsApp tests of a store per day (r6 H4)', async () => {
+      redis.incr.mockResolvedValue(11);
+      await expect(
+        service.test(WA_FLOW.key, { channel: 'whatsapp', template_id: 30 }, 1_000),
+      ).rejects.toEqual(reject('NOTIFICATION_TEST_DAILY_LIMIT'));
+      expect(redis.incr).toHaveBeenCalledWith(`notification-flows:test-whatsapp:${STORE}:1970-01-01`);
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
     });
 
     it('does not test WhatsApp without the requirements', async () => {

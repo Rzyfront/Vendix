@@ -32,3 +32,36 @@ export async function acquireNotificationTestSlot(
     return true;
   }
 }
+
+/** WhatsApp tests a store may send per UTC day (r6 H4). */
+export const WHATSAPP_TEST_DAILY_LIMIT = 10;
+
+/**
+ * Counts one WhatsApp test of the store for today and says whether it is
+ * within {@link WHATSAPP_TEST_DAILY_LIMIT}. A test goes to the phone of the
+ * person asking, which nobody verified, on the store's number and Meta bill:
+ * the 30 s cooldown alone does not bound a day. Redis is shared by every API
+ * replica (`INCR` + expiry); without it, `memory` counts in this process.
+ */
+export async function acquireDailyWhatsappTest(
+  redis: Redis,
+  memory: Map<string, number>,
+  logger: Logger,
+  store_id: number,
+  now: number,
+): Promise<boolean> {
+  const day = new Date(now).toISOString().slice(0, 10);
+  const key = `notification-flows:test-whatsapp:${store_id}:${day}`;
+  try {
+    const count = await redis.incr(key);
+    if (count === 1) await redis.expire(key, 2 * 24 * 60 * 60);
+    return count <= WHATSAPP_TEST_DAILY_LIMIT;
+  } catch (error) {
+    logger.warn(`WhatsApp test quota falls back to memory: ${(error as Error)?.message}`);
+    // Only today's counters are kept, so the fallback never grows without bound.
+    for (const stored of memory.keys()) if (!stored.endsWith(`:${day}`)) memory.delete(stored);
+    const count = (memory.get(key) ?? 0) + 1;
+    memory.set(key, count);
+    return count <= WHATSAPP_TEST_DAILY_LIMIT;
+  }
+}

@@ -1,6 +1,8 @@
 import type { Logger } from '@nestjs/common';
 import {
   NOTIFICATION_TEST_COOLDOWN_MS,
+  WHATSAPP_TEST_DAILY_LIMIT,
+  acquireDailyWhatsappTest,
   acquireNotificationTestSlot,
 } from './notification-test-cooldown';
 
@@ -32,5 +34,33 @@ describe('acquireNotificationTestSlot', () => {
     ]);
     await acquireNotificationTestSlot(down, memory, logger, 'd', NOTIFICATION_TEST_COOLDOWN_MS + 1);
     expect([...memory.keys()].sort()).toEqual(['c', 'd']);
+  });
+});
+
+describe('acquireDailyWhatsappTest (r6 H4)', () => {
+  const logger = { warn: jest.fn() } as unknown as Logger;
+  const DAY = Date.UTC(2026, 11, 8, 15);
+
+  it('cuenta en Redis por tienda y día y corta al pasar el tope', async () => {
+    let count = 0;
+    const redis = { incr: jest.fn(async () => ++count), expire: jest.fn() } as never;
+    const memory = new Map<string, number>();
+    for (let i = 0; i < WHATSAPP_TEST_DAILY_LIMIT; i++) {
+      expect(await acquireDailyWhatsappTest(redis, memory, logger, 7, DAY)).toBe(true);
+    }
+    expect(await acquireDailyWhatsappTest(redis, memory, logger, 7, DAY)).toBe(false);
+    expect((redis as any).incr).toHaveBeenCalledWith('notification-flows:test-whatsapp:7:2026-12-08');
+    expect((redis as any).expire).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin Redis cuenta en memoria y un día nuevo empieza de cero', async () => {
+    const down = { incr: jest.fn().mockRejectedValue(new Error('redis down')) } as never;
+    const memory = new Map<string, number>();
+    for (let i = 0; i < WHATSAPP_TEST_DAILY_LIMIT; i++) {
+      await acquireDailyWhatsappTest(down, memory, logger, 7, DAY);
+    }
+    expect(await acquireDailyWhatsappTest(down, memory, logger, 7, DAY)).toBe(false);
+    expect(await acquireDailyWhatsappTest(down, memory, logger, 7, DAY + 24 * 60 * 60 * 1000)).toBe(true);
+    expect(memory.size).toBe(1);
   });
 });

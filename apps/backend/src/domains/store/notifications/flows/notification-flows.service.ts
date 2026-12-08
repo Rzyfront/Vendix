@@ -24,7 +24,7 @@ import type {
 import type { EmailResult } from '../../../../email/interfaces/email.interface';
 import { NotificationEmailService } from '../notification-email.service';
 import { NotificationRecipientsService } from '../notification-recipients.service';
-import { acquireNotificationTestSlot } from '../notification-test-cooldown';
+import { acquireDailyWhatsappTest, acquireNotificationTestSlot } from '../notification-test-cooldown';
 import { maskEmail } from '../my-notifications.service';
 import {
   NOTIFICATION_FLOWS,
@@ -314,6 +314,8 @@ export class NotificationFlowsService {
   private readonly logger = new Logger(NotificationFlowsService.name);
   /** Fallback of the test cooldown when Redis does not answer. */
   private readonly lastTest = new Map<string, number>();
+  /** WhatsApp tests per store and day when Redis is unreachable (r6 H4). */
+  private readonly whatsappTestsToday = new Map<string, number>();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -713,7 +715,8 @@ export class NotificationFlowsService {
   /**
    * "Enviar prueba" (S6.6): the email or WhatsApp of the flow to the person
    * asking, with the sample data of its variables. One test every 30 s per
-   * person and store (`NOTIFICATION_TEST_RATE_LIMITED`).
+   * person and store (`NOTIFICATION_TEST_RATE_LIMITED`); WhatsApp, at most
+   * `WHATSAPP_TEST_DAILY_LIMIT` per store and day (`NOTIFICATION_TEST_DAILY_LIMIT`).
    */
   async test(
     flow_key: string,
@@ -749,6 +752,11 @@ export class NotificationFlowsService {
     if (plan.kind === 'whatsapp') {
       const phone = user?.phone?.trim();
       if (!phone) return { channel: 'whatsapp', status: 'no_address', to: null };
+      // The phone is the profile's, not verified: a daily cap per store bounds
+      // what a test can send on the store's number and Meta bill (r6 H4).
+      if (!(await acquireDailyWhatsappTest(this.redis, this.whatsappTestsToday, this.logger, store_id, now))) {
+        throw new VendixHttpException(ErrorCodes.NOTIFICATION_TEST_DAILY_LIMIT);
+      }
       const sent = await this.dispatch.dispatch({
         storeId: store_id,
         channel: 'whatsapp',

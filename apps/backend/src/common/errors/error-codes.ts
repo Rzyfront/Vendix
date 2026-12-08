@@ -8215,6 +8215,11 @@ export const ErrorCodes = {
     httpStatus: 429,
     devMessage: 'Espera unos segundos antes de enviarte otra prueba.',
   },
+  NOTIFICATION_TEST_DAILY_LIMIT: {
+    code: 'NOTIFICATION_TEST_DAILY_LIMIT',
+    httpStatus: 429,
+    devMessage: 'La tienda ya envió hoy todas las pruebas de WhatsApp permitidas. Vuelve a intentarlo mañana.',
+  },
 
   // QUI-1196 · notification flows per store
   NOTIFICATION_FLOW_NOT_FOUND: {
