@@ -45,6 +45,14 @@ const REQUIRED_COLUMNS = [
   // plantillas de WhatsApp y las campañas de WhatsApp dan 500.
   'crm_message_templates.variable_bindings',
   'crm_message_templates.header_media',
+  // --- Plantillas unificadas (20270303090000, QUI-1199) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, imprimir
+  // (plantilla efectiva), enviar correos con plantilla y listar o enviar
+  // plantillas de WhatsApp dan 500.
+  'print_templates.store_id',
+  'email_templates.origin_key',
+  'crm_message_templates.is_active',
+  'crm_message_templates.origin_key',
   // --- Paquete estaciones (20270302090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // estaciones y abrir una atención dan 500.
@@ -486,6 +494,9 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // QUI-1199 (20270303090000): historial de versiones de plantillas; guardar
+  // una plantilla desde Configuración → Plantillas escribe aquí.
+  'template_versions',
   // Paquete estaciones (20270302090000): plantilla de reglas por tipo.
   'service_station_type_rules',
   // QUI-1135 (migración 20270224090000): historial de segmentos del cliente;

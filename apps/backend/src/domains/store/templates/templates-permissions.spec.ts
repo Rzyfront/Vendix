@@ -1,0 +1,182 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { seedPermissionsAndRoles } from '../../../../prisma/seeds/permissions-roles.seed';
+import { fakeSeedClient } from '../../../testing/fake-seed-client';
+import {
+  LEGACY_TEMPLATES_MANAGE_PERMISSIONS,
+  LEGACY_TEMPLATES_READ_PERMISSIONS,
+  TEMPLATES_PERMISSIONS,
+  TEMPLATES_READ_ANY_OF,
+  templatesPermissionsImpliedBy,
+} from './templates-permissions.constant';
+
+/**
+ * QUI-1199 P4 (D3) · permisos de Configuración → Plantillas.
+ *
+ * Como dueño de una tienda que ya tiene roles propios (cajero, marketing,
+ * encargado de WhatsApp), quiero que tras el despliegue cada persona siga
+ * viendo y editando las plantillas que veía y editaba antes, ahora desde el
+ * módulo Plantillas, sin que yo tenga que tocar sus roles.
+ *
+ * La migración da los permisos nuevos a los roles existentes (incluidos los
+ * custom) y el seed hace lo mismo en bases nuevas: ambos siguen la regla de
+ * `templatesPermissionsImpliedBy`, y este spec fija que no se separen.
+ */
+const MIGRATION = resolve(
+  __dirname,
+  '../../../../prisma/migrations/20270303090000_templates_unified/migration.sql',
+);
+const sql = readFileSync(MIGRATION, 'utf8');
+const executable = sql.replace(/--[^\n]*/g, '');
+
+/** `'a', 'b'` of the `WHERE p_old."name" IN (...)` that grants `permission`. */
+function legacyListGranting(permission: string): string[] {
+  const block = executable.split('INSERT INTO "role_permissions"').find((part) =>
+    part.includes(`p_new."name" = '${permission}'`),
+  );
+  if (!block) throw new Error(`no grant block for ${permission}`);
+  const list = /p_old\."name" IN \(([^)]*)\)/.exec(block)?.[1] ?? '';
+  return [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
+}
+
+describe('QUI-1199 · templatesPermissionsImpliedBy', () => {
+  it.each(LEGACY_TEMPLATES_READ_PERMISSIONS)('%s gives read only', (legacy) => {
+    expect(templatesPermissionsImpliedBy([legacy])).toEqual([TEMPLATES_PERMISSIONS.READ]);
+  });
+
+  it.each(LEGACY_TEMPLATES_MANAGE_PERMISSIONS)('%s gives read and manage', (legacy) => {
+    expect(templatesPermissionsImpliedBy([legacy])).toEqual([
+      TEMPLATES_PERMISSIONS.READ,
+      TEMPLATES_PERMISSIONS.MANAGE,
+    ]);
+  });
+
+  it('gives nothing to a role without template permissions', () => {
+    expect(templatesPermissionsImpliedBy(['store:orders:read', 'store:settings:write'])).toEqual([]);
+  });
+
+  it('keeps the old read permissions valid on module reads', () => {
+    expect([...TEMPLATES_READ_ANY_OF]).toEqual([
+      'store:templates:read',
+      'store:settings:read',
+      'store:email_templates:read',
+      'store:social_sales:read',
+    ]);
+  });
+});
+
+describe('migration 20270303090000_templates_unified', () => {
+  it('declares its data impact and never deletes, updates, drops, truncates or cascades', () => {
+    expect(sql).toContain('-- DATA IMPACT:');
+    // FK actions and quoted permission names are not statements.
+    const statements = executable
+      .replace(/ON (?:DELETE|UPDATE) (?:RESTRICT|SET NULL|NO ACTION)/g, '')
+      .replace(/'[^']*'/g, "''");
+    expect(statements).not.toMatch(/\b(?:DELETE|UPDATE|TRUNCATE|DROP)\b/i);
+    expect(statements).not.toMatch(/CASCADE/i);
+  });
+
+  it('only inserts with ON CONFLICT DO NOTHING', () => {
+    const inserts = executable.match(/INSERT INTO "\w+"/g) ?? [];
+    expect(inserts).toEqual([
+      'INSERT INTO "permissions"',
+      'INSERT INTO "role_permissions"',
+      'INSERT INTO "role_permissions"',
+    ]);
+    expect(executable.match(/ON CONFLICT[^;]*DO NOTHING;/g)).toHaveLength(3);
+  });
+
+  it('is idempotent: every DDL is guarded', () => {
+    expect(executable).toContain('CREATE TABLE IF NOT EXISTS "template_versions"');
+    expect(executable.match(/CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)/g)).toBeNull();
+    expect(executable.match(/ADD COLUMN (?!IF NOT EXISTS)/g)).toBeNull();
+    const constraints = executable.match(/ADD CONSTRAINT "(\w+)"/g) ?? [];
+    expect(constraints.length).toBeGreaterThan(0);
+    for (const add of constraints) {
+      const name = /"(\w+)"/.exec(add)![1];
+      expect(executable).toContain(`conname = '${name}'`);
+    }
+  });
+
+  it('adds the columns with defaults that keep today behaviour', () => {
+    expect(executable).toContain('ALTER TABLE "print_templates" ADD COLUMN IF NOT EXISTS "store_id" INTEGER;');
+    expect(executable).toContain('ALTER TABLE "email_templates" ADD COLUMN IF NOT EXISTS "origin_key" VARCHAR(80);');
+    // D8: every existing WhatsApp template stays active and keeps sending.
+    expect(executable).toContain(
+      'ALTER TABLE "crm_message_templates" ADD COLUMN IF NOT EXISTS "is_active" BOOLEAN NOT NULL DEFAULT TRUE;',
+    );
+    expect(executable).toContain('ALTER TABLE "crm_message_templates" ADD COLUMN IF NOT EXISTS "origin_key" VARCHAR(80);');
+  });
+
+  it('guards channel and source of the versions and never cascades from stores', () => {
+    expect(executable).toContain(`CHECK ("channel" IN ('print', 'email', 'whatsapp'))`);
+    expect(executable).toContain(`CHECK ("source" IN ('original', 'manual', 'vex', 'restore', 'factory'))`);
+    expect(executable).toMatch(/"template_versions_store_id_fkey"\s+FOREIGN KEY \("store_id"\) REFERENCES "stores"\("id"\) ON DELETE RESTRICT/);
+    expect(executable).toMatch(/"print_templates_store_id_fkey"\s+FOREIGN KEY \("store_id"\) REFERENCES "stores"\("id"\) ON DELETE SET NULL/);
+  });
+
+  it('grants the new permissions with the same rule as the code', () => {
+    expect(legacyListGranting(TEMPLATES_PERMISSIONS.READ)).toEqual(
+      [...LEGACY_TEMPLATES_READ_PERMISSIONS, ...LEGACY_TEMPLATES_MANAGE_PERMISSIONS].sort(),
+    );
+    expect(legacyListGranting(TEMPLATES_PERMISSIONS.MANAGE)).toEqual(
+      [...LEGACY_TEMPLATES_MANAGE_PERMISSIONS].sort(),
+    );
+  });
+});
+
+describe('seed · permisos de Plantillas', () => {
+  let logSpy: jest.SpyInstance;
+  beforeEach(() => {
+    logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => logSpy.mockRestore());
+
+  it('creates both rows with the same name, path and method as the migration', async () => {
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as never);
+
+    const rows = fake.permissions
+      .filter((p) => String(p.name).startsWith('store:templates:'))
+      .map((p) => [p.name, p.method, p.path, p.is_system_permission === true]);
+    expect(rows).toEqual([
+      ['store:templates:read', 'GET', '/api/store/templates', false],
+      ['store:templates:manage', 'POST', '/api/store/templates', false],
+    ]);
+    for (const [name, method, path] of rows) {
+      expect(executable).toContain(`('${name}',`);
+      expect(executable).toMatch(new RegExp(`'${name}'[^)]*'${path}', '${method}'`));
+    }
+  });
+
+  it('gives every seeded role exactly the template permissions its old ones imply', async () => {
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as never);
+
+    const mismatches = fake.roles
+      .filter((role) => role.name !== 'super_admin')
+      .map((role) => {
+        const held = fake.permissionNamesOf(role.name, role.organization_id ?? null);
+        const actual = held.filter((name) => name.startsWith('store:templates:')).sort();
+        const expected = [...templatesPermissionsImpliedBy(held)].sort();
+        return { role: role.name, actual, expected };
+      })
+      .filter(({ actual, expected }) => actual.join() !== expected.join());
+    expect(mismatches).toEqual([]);
+  });
+
+  it('gives owner, admin and manager both; supervisor and cashier only read; others none', async () => {
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as never);
+    const templatesOf = (role: string) =>
+      fake.permissionNamesOf(role).filter((name) => name.startsWith('store:templates:')).sort();
+
+    for (const role of ['owner', 'admin', 'manager']) {
+      expect(templatesOf(role)).toEqual(['store:templates:manage', 'store:templates:read']);
+    }
+    expect(templatesOf('supervisor')).toEqual(['store:templates:read']);
+    expect(templatesOf('cashier')).toEqual(['store:templates:read']);
+    expect(templatesOf('waiter')).toEqual([]);
+    expect(templatesOf('customer')).toEqual([]);
+  });
+});

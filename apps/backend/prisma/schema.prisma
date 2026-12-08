@@ -313,6 +313,7 @@ model users {
   // usuario que lo cargó (retención indefinida, ver el modelo).
   dian_configuration_documents_uploaded dian_configuration_documents[]
   print_templates_created               print_templates[]             @relation("print_templates_created_by")
+  template_versions_created             template_versions[]           @relation("template_versions_created_by")
 
   service_progress_events_actor_user_id_fkey service_progress_events[] @relation("service_progress_events_actor_user_id_fkey")
 
@@ -1347,6 +1348,10 @@ model stores {
 
   // Print Formats Hub
   store_print_format_configs store_print_format_configs[]
+  /// QUI-1199 D5: print templates created by this store (library of the store).
+  print_templates            print_templates[]
+  /// QUI-1199 D9: version history of the store templates (print, email, WhatsApp).
+  template_versions          template_versions[]
 
   // CRM Landing (QUI-719)
   crm_landing_page crm_landing_pages?
@@ -13244,6 +13249,9 @@ model email_templates {
   body_text  String?  @db.Text
   variables  Json?
   is_active  Boolean  @default(true)
+  /// QUI-1199 D10: Vendix starter template this one was created from
+  /// (restore-to-factory target). NULL = created blank or before QUI-1199.
+  origin_key String?  @db.VarChar(80)
   created_at DateTime @default(now()) @db.Timestamp(6)
   updated_at DateTime @default(now()) @db.Timestamp(6)
 
@@ -13286,6 +13294,10 @@ enum print_format_type_enum {
 model print_templates {
   id              Int                    @id @default(autoincrement())
   organization_id Int?
+  /// QUI-1199 D5: store that owns the template (templates created from
+  /// Configuración → Plantillas). NULL = system or organization library
+  /// template, as before QUI-1199.
+  store_id        Int?
   format_type     print_format_type_enum
   name            String                 @db.VarChar(120)
   description     String?                @db.VarChar(255)
@@ -13298,9 +13310,11 @@ model print_templates {
 
   organization    organizations?         @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   author          users?                 @relation("print_templates_created_by", fields: [created_by], references: [id], onUpdate: NoAction, onDelete: SetNull)
+  store           stores?                @relation(fields: [store_id], references: [id], onUpdate: NoAction, onDelete: SetNull)
   store_configs   store_print_format_configs[]
 
   @@index([organization_id, format_type])
+  @@index([store_id, format_type])
   @@index([is_system, format_type])
   @@index([is_shared, organization_id])
 }
@@ -17345,6 +17359,12 @@ model crm_message_templates {
   variable_bindings Json      @default("[]")
   /// Media header kept by Vendix to send it: `{format, s3_key, filename, handle}`
   header_media      Json?
+  /// QUI-1199 D8: inactive templates are not resolved by assignments or
+  /// campaigns. Defaults to true so existing templates keep sending.
+  is_active         Boolean   @default(true)
+  /// QUI-1199 D10: Vendix starter template this one was created from
+  /// (restore-to-factory target). NULL = created blank or before QUI-1199.
+  origin_key        String?   @db.VarChar(80)
   submitted_at      DateTime? @db.Timestamp(6)
   synced_at         DateTime? @db.Timestamp(6)
   created_at        DateTime  @default(now()) @db.Timestamp(6)
@@ -17355,6 +17375,38 @@ model crm_message_templates {
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
+}
+
+/// QUI-1199 D9: version history of the templates of a store, one table for
+/// the three channels. A row is written on every save, Vex apply, restore and
+/// restore-to-factory; the first edit of an existing template captures its
+/// current content first as source `original`. Rows are never pruned.
+/// `channel` and `source` are guarded by CHECK constraints in the migration
+/// `20270303090000_templates_unified`.
+model template_versions {
+  id           Int      @id @default(autoincrement())
+  store_id     Int
+  /// print | email | whatsapp
+  channel      String   @db.VarChar(16)
+  /// print: the format_type (store format) or `lib:<print_templates.id>`;
+  /// email: email_templates.id; whatsapp: crm_message_templates.id.
+  template_ref String   @db.VarChar(80)
+  /// 1-based, consecutive per (store_id, channel, template_ref).
+  version      Int
+  /// Full content of the template at that moment: print definition/overrides,
+  /// email subject/body/design, WhatsApp components/bindings/media.
+  snapshot     Json
+  /// original | manual | vex | restore | factory
+  source       String   @db.VarChar(16)
+  label        String?  @db.VarChar(120)
+  created_by   Int?
+  created_at   DateTime @default(now()) @db.Timestamp(6)
+
+  store  stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  author users? @relation("template_versions_created_by", fields: [created_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([store_id, channel, template_ref, version])
+  @@index([store_id, channel, template_ref, created_at])
 }
 
 

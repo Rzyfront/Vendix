@@ -1873,6 +1873,21 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/email-templates/:eventType',
       method: 'PUT',
     },
+    // QUI-1199 D3: Configuración → Plantillas (impresión, correo y WhatsApp).
+    // La migración 20270303090000_templates_unified los otorga a todo rol que
+    // ya tenía un permiso de plantillas viejo; aquí se replica para bases nuevas.
+    {
+      name: 'store:templates:read',
+      description: 'Ver plantillas de impresión, correo y WhatsApp',
+      path: '/api/store/templates',
+      method: 'GET',
+    },
+    {
+      name: 'store:templates:manage',
+      description: 'Gestionar plantillas de impresión, correo y WhatsApp',
+      path: '/api/store/templates',
+      method: 'POST',
+    },
     {
       name: 'store:reservations:write',
       description: 'Escribir reservas (check-in, submissions)',
@@ -5669,6 +5684,8 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:metadata:read') ||
       p.name.includes('store:customers:history:read') ||
       p.name.includes('store:email_templates:read') ||
+      // QUI-1199 D3: quien ve plantillas de correo ve el módulo Plantillas.
+      p.name === 'store:templates:read' ||
       p.name.includes('store:reservations:write') ||
       p.name.includes('store:settings:write'),
   );
@@ -5870,6 +5887,8 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:ecommerce:read') ||
       // Configuración de tienda - solo lectura
       p.name.includes('store:settings:read') ||
+      // QUI-1199 D3: lee los formatos de impresión con settings:read.
+      p.name === 'store:templates:read' ||
       // Proveedores - solo lectura
       p.name.includes('store:inventory:suppliers:read') ||
       // Transferencias - solo lectura

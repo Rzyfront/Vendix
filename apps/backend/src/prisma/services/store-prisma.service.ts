@@ -351,6 +351,9 @@ export class StorePrismaService extends BasePrismaService {
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',
+    // ===== Plantillas unificadas (QUI-1199 D9) =====
+    // Historial de versiones de impresión, correo y WhatsApp; `store_id` NOT NULL.
+    'template_versions',
     // ===== Pedidos programados + adiciones =====
     // Todas llevan `store_id` propio NOT NULL → scoping directo por tienda.
     'fulfillment_schedule_exceptions',
@@ -2503,6 +2506,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_message_templates() {
     return this.scoped_client.crm_message_templates;
+  }
+
+  get template_versions() {
+    return this.scoped_client.template_versions;
   }
 
   // Subscription models
