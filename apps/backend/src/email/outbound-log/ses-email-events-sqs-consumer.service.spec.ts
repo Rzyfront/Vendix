@@ -92,6 +92,7 @@ describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
           recipients: ['cliente@x.co'],
           reason_code: 'bounce_no_email',
           occurred_at: new Date('2026-12-08T15:00:00.000Z'),
+          mail_sent_at: new Date('2026-12-08T14:59:00.000Z'),
           raw: {
             bounce_type: 'Permanent',
             bounce_sub_type: 'NoEmail',
@@ -140,6 +141,13 @@ describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
 
     it.each(['Send', 'DeliveryDelay', 'Open', 'Click'])('ignores %s events', (type) => {
       expect(parseSesEmailEvent(sns(sesEvent(type)), null)).toEqual({ kind: 'ignored', reason: `SES ${type}` });
+    });
+
+    it('r5 H19 · with a topic configured a raw (non-SNS) body is invalid: it cannot prove its origin', () => {
+      expect(parseSesEmailEvent(JSON.stringify(BOUNCE), TOPIC)).toEqual({
+        kind: 'invalid',
+        reason: 'raw message while an SNS topic is required',
+      });
     });
 
     it('ignores SNS subscription messages', () => {
@@ -239,7 +247,8 @@ describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
         await consumer.receiveOnce();
         expect(deletedHandles(send)).toEqual([]);
 
-        jest.setSystemTime(new Date(Date.parse('2026-12-08T15:00:00.000Z') + EARLY_EVENT_RETRY_WINDOW_MS + 1));
+        // The window runs from the send (mail.timestamp 14:59), not the bounce.
+        jest.setSystemTime(new Date(Date.parse('2026-12-08T14:59:00.000Z') + EARLY_EVENT_RETRY_WINDOW_MS + 1));
         send.mockClear();
         send.mockResolvedValueOnce({ Messages: [{ Body: sns(BOUNCE, { MessageId: 'sns-2' }), ReceiptHandle: 'old' }] });
         await consumer.receiveOnce();
@@ -247,6 +256,18 @@ describe('SesEmailEventsSqsConsumer (QUI-1198 S6.2)', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+
+    it('r5 H6 · the window is 6 min from the send: an event whose row is still in a burst queue 5 min later is retried', async () => {
+      expect(EARLY_EVENT_RETRY_WINDOW_MS).toBe(6 * 60_000);
+      const { consumer, status } = build(ENABLED);
+      status.apply.mockResolvedValue(['missing']);
+      await expect(
+        consumer.handleMessage(sns(BOUNCE), new Date('2026-12-08T15:04:00.000Z')),
+      ).rejects.toBeInstanceOf(EarlyEmailEventError);
+      await expect(
+        consumer.handleMessage(sns(BOUNCE), new Date('2026-12-08T15:05:01.000Z')),
+      ).resolves.toBe('processed');
     });
 
     it('handleMessage: a recent unmatched event rejects with EarlyEmailEventError; a matched one resolves', async () => {

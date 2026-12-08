@@ -31,12 +31,15 @@ const RFC_MESSAGE_ID_MAX_LENGTH = 255;
 const BACKOFF_MS = 5_000;
 /**
  * The inbox row is written after the send without blocking it, so a fast
- * event (an immediate bounce) may arrive first. An unmatched event younger
- * than this stays in the queue and SQS redelivers it after the visibility
- * timeout; an older one is discarded (emails that are not recorded, such as
- * staff emails, also produce events). Keep the queue's maxReceiveCount >= 4.
+ * event (an immediate bounce) may arrive first. An unmatched event whose
+ * email left less than this ago (SES `mail.timestamp`) stays in the queue and
+ * SQS redelivers it after the visibility timeout; an older one is discarded
+ * (emails that are not recorded, such as staff emails, also produce events).
+ * 6 minutes covers the recorder's worst case: 200 captures waiting, 8 at a
+ * time, 10 s each (about 4 min) (r5 H6). With the 60 s visibility timeout the
+ * queue's DLQ needs maxReceiveCount >= 8 (runbook in the plan, S6.5).
  */
-export const EARLY_EVENT_RETRY_WINDOW_MS = 2 * 60_000;
+export const EARLY_EVENT_RETRY_WINDOW_MS = 6 * 60_000;
 
 /** An event that may belong to a row still being recorded: retried by SQS. */
 export class EarlyEmailEventError extends Error {
@@ -168,7 +171,9 @@ export class SesEmailEventsSqsConsumer implements OnModuleInit, OnModuleDestroy 
     const outcomes = await this.status.apply(parsed.event);
     if (
       outcomes.every((outcome) => outcome === 'missing') &&
-      Math.abs(now.getTime() - parsed.event.occurred_at.getTime()) < EARLY_EVENT_RETRY_WINDOW_MS
+      Math.abs(
+        now.getTime() - (parsed.event.mail_sent_at ?? parsed.event.occurred_at).getTime(),
+      ) < EARLY_EVENT_RETRY_WINDOW_MS
     ) {
       throw new EarlyEmailEventError(parsed.event.type);
     }
@@ -243,6 +248,11 @@ export function parseSesEmailEvent(
 
   let payload: JsonRecord | null = envelope;
   let notificationId: string | null = null;
+  // With a topic configured only SNS notifications of that topic are taken:
+  // a raw body cannot prove where it came from (r5 H19).
+  if (topicArn && typeof envelope.Type !== 'string') {
+    return { kind: 'invalid', reason: 'raw message while an SNS topic is required' };
+  }
   if (typeof envelope.Type === 'string') {
     if (envelope.Type !== 'Notification') {
       return { kind: 'ignored', reason: `SNS ${envelope.Type}` };
@@ -368,6 +378,7 @@ export function parseSesEmailEvent(
       event_id: eventId,
       provider_message_id: sesMessageId,
       rfc_message_id: rfcMessageId,
+      mail_sent_at: optionalDate(mail.timestamp),
     },
   };
 }
@@ -406,6 +417,12 @@ function addresses(value: unknown): string[] {
     for (const address of parseRecipientAddresses(item)) result.add(address);
   }
   return [...result];
+}
+
+function optionalDate(value: unknown): Date | null {
+  if (typeof value !== 'string') return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
 }
 
 function eventDate(primary: unknown, fallback: unknown): Date {

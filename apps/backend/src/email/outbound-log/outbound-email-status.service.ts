@@ -25,6 +25,11 @@ export interface EmailDeliveryEvent {
   recipients: string[];
   reason_code: DeliveryReasonCode | null;
   occurred_at: Date;
+  /**
+   * When the provider accepted the email (SES `mail.timestamp`); the consumer
+   * measures the early-event retry window from it (r5 H6). Not stored.
+   */
+  mail_sent_at?: Date | null;
   /** Bounded extract stored with the event (type, subtype, diagnostic). */
   raw: Record<string, string> | null;
 }
