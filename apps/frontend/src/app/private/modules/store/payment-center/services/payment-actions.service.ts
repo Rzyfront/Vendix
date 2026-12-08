@@ -5,28 +5,53 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
-import { BankNotice, PaymentCenterItem, ValidateResult } from '../interfaces/payment-center.interface';
+import { Acknowledgements, BankNotice, PaymentCenterItem, ValidateResult } from '../interfaces/payment-center.interface';
 import { PaymentCenterService } from './payment-center.service';
 
 const REASON_MIN = 3;
 const REASON_MAX = 500;
-/**
- * Errors that only ask for an explicit «I checked it in my bank» before using
- * the notice (same `acknowledge_untrusted` retry): an untrusted notice, or a
- * manual link outside the payment window / to an account not configured.
- */
-export const ACK_PROMPTS: Record<string, { title: string; message: string }> = {
-  PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED: {
-    title: 'Aviso no confiable',
-    message:
-      'Este aviso no viene firmado por el banco o llegó desde un correo no autorizado. Úsalo solo si ya verificaste la transferencia en la app de tu banco.',
-  },
-  PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED: {
-    title: 'Aviso fuera de lo esperado',
-    message:
-      'Este aviso llegó fuera de la ventana de tiempo del pago o a una cuenta que no está configurada como destino. Úsalo solo si ya verificaste la transferencia en la app de tu banco.',
-  },
+const UNTRUSTED_ACK_CODE = 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED';
+const WARNINGS_ACK_CODE = 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED';
+
+/** Risks the backend lists in `pending_acknowledgements`, with the flag that confirms each. */
+const RISKS: Record<string, { text: string; flag: keyof Acknowledgements }> = {
+  untrusted: { text: 'no viene firmado por el banco o llegó desde un correo no autorizado', flag: 'acknowledge_untrusted' },
+  needs_review: { text: 'no se leyó con seguridad («Sin leer / revisar»)', flag: 'acknowledge_untrusted' },
+  outside_window: { text: 'no cae en la ventana de tiempo del pago', flag: 'acknowledge_warnings' },
+  account_not_configured: { text: 'llegó a una cuenta que no está configurada como destino', flag: 'acknowledge_warnings' },
 };
+
+export interface AcknowledgementPrompt {
+  title: string;
+  message: string;
+  acks: Acknowledgements;
+}
+
+/**
+ * Confirmation for a 409 that only asks to check the transfer in the bank.
+ * The backend lists every pending risk at once, so one confirmation sends all
+ * the flags they need. `null` for any other error.
+ */
+export function acknowledgementPrompt(code: string | null | undefined, details: unknown): AcknowledgementPrompt | null {
+  if (code !== UNTRUSTED_ACK_CODE && code !== WARNINGS_ACK_CODE) return null;
+  const listed = (details as { pending_acknowledgements?: unknown } | null | undefined)?.pending_acknowledgements;
+  const known = Array.isArray(listed) ? listed.filter((r): r is string => typeof r === 'string' && r in RISKS) : [];
+  const pending = known.length ? known : [code === UNTRUSTED_ACK_CODE ? 'untrusted' : 'outside_window'];
+  const acks: Acknowledgements = {};
+  for (const risk of pending) acks[RISKS[risk].flag] = true;
+  const texts = pending.map((r) => RISKS[r].text);
+  const title =
+    acks.acknowledge_untrusted && acks.acknowledge_warnings
+      ? 'Confirma el aviso antes de validar'
+      : acks.acknowledge_untrusted
+        ? 'Aviso no confiable'
+        : 'Aviso fuera de lo esperado';
+  return {
+    title,
+    message: `Este aviso ${texts.join('; además, ')}. Úsalo solo si ya verificaste la transferencia en la app de tu banco.`,
+    acks,
+  };
+}
 
 /** Efecto posterior al cobro que falló: el pago SÍ quedó validado (D16 del PR1). */
 const WARNING_TEXT = 'El pago quedó validado, pero un efecto posterior no se completó. Revisa la orden.';
@@ -62,7 +87,7 @@ export class PaymentActionsService {
     });
     if (!ok) return false;
     return this.runValidate(() => this.api.validate(item.ref, noticeId ? { notice_id: noticeId } : {}),
-      () => this.api.validate(item.ref, { notice_id: noticeId, acknowledge_untrusted: true }));
+      (acks) => this.api.validate(item.ref, { notice_id: noticeId, ...acks }));
   }
 
   async linkNotice(notice: BankNotice, payment: Pick<PaymentCenterItem, 'ref' | 'amount'>): Promise<boolean> {
@@ -73,7 +98,7 @@ export class PaymentActionsService {
     });
     if (!ok) return false;
     return this.runValidate(() => this.api.linkNotice(notice.id, payment.ref),
-      () => this.api.linkNotice(notice.id, payment.ref, true));
+      (acks) => this.api.linkNotice(notice.id, payment.ref, acks));
   }
 
   async reject(item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'source_type'>): Promise<boolean> {
@@ -144,34 +169,33 @@ export class PaymentActionsService {
 
   private async runValidate(
     first: () => ReturnType<PaymentCenterService['validate']>,
-    acknowledged: () => ReturnType<PaymentCenterService['validate']>,
+    acknowledged: (acks: Acknowledgements) => ReturnType<PaymentCenterService['validate']>,
   ): Promise<boolean> {
-    let prompt: { title: string; message: string } | undefined;
-    try {
-      this.notifyValidated(await firstValueFrom(first()));
-      return true;
-    } catch (error) {
-      prompt = ACK_PROMPTS[parseApiError(error).errorCode ?? ''];
-      if (!prompt) {
-        this.toast.error(extractApiErrorMessage(error) || 'No fue posible validar el pago.');
-        return false;
+    let acks: Acknowledgements | null = null;
+    // The backend lists every pending risk at once; a second round only covers
+    // a risk that appeared in between (e.g. the notice changed meanwhile).
+    for (let round = 0; round < 3; round++) {
+      try {
+        this.notifyValidated(await firstValueFrom(acks ? acknowledged(acks) : first()));
+        return true;
+      } catch (error) {
+        const parsed = parseApiError(error);
+        const prompt = round < 2 ? acknowledgementPrompt(parsed.errorCode, parsed.details) : null;
+        if (!prompt) {
+          this.toast.error(extractApiErrorMessage(error) || 'No fue posible validar el pago.');
+          return false;
+        }
+        const confirmed = await this.dialog.confirm({
+          title: prompt.title,
+          message: prompt.message,
+          confirmText: 'Ya lo verifiqué, validar',
+          confirmVariant: 'danger',
+        });
+        if (!confirmed) return false;
+        acks = { ...(acks ?? {}), ...prompt.acks };
       }
     }
-    if (!prompt) return false;
-    const confirmed = await this.dialog.confirm({
-      title: prompt.title,
-      message: prompt.message,
-      confirmText: 'Ya lo verifiqué, validar',
-      confirmVariant: 'danger',
-    });
-    if (!confirmed) return false;
-    try {
-      this.notifyValidated(await firstValueFrom(acknowledged()));
-      return true;
-    } catch (error) {
-      this.toast.error(extractApiErrorMessage(error) || 'No fue posible validar el pago.');
-      return false;
-    }
+    return false;
   }
 
   private notifyValidated(result: ValidateResult | null | undefined): void {

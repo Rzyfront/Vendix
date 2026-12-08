@@ -3,6 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { catchError, map, Observable, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
+  Acknowledgements,
   BankNotice,
   CandidatesResult,
   NoticeFilters,
@@ -65,7 +66,7 @@ export class PaymentCenterService {
       .pipe(map((r) => r.data));
   }
 
-  validate(ref: string, body: { notice_id?: number; acknowledge_untrusted?: boolean } = {}): Observable<ValidateResult> {
+  validate(ref: string, body: { notice_id?: number } & Acknowledgements = {}): Observable<ValidateResult> {
     return this.http
       .post<Envelope<ValidateResult>>(`${this.base}/payments/${encodeURIComponent(ref)}/validate`, body)
       .pipe(map((r) => r.data));
@@ -102,9 +103,8 @@ export class PaymentCenterService {
       .pipe(map((r) => r.data));
   }
 
-  linkNotice(id: number, paymentRef: string, acknowledgeUntrusted = false): Observable<ValidateResult> {
-    const body: { payment_ref: string; acknowledge_untrusted?: boolean } = { payment_ref: paymentRef };
-    if (acknowledgeUntrusted) body.acknowledge_untrusted = true;
+  linkNotice(id: number, paymentRef: string, acks: Acknowledgements = {}): Observable<ValidateResult> {
+    const body: { payment_ref: string } & Acknowledgements = { payment_ref: paymentRef, ...acks };
     return this.http
       .post<Envelope<ValidateResult>>(`${this.base}/notices/${id}/link`, body)
       .pipe(map((r) => r.data));

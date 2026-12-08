@@ -186,6 +186,16 @@ export interface NoticeFilters {
   needs_review?: boolean;
 }
 
+/**
+ * Explicit «I checked it in my bank» flags. Each risk is confirmed on its own:
+ * an untrusted or doubtfully read notice, and a manual link outside the
+ * payment window or to an account not configured.
+ */
+export interface Acknowledgements {
+  acknowledge_untrusted?: boolean;
+  acknowledge_warnings?: boolean;
+}
+
 export interface ValidateResult {
   payment_ref: string;
   status: 'validated';

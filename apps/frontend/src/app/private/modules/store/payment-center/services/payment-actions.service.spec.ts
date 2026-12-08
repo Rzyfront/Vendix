@@ -4,7 +4,7 @@ import { of, throwError } from 'rxjs';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
-import { PaymentActionsService } from './payment-actions.service';
+import { acknowledgementPrompt, PaymentActionsService } from './payment-actions.service';
 import { PaymentCenterService } from './payment-center.service';
 
 describe('PaymentActionsService (QUI-1197)', () => {
@@ -141,8 +141,55 @@ describe('PaymentActionsService (QUI-1197)', () => {
     );
     expect(await service.linkNotice({ id: 4, status: 'unassigned', received_at: null, amount: 50000 }, item)).toBeTrue();
     expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Aviso fuera de lo esperado');
-    expect(api.linkNotice.calls.mostRecent().args).toEqual([4, item.ref, true]);
+    expect(api.linkNotice.calls.mostRecent().args).toEqual([4, item.ref, { acknowledge_warnings: true }]);
     expect(toast.success).toHaveBeenCalledWith('Pago validado');
+  });
+
+  it('a notice both untrusted and outside the window is confirmed once and retried with both flags', async () => {
+    dialog.confirm.and.resolveTo(true);
+    api.validate.and.returnValues(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 409,
+            error: {
+              error_code: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED',
+              message: 'No confiable.',
+              details: { pending_acknowledgements: ['untrusted', 'outside_window'] },
+            },
+          }),
+      ),
+      of({ payment_ref: item.ref, status: 'validated', notice_id: 4, score: 60, explanation: 'x', warning: null }),
+    );
+    expect(await service.validate(item, 4)).toBeTrue();
+    // One confirmation for validating plus one for the risks.
+    expect(dialog.confirm).toHaveBeenCalledTimes(2);
+    expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Confirma el aviso antes de validar');
+    expect(api.validate.calls.argsFor(1)).toEqual([item.ref, { notice_id: 4, acknowledge_untrusted: true, acknowledge_warnings: true }]);
+  });
+
+  it('a risk that appears after the first confirmation asks again and keeps the earlier flag', async () => {
+    dialog.confirm.and.resolveTo(true);
+    const conflict = (code: string, pending: string[]) =>
+      throwError(() => new HttpErrorResponse({ status: 409, error: { error_code: code, message: 'x', details: { pending_acknowledgements: pending } } }));
+    api.linkNotice.and.returnValues(
+      conflict('PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED', ['needs_review']),
+      conflict('PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED', ['account_not_configured']),
+      of({ payment_ref: item.ref, status: 'validated' as const, notice_id: 4, score: null, explanation: null, warning: null }),
+    );
+    expect(await service.linkNotice({ id: 4, status: 'unassigned', received_at: null, amount: 50000 }, item)).toBeTrue();
+    expect(api.linkNotice.calls.argsFor(2)).toEqual([4, item.ref, { acknowledge_untrusted: true, acknowledge_warnings: true }]);
+  });
+
+  it('acknowledgementPrompt names each pending risk and ignores other errors', () => {
+    const prompt = acknowledgementPrompt('PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED', {
+      pending_acknowledgements: ['outside_window', 'account_not_configured'],
+    })!;
+    expect(prompt.acks).toEqual({ acknowledge_warnings: true });
+    expect(prompt.message).toContain('ventana de tiempo del pago');
+    expect(prompt.message).toContain('cuenta que no está configurada');
+    expect(acknowledgementPrompt('PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED', null)!.acks).toEqual({ acknowledge_untrusted: true });
+    expect(acknowledgementPrompt('PAYVAL_NOTICE_ALREADY_USED', null)).toBeNull();
   });
 
   it('discardNotice sends the reason', async () => {
