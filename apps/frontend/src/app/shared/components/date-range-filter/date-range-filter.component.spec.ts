@@ -126,3 +126,84 @@ describe('DateRangeFilterComponent — rango invertido (QUI-1018)', () => {
     expect(message()).toBeNull();
   });
 });
+
+/**
+ * QUI-1198 r9 H11: con la zona de la tienda, «Hoy» y «Este mes» son días de la
+ * tienda (el backend interpreta las fechas en esa zona), no del navegador.
+ */
+describe('DateRangeFilterComponent — zona horaria de la tienda (QUI-1198)', () => {
+  // 1 de diciembre de 2026 a la 01:00 en Tokio; 30 de noviembre en América.
+  const NOW = new Date('2026-11-30T16:00:00.000Z');
+
+  beforeEach(() => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(NOW);
+    TestBed.configureTestingModule({ imports: [DateRangeFilterComponent] });
+  });
+
+  afterEach(() => jasmine.clock().uninstall());
+
+  function emitted(preset: string, timezone: string | null): DateRangeFilter {
+    const fixture = TestBed.createComponent(DateRangeFilterComponent);
+    fixture.componentRef.setInput('timezone', timezone);
+    let value: DateRangeFilter | undefined;
+    fixture.componentInstance.valueChange.subscribe((v) => (value = v));
+    fixture.componentInstance.onPresetChange(preset);
+    return value!;
+  }
+
+  it('«Hoy», «Día específico» y «Este mes» usan el día de la tienda', () => {
+    expect(emitted('today', 'Asia/Tokyo')).toEqual({ start_date: '2026-12-01', end_date: '2026-12-01', preset: 'today' });
+    expect(emitted('day', 'Asia/Tokyo')).toEqual({ start_date: '2026-12-01', end_date: '2026-12-01', preset: 'day' });
+    expect(emitted('thisMonth', 'Asia/Tokyo')).toEqual({ start_date: '2026-12-01', end_date: '2026-12-01', preset: 'thisMonth' });
+    expect(emitted('yesterday', 'America/Bogota')).toEqual({ start_date: '2026-11-29', end_date: '2026-11-29', preset: 'yesterday' });
+  });
+
+  it('sin zona (u otra inválida) sigue usando el día del navegador, como antes', () => {
+    const local = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate());
+    const today = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`;
+    expect(emitted('today', null).start_date).toBe(today);
+    expect(emitted('today', 'Zona/Inexistente').start_date).toBe(today);
+  });
+});
+
+/** QUI-1198 r9 H10 y N12: filtro opcional vacío y deshabilitado. */
+describe('DateRangeFilterComponent — emptyWhenUnset y disabled (QUI-1198)', () => {
+  beforeEach(() => TestBed.configureTestingModule({ imports: [DateRangeFilterComponent] }));
+
+  it('sin valor muestra el selector vacío, no «Este Mes»; al limpiar vuelve a vacío', () => {
+    const fixture = TestBed.createComponent(DateRangeFilterComponent);
+    fixture.componentRef.setInput('emptyWhenUnset', true);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.selectedPreset()).toBeNull();
+    expect(fixture.componentInstance.customStartDate()).toBe('');
+
+    fixture.componentRef.setInput('value', { start_date: '2026-10-01', end_date: '2026-10-31', preset: 'lastMonth' });
+    fixture.detectChanges();
+    expect(fixture.componentInstance.selectedPreset()).toBe('lastMonth');
+
+    fixture.componentRef.setInput('value', undefined);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.selectedPreset()).toBeNull();
+    expect(fixture.componentInstance.customEndDate()).toBe('');
+  });
+
+  it('por defecto (sin emptyWhenUnset) conserva el comportamiento previo: «Este Mes»', () => {
+    const fixture = TestBed.createComponent(DateRangeFilterComponent);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.selectedPreset()).toBe('thisMonth');
+  });
+
+  it('disabled deshabilita las entradas de fecha', async () => {
+    const fixture = TestBed.createComponent(DateRangeFilterComponent);
+    fixture.componentRef.setInput('showPresets', false);
+    fixture.componentRef.setInput('disabled', true);
+    fixture.detectChanges();
+    // ngModel applies `disabled` in a microtask.
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const inputs = Array.from(fixture.nativeElement.querySelectorAll('input[type="date"]')) as HTMLInputElement[];
+    expect(inputs.length).toBe(2);
+    expect(inputs.every((input) => input.disabled)).toBeTrue();
+  });
+});

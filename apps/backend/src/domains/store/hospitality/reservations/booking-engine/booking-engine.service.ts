@@ -1142,7 +1142,14 @@ export class LodgingBookingEngineService {
         ? `${guestBaseUrl(domain.hostname)}/${RESERVATION_STATUS_PATH}/${reservation.id}`
         : null,
     });
-    const result = await this.email.sendEmail(to, message.subject, message.html, message.text);
+    const result = await this.email.sendEmail(to, message.subject, message.html, message.text, undefined, {
+      outbound_log: {
+        store_id: event.store_id,
+        origin: 'notification',
+        origin_key: 'lodging_receipt_rejected',
+        ...(reservation.customer_id ? { customer_id: reservation.customer_id } : {}),
+      },
+    });
     if (!result.success) {
       this.logger.error(`Rejected-receipt email of reservation ${reservation_id} not sent: ${result.error}`);
     }
@@ -1220,7 +1227,14 @@ export class LodgingBookingEngineService {
         policy: policyText(asPolicySnapshot(room?.cancellation_policy_snapshot)),
         rnt_number: settings.rnt_number,
       });
-      const result = await this.email.sendEmail(to, message.subject, message.html, message.text);
+      const result = await this.email.sendEmail(to, message.subject, message.html, message.text, undefined, {
+        outbound_log: {
+          store_id,
+          origin: 'notification',
+          origin_key: 'lodging_booking_confirmation',
+          ...(reservation.customer_id ? { customer_id: reservation.customer_id } : {}),
+        },
+      });
       if (!result.success) {
         this.logger.error(`Booking confirmation for reservation ${reservation_id} not sent: ${result.error}`);
       }

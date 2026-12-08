@@ -1627,6 +1627,22 @@ export class NotificationsEventsListener {
                 </p>
               </div>
             `,
+            undefined,
+            undefined,
+            {
+              outbound_log: {
+                store_id: event.store_id,
+                origin: 'notification',
+                origin_key: 'data_collection_form',
+                customer_id: event.customer_id,
+                // r8 H2: the form link carries its access token; the body
+                // is not stored so inbox users cannot open the form.
+                protected_content: true,
+                ...(event.booking_id
+                  ? { business_ref: { type: 'booking' as const, id: event.booking_id } }
+                  : {}),
+              },
+            },
           );
           this.logger.log(
             `Preconsulta email sent to ${customer.email} for submission ${event.submission_id}`,
@@ -2018,6 +2034,19 @@ export class NotificationsEventsListener {
           html,
           undefined,
           fromOverride ?? undefined,
+          {
+            outbound_log: {
+              store_id: event.store_id,
+              origin: 'notification',
+              origin_key: 'booking_reschedule_approved',
+              customer_id: event.customer_id,
+              business_ref: { type: 'booking', id: event.booking_id },
+              // r6 H3: an advisor decided it, so it is not «Automático».
+              ...(event.decided_by_user_id
+                ? { sent_by_user_id: event.decided_by_user_id }
+                : {}),
+            },
+          },
         );
       }
     } catch (err) {
@@ -2090,6 +2119,19 @@ export class NotificationsEventsListener {
           html,
           undefined,
           fromOverride ?? undefined,
+          {
+            outbound_log: {
+              store_id: event.store_id,
+              origin: 'notification',
+              origin_key: 'booking_reschedule_rejected',
+              customer_id: event.customer_id,
+              business_ref: { type: 'booking', id: event.booking_id },
+              // r6 H3: an advisor decided it, so it is not «Automático».
+              ...(event.decided_by_user_id
+                ? { sent_by_user_id: event.decided_by_user_id }
+                : {}),
+            },
+          },
         );
       }
     } catch (err) {

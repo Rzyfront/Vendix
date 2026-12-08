@@ -308,7 +308,19 @@ describe('Public form P3.4: steps, captcha and chunked uploads', () => {
       expect(days).toBeGreaterThan(89.9);
       expect(days).toBeLessThanOrEqual(90);
       expect(kit.email.sendEmail).toHaveBeenCalledWith(
-        'carla@example.com', expect.stringContaining('FLU-000001'), expect.stringContaining(r.tracking_url!), expect.stringContaining(r.tracking_url!),
+        'carla@example.com',
+        expect.stringContaining('FLU-000001'),
+        expect.stringContaining(r.tracking_url!),
+        expect.stringContaining(r.tracking_url!),
+        undefined,
+        {
+          // QUI-1198: el enlace de seguimiento se registra en la bandeja de la tienda como «Flujo».
+          outbound_log: expect.objectContaining({
+            origin: 'flow',
+            origin_key: 'workflow_tracking_link',
+            protected_content: true,
+          }),
+        },
       );
     });
 

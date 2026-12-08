@@ -625,6 +625,9 @@ export interface StoreSettings {
   // Panel Principal de la tienda (QUI-967): sin clave = Resumen (tiendas existentes)
   home_panel?: HomePanelSettings;
 
+  // Bandeja de clientes (QUI-1198): respuestas de correo hacia la Bandeja
+  crm?: CrmSettings;
+
   // Secciones existentes
   general: GeneralSettings;
   inventory: InventorySettings;
@@ -1480,6 +1483,17 @@ export interface CreditReminderRule {
 export interface CreditRemindersSettings {
   enabled: boolean;
   reminders: CreditReminderRule[];
+}
+
+/**
+ * Bandeja de clientes (QUI-1198 P6). `email_replies_to_inbox` apagado por
+ * defecto: los correos a clientes conservan el `Reply-To` de hoy (el correo
+ * de la tienda). Encendido, y solo si la recepción de correo está activa en el
+ * entorno, salen con `Reply-To` al buzón de la Bandeja y las respuestas de los
+ * clientes llegan a su conversación en lugar del correo de la tienda.
+ */
+export interface CrmSettings {
+  email_replies_to_inbox: boolean;
 }
 
 /** Adiciones de producto. Apagadas por defecto. */

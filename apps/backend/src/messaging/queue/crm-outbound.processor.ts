@@ -55,7 +55,7 @@ export class CrmOutboundProcessor extends WorkerHost {
     const messageId = job.data.message_id;
     const message = await this.prisma.crm_messages.findUnique({
       where: { id: messageId },
-      include: { conversation: true, campaign: { select: { status: true } } },
+      include: { conversation: true, campaign: { select: { status: true, name: true } } },
     });
 
     if (
@@ -157,9 +157,30 @@ export class CrmOutboundProcessor extends WorkerHost {
           sent_at: new Date(),
           error_code: null,
           error_message: null,
+          // r7 H3: the reason of a failed attempt (QUI-1198 recorder) goes too.
+          status_reason_code: null,
         },
       });
-      if (sent.count > 0) await this.notify(message, 'sent');
+      if (sent.count > 0) {
+        await this.notify(message, 'sent');
+        return;
+      }
+      // r9 H4: a provider event (matched by the RFC Message-ID the email
+      // capture stored) may move the row past `sending` before this update.
+      // The status it reached stays; the row still gains the provider id and
+      // the send date it would otherwise lose.
+      await this.prisma.crm_messages.updateMany({
+        where: {
+          id: messageId,
+          status: { in: ['delivered', 'bounced', 'read'] },
+          sent_at: null,
+        },
+        data: {
+          provider: result.provider,
+          provider_message_id: result.provider_message_id ?? null,
+          sent_at: new Date(),
+        },
+      });
       return;
     }
 
@@ -242,6 +263,7 @@ export class CrmOutboundProcessor extends WorkerHost {
     body: string | null;
     subject?: string | null;
     campaign_id?: number | null;
+    campaign?: { name: string } | null;
     template_name: string | null;
     template_language: string | null;
     template_variables: unknown;
@@ -258,10 +280,14 @@ export class CrmOutboundProcessor extends WorkerHost {
       to: message.conversation.contact_address,
       customer_id: message.conversation.customer_id,
       idempotency_key: String(message.id),
+      crm_message_id: message.id,
     };
     if (message.body) outbound.body = message.body;
     if (message.subject) outbound.subject = message.subject;
-    if (message.campaign_id) outbound.marketing = true;
+    if (message.campaign_id) {
+      outbound.marketing = true;
+      outbound.campaign_name = message.campaign?.name ?? null;
+    }
     if (message.channel === 'whatsapp') {
       outbound.last_inbound_at = message.conversation.last_inbound_at;
     }

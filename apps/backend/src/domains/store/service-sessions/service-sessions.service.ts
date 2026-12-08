@@ -1218,6 +1218,16 @@ export class ServiceSessionsService {
       `Seguimiento de tu servicio en ${name}`,
       `<p>Tu atención en <strong>${safeName}</strong> ya está en curso.</p><p><a href="${url}">Consultar progreso y aprobar cambios</a></p><p>Si tienes cuenta en la tienda, también la ves en <a href="${ordersUrl}">Mis pedidos</a> al iniciar sesión.</p><p>Este enlace es privado y temporal. No lo compartas con otras personas.</p>`,
       `Tu atención en ${name} ya está en curso. Consulta el progreso y aprueba cambios en: ${url}\nSi tienes cuenta, también la ves en Mis pedidos: ${ordersUrl}\nEste enlace es privado y temporal.`,
+      undefined,
+      {
+        // QUI-1198: the private access link is not stored (protected content).
+        outbound_log: {
+          store_id: storeId,
+          origin: 'notification',
+          origin_key: 'service_session_link',
+          protected_content: true,
+        },
+      },
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Email provider failed';

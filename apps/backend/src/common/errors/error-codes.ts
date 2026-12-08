@@ -9663,6 +9663,93 @@ export const ErrorCodes = {
       'La tienda alcanzó su tope mensual de SMS. Sube el tope en Integraciones → Canales o espera al próximo mes.',
   },
 
+  // Correos enviados a clientes (QUI-1198). 404 tanto si el correo o el
+  // adjunto es de otra tienda como si su conversación no es visible.
+  CRM_EMAIL_NOT_FOUND: {
+    code: 'CRM_EMAIL_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'El correo no existe o no tienes acceso a él.',
+  },
+  // Correo con código, PIN o enlace de acceso: se registra el envío, no el contenido.
+  CRM_EMAIL_CONTENT_PROTECTED: {
+    code: 'CRM_EMAIL_CONTENT_PROTECTED',
+    httpStatus: 409,
+    devMessage:
+      'Contenido protegido: este correo contiene un código o enlace de acceso y no se guarda ni se reenvía.',
+  },
+  // El contenido no se pudo guardar al enviarlo (o el archivo ya no está).
+  CRM_EMAIL_CONTENT_UNAVAILABLE: {
+    code: 'CRM_EMAIL_CONTENT_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'El contenido de este correo no está disponible.',
+  },
+  CRM_EMAIL_ATTACHMENT_UNAVAILABLE: {
+    code: 'CRM_EMAIL_ATTACHMENT_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Este adjunto no se guardó (era muy pesado o falló al guardarse) y no se puede descargar.',
+  },
+  CRM_EMAIL_RESEND_UNAVAILABLE: {
+    code: 'CRM_EMAIL_RESEND_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Este correo no se puede reenviar: su contenido o alguno de sus adjuntos no se guardó.',
+  },
+  // Solo campañas (marketing): los correos transaccionales se reenvían igual.
+  CRM_EMAIL_RESEND_OPTED_OUT: {
+    code: 'CRM_EMAIL_RESEND_OPTED_OUT',
+    httpStatus: 409,
+    devMessage:
+      'El cliente pidió no recibir correos de marketing de esta tienda. No se puede reenviar esta campaña.',
+  },
+  // La dirección rebotó en firme (no existe o SES la bloquea): reenviar daña la
+  // reputación de la cuenta de envío que comparten todas las tiendas.
+  CRM_EMAIL_RESEND_BOUNCED: {
+    code: 'CRM_EMAIL_RESEND_BOUNCED',
+    httpStatus: 409,
+    devMessage:
+      'Esta dirección de correo no existe o rechaza los mensajes. Pide al cliente otra dirección antes de reenviar.',
+  },
+  // El cliente marcó un correo de esta conversación como no deseado.
+  CRM_EMAIL_RESEND_COMPLAINED: {
+    code: 'CRM_EMAIL_RESEND_COMPLAINED',
+    httpStatus: 409,
+    devMessage:
+      'El cliente marcó un correo de esta tienda como correo no deseado. No se le puede reenviar.',
+  },
+  CRM_EMAIL_RESEND_IN_PROGRESS: {
+    code: 'CRM_EMAIL_RESEND_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage:
+      'Este correo todavía se está enviando. Podrás reenviarlo cuando termine.',
+  },
+  CRM_EMAIL_RESEND_RATE_LIMITED: {
+    code: 'CRM_EMAIL_RESEND_RATE_LIMITED',
+    httpStatus: 429,
+    devMessage:
+      'Ya reenviaste este correo hace poco o alcanzaste el límite de reenvíos. Intenta más tarde.',
+  },
+  // El proveedor no aceptó el reenvío; queda registrado como fallido.
+  CRM_EMAIL_RESEND_FAILED: {
+    code: 'CRM_EMAIL_RESEND_FAILED',
+    httpStatus: 502,
+    devMessage:
+      'No pudimos reenviar el correo. Quedó registrado como fallido; intenta de nuevo en unos minutos.',
+  },
+  CRM_EMAIL_INVALID_DATE_RANGE: {
+    code: 'CRM_EMAIL_INVALID_DATE_RANGE',
+    httpStatus: 400,
+    devMessage:
+      'Las fechas del filtro no son válidas: usa días reales y una fecha inicial que no sea posterior a la final.',
+  },
+  // La exportación a Excel tiene tope de filas (plan S10).
+  CRM_EMAIL_EXPORT_TOO_LARGE: {
+    code: 'CRM_EMAIL_EXPORT_TOO_LARGE',
+    httpStatus: 422,
+    devMessage:
+      'Hay demasiados correos para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
+  },
+
   // CRM 360, tareas y pipeline (PLAN-CRM §4.4-§4.6). Igual que la bandeja,
   // lo que es de otra tienda o no es visible para quien pregunta responde 404.
   CRM_CUSTOMER_001: {

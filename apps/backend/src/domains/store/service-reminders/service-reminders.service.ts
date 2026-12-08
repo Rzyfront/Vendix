@@ -7,6 +7,8 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EmailService } from '../../../email/email.service';
+import type { OutboundEmailLogContext } from '../../../email/interfaces/email.interface';
+import { OutboundEmailContext } from '../../../email/outbound-log/outbound-email-context';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
 import { ListServiceRegistryDto, ListServiceRemindersDto, ServiceRegistryActionDto, ServiceRegistryAssignCustomerDto, ServiceRegistryWhatsappDto } from './dto';
@@ -582,9 +584,27 @@ export class ServiceRemindersService {
       throw new BadRequestException('El cliente no tiene un correo electrónico registrado');
     }
     // QUI-1131: template assigned and switched on → it replaces the fixed email.
+    // QUI-1198 r9 H15: both callers (`registryEmail`, `sendEmail`) are advisor
+    // requests that already passed `requireStoreId()`, so `storeId` is set.
+    // Should that ever change, the email still goes out and the missing
+    // inbox record is logged instead of silent.
     const storeId = RequestContextService.getContext()?.store_id;
-    const templated = storeId
-      ? await this.templates?.dispatchAutomaticEmail({
+    if (!storeId) {
+      this.logger.warn('Service reminder email sent without store context: not recorded in the inbox');
+    }
+    // QUI-1198 (D15): an advisor sends it by hand → «Mensaje directo» in the inbox.
+    const sentBy = RequestContextService.getUserId();
+    const outboundLog: OutboundEmailLogContext | undefined = storeId
+      ? {
+          store_id: storeId,
+          origin: 'direct',
+          origin_key: 'service_reminder',
+          ...(ctx.row.customer.id ? { customer_id: ctx.row.customer.id } : {}),
+          ...(sentBy ? { sent_by_user_id: sentBy } : {}),
+        }
+      : undefined;
+    const templated = storeId && outboundLog
+      ? await OutboundEmailContext.run(outboundLog, () => this.templates?.dispatchAutomaticEmail({
           storeId,
           key: 'service_reminder',
           recipient: {
@@ -598,7 +618,7 @@ export class ServiceRemindersService {
             order_id: ctx.row.source_order_id ?? null,
             booking_id: ctx.bookingId ?? null,
           },
-        })
+        }))
       : false;
     if (templated) {
       if (logId) await this.markSent(logId, 'email');
@@ -606,7 +626,14 @@ export class ServiceRemindersService {
     }
     const message = this.messageFor(ctx);
     const subject = `Recordatorio de tu servicio en ${ctx.storeName}`;
-    const result = await this.email.sendEmail(ctx.row.customer.email, subject, `<p>${escapeHtml(message)}</p>`, message);
+    const result = await this.email.sendEmail(
+      ctx.row.customer.email,
+      subject,
+      `<p>${escapeHtml(message)}</p>`,
+      message,
+      undefined,
+      { outbound_log: outboundLog },
+    );
     if (!result.success) {
       throw new BadRequestException(`No se pudo enviar el correo: ${result.error ?? 'error del proveedor'}`);
     }

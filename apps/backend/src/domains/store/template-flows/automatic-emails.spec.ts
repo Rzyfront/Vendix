@@ -68,6 +68,15 @@ describe('Existing automatic emails with a store template (QUI-1131)', () => {
       await listener.handle(scheduledEvent as never);
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
       expect(email.sendEmail.mock.calls[0][1]).toBe('Recordatorio: tu pedido ORD-40 en Tienda Sol');
+      // QUI-1198: the fixed email lands in the store inbox as a notification of the order.
+      expect(email.sendEmail.mock.calls[0][5]).toEqual({
+        outbound_log: {
+          store_id: 3,
+          origin: 'notification',
+          origin_key: 'scheduled_order_reminder',
+          business_ref: { type: 'order', id: 40 },
+        },
+      });
     });
 
     it('without the templates module (old wiring) keeps sending the fixed email', async () => {
@@ -94,6 +103,14 @@ describe('Existing automatic emails with a store template (QUI-1131)', () => {
       const listener = new CreditInstallmentReminderEmailListener(email as never, templates as never);
       await listener.handle(creditEvent as never);
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      expect(email.sendEmail.mock.calls[0][5]).toEqual({
+        outbound_log: {
+          store_id: 3,
+          origin: 'notification',
+          origin_key: 'credit_installment_reminder',
+          business_ref: { type: 'order', id: 41 },
+        },
+      });
     });
   });
 
@@ -126,6 +143,14 @@ describe('Existing automatic emails with a store template (QUI-1131)', () => {
       await listener.handleCustomerUpdated(payload);
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
       expect(email.sendEmail.mock.calls[0][1]).toBe('Actualizamos tus datos en Tienda Sol');
+      expect(email.sendEmail.mock.calls[0][5]).toEqual({
+        outbound_log: {
+          store_id: 3,
+          origin: 'notification',
+          origin_key: 'customer_updated',
+          customer_id: 9,
+        },
+      });
     });
   });
 });
