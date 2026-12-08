@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { TemplateAssignmentService } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -72,6 +73,7 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
   let whatsapp: jasmine.SpyObj<WhatsappTemplatesService>;
   let toast: jasmine.SpyObj<ToastService>;
   let permissions: string[];
+  let timezone: string;
   let navigate: jasmine.Spy;
 
   /** Callbacks the page registered with `setInterval` for its Meta polling. */
@@ -108,6 +110,7 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
         { provide: WhatsappTemplatesService, useValue: whatsapp },
         { provide: TemplateAssignmentService, useValue: jasmine.createSpyObj('TemplateAssignmentService', ['upsert']) },
         { provide: ToastService, useValue: toast },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => timezone } },
         {
           provide: AuthFacade,
           useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
@@ -168,6 +171,7 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
 
   beforeEach(() => {
     permissions = ['store:templates:read', 'store:templates:manage'];
+    timezone = 'America/Bogota';
   });
 
   afterEach(() => {
@@ -188,6 +192,18 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     expect(text()).toContain('Motivo de Meta:');
     expect(text()).toContain('En uso: Campaña');
     expect(fixture.nativeElement.querySelectorAll('app-wa-template-preview').length).toBe(3);
+  });
+
+  it('H28 · muestra la fecha de actualizacion en la zona horaria de la tienda, no la del navegador', async () => {
+    timezone = 'Asia/Tokyo';
+    await setup(of({ channels: ['whatsapp'], whatsapp: [waRow({ updated_at: '2026-12-02T23:30:00.000Z' })] }));
+    expect(text()).toMatch(/Actualizada 3(\/12\/| dic )2026/);
+  });
+
+  it('H24 · el aviso del listado dice que una aprobada se duplica, no que se edita', async () => {
+    await setup();
+    expect(text()).toContain('duplícala');
+    expect(text()).not.toContain('Al editar una');
   });
 
   it('filtra por categoría, estado en Meta, idioma y activación', async () => {

@@ -56,6 +56,7 @@ import { describeUseKinds } from '../shared/template-uses';
 import {
   formatTemplateDate,
   injectCanManageTemplates,
+  injectTemplateTimezone,
   matchesSearch,
 } from '../shared/templates-ui';
 
@@ -171,8 +172,8 @@ function baseLanguageLabel(code: string): string {
         <div class="px-2 pb-2 pt-3 md:p-4">
           <p class="mb-3 flex items-start gap-2 rounded-xl bg-surface-secondary px-3 py-2 text-xs text-text-secondary">
             <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
-            Solo las plantillas aprobadas por Meta y activas se pueden usar en envíos. Al editar una
-            aprobada, vuelve a pasar por la revisión de Meta.
+            Solo las plantillas aprobadas por Meta y activas se pueden usar en envíos. Una aprobada se abre
+            para verla y no se edita: para cambiarla, duplícala y la copia pasa de nuevo por la revisión de Meta.
           </p>
 
           @if (loading()) {
@@ -267,6 +268,8 @@ export class WhatsappTemplatesListPage {
   private readonly toast = inject(ToastService);
   private readonly shellActions = inject(ModuleShellActionsService);
   private readonly document = inject(DOCUMENT);
+  /** H28 · Dates in the store's timezone, like the email list. */
+  private readonly timezone = injectTemplateTimezone();
   /** False while the tab is in the background: the Meta polling pauses (H30). */
   private readonly pageVisible = signal(!this.document.hidden);
   private readonly removal = viewChild(TemplateRemovalComponent);
@@ -456,7 +459,7 @@ export class WhatsappTemplatesListPage {
   }
 
   protected footerOf(row: TemplatesWhatsappRow): string {
-    const updated = formatTemplateDate(row.updated_at);
+    const updated = formatTemplateDate(row.updated_at, this.timezone());
     return updated ? `Actualizada ${updated}` : '';
   }
 
