@@ -28,6 +28,7 @@ import { couponReducer } from '../../private/modules/store/marketing/coupons/sta
 import { CouponEffects } from '../../private/modules/store/marketing/coupons/state/effects/coupon.effects';
 import { storeUsersReducer } from '../../private/modules/store/settings/users/state/reducers/store-users.reducer';
 import { StoreUsersEffects } from '../../private/modules/store/settings/users/state/effects/store-users.effects';
+import { BULK_UPLOADS_LEGACY_REDIRECT } from '../../private/modules/store/settings/imports/imports-legacy-redirect';
 import { layawayReducer } from '../../private/modules/store/layaway/state/reducers/layaway.reducer';
 import { LayawayEffects } from '../../private/modules/store/layaway/state/effects/layaway.effects';
 import {
@@ -911,13 +912,16 @@ export const storeAdminRoutes: Routes = [
               ),
           },
           {
-            path: 'bulk-uploads',
-            title: 'Historial de cargas masivas - Vendix',
-            loadComponent: () =>
-              import('../../private/modules/store/bulk-uploads/pages/bulk-upload-history-page.component').then(
-                (c) => c.BulkUploadHistoryPageComponent,
+            // Universal importer: tabs «Nueva importación» and «Historial».
+            path: 'imports',
+            loadChildren: () =>
+              import('../../private/modules/store/settings/imports/imports.routes').then(
+                (m) => m.IMPORTS_ROUTES,
               ),
           },
+          // Former bulk upload history → importer history (saved links and
+          // old notifications keep working).
+          BULK_UPLOADS_LEGACY_REDIRECT,
           {
             path: 'payments',
             loadComponent: () =>

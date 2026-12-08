@@ -1773,3 +1773,93 @@ describe('MenuFilterService — Órdenes: Agenda (agenda-unificada F1)', () => {
   });
 });
 
+
+/**
+ * Importador universal T0.2 (S2, S12). «Historial de cargas» pasa a ser
+ * «Importador» con la key nueva `settings_imports`. Las tiendas ya creadas no
+ * tienen esa key en su panel_ui, así que el respaldo
+ * `['settings_imports', 'settings_general', 'settings']` evita que pierdan la
+ * entrada (igual que «Formatos de Impresión»).
+ */
+describe('MenuFilterService — Importador (settings_imports con respaldo)', () => {
+  let service: MenuFilterService;
+  let visibleModules$: BehaviorSubject<string[]>;
+
+  /** The real «Configuración» group of the STORE_ADMIN sidebar. */
+  const settingsTree = (): MenuItem[] =>
+    STORE_ADMIN_MENU_ITEMS.filter((item) => item.label === 'Configuración').map((item) => ({
+      ...item,
+      children: item.children?.map((child) => ({ ...child })),
+    }));
+  const childRoutes = async () =>
+    (await firstValueFrom(service.filterMenuItems(settingsTree()).pipe(take(1)))).flatMap((group) =>
+      (group.children ?? []).map((child) => child.route),
+    );
+
+  beforeEach(() => {
+    visibleModules$ = new BehaviorSubject<string[]>([]);
+    const panelUiState = signal<Record<string, boolean>>({});
+    const authFacade = {
+      getVisibleModules$: () => visibleModules$.asObservable(),
+      userStoreType$: of('hybrid'), userIndustries$: of(['retail']), storeSettings$: of({ general: { store_type: 'hybrid' } }),
+      userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
+      currentAppPanelUi$: of({}), userPermissions$: of([]),
+      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
+      storeSettings: signal<Record<string, any>>({ general: { store_type: 'hybrid' } }),
+      userIndustries: signal<string[]>(['retail']), userStoreType: signal<string | null>('hybrid'),
+      currentAppPanelUi: panelUiState,
+      isModuleVisible: (key: string) => panelUiState()[key] === true,
+      hasPermission: () => true, hasAnyRole: () => false, hasAnyPermission: () => false,
+      isOwner: () => true, isAdmin: () => false,
+    };
+    TestBed.configureTestingModule({ providers: [
+      MenuFilterService,
+      { provide: AuthFacade, useValue: authFacade },
+      { provide: AccessGateService, useValue: accessGateStub() },
+      { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+    ] });
+    service = TestBed.inject(MenuFilterService);
+  });
+
+  it('el menú real muestra «Importador» en Configuración y ya no «Historial de cargas»', () => {
+    const children = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Configuración')!.children ?? [];
+    const importer = children.find((child) => child.label === 'Importador');
+    expect(importer?.route).toBe('/admin/settings/imports');
+    // Sin panelUiKey explícito: el mapa por etiqueta aporta el respaldo.
+    expect(importer?.panelUiKey).toBeUndefined();
+    expect(children.map((child) => child.label)).not.toContain('Historial de cargas');
+    expect(children.map((child) => child.route)).not.toContain('/admin/settings/bulk-uploads');
+  });
+
+  it('declara el respaldo settings_imports → settings_general → settings', () => {
+    expect(service.getModuleKey('Importador')).toEqual(['settings_imports', 'settings_general', 'settings']);
+  });
+
+  it('una tienda ya creada (sin settings_imports, con settings_general) sigue viendo el Importador', async () => {
+    visibleModules$.next(['settings', 'settings_general']);
+    expect(await childRoutes()).toContain('/admin/settings/imports');
+  });
+
+  it('una tienda nueva con settings_imports lo ve aunque tenga apagado settings_general', async () => {
+    visibleModules$.next(['settings', 'settings_imports']);
+    expect(await childRoutes()).toContain('/admin/settings/imports');
+  });
+
+  it('con solo la key del padre settings también lo ve (último respaldo)', async () => {
+    visibleModules$.next(['settings']);
+    expect(await childRoutes()).toContain('/admin/settings/imports');
+  });
+
+  it('sin ninguna de las tres keys lo oculta', async () => {
+    visibleModules$.next(['inventory']);
+    expect(await childRoutes()).not.toContain('/admin/settings/imports');
+  });
+
+  it('registra settings_imports en catálogo, módulos e industrias', () => {
+    expect(MODULE_ROUTES['settings_imports']).toBe('/admin/settings/imports');
+    const settings = APP_MODULES.STORE_ADMIN.find((module) => module.key === 'settings');
+    expect(settings?.children?.map((child) => child.key)).toContain('settings_imports');
+    expect(MODULE_INDUSTRIES['settings_imports']).toBe('all');
+    expect(resolveStoreModule('importador')?.key).toBe('settings_imports');
+  });
+});

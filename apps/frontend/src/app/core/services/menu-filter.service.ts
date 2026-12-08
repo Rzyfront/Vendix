@@ -495,6 +495,9 @@ export class MenuFilterService {
       'settings_general',
       'settings',
     ],
+    // Universal importer: stores created before `settings_imports` existed
+    // fall back to the keys that showed "Historial de cargas".
+    Importador: ['settings_imports', 'settings_general', 'settings'],
     Apariencia: 'settings_appearance',
     Seguridad: 'settings_security',
     // 'Dominios' supports both ORG_ADMIN (domains) and STORE_ADMIN (settings_domains)

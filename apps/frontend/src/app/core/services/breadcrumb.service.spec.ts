@@ -126,11 +126,19 @@ describe('BreadcrumbService', () => {
   });
 
   describe('settings de tienda (QUI-1049 P2)', () => {
-    it('resolves /admin/settings/bulk-uploads → "Configuración / Historial de cargas" instead of the default', () => {
-      const url = '/admin/settings/bulk-uploads';
+    it('resolves /admin/settings/imports/new → "Configuración / Importador" (T0.2)', () => {
+      const url = '/admin/settings/imports/new';
       routerEvents$.next(new NavigationEnd(1, url, url));
       const crumb = service.breadcrumb();
-      expect(crumb.current.label).toBe('Historial de cargas');
+      expect(crumb.current.label).toBe('Importador');
+      expect(crumb.parent?.label).toBe('Configuración');
+    });
+
+    it('resolves /admin/settings/imports/history (target of the old bulk-uploads URL) instead of the default', () => {
+      const url = '/admin/settings/imports/history';
+      routerEvents$.next(new NavigationEnd(1, url, url));
+      const crumb = service.breadcrumb();
+      expect(crumb.current.label).toBe('Historial de importaciones');
       expect(crumb.parent?.label).toBe('Configuración');
     });
 
