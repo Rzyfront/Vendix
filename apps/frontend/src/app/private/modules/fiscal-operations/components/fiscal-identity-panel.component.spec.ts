@@ -407,7 +407,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
       'Tienes cambios sin guardar',
     );
 
-    panel.legalValid.set(true);
+    expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
     panel.save();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -454,7 +454,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
 
     form!.form.controls.ciiu.setValue('5611');
     fixture.detectChanges();
-    panel.legalValid.set(true);
+    expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
     panel.save();
     await fixture.whenStable();
 
@@ -470,14 +470,14 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
       stored = { ...stored, ...body };
       return of({ success: true, data: { fiscal_data: stored } });
     });
-    const { fixture, panel, el } = await mount();
+    const { fixture, panel, el, form } = await mount();
     const saveState = () =>
       el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent;
     expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).not.toBeNull();
     expect(panel.dirty()).toBe(true);
     expect(saveState()).toContain('Tienes cambios sin guardar');
 
-    panel.legalValid.set(true);
+    expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
     panel.save();
     await fixture.whenStable();
     fixture.detectChanges();
