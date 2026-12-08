@@ -1194,6 +1194,12 @@ export interface WaTemplateSendParameters {
   carousel?: WaTemplateCardSendParameters[];
   /** LIMITED_TIME_OFFER with countdown only: when the offer ends. */
   limited_time_offer?: { expiration_time_ms: number };
+  /**
+   * `strict_links` only: a link button bound to data the recipient does not
+   * have. Its fallback is a phrase, not a path, so the link would be broken
+   * and the caller should not send the message.
+   */
+  missing_link?: boolean;
 }
 
 export interface WaTemplateCardSendParameters {
@@ -1209,25 +1215,32 @@ export interface WaTemplateCardSendParameters {
  * recipient's value from `resolve(token)`, then the token's fallback, then
  * the example. Meta rejects empty parameters, so none is ever empty.
  * `now` (ms) dates the countdown of a limited-time offer.
+ * `strict_links` (automatic sends to customers): a link button bound to
+ * data the recipient lacks gets no fallback phrase in its URL; it sets
+ * `missing_link` instead.
  */
 export function buildWaTemplateSendParameters(
   components: unknown,
   rawBindings: unknown,
   resolve: (token: string) => string | null | undefined,
-  options: { now?: number } = {},
+  options: { now?: number; strict_links?: boolean } = {},
 ): WaTemplateSendParameters {
   const list = (Array.isArray(components) ? components : []) as MetaComponent[];
   const bindings = normalizeWaTemplateBindings(rawBindings);
-  const valueOf = (token: string, example: string): string => {
+  const result: WaTemplateSendParameters = { header_text: null, header_media: null, body: [], buttons: [] };
+  const valueOf = (token: string, example: string, link = false): string => {
     if (token) {
       const resolved = String(resolve(token) ?? '').trim();
       if (resolved) return resolved;
+      if (link && options.strict_links) {
+        result.missing_link = true;
+        return '-';
+      }
       const fallback = waTemplateToken(token)?.fallback;
       if (fallback) return fallback;
     }
     return String(example ?? '').trim() || '-';
   };
-  const result: WaTemplateSendParameters = { header_text: null, header_media: null, body: [], buttons: [] };
   for (const item of list) {
     const type = String(item?.type ?? '').toUpperCase();
     if (type === 'HEADER') {
@@ -1253,7 +1266,7 @@ export function buildWaTemplateSendParameters(
           result.buttons.push({
             index,
             sub_type: 'url',
-            value: valueOf(bindings.buttons[index] ?? '', urlSuffixExample(button)),
+            value: valueOf(bindings.buttons[index] ?? '', urlSuffixExample(button), true),
           });
         } else if (kind === 'COPY_CODE') {
           result.buttons.push({ index, sub_type: 'copy_code', value: valueOf(bindings.buttons[index] ?? '', example) });
@@ -1285,7 +1298,7 @@ export function buildWaTemplateSendParameters(
             card.buttons.push({
               index,
               sub_type: 'url',
-              value: valueOf(cardBindings.buttons[index] ?? '', urlSuffixExample(button)),
+              value: valueOf(cardBindings.buttons[index] ?? '', urlSuffixExample(button), true),
             });
           }
         });

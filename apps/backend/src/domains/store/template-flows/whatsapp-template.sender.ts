@@ -149,11 +149,18 @@ export class WhatsappTemplateSender implements TemplateSender {
     const fresh = await this.redis.set(dedupeKey, '1', 'EX', DEDUPE_TTL_SECONDS, 'NX');
     if (fresh !== 'OK') return fail('duplicate');
 
+    // A link button whose data this customer lacks would carry the fallback
+    // phrase in its URL: the message is not sent (the flow still sends its email).
     const params = buildWaTemplateSendParameters(
       template.components,
       template.variable_bindings,
       (token) => readTemplateToken(data, token),
+      { strict_links: true },
     );
+    if (params.missing_link) {
+      await this.redis.del(dedupeKey).catch(() => undefined);
+      return fail('missing_link_value');
+    }
     let headerMedia: { type: string; url: string; filename?: string } | undefined;
     if (params.header_media) {
       const url = await this.s3

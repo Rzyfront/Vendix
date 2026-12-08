@@ -155,6 +155,28 @@ describe('WhatsappTemplateSender', () => {
     expect(real.created[0]).not.toHaveProperty('is_automatic');
   });
 
+  it('does not send a link button bound to data the customer lacks', async () => {
+    const withLink = toWaTemplateComponents({
+      name: 'reserva',
+      language: 'es',
+      category: 'UTILITY',
+      header: null,
+      body: { text: 'Hola {{1}}.', examples: ['Ana'] },
+      footer: null,
+      buttons: [{ type: 'URL', text: 'Ver', url: 'https://tienda.co/{{1}}', example: 'https://tienda.co/demo' }],
+    });
+    const bindings = { header: '', body: ['customer.first_name'], buttons: ['order.number'] };
+    const missing = setup({ row: template({ components: withLink, variable_bindings: bindings }) });
+    missing.tokens.resolve.mockResolvedValue({ customer: { first_name: 'María', phone: '300 123 4567' } });
+    expect(await missing.sender.send(request())).toMatchObject({ sent: false, reason: 'missing_link_value' });
+    expect(missing.created).toHaveLength(0);
+    expect(missing.redis.del).toHaveBeenCalled();
+
+    const present = setup({ row: template({ components: withLink, variable_bindings: bindings }) });
+    expect(await present.sender.send(request())).toMatchObject({ sent: true });
+    expect(present.created[0].template_variables.buttons).toEqual([{ index: 0, sub_type: 'url', value: 'ORD-77' }]);
+  });
+
   it('skips a template that is not approved, or one Vendix cannot fill', async () => {
     const pending = setup({ row: template({ status: 'PENDING' }) });
     expect(await pending.sender.send(request())).toMatchObject({ reason: 'template_not_sendable' });
