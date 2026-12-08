@@ -103,10 +103,10 @@ export class PaymentValidationActionsService {
       // efectos post-commit). Se relee el pago: solo si sigue pendiente se
       // libera el aviso; si ya quedó confirmado, la reserva se conserva y se
       // registra la validación, para que el aviso no pueda validar otro pago.
-      const stillPending = await this.isStillPending(payment);
-      if (stillPending === true) {
+      const confirmed = await this.wasConfirmed(payment);
+      if (confirmed === false) {
         if (claim) await this.releaseClaim(ctx.storeId, input.notice_id as number, claim);
-      } else if (stillPending === false) {
+      } else if (confirmed === true) {
         await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
       } else {
         // Sin poder releer: el aviso queda retenido (nunca reutilizable) y el
@@ -290,13 +290,27 @@ export class PaymentValidationActionsService {
   }
 
   /**
-   * ¿El pago sigue pendiente en su origen? `null` si no se pudo releer: en
-   * ese caso no se libera el aviso (mejor retenido que reutilizable).
+   * ¿El confirmador alcanzó a cobrar el pago? Se mira el estado REAL del
+   * pago (no la regla derivada de «pendiente», que también deja de cumplirse
+   * si la orden se canceló o el anticipo se rechazó en paralelo). `null` si
+   * no se pudo releer: el aviso queda retenido (mejor retenido que
+   * reutilizable) y el pago no se marca validado.
    */
-  private async isStillPending(payment: LoadedPayment): Promise<boolean | null> {
+  private async wasConfirmed(payment: LoadedPayment): Promise<boolean | null> {
     try {
-      const fresh = await this.matching.loadMatchablePayment(payment.ref);
-      return fresh.pending_basis;
+      if (payment.source_type === 'order_payment') {
+        // `payments` no tiene store_id propio: el alcance va por la orden.
+        const row = await this.prisma.payments.findFirst({
+          where: { id: payment.source_id, orders: { store_id: RequestContextService.getStoreId() } },
+          select: { state: true },
+        });
+        return row ? ['succeeded', 'captured'].includes(String(row.state)) : false;
+      }
+      const row = await this.prisma.payment_requests.findFirst({
+        where: { id: payment.source_id },
+        select: { status: true },
+      });
+      return row ? String(row.status) === 'paid' : false;
     } catch {
       return null;
     }

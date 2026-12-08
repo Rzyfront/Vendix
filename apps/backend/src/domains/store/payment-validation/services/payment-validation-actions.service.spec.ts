@@ -50,6 +50,9 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
   if (opts.record) state.records.push({ id: 50, ...opts.record });
 
   const prisma: any = {
+    // Estado real del pago al releer tras un error del confirmador (D16).
+    payments: { findFirst: jest.fn(async () => ({ state: 'pending' })) },
+    payment_requests: { findFirst: jest.fn(async () => ({ status: 'awaiting_confirmation' })) },
     $queryRaw: jest.fn(async (_strings: unknown, id: number) =>
       state.notices[id] ? [{ ...state.notices[id] }] : [],
     ),
@@ -249,11 +252,9 @@ describe('PaymentValidationActionsService.validate', () => {
   it('si el confirmador falla DESPUÉS de su commit: conserva el aviso, registra la validación y relanza', async () => {
     const { VendixHttpException } = jest.requireActual('../../../../common/errors/vendix-http.exception');
     const { ErrorCodes } = jest.requireActual('../../../../common/errors/error-codes');
-    const { service, orderFlow, matching, state, audit } = build();
-    // Primera lectura: pendiente. Relectura tras el error: ya confirmado.
-    matching.loadMatchablePayment
-      .mockResolvedValueOnce(loaded())
-      .mockResolvedValue(loaded({ pending_basis: false }));
+    const { service, orderFlow, prisma, state, audit } = build();
+    // El confirmador cobró el pago y falló después de su commit.
+    prisma.payments.findFirst.mockResolvedValue({ state: 'succeeded' });
     orderFlow.confirmPayment.mockRejectedValue(
       new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001),
     );
@@ -270,16 +271,41 @@ describe('PaymentValidationActionsService.validate', () => {
   });
 
   it('si tras el error no se puede releer el pago: el aviso queda retenido y el pago no se marca validado', async () => {
-    const { service, orderFlow, matching, state, audit } = build();
-    matching.loadMatchablePayment
-      .mockResolvedValueOnce(loaded())
-      .mockRejectedValue(new Error('db down'));
+    const { service, orderFlow, prisma, state, audit } = build();
+    prisma.payments.findFirst.mockRejectedValue(new Error('db down'));
     orderFlow.confirmPayment.mockRejectedValue(new Error('boom'));
 
     await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toThrow('boom');
 
     expect(state.uses).toHaveLength(1);
     expect(state.notices[1].status).toBe('assigned');
+    expect(state.records).toHaveLength(0);
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('carrera: la orden se canceló antes de confirmar; el pago no se cobró, se libera el aviso y no se valida', async () => {
+    const { service, orderFlow, prisma, state, audit } = build();
+    orderFlow.confirmPayment.mockResolvedValue({ payment_confirmation_applied: false });
+    prisma.payments.findFirst.mockResolvedValue({ state: 'cancelled' });
+
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_PAYMENT_NOT_PENDING',
+    });
+    expect(state.uses).toHaveLength(0);
+    expect(state.notices[1].status).toBe('unassigned');
+    expect(state.records).toHaveLength(0);
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('carrera: el anticipo se rechazó en paralelo; se libera el aviso y no se valida', async () => {
+    const { service, requests, prisma, state, audit } = build({
+      payment: loaded({ ref: 'payment_request:7', source_type: 'payment_request', source_id: 7, order_id: null }),
+    });
+    requests.confirm.mockRejectedValue(new Error('PAYMENT_REQUEST_INVALID_STATE'));
+    prisma.payment_requests.findFirst.mockResolvedValue({ status: 'pending' });
+
+    await expect(service.validate('payment_request:7', { notice_id: 1 })).rejects.toThrow('PAYMENT_REQUEST_INVALID_STATE');
+    expect(state.uses).toHaveLength(0);
     expect(state.records).toHaveLength(0);
     expect(audit.log).not.toHaveBeenCalled();
   });
