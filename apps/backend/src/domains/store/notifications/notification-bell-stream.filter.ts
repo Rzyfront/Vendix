@@ -20,6 +20,8 @@ export const DINER_TABLE_ECHO_TYPES: ReadonlySet<string> = new Set([
 
 /** Whether a per-store SSE payload belongs on the staff bell stream. */
 export function isStaffBellEvent(payload: unknown): boolean {
+  // Floor plan state of a notice whose flow skips the store bell (r2 H5).
+  if ((payload as { floor_signal?: unknown } | null)?.floor_signal === true) return false;
   const type = (payload as { type?: unknown } | null)?.type;
   if (typeof type !== 'string') return true;
   if (type === 'membership-access') return false;

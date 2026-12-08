@@ -20,8 +20,10 @@ export const DINER_TABLE_ECHO_TYPES: ReadonlySet<string> = new Set([
  * filters them out of the staff stream.
  */
 export function isBellNotificationEvent(data: unknown): boolean {
-  const event = data as { id?: unknown; type?: unknown } | null | undefined;
+  const event = data as { id?: unknown; type?: unknown; floor_signal?: unknown } | null | undefined;
   if (!event?.id) return false;
+  // Floor plan state of a notice whose flow skips the store bell (r2 H5).
+  if (event.floor_signal === true) return false;
   const type = event.type;
   if (typeof type !== 'string') return true;
   if (type === 'membership-access' || type.startsWith('order.')) return false;

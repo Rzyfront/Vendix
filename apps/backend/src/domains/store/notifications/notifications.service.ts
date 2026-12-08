@@ -17,6 +17,16 @@ import { NotificationRecipientsService } from './notification-recipients.service
 import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
 import { NotificationQueryDto, UpdateSubscriptionDto } from './dto';
 
+/**
+ * Notices the tables floor plan also reads from the store stream (waiter call
+ * flash, table payment state). See `ecommerce-tables.service.ts`.
+ */
+export const FLOOR_PLAN_SIGNAL_TYPES: ReadonlySet<string> = new Set([
+  'table_call_waiter',
+  'table_payment_pending',
+  'table_payment_confirmed',
+]);
+
 @Injectable()
 export class NotificationsService {
   constructor(
@@ -70,6 +80,11 @@ export class NotificationsService {
   ) {
     try {
       const flow = await this.flow_policy.resolveEmission(store_id, String(type), data);
+      // The tables floor plan reads these from the store stream: they are
+      // operational state, so they reach it whatever the flow says (r2 H5).
+      if (FLOOR_PLAN_SIGNAL_TYPES.has(String(type)) && !(flow.in_app && !flow.recipients)) {
+        this.pushFloorSignal(store_id, String(type), title, body, data);
+      }
       // A type with a per-person e-mail switch (CRM tasks, routes) only mails
       // the person it targets, through the dispatcher: a store-wide emission
       // never mails the whole staff with it, as before the flows.
@@ -111,6 +126,22 @@ export class NotificationsService {
       );
       return null;
     }
+  }
+
+  /**
+   * Floor plan state without a bell notice: no row, no sound, no push. The
+   * staff bell stream drops it (`isStaffBellEvent`), the tables stream keeps it.
+   */
+  private pushFloorSignal(store_id: number, type: string, title: string, body: string, data: any) {
+    this.sse_service.push(store_id, {
+      id: 0,
+      type,
+      title,
+      body,
+      data,
+      created_at: new Date().toISOString(),
+      floor_signal: true,
+    });
   }
 
   /**

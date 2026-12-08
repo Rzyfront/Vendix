@@ -25,4 +25,8 @@ describe('isBellNotificationEvent (QUI-1196, staff bell)', () => {
     expect(isBellNotificationEvent({ id: 4, type: 'table_payment_confirmed' })).toBe(true);
     expect(isBellNotificationEvent({ id: 5, type: 'new_order' })).toBe(true);
   });
+
+  it('ignores the floor plan signal of a notice whose flow skips the bell (r2 H5)', () => {
+    expect(isBellNotificationEvent({ id: 9, type: 'table_call_waiter', floor_signal: true })).toBe(false);
+  });
 });

@@ -27,4 +27,9 @@ describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
     expect(isStaffBellEvent({ type: 'subscription.updated' })).toBe(true);
     expect(isStaffBellEvent(null)).toBe(true);
   });
+
+  it('drops the floor plan signal of a notice whose flow skips the bell (r2 H5)', () => {
+    expect(isStaffBellEvent({ id: 0, type: 'table_call_waiter', floor_signal: true })).toBe(false);
+    expect(isStaffBellEvent({ id: 7, type: 'table_call_waiter' })).toBe(true);
+  });
 });

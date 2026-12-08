@@ -604,4 +604,44 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     create.mockRejectedValue(new Error('db down'));
     await expect(service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {})).resolves.toBeNull();
   });
+
+  // r2 H5: the tables floor plan reads the waiter call and the table payment
+  // state from the store stream, whatever the notice flow says.
+  describe('señal del plano de mesas', () => {
+    const CALL = { table_id: 8, table_name: 'M8' };
+    const floorSignals = (sse: { push: jest.Mock }) =>
+      sse.push.mock.calls.filter(([, payload]) => payload.floor_signal === true);
+
+    it('sin configuración: un solo evento, el de la campana, sin señal aparte', async () => {
+      const { service, sse, create } = buildService();
+      await service.createAndBroadcast(STORE_ID, 'table_call_waiter', 'Llamado', 'Mesa M8', CALL);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(sse.push).toHaveBeenCalledTimes(1);
+      expect(floorSignals(sse)).toHaveLength(0);
+    });
+
+    it.each([
+      ['flujo apagado', { flow_key: 'table_call_waiter', enabled: false }],
+      ['campana apagada', { flow_key: 'table_call_waiter', in_app: false }],
+      ['destinatarios elegidos', { flow_key: 'table_call_waiter', recipients: { role_ids: [], user_ids: [9] } }],
+    ])('%s: el plano recibe la señal sin campana, sonido ni push', async (_label, row) => {
+      const { service, sse, create, push } = buildService({ rows: [row] });
+      await service.createAndBroadcast(STORE_ID, 'table_call_waiter', 'Llamado', 'Mesa M8', CALL);
+      expect(create).not.toHaveBeenCalled();
+      expect(push.sendToStore).not.toHaveBeenCalled();
+      expect(floorSignals(sse)).toEqual([
+        [
+          STORE_ID,
+          expect.objectContaining({ id: 0, type: 'table_call_waiter', data: CALL, floor_signal: true }),
+        ],
+      ]);
+      expect(floorSignals(sse)[0][1].sound).toBeUndefined();
+    });
+
+    it('un aviso que no es del plano no manda señal con el flujo apagado', async () => {
+      const { service, sse } = buildService({ rows: [{ flow_key: 'new_order', enabled: false }] });
+      await service.createAndBroadcast(STORE_ID, 'new_order', 'Nueva orden', 'ORD-1', { order_id: 1 });
+      expect(sse.push).not.toHaveBeenCalled();
+    });
+  });
 });
