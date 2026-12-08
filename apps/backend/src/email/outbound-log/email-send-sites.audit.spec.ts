@@ -96,7 +96,7 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
   { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendEmail', calls: 1 , origins: ['flow'], originIn: [{ file: 'domains/store/workflows/engine/actions/flow-outbound-log.ts', member: 'flowOutboundLog' }] },
   { file: 'messaging/providers/ses-email.provider.ts', member: 'send', calls: 1 , origins: ['campaign', 'direct'], originIn: [{ member: 'outboundLog' }] },
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequester', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
-  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterResponse', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterResponse', calls: 1 , origins: ['direct', 'notification'], originIn: [{ member: 'responseOutboundLog' }, { member: 'requesterOutboundLog' }] },
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterStatusUpdate', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
   { file: 'domains/auth/auth.service.ts', member: 'registerCustomer', calls: 1 , origins: ['notification'] },
   // Shared by staff (excluded) and customers: only `forgotPasswordCustomer` passes the context.

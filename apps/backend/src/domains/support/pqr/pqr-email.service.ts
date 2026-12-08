@@ -39,6 +39,23 @@ function requesterOutboundLog(
   };
 }
 
+/**
+ * QUI-1198 r7 H4: a response to the requester is written by a person (a
+ * comment or the resolution summary): a direct message with its author, like
+ * quotations. Without an author (an older emitter) it stays a notification.
+ */
+function responseOutboundLog(
+  storeId: number | null | undefined,
+  ticketId: number | undefined,
+  authorUserId: number | undefined,
+): EmailSendOptions {
+  const options = requesterOutboundLog(storeId, 'pqr_response', ticketId);
+  if (!options.outbound_log || !authorUserId) return options;
+  return {
+    outbound_log: { ...options.outbound_log, origin: 'direct', sent_by_user_id: authorUserId },
+  };
+}
+
 @Injectable()
 export class PqrEmailService {
   private readonly logger = new Logger(PqrEmailService.name);
@@ -329,7 +346,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
-        requesterOutboundLog(ticket?.store_id, 'pqr_response', ticket?.id),
+        responseOutboundLog(ticket?.store_id, ticket?.id, payload.author_user_id),
       );
     } catch (e) {
       this.logger.error(

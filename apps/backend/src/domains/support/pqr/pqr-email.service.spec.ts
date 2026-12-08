@@ -97,4 +97,42 @@ describe('PqrEmailService inbox record (QUI-1198)', () => {
       business_ref: { type: 'pqr', id: 31 },
     });
   });
+
+  it('r7 H4: a response written by a person is a direct message with its author, never «Automático»', async () => {
+    const { service, email } = build(7);
+    await service.handlePqrResponseSent({
+      ticket_id: 31,
+      ticket_number: 'PQR-31',
+      description: '',
+      comment_content: 'Ya lo revisamos',
+      author_name: 'Laura Asesora',
+      author_user_id: 15,
+      requester_email: 'ana@correo.co',
+      requester_name: 'Ana',
+    });
+    expect(email.sendEmail.mock.calls[0][5]).toEqual({
+      outbound_log: {
+        store_id: 7,
+        origin: 'direct',
+        origin_key: 'pqr_response',
+        sent_by_user_id: 15,
+        business_ref: { type: 'pqr', id: 31 },
+      },
+    });
+  });
+
+  it('r7 H4: the response of a PQR without a store is still never recorded', async () => {
+    const { service, email } = build(null);
+    await service.handlePqrResponseSent({
+      ticket_id: 31,
+      ticket_number: 'PQR-31',
+      description: '',
+      comment_content: 'Ya lo revisamos',
+      author_name: 'Equipo Vendix',
+      author_user_id: 1,
+      requester_email: 'ana@correo.co',
+      requester_name: 'Ana',
+    });
+    expect(email.sendEmail.mock.calls[0][5]).toEqual({ outbound_log: null });
+  });
 });

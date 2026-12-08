@@ -28,6 +28,10 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
     },
     users: {
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
+    },
+    support_comments: {
+      create: jest.fn(),
     },
     support_tickets: {
       findFirst: jest.fn(),
@@ -96,6 +100,36 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  describe('adminAddComment() — QUI-1198 r7 H4', () => {
+    it('a public response names its author in pqr.response_sent; an internal note emits nothing', async () => {
+      const ticket = {
+        id: 31,
+        ticket_number: 'PQR-31',
+        description: 'Cobro doble',
+        status: 'OPEN',
+        first_response_at: new Date('2026-12-01'),
+        requester_email: 'ana@correo.co',
+        requester_first_name: 'Ana',
+        requester_last_name: null,
+      };
+      // `Once` values only: the createPublic cases below read the same mocks.
+      mockGlobalPrisma.support_tickets.findFirst.mockResolvedValueOnce(ticket).mockResolvedValueOnce(ticket);
+      const author = { id: 15, first_name: 'Laura', last_name: 'Ruiz' };
+      mockGlobalPrisma.users.findUnique.mockResolvedValueOnce(author).mockResolvedValueOnce(author);
+      mockGlobalPrisma.support_comments.create.mockResolvedValueOnce({ id: 900 }).mockResolvedValueOnce({ id: 901 });
+
+      await service.adminAddComment(31, { content: 'Ya lo revisamos', is_internal: false } as never, 15);
+      expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+        'pqr.response_sent',
+        expect.objectContaining({ ticket_id: 31, author_name: 'Laura Ruiz', author_user_id: 15 }),
+      );
+
+      mockEventEmitter.emit.mockClear();
+      await service.adminAddComment(31, { content: 'Nota', is_internal: true } as never, 15);
+      expect(mockEventEmitter.emit).not.toHaveBeenCalledWith('pqr.response_sent', expect.anything());
+    });
   });
 
   describe('createPublic()', () => {

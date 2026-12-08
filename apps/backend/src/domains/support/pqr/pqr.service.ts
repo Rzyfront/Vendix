@@ -50,6 +50,11 @@ export interface PqrResponseSentEvent {
   description: string;
   comment_content: string;
   author_name: string;
+  /**
+   * Person who wrote the response (QUI-1198 r7 H4): the store inbox shows the
+   * email as a direct message from them, not as an automatic notice.
+   */
+  author_user_id?: number;
   new_status?: ticket_status_enum;
   /** Structured requester contact. Email is the canonical field
    *  used by listeners to send the response notification. Falls
@@ -928,6 +933,7 @@ export class PqrService {
         description: ticket.description,
         comment_content: dto.resolution_summary || '',
         author_name: 'Equipo Vendix',
+        author_user_id: userId,
         requester_email: ticket.requester_email ?? undefined,
         requester_name:
           (ticket.requester_first_name ?? '') +
@@ -1158,6 +1164,7 @@ export class PqrService {
         description: ticket.description,
         comment_content: dto.content,
         author_name: authorName,
+        author_user_id: userId,
         new_status: ticket.status,
         requester_email: ticket.requester_email ?? undefined,
         requester_name:
