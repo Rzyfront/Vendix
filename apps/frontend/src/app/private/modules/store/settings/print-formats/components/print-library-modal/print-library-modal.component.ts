@@ -1,70 +1,94 @@
-import { Component, inject, model, computed, OnInit } from '@angular/core';
-import { CommonModule } from '@angular/common';
-import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
+import { ChangeDetectionStrategy, Component, computed, inject, model, signal } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
+import { EmptyStateComponent } from '../../../../../../../shared/components/empty-state/empty-state.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
-import { PrintFormatsFacade } from '../../services/print-formats.facade';
+import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
+import { MmToPxService } from '../../../../../../../shared/services/print/mm-to-px.service';
+import { PrintGatewayClientService } from '../../../../../../../shared/services/print/print-gateway-client.service';
 import { PrintTemplate } from '../../../../../../../core/models/print-formats.model';
+import { PrintFormatsFacade } from '../../services/print-formats.facade';
+import {
+  TemplateCardComponent,
+  type TemplateCardBadge,
+} from '../../../templates/shared/template-card.component';
+import { TemplateCardsSkeletonComponent } from '../../../templates/shared/template-cards-skeleton.component';
+import {
+  TemplateThumbnailComponent,
+  type TemplateThumbnailContent,
+} from '../../../templates/shared/template-thumbnail.component';
 
+const USE_ACTION = { id: 'use', label: 'Usar esta plantilla', icon: 'download' };
+
+/**
+ * QUI-1199 (r5 H8) · «Usar otra plantilla» of the print editor: the templates
+ * of the library for this format as cards (same pieces as the list). Picking
+ * one rewrites what the store prints, so it asks first, with the words of the
+ * list and a warning when the editor holds unsaved changes.
+ */
 @Component({
   selector: 'app-print-library-modal',
   standalone: true,
-  imports: [CommonModule, ModalComponent, IconComponent, ButtonComponent],
+  imports: [
+    ModalComponent,
+    IconComponent,
+    ButtonComponent,
+    EmptyStateComponent,
+    TemplateCardComponent,
+    TemplateCardsSkeletonComponent,
+    TemplateThumbnailComponent,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal
       [(isOpen)]="isOpen"
       size="xl"
+      title="Usar otra plantilla"
+      subtitle="Elige una plantilla de Vendix o de tu organización para este formato."
     >
-      <div slot="header" class="flex items-center gap-2">
-        <app-icon name="book-open" [size]="18" class="text-primary-500"></app-icon>
-        <span class="font-semibold text-text-primary text-base">Biblioteca de Plantillas de Impresión</span>
-      </div>
-
-      <div class="space-y-4 max-h-[70vh] overflow-y-auto p-1">
-        <p class="text-xs text-text-secondary">
-          Explora y selecciona plantillas preconfiguradas del sistema o compartidas por tu organización para aplicarlas a esta tienda.
-        </p>
-
-        @if (templates().length === 0) {
-          <div class="p-8 text-center text-text-secondary bg-surface-secondary rounded-xl">
-            <app-icon name="inbox" [size]="32" class="mx-auto mb-2 text-text-muted"></app-icon>
-            <p class="text-sm">No hay plantillas disponibles para este formato en la biblioteca.</p>
-          </div>
+      <div class="max-h-[70vh] overflow-y-auto p-1" data-testid="print-library-body">
+        @if (facade.libraryLoading()) {
+          <app-template-cards-skeleton />
+        } @else if (facade.libraryError(); as error) {
+          <app-empty-state
+            size="sm"
+            mode="error"
+            icon="alert-triangle"
+            title="No pudimos cargar las plantillas"
+            [description]="error"
+            [showActionButton]="false"
+            (retry)="reload()"
+          />
+        } @else if (!templates().length) {
+          <app-empty-state
+            size="sm"
+            icon="inbox"
+            title="No hay otras plantillas para este formato"
+            description="Cuando tu organización o Vendix agreguen plantillas para este formato, aparecerán aquí."
+            [showActionButton]="false"
+          />
         } @else {
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            @for (tpl of templates(); track tpl.id) {
-              <div class="p-4 rounded-xl border border-border bg-surface hover:border-primary-500/50 transition-all shadow-sm flex flex-col justify-between">
-                <div>
-                  <div class="flex items-center justify-between gap-2 mb-2">
-                    <span class="text-xs font-bold text-text-primary">{{ tpl.name }}</span>
-                    @if (tpl.is_system) {
-                      <span class="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 font-medium border border-blue-500/20">
-                        Sistema
-                      </span>
-                    } @else {
-                      <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 font-medium border border-emerald-500/20">
-                        Organización
-                      </span>
-                    }
-                  </div>
-
-                  <p class="text-xs text-text-secondary mb-3">{{ tpl.description || 'Plantilla optimizada para operaciones comerciales.' }}</p>
-
-                  <div class="flex items-center gap-3 text-[11px] text-text-muted mb-4 font-mono">
-                    <span>Papel: {{ tpl.definition.paper.width_mm }}mm</span>
-                    <span>Secciones: {{ tpl.definition.sections.length }}</span>
-                  </div>
-                </div>
-
-                    <app-button
-                      variant="primary"
-                      size="sm"
-                      (clicked)="applyTemplate(tpl.id)"
-                    >
-                      <app-icon slot="icon" name="download" [size]="14"></app-icon>
-                      Usar esta Plantilla
-                    </app-button>
-              </div>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            @for (template of templates(); track template.id) {
+              <app-template-card
+                [cardId]="'library-' + template.id"
+                [title]="template.name"
+                [subtitle]="originOf(template)"
+                [note]="template.description || ''"
+                [footer]="detailOf(template)"
+                [badges]="badgesOf(template)"
+                [primaryAction]="useAction"
+                (opened)="use(template)"
+                (actionClicked)="use(template)"
+              >
+                <app-template-thumbnail
+                  cardThumbnail
+                  fallbackIcon="printer"
+                  [cacheKey]="thumbnailKey(template)"
+                  [render]="thumbnailOf(template)"
+                />
+              </app-template-card>
             }
           </div>
         }
@@ -78,18 +102,69 @@ import { PrintTemplate } from '../../../../../../../core/models/print-formats.mo
 })
 export class PrintLibraryModalComponent {
   readonly isOpen = model<boolean>(false);
-  readonly facade = inject(PrintFormatsFacade);
+  protected readonly facade = inject(PrintFormatsFacade);
+  private readonly dialog = inject(DialogService);
+  private readonly printClient = inject(PrintGatewayClientService);
+  private readonly mmToPx = inject(MmToPxService);
 
-  readonly templates = computed<PrintTemplate[]>(() => {
-    return this.facade.libraryTemplates();
-  });
+  protected readonly useAction = USE_ACTION;
+  /** A second click while the first is being applied would apply twice. */
+  private readonly busy = signal(false);
 
-  async applyTemplate(templateId: number): Promise<void> {
-    await this.facade.cloneTemplate(templateId);
-    this.isOpen.set(false);
+  protected readonly templates = computed<PrintTemplate[]>(() => this.facade.libraryTemplates());
+
+  protected originOf(template: PrintTemplate): string {
+    return template.is_system ? 'Plantilla de Vendix' : 'Plantilla de la organización';
   }
 
-  close(): void {
+  protected badgesOf(template: PrintTemplate): TemplateCardBadge[] {
+    return template.is_system ? [{ label: 'Vendix', variant: 'info' }] : [];
+  }
+
+  protected detailOf(template: PrintTemplate): string {
+    const paper = template.definition.paper;
+    return `${paper.width_mm} mm · ${template.definition.sections.length} bloques`;
+  }
+
+  protected thumbnailKey(template: PrintTemplate): string {
+    return `print-library:${template.id}:${template.updated_at}`;
+  }
+
+  protected thumbnailOf(template: PrintTemplate): () => Promise<TemplateThumbnailContent> {
+    return async () => {
+      const preview = await firstValueFrom(
+        this.printClient.previewFormat(template.format_type, undefined, undefined, undefined, template.id),
+      );
+      return { html: preview.html, widthPx: this.mmToPx.mmToPx(preview.width_mm) };
+    };
+  }
+
+  protected reload(): void {
+    const formatType = this.facade.editorFormatType();
+    if (formatType) void this.facade.loadLibraryTemplates(formatType);
+  }
+
+  /** Same words as the list's «Usar esta plantilla», plus what the editor would lose. */
+  protected async use(template: PrintTemplate): Promise<void> {
+    if (this.busy() || this.facade.isSaving()) return;
+    this.busy.set(true);
+    try {
+      const formatName = this.facade.selectedFormatDetail()?.name ?? 'este formato';
+      const dirtyNote = this.facade.isDirty() ? ' Los cambios sin guardar del editor se pierden.' : '';
+      const confirmed = await this.dialog.confirm({
+        title: 'Usar esta plantilla',
+        message: `«${template.name}» pasará a ser lo que la tienda imprime en ${formatName}. Lo que tenía ese formato queda guardado en su historial y puedes restaurarlo.${dirtyNote}`,
+        confirmText: 'Usar plantilla',
+        cancelText: 'Cancelar',
+      });
+      if (!confirmed) return;
+      if (await this.facade.cloneTemplate(template.id)) this.isOpen.set(false);
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  protected close(): void {
     this.isOpen.set(false);
   }
 }

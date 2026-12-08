@@ -19,6 +19,10 @@ function fakeFacade() {
     openToken: signal(0),
     previewMode: signal<PrintPreviewMode>('dummy'),
     previewConfigError: signal<string | null>(null),
+    previewError: signal<string | null>(null),
+    isPreviewScheduled: signal(false),
+    printableHtml: signal(''),
+    refreshPreview: jasmine.createSpy('refreshPreview'),
     safePreviewHtml: signal<SafeHtml | null>(null),
     isPreviewLoading: signal(false),
     previewPrintableWidthMm: signal<number | null>(null),
@@ -188,5 +192,18 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
     (byTestId('print-preview-mode-tokenized').querySelector('button') as HTMLButtonElement).click();
     await settle();
     expect(facade.setPreviewMode).toHaveBeenCalledOnceWith('tokenized');
+  });
+
+  // QUI-1199 r5 H4: a failed preview is said on the paper, with a way to try again.
+  it('r5 H4: un fallo de la vista previa se avisa con «Reintentar» y la primera carga fallida no queda en «Generando…»', async () => {
+    facade.previewError.set('Error interno');
+    await settle();
+
+    expect(byTestId('print-preview-error').textContent).toContain('No pudimos actualizar la vista previa: Error interno');
+    expect(root().textContent).not.toContain('Generando la vista previa');
+    expect(byTestId('print-preview-empty')).not.toBeNull();
+
+    (byTestId('print-preview-retry').querySelector('button') as HTMLButtonElement).click();
+    expect(facade.refreshPreview).toHaveBeenCalledOnceWith(undefined, true);
   });
 });

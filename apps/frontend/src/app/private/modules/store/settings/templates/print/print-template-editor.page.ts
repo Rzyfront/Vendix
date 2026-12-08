@@ -466,8 +466,9 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     if (!this.canManage()) return false;
     const template = this.facade.editingTemplate();
     if (template) return template.editable;
-    // A format printed from its own module is not edited here, not even by URL (D17, r3 H17).
-    return !this.notEditableHere();
+    // A format printed from its own module is not edited here, not even by URL (D17, r3 H17);
+    // and nothing is editable until it opened (r5 H20).
+    return !!this.facade.selectedFormatDetail() && !this.notEditableHere();
   });
 
   /** D17: the format is listed but printed from its own module (the list tells it by `availability`). */
@@ -535,6 +536,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     if (this.facade.previewConfigError()) {
       return 'La vista previa no se pudo actualizar: corrige el papel o la plantilla para imprimir lo que ves.';
     }
+    // r5 H4: any other failure (server, network): the paper is not the draft.
+    if (this.facade.previewError()) {
+      return 'La vista previa no se pudo generar: usa «Reintentar» en el papel para imprimir lo que ves.';
+    }
     if (this.facade.previewMode() === 'tokenized') {
       return 'Cambia la vista previa a datos de ejemplo o a un documento real: con variables se imprimirían las etiquetas.';
     }
@@ -575,16 +580,28 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly directPrintNote = DIRECT_PRINT_NOTE;
 
   protected readonly menuActions = computed<TemplateCardAction[]>(() => {
+    // r5 H19: without a template there is nothing to restore, copy or swap.
+    if (this.error()) return [{ id: 'back', label: 'Volver a plantillas', icon: 'arrow-left' }];
     const actions: TemplateCardAction[] = [{ id: 'history', label: 'Historial', icon: 'history' }];
-    if (this.canEdit()) actions.push({ id: 'factory', label: 'Restaurar de fábrica', icon: 'factory', danger: true });
+    // r5 H27: the same words as the confirmation. A format goes back to Vendix's standard; a
+    // template of the library has no factory, so it goes back to the first version it saved.
+    if (this.canEdit()) {
+      actions.push({
+        id: 'factory',
+        label: this.isFormat() ? 'Restaurar de fábrica' : 'Volver a la primera versión',
+        icon: 'factory',
+        danger: true,
+      });
+    }
     if (this.canManage()) {
       actions.push(
         this.isFormat()
           ? { id: 'duplicate', label: 'Guardar como plantilla', icon: 'copy' }
           : { id: 'duplicate', label: 'Duplicar en la tienda', icon: 'copy' },
       );
-      if (this.isFormat()) actions.push({ id: 'library', label: 'Usar otra plantilla', icon: 'book-open' });
     }
+    // r5 H8: swapping the template rewrites the format, so it needs edit rights here.
+    if (this.canEdit() && this.isFormat()) actions.push({ id: 'library', label: 'Usar otra plantilla', icon: 'book-open' });
     return actions;
   });
 
@@ -682,10 +699,15 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   protected async open(target: EditorTarget): Promise<void> {
     this.facade.clearSelection();
+    // r5 H19: «Reintentar» cannot fix an address that points to nothing: go back to the list.
+    if (target.kind === 'invalid') {
+      this.toast.error('La dirección no corresponde a ninguna plantilla de impresión.');
+      await this.router.navigateByUrl(BACK_ROUTE, { replaceUrl: true });
+      return;
+    }
     // An unknown format reaches the backend, whose 404 the editor shows.
     if (target.kind === 'format') {
-      // The list tells which formats are not edited here (D17); fetch it if nobody did yet.
-      if (this.facade.formats().length === 0) void this.facade.loadFormats();
+      // The list tells which formats are not edited here (D17): the facade loads it with the detail (r5 H20).
       await this.facade.selectFormat(target.formatType as PrintFormatType);
     }
     else if (target.kind === 'template') await this.facade.openLibraryTemplate(target.id);
@@ -707,6 +729,9 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
         return;
       case 'pdf':
         void this.saveAsPdf();
+        return;
+      case 'back':
+        void this.router.navigateByUrl(BACK_ROUTE);
         return;
       case 'history':
         this.historyOpen.set(true);

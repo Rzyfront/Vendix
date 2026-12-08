@@ -123,6 +123,26 @@ const MM_PER_PX = 25.4 / 96;
         </div>
       }
 
+      @if (facade.previewError(); as previewError) {
+        <div
+          class="mx-3 mt-3 flex flex-wrap items-start gap-2 rounded-xl border border-error/30 bg-error/10 px-3 py-2 text-xs text-text-primary"
+          role="alert"
+          data-testid="print-preview-error"
+        >
+          <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0 text-error" />
+          <span class="min-w-0 flex-1">
+            No pudimos actualizar la vista previa: {{ previewError }}
+            @if (facade.printableHtml()) {
+              El papel muestra la última versión que sí se generó, no tus cambios.
+            }
+          </span>
+          <app-button size="sm" variant="outline" data-testid="print-preview-retry" (clicked)="retryPreview()">
+            <app-icon slot="icon" name="refresh-cw" [size]="14" />
+            Reintentar
+          </app-button>
+        </div>
+      }
+
       <div
         class="relative max-h-[calc(100vh-14rem)] min-h-[420px] overflow-auto bg-surface-secondary p-4 md:p-6"
         data-testid="print-preview-viewport"
@@ -169,6 +189,14 @@ const MM_PER_PX = 25.4 / 96;
                 data-testid="print-preview-iframe"
                 (load)="onIframeLoad($event)"
               ></iframe>
+            } @else if (!facade.isPreviewLoading() && !facade.isPreviewScheduled() && (facade.previewError() || facade.previewConfigError())) {
+              <div
+                class="flex min-h-[240px] flex-col items-center justify-center gap-2 p-6 text-center"
+                data-testid="print-preview-empty"
+              >
+                <app-icon name="file-search" [size]="24" class="text-text-secondary" />
+                <span class="text-xs text-text-secondary">Todavía no hay una vista previa que mostrar.</span>
+              </div>
             } @else {
               <div class="flex min-h-[240px] flex-col items-center justify-center gap-2 p-6 text-center" role="status">
                 <span class="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent"></span>
@@ -386,6 +414,10 @@ export class PrintPaperPreviewComponent {
 
   protected setMode(mode: PrintPreviewMode): void {
     if (mode !== this.mode()) this.facade.setPreviewMode(mode);
+  }
+
+  protected retryPreview(): void {
+    void this.facade.refreshPreview(undefined, true);
   }
 
   protected setZoom(level: number): void {

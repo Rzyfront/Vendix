@@ -280,4 +280,48 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     expect(facade.baselineDefinition()?.sections[0].title).toBe('Editado');
   });
 
+
+  // QUI-1199 r5 H4: any failure of the current preview is kept, not swallowed.
+  it('r5 H4: un 500 en la vista previa queda en previewError y se limpia al volver a generar', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    client.previewFormat.and.returnValue(
+      throwError(() => new HttpErrorResponse({ status: 500, error: { message: 'Error interno' } })),
+    );
+    await facade.selectFormat('pos_sale_ticket');
+    expect(facade.previewError()).toBeTruthy();
+    expect(facade.previewHtml()).toBe('');
+    expect(facade.isPreviewLoading()).toBeFalse();
+
+    client.previewFormat.and.returnValue(
+      of({ html: '<p>ok</p>', width_mm: 80, is_roll: true, definition: detail().definition }),
+    );
+    await facade.refreshPreview(undefined, true);
+    expect(facade.previewError()).toBeNull();
+    expect(facade.previewHtml()).toBe('<p>ok</p>');
+  });
+
+  // QUI-1199 r5 H8: a late answer of «Usar otra plantilla» must not step on what is open now.
+  it('r5 H8: la respuesta tardía de cloneTemplate se ignora si el editor abrió otra cosa', async () => {
+    const late = new Subject<StorePrintFormatDetail>();
+    client.cloneLibraryTemplate.and.returnValue(late);
+    client.getFormatDetail.and.returnValue(of(detail()));
+    const applying = facade.cloneTemplate(42);
+    await facade.selectFormat('pos_sale_ticket');
+    late.next({ ...detail(), name: 'Otra' });
+    late.complete();
+
+    expect(await applying).toBeFalse();
+    expect(facade.selectedFormatDetail()?.name).toBe('Ticket POS');
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  // QUI-1199 r5 H20: the editor opens knowing which formats are not editable here.
+  it('r5 H20: si la lista de formatos falla el formato no se abre', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    client.listFormats.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    await facade.selectFormat('pos_sale_ticket');
+
+    expect(facade.editorError()).toBeTruthy();
+    expect(facade.draftDefinition()).toBeNull();
+  });
 });

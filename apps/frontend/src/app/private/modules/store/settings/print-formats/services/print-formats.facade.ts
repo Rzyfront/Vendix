@@ -83,6 +83,13 @@ export class PrintFormatsFacade {
   /** Mensaje del último preview rechazado por configuración de papel inválida; null si el último fue bueno. */
   readonly previewConfigError = signal<string | null>(null);
   /**
+   * QUI-1199 (r5 H4): why the last preview of the current draft failed for any
+   * other reason (500, network, other 4xx); null while it is fine. The paper
+   * shows it with «Reintentar» and the print actions stay off, since the paper
+   * would no longer be what the editor holds.
+   */
+  readonly previewError = signal<string | null>(null);
+  /**
    * Name of the template the real document is reprinted with, when its profile
    * froze one and the preview shows it (D105, r2 H6); null otherwise.
    */
@@ -95,6 +102,9 @@ export class PrintFormatsFacade {
   readonly previewMode = signal<PrintPreviewMode>('dummy');
   readonly selectedRegionId = signal<string | null>(null);
   readonly libraryTemplates = signal<PrintTemplate[]>([]);
+  /** r5 H8: the library modal shows its own loading and error, apart from the editor's. */
+  readonly libraryLoading = signal<boolean>(false);
+  readonly libraryError = signal<string | null>(null);
   readonly zoomLevel = signal<number>(100);
   /** [print-editor-dsk P3.3] — Most-recent sample documents for the active format. */
   readonly recentDocuments = signal<PrintRecentDocument[]>([]);
@@ -178,7 +188,17 @@ export class PrintFormatsFacade {
     this.editorError.set(null);
     this.editingTemplate.set(null);
     try {
-      const detail = await firstValueFrom(this.client.getFormatDetail(formatType));
+      // r5 H20: whether the format is edited here (`availability`) comes with the
+      // list; the editor opens only once it is known, so it is never editable
+      // by mistake while the list loads (or for good when the list fails).
+      const [detail] = await Promise.all([
+        firstValueFrom(this.client.getFormatDetail(formatType)),
+        this.formats().length === 0
+          ? firstValueFrom(this.client.listFormats()).then((list) => {
+              if (generation === this.openGeneration) this.formats.set(list);
+            })
+          : Promise.resolve(),
+      ]);
       if (generation !== this.openGeneration) return;
       this.selectedFormatDetail.set(detail);
       this.startDraft(detail.format_type, detail.definition);
@@ -250,6 +270,7 @@ export class PrintFormatsFacade {
     this.previewHtml.set('');
     this.previewPrintableWidthMm.set(null);
     this.previewConfigError.set(null);
+    this.previewError.set(null);
     this.previewProfileTemplate.set(null);
     this.previewDocumentId.set(null);
     this.recentDocuments.set([]);
@@ -337,13 +358,15 @@ export class PrintFormatsFacade {
       this.previewIsRoll.set(preview.is_roll);
       this.previewPrintableWidthMm.set(preview.printable_width_mm ?? null);
       this.previewConfigError.set(null);
+      this.previewError.set(null);
       this.previewProfileTemplate.set(
         preview.template_source === 'document_profile' ? { name: preview.template_name ?? null } : null,
       );
     } catch (err: unknown) {
       // Papel inválido (422 PRINT_CONFIG_VALIDATION_001) o sintaxis de la
       // plantilla (422 PRINT_TOKEN_SYNTAX_001): mensaje en línea y se conserva
-      // el último preview bueno. Otros errores: silencio (debounce).
+      // el último preview bueno. Cualquier otro error se guarda en `previewError`
+      // (r5 H4): el papel lo dice y no se imprime lo que ya no es el borrador.
       if (generation === this.previewGeneration) {
         const parsed = parseApiError(err);
         // QUI-1199 (E-P4): un `{{` sin cerrar en la plantilla personalizada
@@ -354,6 +377,10 @@ export class PrintFormatsFacade {
           parsed.errorCode === 'PRINT_TOKEN_SYNTAX_001'
         ) {
           this.previewConfigError.set(parsed.userMessage);
+          this.previewError.set(null);
+        } else {
+          this.previewConfigError.set(null);
+          this.previewError.set(parsed.userMessage);
         }
       }
     } finally {
@@ -553,28 +580,41 @@ export class PrintFormatsFacade {
 
   // Library
   async loadLibraryTemplates(formatType?: PrintFormatType): Promise<void> {
-    this.isLoading.set(true);
+    // The list of another format must not show while this one loads.
+    this.libraryTemplates.set([]);
+    this.libraryError.set(null);
+    this.libraryLoading.set(true);
     try {
       const templates = await firstValueFrom(this.client.listLibraryTemplates(formatType));
       this.libraryTemplates.set(templates);
     } catch (err: unknown) {
-      this.toast.error(parseApiError(err).userMessage);
+      this.libraryError.set(parseApiError(err).userMessage);
     } finally {
-      this.isLoading.set(false);
+      this.libraryLoading.set(false);
     }
   }
 
-  async cloneTemplate(templateId: number): Promise<void> {
+  /**
+   * Applies a library template to the store's format and opens it as the draft.
+   * Returns `true` only when it was applied and is what the editor shows now: a
+   * later open (the person went elsewhere meanwhile) wins over this late answer.
+   */
+  async cloneTemplate(templateId: number): Promise<boolean> {
+    const generation = ++this.openGeneration;
     this.isSaving.set(true);
     try {
       const updated = await firstValueFrom(this.client.cloneLibraryTemplate(templateId));
+      if (generation !== this.openGeneration) return false;
       this.selectedFormatDetail.set(updated);
       this.startDraft(updated.format_type, updated.definition);
       this.toast.success('Plantilla aplicada correctamente a la tienda.');
       await this.loadFormats();
+      if (generation !== this.openGeneration) return true;
       await this.refreshPreview(undefined, true);
+      return true;
     } catch (err: unknown) {
       this.toast.error(parseApiError(err).userMessage);
+      return false;
     } finally {
       this.isSaving.set(false);
     }

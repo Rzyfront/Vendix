@@ -529,7 +529,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
 
     expect(sections.readOnly()).toBeTrue();
     sections.moveSectionTo(1, 0);
-    sections.toggleSection('sec_header', { target: { checked: false } } as unknown as Event);
+    sections.toggleSection('sec_header', false);
     page()['onDefinitionChanged']({ ...definition(), styles: { font_size_base_pt: 11 } });
     await settle();
 
@@ -873,6 +873,82 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       const blockers = root().querySelector('[data-testid="print-editor-blockers"]');
       expect(blockers?.getAttribute('role')).toBe('status');
       expect(blockers?.getAttribute('aria-live')).toBe('polite');
+    });
+  });
+
+  describe('QUI-1199 r5', () => {
+    const serverError = () => throwError(() => new HttpErrorResponse({ status: 500, error: { message: 'Error interno' } }));
+
+    it('H4: si la vista previa falla con un 500 el papel lo dice con «Reintentar» y no se imprime lo anterior', async () => {
+      await setup({ formatType: 'quotation' });
+      client.previewFormat.and.callFake(() => serverError());
+      facade().updateDraftDefinition((draft) => ({ ...draft, styles: { ...draft.styles, font_size_base_pt: 12 } }));
+      await afterDebounce();
+
+      expect(root().querySelector('[data-testid="print-preview-error"]')).not.toBeNull();
+      for (const label of ['Prueba de impresión', 'Guardar como PDF']) {
+        expect(isDisabled(label)).withContext(label).toBeTrue();
+      }
+      page()['onAction']('print-test');
+      await settle();
+      expect(printer.printGatewayHtml).not.toHaveBeenCalled();
+
+      client.previewFormat.and.returnValue(of(PREVIEW) as never);
+      (root().querySelector('[data-testid="print-preview-retry"] button') as HTMLButtonElement).click();
+      await settle();
+      expect(root().querySelector('[data-testid="print-preview-error"]')).toBeNull();
+      expect(isDisabled('Prueba de impresión')).toBeFalse();
+    });
+
+    it('H4: si falla la primera carga no queda «Generando…» para siempre', async () => {
+      await setup({ formatType: 'quotation' }, () => client.previewFormat.and.callFake(() => serverError()));
+
+      expect(text()).not.toContain('Generando la vista previa');
+      expect(root().querySelector('[data-testid="print-preview-error"]')).not.toBeNull();
+    });
+
+    it('H19: sin plantilla «Más» solo ofrece volver a plantillas', async () => {
+      await setup({ formatType: 'quotation' });
+      client.getFormatDetail.and.returnValue(throwError(() => new HttpErrorResponse({ status: 404, error: { message: 'No existe' } })));
+      params.next(convertToParamMap({ formatType: 'no_existe' }));
+      await settle();
+
+      expect(page()['menuActions']().map((action) => action.id)).toEqual(['back']);
+      page()['onAction']('back');
+      expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/print');
+    });
+
+    it('H19: una dirección inválida vuelve a la lista en vez de ofrecer «Reintentar»', async () => {
+      await setup({ formatType: 'quotation' });
+      params.next(convertToParamMap({ id: 'abc' }));
+      await settle();
+
+      expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/print', { replaceUrl: true });
+      expect(toast.error).toHaveBeenCalled();
+    });
+
+    it('H20: si la lista falla el editor no se abre editable: muestra el error', async () => {
+      await setup({ formatType: 'quotation' }, () => client.listFormats.and.callFake(() => serverError()));
+
+      expect(text()).toContain('No pudimos abrir la plantilla');
+      expect(page()['canEdit']()).toBeFalse();
+    });
+
+    it('H8: «Usar otra plantilla» solo se ofrece a quien puede editar el formato', async () => {
+      await setup({ formatType: 'quotation' });
+      expect(page()['menuActions']().map((action) => action.id)).toContain('library');
+    });
+
+    it('H8: sin permiso de edición «Usar otra plantilla» no aparece', async () => {
+      permissions = ['store:templates:read'];
+      await setup({ formatType: 'quotation' });
+      expect(page()['menuActions']().map((action) => action.id)).not.toContain('library');
+    });
+
+    it('H27: en una plantilla de la biblioteca el menú dice lo mismo que la confirmación', async () => {
+      await setup({ id: '7' });
+      const factory = page()['menuActions']().find((action) => action.id === 'factory');
+      expect(factory?.label).toBe('Volver a la primera versión');
     });
   });
 });
