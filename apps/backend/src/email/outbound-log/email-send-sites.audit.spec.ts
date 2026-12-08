@@ -153,6 +153,22 @@ const TEMPLATE_DISPATCH_INTERNAL = [
   'domains/store/workflows/workflows.module.ts',
 ];
 
+/**
+ * r3 H5: indirect callers of a recorded send with a fixed origin. The invoice
+ * is recorded inside `InvoiceDeliveryService.deliver`, so the caller decides
+ * the origin the inbox shows: `automatic` (Notificación) passes no option,
+ * `staff` (Mensaje directo) passes `sent_by_staff`, `flow` (Flujo with its
+ * name) passes `outbound_origin`. A new caller fails until it is classified.
+ */
+type InvoiceOrigin = 'automatic' | 'staff' | 'flow';
+const INVOICE_DELIVERY_CALLERS: Array<Site & { origin: InvoiceOrigin }> = [
+  { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleInvoicePdfGenerated', origin: 'automatic' },
+  { file: 'domains/store/invoicing/delivery/invoice-delivery.controller.ts', member: 'deliver', origin: 'staff' },
+  // API v1: an integration of the store sends it, not a person nor a flow.
+  { file: 'domains/api-v1/api-v1-invoices.controller.ts', member: 'email', origin: 'automatic' },
+  { file: 'domains/store/workflows/engine/actions/operations.actions.ts', member: 'sendInvoiceEmail', origin: 'flow' },
+];
+
 /** Only these files may talk to an email SDK directly (grep 2 of S3). */
 const DIRECT_PROVIDER_CLIENTS = [
   'email/email.service.ts',
@@ -286,15 +302,20 @@ function memberSource(file: string, member: string): string {
 
 /** Calls of a `TemplateDispatchService` field (`this.<field>?.dispatch…(`). */
 function findTemplateDispatchCalls(): FoundCall[] {
+  return findFieldCalls('TemplateDispatchService', 'dispatch|dispatchAssigned|dispatchAutomaticEmail', TEMPLATE_DISPATCH_INTERNAL);
+}
+
+/** Calls `this.<field>?.<method>(` of every field typed `typeName`. */
+function findFieldCalls(typeName: string, methods: string, internal: string[]): FoundCall[] {
   const calls: FoundCall[] = [];
   for (const path of walk(SRC)) {
     const file = relative(SRC, path).split(sep).join('/');
     const source = readFileSync(path, 'utf8');
-    if (!source.includes('TemplateDispatchService') || TEMPLATE_DISPATCH_INTERNAL.includes(file)) continue;
-    const fields = [...source.matchAll(/(\w+)\??:\s*TemplateDispatchService\b/g)].map((m) => m[1]);
+    if (!source.includes(typeName) || internal.includes(file)) continue;
+    const fields = [...source.matchAll(new RegExp(`(\\w+)\\??:\\s*${typeName}\\b`, 'g'))].map((m) => m[1]);
     const lines = source.split('\n');
     for (const field of fields) {
-      const pattern = new RegExp(`this\\.${field}\\??\\.(dispatch|dispatchAssigned|dispatchAutomaticEmail)\\(`, 'g');
+      const pattern = new RegExp(`this\\.${field}\\??\\.(${methods})\\(`, 'g');
       for (const match of source.matchAll(pattern)) {
         const start = match.index ?? 0;
         const open = start + match[0].length - 1;
@@ -415,10 +436,39 @@ describe('Email send sites audit (QUI-1198)', () => {
     });
   });
 
+  describe('InvoiceDeliveryService callers (r3 H5)', () => {
+    const delivers = findFieldCalls('InvoiceDeliveryService', 'deliver', [
+      'domains/store/invoicing/delivery/invoice-delivery.service.ts',
+    ]);
+
+    it('every caller is classified with the origin it gives the inbox', () => {
+      const unclassified = delivers
+        .filter((call) => !INVOICE_DELIVERY_CALLERS.some((site) => same(call, site)))
+        .map((call) => `${call.file}:${call.line} (${call.member})`);
+      expect(unclassified).toEqual([]);
+      const stale = INVOICE_DELIVERY_CALLERS.filter((site) => !delivers.some((call) => same(call, site))).map(
+        (site) => `${site.file} ${site.member}`,
+      );
+      expect(stale).toEqual([]);
+    });
+
+    it('each call passes exactly the option of its origin', () => {
+      const wrong = delivers.flatMap((call) => {
+        const site = INVOICE_DELIVERY_CALLERS.find((s) => same(call, s))!;
+        const staff = /sent_by_staff:\s*true/.test(call.text);
+        const flow = /outbound_origin/.test(call.text);
+        const ok =
+          site.origin === 'staff' ? staff && !flow : site.origin === 'flow' ? flow && !staff : !staff && !flow;
+        return ok ? [] : [`${call.file}:${call.line} (${site.origin})`];
+      });
+      expect(wrong).toEqual([]);
+    });
+  });
+
   it('no other file talks to an email SDK directly (every email goes through EmailService)', () => {
     const direct = walk(SRC)
       .filter((path) =>
-        /nodemailer|SESClient|SendEmailCommand|SendRawEmailCommand|@sendgrid|new Resend/.test(
+        /nodemailer|SESClient|SESv2Client|@aws-sdk\/client-ses|SendEmailCommand|SendRawEmail|@sendgrid|new Resend/.test(
           readFileSync(path, 'utf8'),
         ),
       )
