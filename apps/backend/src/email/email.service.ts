@@ -19,6 +19,7 @@ import {
   OutboundEmailRecorderService,
   OutboundEmailSnapshot,
   outboundProviderColumn,
+  snapshotAttachments,
 } from './outbound-log/outbound-email-recorder.service';
 import { OutboundEmailReplyToService } from './outbound-log/outbound-email-reply-to.service';
 import { ResendProvider } from './providers/resend.provider';
@@ -483,12 +484,11 @@ export class EmailService implements OnModuleInit {
         subject: email.subject,
         html: email.html,
         text: email.text,
-        attachments: (email.attachments ?? []).map((a) => ({
-          filename: a.filename,
-          contentType: a.contentType,
-          cid: a.cid,
-          content: a.content,
-        })),
+        // r2 H8: bytes only when they will be stored (never while queued otherwise).
+        attachments: snapshotAttachments(
+          email.attachments ?? [],
+          context.protected_content === true,
+        ),
       };
     } catch (error) {
       this.logger.error(`Outbound email snapshot failed: ${describeError(error)}`);

@@ -24,6 +24,11 @@ const gzipAsync = promisify(gzip);
 /** The recorder gives up after this; nobody awaits it, so nothing blocks. */
 export const CAPTURE_TIMEOUT_MS = 10_000;
 /**
+ * A timed-out capture keeps its slot until its query ends (r2 H4), but never
+ * past this: a query that never settles cannot take a slot forever.
+ */
+export const CAPTURE_SLOT_HARD_LIMIT_MS = 60_000;
+/**
  * Captures that touch the database and S3 at once. Each one runs a few
  * queries and an upload, so a campaign or an invoice batch never takes more
  * than this share of the connection pool the sends and the API also use.
@@ -63,7 +68,34 @@ export interface OutboundEmailAttachmentSnapshot {
   filename: string;
   contentType: string;
   cid?: string;
-  content: Buffer;
+  /**
+   * Only kept when the attachments will be stored (r2 H8): a queued capture
+   * never holds the bytes of a send that only keeps metadata.
+   */
+  content?: Buffer;
+  /** Size of the original attachment, kept even when `content` is dropped. */
+  size?: number;
+}
+
+/**
+ * Attachment copies of a snapshot (r2 H8). Above
+ * {@link MAX_STORED_ATTACHMENTS_BYTES} in total, or for protected content,
+ * only the metadata is stored, so the bytes are not kept while the capture
+ * waits for its slot.
+ */
+export function snapshotAttachments(
+  attachments: Array<{ filename: string; contentType: string; cid?: string; content: Buffer }>,
+  isProtected: boolean,
+): OutboundEmailAttachmentSnapshot[] {
+  const total = attachments.reduce((sum, a) => sum + byteLength(a.content), 0);
+  const keepContent = !isProtected && total <= MAX_STORED_ATTACHMENTS_BYTES;
+  return attachments.map((a) => ({
+    filename: a.filename,
+    contentType: a.contentType,
+    cid: a.cid,
+    size: byteLength(a.content),
+    ...(keepContent ? { content: a.content } : {}),
+  }));
 }
 
 /** Maps the configured email provider to the `crm_messages.provider` column. */
@@ -137,27 +169,51 @@ export class OutboundEmailRecorderService {
     else this.inFlight -= 1;
   }
 
-  /** The time limit starts once the capture has its slot. */
+  /**
+   * The time limit starts once the capture has its slot. Past it the capture
+   * is logged as failed and stops at its next step (`assertInTime`), but the
+   * slot is only released once its in-flight query really ended (r2 H4): a
+   * slow database never has more than {@link MAX_CAPTURES_IN_FLIGHT} captures
+   * on it (up to {@link CAPTURE_SLOT_HARD_LIMIT_MS}). Nobody awaits
+   * `capture`, so this wait never reaches a send.
+   */
   private async captureWithTimeout(
     snapshot: OutboundEmailSnapshot,
     result: EmailResult,
   ): Promise<void> {
     const { context } = snapshot;
     let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
+    const work = this.record(snapshot, result ?? { success: false }, deadline);
     try {
-      const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('outbound email capture timed out')),
-          CAPTURE_TIMEOUT_MS,
-        );
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error('outbound email capture timed out'));
+        }, CAPTURE_TIMEOUT_MS);
         timer.unref?.();
       });
-      await Promise.race([this.record(snapshot, result ?? { success: false }, deadline), timeout]);
+      await Promise.race([work, timeout]);
     } catch (error) {
       this.logFailure('capture', context, snapshot.to, error);
     } finally {
       if (timer) clearTimeout(timer);
+    }
+    if (timedOut) {
+      let hardTimer: NodeJS.Timeout | undefined;
+      const hardLimit = new Promise<void>((resolve) => {
+        hardTimer = setTimeout(() => {
+          this.logFailure('capture slot', context, snapshot.to, new Error('query still running; slot released'));
+          resolve();
+        }, CAPTURE_SLOT_HARD_LIMIT_MS - CAPTURE_TIMEOUT_MS);
+        hardTimer.unref?.();
+      });
+      await Promise.race([
+        work.catch((error) => this.logFailure('late capture', context, snapshot.to, error)),
+        hardLimit,
+      ]);
+      if (hardTimer) clearTimeout(hardTimer);
     }
   }
 
@@ -404,8 +460,11 @@ export class OutboundEmailRecorderService {
     }
 
     const attachments = snapshot.attachments ?? [];
-    const totalBytes = attachments.reduce((sum, a) => sum + byteLength(a.content), 0);
-    const storeAttachments = !isProtected && totalBytes <= MAX_STORED_ATTACHMENTS_BYTES;
+    const totalBytes = attachments.reduce((sum, a) => sum + attachmentSize(a), 0);
+    const storeAttachments =
+      !isProtected &&
+      totalBytes <= MAX_STORED_ATTACHMENTS_BYTES &&
+      attachments.every((a) => Buffer.isBuffer(a.content));
     const rows: Array<{
       store_id: number;
       message_id: number;
@@ -421,7 +480,7 @@ export class OutboundEmailRecorderService {
         try {
           if (!this.s3) throw new Error('S3 storage not available');
           key = await this.s3.uploadFile(
-            attachment.content,
+            attachment.content as Buffer,
             `${base}/att-${index + 1}-${safeFilename(attachment.filename)}`,
             attachment.contentType || 'application/octet-stream',
           );
@@ -435,7 +494,7 @@ export class OutboundEmailRecorderService {
         message_id: messageId,
         filename: truncate(attachment.filename, 255) || `adjunto-${index + 1}`,
         content_type: truncate(attachment.contentType, 120) || 'application/octet-stream',
-        size_bytes: byteLength(attachment.content),
+        size_bytes: attachmentSize(attachment),
         content_id: truncate(attachment.cid, 160),
         s3_key: key,
       });
@@ -500,6 +559,10 @@ function truncate(value: string | null | undefined, max: number): string | null 
 
 function byteLength(content: Buffer | undefined): number {
   return Buffer.isBuffer(content) ? content.length : 0;
+}
+
+function attachmentSize(attachment: OutboundEmailAttachmentSnapshot): number {
+  return attachment.size ?? byteLength(attachment.content);
 }
 
 /** Plain-text summary from the text part, or from the HTML without markup. */

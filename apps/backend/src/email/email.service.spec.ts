@@ -11,6 +11,7 @@ import type {
 import { OutboundEmailContext } from './outbound-log/outbound-email-context';
 import { OutboundEmailReplyToService } from './outbound-log/outbound-email-reply-to.service';
 import {
+  MAX_STORED_ATTACHMENTS_BYTES,
   OutboundEmailRecorderService,
   OutboundEmailSnapshot,
   outboundProviderColumn,
@@ -201,9 +202,21 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       text: 'F',
     });
     expect(snapshot.attachments).toEqual([
-      { filename: 'f.zip', contentType: 'application/zip', cid: undefined, content: attachments[0].content },
+      { filename: 'f.zip', contentType: 'application/zip', cid: undefined, size: 3, content: attachments[0].content },
     ]);
     expect(result).toEqual(SENT);
+  });
+
+  it('a snapshot above the stored-attachments limit keeps only metadata, the provider still gets the bytes (r2 H8)', async () => {
+    const capture = jest.fn().mockResolvedValue(undefined);
+    const { service, provider } = build({ capture });
+    const big = [{ filename: 'big.pdf', content: Buffer.alloc(MAX_STORED_ATTACHMENTS_BYTES + 1), contentType: 'application/pdf' }];
+    await service.sendEmailWithAttachments('c@x.co', 'Factura', '<p>F</p>', big, 'F', from, { outbound_log: ctx });
+    const [snapshot] = capture.mock.calls[0] as [OutboundEmailSnapshot];
+    expect(snapshot.attachments).toEqual([
+      { filename: 'big.pdf', contentType: 'application/pdf', cid: undefined, size: MAX_STORED_ATTACHMENTS_BYTES + 1 },
+    ]);
+    expect(provider.sendEmailWithAttachments.mock.calls[0][3]).toBe(big);
   });
 
   it('records a failed send too (provider throws), returning the same failure as before', async () => {

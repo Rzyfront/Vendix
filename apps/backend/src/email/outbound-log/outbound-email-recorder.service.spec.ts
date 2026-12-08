@@ -2,6 +2,7 @@ import { gunzipSync } from 'zlib';
 import { Prisma } from '@prisma/client';
 import { Logger } from '@nestjs/common';
 import {
+  CAPTURE_SLOT_HARD_LIMIT_MS,
   MAX_CAPTURES_IN_FLIGHT,
   MAX_CAPTURES_QUEUED,
   MAX_STORED_ATTACHMENTS_BYTES,
@@ -405,19 +406,71 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     });
   });
 
-  it('gives up after the timeout without rejecting', async () => {
+  it('gives up after the timeout without rejecting; a query that never settles frees its slot at the hard limit', async () => {
     jest.useFakeTimers();
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     try {
       const prisma = prismaMock();
       prisma.users.findFirst.mockReturnValue(new Promise(() => undefined));
       const { recorder } = build(prisma);
-      const pending = recorder.capture(snapshot(), SENT);
+      let settled = false;
+      const pending = recorder.capture(snapshot(), SENT).then(() => (settled = true));
       // The limit starts once the capture holds its slot (next microtask).
       await jest.advanceTimersByTimeAsync(10_001);
-      await expect(pending).resolves.toBeUndefined();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('timed out'));
+      expect(settled).toBe(false); // still holds its slot (r2 H4)
+      await jest.advanceTimersByTimeAsync(CAPTURE_SLOT_HARD_LIMIT_MS - 10_000);
+      await expect(pending).resolves.toBe(true);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('slot released'));
     } finally {
+      error.mockRestore();
       jest.useRealTimers();
     }
+  });
+
+  it('a timed-out capture keeps its slot until its query ends: never a ninth one on the database (r2 H4)', async () => {
+    jest.useFakeTimers();
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      const prisma = prismaMock();
+      const releases: Array<() => void> = [];
+      prisma.users.findFirst.mockImplementation(
+        () => new Promise((resolve) => releases.push(() => resolve(null))),
+      );
+      const { recorder } = build(prisma);
+      const hung = Array.from({ length: MAX_CAPTURES_IN_FLIGHT }, () => recorder.capture(snapshot(), SENT));
+      const ninth = recorder.capture(snapshot(), SENT);
+      await jest.advanceTimersByTimeAsync(10_001);
+      // The eight hung captures timed out (logged), but their queries still run.
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('timed out'));
+      expect(prisma.users.findFirst).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT);
+      // One query ends: its slot goes to the ninth capture.
+      releases.shift()!();
+      await jest.advanceTimersByTimeAsync(0);
+      await hung[0];
+      expect(prisma.users.findFirst).toHaveBeenCalledTimes(MAX_CAPTURES_IN_FLIGHT + 1);
+      // A late capture stops before writing anything.
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+      prisma.users.findFirst.mockResolvedValue(null);
+      releases.splice(0).forEach((release) => release());
+      await jest.advanceTimersByTimeAsync(0);
+      await expect(Promise.all([...hung, ninth])).resolves.toHaveLength(MAX_CAPTURES_IN_FLIGHT + 1);
+    } finally {
+      error.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('attachment metadata without bytes (snapshot above the limit) is stored with its size, nothing uploaded (r2 H8)', async () => {
+    const { recorder, prisma, s3 } = build();
+    await recorder.capture(
+      snapshot({ attachments: [{ filename: 'big.pdf', contentType: 'application/pdf', size: MAX_STORED_ATTACHMENTS_BYTES + 1 }] }),
+      SENT,
+    );
+    expect(s3.uploadFile).toHaveBeenCalledTimes(1); // only the HTML
+    expect(prisma.crm_message_attachments.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ filename: 'big.pdf', size_bytes: MAX_STORED_ATTACHMENTS_BYTES + 1, s3_key: null }),
+    ]);
   });
 
   it('helpers: provider column and summary', () => {
