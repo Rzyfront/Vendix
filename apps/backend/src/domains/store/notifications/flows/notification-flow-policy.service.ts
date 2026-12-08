@@ -427,9 +427,16 @@ export class NotificationFlowPolicyService {
       snapshot = await this.load(store_id);
     } catch (error) {
       const last = this.lastGood.get(store_id);
-      this.logger.warn(
-        `Notification flows of store ${store_id} unreadable; ${last ? 'last read configuration' : 'catalog defaults'} apply: ${(error as Error)?.message}`,
-      );
+      const reason = (error as Error)?.message;
+      if (last) {
+        this.logger.warn(`Notification flows of store ${store_id} unreadable; last read configuration applies: ${reason}`);
+      } else {
+        // Never read by this process: the catalog defaults may send a flow
+        // the store switched off until the database answers again.
+        this.logger.error(
+          `Notification flows of store ${store_id} unreadable and never read by this process; catalog defaults apply (flows the store switched off may go out): ${reason}`,
+        );
+      }
       return last ?? EMPTY_SNAPSHOT;
     }
     this.remember(store_id, snapshot);

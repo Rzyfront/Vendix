@@ -90,10 +90,13 @@ export class NotificationsService {
     try {
       const flow = options.flow ?? (await this.flow_policy.resolveEmission(store_id, String(type), data));
       // The tables floor plan reads these from the store stream: they are
-      // operational state, so they reach it whatever the flow says.
-      if (FLOOR_PLAN_SIGNAL_TYPES.has(String(type)) && !(flow.in_app && !flow.recipients)) {
-        this.pushFloorSignal(store_id, String(type), title, body, data);
-      }
+      // operational state, so they reach it whatever the flow says. Exactly
+      // once: the store bell event already carries it, so the bare signal
+      // only goes when no store bell event is pushed.
+      const floor_signal = FLOOR_PLAN_SIGNAL_TYPES.has(String(type));
+      const pushFloorSignalInstead = () => {
+        if (floor_signal) this.pushFloorSignal(store_id, String(type), title, body, data);
+      };
       // A type with a per-person e-mail switch (CRM tasks, routes) only mails
       // the person it targets, through the dispatcher: a store-wide emission
       // never mails the whole staff with it, as before the flows.
@@ -104,7 +107,10 @@ export class NotificationsService {
       const bell =
         flow.in_app &&
         !(flow.flow_key !== null && getNotificationFlow(flow.flow_key)?.delivery === 'email_only');
-      if (!bell && !broadcast_email) return null;
+      if (!bell && !broadcast_email) {
+        pushFloorSignalInstead();
+        return null;
+      }
       if (flow.recipients) {
         const chosen = await this.sendToChosenRecipients(
           store_id,
@@ -116,7 +122,10 @@ export class NotificationsService {
           options.dedupe_key,
           flow,
         );
-        if (chosen.delivered) return chosen.notification;
+        if (chosen.delivered) {
+          pushFloorSignalInstead();
+          return chosen.notification;
+        }
         // Nobody holds the chosen roles any more (or the people left the
         // store): the notice goes to the whole store instead of being lost
         // (QUI-1196).
@@ -137,6 +146,7 @@ export class NotificationsService {
           dedupe_key: options.dedupe_key,
         });
       }
+      if (!bell) pushFloorSignalInstead();
       const notification = bell
         ? await this.broadcastToBell(store_id, type, title, body, data, flow.sound_id)
         : null;
@@ -269,17 +279,26 @@ export class NotificationsService {
     body: string,
     data?: any,
   ) {
+    // Read once: the store-wide fallback reuses it.
+    let flow: EffectiveNotificationFlow | undefined;
     try {
+      flow = await this.flow_policy.resolveEmission(store_id, String(type), data);
+      // Switched off by the store: nobody gets it, there is nothing to fall back to.
+      if (!flow.enabled) return null;
       const admins = await this.recipients.adminUserIds(store_id);
-      const sent = await this.notifyPeople(store_id, admins, type, title, body, data);
+      const sent = await this.notifyPeople(store_id, admins, type, title, body, data, undefined, flow);
       if (sent.delivered) return sent.notification;
-      this.logger.warn(`[${String(type)}] store ${store_id}: no active administrator; sent to the whole store.`);
+      this.logger.warn(
+        admins.length
+          ? `[${String(type)}] store ${store_id}: no administrator could receive it; sent to the whole store.`
+          : `[${String(type)}] store ${store_id}: no active administrator; sent to the whole store.`,
+      );
     } catch (error) {
       this.logger.error(
         `[${String(type)}] store ${store_id}: administrators unresolved (${(error as Error)?.message}); sent to the whole store.`,
       );
     }
-    return this.createAndBroadcast(store_id, type, title, body, data);
+    return this.createAndBroadcast(store_id, type, title, body, data, flow ? { flow } : {});
   }
 
   /**

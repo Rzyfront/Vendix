@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 // El despachador se inyecta como doble; no hace falta cargar su cadena de
 // canales (push, correo SES) para probar este servicio.
 jest.mock('./notification-dispatcher.service', () => ({ NotificationDispatcher: class {} }));
@@ -709,8 +710,11 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
 
   // «Requiere atención» goes to the administrators.
   describe('createForStoreAdmins', () => {
+    // The notice is new: it starts off (D134); these stores switched it on.
+    const ON = [{ flow_key: 'notification_flow_attention', enabled: true }];
+
     it('va a los administradores activos por el despachador', async () => {
-      const { service, create, notify, adminUserIds } = buildService();
+      const { service, create, notify, adminUserIds } = buildService({ rows: ON });
       adminUserIds.mockResolvedValue([4, 5]);
       await service.createForStoreAdmins(STORE_ID, 'notification_flow_attention', 'T', 'B', { reason: 'x' });
       expect(adminUserIds).toHaveBeenCalledWith(STORE_ID);
@@ -721,16 +725,29 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
         title: 'T',
         body: 'B',
         data: { reason: 'x' },
+        flow: expect.objectContaining({ flow_key: 'notification_flow_attention', enabled: true }),
       });
       expect(create).not.toHaveBeenCalled();
     });
 
     it('sin administradores activos: no se pierde, va a toda la tienda', async () => {
-      const { service, create, notify, adminUserIds } = buildService();
+      const { service, create, notify, adminUserIds } = buildService({ rows: ON });
       adminUserIds.mockResolvedValue([]);
       await service.createForStoreAdmins(STORE_ID, 'notification_flow_attention', 'T', 'B', {});
       expect(notify).not.toHaveBeenCalled();
       expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it('r11 H13: flujo apagado: no busca administradores, no difunde y no culpa a la falta de administradores', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service, create, notify, adminUserIds } = buildService();
+      await expect(
+        service.createForStoreAdmins(STORE_ID, 'notification_flow_attention', 'T', 'B', {}),
+      ).resolves.toBeNull();
+      expect(adminUserIds).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
     });
   });
 
@@ -771,6 +788,16 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
         ],
       ]);
       expect(floorSignals(sse)[0][1].sound).toBeUndefined();
+    });
+
+    it('r11 H13: destinatarios elegidos que ya no existen: va a toda la tienda con un solo evento para el plano', async () => {
+      const { service, sse, create } = buildService({
+        rows: [{ flow_key: 'table_call_waiter', recipients: { role_ids: [77], user_ids: [] } }],
+      });
+      await service.createAndBroadcast(STORE_ID, 'table_call_waiter', 'Llamado', 'Mesa M8', CALL);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(sse.push).toHaveBeenCalledTimes(1);
+      expect(floorSignals(sse)).toHaveLength(0);
     });
 
     it('un aviso que no es del plano no manda señal con el flujo apagado', async () => {
