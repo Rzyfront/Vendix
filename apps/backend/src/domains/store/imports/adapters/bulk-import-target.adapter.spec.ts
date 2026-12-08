@@ -9,10 +9,12 @@ import type {
   ImportStagingRow,
 } from '../contracts/imports-contract';
 import { Prisma } from '@prisma/client';
+import { Logger } from '@nestjs/common';
 import {
   BulkImportTargetAdapter,
   type BulkImportTargetAdapterConfig,
   computeImportAfterHash,
+  IMPORT_VALIDATE_MAX_SIBLINGS,
 } from './bulk-import-target.adapter';
 
 /**
@@ -265,6 +267,74 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     expect(byId[2].issues[0]).toMatchObject({ code: 'duplicate_in_file' });
   });
 
+  it('keeps a sibling duplicated on another key with a row the edit does not touch', async () => {
+    // R (1) leaves SKU S-1; S (2) shares that old SKU and repeats the barcode
+    // of T (3), which shares nothing with R.
+    const { adapter, prisma } = setup({
+      matchKeys: [['sku'], ['barcode']],
+      matchColumns: undefined,
+    });
+    const stored = (id: number, data: Record<string, unknown>) => ({
+      id: BigInt(id), table_id: 't1', row_ref: `Hoja1!${id}`, row_number: id,
+      data, action: 'create', status: 'valid', existing_id: null,
+    });
+    prisma.import_staging_rows.findMany
+      .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'S-1', barcode: '111' } }])
+      .mockResolvedValueOnce([stored(2, { sku: 'S-1', barcode: '999', name: 'S' })])
+      .mockResolvedValueOnce([stored(3, { sku: 'T-1', barcode: '999', name: 'T' })]);
+    prisma.queryRaw
+      .mockResolvedValueOnce([{ id: BigInt(2) }])
+      .mockResolvedValueOnce([{ id: BigInt(3) }]);
+
+    const result = await adapter.validateRows(
+      [row(1, { sku: 'R-2', barcode: '111', name: 'R' })],
+      { table_id: 't1', movement: 'create' },
+    );
+
+    // Second-level lookup: values of the sibling, excluding rows already read.
+    const second = prisma.queryRaw.mock.calls[1][0] as Prisma.Sql;
+    expect(second.values).toEqual(
+      expect.arrayContaining([['s-1'], ['999'], [BigInt(1), BigInt(2)]]),
+    );
+    const byId = Object.fromEntries(result.map((r) => [r.row_id, r]));
+    // T is only context: counted, not returned.
+    expect(Object.keys(byId).sort()).toEqual(['1', '2']);
+    expect(byId[1]).toMatchObject({ status: 'valid', issues: [] });
+    expect(byId[2]).toMatchObject({ status: 'error' });
+    expect(byId[2].issues).toEqual([
+      expect.objectContaining({ code: 'duplicate_in_file', field: 'barcode' }),
+    ]);
+    expect(byId[2].issues[0].message).toContain('Hoja1!3');
+  });
+
+  it('does not return siblings when there are more than the sibling limit', async () => {
+    const { adapter, prisma } = setup();
+    prisma.import_staging_rows.findMany
+      .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'A-1' } }])
+      .mockResolvedValueOnce([
+        { id: BigInt(2), table_id: 't1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'A-1', name: 'H' }, action: 'create', status: 'error', existing_id: null },
+      ]);
+    prisma.queryRaw.mockResolvedValueOnce(
+      Array.from({ length: IMPORT_VALIDATE_MAX_SIBLINGS + 1 }, (_, i) => ({ id: BigInt(i + 2) })),
+    );
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const result = await adapter.validateRows(
+      [row(1, { sku: 'A-1', name: 'Editada' })],
+      { table_id: 't1', movement: 'create' },
+    );
+
+    const sql = prisma.queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(sql.values).toContain(IMPORT_VALIDATE_MAX_SIBLINGS + 1);
+    const reread = prisma.import_staging_rows.findMany.mock.calls[1][0];
+    expect(reread.where.id.in).toHaveLength(IMPORT_VALIDATE_MAX_SIBLINGS);
+    // Only the edited row comes back, still marked by the loaded twin.
+    expect(result.map((r) => r.row_id)).toEqual([1]);
+    expect(result[0].issues[0]).toMatchObject({ code: 'duplicate_in_file' });
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('limits the subset to the run given in the scope', async () => {
     const { adapter, prisma } = setup();
     await adapter.validateRows([row(1, { sku: 'A-1', name: 'X' })], {
@@ -506,11 +576,15 @@ describe('BulkImportTargetAdapter.revert', () => {
       message: 'El registro cambió mientras se deshacía; vuelve a intentarlo.',
     });
 
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     prisma.$transaction.mockRejectedValueOnce(new Error('boom'));
     await expect(adapter.revert(item({ action: 'created' }))).resolves.toEqual({
       status: 'failed',
       message: 'No se pudo deshacer este registro.',
     });
+    // The hidden cause is logged for support.
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('boom'));
+    warn.mockRestore();
   });
 
   it('skips an updated record changed after the import', async () => {

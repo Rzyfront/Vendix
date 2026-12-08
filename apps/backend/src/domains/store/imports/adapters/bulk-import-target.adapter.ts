@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { BulkUploadType } from '../../bulk-uploads/bulk-upload-log.types';
@@ -258,6 +259,7 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
   readonly matchKeys: readonly (readonly string[])[];
   /** Columns snapshotted before an update and hashed after it. */
   readonly trackedColumns: readonly string[];
+  protected readonly logger: Logger;
 
   constructor(
     protected readonly inner: BulkImportEntityHandler,
@@ -288,6 +290,7 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
     this.dependsOn = config.dependsOn ?? [];
     this.matchKeys = config.matchKeys ?? [];
     this.trackedColumns = this.allowedColumns(config.columns);
+    this.logger = new Logger(`ImportTarget:${config.key}`);
   }
 
   // ─── Legacy writer (unchanged) ────────────────────────────────────────────
@@ -312,13 +315,22 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
   ): Promise<ImportRowValidation[]> {
     const subset = rows.filter((row) => row.status !== 'excluded');
     const subsetIds = new Set(subset.map((row) => row.id));
-    const siblings = (await this.loadSiblings(subset, scope)).filter(
-      (row) => !subsetIds.has(row.id),
-    );
-    const all = [...subset, ...siblings];
-    const candidates = all.filter((row) => row.action !== 'skip');
+    const loaded = await this.loadSiblings(subset, scope);
+    const siblings = loaded.siblings.filter((row) => !subsetIds.has(row.id));
+    if (!loaded.complete) {
+      this.logger.warn(
+        `validateRows(${this.key}, table ${scope.table_id}): more than ${IMPORT_VALIDATE_MAX_SIBLINGS} sibling rows; siblings are not revalidated`,
+      );
+    }
+    // A partial sibling picture could clear a real duplicate of a sibling, so
+    // siblings are only returned when every row sharing their keys was read.
+    const all = loaded.complete ? [...subset, ...siblings] : subset;
+    const notSkipped = (row: ImportStagingRow) => row.action !== 'skip';
+    const candidates = all.filter(notSkipped);
 
-    const duplicates = this.findInFileDuplicates(candidates);
+    const duplicates = this.findInFileDuplicates(
+      [...subset, ...siblings, ...loaded.context].filter(notSkipped),
+    );
     const existing = await this.resolveExisting(candidates);
 
     return all.map((row) => {
@@ -470,17 +482,27 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
   }
 
   /**
-   * Staging rows of the same run and table that share an old (persisted) or
-   * new (edited) key value with the subset, so in-file duplicates are
-   * recomputed on both sides of the edit (§4.2). Keys compare trimmed and
-   * case-insensitive, the same way `findInFileDuplicates` groups them.
+   * Staging rows of the same run and table needed to recompute in-file
+   * duplicates on both sides of the edit (§4.2):
+   * - `siblings`: rows sharing an old (persisted) or new (edited) key value
+   *   with the subset; their validation is returned too.
+   * - `context`: rows sharing a key value with a sibling, on any match key.
+   *   They are only counted, so a sibling never loses a real duplicate it has
+   *   with a row the subset does not touch (e.g. same barcode, other SKU).
+   * - `complete`: false when a query hit `IMPORT_VALIDATE_MAX_SIBLINGS`; the
+   *   sibling picture may then be partial and siblings are not returned.
+   * Keys compare trimmed and case-insensitive, like `findInFileDuplicates`.
    */
   private async loadSiblings(
     subset: ImportStagingRow[],
     scope: ImportValidateScope,
-  ): Promise<ImportStagingRow[]> {
-    const keyFields = [...new Set(this.matchKeys.flat())];
-    if (subset.length === 0 || keyFields.length === 0) return [];
+  ): Promise<{
+    siblings: ImportStagingRow[];
+    context: ImportStagingRow[];
+    complete: boolean;
+  }> {
+    const none = { siblings: [], context: [], complete: true };
+    if (subset.length === 0 || this.keyFields().length === 0) return none;
 
     const staging = this.delegate('import_staging_rows');
     const ids = subset.map((row) => BigInt(row.id));
@@ -493,28 +515,60 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       },
       select: { id: true, run_id: true, store_id: true, data: true },
     });
-    if (persisted.length === 0) return [];
+    if (persisted.length === 0) return none;
     const { run_id: runId, store_id: storeId } = persisted[0];
+    const target = { storeId, runId, tableId: scope.table_id };
 
+    const first = await this.findRowsSharingKeys(
+      [
+        ...subset.map((row) => row.data),
+        ...persisted
+          .filter((p) => p.run_id === runId)
+          .map((p) => (p.data ?? {}) as Record<string, unknown>),
+      ],
+      ids,
+      target,
+    );
+    if (first.rows.length === 0) return { ...none, complete: !first.truncated };
+
+    const second = await this.findRowsSharingKeys(
+      first.rows.map((row) => row.data),
+      [...ids, ...first.rows.map((row) => BigInt(row.id))],
+      target,
+    );
+    return {
+      siblings: first.rows,
+      context: second.rows,
+      complete: !first.truncated && !second.truncated,
+    };
+  }
+
+  private keyFields(): string[] {
+    return [...new Set(this.matchKeys.flat())];
+  }
+
+  /**
+   * Non-excluded staging rows of the run and table, other than `excludeIds`,
+   * whose value of any match-key field equals one in `dataSets`. JSON path
+   * filters are case sensitive, so the case-insensitive match runs in SQL.
+   * Tenant-safe: store and run come from a scoped read, and the rows are
+   * re-read through the scoped client.
+   */
+  private async findRowsSharingKeys(
+    dataSets: Record<string, unknown>[],
+    excludeIds: bigint[],
+    target: { storeId: unknown; runId: unknown; tableId: string },
+  ): Promise<{ rows: ImportStagingRow[]; truncated: boolean }> {
     const values = new Map<string, Set<string>>();
-    const dataSets = [
-      ...subset.map((row) => row.data),
-      ...persisted
-        .filter((p) => p.run_id === runId)
-        .map((p) => (p.data ?? {}) as Record<string, unknown>),
-    ];
     for (const data of dataSets) {
-      for (const field of keyFields) {
+      for (const field of this.keyFields()) {
         const value = normalizeKeyValue(data[field]);
         if (value === null) continue;
         values.set(field, (values.get(field) ?? new Set<string>()).add(value));
       }
     }
-    if (values.size === 0) return [];
+    if (values.size === 0) return { rows: [], truncated: false };
 
-    // JSON path filters are case sensitive, so the case-insensitive key match
-    // runs in SQL. Tenant-safe: store and run come from the scoped read above,
-    // and the rows are re-read below through the scoped client.
     const keyClauses = [...values].map(
       ([field, set]) =>
         Prisma.sql`lower(btrim(data ->> ${field}::text)) = ANY(${[...set]}::text[])`,
@@ -525,21 +579,23 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       }
     ).$queryRaw<{ id: bigint }[]>(Prisma.sql`
       SELECT id FROM import_staging_rows
-      WHERE store_id = ${Number(storeId)}
-        AND run_id = ${Number(runId)}
-        AND table_id = ${scope.table_id}
+      WHERE store_id = ${Number(target.storeId)}
+        AND run_id = ${Number(target.runId)}
+        AND table_id = ${target.tableId}
         AND status <> 'excluded'
-        AND NOT (id = ANY(${ids}::bigint[]))
+        AND NOT (id = ANY(${excludeIds}::bigint[]))
         AND (${Prisma.join(keyClauses, ' OR ')})
       ORDER BY row_number
-      LIMIT ${IMPORT_VALIDATE_MAX_SIBLINGS}`);
-    if (matched.length === 0) return [];
+      LIMIT ${IMPORT_VALIDATE_MAX_SIBLINGS + 1}`);
+    const truncated = matched.length > IMPORT_VALIDATE_MAX_SIBLINGS;
+    const kept = matched.slice(0, IMPORT_VALIDATE_MAX_SIBLINGS);
+    if (kept.length === 0) return { rows: [], truncated };
 
-    const found = await staging.findMany({
+    const found = await this.delegate('import_staging_rows').findMany({
       where: {
-        id: { in: matched.map((m) => BigInt(m.id)) },
-        run_id: runId,
-        table_id: scope.table_id,
+        id: { in: kept.map((m) => BigInt(m.id)) },
+        run_id: target.runId,
+        table_id: target.tableId,
       },
       select: {
         id: true,
@@ -553,7 +609,7 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       },
     });
 
-    return found.map((r) => ({
+    const rows = found.map((r) => ({
       id: Number(r.id),
       table_id: String(r.table_id),
       row_ref: String(r.row_ref),
@@ -564,6 +620,7 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       existing_id: (r.existing_id as number | null) ?? null,
       issues: [],
     }));
+    return { rows, truncated };
   }
 
   /** Existing record per row, matched by `matchKeys` against the store. */
@@ -696,6 +753,11 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
       );
     } catch (error) {
       const code = (error as { code?: string }).code;
+      // Surface configuration errors (unknown model, wrong foreign key) that
+      // the outcome message hides from the history screen.
+      this.logger.warn(
+        `revert(${this.key} #${item.entity_id}, ${item.action}) failed: ${code ?? 'no code'} ${(error as Error)?.message ?? String(error)}`,
+      );
       return {
         status: 'failed',
         message:

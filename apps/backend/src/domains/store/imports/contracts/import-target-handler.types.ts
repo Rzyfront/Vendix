@@ -72,6 +72,9 @@ export interface ImportTargetHandler extends Omit<
   /**
    * Revalidates an edited subset of staging rows, plus the sibling rows that
    * share an old or new match key, to recompute in-file duplicates (§4.2).
+   * The output is not one entry per input: rows with `status: 'excluded'` get
+   * no entry, and siblings may be added (or left out when there are too many
+   * to recompute exactly; they keep their stored validation).
    */
   validateRows(
     rows: ImportStagingRow[],
