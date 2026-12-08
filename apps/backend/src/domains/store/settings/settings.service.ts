@@ -18,6 +18,10 @@ import {
   VatCalendarChangeDecision,
   pickFiscalCalendarSummary,
 } from '@common/constants/fiscal-data-events';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  StoreSettingsUpdatedEvent,
+} from '@common/constants/store-settings-events';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -1260,6 +1264,7 @@ export class SettingsService {
     if (slugChange) {
       await this.auditStoreSlugChange(store_id, user_id, slugChange);
     }
+    this.emitSettingsUpdated(store_id);
 
     // El manifest y el ícono instalable se derivan de dos tablas: el nombre y
     // el logo viven en `stores`, los colores y el favicon en este branding.
@@ -1352,6 +1357,7 @@ export class SettingsService {
         settings: defaults,
       },
     });
+    this.emitSettingsUpdated(store_id);
 
     return this.getSettings();
   }
@@ -1418,8 +1424,15 @@ export class SettingsService {
         settings,
       },
     });
+    this.emitSettingsUpdated(store_id);
 
     return settings;
+  }
+
+  /** Tells the caches built on the settings JSON to drop this store's copy. */
+  private emitSettingsUpdated(store_id: number): void {
+    const event: StoreSettingsUpdatedEvent = { store_id };
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, event);
   }
 
   /**

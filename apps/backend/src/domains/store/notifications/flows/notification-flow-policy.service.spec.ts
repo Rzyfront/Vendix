@@ -416,6 +416,17 @@ describe('NotificationFlowPolicyService', () => {
       expect(redis.del).toHaveBeenCalledWith(`${NOTIFICATION_FLOWS_CACHE_PREFIX}${STORE_ID}`);
     });
 
+    // QUI-1196 r1 H5: guardar las Preferencias generales (sonido por defecto,
+    // low_stock_alerts…) suelta la caché para que el próximo aviso lea lo nuevo.
+    it('al guardarse los ajustes de la tienda suelta su caché', async () => {
+      const { service, redis } = build();
+      await service.onStoreSettingsUpdated({ store_id: STORE_ID });
+      expect(redis.del).toHaveBeenCalledWith(`${NOTIFICATION_FLOWS_CACHE_PREFIX}${STORE_ID}`);
+      expect(Reflect.getMetadata('EVENT_LISTENER_METADATA', service.onStoreSettingsUpdated)).toEqual([
+        expect.objectContaining({ event: 'store_settings.updated' }),
+      ]);
+    });
+
     it('Redis caído: lee la base y sigue', async () => {
       const { service, findMany } = build({
         redisGetError: new Error('ECONNREFUSED'),

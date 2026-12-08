@@ -132,6 +132,52 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
     });
   });
 
+  // QUI-1196 r1 H5: el gate de avisos cachea el sonido por defecto y los
+  // interruptores enlazados; cada guardado avisa para que suelte su copia.
+  describe('aviso de ajustes guardados (QUI-1196)', () => {
+    const withEmitter = () => {
+      const emit = jest.fn();
+      const emitting = new SettingsService(
+        prisma as unknown as StorePrismaService,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        auditService as any,
+        {} as any,
+        {} as any,
+        sessionsService as unknown as SessionsService,
+        { invalidateStore: jest.fn() } as any,
+        { emit, emitAsync: jest.fn() } as any,
+      );
+      return { emitting, emit };
+    };
+
+    it('updateSettings emite store_settings.updated con la tienda tras persistir', async () => {
+      const { emitting, emit } = withEmitter();
+      await emitting.updateSettings({ inventory: { low_stock_threshold: 5 } });
+      expect(emit).toHaveBeenCalledWith('store_settings.updated', { store_id: STORE_ID });
+    });
+
+    it('resetToDefault y applyTemplate también lo emiten; un guardado rechazado no', async () => {
+      sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+      const { emitting, emit } = withEmitter();
+      jest.spyOn(emitting, 'getSettings').mockResolvedValue({} as any);
+      await emitting.resetToDefault();
+      prisma.default_templates.findFirst.mockResolvedValue({
+        template_name: 'retail',
+        template_data: {},
+      });
+      await emitting.applyTemplate('retail');
+      expect(emit).toHaveBeenCalledTimes(2);
+
+      emit.mockClear();
+      sessionsService.countOpenSessions.mockResolvedValue(OPEN_SESSIONS);
+      await expect(emitting.updateSettings({ pos: { cash_register: { enabled: false } } })).rejects.toBeDefined();
+      expect(emit).not.toHaveBeenCalled();
+    });
+  });
+
   // ---------------------------------------------------------------- resetToDefault
 
   describe('resetToDefault', () => {

@@ -1,6 +1,11 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  StoreSettingsUpdatedEvent,
+} from '@common/constants/store-settings-events';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import {
   NOTIFICATION_FLOWS,
@@ -319,6 +324,16 @@ export class NotificationFlowPolicyService {
         `Notification flows cache of store ${store_id} not invalidated: ${(error as Error)?.message}`,
       );
     }
+  }
+
+  /**
+   * The snapshot keeps the default sound and the switches bound to the store
+   * settings (`low_stock_alerts`, hospitality e-mails…): a save from the
+   * general preferences drops it so the next notice reads the new value.
+   */
+  @OnEvent(STORE_SETTINGS_UPDATED_EVENT)
+  async onStoreSettingsUpdated(event: StoreSettingsUpdatedEvent): Promise<void> {
+    if (event?.store_id) await this.invalidate(event.store_id);
   }
 
   private cacheKey(store_id: number): string {
