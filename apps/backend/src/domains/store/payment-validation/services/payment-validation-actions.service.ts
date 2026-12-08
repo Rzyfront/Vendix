@@ -520,7 +520,8 @@ export class PaymentValidationActionsService {
         // Cada riesgo se confirma con su propia bandera (revisión ronda 4,
         // P2-1) y el 409 lista TODO lo pendiente de confirmar, para que la
         // persona vea a la vez «no confiable» y «fuera de ventana».
-        // D18: a notice read with doubts (`unrecognized`, `partial`) or not
+        // D18: a notice read with doubts (`unrecognized`, `partial`, or `ai` = read by
+        // the AI in QUI-1197 F4, only a suggestion) or not
         // trusted only validates when a person checked the bank by hand.
         const trustRisks: string[] = [];
         if (notice.status === 'untrusted') trustRisks.push('untrusted');

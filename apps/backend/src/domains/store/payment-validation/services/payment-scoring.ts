@@ -4,6 +4,7 @@
  * ticket 22 (decisión D11). Puro: sin DI ni acceso a datos.
  */
 import {
+  AI_READ_NOTICE_LABEL,
   ASSISTANT_LIMITS,
   MatchablePayment,
   MatchBand,
@@ -24,6 +25,26 @@ export interface ScorableNotice {
   payer_name: string | null;
   reference: string | null;
   trusted: boolean;
+}
+
+/**
+ * QUI-1197 F4 (H4): señales de la IA que mueven el puntaje. Solo existen con el
+ * interruptor encendido y una lectura `done`; sin ellas `scoreCandidate` da el
+ * mismo resultado de siempre, byte a byte.
+ */
+export interface ScoreAiSignals {
+  /** El comprobante coincide con el aviso en valor exacto, fecha (±1 día) y cuenta si ambos la traen. */
+  receipt_coherent: boolean;
+  /** Referencia leída del comprobante; se usa solo si el pago no trae una escrita por el cliente. */
+  receipt_reference: string | null;
+  /** Veredicto FRAUD_SUSPECTED, o señales de edición con INCONSISTENT. */
+  fraud: boolean;
+  /** El comprobante ya se usó en otro pago de la tienda. */
+  reused: boolean;
+  /** El comprobante es de una transferencia programada. */
+  scheduled: boolean;
+  /** El aviso lo leyó la IA (formato desconocido): solo sugiere. */
+  ai_read_notice?: boolean;
 }
 
 export const SCORE_WEIGHTS = Object.freeze({
@@ -162,7 +183,7 @@ export function nameSimilarity(a: string | null | undefined, b: string | null | 
   return matched / smaller.length;
 }
 
-function normalizeReference(value: string | null | undefined): string {
+export function normalizeReference(value: string | null | undefined): string {
   return (value ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
@@ -190,8 +211,9 @@ export function scoreCandidate(input: {
   notice: ScorableNotice;
   ambiguous: boolean;
   settings: ResolvedAssistantSettings;
+  ai?: ScoreAiSignals;
 }): NoticeCandidate {
-  const { payment, notice, ambiguous, settings } = input;
+  const { payment, notice, ambiguous, settings, ai } = input;
   const positives: string[] = [];
   const negatives: string[] = [];
   let score = 0;
@@ -223,8 +245,29 @@ export function scoreCandidate(input: {
     positives.push('referencia coincide');
   }
 
-  // «Comprobante coherente» (+10) necesita lectura con IA: 0 en PR1.
-  // «Señales de fraude» (−30): sin señales en PR1.
+  // QUI-1197 F4 (H4): la IA solo aporta señales, cada una explicada. Con `ai`
+  // ausente este bloque no ejecuta nada y el resultado es el de antes.
+  const aiSignals: string[] = [];
+  if (ai) {
+    if (ai.receipt_coherent) {
+      score += SCORE_WEIGHTS.receipt_coherent;
+      aiSignals.push('comprobante coherente');
+    }
+    // La referencia que escribió el cliente manda; la leída por la IA solo la
+    // reemplaza si el pago no trae ninguna (misma regla +20).
+    const aiRef = normalizeReference(ai.receipt_reference);
+    if (!receiptRef && aiRef && aiRef === normalizeReference(notice.reference)) {
+      score += SCORE_WEIGHTS.reference;
+      aiSignals.push('referencia del comprobante coincide');
+    }
+    if (ai.fraud) {
+      score += SCORE_WEIGHTS.fraud_penalty;
+      aiSignals.push('señales de fraude en el comprobante');
+    }
+    if (ai.reused) aiSignals.push('comprobante ya usado en otro pago');
+    if (ai.scheduled) aiSignals.push('transferencia programada');
+    if (ai.ai_read_notice) aiSignals.push('aviso leído con IA: solo sugiere');
+  }
 
   if (!ambiguous) {
     score += SCORE_WEIGHTS.unique_candidate;
@@ -234,16 +277,33 @@ export function scoreCandidate(input: {
   if (!notice.trusted) negatives.push('aviso no confiable');
 
   score = clamp(Math.round(score), 0, 100);
-  const text = [...positives, ...negatives].join(', ');
+  const text = [...positives, ...aiSignals, ...negatives].join(', ');
 
-  return {
+  // Banda: `bandFor` sigue exigiendo aviso confiable y sin ambigüedad para
+  // «verified». La IA nunca la sube: un aviso leído por IA o un comprobante con
+  // señales de fraude topan en «review»; reutilizado o programado → «alert».
+  let band = bandFor(score, ambiguous, notice.trusted);
+  if (ai) {
+    if ((ai.ai_read_notice || ai.fraud) && band === 'verified') band = 'review';
+    if (ai.reused || ai.scheduled) band = 'alert';
+  }
+
+  const candidate: NoticeCandidate = {
     notice_id: notice.id,
     payment_ref: payment.ref,
     score,
-    band: bandFor(score, ambiguous, notice.trusted),
+    band,
     explanation: text.charAt(0).toUpperCase() + text.slice(1),
     ambiguous,
     trusted: notice.trusted,
     trust_label: notice.trusted ? null : UNTRUSTED_NOTICE_LABEL,
   };
+  if (ai) {
+    if (aiSignals.length) candidate.ai_signals = aiSignals;
+    if (ai.ai_read_notice) {
+      candidate.ai_read_notice = true;
+      if (notice.trusted) candidate.trust_label = AI_READ_NOTICE_LABEL;
+    }
+  }
+  return candidate;
 }

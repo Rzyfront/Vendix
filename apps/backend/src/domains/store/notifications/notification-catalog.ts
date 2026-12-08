@@ -183,6 +183,12 @@ export const NOTIFICATION_CATALOG: readonly NotificationCatalogEntry[] = [
     'Cuando se registra un pago sobre una orden o una cuenta.',
   ),
   broadcast(
+    'payment_receipt_suspicious',
+    'payments',
+    'Comprobante sospechoso',
+    'Cuando la IA del asistente de pagos ve que un comprobante parece falso, ya se usó en otro pago o es una transferencia programada.',
+  ),
+  broadcast(
     'low_stock',
     'inventory',
     'Stock bajo',

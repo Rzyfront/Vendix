@@ -5,16 +5,25 @@ import { VendixHttpException } from '../../../../common/errors/vendix-http.excep
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { isManualConfirmationPending } from '../../orders/order-flow/order-flow.service';
 import {
+  AiVerdict,
   DEFAULT_ASSISTANT_SETTINGS,
   formatPaymentRef,
   MatchablePayment,
   NoticeCandidate,
   parseValidatableRef,
+  ReceiptReading,
   ResolvedAssistantSettings,
 } from '../payment-validation.types';
 import {
+  buildScoreSignals,
+  compareReceipt,
+  EMPTY_REUSE,
+  ReuseSummary,
+} from '../ai/payment-ai-signals';
+import {
   amountMatches,
   ScorableNotice,
+  ScoreAiSignals,
   ScorablePayment,
   scoreCandidate,
   withinWindow,
@@ -37,11 +46,20 @@ export interface LoadedPayment extends ScorablePayment {
 interface NoticeRow {
   id: number;
   status: string;
+  /** Solo se trae con la IA encendida (`ai` = aviso leído por IA, H10). */
+  parse_status?: string;
   amount: unknown;
   occurred_at: Date | null;
   destination_account_last4: string | null;
   payer_name: string | null;
   reference: string | null;
+}
+
+/** QUI-1197 F4 (H4): lo último que la IA dejó de un pago (lectura, veredicto y reutilización). */
+export interface PaymentAiState {
+  reading: ReceiptReading;
+  reuse: ReuseSummary;
+  verdict: AiVerdict | null;
 }
 
 /**
@@ -172,11 +190,12 @@ export class PaymentMatchingService {
     if (!last4s.length) return { assistant_enabled: true, candidates: [] };
 
     const range = this.windowRange([payment], settings);
-    const notices = await this.eligibleNotices(last4s, range);
+    const notices = await this.eligibleNotices(last4s, range, settings.ai_enabled);
     const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings, accounts));
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
     const pending = await this.loadPendingPayments();
+    const aiState = await this.loadAiState(settings, [payment]);
     const candidates = matching.map((notice) => {
       const competing = this.countMatchingPayments(notice, pending, settings, payment, accounts);
       const ambiguous = matching.length >= 2 || competing >= 2;
@@ -185,6 +204,7 @@ export class PaymentMatchingService {
         notice: this.toScorableNotice(notice),
         ambiguous,
         settings,
+        ai: this.aiSignals(settings, aiState, payment, notice),
       });
     });
     return { assistant_enabled: true, candidates: this.sortCandidates(candidates) };
@@ -219,7 +239,8 @@ export class PaymentMatchingService {
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
     const range = this.windowRange(matching, settings);
-    const allNotices = await this.eligibleNotices(last4s, range);
+    const allNotices = await this.eligibleNotices(last4s, range, settings.ai_enabled);
+    const aiState = await this.loadAiState(settings, matching);
     const candidates = matching.map((payment) => {
       const competingNotices = allNotices.filter((other) =>
         this.noticeMatches(payment, other, settings, accounts),
@@ -230,6 +251,7 @@ export class PaymentMatchingService {
         notice: this.toScorableNotice(notice),
         ambiguous,
         settings,
+        ai: this.aiSignals(settings, aiState, payment, notice),
       });
     });
     return { assistant_enabled: true, candidates: this.sortCandidates(candidates) };
@@ -251,9 +273,10 @@ export class PaymentMatchingService {
     const last4s = [...new Set(accounts.values())];
     if (!last4s.length) return result;
 
-    const notices = await this.eligibleNotices(last4s, this.windowRange(payments, settings));
+    const notices = await this.eligibleNotices(last4s, this.windowRange(payments, settings), settings.ai_enabled);
     if (!notices.length) return result;
     const pending = await this.loadPendingPayments();
+    const aiState = await this.loadAiState(settings, payments);
 
     for (const payment of payments) {
       const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings, accounts));
@@ -265,6 +288,7 @@ export class PaymentMatchingService {
           notice: this.toScorableNotice(notice),
           ambiguous: matching.length >= 2 || competing >= 2,
           settings,
+          ai: this.aiSignals(settings, aiState, payment, notice),
         });
       });
       result.set(payment.ref, this.sortCandidates(candidates)[0] ?? null);
@@ -430,11 +454,14 @@ export class PaymentMatchingService {
   private async eligibleNotices(
     last4s: string[],
     range: { from: Date; to: Date },
+    includeAiNotices = false,
   ): Promise<NoticeRow[]> {
     return (await this.prisma.bank_payment_notices.findMany({
       where: {
         status: { in: ['unassigned', 'untrusted'] },
-        parse_status: 'template',
+        // QUI-1197 F4 (H10): con la IA encendida también entran los avisos
+        // leídos por IA (`ai`), solo como sugerencia. Apagada: igual que antes.
+        parse_status: includeAiNotices ? { in: ['template', 'ai'] } : 'template',
         amount: { not: null },
         use: { is: null },
         destination_account_last4: { in: last4s },
@@ -449,8 +476,96 @@ export class PaymentMatchingService {
         destination_account_last4: true,
         payer_name: true,
         reference: true,
+        ...(includeAiNotices ? { parse_status: true } : {}),
       },
     })) as unknown as NoticeRow[];
+  }
+
+  /**
+   * H4: lo último que la IA dejó de cada pago, en UNA consulta. Solo con el
+   * interruptor encendido y una lectura `done`; apagado no toca la tabla.
+   */
+  private async loadAiState(
+    settings: ResolvedAssistantSettings,
+    payments: Array<Pick<MatchablePayment, 'ref' | 'source_type' | 'source_id'>>,
+  ): Promise<Map<string, PaymentAiState>> {
+    const state = new Map<string, PaymentAiState>();
+    if (!settings.ai_enabled || !payments.length) return state;
+    const byType = (type: string) => payments.filter((p) => p.source_type === type).map((p) => p.source_id);
+    const rows = (await this.prisma.payment_ai_analyses.findMany({
+      where: {
+        status: 'done',
+        kind: { in: ['receipt_read', 'classification'] },
+        OR: [
+          { source_type: 'order_payment', source_id: { in: byType('order_payment') } },
+          { source_type: 'payment_request', source_id: { in: byType('payment_request') } },
+        ],
+      },
+      select: { kind: true, source_type: true, source_id: true, result: true, verdict: true },
+      orderBy: { id: 'desc' },
+    })) as Array<{ kind: string; source_type: string; source_id: number; result: unknown; verdict: string | null }>;
+
+    const reads = new Map<string, { reading: ReceiptReading; reuse: ReuseSummary }>();
+    const verdicts = new Map<string, AiVerdict>();
+    for (const row of rows) {
+      const ref = `${row.source_type}:${row.source_id}`;
+      if (row.kind === 'receipt_read' && !reads.has(ref) && row.result && typeof row.result === 'object') {
+        const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
+        reads.set(ref, { reading: reading as ReceiptReading, reuse: reuse ?? EMPTY_REUSE });
+      }
+      if (row.kind === 'classification' && !verdicts.has(ref) && row.verdict) {
+        verdicts.set(ref, row.verdict as AiVerdict);
+      }
+    }
+    for (const [ref, read] of reads) {
+      state.set(ref, { ...read, verdict: verdicts.get(ref) ?? null });
+    }
+    return state;
+  }
+
+  /**
+   * Señales de IA de UN aviso candidato (H4, H10). `undefined` = sin IA: el
+   * puntaje es el de siempre. Un aviso leído por IA siempre las lleva (aunque
+   * el pago no tenga lectura) para que tope en «review».
+   */
+  private aiSignals(
+    settings: ResolvedAssistantSettings,
+    state: Map<string, PaymentAiState>,
+    payment: MatchablePayment,
+    notice: Pick<NoticeRow, 'amount' | 'occurred_at' | 'destination_account_last4' | 'payer_name' | 'reference' | 'parse_status'>,
+  ): ScoreAiSignals | undefined {
+    if (!settings.ai_enabled) return undefined;
+    const aiRead = notice.parse_status === 'ai';
+    const ai = state.get(payment.ref);
+    if (!ai && !aiRead) return undefined;
+    const coherent = ai
+      ? compareReceipt(
+          ai.reading,
+          {
+            amount: payment.amount,
+            registered_at: payment.registered_at,
+            customer_name: payment.customer_name,
+            receipt_reference: null,
+            destination_account_last4: null,
+            bank: null,
+          },
+          {
+            amount: notice.amount == null ? null : Number(notice.amount),
+            occurred_at: notice.occurred_at ?? null,
+            payer_name: notice.payer_name ?? null,
+            reference: notice.reference ?? null,
+            destination_account_last4: notice.destination_account_last4 ?? null,
+            bank: null,
+          },
+        ).coherent_with_notice
+      : false;
+    return buildScoreSignals({
+      reading: ai?.reading ?? null,
+      verdict: ai?.verdict ?? null,
+      reuse: ai?.reuse ?? null,
+      coherent_with_notice: coherent,
+      ai_read_notice: aiRead,
+    });
   }
 
   /**

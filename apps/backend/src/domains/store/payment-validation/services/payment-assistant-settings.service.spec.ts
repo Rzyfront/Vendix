@@ -70,7 +70,7 @@ describe('PaymentAssistantSettingsService', () => {
   });
 
   describe('get', () => {
-    it('sin fila devuelve los defaults del ticket, todo apagado, IA y modo automático no disponibles', async () => {
+    it('sin fila devuelve los defaults del ticket, todo apagado, IA disponible pero apagada y modo automático no disponible', async () => {
       const out: any = await run(() => service.get());
       expect(out).toMatchObject({
         exists: false,
@@ -84,7 +84,7 @@ describe('PaymentAssistantSettingsService', () => {
         amount_tolerance_pct: 0,
         destination_accounts: [],
         mailbox: { address: null, rotated_at: null },
-        ai: { available: false, enabled: false },
+        ai: { available: true, enabled: false },
       });
       expect(out.mode_options).toEqual([
         { value: 'indicator', label: 'Solo indicador', available: true },
@@ -126,11 +126,37 @@ describe('PaymentAssistantSettingsService', () => {
       expect(db.$transaction).not.toHaveBeenCalled();
     });
 
-    it('rechaza el modo automático y la IA con 409 sin guardar nada (D12)', async () => {
+    it('rechaza el modo automático con 409 sin guardar nada (D12)', async () => {
       await expect(run(() => service.update({ mode: 'auto' }))).rejects.toMatchObject({ errorCode: 'PAYVAL_MODE_UNAVAILABLE' });
-      await expect(run(() => service.update({ ai_enabled: true }))).rejects.toMatchObject({ errorCode: 'PAYVAL_AI_UNAVAILABLE' });
       expect(db.$transaction).not.toHaveBeenCalled();
       expect(audit.log).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1197 F4: acepta ai_enabled true y lo guarda y audita; get() lo refleja', async () => {
+      settingsDb.findFirst
+        .mockResolvedValueOnce(row({ ai_enabled: false })) // antes de guardar
+        .mockResolvedValue(row({ ai_enabled: true })); // get() tras guardar
+      settingsDb.upsert.mockResolvedValue({ id: 3, ...row({ ai_enabled: true }) });
+      const out: any = await run(() => service.update({ ai_enabled: true }));
+      expect(settingsDb.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ update: expect.objectContaining({ ai_enabled: true }) }),
+      );
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'payment_assistant.settings_updated',
+          oldValues: expect.objectContaining({ ai_enabled: false }),
+          newValues: expect.objectContaining({ ai_enabled: true }),
+        }),
+      );
+      expect(out.ai).toEqual({ available: true, enabled: true });
+    });
+
+    it('QUI-1197 F4: ai_enabled false se guarda y sin el campo no se toca', async () => {
+      await run(() => service.update({ ai_enabled: false }));
+      expect(settingsDb.upsert.mock.calls[0][0].update).toEqual(expect.objectContaining({ ai_enabled: false }));
+      settingsDb.upsert.mockClear();
+      await run(() => service.update({ enabled: true }));
+      expect(settingsDb.upsert.mock.calls[0][0].update).not.toHaveProperty('ai_enabled');
     });
 
     it('rechaza cuentas inactivas o de otra tienda; la consulta pide propias, de la organización o asignadas', async () => {

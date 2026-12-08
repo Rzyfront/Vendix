@@ -1,0 +1,214 @@
+import { mockRequestContext } from 'src/testing/prisma-mock';
+
+jest.mock('../../../../prisma/services/store-prisma.service', () => ({ StorePrismaService: class {} }));
+jest.mock('../../subscriptions/services/ai-pool.service', () => ({ AiPoolService: class {} }));
+jest.mock('../services/payment-matching.service', () => ({ PaymentMatchingService: class {}, lastDigits: () => null }));
+jest.mock('./payment-ai-orchestrator.service', () => {
+  class PaymentAiOrchestratorService {
+    static newNonce() {
+      return 'n0nce000';
+    }
+    readStored(row: any) {
+      const { reuse, ...reading } = row.result;
+      return { reading, reuse: reuse ?? { reused: false, reasons: [], matches: [] } };
+    }
+  }
+  return { PaymentAiOrchestratorService };
+});
+jest.mock('./payment-receipt-source.service', () => ({ PaymentReceiptSourceService: class {} }));
+jest.mock('./payment-ai-queue.service', () => ({ PaymentAiQueueService: class {} }));
+
+import { PaymentAiQueryService } from './payment-ai-query.service';
+
+const STORE = 100;
+const UPLOADED = new Date('2026-12-01T09:00:00Z');
+const READING = {
+  amount: 100000, currency: 'COP', occurred_at: '2026-12-01T05:03', bank: 'Bancolombia', payer_name: 'Juan Pérez',
+  reference: 'AB1234', destination_account_last4: '1234', scheduled: false, edit_signals: [], confidence: 90,
+};
+const readRow = (over: Record<string, unknown> = {}) => ({
+  kind: 'receipt_read', status: 'done', attempts: 1, engine_path: 'primary', verdict: null, confidence: null, explanation: null,
+  completed_at: new Date('2026-12-01T09:05:00Z'),
+  result: { ...READING, reuse: { reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] } },
+  ...over,
+});
+const clsRow = (over: Record<string, unknown> = {}) => ({
+  kind: 'classification', status: 'done', attempts: 1, engine_path: 'fallback', verdict: 'INCONSISTENT', confidence: '0.80',
+  explanation: 'No coincide el valor.', completed_at: new Date('2026-12-01T09:06:00Z'),
+  result: { comparison: [{ field: 'amount', label: 'Valor', receipt: 90000, payment: 100000, notice: null, match: 'diff' }] },
+  ...over,
+});
+
+function build(settings: Record<string, unknown> = {}, receipt: Record<string, unknown> = {}) {
+  const prisma: any = {
+    payment_ai_analyses: { findMany: jest.fn().mockResolvedValue([]) },
+    payment_assistant_ai_usage: { groupBy: jest.fn().mockResolvedValue([]) },
+  };
+  const matching: any = {
+    getSettings: jest.fn().mockResolvedValue({ enabled: true, ai_enabled: true, ...settings }),
+    loadMatchablePayment: jest.fn().mockResolvedValue({
+      amount: 100000, registered_at: new Date('2026-12-01T10:00:00Z'), customer_name: 'Juan Pérez', receipt_reference: null,
+    }),
+  };
+  const receipts: any = { load: jest.fn().mockResolvedValue({ key: 'r/1.jpg', uploaded_at: UPLOADED, ...receipt }) };
+  const pool: any = {
+    check: jest.fn().mockResolvedValue({ allowed: true, blockedBy: null, message: null, warning: null }),
+    getStatus: jest.fn().mockResolvedValue({ level: 'ok', tier_label: 'Pro', paused_until: null, windows: [{ key: 'month' }] }),
+  };
+  const queue: any = { enqueue: jest.fn().mockResolvedValue(undefined) };
+  const { PaymentAiOrchestratorService } = jest.requireMock('./payment-ai-orchestrator.service');
+  const service = new PaymentAiQueryService(prisma, matching, receipts, pool, queue, new PaymentAiOrchestratorService());
+  return { service, prisma, matching, receipts, pool, queue };
+}
+
+beforeEach(() => mockRequestContext({ store_id: STORE, organization_id: 1, user_id: 7 }));
+
+describe('PaymentAiQueryService.get', () => {
+  it('interruptor apagado: disabled, sin consultar nada', async () => {
+    for (const settings of [{ ai_enabled: false }, { enabled: false }]) {
+      const t = build(settings);
+      const out = await t.service.get('order_payment:10');
+      expect(out).toMatchObject({ enabled: false, status: 'disabled', can_reanalyze: false, receipt: null, verdict: null });
+      expect(t.receipts.load).not.toHaveBeenCalled();
+      expect(t.prisma.payment_ai_analyses.findMany).not.toHaveBeenCalled();
+    }
+  });
+
+  it('sin comprobante: no_receipt', async () => {
+    const t = build({}, { key: null });
+    expect(await t.service.get('order_payment:10')).toMatchObject({ enabled: true, status: 'no_receipt', can_reanalyze: false });
+  });
+
+  it('nada todavía: pending y se puede volver a analizar', async () => {
+    const t = build();
+    expect(await t.service.get('order_payment:10')).toMatchObject({ status: 'pending', can_reanalyze: true, receipt: null });
+  });
+
+  it.each([
+    ['running', 1, 'pending'],
+    ['pending', 0, 'pending'],
+    ['failed', 1, 'pending'],
+    ['failed', 3, 'unread'],
+    ['skipped', 1, 'unread'],
+    ['no_balance', 1, 'no_balance'],
+  ])('lectura %s (intentos %s) → %s', async (status, attempts, expected) => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([readRow({ status, attempts, result: null })]);
+    expect((await t.service.get('order_payment:10')).status).toBe(expected);
+  });
+
+  it('leído: datos, comparación, veredicto, camino y reutilización, tal como el contrato', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([clsRow(), readRow()]);
+    const out = await t.service.get('order_payment:10');
+    expect(out).toMatchObject({
+      enabled: true,
+      status: 'read',
+      can_reanalyze: true,
+      analyzed_at: '2026-12-01T09:06:00.000Z',
+      engine: { vision: 'primary', classifier: 'fallback' },
+      receipt: { amount: 100000, reference: 'AB1234', scheduled: false },
+      verdict: { value: 'INCONSISTENT', label: 'Inconsistente', confidence: 0.8, explanation: 'No coincide el valor.' },
+      reuse: { reused: true, matches: [{ ref: 'order_payment:9', reason: 'same_image' }] },
+    });
+    expect(out.receipt).not.toHaveProperty('reuse');
+    expect(out.comparison).toEqual([expect.objectContaining({ field: 'amount', match: 'diff' })]);
+  });
+
+  it('leído sin análisis: comparación solo con el pago y sin veredicto; solo reglas se refleja', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([readRow()]);
+    const out = await t.service.get('order_payment:10');
+    expect(out.verdict).toBeNull();
+    expect(out.engine.classifier).toBeNull();
+    expect(out.comparison).toHaveLength(6);
+    const rules = build();
+    rules.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      clsRow({ status: 'failed', engine_path: 'rules_only', verdict: null }),
+      readRow(),
+    ]);
+    const outRules = await rules.service.get('order_payment:10');
+    expect(outRules.engine.classifier).toBe('rules_only');
+    expect(outRules.verdict).toBeNull();
+  });
+
+  it('multi-tenant y permisos de datos: solo consulta filas de ESE pago desde que se subió el comprobante', async () => {
+    const t = build();
+    await t.service.get('order_payment:10');
+    expect(t.prisma.payment_ai_analyses.findMany.mock.calls[0][0].where).toEqual({
+      source_type: 'order_payment',
+      source_id: 10,
+      kind: { in: ['receipt_read', 'classification'] },
+      created_at: { gte: UPLOADED },
+    });
+  });
+
+  it('una referencia no validable: 400 PAYVAL_INVALID_REF', async () => {
+    const t = build();
+    await expect(t.service.get('layaway_payment:1')).rejects.toMatchObject({ errorCode: 'PAYVAL_INVALID_REF' });
+  });
+});
+
+describe('PaymentAiQueryService.reanalyze', () => {
+  it('IA apagada: 409 PAYVAL_AI_DISABLED y no encola', async () => {
+    const t = build({ ai_enabled: false });
+    await expect(t.service.reanalyze('order_payment:10', true)).rejects.toMatchObject({ errorCode: 'PAYVAL_AI_DISABLED' });
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, false])('sin confirmar (%s): PAYVAL_AI_CONFIRM_REQUIRED y no cobra', async (confirm) => {
+    const t = build();
+    await expect(t.service.reanalyze('order_payment:10', confirm as never)).rejects.toMatchObject({ errorCode: 'PAYVAL_AI_CONFIRM_REQUIRED' });
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('sin comprobante: 409 PAYVAL_AI_NO_RECEIPT', async () => {
+    const t = build({}, { key: null });
+    await expect(t.service.reanalyze('order_payment:10', true)).rejects.toMatchObject({ errorCode: 'PAYVAL_AI_NO_RECEIPT' });
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('sin saldo: responde no_balance y no encola', async () => {
+    const t = build();
+    t.pool.check.mockResolvedValue({ allowed: false });
+    expect(await t.service.reanalyze('order_payment:10', true)).toEqual({ status: 'no_balance' });
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('confirmado: encola un trabajo manual con nonce, quién lo pidió y jobId sin «:»', async () => {
+    const t = build();
+    expect(await t.service.reanalyze('order_payment:10', true)).toEqual({ status: 'pending' });
+    expect(t.queue.enqueue).toHaveBeenCalledWith(
+      { kind: 'payment', store_id: STORE, organization_id: 1, ref: 'order_payment:10', manual: true, nonce: 'n0nce000', requested_by: 7 },
+      '100|pay|order_payment|10|manual|n0nce000',
+    );
+  });
+});
+
+describe('PaymentAiQueryService.usage', () => {
+  it('saldo del pool y consumo del mes de la tienda, sin tocar otras', async () => {
+    const t = build();
+    t.pool.check.mockResolvedValue({ allowed: false, blockedBy: { resets_at: '2026-12-10T00:00:00Z' }, message: 'IA en pausa', warning: null });
+    t.prisma.payment_assistant_ai_usage.groupBy.mockResolvedValue([
+      { kind: 'receipt_read', _count: { _all: 4 }, _sum: { tokens: 4800 } },
+      { kind: 'analysis', _count: { _all: 3 }, _sum: { tokens: 900 } },
+      { kind: 'notice_parse', _count: { _all: 1 }, _sum: { tokens: 400 } },
+    ]);
+    const out = await t.service.usage();
+    expect(out).toMatchObject({
+      enabled: true,
+      balance: { allowed: false, level: 'ok', paused_until: '2026-12-10T00:00:00Z', message: 'IA en pausa', tier_label: 'Pro' },
+      month: { receipt_reads: 4, analyses: 3, notice_parses: 1, tokens: 6100 },
+    });
+    expect(out.month.from).toMatch(/^\d{4}-\d{2}-01T05:00:00\.000Z$/);
+    expect(t.pool.getStatus).toHaveBeenCalledWith(STORE);
+    expect(t.pool.check).toHaveBeenCalledWith(STORE);
+    const where = t.prisma.payment_assistant_ai_usage.groupBy.mock.calls[0][0].where;
+    expect(where.created_at.gte).toBeInstanceOf(Date);
+  });
+
+  it('apagado: enabled false y contadores en 0', async () => {
+    const t = build({ ai_enabled: false });
+    expect(await t.service.usage()).toMatchObject({ enabled: false, month: { receipt_reads: 0, analyses: 0, notice_parses: 0, tokens: 0 } });
+  });
+});

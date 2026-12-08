@@ -193,3 +193,92 @@ describe('amountMatches / amountTolerance (ticket 22)', () => {
     expect(amountTolerance(100000, s)).toBe(0);
   });
 });
+
+describe('scoreCandidate con señales de IA (QUI-1197 F4, H4)', () => {
+  const NO_AI = { receipt_coherent: false, receipt_reference: null, fraud: false, reused: false, scheduled: false };
+  const run = (ai: Record<string, unknown> | undefined, p = {}, n = {}, ambiguous = false) =>
+    scoreCandidate({
+      payment: payment(p),
+      notice: notice(n),
+      ambiguous,
+      settings: settings(),
+      ...(ai ? { ai: { ...NO_AI, ...ai } as never } : {}),
+    });
+
+  it('no regresión: sin `ai` el candidato es idéntico al de siempre y no trae campos de IA', () => {
+    const inputs: Array<[Record<string, unknown>, Record<string, unknown>, boolean]> = [
+      [{}, {}, false],
+      [{ receipt_reference: 'AB-1' }, { reference: 'AB 1' }, false],
+      [{}, { trusted: false }, true],
+      [{ customer_name: null }, { amount: 99000, occurred_at: at(60 * 48) }, false],
+    ];
+    for (const [p, n, amb] of inputs) {
+      const base = run(undefined, p, n, amb);
+      expect(Object.keys(base).sort()).toEqual(
+        ['ambiguous', 'band', 'explanation', 'notice_id', 'payment_ref', 'score', 'trust_label', 'trusted'],
+      );
+      // Con todas las señales apagadas el resultado tampoco cambia.
+      expect(run(NO_AI, p, n, amb)).toEqual(base);
+    }
+  });
+
+  it('comprobante coherente suma 10 y lo explica', () => {
+    const base = run(undefined, { customer_name: null });
+    const result = run({ receipt_coherent: true }, { customer_name: null });
+    expect(result.score).toBe(base.score + 10);
+    expect(result.ai_signals).toEqual(['comprobante coherente']);
+    expect(result.explanation).toContain('comprobante coherente');
+  });
+
+  it('la referencia del comprobante suma 20 solo si el pago no trae una escrita por el cliente', () => {
+    const base = run(undefined, { customer_name: null }, { reference: 'AB123' });
+    const viaAi = run({ receipt_reference: 'ab-123' }, { customer_name: null }, { reference: 'AB123' });
+    expect(viaAi.score).toBe(base.score + 20);
+    expect(viaAi.ai_signals).toEqual(['referencia del comprobante coincide']);
+    // El cliente escribió otra referencia: manda la del pago, la de la IA no suma.
+    const paymentWins = run({ receipt_reference: 'AB123' }, { customer_name: null, receipt_reference: 'ZZ9' }, { reference: 'AB123' });
+    expect(paymentWins.score).toBe(base.score);
+    expect(paymentWins.ai_signals).toBeUndefined();
+    // Y si la del pago coincide, suma una sola vez.
+    const both = run({ receipt_reference: 'AB123' }, { customer_name: null, receipt_reference: 'AB123' }, { reference: 'AB123' });
+    expect(both.score).toBe(base.score + 20);
+  });
+
+  it('señales de fraude restan 30 y nunca dejan la banda en verificado', () => {
+    const base = run(undefined);
+    expect(base.band).toBe('verified');
+    const result = run({ fraud: true });
+    expect(result.score).toBe(base.score - 30);
+    expect(result.band).toBe('review');
+    expect(result.ai_signals).toEqual(['señales de fraude en el comprobante']);
+  });
+
+  it.each([
+    ['reutilizado', { reused: true }, 'comprobante ya usado en otro pago'],
+    ['programado', { scheduled: true }, 'transferencia programada'],
+  ])('comprobante %s pone la banda en alerta aunque el puntaje sea alto', (_n, ai, phrase) => {
+    const result = run(ai);
+    expect(result.score).toBeGreaterThanOrEqual(80);
+    expect(result.band).toBe('alert');
+    expect(result.explanation).toContain(phrase);
+  });
+
+  it('un aviso leído por IA nunca llega a verificado y lo marca', () => {
+    const result = run({ ai_read_notice: true });
+    expect(result.score).toBeGreaterThanOrEqual(80);
+    expect(result.band).toBe('review');
+    expect(result.ai_read_notice).toBe(true);
+    expect(result.trust_label).toBe('Leído con IA: solo sugerencia');
+  });
+
+  it('la IA nunca sube la banda: sin aviso confiable sigue en revisión, y el puntaje se queda en 0-100', () => {
+    const untrusted = run({ receipt_coherent: true, receipt_reference: 'X' }, {}, { trusted: false });
+    expect(untrusted.band).toBe('review');
+    expect(untrusted.trust_label).toBe('No confiable: verifica en tu banco antes de validar');
+    const capped = run({ receipt_coherent: true }, { receipt_reference: 'R1' }, { reference: 'R1' });
+    expect(capped.score).toBe(100);
+    const floor = run({ fraud: true }, { customer_name: null }, { amount: 99000, occurred_at: at(60 * 48) });
+    expect(floor.score).toBe(0);
+    expect(floor.band).toBe('no_match');
+  });
+});

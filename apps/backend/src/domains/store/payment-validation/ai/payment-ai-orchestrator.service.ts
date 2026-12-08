@@ -1,0 +1,751 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+import { simpleParser } from 'mailparser';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { AuditService } from '../../../../common/audit/audit.service';
+import { S3Service } from '../../../../common/services/s3.service';
+import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { NotificationsService } from '../../notifications/notifications.service';
+import { htmlToText } from '../inbound/bancolombia-notice.parser';
+import { PaymentMatchingService, LoadedPayment, lastDigits } from '../services/payment-matching.service';
+import { PaymentNoticeRawService } from '../services/payment-notice-raw.service';
+import {
+  AiCallTrace,
+  AiVerdict,
+  ClassificationInput,
+  NoticeExtractorPort,
+  PAYMENT_AI_LIMITS,
+  PAYMENT_CLASSIFIER,
+  PAYMENT_NOTICE_EXTRACTOR,
+  PAYMENT_RECEIPT_VISION,
+  PaymentAiOutcome,
+  PaymentClassifierPort,
+  PaymentSourceType,
+  ReceiptReading,
+  ReceiptVisionPort,
+  parseValidatableRef,
+} from '../payment-validation.types';
+import {
+  EMPTY_REUSE,
+  ReuseSummary,
+  classificationKey,
+  compareReceipt,
+  ledgerDedupId,
+  mimetypeFromKey,
+  noticeParseKey,
+  parseLocalDateTime,
+  readKey,
+  rulesExplanation,
+} from './payment-ai-signals';
+import { PaymentReceiptReuseService } from './payment-receipt-reuse.service';
+import { PaymentReceiptSourceService } from './payment-receipt-source.service';
+
+/** Fila de `payment_ai_analyses` (solo lo que se lee aquí). */
+export interface AnalysisRow {
+  id: number;
+  kind: string;
+  dedup_key: string;
+  status: string;
+  attempts: number;
+  engine_path: string | null;
+  app_key: string | null;
+  model: string | null;
+  result: unknown;
+  verdict: string | null;
+  confidence: unknown;
+  explanation: string | null;
+  error_code: string | null;
+  notice_id: number | null;
+  receipt_sha256: string | null;
+  notified_at: Date | null;
+  updated_at: Date;
+  created_at: Date;
+  completed_at: Date | null;
+}
+
+export interface AnalyzeOptions {
+  /** «Volver a analizar»: llaves nuevas, vuelve a cobrar a propósito. */
+  manual?: boolean;
+  /** Mismo nonce en los reintentos del trabajo: la llave sigue siendo estable. */
+  nonce?: string;
+  requested_by?: number | null;
+}
+
+export interface AnalyzeResult {
+  /** `disabled` y `no_receipt` no escriben nada. */
+  status: 'disabled' | 'no_receipt' | 'done' | 'no_balance' | 'unread' | 'pending';
+  classification: 'done' | 'failed' | 'no_balance' | 'skipped' | 'capped' | 'pending' | null;
+  /** Un paso falló con intentos por gastar: el trabajo debe reintentarse. */
+  retryable: boolean;
+}
+
+export interface NoticeParseResult {
+  status: 'disabled' | 'skipped' | 'done' | 'no_balance' | 'failed' | 'pending';
+  retryable: boolean;
+}
+
+/** Un `pending`/`running` más viejo que esto se considera abandonado y se retoma. */
+const STALE_CLAIM_MS = 10 * 60_000;
+const NOTICE_TEXT_MAX_CHARS = 8000;
+
+type ClaimInput = {
+  kind: 'receipt_read' | 'classification' | 'notice_parse';
+  dedup_key: string;
+  source_type?: PaymentSourceType;
+  source_id?: number;
+  notice_id?: number | null;
+  receipt_sha256?: string | null;
+  manual?: boolean;
+  requested_by?: number | null;
+};
+
+const isUniqueViolation = (e: unknown): boolean => (e as { code?: string } | null)?.code === 'P2002';
+
+/** Suma tokens y costo de las llamadas y elige la que atendió (la última ok, o la última). */
+function summarizeCalls(calls: AiCallTrace[]) {
+  const served = [...calls].reverse().find((c) => c.ok) ?? calls[calls.length - 1] ?? null;
+  const tokens = calls.reduce((sum, c) => sum + (Number.isFinite(c.tokens) ? c.tokens : 0), 0);
+  const costs = calls.map((c) => c.cost_usd).filter((c): c is number => typeof c === 'number');
+  return {
+    tokens,
+    cost_usd: costs.length ? costs.reduce((a, b) => a + b, 0) : null,
+    app_key: served?.app_key ?? null,
+    model: served?.model ?? null,
+  };
+}
+
+/**
+ * QUI-1197 F4 — orquestador de la IA del asistente de validación (H1-H12).
+ *
+ * Regla de oro (S5): la IA solo aporta señales y una explicación. Nada aquí
+ * valida, rechaza ni enlaza un pago. Con el interruptor apagado
+ * (`enabled && ai_enabled` falso) NO hace nada: ni escrituras ni llamadas.
+ *
+ * Idempotencia (H5): cada paso reclama su fila en `payment_ai_analyses`
+ * (`store_id + dedup_key` única) ANTES de llamar a la IA. Una fila `done`,
+ * `no_balance` o `skipped` no se vuelve a ejecutar; una `failed` solo mientras
+ * le queden intentos. La llave de cobro al ai-pool es estable, así que ni un
+ * reintento ni una llamada de reparación cobran dos veces.
+ *
+ * Nunca registra el contenido del comprobante ni del aviso: solo ids y llaves.
+ */
+@Injectable()
+export class PaymentAiOrchestratorService {
+  private readonly logger = new Logger(PaymentAiOrchestratorService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly matching: PaymentMatchingService,
+    private readonly receipts: PaymentReceiptSourceService,
+    private readonly reuse: PaymentReceiptReuseService,
+    private readonly s3: S3Service,
+    private readonly pool: AiPoolService,
+    private readonly notifications: NotificationsService,
+    private readonly audit: AuditService,
+    private readonly rawNotices: PaymentNoticeRawService,
+    @Inject(PAYMENT_RECEIPT_VISION) private readonly vision: ReceiptVisionPort,
+    @Inject(PAYMENT_CLASSIFIER) private readonly classifier: PaymentClassifierPort,
+    @Inject(PAYMENT_NOTICE_EXTRACTOR) private readonly extractor: NoticeExtractorPort,
+  ) {}
+
+  private storeId(): number {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return storeId;
+  }
+
+  static newNonce(): string {
+    return randomBytes(4).toString('hex');
+  }
+
+  // ======================================================== pago: lectura + análisis
+
+  async analyzePayment(ref: string, opts: AnalyzeOptions = {}): Promise<AnalyzeResult> {
+    const settings = await this.matching.getSettings();
+    if (!settings.enabled || !settings.ai_enabled) {
+      return { status: 'disabled', classification: null, retryable: false };
+    }
+    const storeId = this.storeId();
+    const parsed = parseValidatableRef(ref);
+    const receipt = await this.receipts.load(parsed);
+    if (!receipt.key) return { status: 'no_receipt', classification: null, retryable: false };
+
+    // Hash en streaming: sin IA ni costo. Cambiar el archivo es una lectura nueva (H8).
+    const { sha256, size } = await this.s3.hashObject(receipt.key);
+    const payment = await this.matching.loadMatchablePayment(ref);
+    const nonce = opts.manual ? (opts.nonce ?? PaymentAiOrchestratorService.newNonce()) : null;
+    const ctx: PaymentCtx = { storeId, ref, parsed, receiptKey: receipt.key, sha256, size, payment, nonce, opts };
+
+    const read = await this.ensureRead(ctx);
+    const retryRead = read.row.status === 'failed' && read.row.attempts < PAYMENT_AI_LIMITS.job_attempts;
+    if (read.row.status === 'pending' || read.row.status === 'running') {
+      return { status: 'pending', classification: null, retryable: false };
+    }
+    if (read.row.status === 'no_balance') return { status: 'no_balance', classification: null, retryable: false };
+    if (read.row.status !== 'done' || !read.reading) {
+      return { status: 'unread', classification: null, retryable: retryRead };
+    }
+
+    const cls = await this.ensureClassification(ctx, read.reading, read.reuse);
+    return { status: 'done', classification: cls.state, retryable: cls.retryable };
+  }
+
+  /** Lectura del comprobante (H1): reclama, comprueba saldo, lee, guarda huella y cobra una vez. */
+  private async ensureRead(ctx: PaymentCtx): Promise<{ row: AnalysisRow; reading: ReceiptReading | null; reuse: ReuseSummary }> {
+    const key = readKey(ctx.parsed.source_type, ctx.parsed.source_id, ctx.sha256, ctx.nonce);
+    const claim = await this.claim(ctx.storeId, {
+      kind: 'receipt_read',
+      dedup_key: key,
+      source_type: ctx.parsed.source_type,
+      source_id: ctx.parsed.source_id,
+      receipt_sha256: ctx.sha256,
+      manual: !!ctx.opts.manual,
+      requested_by: ctx.opts.requested_by ?? null,
+    });
+    if (!claim.mine) {
+      const stored = this.readStored(claim.row);
+      return { row: claim.row, reading: stored.reading, reuse: stored.reuse };
+    }
+
+    const decision = await this.pool.check(ctx.storeId);
+    if (!decision.allowed) {
+      const row = await this.finish(claim.row, { status: 'no_balance', error_code: 'AI_POOL_001' });
+      await this.auditStep(ctx.storeId, row, ctx.opts);
+      return { row, reading: null, reuse: EMPTY_REUSE };
+    }
+    if (ctx.size > PAYMENT_AI_LIMITS.max_receipt_bytes) {
+      const row = await this.finish(claim.row, { status: 'skipped', error_code: 'receipt_too_large' });
+      await this.auditStep(ctx.storeId, row, ctx.opts);
+      return { row, reading: null, reuse: EMPTY_REUSE };
+    }
+
+    let outcome: PaymentAiOutcome<ReceiptReading>;
+    try {
+      const buffer = await this.s3.downloadFile(ctx.receiptKey);
+      outcome = await this.vision.read({
+        store_id: ctx.storeId,
+        file: {
+          buffer,
+          mimetype: mimetypeFromKey(ctx.receiptKey),
+          size: buffer.length,
+          originalname: ctx.receiptKey.split('/').pop() ?? 'comprobante',
+        },
+        dedup_id: `payval:${ctx.storeId}:${key}`,
+      });
+    } catch (e) {
+      // Solo el código del fallo: nunca el contenido ni el mensaje del proveedor.
+      this.logger.warn(`PAYVAL_AI read failed key=${key} code=${(e as { code?: string })?.code ?? 'unexpected'}`);
+      outcome = { ok: false, reason: 'failed', error_code: 'unexpected', calls: [] };
+    }
+
+    const trace = summarizeCalls(outcome.calls);
+    let row: AnalysisRow;
+    let reading: ReceiptReading | null = null;
+    let reuse = EMPTY_REUSE;
+    if (outcome.ok) {
+      reading = outcome.data;
+      reuse = await this.reuse.find({ type: ctx.parsed.source_type, id: ctx.parsed.source_id }, ctx.sha256, reading);
+      await this.reuse.record({ type: ctx.parsed.source_type, id: ctx.parsed.source_id }, ctx.sha256, reading);
+      row = await this.finish(claim.row, {
+        status: 'done',
+        engine_path: outcome.path,
+        result: { ...reading, reuse },
+        error_code: null,
+        ...trace,
+      });
+    } else {
+      row = await this.finish(claim.row, {
+        status: outcome.reason === 'no_balance' ? 'no_balance' : 'failed',
+        error_code: outcome.error_code ?? null,
+        ...trace,
+      });
+    }
+    await this.ledger(ctx.storeId, 'receipt_read', key, trace.tokens, ctx.parsed);
+    await this.auditStep(ctx.storeId, row, ctx.opts);
+
+    if (outcome.ok) {
+      const reasons: string[] = [];
+      if (reuse.reused) reasons.push('ya se usó en otro pago');
+      if (reading?.scheduled) reasons.push('es de una transferencia programada');
+      if (reasons.length) await this.notifyOnce(ctx.storeId, row.id, ctx.ref, reasons.join(' y '));
+    }
+    return { row, reading, reuse };
+  }
+
+  /** Análisis del veredicto (H2): aviso candidato + comparación por reglas + modelo de decisión. */
+  private async ensureClassification(
+    ctx: PaymentCtx,
+    reading: ReceiptReading,
+    reuse: ReuseSummary,
+  ): Promise<{ state: NonNullable<AnalyzeResult['classification']>; retryable: boolean }> {
+    const { candidates } = await this.matching.candidatesForPayment(ctx.ref);
+    const best = candidates[0] ?? null;
+    const notice = best
+      ? ((await this.prisma.bank_payment_notices.findFirst({
+          where: { id: best.notice_id, store_id: ctx.storeId },
+          select: {
+            id: true,
+            status: true,
+            parse_status: true,
+            bank: true,
+            amount: true,
+            occurred_at: true,
+            payer_name: true,
+            reference: true,
+            destination_account_last4: true,
+          },
+        })) as NoticeData | null)
+      : null;
+    const key = classificationKey(ctx.parsed.source_type, ctx.parsed.source_id, ctx.sha256, notice?.id ?? null, ctx.nonce);
+
+    // Tope de análisis automáticos por comprobante (H7). El manual no cuenta.
+    if (!ctx.opts.manual) {
+      const existing = await this.prisma.payment_ai_analyses.findFirst({
+        where: { store_id: ctx.storeId, dedup_key: key },
+        select: { id: true },
+      });
+      if (!existing) {
+        const used = await this.prisma.payment_ai_analyses.count({
+          where: { store_id: ctx.storeId, kind: 'classification', receipt_sha256: ctx.sha256, manual: false },
+        });
+        if (used >= PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt) return { state: 'capped', retryable: false };
+      }
+    }
+
+    const claim = await this.claim(ctx.storeId, {
+      kind: 'classification',
+      dedup_key: key,
+      source_type: ctx.parsed.source_type,
+      source_id: ctx.parsed.source_id,
+      notice_id: notice?.id ?? null,
+      receipt_sha256: ctx.sha256,
+      manual: !!ctx.opts.manual,
+      requested_by: ctx.opts.requested_by ?? null,
+    });
+    if (!claim.mine) return this.classificationState(claim.row);
+
+    const decision = await this.pool.check(ctx.storeId);
+    if (!decision.allowed) {
+      const row = await this.finish(claim.row, { status: 'no_balance', error_code: 'AI_POOL_001' });
+      await this.auditStep(ctx.storeId, row, ctx.opts);
+      return { state: 'no_balance', retryable: false };
+    }
+
+    const account = ctx.payment.bank_account_id
+      ? ((await this.prisma.bank_accounts.findFirst({
+          where: { id: ctx.payment.bank_account_id },
+          select: { account_number: true, bank_name: true },
+        })) as { account_number: string | null; bank_name: string | null } | null)
+      : null;
+    const paymentAccountLast4 = lastDigits(account?.account_number);
+    const comparison = compareReceipt(
+      reading,
+      {
+        amount: ctx.payment.amount,
+        registered_at: ctx.payment.registered_at,
+        customer_name: ctx.payment.customer_name,
+        receipt_reference: ctx.payment.receipt_reference ?? null,
+        destination_account_last4: paymentAccountLast4,
+        bank: account?.bank_name ?? null,
+      },
+      notice
+        ? {
+            amount: notice.amount == null ? null : Number(notice.amount),
+            occurred_at: notice.occurred_at ?? null,
+            payer_name: notice.payer_name ?? null,
+            reference: notice.reference ?? null,
+            destination_account_last4: notice.destination_account_last4 ?? null,
+            bank: notice.bank ?? null,
+          }
+        : null,
+    );
+    const input: ClassificationInput = {
+      payment: {
+        amount: ctx.payment.amount,
+        // Supuesto: los pagos por transferencia de Pagos son en COP (la moneda no viaja en LoadedPayment).
+        currency: 'COP',
+        registered_at: ctx.payment.registered_at.toISOString(),
+        customer_name: ctx.payment.customer_name,
+        destination_account_last4: paymentAccountLast4,
+      },
+      receipt: reading,
+      notice: notice
+        ? {
+            bank: notice.bank ?? null,
+            amount: notice.amount == null ? null : Number(notice.amount),
+            occurred_at: notice.occurred_at ? notice.occurred_at.toISOString() : null,
+            payer_name: notice.payer_name ?? null,
+            reference: notice.reference ?? null,
+            destination_account_last4: notice.destination_account_last4 ?? null,
+            trusted: notice.status === 'unassigned',
+            ai_read: notice.parse_status === 'ai',
+          }
+        : null,
+      reuse: { reused: reuse.reused, reasons: reuse.reasons, other_payments: reuse.matches.length },
+      rule_comparison: comparison.rows,
+    };
+
+    let outcome: PaymentAiOutcome<{ verdict: AiVerdict; confidence: number; reason: string | null }>;
+    try {
+      outcome = await this.classifier.classify({
+        store_id: ctx.storeId,
+        data: input,
+        dedup_id: `payval:${ctx.storeId}:${key}`,
+      });
+    } catch (e) {
+      this.logger.warn(`PAYVAL_AI classify failed key=${key} code=${(e as { code?: string })?.code ?? 'unexpected'}`);
+      outcome = { ok: false, reason: 'failed', error_code: 'unexpected', calls: [] };
+    }
+
+    const trace = summarizeCalls(outcome.calls);
+    const extras = { scheduled: reading.scheduled, edit_signals: reading.edit_signals?.length ?? 0 };
+    const baseResult = { comparison: comparison.rows, reuse, notice_id: notice?.id ?? null, ...extras };
+    let row: AnalysisRow;
+    if (outcome.ok) {
+      const reason = outcome.data.reason?.trim();
+      const explanation = reason
+        ? reason.slice(0, 200)
+        : rulesExplanation({ verdict: outcome.data.verdict, rows: comparison.rows, reuse, scheduled: extras.scheduled, edit_signals: extras.edit_signals });
+      row = await this.finish(claim.row, {
+        status: 'done',
+        engine_path: outcome.path,
+        verdict: outcome.data.verdict,
+        confidence: outcome.data.confidence,
+        explanation,
+        result: baseResult,
+        error_code: null,
+        ...trace,
+      });
+    } else if (outcome.reason === 'no_balance') {
+      row = await this.finish(claim.row, { status: 'no_balance', error_code: outcome.error_code ?? 'AI_POOL_001', ...trace });
+    } else {
+      // Ambos modelos fallaron: el asistente sigue solo con reglas y queda registrado (S3).
+      row = await this.finish(claim.row, {
+        status: 'failed',
+        engine_path: 'rules_only',
+        verdict: null,
+        explanation: rulesExplanation({ verdict: null, rows: comparison.rows, reuse, scheduled: extras.scheduled, edit_signals: extras.edit_signals }),
+        result: baseResult,
+        error_code: outcome.error_code ?? null,
+        ...trace,
+      });
+    }
+    await this.ledger(ctx.storeId, 'classification', key, trace.tokens, ctx.parsed);
+    await this.auditStep(ctx.storeId, row, ctx.opts);
+
+    if (outcome.ok && outcome.data.verdict === 'FRAUD_SUSPECTED') {
+      // Una sola alerta por pago: si la lectura ya avisó (reutilizado/programado), no se repite.
+      const readRow = await this.prisma.payment_ai_analyses.findFirst({
+        where: { store_id: ctx.storeId, kind: 'receipt_read', receipt_sha256: ctx.sha256, source_type: ctx.parsed.source_type, source_id: ctx.parsed.source_id },
+        orderBy: { id: 'desc' },
+        select: { notified_at: true },
+      });
+      if (readRow?.notified_at) {
+        await this.prisma.payment_ai_analyses.updateMany({ where: { id: row.id, notified_at: null }, data: { notified_at: new Date() } });
+      } else {
+        await this.notifyOnce(ctx.storeId, row.id, ctx.ref, 'tiene señales de fraude');
+      }
+    }
+    return this.classificationState(row);
+  }
+
+  private classificationState(row: AnalysisRow): { state: NonNullable<AnalyzeResult['classification']>; retryable: boolean } {
+    switch (row.status) {
+      case 'done':
+        return { state: 'done', retryable: false };
+      case 'no_balance':
+        return { state: 'no_balance', retryable: false };
+      case 'failed':
+        return { state: 'failed', retryable: row.attempts < PAYMENT_AI_LIMITS.job_attempts };
+      case 'skipped':
+        return { state: 'skipped', retryable: false };
+      default:
+        return { state: 'pending', retryable: false };
+    }
+  }
+
+  // ======================================================== aviso desconocido (H10)
+
+  async parseNotice(noticeId: number, opts: { requested_by?: number | null } = {}): Promise<NoticeParseResult> {
+    const settings = await this.matching.getSettings();
+    if (!settings.enabled || !settings.ai_enabled) return { status: 'disabled', retryable: false };
+    const storeId = this.storeId();
+    const notice = (await this.prisma.bank_payment_notices.findFirst({
+      where: { id: noticeId, store_id: storeId },
+      select: { id: true, parse_status: true },
+    })) as { id: number; parse_status: string } | null;
+    if (!notice || notice.parse_status !== 'unrecognized') return { status: 'skipped', retryable: false };
+
+    const key = noticeParseKey(noticeId);
+    const claim = await this.claim(storeId, {
+      kind: 'notice_parse',
+      dedup_key: key,
+      notice_id: noticeId,
+      requested_by: opts.requested_by ?? null,
+    });
+    if (!claim.mine) return this.noticeState(claim.row);
+
+    const decision = await this.pool.check(storeId);
+    if (!decision.allowed) {
+      const row = await this.finish(claim.row, { status: 'no_balance', error_code: 'AI_POOL_001' });
+      await this.auditStep(storeId, row, opts);
+      return { status: 'no_balance', retryable: false };
+    }
+
+    // Texto plano del correo original mientras siga en el bucket. Nunca se guarda ni se registra.
+    let text = '';
+    try {
+      const raw = await this.rawNotices.download(noticeId);
+      const mail = await simpleParser(raw.contents, { skipImageLinks: true, skipTextToHtml: true, skipTextLinks: true });
+      text = (mail.text || htmlToText(typeof mail.html === 'string' ? mail.html : '')).trim().slice(0, NOTICE_TEXT_MAX_CHARS);
+    } catch (e) {
+      const code = e instanceof VendixHttpException ? (e as VendixHttpException & { errorCode?: string }).errorCode : null;
+      const unavailable = code === ErrorCodes.PAYVAL_NOTICE_RAW_UNAVAILABLE.code;
+      const row = await this.finish(claim.row, {
+        status: unavailable ? 'skipped' : 'failed',
+        error_code: unavailable ? 'raw_unavailable' : 'raw_read_failed',
+      });
+      await this.auditStep(storeId, row, opts);
+      return this.noticeState(row);
+    }
+    if (!text) {
+      const row = await this.finish(claim.row, { status: 'skipped', error_code: 'empty_text' });
+      await this.auditStep(storeId, row, opts);
+      return { status: 'skipped', retryable: false };
+    }
+
+    let outcome: Awaited<ReturnType<NoticeExtractorPort['extract']>>;
+    try {
+      outcome = await this.extractor.extract({ store_id: storeId, text, dedup_id: `payval:${storeId}:${key}` });
+    } catch (e) {
+      this.logger.warn(`PAYVAL_AI notice extract failed key=${key} code=${(e as { code?: string })?.code ?? 'unexpected'}`);
+      outcome = { ok: false, reason: 'failed', error_code: 'unexpected', calls: [] };
+    }
+
+    const trace = summarizeCalls(outcome.calls);
+    let row: AnalysisRow;
+    if (outcome.ok) {
+      const data = outcome.data;
+      const when = parseLocalDateTime(data.occurred_at);
+      let applied = false;
+      if (data.is_transfer_received && data.amount != null && data.amount > 0 && when) {
+        // Solo cambia los datos leídos y `parse_status`: estado y confianza del aviso quedan intactos.
+        const updated = await this.prisma.bank_payment_notices.updateMany({
+          where: { id: noticeId, store_id: storeId, parse_status: 'unrecognized' },
+          data: {
+            amount: data.amount,
+            occurred_at: when,
+            payer_name: data.payer_name ? data.payer_name.slice(0, 200) : null,
+            reference: data.reference ? data.reference.slice(0, 120) : null,
+            destination_account_last4: data.destination_account_last4 ? data.destination_account_last4.slice(0, 8) : null,
+            parse_status: 'ai',
+          },
+        });
+        applied = updated.count > 0;
+      }
+      row = await this.finish(claim.row, {
+        status: 'done',
+        engine_path: outcome.path,
+        result: { is_transfer_received: data.is_transfer_received, applied },
+        error_code: null,
+        ...trace,
+      });
+    } else {
+      row = await this.finish(claim.row, {
+        status: outcome.reason === 'no_balance' ? 'no_balance' : 'failed',
+        error_code: outcome.error_code ?? null,
+        ...trace,
+      });
+    }
+    await this.ledger(storeId, 'notice_parse', key, trace.tokens, null);
+    await this.auditStep(storeId, row, opts);
+    return this.noticeState(row);
+  }
+
+  private noticeState(row: AnalysisRow): NoticeParseResult {
+    switch (row.status) {
+      case 'done':
+        return { status: 'done', retryable: false };
+      case 'no_balance':
+        return { status: 'no_balance', retryable: false };
+      case 'failed':
+        return { status: 'failed', retryable: row.attempts < PAYMENT_AI_LIMITS.job_attempts };
+      case 'skipped':
+        return { status: 'skipped', retryable: false };
+      default:
+        return { status: 'pending', retryable: false };
+    }
+  }
+
+  // ======================================================== reclamo, cierre, cobro y rastro
+
+  /**
+   * Reclama la fila del paso (H5). Inserta o lee: solo quien la crea (o la
+   * retoma por reintento / abandono) llama a la IA; una `done`, `no_balance` o
+   * `skipped` nunca se vuelve a ejecutar.
+   */
+  private async claim(storeId: number, input: ClaimInput): Promise<{ row: AnalysisRow; mine: boolean }> {
+    try {
+      const created = await this.prisma.payment_ai_analyses.create({
+        data: {
+          store_id: storeId,
+          kind: input.kind,
+          dedup_key: input.dedup_key,
+          source_type: input.source_type ?? null,
+          source_id: input.source_id ?? null,
+          notice_id: input.notice_id ?? null,
+          receipt_sha256: input.receipt_sha256 ?? null,
+          status: 'running',
+          attempts: 1,
+          manual: !!input.manual,
+          requested_by_user_id: input.requested_by ?? null,
+        },
+      });
+      return { row: created as unknown as AnalysisRow, mine: true };
+    } catch (e) {
+      if (!isUniqueViolation(e)) throw e;
+    }
+    const existing = (await this.prisma.payment_ai_analyses.findFirst({
+      where: { store_id: storeId, dedup_key: input.dedup_key },
+    })) as unknown as AnalysisRow | null;
+    if (!existing) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
+
+    const staleBefore = new Date(Date.now() - STALE_CLAIM_MS);
+    let retake: Record<string, unknown> | null = null;
+    if (existing.status === 'failed' && existing.attempts < PAYMENT_AI_LIMITS.job_attempts) {
+      retake = { id: existing.id, status: 'failed', attempts: { lt: PAYMENT_AI_LIMITS.job_attempts } };
+    } else if ((existing.status === 'pending' || existing.status === 'running') && existing.updated_at < staleBefore) {
+      retake = { id: existing.id, status: existing.status, updated_at: { lt: staleBefore } };
+    }
+    if (!retake) return { row: existing, mine: false };
+
+    // Compare-and-set: dos trabajadores no retoman la misma fila.
+    const won = await this.prisma.payment_ai_analyses.updateMany({
+      where: { ...retake, store_id: storeId },
+      data: { status: 'running', attempts: { increment: 1 }, error_code: null },
+    });
+    if (!won.count) return { row: existing, mine: false };
+    const fresh = (await this.prisma.payment_ai_analyses.findFirst({
+      where: { id: existing.id, store_id: storeId },
+    })) as unknown as AnalysisRow;
+    return { row: fresh, mine: true };
+  }
+
+  private async finish(row: AnalysisRow, patch: Record<string, unknown>): Promise<AnalysisRow> {
+    const updated = await this.prisma.payment_ai_analyses.update({
+      where: { id: row.id },
+      data: { ...patch, completed_at: new Date() },
+    });
+    return updated as unknown as AnalysisRow;
+  }
+
+  /** Consumo del asistente (S7): una fila por llave, `ON CONFLICT DO NOTHING` por la única. */
+  private async ledger(
+    storeId: number,
+    kind: 'receipt_read' | 'classification' | 'notice_parse',
+    key: string,
+    tokens: number,
+    source: { source_type: PaymentSourceType; source_id: number } | null,
+  ): Promise<void> {
+    if (!(tokens > 0)) return;
+    try {
+      await this.prisma.payment_assistant_ai_usage.create({
+        data: {
+          store_id: storeId,
+          kind: kind === 'classification' ? 'analysis' : kind,
+          tokens: Math.floor(tokens),
+          dedup_id: ledgerDedupId(key),
+          source_type: source?.source_type ?? null,
+          source_id: source?.source_id ?? null,
+        },
+      });
+    } catch (e) {
+      if (!isUniqueViolation(e)) this.logger.warn(`PAYVAL_AI ledger failed key=${key}`);
+    }
+  }
+
+  /** H12: metadatos del análisis, sin contenido del comprobante ni del aviso. */
+  private async auditStep(storeId: number, row: AnalysisRow, opts: { manual?: boolean; requested_by?: number | null }): Promise<void> {
+    try {
+      await this.audit.log({
+        userId: opts.requested_by ?? undefined,
+        storeId,
+        organizationId: RequestContextService.getOrganizationId(),
+        action: 'payment_assistant.ai_analysis_completed',
+        resource: 'payment_ai_analyses',
+        resourceId: row.id,
+        metadata: {
+          kind: row.kind,
+          dedup_key: row.dedup_key,
+          status: row.status,
+          engine_path: row.engine_path,
+          app_key: row.app_key,
+          model: row.model,
+          tokens: (row as unknown as { tokens?: number }).tokens ?? 0,
+          cost_usd: (row as unknown as { cost_usd?: unknown }).cost_usd == null ? null : Number((row as unknown as { cost_usd: unknown }).cost_usd),
+          manual: !!opts.manual,
+        },
+      });
+    } catch {
+      this.logger.warn(`PAYVAL_AI audit failed row=${row.id}`);
+    }
+  }
+
+  /** H11: una sola notificación por fila de análisis (guarda `notified_at`). */
+  private async notifyOnce(storeId: number, rowId: number, ref: string, reason: string): Promise<void> {
+    const claimed = await this.prisma.payment_ai_analyses.updateMany({
+      where: { id: rowId, store_id: storeId, notified_at: null },
+      data: { notified_at: new Date() },
+    });
+    if (!claimed.count) return;
+    try {
+      // QUI-1196 (flujos) aún no está en develop: se usa el mecanismo actual de
+      // notificaciones. TODO(QUI-1196): migrar este aviso a un flujo cuando exista.
+      await this.notifications.createAndBroadcast(
+        storeId,
+        'payment_receipt_suspicious',
+        'Un comprobante parece falso',
+        `El comprobante del pago ${ref} ${reason}. Revísalo antes de validar.`,
+        { ref },
+      );
+    } catch {
+      this.logger.warn(`PAYVAL_AI notification failed ref=${ref}`);
+    }
+  }
+
+  /** Lectura guardada de una fila `receipt_read` ya hecha. */
+  readStored(row: AnalysisRow): { reading: ReceiptReading | null; reuse: ReuseSummary } {
+    if (row.status !== 'done' || !row.result || typeof row.result !== 'object') {
+      return { reading: null, reuse: EMPTY_REUSE };
+    }
+    const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
+    return { reading: reading as ReceiptReading, reuse: reuse ?? EMPTY_REUSE };
+  }
+}
+
+interface PaymentCtx {
+  storeId: number;
+  ref: string;
+  parsed: { source_type: PaymentSourceType; source_id: number };
+  receiptKey: string;
+  sha256: string;
+  size: number;
+  payment: LoadedPayment;
+  nonce: string | null;
+  opts: AnalyzeOptions;
+}
+
+interface NoticeData {
+  id: number;
+  status: string;
+  parse_status: string;
+  bank: string | null;
+  amount: unknown;
+  occurred_at: Date | null;
+  payer_name: string | null;
+  reference: string | null;
+  destination_account_last4: string | null;
+}

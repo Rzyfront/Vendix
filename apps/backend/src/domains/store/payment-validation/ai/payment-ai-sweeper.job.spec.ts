@@ -1,0 +1,174 @@
+import { RequestContextService } from '../../../../common/context/request-context.service';
+
+jest.mock('../../../../prisma/services/store-prisma.service', () => ({ StorePrismaService: class {} }));
+jest.mock('../services/payment-matching.service', () => ({ PaymentMatchingService: class {}, lastDigits: () => null }));
+jest.mock('./payment-receipt-source.service', () => ({ PaymentReceiptSourceService: class {} }));
+jest.mock('./payment-ai-queue.service', () => ({ PaymentAiQueueService: class {} }));
+
+import { PAYMENT_AI_LIMITS } from '../payment-validation.types';
+import { PaymentAiSweeperJob } from './payment-ai-sweeper.job';
+
+const UPLOADED = new Date('2026-12-01T09:00:00Z');
+const payment = (id: number, type = 'order_payment') => ({
+  ref: `${type}:${id}`, source_type: type, source_id: id, amount: 1, registered_at: new Date(), channel: null, customer_name: null, bank_account_id: null,
+});
+const row = (kind: string, id: number, over: Record<string, unknown> = {}) => ({
+  kind, source_type: 'order_payment', source_id: id, notice_id: null, status: 'done', manual: false, created_at: new Date('2026-12-01T09:10:00Z'), ...over,
+});
+
+function build(settings: Record<string, unknown> = {}) {
+  const contexts: Array<number | undefined> = [];
+  const raw: any = {
+    payment_assistant_settings: { findMany: jest.fn().mockResolvedValue([{ store_id: 100 }, { store_id: 200 }]) },
+    stores: {
+      findMany: jest.fn(async ({ where }: any) =>
+        [{ id: 100, organization_id: 1 }, { id: 200, organization_id: 2 }].filter((s) => where.id.in.includes(s.id)),
+      ),
+    },
+  };
+  const prisma: any = {
+    withoutScope: () => raw,
+    payment_ai_analyses: { findMany: jest.fn().mockResolvedValue([]) },
+    bank_payment_notices: { findMany: jest.fn().mockResolvedValue([]) },
+  };
+  const matching: any = {
+    getSettings: jest.fn(async () => {
+      contexts.push(RequestContextService.getStoreId());
+      return { enabled: true, ai_enabled: true, ...settings };
+    }),
+    loadPendingPayments: jest.fn().mockResolvedValue([]),
+    summarize: jest.fn().mockResolvedValue(new Map()),
+  };
+  const receipts: any = { loadMany: jest.fn().mockResolvedValue(new Map()) };
+  const queue: any = { enqueue: jest.fn().mockResolvedValue(undefined) };
+  return { job: new PaymentAiSweeperJob(prisma, matching, receipts, queue), raw, prisma, matching, receipts, queue, contexts };
+}
+
+const withReceipts = (t: ReturnType<typeof build>, payments: any[]) => {
+  t.matching.loadPendingPayments.mockResolvedValue(payments);
+  t.receipts.loadMany.mockResolvedValue(
+    new Map(payments.map((p) => [p.ref, { source_type: p.source_type, source_id: p.source_id, key: `r/${p.source_id}.jpg`, uploaded_at: UPLOADED }])),
+  );
+};
+
+describe('PaymentAiSweeperJob (H7)', () => {
+  it('solo recorre tiendas con asistente e IA encendidos y cada una en su propio contexto', async () => {
+    const t = build();
+    await t.job.sweep();
+    expect(t.raw.payment_assistant_settings.findMany).toHaveBeenCalledWith({
+      where: { enabled: true, ai_enabled: true },
+      select: { store_id: true },
+    });
+    expect(t.contexts).toEqual([100, 200]);
+    expect(RequestContextService.getStoreId()).toBeUndefined();
+  });
+
+  it('interruptor apagado en la tienda: no encola nada', async () => {
+    const t = build({ ai_enabled: false });
+    withReceipts(t, [payment(10)]);
+    expect(await t.job.sweep()).toBe(0);
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('pago con comprobante sin lectura: encola con jobId sin «:» y el contexto de la tienda', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    withReceipts(t, [payment(10)]);
+    await t.job.sweep();
+    expect(t.queue.enqueue).toHaveBeenCalledWith(
+      { kind: 'payment', store_id: 100, organization_id: 1, ref: 'order_payment:10' },
+      `100|pay|order_payment|10|${UPLOADED.getTime()}|none`,
+    );
+    expect(t.queue.enqueue.mock.calls[0][1]).not.toContain(':');
+  });
+
+  it('un pago sin comprobante no se encola', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    t.matching.loadPendingPayments.mockResolvedValue([payment(10)]);
+    t.receipts.loadMany.mockResolvedValue(new Map([['order_payment:10', { key: null, uploaded_at: null }]]));
+    await t.job.sweep();
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('lectura ya hecha y analizada: no se encola; lectura fallida agotada tampoco', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    withReceipts(t, [payment(10), payment(11)]);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      row('receipt_read', 10), row('classification', 10),
+      row('receipt_read', 11, { status: 'failed' }),
+    ]);
+    await t.job.sweep();
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('aparece un aviso candidato distinto al analizado: encola un análisis nuevo con ese aviso en el jobId', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    withReceipts(t, [payment(10)]);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([row('receipt_read', 10), row('classification', 10, { notice_id: null })]);
+    t.matching.summarize.mockResolvedValue(new Map([['order_payment:10', { notice_id: 77 }]]));
+    await t.job.sweep();
+    expect(t.queue.enqueue).toHaveBeenCalledTimes(1);
+    expect(t.queue.enqueue.mock.calls[0][1]).toBe(`100|pay|order_payment|10|${UPLOADED.getTime()}|77`);
+  });
+
+  it('respeta el tope de análisis automáticos por comprobante', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    withReceipts(t, [payment(10)]);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      row('receipt_read', 10),
+      ...[1, 2, 3].map((n) => row('classification', 10, { notice_id: n })),
+    ]);
+    t.matching.summarize.mockResolvedValue(new Map([['order_payment:10', { notice_id: 77 }]]));
+    await t.job.sweep();
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('avisos unrecognized sin extracción y con el original vigente: se encolan; los ya intentados no', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    t.prisma.bank_payment_notices.findMany.mockResolvedValue([{ id: 5 }, { id: 6 }]);
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([{ notice_id: 6 }]);
+    await t.job.sweep();
+    const where = t.prisma.bank_payment_notices.findMany.mock.calls[0][0].where;
+    expect(where).toMatchObject({ parse_status: 'unrecognized', status: { not: 'discarded' } });
+    expect(where.raw_expires_at.gt).toBeInstanceOf(Date);
+    expect(t.queue.enqueue).toHaveBeenCalledTimes(1);
+    expect(t.queue.enqueue).toHaveBeenCalledWith(
+      { kind: 'notice', store_id: 100, organization_id: 1, notice_id: 5 },
+      '100|notice|5',
+    );
+  });
+
+  it('máximo de trabajos por tienda y por pasada', async () => {
+    const t = build();
+    t.raw.payment_assistant_settings.findMany.mockResolvedValue([{ store_id: 100 }]);
+    withReceipts(t, Array.from({ length: PAYMENT_AI_LIMITS.max_jobs_per_store_per_sweep + 10 }, (_, i) => payment(i + 1)));
+    t.prisma.bank_payment_notices.findMany.mockResolvedValue([{ id: 5 }]);
+    await t.job.sweep();
+    expect(t.queue.enqueue).toHaveBeenCalledTimes(PAYMENT_AI_LIMITS.max_jobs_per_store_per_sweep);
+    // Sin cupo, ni siquiera consulta avisos.
+    expect(t.prisma.bank_payment_notices.findMany).not.toHaveBeenCalled();
+  });
+
+  it('un fallo en una tienda no frena a las demás', async () => {
+    const t = build();
+    t.matching.getSettings.mockRejectedValueOnce(new Error('boom'));
+    await expect(t.job.sweep()).resolves.toBe(0);
+    expect(t.matching.getSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('el cron no se solapa consigo mismo', async () => {
+    const t = build();
+    let release!: () => void;
+    t.raw.payment_assistant_settings.findMany.mockReturnValue(new Promise((r) => { release = () => r([]); }));
+    const first = t.job.handle();
+    await t.job.handle();
+    expect(t.raw.payment_assistant_settings.findMany).toHaveBeenCalledTimes(1);
+    release();
+    await first;
+  });
+});
