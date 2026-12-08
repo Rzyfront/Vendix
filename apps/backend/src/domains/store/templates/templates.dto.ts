@@ -1,5 +1,5 @@
-import { Transform } from 'class-transformer';
-import { IsBoolean, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { CreatePrintTemplateDto } from '../print-formats/dto/print-template.dto';
 import { TEMPLATE_CHANNELS, type TemplateChannelKey } from './core/templates.types';
 
@@ -27,6 +27,25 @@ export class QueryTemplatesDto {
 export class CreateStoreTemplateDto extends CreatePrintTemplateDto {
   @IsIn(['print'], { message: 'Por ahora solo se crean aquí plantillas de impresión.' })
   channel: 'print';
+}
+
+/**
+ * Pages of the version history (D97). Without them the whole retained history
+ * comes back, which is at most the last 50 versions plus the original.
+ */
+export class QueryTemplateVersionsDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'La página debe ser un número entero.' })
+  @Min(1, { message: 'La página mínima es 1.' })
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'El tamaño de página debe ser un número entero.' })
+  @Min(1, { message: 'El tamaño mínimo de página es 1.' })
+  @Max(100, { message: 'El tamaño máximo de página es 100.' })
+  limit?: number;
 }
 
 export class SetTemplateActiveDto {

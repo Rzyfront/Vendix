@@ -3,6 +3,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { prepareStoreDeletionResolutions } from '../../store/invoicing/utils/store-resolution-guard.util';
+import { prepareStoreDeletionTemplates } from '../../store/templates/core/store-deletion.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -584,6 +585,8 @@ export class StoresService {
     // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
     // las asignaciones a resoluciones archivadas se sueltan (P2-3).
     await prepareStoreDeletionResolutions(this.prisma, id);
+    // D99: its template versions and private print templates go explicitly.
+    await prepareStoreDeletionTemplates(this.prisma, id);
 
     return this.prisma.stores.delete({
       where: { id },

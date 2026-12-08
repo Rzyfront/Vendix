@@ -14,6 +14,8 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     });
     const unscoped = createPrismaMock({
       invoice_resolution_establishments: ['count', 'deleteMany'],
+      template_versions: ['deleteMany'],
+      print_templates: ['deleteMany'],
     });
     prisma.withoutScope = jest.fn(() => unscoped);
     prisma.orders.count.mockResolvedValue(0);
@@ -65,5 +67,24 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     const releaseOrder =
       unscoped.invoice_resolution_establishments.deleteMany.mock.invocationCallOrder[0];
     expect(releaseOrder).toBeLessThan(prisma.stores.delete.mock.invocationCallOrder[0]);
+  });
+
+  it('D99 · borra sus versiones de plantilla y sus plantillas privadas de impresión antes de la tienda', async () => {
+    const { service, prisma, unscoped } = build(0);
+
+    await service.remove(12);
+
+    expect(unscoped.template_versions.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
+    expect(unscoped.print_templates.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
+    const storeDelete = prisma.stores.delete.mock.invocationCallOrder[0];
+    expect(unscoped.template_versions.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(storeDelete);
+    expect(unscoped.print_templates.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(storeDelete);
+  });
+
+  it('con resolución asignada no borra nada de plantillas', async () => {
+    const { service, unscoped } = build(1);
+    await service.remove(12).catch(() => undefined);
+    expect(unscoped.template_versions.deleteMany).not.toHaveBeenCalled();
+    expect(unscoped.print_templates.deleteMany).not.toHaveBeenCalled();
   });
 });

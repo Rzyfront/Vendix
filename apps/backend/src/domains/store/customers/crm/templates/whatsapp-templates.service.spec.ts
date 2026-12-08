@@ -45,6 +45,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   meta_template_id: null,
   submitted_at: null,
   synced_at: null,
+  edited_at: null,
   created_at: new Date(),
   updated_at: new Date(),
   ...over,
@@ -105,7 +106,10 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     buildStorePath: (org: { slug: string; id: number }, store: { slug: string; id: number }) =>
       `organizations/${org.slug}-${org.id}/stores/${store.slug}-${store.id}`,
   };
-  const versions = { record: jest.fn().mockResolvedValue(undefined) };
+  const versions = {
+    record: jest.fn().mockResolvedValue(undefined),
+    captureOriginal: jest.fn().mockResolvedValue(undefined),
+  };
   const usage = {
     whatsappUses: jest.fn().mockResolvedValue(new Map()),
     assertNotInUse: jest.fn(),
@@ -171,6 +175,36 @@ describe('WhatsappTemplatesService', () => {
         ),
       );
       expect(bad.errorCode).toBe('CRM_WA_TEMPLATE_007');
+    });
+
+    it('D91 · restoring bindings saved before the catalog is not rejected; editing them still is', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValue(row({ status: 'DRAFT' }));
+      const old = { header: '', body: ['order.order_number'], buttons: [] };
+
+      const rejected = await failure(asStore(() => service.update(1, { design: design(), variable_bindings: old })));
+      expect(rejected.errorCode).toBe('CRM_WA_TEMPLATE_007');
+      expect(templates.update).not.toHaveBeenCalled();
+
+      await asStore(() =>
+        service.update(1, { design: design(), variable_bindings: old }, { source: 'restore', skipVariableValidation: true }),
+      );
+      expect(templates.update.mock.calls[0][0].data.variable_bindings).toEqual(old);
+    });
+
+    it('H18 · captures the original before the first overwrite; a failed capture stops the save', async () => {
+      const { service, templates, versions } = setup();
+      templates.findFirst.mockResolvedValue(row({ status: 'DRAFT' }));
+      await asStore(() => service.update(1, { design: design(), variable_bindings: [] }));
+      expect(versions.captureOriginal).toHaveBeenCalledWith('whatsapp', '1', expect.anything());
+      expect(versions.captureOriginal.mock.invocationCallOrder[0]).toBeLessThan(
+        templates.update.mock.invocationCallOrder[0],
+      );
+
+      templates.update.mockClear();
+      versions.captureOriginal.mockRejectedValueOnce(new Error('db down'));
+      await expect(asStore(() => service.update(1, { design: design(), variable_bindings: [] }))).rejects.toThrow('db down');
+      expect(templates.update).not.toHaveBeenCalled();
     });
 
     it('keeps the file of a media header only when Vendix gave it to this store', async () => {
@@ -673,12 +707,13 @@ describe('WhatsappTemplatesService', () => {
       rejected_reason: 'INVALID_FORMAT',
       components: [{ type: 'BODY', text: 'Texto que Meta rechazó' }],
     });
-    const local = (updatedAt: string, syncedAt: string | null) => ({
+    const local = (editedAt: string | null, syncedAt: string | null, updatedAt = '2026-12-08T12:00:00Z') => ({
       id: 1,
       name: 'promo_verano',
       language: 'es',
       status: 'REJECTED',
       meta_template_id: 'm1',
+      edited_at: editedAt ? new Date(editedAt) : null,
       updated_at: new Date(updatedAt),
       synced_at: syncedAt ? new Date(syncedAt) : null,
       submitted_at: new Date('2026-12-08T08:00:00Z'),
@@ -706,7 +741,34 @@ describe('WhatsappTemplatesService', () => {
       const data = templates.update.mock.calls[0][0].data;
       expect(data.components).toEqual([{ type: 'BODY', text: 'Texto que Meta rechazó' }]);
       expect(data.synced_at).toBeInstanceOf(Date);
-      expect(data.updated_at).toBe(data.synced_at);
+    });
+
+    it('D98 · una fila ya sincronizada con updated_at del servidor posterior pero sin edición del editor sigue bajando el contenido', async () => {
+      const { service, templates, graph } = setup();
+      // A synced REJECTED row: the server bumped `updated_at` after `synced_at`
+      // (status-only syncs, activation) but nobody edited it in the editor.
+      templates.findMany.mockResolvedValue([
+        local(null, '2026-12-08T09:00:00Z', '2026-12-08T11:00:00Z'),
+        { ...local('2026-12-08T08:30:00Z', '2026-12-08T09:00:00Z', '2026-12-08T11:00:00Z'), id: 2, name: 'otra' },
+      ]);
+      graph.list.mockResolvedValue([remote('REJECTED')]);
+      await asStore(() => service.sync());
+      const data = templates.update.mock.calls[0][0].data;
+      expect(data.components).toEqual([{ type: 'BODY', text: 'Texto que Meta rechazó' }]);
+      expect(data.synced_at).toBeInstanceOf(Date);
+    });
+
+    it('D98 · el editor marca edited_at al guardar y la sincronización nunca la escribe', async () => {
+      const { service, templates, graph } = setup();
+      templates.findFirst.mockResolvedValue(row({ status: 'REJECTED', meta_template_id: 'meta-1' }));
+      await asStore(() => service.update(1, { design: design(), variable_bindings: [] }));
+      expect(templates.update.mock.calls[0][0].data.edited_at).toBeInstanceOf(Date);
+
+      templates.update.mockClear();
+      templates.findMany.mockResolvedValue([local('2026-12-08T10:00:00Z', '2026-12-08T09:00:00Z')]);
+      graph.list.mockResolvedValue([remote('REJECTED')]);
+      await asStore(() => service.sync());
+      expect(templates.update.mock.calls[0][0].data).not.toHaveProperty('edited_at');
     });
 
     it('una enviada desde Vendix y nunca sincronizada usa la fecha de envío como referencia', async () => {

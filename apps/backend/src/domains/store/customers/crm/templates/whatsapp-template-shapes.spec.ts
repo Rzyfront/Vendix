@@ -214,7 +214,10 @@ function setup() {
     list: jest.fn().mockResolvedValue([]),
     uploadMedia: jest.fn(),
   };
-  const versions = { record: jest.fn().mockResolvedValue(undefined) };
+  const versions = {
+    record: jest.fn().mockResolvedValue(undefined),
+    captureOriginal: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new WhatsappTemplatesService(
     prisma as never,
     messaging as never,

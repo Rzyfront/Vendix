@@ -27,20 +27,36 @@ interface Row {
 }
 
 function fakePrisma(rows: Row[] = []) {
-  const matches = (row: Row, where: Partial<Row>) =>
-    Object.entries(where).every(([key, value]) => row[key as keyof Row] === value);
+  // Plain equality plus the operators the service uses: { not }, { lte }.
+  const matches = (row: Row, where: Record<string, unknown>) =>
+    Object.entries(where).every(([key, value]) => {
+      const actual = row[key as keyof Row];
+      if (value && typeof value === 'object' && 'not' in value) return actual !== (value as { not: unknown }).not;
+      if (value && typeof value === 'object' && 'lte' in value) return (actual as number) <= (value as { lte: number }).lte;
+      return actual === value;
+    });
   const sorted = (list: Row[], order?: { version: 'asc' | 'desc' }) =>
     [...list].sort((a, b) => (order?.version === 'desc' ? b.version - a.version : a.version - b.version));
   const template_versions = {
-    findFirst: jest.fn(async ({ where, orderBy }) => sorted(rows.filter((r) => matches(r, where)), orderBy)[0] ?? null),
-    findMany: jest.fn(async ({ where, orderBy }) => sorted(rows.filter((r) => matches(r, where)), orderBy)),
+    findFirst: jest.fn(async ({ where, orderBy, skip = 0 }) =>
+      sorted(rows.filter((r) => matches(r, where)), orderBy)[skip] ?? null,
+    ),
+    findMany: jest.fn(async ({ where, orderBy, skip = 0, take }) =>
+      sorted(rows.filter((r) => matches(r, where)), orderBy).slice(skip, take === undefined ? undefined : skip + take),
+    ),
+    count: jest.fn(async ({ where }) => rows.filter((r) => matches(r, where)).length),
+    deleteMany: jest.fn(async ({ where }) => {
+      const doomed = rows.filter((r) => matches(r, where));
+      for (const row of doomed) rows.splice(rows.indexOf(row), 1);
+      return { count: doomed.length };
+    }),
     create: jest.fn(async ({ data }) => {
       if (rows.some((r) => r.channel === data.channel && r.template_ref === data.template_ref && r.version === data.version)) {
         throw Object.assign(new Error('unique'), { code: 'P2002' });
       }
       const row: Row = {
         ...data,
-        id: rows.length + 1,
+        id: Math.max(0, ...rows.map((r) => r.id)) + 1,
         created_at: new Date('2026-12-08T10:00:00Z'),
         author: data.created_by ? { id: data.created_by, first_name: 'Ana', last_name: 'Ruiz' } : null,
       };
@@ -169,16 +185,129 @@ describe('TemplateVersionsService (QUI-1199 D9)', () => {
     const service = new TemplateVersionsService(prisma as never);
     await service.record({ channel: 'email', ref: '5', before: { subject: 'a' }, after: { subject: 'b' } });
 
-    const list = await service.list('email', '5');
+    const { items: list, total, page, limit } = await service.list('email', '5');
 
     expect(list.map((v) => [v.version, v.source, v.author?.name])).toEqual([
       [2, 'manual', 'Ana Ruiz'],
       [1, 'original', 'Ana Ruiz'],
     ]);
+    expect({ total, page, limit }).toEqual({ total: 2, page: 1, limit: 100 });
     expect(list[0]).not.toHaveProperty('snapshot');
     expect(prisma.template_versions.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { channel: 'email', template_ref: '5' } }),
     );
+  });
+
+  describe('D97 · historial acotado y paginado', () => {
+    const seed = async (service: TemplateVersionsService, count: number) => {
+      for (let n = 1; n <= count; n++) {
+        await service.record({ channel: 'email', ref: '5', before: { n: n - 1 }, after: { n } });
+      }
+    };
+
+    it('conserva las últimas 50 versiones más la «Original» y poda el resto', async () => {
+      const { prisma, rows } = fakePrisma();
+      const service = new TemplateVersionsService(prisma as never);
+
+      await seed(service, 60); // original + 60 saves = 61 rows written
+
+      const kept = rows.map((r) => r.version);
+      expect(kept).toHaveLength(51);
+      expect(kept[0]).toBe(1); // the original is never pruned
+      expect(rows[0].source).toBe('original');
+      expect(Math.min(...kept.slice(1))).toBe(12); // newest is 61: 12..61 are the last 50
+      expect(Math.max(...kept)).toBe(61);
+      expect(await service.first('email', '5')).toMatchObject({ version: 1, source: 'original' });
+    });
+
+    it('una plantilla creada en el editor conserva su primera versión («Creada») para restaurar de fábrica', async () => {
+      const { prisma, rows } = fakePrisma();
+      const service = new TemplateVersionsService(prisma as never);
+      await service.record({ channel: 'whatsapp', ref: '9', after: { n: 0 }, label: 'Creada' });
+      for (let n = 1; n <= 55; n++) {
+        await service.record({ channel: 'whatsapp', ref: '9', before: { n: n - 1 }, after: { n } });
+      }
+
+      expect(rows[0]).toMatchObject({ version: 1, label: 'Creada' });
+      expect(rows).toHaveLength(51);
+    });
+
+    it('no toca las versiones de otras plantillas', async () => {
+      const { prisma, rows } = fakePrisma();
+      const service = new TemplateVersionsService(prisma as never);
+      await service.record({ channel: 'email', ref: '6', after: { n: 0 } });
+
+      await seed(service, 60);
+
+      expect(rows.filter((r) => r.template_ref === '6')).toHaveLength(1);
+    });
+
+    it('pagina: página y tamaño opcionales, con el total', async () => {
+      const { prisma } = fakePrisma();
+      const service = new TemplateVersionsService(prisma as never);
+      await seed(service, 9); // original + 9 = 10 rows
+
+      const second = await service.list('email', '5', { page: 2, limit: 4 });
+
+      expect(second.items.map((v) => v.version)).toEqual([6, 5, 4, 3]);
+      expect(second).toMatchObject({ total: 10, page: 2, limit: 4 });
+      const all = await service.list('email', '5');
+      expect(all.items).toHaveLength(10);
+    });
+
+    it('si podar falla, la versión nueva queda escrita', async () => {
+      const { prisma, rows } = fakePrisma();
+      prisma.template_versions.deleteMany.mockRejectedValue(new Error('db down'));
+      const service = new TemplateVersionsService(prisma as never);
+
+      await seed(service, 55);
+
+      expect(rows.some((r) => r.version === 56)).toBe(true);
+    });
+  });
+
+  describe('H18 · la «Original» se captura antes del primer guardado', () => {
+    it('guarda lo que había como versión 1 y es idempotente', async () => {
+      const { prisma, rows } = fakePrisma();
+      const service = new TemplateVersionsService(prisma as never);
+
+      await service.captureOriginal('email', '5', { subject: 'antes' });
+      await service.captureOriginal('email', '5', { subject: 'ya editado' });
+
+      expect(rows.map((r) => [r.version, r.source, r.snapshot])).toEqual([[1, 'original', { subject: 'antes' }]]);
+      // The save that follows only adds its own version, never a second original.
+      await service.record({ channel: 'email', ref: '5', before: { subject: 'antes' }, after: { subject: 'despues' } });
+      expect(rows.map((r) => [r.version, r.source])).toEqual([
+        [1, 'original'],
+        [2, 'manual'],
+      ]);
+    });
+
+    it('si no se puede guardar el error sube: el guardado no pisa el contenido sin copia', async () => {
+      const { prisma } = fakePrisma();
+      prisma.template_versions.create.mockRejectedValue(new Error('db down'));
+      const service = new TemplateVersionsService(prisma as never);
+
+      await expect(service.captureOriginal('email', '5', { subject: 'antes' })).rejects.toThrow('db down');
+    });
+
+    it('una captura simultánea (P2002) no es un error', async () => {
+      const { prisma } = fakePrisma();
+      prisma.template_versions.create.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
+      const service = new TemplateVersionsService(prisma as never);
+
+      await expect(service.captureOriginal('email', '5', { subject: 'antes' })).resolves.toBeUndefined();
+    });
+
+    it('una plantilla nueva (sin contenido previo) no captura nada', async () => {
+      const { prisma, rows } = fakePrisma();
+      const service = new TemplateVersionsService(prisma as never);
+
+      await service.captureOriginal('email', '5', undefined);
+      await service.captureOriginal('email', '5', null);
+
+      expect(rows).toHaveLength(0);
+    });
   });
 
   it('una versión que no es de esa plantilla responde 404 TEMPLATE_VERSION_NOT_FOUND_001', async () => {

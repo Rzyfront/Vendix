@@ -56,7 +56,10 @@ describe('Ticket POS — flujo de edición completo (E-P9)', () => {
         FormatAdapterRegistryService,
         { provide: StorePrismaService, useValue: storePrisma },
         { provide: OrganizationPrismaService, useValue: {} },
-        { provide: TemplateVersionsService, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
+        { provide: TemplateVersionsService, useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            captureOriginal: jest.fn().mockResolvedValue(undefined),
+          } },
         {
           provide: TemplatesUsageService,
           useValue: { printTemplateUses: jest.fn().mockResolvedValue(new Map()), assertNotInUse: jest.fn() },

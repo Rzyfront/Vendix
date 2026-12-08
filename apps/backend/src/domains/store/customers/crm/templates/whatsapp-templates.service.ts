@@ -62,6 +62,7 @@ const TEMPLATE_SELECT = {
   is_active: true,
   submitted_at: true,
   synced_at: true,
+  edited_at: true,
   created_at: true,
   updated_at: true,
 } as const;
@@ -197,7 +198,9 @@ export class WhatsappTemplatesService {
     const current = await this.findOrFail(id);
     this.assertEditable(current);
     const design = this.normalizeDesign(dto.design);
-    const bindings = this.validateDraft(design, dto.variable_bindings);
+    const bindings = this.validateDraft(design, dto.variable_bindings, {
+      skipVariableValidation: options.skipVariableValidation,
+    });
     const headerMedia = await this.headerMediaOf(design);
 
     if (
@@ -222,6 +225,8 @@ export class WhatsappTemplatesService {
       );
     }
 
+    // H18: the original is stored BEFORE the first overwrite.
+    await this.versions.captureOriginal('whatsapp', String(current.id), this.snapshotOf(current));
     const row = await this.prisma.crm_message_templates.update({
       where: { id },
       data: {
@@ -231,6 +236,8 @@ export class WhatsappTemplatesService {
         components: toWaTemplateComponents(design) as Prisma.InputJsonValue,
         variable_bindings: bindings as unknown as Prisma.InputJsonValue,
         header_media: headerMedia ?? Prisma.DbNull,
+        // D98: only the editor writes it; sync compares it with `synced_at`.
+        edited_at: new Date(),
       },
       select: TEMPLATE_SELECT,
     });
@@ -396,7 +403,7 @@ export class WhatsappTemplatesService {
         language: true,
         status: true,
         meta_template_id: true,
-        updated_at: true,
+        edited_at: true,
         synced_at: true,
         submitted_at: true,
       },
@@ -422,10 +429,10 @@ export class WhatsappTemplatesService {
         components: (item.components ?? []) as Prisma.InputJsonValue,
         rejection_reason:
           status === 'REJECTED' && reason && reason !== 'NONE' ? reason : null,
+        // `edited_at` (written only by the editor, D98) is what a later local
+        // edit moves past `synced_at` (see `hasUnsentEdit`); Prisma bumps
+        // `updated_at` on every write, so it says nothing about edits.
         synced_at: now,
-        // Same instant as `synced_at`: a later local edit is what makes
-        // `updated_at` newer (see `hasUnsentEdit`).
-        updated_at: now,
       };
       const local = byKey.get(`${item.name}|${item.language}`);
       if (local && local.status === 'DRAFT' && local.meta_template_id === null) {
@@ -686,6 +693,7 @@ export class WhatsappTemplatesService {
   private validateDraft(
     design: WaTemplateDesign,
     rawBindings: unknown,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
   ): WaTemplateBindings {
     const issues: WaTemplateIssue[] = validateWaTemplate(design).filter(
       (issue) =>
@@ -722,7 +730,8 @@ export class WhatsappTemplatesService {
         ...card.buttons.map((token, i) => ({ field: `variable_bindings.cards.${c}.buttons.${i}`, token })),
       ]),
     ];
-    for (const invalid of findInvalidWhatsappBindings(bound)) {
+    // D91: a restore writes back bindings that were already saved.
+    for (const invalid of options.skipVariableValidation ? [] : findInvalidWhatsappBindings(bound)) {
       issues.push({ field: invalid.field, message: invalid.message });
     }
     const hours = bindings.offer_expiration_hours;
@@ -1029,25 +1038,27 @@ function storedMedia(raw: unknown): StoredHeaderMedia | null {
 /**
  * QUI-1199 · E-W3 · The local row holds an edit Meta has not received: it was
  * sent before, both sides still allow editing (Meta did not approve another
- * version meanwhile) and it changed after the last sync (or, never synced,
- * after it was submitted from Vendix).
+ * version meanwhile) and the editor saved it after the last sync or submit.
  */
 function hasUnsentEdit(
   local: {
     status: string;
     meta_template_id: string | null;
-    updated_at: Date;
+    edited_at: Date | null;
     synced_at: Date | null;
     submitted_at: Date | null;
   },
   remoteStatus: WaTemplateStatus,
 ): boolean {
-  const reference = local.synced_at ?? local.submitted_at;
+  // The latest moment Meta received or sent us this template.
+  const reference = Math.max(local.synced_at?.getTime() ?? 0, local.submitted_at?.getTime() ?? 0);
   return (
     local.meta_template_id !== null &&
     WA_TEMPLATE_EDITABLE_STATUSES.includes(local.status as WaTemplateStatus) &&
     WA_TEMPLATE_EDITABLE_STATUSES.includes(remoteStatus) &&
-    !!reference &&
-    local.updated_at.getTime() > reference.getTime()
+    // Only the editor writes `edited_at` (D98): server-side `updated_at`
+    // bumps (status sync, activation) never count as an unsent edit.
+    !!local.edited_at &&
+    local.edited_at.getTime() > reference
   );
 }

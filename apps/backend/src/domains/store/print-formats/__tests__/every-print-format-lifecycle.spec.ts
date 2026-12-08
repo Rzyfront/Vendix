@@ -55,7 +55,10 @@ describe('Cada plantilla de impresión de fábrica: crear, editar, guardar y res
         },
       }),
     };
-    const versions = { record: jest.fn().mockResolvedValue(undefined) };
+    const versions = {
+      record: jest.fn().mockResolvedValue(undefined),
+      captureOriginal: jest.fn().mockResolvedValue(undefined),
+    };
     const module = await Test.createTestingModule({
       providers: [
         PrintFormatsService,

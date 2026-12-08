@@ -60,7 +60,10 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
         PrintFormatsService,
         { provide: StorePrismaService, useValue: storePrismaStub },
         { provide: OrganizationPrismaService, useValue: {} },
-        { provide: TemplateVersionsService, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
+        { provide: TemplateVersionsService, useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            captureOriginal: jest.fn().mockResolvedValue(undefined),
+          } },
         {
           provide: TemplatesUsageService,
           useValue: { printTemplateUses: jest.fn().mockResolvedValue(new Map()), assertNotInUse: jest.fn() },
@@ -413,6 +416,19 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       });
       expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
       expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('D91 · restaurar una versión guardada con una variable fuera del catálogo la escribe; editarla sigue dando 422', async () => {
+      const { prisma, service } = await buildForSave();
+      const old = quotationOverrides('<p>{{document.number}} {{orden.numero_viejo}}</p>');
+
+      await expect(service.updateStoreFormat(10, 3, 'quotation', old)).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+      });
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+
+      await service.updateStoreFormat(10, 3, 'quotation', old, { source: 'restore', skipVariableValidation: true });
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalledTimes(1);
     });
 
     it('también revisa el contenido libre de una sección', async () => {

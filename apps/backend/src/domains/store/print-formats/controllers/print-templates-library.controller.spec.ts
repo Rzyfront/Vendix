@@ -63,7 +63,10 @@ async function build(found: ReturnType<typeof row> | null, uses: unknown[] = [])
     withoutScope: jest.fn(() => ({ print_templates: printTemplates })),
     store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
   };
-  const versions = { record: jest.fn().mockResolvedValue(undefined) };
+  const versions = {
+    record: jest.fn().mockResolvedValue(undefined),
+    captureOriginal: jest.fn().mockResolvedValue(undefined),
+  };
   const usage = {
     printTemplateUses: jest.fn().mockResolvedValue(new Map([[4, uses]])),
     assertNotInUse: new TemplatesUsageService({} as never).assertNotInUse,

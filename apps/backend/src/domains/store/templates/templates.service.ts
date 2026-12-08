@@ -93,10 +93,10 @@ export class TemplatesService {
     return { uses, in_use: isLive(uses) };
   }
 
-  async listVersions(channel: string, ref: string) {
+  async listVersions(channel: string, ref: string, page: { page?: number; limit?: number } = {}) {
     const target = this.target(channel, ref, 'read');
     await this.assertExists(target);
-    return this.versions.list(target.channel, templateTargetRef(target));
+    return this.versions.list(target.channel, templateTargetRef(target), page);
   }
 
   async getVersion(channel: string, ref: string, versionId: number) {
@@ -113,6 +113,7 @@ export class TemplatesService {
     return this.apply(target, version.snapshot, {
       source: 'restore',
       label: `Restaurada la versión ${version.version}`,
+      skipVariableValidation: true,
     });
   }
 
@@ -131,7 +132,11 @@ export class TemplatesService {
     await this.assertExists(target);
     const first = await this.versions.first(target.channel, templateTargetRef(target));
     if (!first) throw new VendixHttpException(ErrorCodes.TEMPLATE_FACTORY_UNAVAILABLE_001);
-    return this.apply(target, first.snapshot, { source: 'factory', label: 'Restaurada de fábrica' });
+    return this.apply(target, first.snapshot, {
+      source: 'factory',
+      label: 'Restaurada de fábrica',
+      skipVariableValidation: true,
+    });
   }
 
   /** Active/inactive (print formats, email, WhatsApp D8); library templates have no switch. */
@@ -162,9 +167,11 @@ export class TemplatesService {
     switch (target.channel) {
       case 'print': {
         const { storeId, organizationId, userId } = requireTemplatesStoreScope();
+        // D91: a copy carries content that was already saved.
+        const options = { skipVariableValidation: true };
         return target.kind === 'format'
-          ? this.print.duplicateStoreFormat(storeId, organizationId, userId, target.formatType)
-          : this.print.duplicateLibraryTemplate(storeId, organizationId, userId, target.id);
+          ? this.print.duplicateStoreFormat(storeId, organizationId, userId, target.formatType, options)
+          : this.print.duplicateLibraryTemplate(storeId, organizationId, userId, target.id, options);
       }
       case 'email':
         return this.email.duplicate(target.id);

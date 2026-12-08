@@ -18,12 +18,18 @@ function build(data: {
   products?: Array<{ id: number; name: string }>;
   workflows?: Array<{ id: number; name: string }>;
   configs?: Array<{ template_id: number; format_type: string; is_active: boolean; store: { id: number; name: string } }>;
-  profileVersions?: Record<number, Array<{ profile: { id: number; name: string } }>>;
+  /** Every version row the single query returns, with the template its frozen config names. */
+  profileVersions?: Array<{ template_id: number; profile: { id: number; name: string } }>;
 }) {
   const unscoped = {
     store_print_format_configs: { findMany: jest.fn().mockResolvedValue(data.configs ?? []) },
     invoice_profile_versions: {
-      findMany: jest.fn(async ({ where }) => data.profileVersions?.[where.config.equals] ?? []),
+      findMany: jest.fn(async () =>
+        (data.profileVersions ?? []).map((row) => ({
+          config: { format: { template_id: row.template_id } },
+          profile: row.profile,
+        })),
+      ),
     },
   };
   const prisma = {
@@ -142,9 +148,13 @@ describe('TemplatesUsageService (QUI-1199 D7)', () => {
           { template_id: 3, format_type: 'pos_sale_ticket', is_active: true, store: { id: 10, name: 'Centro' } },
           { template_id: 3, format_type: 'pos_sale_ticket', is_active: false, store: { id: 11, name: 'Norte' } },
         ],
-        profileVersions: {
-          3: [{ profile: { id: 2, name: 'POS' } }, { profile: { id: 2, name: 'POS' } }],
-        },
+        profileVersions: [
+          { template_id: 3, profile: { id: 2, name: 'POS' } },
+          { template_id: 3, profile: { id: 2, name: 'POS' } },
+          { template_id: 4, profile: { id: 5, name: 'Cotizaciones' } },
+          // Never asked for: ignored.
+          { template_id: 99, profile: { id: 7, name: 'Otro' } },
+        ],
       });
 
       const uses = (await service.printTemplateUses(1, [3, 4])).get(3) ?? [];
@@ -158,11 +168,21 @@ describe('TemplatesUsageService (QUI-1199 D7)', () => {
       expect(unscoped.store_print_format_configs.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { organization_id: 1, template_id: { in: [3, 4] } } }),
       );
+      // H16 · one query for every template, not one per template.
+      expect(unscoped.invoice_profile_versions.findMany).toHaveBeenCalledTimes(1);
       expect(unscoped.invoice_profile_versions.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { profile: { organization_id: 1 }, config: { path: ['format', 'template_id'], equals: 3 } },
+          where: {
+            profile: { organization_id: 1 },
+            OR: [
+              { config: { path: ['format', 'template_id'], equals: 3 } },
+              { config: { path: ['format', 'template_id'], equals: 4 } },
+            ],
+          },
         }),
       );
+      const other = (await service.printTemplateUses(1, [3, 4])).get(4) ?? [];
+      expect(other.map((use) => [use.kind, use.ref])).toEqual([['invoice_profile', '5']]);
     });
   });
 

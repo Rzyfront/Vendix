@@ -130,16 +130,30 @@ export class TemplatesUsageService {
       });
     }
 
-    for (const templateId of templateIds) {
-      const versions = await unscoped.invoice_profile_versions.findMany({
-        where: {
-          profile: { organization_id: organizationId },
+    // One query for every template (H16). Every version of a profile counts,
+    // not only its current one: an issued invoice reprints with the template
+    // frozen in ITS version (`print-gateway.resolveProfileTemplateId`), so
+    // deleting a template an old version still names would change a reprint.
+    const versions = await unscoped.invoice_profile_versions.findMany({
+      where: {
+        profile: { organization_id: organizationId },
+        OR: templateIds.map((templateId) => ({
           config: { path: ['format', 'template_id'], equals: templateId },
-        },
-        select: { profile: { select: { id: true, name: true } } },
-      });
-      const profiles = new Map(versions.map((row) => [row.profile.id, row.profile.name]));
-      for (const [profileId, name] of profiles) {
+        })),
+      },
+      select: { config: true, profile: { select: { id: true, name: true } } },
+    });
+    const wanted = new Set(templateIds);
+    const profilesByTemplate = new Map<number, Map<number, string>>();
+    for (const row of versions) {
+      const templateId = (row.config as { format?: { template_id?: unknown } } | null)?.format?.template_id;
+      if (typeof templateId !== 'number' || !wanted.has(templateId)) continue;
+      const profiles = profilesByTemplate.get(templateId) ?? new Map<number, string>();
+      profiles.set(row.profile.id, row.profile.name);
+      profilesByTemplate.set(templateId, profiles);
+    }
+    for (const templateId of templateIds) {
+      for (const [profileId, name] of profilesByTemplate.get(templateId) ?? []) {
         push(templateId, {
           kind: 'invoice_profile',
           ref: String(profileId),

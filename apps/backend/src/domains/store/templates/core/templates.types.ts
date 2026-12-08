@@ -49,4 +49,11 @@ export interface TemplateUse {
 export interface TemplateSaveOptions {
   source?: TemplateVersionSource;
   label?: string | null;
+  /**
+   * D91 · content that was already saved (restore, restore factory,
+   * duplicate) is written back without the strict variable validation (D11
+   * only runs when a person saves an edit). Fiscal and shape validation of the
+   * print channel stay.
+   */
+  skipVariableValidation?: boolean;
 }

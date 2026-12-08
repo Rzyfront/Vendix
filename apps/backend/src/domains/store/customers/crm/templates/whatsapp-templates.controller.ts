@@ -23,6 +23,10 @@ import {
   WhatsappTemplatesQueryDto,
 } from './dto/whatsapp-templates.dto';
 import { WA_TEMPLATE_MEDIA_RULES } from './whatsapp-templates';
+import {
+  TemplateSaveQueryDto,
+  templateSaveOptions,
+} from '../../../templates/core/template-save-query.dto';
 import { TEMPLATES_PERMISSIONS } from '../../../templates/templates-permissions.constant';
 
 /** Largest file Meta admits in a header (a PDF document). */
@@ -91,9 +95,10 @@ export class WhatsappTemplatesController {
   async update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: SaveWhatsappTemplateDto,
+    @Query() query: TemplateSaveQueryDto = {},
   ) {
     return this.response.success(
-      await this.service.update(id, dto),
+      await this.service.update(id, dto, templateSaveOptions(query)),
       'Plantilla actualizada',
     );
   }

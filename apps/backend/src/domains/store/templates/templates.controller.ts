@@ -15,7 +15,12 @@ import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { TemplatesService } from './templates.service';
-import { CreateStoreTemplateDto, QueryTemplatesDto, SetTemplateActiveDto } from './templates.dto';
+import {
+  CreateStoreTemplateDto,
+  QueryTemplatesDto,
+  QueryTemplateVersionsDto,
+  SetTemplateActiveDto,
+} from './templates.dto';
 import { TEMPLATES_MANAGE_ANY_OF, TEMPLATES_READ_ANY_OF } from './templates-permissions.constant';
 
 /**
@@ -52,8 +57,14 @@ export class TemplatesController {
 
   @Get(':channel/:ref/versions')
   @Permissions(...TEMPLATES_READ_ANY_OF)
-  async versions(@Param('channel') channel: string, @Param('ref') ref: string) {
-    return this.responseService.success(await this.templates.listVersions(channel, ref));
+  async versions(
+    @Param('channel') channel: string,
+    @Param('ref') ref: string,
+    @Query() query: QueryTemplateVersionsDto = {},
+  ) {
+    // `data` stays the array the history drawer reads; the page lives in `meta`.
+    const page = await this.templates.listVersions(channel, ref, query);
+    return this.responseService.paginated(page.items, page.total, page.page, page.limit);
   }
 
   @Get(':channel/:ref/versions/:versionId')

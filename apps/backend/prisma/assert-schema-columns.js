@@ -50,9 +50,8 @@ const REQUIRED_COLUMNS = [
   // (plantilla efectiva), enviar correos con plantilla y listar o enviar
   // plantillas de WhatsApp dan 500.
   'print_templates.store_id',
-  'email_templates.origin_key',
   'crm_message_templates.is_active',
-  'crm_message_templates.origin_key',
+  'crm_message_templates.edited_at',
   // --- Paquete estaciones (20270302090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // estaciones y abrir una atención dan 500.

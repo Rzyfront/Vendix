@@ -439,7 +439,9 @@ export class PrintFormatsService {
         this.adapterRegistry,
       );
 
-      this.assertDefinitionVariables(formatType, normalizedOverrides);
+      if (!options.skipVariableValidation) {
+        this.assertDefinitionVariables(formatType, normalizedOverrides);
+      }
     }
 
     const existing = await this.storePrisma.store_print_format_configs.findFirst({
@@ -473,6 +475,10 @@ export class PrintFormatsService {
       const merged = this.gateway.mergeDefinition(base, normalizedOverrides);
       this.fiscalValidator.assertSaveCompliance(formatType, merged);
     }
+
+    // H18: the original is stored BEFORE the first overwrite (a failure stops
+    // the save instead of losing what the format printed).
+    await this.versions.captureOriginal('print', formatType, printFormatSnapshot(existing));
 
     let result;
     if (existing) {
@@ -524,6 +530,7 @@ export class PrintFormatsService {
       where: { store_id: storeId, format_type: formatType },
     });
 
+    await this.versions.captureOriginal('print', formatType, printFormatSnapshot(existing));
     if (existing) {
       await this.storePrisma.store_print_format_configs.delete({
         where: { id: existing.id },
@@ -694,6 +701,7 @@ export class PrintFormatsService {
   private validateTemplateDefinition(
     formatType: print_format_type_enum,
     definition: Record<string, any>,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
   ): Record<string, any> {
     // [print-editor-dsk] — Normalización + validación INCONDICIONAL. Las
     // plantillas de biblioteca son SIEMPRE una `definition` completa (no un
@@ -722,7 +730,9 @@ export class PrintFormatsService {
       this.adapterRegistry,
     );
 
-    this.assertDefinitionVariables(formatType, normalizedDefinition);
+    if (!options.skipVariableValidation) {
+      this.assertDefinitionVariables(formatType, normalizedDefinition);
+    }
 
     this.fiscalValidator.assertSaveCompliance(
       formatType,
@@ -782,9 +792,10 @@ export class PrintFormatsService {
     organizationId: number,
     userId: number | null,
     dto: CreatePrintTemplateDto,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
   ) {
     const formatType = dto.format_type as print_format_type_enum;
-    const definition = this.validateTemplateDefinition(formatType, dto.definition);
+    const definition = this.validateTemplateDefinition(formatType, dto.definition, options);
     const created = await this.storePrisma.withoutScope().print_templates.create({
       data: {
         organization_id: organizationId,
@@ -859,8 +870,9 @@ export class PrintFormatsService {
     const current = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
     const definition =
       dto.definition !== undefined
-        ? this.validateTemplateDefinition(current.format_type, dto.definition)
+        ? this.validateTemplateDefinition(current.format_type, dto.definition, options)
         : undefined;
+    await this.versions.captureOriginal('print', printLibraryRef(current.id), printTemplateSnapshot(current));
     const updated = await this.storePrisma.withoutScope().print_templates.update({
       where: { id: current.id },
       data: {
@@ -898,14 +910,21 @@ export class PrintFormatsService {
     organizationId: number,
     userId: number | null,
     templateId: number,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
   ) {
     const source = await this.getLibraryTemplate(storeId, organizationId, templateId);
-    return this.createStoreTemplate(storeId, organizationId, userId, {
-      format_type: source.format_type as CreatePrintTemplateDto['format_type'],
-      name: copyName(source.name),
-      description: source.description ?? undefined,
-      definition: source.definition as Record<string, any>,
-    });
+    return this.createStoreTemplate(
+      storeId,
+      organizationId,
+      userId,
+      {
+        format_type: source.format_type as CreatePrintTemplateDto['format_type'],
+        name: copyName(source.name),
+        description: source.description ?? undefined,
+        definition: source.definition as Record<string, any>,
+      },
+      options,
+    );
   }
 
   /** Lo que la tienda imprime hoy en ese formato, copiado a una plantilla propia. */
@@ -914,13 +933,20 @@ export class PrintFormatsService {
     organizationId: number,
     userId: number | null,
     formatType: print_format_type_enum,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
   ) {
     const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType);
-    return this.createStoreTemplate(storeId, organizationId, userId, {
-      format_type: formatType as CreatePrintTemplateDto['format_type'],
-      name: copyName(FORMAT_TYPE_METADATA[formatType].name),
-      definition: effective.definition as Record<string, any>,
-    });
+    return this.createStoreTemplate(
+      storeId,
+      organizationId,
+      userId,
+      {
+        format_type: formatType as CreatePrintTemplateDto['format_type'],
+        name: copyName(FORMAT_TYPE_METADATA[formatType].name),
+        definition: effective.definition as Record<string, any>,
+      },
+      options,
+    );
   }
 }
 

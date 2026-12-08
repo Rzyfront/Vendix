@@ -15,6 +15,7 @@ import {
 } from './dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { prepareStoreDeletionResolutions } from '../invoicing/utils/store-resolution-guard.util';
+import { prepareStoreDeletionTemplates } from '../templates/core/store-deletion.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -347,6 +348,8 @@ export class StoresService {
     // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
     // las asignaciones a resoluciones archivadas se sueltan (P2-3).
     await prepareStoreDeletionResolutions(this.prisma.withoutScope(), id);
+    // D99: its template versions and private print templates go explicitly.
+    await prepareStoreDeletionTemplates(this.prisma.withoutScope(), id);
 
     // Eliminar registros relacionados que podrían causar violación de FK
     await this.prisma.login_attempts.deleteMany({

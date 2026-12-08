@@ -262,8 +262,13 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       await service.duplicate('print', 'lib:3');
       await service.duplicate('email', '5');
       await service.duplicate('whatsapp', '9');
-      expect(print.duplicateStoreFormat).toHaveBeenCalledWith(STORE, ORG, 7, 'pos_sale_ticket');
-      expect(print.duplicateLibraryTemplate).toHaveBeenCalledWith(STORE, ORG, 7, 3);
+      // D91: a copy carries saved content, so it skips the strict variable check.
+      expect(print.duplicateStoreFormat).toHaveBeenCalledWith(STORE, ORG, 7, 'pos_sale_ticket', {
+        skipVariableValidation: true,
+      });
+      expect(print.duplicateLibraryTemplate).toHaveBeenCalledWith(STORE, ORG, 7, 3, {
+        skipVariableValidation: true,
+      });
       expect(email.duplicate).toHaveBeenCalledWith(5);
       expect(whatsapp.duplicate).toHaveBeenCalledWith(9);
     });
@@ -302,7 +307,10 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       const { service, versions, print } = build();
       await service.listVersions('print', 'lib:4');
       expect(print.getLibraryTemplate).toHaveBeenCalledWith(STORE, ORG, 4);
-      expect(versions.list).toHaveBeenCalledWith('print', 'lib:4');
+      expect(versions.list).toHaveBeenCalledWith('print', 'lib:4', {});
+
+      await service.listVersions('print', 'lib:4', { page: 2, limit: 10 });
+      expect(versions.list).toHaveBeenLastCalledWith('print', 'lib:4', { page: 2, limit: 10 });
     });
 
     it('restaurar un formato vuelve a guardar su plantilla y ajustes como versión «restore»', async () => {
@@ -320,7 +328,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
         ORG,
         'pos_sale_ticket',
         { template_id: 4, overrides: { styles: { font_size: 11 } } },
-        { source: 'restore', label: 'Restaurada la versión 3' },
+        { source: 'restore', label: 'Restaurada la versión 3', skipVariableValidation: true },
       );
     });
 
@@ -349,7 +357,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       expect(email.update).toHaveBeenCalledWith(
         5,
         { name: 'Bienvenida', subject: 'Hola', body_html: '<p>x</p>', body_text: null, design_json: { mjml: '<mjml/>' }, preheader: null },
-        { source: 'restore', label: 'Restaurada la versión 2' },
+        { source: 'restore', label: 'Restaurada la versión 2', skipVariableValidation: true },
       );
 
       // QUI-1199 (P10): the preheader of the version comes back; an HTML
@@ -362,7 +370,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       expect(email.update).toHaveBeenLastCalledWith(
         5,
         { name: 'Bienvenida', subject: 'Hola', body_html: '<p>y</p>', body_text: null, preheader: 'Solo hoy' },
-        { source: 'restore', label: 'Restaurada la versión 3' },
+        { source: 'restore', label: 'Restaurada la versión 3', skipVariableValidation: true },
       );
 
       versions.get.mockResolvedValueOnce({
@@ -373,7 +381,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       expect(whatsapp.update).toHaveBeenCalledWith(
         9,
         { design: { name: 'promo' }, variable_bindings: { body: ['customer.first_name'] } },
-        { source: 'restore', label: 'Restaurada la versión 1' },
+        { source: 'restore', label: 'Restaurada la versión 1', skipVariableValidation: true },
       );
     });
 
@@ -399,7 +407,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       expect(email.update).toHaveBeenCalledWith(
         5,
         { subject: 'Original', body_html: '<p>o</p>', body_text: 'o', preheader: null },
-        { source: 'factory', label: 'Restaurada de fábrica' },
+        { source: 'factory', label: 'Restaurada de fábrica', skipVariableValidation: true },
       );
     });
 
@@ -415,7 +423,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
         ORG,
         4,
         { name: 'Cotización tienda', description: '', definition: { paper: {} } },
-        { source: 'factory', label: 'Restaurada de fábrica' },
+        { source: 'factory', label: 'Restaurada de fábrica', skipVariableValidation: true },
       );
     });
   });

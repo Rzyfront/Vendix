@@ -13249,9 +13249,6 @@ model email_templates {
   body_text  String?  @db.Text
   variables  Json?
   is_active  Boolean  @default(true)
-  /// QUI-1199 D10: Vendix starter template this one was created from
-  /// (restore-to-factory target). NULL = created blank or before QUI-1199.
-  origin_key String?  @db.VarChar(80)
   created_at DateTime @default(now()) @db.Timestamp(6)
   updated_at DateTime @default(now()) @db.Timestamp(6)
 
@@ -13310,7 +13307,7 @@ model print_templates {
 
   organization    organizations?         @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   author          users?                 @relation("print_templates_created_by", fields: [created_by], references: [id], onUpdate: NoAction, onDelete: SetNull)
-  store           stores?                @relation(fields: [store_id], references: [id], onUpdate: NoAction, onDelete: SetNull)
+  store           stores?                @relation(fields: [store_id], references: [id], onUpdate: NoAction, onDelete: Restrict)
   store_configs   store_print_format_configs[]
 
   @@index([organization_id, format_type])
@@ -17362,9 +17359,9 @@ model crm_message_templates {
   /// QUI-1199 D8: inactive templates are not resolved by assignments or
   /// campaigns. Defaults to true so existing templates keep sending.
   is_active         Boolean   @default(true)
-  /// QUI-1199 D10: Vendix starter template this one was created from
-  /// (restore-to-factory target). NULL = created blank or before QUI-1199.
-  origin_key        String?   @db.VarChar(80)
+  /// QUI-1199 D98: last time the template EDITOR changed the content. Written
+  /// only by the editor update path; "unsent edit" = edited_at > synced_at.
+  edited_at         DateTime? @db.Timestamp(6)
   submitted_at      DateTime? @db.Timestamp(6)
   synced_at         DateTime? @db.Timestamp(6)
   created_at        DateTime  @default(now()) @db.Timestamp(6)

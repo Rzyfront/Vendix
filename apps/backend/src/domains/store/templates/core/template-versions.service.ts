@@ -39,6 +39,19 @@ const AUTHOR_SELECT = { select: { id: true, first_name: true, last_name: true } 
 
 const MAX_INSERT_ATTEMPTS = 3;
 
+/** Versions kept per template besides its first one (D97). */
+export const TEMPLATE_VERSIONS_KEPT = 50;
+
+/** Page size of `list`: the whole retained history fits in one page. */
+export const TEMPLATE_VERSIONS_PAGE_DEFAULT = 100;
+
+export interface TemplateVersionsPage {
+  items: TemplateVersionSummary[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
 /** Stable JSON: two snapshots with the same content compare equal. */
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -63,15 +76,52 @@ export function sameTemplateSnapshot(a: unknown, b: unknown): boolean {
  * for the three channels. The channel services call `record` after every
  * save; the facade reads, restores and goes back to the factory version.
  *
- * Writing a version never makes a save fail: the save already happened and
- * the store must keep printing and sending as always (regla de oro). A
- * failure is logged and the next save writes the next number.
+ * The `original` is captured BEFORE the first update of a template
+ * (`captureOriginal`, H18): if it cannot be stored the save does not happen,
+ * so the content that was there is never lost. The version of the new content
+ * (`record`) is written after the save and never makes it fail: the save
+ * already happened and the store must keep printing and sending as always
+ * (regla de oro); a failure is logged and the next save writes the next
+ * number. Only the last 50 versions and the first one are kept (D97).
  */
 @Injectable()
 export class TemplateVersionsService {
   private readonly logger = new Logger(TemplateVersionsService.name);
 
   constructor(private readonly prisma: StorePrismaService) {}
+
+  /**
+   * Stores what the template holds NOW as its `original` when it has no
+   * history yet. Call it before the first update; errors propagate on
+   * purpose (a failed capture must stop the edit that would overwrite it).
+   */
+  async captureOriginal(channel: TemplateChannelKey, ref: string, before: unknown): Promise<void> {
+    if (before === undefined || before === null) return;
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) return;
+    const exists = await this.prisma.template_versions.findFirst({
+      where: { channel, template_ref: ref },
+      select: { id: true },
+    });
+    if (exists) return;
+    try {
+      await this.prisma.template_versions.create({
+        data: {
+          store_id: storeId,
+          channel,
+          template_ref: ref,
+          version: 1,
+          snapshot: before as Prisma.InputJsonValue,
+          source: 'original',
+          label: 'Original',
+          created_by: RequestContextService.getContext()?.user_id ?? null,
+        },
+      });
+    } catch (error) {
+      // A save at the same time captured it first: it is there, which is all we need.
+      if ((error as { code?: string })?.code !== 'P2002') throw error;
+    }
+  }
 
   async record(input: RecordTemplateVersionInput): Promise<void> {
     if (input.before !== undefined && sameTemplateSnapshot(input.before, input.after)) {
@@ -84,6 +134,7 @@ export class TemplateVersionsService {
     for (let attempt = 1; attempt <= MAX_INSERT_ATTEMPTS; attempt++) {
       try {
         await this.insert(storeId, context?.user_id ?? null, input);
+        await this.prune(input.channel, input.ref);
         return;
       } catch (error) {
         // Two saves at the same time took the same number: read it again.
@@ -98,9 +149,27 @@ export class TemplateVersionsService {
     }
   }
 
-  async list(channel: TemplateChannelKey, ref: string): Promise<TemplateVersionSummary[]> {
-    const rows = await this.prisma.template_versions.findMany({
-      where: { channel, template_ref: ref },
+  /** One page of the history, newest first (default: the whole retained history). */
+  async list(
+    channel: TemplateChannelKey,
+    ref: string,
+    paging: { page?: number; limit?: number } = {},
+  ): Promise<TemplateVersionsPage> {
+    const page = Math.max(1, Math.trunc(paging.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Math.trunc(paging.limit ?? TEMPLATE_VERSIONS_PAGE_DEFAULT)));
+    const where = { channel, template_ref: ref };
+    const [total, rows] = await Promise.all([
+      this.prisma.template_versions.count({ where }),
+      this.listRows(where, (page - 1) * limit, limit),
+    ]);
+    return { items: rows.map((row) => this.present(row)), total, page, limit };
+  }
+
+  private listRows(where: { channel: TemplateChannelKey; template_ref: string }, skip: number, take: number) {
+    return this.prisma.template_versions.findMany({
+      where,
+      skip,
+      take,
       orderBy: { version: 'desc' },
       select: {
         id: true,
@@ -111,7 +180,6 @@ export class TemplateVersionsService {
         author: AUTHOR_SELECT,
       },
     });
-    return rows.map((row) => this.present(row));
   }
 
   async get(channel: TemplateChannelKey, ref: string, id: number): Promise<TemplateVersionDetail> {
@@ -131,6 +199,34 @@ export class TemplateVersionsService {
       include: { author: AUTHOR_SELECT },
     });
     return row ? { ...this.present(row), snapshot: row.snapshot } : null;
+  }
+
+  /**
+   * D97: keep the last `TEMPLATE_VERSIONS_KEPT` versions and the first one
+   * (the `original`, or the creation when it never had one: it is what
+   * «Restaurar de fábrica» goes back to). A failure only leaves old rows.
+   */
+  private async prune(channel: TemplateChannelKey, ref: string): Promise<void> {
+    try {
+      const where = { channel, template_ref: ref };
+      const boundary = await this.prisma.template_versions.findFirst({
+        where,
+        orderBy: { version: 'desc' },
+        skip: TEMPLATE_VERSIONS_KEPT,
+        select: { version: true },
+      });
+      if (!boundary) return;
+      const first = await this.prisma.template_versions.findFirst({
+        where,
+        orderBy: { version: 'asc' },
+        select: { id: true },
+      });
+      await this.prisma.template_versions.deleteMany({
+        where: { ...where, version: { lte: boundary.version }, ...(first && { id: { not: first.id } }) },
+      });
+    } catch (error) {
+      this.logger.warn(`Template versions not pruned (${channel} ${ref}): ${(error as Error)?.message}`);
+    }
   }
 
   private async insert(
