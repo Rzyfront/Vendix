@@ -266,7 +266,7 @@ describe('CrmCampaignDispatcher', () => {
   });
 
   describe('QUI-1199 · E-W2 · variables de cliente por destinatario en WhatsApp', () => {
-    const waCampaign = () =>
+    const waCampaign = (overrides: Record<string, unknown> = {}) =>
       campaign({
         channel: 'whatsapp',
         body: null,
@@ -280,6 +280,7 @@ describe('CrmCampaignDispatcher', () => {
           '{customer.email}',
           '{customer.segment}',
         ],
+        ...overrides,
       });
 
     it('llena documento, saldo, correo y segmento con los datos de cada cliente, no con el respaldo', async () => {
@@ -303,7 +304,7 @@ describe('CrmCampaignDispatcher', () => {
     });
 
     it('H8 · con varios segmentos no manda el nombre del primero a todos: queda el respaldo', async () => {
-      const wa = setup({ row: { ...waCampaign(), segment_ids: [4, 5] }, recipients: [eligible[0]] });
+      const wa = setup({ row: waCampaign({ segment_ids: [4, 5] }), recipients: [eligible[0]] });
       wa.tokens.customerTokens.mockResolvedValue(new Map([[1, { 'customer.email': 'ana@x.co' }]]));
       wa.prisma.crm_segments.findFirst.mockResolvedValue({ name: 'Frecuentes' });
       await wa.dispatcher.dispatch(30, NOW);

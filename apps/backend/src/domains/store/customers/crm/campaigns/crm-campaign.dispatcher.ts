@@ -641,7 +641,11 @@ export class CrmCampaignDispatcher {
         orderBy: { id: 'asc' },
         select: { ...select, id: true, status: true, category: true, is_active: true },
       });
-      const named = pickCampaignTemplate(candidates) ?? candidates[0] ?? null;
+      const named =
+        pickCampaignTemplate(candidates) ??
+        candidates.find((candidate) => candidate.is_active !== false) ??
+        candidates[0] ??
+        null;
       if (!named) return null;
       // QUI-1199 (D8): the owner switched the template off in Plantillas.
       if (named.is_active === false) return 'template_unavailable';
