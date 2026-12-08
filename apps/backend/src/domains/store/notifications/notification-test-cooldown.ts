@@ -72,9 +72,12 @@ export async function acquireDailyWhatsappTest(
   const day = new Date(now).toISOString().slice(0, 10);
   const key = `notification-flows:test-whatsapp:${store_id}:${day}`;
   try {
-    const count = await redis.incr(key);
-    if (count === 1) await redis.expire(key, 2 * 24 * 60 * 60);
-    return count <= WHATSAPP_TEST_DAILY_LIMIT;
+    // INCR and EXPIRE go in one MULTI: a counter that never expires would
+    // block the store's tests for good once it reaches the limit.
+    const replies = await redis.multi().incr(key).expire(key, 2 * 24 * 60 * 60).exec();
+    const [incrError, count] = replies?.[0] ?? [new Error('MULTI aborted'), null];
+    if (incrError) throw incrError;
+    return Number(count) <= WHATSAPP_TEST_DAILY_LIMIT;
   } catch (error) {
     logger.warn(`WhatsApp test quota falls back to memory: ${(error as Error)?.message}`);
     // Only today's counters are kept, so the fallback never grows without bound.

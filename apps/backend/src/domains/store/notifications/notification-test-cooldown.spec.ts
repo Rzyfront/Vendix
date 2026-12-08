@@ -53,21 +53,62 @@ describe('acquireNotificationTestSlot', () => {
 describe('acquireDailyWhatsappTest', () => {
   const logger = { warn: jest.fn() } as unknown as Logger;
   const DAY = Date.UTC(2026, 11, 8, 15);
+  const TWO_DAYS = 2 * 24 * 60 * 60;
+
+  /** ioredis MULTI over plain mocks: replies [error, result] per queued call. */
+  function multiRedis(
+    incr: jest.Mock,
+    expire: jest.Mock = jest.fn().mockResolvedValue(1),
+    execError?: Error,
+  ) {
+    const multi = jest.fn(() => {
+      const queued: Array<() => Promise<unknown>> = [];
+      const chain = {
+        incr: (key: string) => (queued.push(() => incr(key)), chain),
+        expire: (key: string, ttl: number) => (queued.push(() => expire(key, ttl)), chain),
+        exec: async () => {
+          if (execError) throw execError;
+          const replies: Array<[Error | null, unknown]> = [];
+          for (const run of queued) {
+            try {
+              replies.push([null, await run()]);
+            } catch (error) {
+              replies.push([error as Error, null]);
+            }
+          }
+          return replies;
+        },
+      };
+      return chain;
+    });
+    return { redis: { multi, incr, expire } as never, multi };
+  }
 
   it('cuenta en Redis por tienda y día y corta al pasar el tope', async () => {
     let count = 0;
-    const redis = { incr: jest.fn(async () => ++count), expire: jest.fn() } as never;
+    const incr = jest.fn(async () => ++count);
+    const expire = jest.fn().mockResolvedValue(1);
+    const { redis } = multiRedis(incr, expire);
     const memory = new Map<string, number>();
     for (let i = 0; i < WHATSAPP_TEST_DAILY_LIMIT; i++) {
       expect(await acquireDailyWhatsappTest(redis, memory, logger, 7, DAY)).toBe(true);
     }
     expect(await acquireDailyWhatsappTest(redis, memory, logger, 7, DAY)).toBe(false);
-    expect((redis as any).incr).toHaveBeenCalledWith('notification-flows:test-whatsapp:7:2026-12-08');
-    expect((redis as any).expire).toHaveBeenCalledTimes(1);
+    expect(incr).toHaveBeenCalledWith('notification-flows:test-whatsapp:7:2026-12-08');
+    // Every INCR carries its EXPIRE in the same MULTI: the counter always expires.
+    expect(expire).toHaveBeenCalledTimes(WHATSAPP_TEST_DAILY_LIMIT + 1);
+    expect(expire).toHaveBeenCalledWith('notification-flows:test-whatsapp:7:2026-12-08', TWO_DAYS);
+  });
+
+  it('una respuesta de error del INCR dentro del MULTI cae a memoria y cuenta una sola vez', async () => {
+    const { redis } = multiRedis(jest.fn().mockRejectedValue(new Error('OOM')));
+    const memory = new Map<string, number>();
+    expect(await acquireDailyWhatsappTest(redis, memory, logger, 7, DAY)).toBe(true);
+    expect(memory.get('notification-flows:test-whatsapp:7:2026-12-08')).toBe(1);
   });
 
   it('sin Redis cuenta en memoria y un día nuevo empieza de cero', async () => {
-    const down = { incr: jest.fn().mockRejectedValue(new Error('redis down')) } as never;
+    const { redis: down } = multiRedis(jest.fn(), undefined, new Error('redis down'));
     const memory = new Map<string, number>();
     for (let i = 0; i < WHATSAPP_TEST_DAILY_LIMIT; i++) {
       await acquireDailyWhatsappTest(down, memory, logger, 7, DAY);

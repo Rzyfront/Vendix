@@ -63,7 +63,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
   let dispatch: { dispatch: jest.Mock };
   let recipients: { classify: jest.Mock };
   let email: { isStoreEmailEnabled: jest.Mock; send: jest.Mock; renderDefault: jest.Mock };
-  let redis: { set: jest.Mock; incr: jest.Mock; expire: jest.Mock; del: jest.Mock };
+  let redis: { set: jest.Mock; incr: jest.Mock; expire: jest.Mock; del: jest.Mock; multi: jest.Mock };
   let events: { emit: jest.Mock };
   let audit: { log: jest.Mock };
   let service: NotificationFlowsService;
@@ -131,6 +131,20 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       incr: jest.fn().mockResolvedValue(1),
       expire: jest.fn(),
       del: jest.fn().mockResolvedValue(1),
+      multi: jest.fn(() => {
+        // ioredis MULTI: queues the calls and replies [error, result] per call.
+        const queued: Array<() => Promise<unknown>> = [];
+        const chain = {
+          incr: (key: string) => (queued.push(() => redis.incr(key)), chain),
+          expire: (key: string, ttl: number) => (queued.push(() => redis.expire(key, ttl)), chain),
+          exec: async () => {
+            const replies: Array<[Error | null, unknown]> = [];
+            for (const run of queued) replies.push([null, await run()]);
+            return replies;
+          },
+        };
+        return chain;
+      }),
     };
     jest
       .spyOn(RequestContextService, 'getContext')
