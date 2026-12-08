@@ -14,8 +14,9 @@ export async function assertNoLiveDepositAdvance(
   /** Payments the caller already read (`id`, `state`, `transaction_id`): saves the query. */
   knownPayments?: ReadonlyArray<{ id: number; state?: string | null; transaction_id?: string | null }>,
   /**
-   * Payment void / refund: a deposit advance is never reversed from Órdenes, recognized or not (voiding a recognized
-   * one reverses its 2805 entry while the ledger keeps its `applied` row: charged again + orphan 2805).
+   * Payment void (`cancelPayment`): a deposit advance is never reversed from Órdenes, recognized or not (voiding a
+   * recognized one reverses its 2805 entry while the ledger keeps its `applied` row: charged again + orphan 2805).
+   * Refunds do NOT pass this option: they only block LIVE advances; a recognized one is refunded like any payment.
    */
   options: { includeRecognized?: boolean } = {},
 ): Promise<void> {

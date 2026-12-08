@@ -511,13 +511,23 @@ export class ServiceStationsService {
   /** QUI-1166: rental of a booking starting at `date` + `start_time` (store wall clock) and its charge to reserve. */
   getRentalQuote(
     id: number,
-    query: { product_id: number; variant_id?: number | null; date: string; start_time: string },
+    query: {
+      product_id: number;
+      variant_id?: number | null;
+      date: string;
+      start_time: string;
+      /** Gross of the sale line (final unit price x quantity): the deposit rule is computed on it. */
+      line_amount?: number | null;
+    },
   ): Observable<StationRentalQuote> {
     let params = new HttpParams()
       .set('product_id', String(query.product_id))
       .set('date', query.date)
       .set('start_time', query.start_time.slice(0, 5));
     if (query.variant_id) params = params.set('variant_id', String(query.variant_id));
+    if (query.line_amount != null && Number.isFinite(query.line_amount) && query.line_amount >= 0) {
+      params = params.set('line_amount', String(Math.round(query.line_amount * 100) / 100));
+    }
     return this.http
       .get<{ data?: StationRentalQuote } | StationRentalQuote>(`${this.base}/${id}/rental-quote`, { params })
       .pipe(

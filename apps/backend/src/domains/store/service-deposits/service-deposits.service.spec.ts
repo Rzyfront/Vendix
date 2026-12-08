@@ -977,6 +977,15 @@ describe('ServiceDepositsService · estaciones anticipos review fixes', () => {
     expect(Number(payments[0].amount)).toBe(100000);
   });
 
+  it('P3-2: a booking on a sale line never pays that sale with its deposit, with or without a cash session (POS without register, order editor)', async () => {
+    const { service, tx, payments, order } = buildOnOrder();
+    order.origin_cash_session_id = null;
+    tx.bookings.findFirst.mockResolvedValue({ order_id: 500, cart_item_id: 'cart-12' });
+    await bookingDeposit(service, tx, { request_id: 'dep-editor' });
+    expect(payments).toHaveLength(0);
+    expect(Number(order.total_paid ?? 0)).toBe(0);
+  });
+
   it('S2.3: the POS deposit of a booking moves to the account of the session that opens from it', async () => {
     const { service, tx, payments, order } = buildOnOrder();
     tx.bookings.findFirst.mockResolvedValue({ order_id: 900, cart_item_id: 'cart-12' });
@@ -989,9 +998,23 @@ describe('ServiceDepositsService · estaciones anticipos review fixes', () => {
     expect(Number(order.total_paid)).toBe(100000);
   });
 
-  it('P2-4: a store payment method of another store, unknown, or of another type than `method` is rejected (SERVICE_DEPOSIT_014) and writes nothing', async () => {
+  it('P3-5: the store payment method is the source of truth: `method` omitted/cash + a transfer store method is stored as bank_transfer with its account', async () => {
+    const t = buildOnOrder();
+    t.bankAccounts.push({ id: 8, status: 'active', organization_id: 1, store_id: null, available_in_all_stores: true, store_assignments: [] });
+    await receiveOnOrder(t.service, t.tx, { method: 'cash', store_payment_method_id: 6, bank_account_id: 8 });
+    expect(t.rows[0]).toMatchObject({ method: 'bank_transfer', store_payment_method_id: 6, bank_account_id: 8 });
+    expect(t.payments[0]).toMatchObject({ store_payment_method_id: 6 });
+    expect(t.movements.recordModuleCashMovement).not.toHaveBeenCalledWith(expect.objectContaining({ payment_method: 'cash' }));
+    // The transfer rule still applies to the derived method: the account is required when the store has accounts.
+    const noAccount = buildOnOrder();
+    noAccount.bankAccounts.push({ id: 8, status: 'active', organization_id: 1, store_id: null, available_in_all_stores: true, store_assignments: [] });
+    await expect(receiveOnOrder(noAccount.service, noAccount.tx, { method: 'cash', store_payment_method_id: 6 })).rejects.toBeDefined();
+  });
+
+  it('P2-4: a store payment method of another store, unknown, or disabled is rejected (SERVICE_DEPOSIT_014) and writes nothing', async () => {
     const wrongType = buildOnOrder();
-    expect((await errorOf(receiveOnOrder(wrongType.service, wrongType.tx, { method: 'cash', store_payment_method_id: 6 }))).errorCode).toBe('SERVICE_DEPOSIT_014');
+    wrongType.paymentMethods.push({ id: 78, store_id: 3, type: 'cash', state: 'disabled' });
+    expect((await errorOf(receiveOnOrder(wrongType.service, wrongType.tx, { method: 'cash', store_payment_method_id: 78 }))).errorCode).toBe('SERVICE_DEPOSIT_014');
     const foreign = buildOnOrder();
     foreign.paymentMethods.push({ id: 77, store_id: 99, type: 'cash' });
     expect((await errorOf(receiveOnOrder(foreign.service, foreign.tx, { store_payment_method_id: 77 }))).errorCode).toBe('SERVICE_DEPOSIT_014');

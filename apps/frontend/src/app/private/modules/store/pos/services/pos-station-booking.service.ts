@@ -31,6 +31,8 @@ export class PosStationBookingService {
     variantId?: number | null;
     date: string;
     startTime: string;
+    /** Gross of the sale line (final unit price x quantity); the station deposit rule depends on it. */
+    lineAmount?: number | null;
   }): Observable<StationLineCharge | null> {
     if (!(query.stationId > 0) || !(query.productId > 0) || !query.date || !query.startTime) {
       return of(null);
@@ -41,6 +43,7 @@ export class PosStationBookingService {
         variant_id: query.variantId ?? null,
         date: String(query.date).slice(0, 10),
         start_time: query.startTime,
+        ...(query.lineAmount != null ? { line_amount: query.lineAmount } : {}),
       }),
     )
       .pipe(

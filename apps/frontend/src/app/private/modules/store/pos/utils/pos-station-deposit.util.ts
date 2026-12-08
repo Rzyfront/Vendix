@@ -49,6 +49,11 @@ export function linesMissingStationCharge(cart: CartState | null | undefined): C
   });
 }
 
+/** Gross of the sale line (final unit price x quantity): the base the backend deposit rule uses. */
+export function stationLineAmount(item: Pick<CartItem, 'finalPrice' | 'quantity'>): number {
+  return Math.round(Number(item.finalPrice ?? 0) * Number(item.quantity ?? 1) * 100) / 100;
+}
+
 type MoneyFormatter = (amount: number) => string;
 
 const defaultFormat: MoneyFormatter = (amount) => `$${amount}`;

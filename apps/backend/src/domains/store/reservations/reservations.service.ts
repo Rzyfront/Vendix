@@ -2207,7 +2207,7 @@ export class ReservationsService {
     const prepay = this.rentalPrepay ? await this.rentalPrepay.summary(id) : null;
     // QUI-1190: id of the station attention that is open for this booking («Ir a la estación»); null when none.
     const activeSession = await this.prisma.service_sessions.findFirst({
-      where: { booking_id: id, status: { in: ['open', 'paused'] } },
+      where: { booking_id: id, status: { in: ['open', 'paused'] }, settled_at: null },
       select: { id: true },
       orderBy: { id: 'desc' },
     });

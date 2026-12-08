@@ -11,6 +11,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Prisma, refunds_state_enum } from '@prisma/client';
+import { isDepositAdvancePayment } from '../../../service-deposits/deposit-advance-payment.util';
 import { assertNoLiveDepositAdvance } from '../utils/deposit-advance-guard.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -615,8 +616,11 @@ export class RefundFlowService {
             },
           })
         : null;
+    // QUI-1194: a deposit advance reads as method-less (as before it carried the deposit's method).
     const methodType =
-      payment?.store_payment_method?.system_payment_method?.type ??
+      (payment && isDepositAdvancePayment(payment.transaction_id)
+        ? null
+        : payment?.store_payment_method?.system_payment_method?.type) ??
       leg.method_type ??
       null;
 
@@ -963,8 +967,11 @@ export class RefundFlowService {
     // (antes `payments[0]` sin orderBy: aleatorio y podía ser un pago
     // cancelado).
     const channelPayments = selectRefundChannelPayments(order.payments);
+    // QUI-1194: a recognized deposit advance reads as method-less (non-cash channel), as before it carried a method.
     const paymentTypeOf = (p: (typeof order.payments)[number] | undefined) =>
-      p?.store_payment_method?.system_payment_method?.type ?? null;
+      p && isDepositAdvancePayment(p.transaction_id)
+        ? null
+        : (p?.store_payment_method?.system_payment_method?.type ?? null);
     const paymentType: string | null = paymentTypeOf(channelPayments[0]);
     const effectiveChannel: EffectiveRefundChannel = resolveEffectiveRefundChannel(
       dto.refund_method,
@@ -2134,8 +2141,9 @@ export class RefundFlowService {
       return { status: 'processing', message: 'No active payment on the order' };
     }
 
-    const systemMethodType =
-      activePayment.store_payment_method?.system_payment_method?.type;
+    const systemMethodType = isDepositAdvancePayment(activePayment.transaction_id)
+      ? undefined
+      : activePayment.store_payment_method?.system_payment_method?.type;
     const transactionId = activePayment.transaction_id;
 
     if (!transactionId) {
@@ -3069,7 +3077,9 @@ export class RefundFlowService {
               payment_id: refund.payment_id ?? null,
               amount: payoutAmount,
               method: resolveNonCashMovementMethod(
-                linkedPayment?.store_payment_method?.system_payment_method?.type ??
+                (linkedPayment && isDepositAdvancePayment(linkedPayment.transaction_id)
+                  ? null
+                  : linkedPayment?.store_payment_method?.system_payment_method?.type) ??
                   null,
                 effectiveChannel,
               ),

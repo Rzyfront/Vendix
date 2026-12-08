@@ -2,7 +2,7 @@ import { providerDisplayName } from '../../../../../shared/utils/provider-displa
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
-import { linesMissingStationCharge } from '../utils/pos-station-deposit.util';
+import { linesMissingStationCharge, stationLineAmount } from '../utils/pos-station-deposit.util';
 import {
   catchError,
   delay,
@@ -524,6 +524,7 @@ export class PosCartService {
     return of(request).pipe(
       map((req) => this.processUpdateCartItem(req)),
       tap((newState) => this.cartState.set(newState)),
+      tap(() => this.requoteStationLine(request.itemId)),
     );
   }
 
@@ -635,7 +636,7 @@ export class PosCartService {
         return this.replaceAdoptedOrderItems(
           adoptedId,
           this.processUpdateCartItemPrice(request).items,
-        );
+        ).pipe(tap(() => this.requoteStationLine(request.itemId)));
       } catch (error) {
         return throwError(() => error);
       }
@@ -643,6 +644,7 @@ export class PosCartService {
     return of(request).pipe(
       map((req) => this.processUpdateCartItemPrice(req)),
       tap((newState) => this.cartState.set(newState)),
+      tap(() => this.requoteStationLine(request.itemId)),
     );
   }
 
@@ -1528,7 +1530,11 @@ export class PosCartService {
     return this.withStationCharge(request, toLineBooking(request.block)).pipe(
       switchMap((booking) => {
         if (request.line) {
+          const knownIds = new Set(this.cartState().items.map((item) => item.id));
           return defer(() => this.addToCart({ ...request.line!, booking })).pipe(
+            tap((state) =>
+              state.items.filter((item) => !knownIds.has(item.id)).forEach((item) => this.requoteStationLine(item.id)),
+            ),
             map((state) => ({ state, bookingId: 0 })),
           );
         }
@@ -1565,6 +1571,7 @@ export class PosCartService {
               variantId: item.variant_id != null ? Number(item.variant_id) : null,
               date: item.booking?.date ?? '',
               startTime: item.booking?.start_time ?? '',
+              lineAmount: stationLineAmount(item),
             })
             .pipe(map((charge) => ({ id: item.id, charge }))),
         ),
@@ -1591,6 +1598,49 @@ export class PosCartService {
     });
   }
 
+  /** Last quote request per line: only the latest one may write `station_charge` (last change wins). */
+  private stationQuoteSeq = new Map<string, number>();
+
+  /**
+   * The deposit rule depends on the line amount (final unit price x quantity), so a quantity or
+   * price change re-reads the station quote of a new station schedule. The answer is written only
+   * if it is the latest request of the line and quantity and price did not change meanwhile.
+   * No quote (`null`) clears the stored one: the server rule answers at payment.
+   */
+  private requoteStationLine(itemId: string): void {
+    const item = this.cartState().items.find((line) => line.id === itemId);
+    const booking = item?.booking;
+    if (!item || !booking || !(Number(booking.station_id ?? 0) > 0) || Number(booking.booking_id ?? 0) > 0) {
+      return;
+    }
+    const seq = (this.stationQuoteSeq.get(itemId) ?? 0) + 1;
+    this.stationQuoteSeq.set(itemId, seq);
+    const { quantity, finalPrice } = item;
+    this.stationBookings
+      .stationCharge({
+        stationId: Number(booking.station_id),
+        productId: Number(item.product?.id ?? 0),
+        variantId: item.variant_id != null ? Number(item.variant_id) : null,
+        date: booking.date ?? '',
+        startTime: booking.start_time ?? '',
+        lineAmount: stationLineAmount(item),
+      })
+      .subscribe((charge) => {
+        if (this.stationQuoteSeq.get(itemId) !== seq) return;
+        const current = this.cartState();
+        const line = current.items.find((l) => l.id === itemId);
+        if (!line?.booking || line.quantity !== quantity || line.finalPrice !== finalPrice) return;
+        const { station_charge: _old, ...rest } = line.booking;
+        this.cartState.set({
+          ...current,
+          items: current.items.map((l) =>
+            l.id === itemId ? { ...l, booking: charge ? { ...rest, station_charge: charge } : rest } : l,
+          ),
+          updatedAt: new Date(),
+        });
+      });
+  }
+
   /** The booking with the station deposit quote (`station_charge`); untouched without a station. */
   private withStationCharge(
     request: { block: Record<string, any>; line?: AddToCartRequest; replacesItemId?: string },
@@ -1613,6 +1663,8 @@ export class PosCartService {
         variantId: variantId != null ? Number(variantId) : null,
         date: booking.date,
         startTime: booking.start_time,
+        // A new line has no price yet (the cart resolves it on add): it is re-quoted right after.
+        lineAmount: target ? stationLineAmount(target) : null,
       })
       .pipe(map((charge) => (charge ? { ...booking, station_charge: charge } : booking)));
   }

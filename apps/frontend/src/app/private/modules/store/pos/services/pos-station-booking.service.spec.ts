@@ -174,6 +174,15 @@ describe('PosStationBookingService (QUI-1089)', () => {
       });
     });
 
+    it('sends the gross of the sale line as line_amount when given', async () => {
+      quoted('rental', 15000);
+      await firstValueFrom(service.stationCharge({ ...query, lineAmount: 45000 }));
+      expect(stationsApi.getRentalQuote).toHaveBeenCalledWith(
+        3,
+        jasmine.objectContaining({ line_amount: 45000 }),
+      );
+    });
+
     it('returns the rental minimum of a priced service', async () => {
       quoted('rental', 15000);
       expect(await firstValueFrom(service.stationCharge(query))).toEqual({ mode: 'rental', min_amount: 15000 });

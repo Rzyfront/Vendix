@@ -236,8 +236,9 @@ export class ServiceDepositsService {
   /** One completed `received` row and its wallet credit. Idempotent by `request_id`. */
   async receiveInTx(
     tx: Tx,
-    input: ReceiveDepositInput,
+    rawInput: ReceiveDepositInput,
   ): Promise<{ created: boolean; deposit: { id: number }; event: ServiceDepositReceivedEvent | null }> {
+    let input = rawInput;
     const duplicate = await tx.service_deposits.findFirst({
       where: { store_id: input.store_id, request_id: input.request_id },
       select: { id: true, booking_id: true, session_id: true },
@@ -251,7 +252,8 @@ export class ServiceDepositsService {
     this.assertTarget(input);
     const cents = this.assertAmount(input.amount);
     const amount = centsToAmount(cents);
-    await this.assertStorePaymentMethodInTx(tx, input);
+    // The store payment method is the source of truth: `method` becomes its canonical type (a client may omit it).
+    input = { ...input, method: await this.resolveStorePaymentMethodTypeInTx(tx, input) };
     const bank_account_id = await this.resolveBankAccountInTx(tx, input);
     // Paquete estaciones (cierre): a new deposit is a payment of the account from the moment it is received.
     if (await this.onOrderModeOf(tx, input.store_id, input)) {
@@ -851,40 +853,49 @@ export class ServiceDepositsService {
   /** Order that holds the deposit of a target: the session's account, else the booking's order, while open. */
   private async targetOrderIdInTx(tx: Tx, store_id: number, target: { booking_id?: number | null; session_id?: number | null }): Promise<number | null> {
     let order_id: number | null = null;
+    let onSaleLine = false;
     if (target.session_id != null) {
       const session = await tx.service_sessions.findFirst({ where: { id: target.session_id, store_id }, select: { order_id: true } });
       order_id = session?.order_id ?? null;
     } else if (target.booking_id != null) {
       const booking = await tx.bookings.findFirst({ where: { id: target.booking_id, store_id }, select: { order_id: true, cart_item_id: true } });
-      // A booking scheduled on a sale line (POS / order editor: `cart-<line>`) hangs from the SALE order, which is
-      // never the account of its deposit: that deposit stays in the ledger until a station attention takes it.
-      order_id = booking && !ORDER_LINE_BOOKING_ANCHOR.test(booking.cart_item_id ?? '') ? booking.order_id ?? null : null;
+      order_id = booking?.order_id ?? null;
+      onSaleLine = ORDER_LINE_BOOKING_ANCHOR.test(booking?.cart_item_id ?? '');
     }
     if (order_id == null) return null;
+    // A booking scheduled on a sale line (`cart-<line>`: POS sale or order editor, with or without a cash register)
+    // hangs from the SALE order. A consumable deposit is the customer's credit for the attention, never a payment
+    // of that sale (it would show the sale paid twice): it stays in the ledger and becomes a payment of the
+    // attention's account when the station session opens (`moveToOrderInTx`).
+    if (onSaleLine) return null;
     const order = await tx.orders.findFirst({ where: { id: order_id, store_id }, select: { state: true } });
-    return order && ACCOUNT_ORDER_STATES.includes(order.state) ? order_id : null;
+    if (!order || !ACCOUNT_ORDER_STATES.includes(order.state)) return null;
+    return order_id;
   }
 
   /**
-   * The payment method chosen for a deposit must be one of the store and be of the same kind as `method` (it is
-   * copied onto the order payment). Internal replays of money already received (`skip_bank_account_check`) keep
-   * the method their original payment carried.
+   * The store payment method chosen for a deposit is the source of truth of its `method`: it must belong to the
+   * store and be enabled, and its system type becomes the canonical method (copied onto the order payment, cash
+   * movement and ledger row). Without a store method id (or on an internal replay of money already received,
+   * `skip_bank_account_check`) `method` stays as sent.
    */
-  private async assertStorePaymentMethodInTx(
+  private async resolveStorePaymentMethodTypeInTx(
     tx: Tx,
     input: { store_id: number; method: string; store_payment_method_id?: number | null; skip_bank_account_check?: boolean },
-  ): Promise<void> {
-    if (input.store_payment_method_id == null || input.skip_bank_account_check) return;
+  ): Promise<string> {
+    if (input.store_payment_method_id == null || input.skip_bank_account_check) return input.method;
     const found = await tx.store_payment_methods.findFirst({
       where: { id: input.store_payment_method_id, store_id: input.store_id, state: 'enabled' },
       select: { system_payment_method: { select: { type: true } } },
     });
-    if (!found || found.system_payment_method?.type !== input.method) {
+    const type = found?.system_payment_method?.type;
+    if (!found || !type) {
       throw new VendixHttpException(
         ErrorCodes.SERVICE_DEPOSIT_014,
-        'El método de pago elegido no corresponde a esta tienda o al tipo de pago del anticipo. Vuelve a elegirlo.',
+        'El método de pago elegido no corresponde a esta tienda o está deshabilitado. Vuelve a elegirlo.',
       );
     }
+    return type;
   }
 
   /**

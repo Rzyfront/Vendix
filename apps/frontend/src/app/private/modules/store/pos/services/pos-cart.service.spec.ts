@@ -764,6 +764,72 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
           });
       });
 
+      // P3-4: the deposit rule depends on the line amount, so the quote follows quantity and price.
+      describe('re-cotización del anticipo al cambiar cantidad o precio', () => {
+        const noStock = (line: any) => ({ ...line, product: { ...line.product, track_inventory: false } });
+        const stationLine = (charge?: any) =>
+          noStock(
+            serviceLine('s1', 968, true, {
+              station_id: 3,
+              date: '2026-12-02',
+              start_time: '09:00',
+              ...(charge ? { station_charge: charge } : {}),
+            }),
+          );
+        const stationOf = () => service.cartState().items.find((i) => i.id === 's1')?.booking?.station_charge;
+
+        it('cambiar la cantidad vuelve a cotizar con el nuevo monto de la línea y actualiza station_charge', (done) => {
+          freeCart([stationLine({ mode: 'rental', min_amount: 500 })]);
+          stationBookings.stationCharge.calls.reset();
+          stationBookings.stationCharge.and.returnValue(of({ mode: 'rental', min_amount: 1500 }));
+          service.updateCartItem({ itemId: 's1', quantity: 3 }).subscribe(() => {
+            expect(stationBookings.stationCharge).toHaveBeenCalledWith(
+              jasmine.objectContaining({ stationId: 3, productId: 968, lineAmount: 3000 }),
+            );
+            expect(stationOf()).toEqual({ mode: 'rental', min_amount: 1500 });
+            done();
+          });
+        });
+
+        it('cambiar el precio vuelve a cotizar con el precio nuevo', (done) => {
+          freeCart([stationLine({ mode: 'rental', min_amount: 500 })]);
+          stationBookings.stationCharge.calls.reset();
+          stationBookings.stationCharge.and.returnValue(of({ mode: 'rental', min_amount: 900 }));
+          service.updateCartItemPrice({ itemId: 's1', finalPrice: 2000 }).subscribe(() => {
+            expect(stationBookings.stationCharge).toHaveBeenCalledWith(
+              jasmine.objectContaining({ lineAmount: 2000 }),
+            );
+            expect(stationOf()).toEqual({ mode: 'rental', min_amount: 900 });
+            done();
+          });
+        });
+
+        it('una respuesta vieja no pisa la más reciente', (done) => {
+          freeCart([stationLine({ mode: 'rental', min_amount: 500 })]);
+          const first = new Subject<any>();
+          const second = new Subject<any>();
+          stationBookings.stationCharge.calls.reset();
+          stationBookings.stationCharge.and.returnValues(first, second);
+          service.updateCartItem({ itemId: 's1', quantity: 2 }).subscribe(() => {
+            service.updateCartItem({ itemId: 's1', quantity: 3 }).subscribe(() => {
+              second.next({ mode: 'rental', min_amount: 1500 });
+              first.next({ mode: 'rental', min_amount: 1000 });
+              expect(stationOf()).toEqual({ mode: 'rental', min_amount: 1500 });
+              done();
+            });
+          });
+        });
+
+        it('una línea sin estación no cotiza', (done) => {
+          freeCart([noStock(serviceLine('s1', 970, false, { date: '2026-12-03', start_time: '10:00' }))]);
+          stationBookings.stationCharge.calls.reset();
+          service.updateCartItem({ itemId: 's1', quantity: 2 }).subscribe(() => {
+            expect(stationBookings.stationCharge).not.toHaveBeenCalled();
+            done();
+          });
+        });
+      });
+
       it('paquete con personas: la línea cuesta el total cotizado, cantidad 1 y nombre con las personas', (done) => {
         freeCart([]);
         const planBlock = {

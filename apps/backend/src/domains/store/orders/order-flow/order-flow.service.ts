@@ -1,5 +1,6 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
 import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf } from './utils/deposit-advance-guard.util';
+import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
@@ -8284,6 +8285,7 @@ export class OrderFlowService {
         .filter(
           (payment) =>
             payment.state === 'succeeded' &&
+            !isDepositAdvancePayment(payment.transaction_id) &&
             (CASH_METHOD_ENUM_VALUES as readonly string[]).includes(
               payment.store_payment_method?.system_payment_method?.type ?? '',
             ),
@@ -9056,15 +9058,18 @@ export class OrderFlowService {
       return null;
     }
 
-    const cashPayments = await client.payments.findMany({
+    let cashPayments = await client.payments.findMany({
       where: {
         id: { in: succeededIds },
         store_payment_method: {
           system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
         },
       },
-      select: { id: true, amount: true, withheld_amount: true },
+      select: { id: true, amount: true, withheld_amount: true, transaction_id: true },
     });
+    // QUI-1194: a deposit advance carries the deposit's method but its money lives in the deposit ledger (the desk
+    // cash movement has no order/payment id): it is never an in-drawer cash leg, exactly as before it had a method.
+    cashPayments = cashPayments.filter((p) => !isDepositAdvancePayment(p.transaction_id));
     if (cashPayments.length === 0) {
       return null;
     }
@@ -9121,26 +9126,44 @@ export class OrderFlowService {
     const rows = await tx.payments.findMany({
       where: {
         id: { in: receivedIds },
-        NOT: {
-          store_payment_method: {
-            system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
+        OR: [
+          {
+            NOT: {
+              store_payment_method: {
+                system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
+              },
+            },
           },
-        },
+          // QUI-1194: deposit advances are non-cash legs whatever method they carry.
+          { transaction_id: { contains: '-ADVANCE-' } },
+        ],
       },
       select: {
         id: true,
         amount: true,
         withheld_amount: true,
+        transaction_id: true,
         store_payment_method: {
           select: { system_payment_method: { select: { type: true } } },
         },
       },
     });
-    return rows.map((row) => ({
+    return rows
+      .filter(
+        (row) =>
+          isDepositAdvancePayment(row.transaction_id) ||
+          !(CASH_METHOD_ENUM_VALUES as readonly string[]).includes(
+            row.store_payment_method?.system_payment_method?.type ?? '',
+          ),
+      )
+      .map((row) => ({
       payment_id: row.id,
       amount: new Prisma.Decimal(row.amount as any),
       withheld_amount: paymentWithheldDecimal(row),
-      method_type: row.store_payment_method?.system_payment_method?.type ?? null,
+      // A deposit advance reads as method-less (as before it carried the deposit's method).
+      method_type: isDepositAdvancePayment(row.transaction_id)
+        ? null
+        : (row.store_payment_method?.system_payment_method?.type ?? null),
     }));
   }
 

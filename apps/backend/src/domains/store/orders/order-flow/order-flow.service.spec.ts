@@ -5232,14 +5232,34 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
       .toMatchObject({ response: expect.objectContaining({ message: expect.stringContaining('cancélala desde la reserva') }) });
   });
 
-  it('cancelOrder con un anticipo reconocido se comporta como antes: exige reversa', async () => {
-    const order = cancelableOrder([buildPayment({ state: 'succeeded', transaction_id: 'RSV-3-ADVANCE-1',
+  it('cancelOrder con un anticipo reconocido pagado en efectivo se comporta como antes: pierna no efectivo, sin egreso de cajón', async () => {
+    const ADV_ID = 7710;
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(cancelableOrder([buildPayment({
+      id: ADV_ID, state: 'succeeded', transaction_id: 'RSV-3-ADVANCE-1',
       store_payment_method: { system_payment_method: { type: 'cash', processing_mode: 'DIRECT' } },
-    })]);
-    jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
-    await expect(service.cancelOrder(ORDER_ID, DTO)).rejects.toMatchObject({
-      response: expect.objectContaining({ error_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001' }),
-    });
+    })]));
+    const advanceRow = {
+      id: ADV_ID,
+      amount: new Prisma.Decimal('50.00'),
+      transaction_id: 'RSV-3-ADVANCE-1',
+      store_payment_method: { system_payment_method: { type: 'cash' } },
+    };
+    // La consulta de efectivo y la de piernas no efectivo traen la fila (la BD la iguala a `cash`).
+    prismaMock.payments.findMany
+      .mockResolvedValueOnce([advanceRow])
+      .mockResolvedValueOnce([advanceRow]);
+    refundFlow.recordCancellationPendingRefunds.mockResolvedValue([
+      { refund: { id: 11 }, breakdown: {}, leg: { payment_id: ADV_ID } },
+    ]);
+    await service.cancelOrder(ORDER_ID, DTO);
+    expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+    expect(refundFlow.recordCancellationPendingRefunds).toHaveBeenCalledWith(
+      prismaMock,
+      expect.objectContaining({ id: ORDER_ID }),
+      [expect.objectContaining({ payment_id: ADV_ID, method_type: null })],
+      DTO.reason,
+      expect.anything(),
+    );
   });
 
   it('relee líneas después de esperar el lock, no usa el snapshot cancelable anterior', async () => {
@@ -5366,7 +5386,7 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     prismaMock.payments.findMany.mockImplementation(async (args: any) => {
       const typeFilter = args?.where?.store_payment_method?.system_payment_method?.type;
       // Solo la consulta de efectivo (`type: { in: [...] }` sin NOT) lo trae.
-      return typeFilter?.in?.includes('cash_on_delivery') && !args.where.NOT
+      return typeFilter?.in?.includes('cash_on_delivery') && !args.where.OR
         ? [{ id: COD_PAYMENT_ID, amount: new Prisma.Decimal('59.50') }]
         : [];
     });
@@ -5378,7 +5398,7 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
       expect.arrayContaining(['cash', 'cash_on_delivery']),
     );
     const nonCashQuery = prismaMock.payments.findMany.mock.calls[1][0];
-    expect(nonCashQuery.where.NOT.store_payment_method.system_payment_method.type.in).toEqual(
+    expect(nonCashQuery.where.OR[0].NOT.store_payment_method.system_payment_method.type.in).toEqual(
       expect.arrayContaining(['cash', 'cash_on_delivery']),
     );
     expect(refundFlow.recordCancellationCashRefund).toHaveBeenCalledWith(
@@ -5415,7 +5435,7 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
       ]),
     );
     prismaMock.payments.findMany.mockImplementation(async (args: any) =>
-      args?.where?.NOT
+      args?.where?.OR
         ? [
             {
               id: CARD_PAYMENT_ID,

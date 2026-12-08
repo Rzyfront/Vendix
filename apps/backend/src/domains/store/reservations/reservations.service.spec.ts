@@ -2167,7 +2167,7 @@ describe('ReservationsService — station deposits', () => {
     const none: any = await service.findOneDetail(77);
     expect(none.active_session_id).toBeNull();
     expect(prisma.service_sessions.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { booking_id: 77, status: { in: ['open', 'paused'] } } }),
+      expect.objectContaining({ where: { booking_id: 77, status: { in: ['open', 'paused'] }, settled_at: null } }),
     );
     prisma.service_sessions.findFirst.mockResolvedValue({ id: 321 });
     const open: any = await service.findOneDetail(77);
