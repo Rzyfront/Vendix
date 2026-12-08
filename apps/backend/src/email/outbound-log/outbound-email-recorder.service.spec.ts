@@ -31,7 +31,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       users: { findFirst: jest.fn().mockResolvedValue(null), count: jest.fn().mockResolvedValue(0) },
       organizations: { count: jest.fn().mockResolvedValue(0) },
       crm_conversations: {
-        upsert: jest.fn().mockResolvedValue({ id: 11, customer_id: null }),
+        upsert: jest.fn().mockResolvedValue({ id: 11, customer_id: null, status: 'closed' }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       crm_messages: {
@@ -74,7 +74,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       () => new Promise((resolve) => releases.push(() => resolve(null))),
     );
     // The customer lookup is the gate: a linked conversation needs no second one (r7 H12).
-    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4 });
+    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4, status: 'closed' });
     const { recorder } = build(prisma);
     const total = MAX_CAPTURES_IN_FLIGHT + MAX_CAPTURES_QUEUED + 1;
     const captures = Array.from({ length: total }, () => recorder.capture(snapshot(), SENT));
@@ -108,7 +108,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       () => new Promise((resolve) => releases.push(() => resolve(null))),
     );
     // The customer lookup is the gate: a linked conversation needs no second one (r7 H12).
-    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4 });
+    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4, status: 'closed' });
     const { recorder } = build(prisma);
     const captures = Array.from({ length: MAX_CAPTURES_IN_FLIGHT + 2 }, () => recorder.capture(snapshot(), SENT));
     await new Promise((resolve) => setImmediate(resolve));
@@ -275,7 +275,22 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       contact_address: 'cliente@x.co',
     });
     expect(arg.create).toMatchObject({ status: 'closed', channel: 'email', customer_id: null });
-    expect(Object.keys(arg.update)).toEqual(['last_message_at']);
+    // r10 H1: like campaigns, a closed thread keeps its place in the inbox.
+    expect(arg.create).not.toHaveProperty('last_message_at');
+    expect(arg.update).toEqual({});
+    expect(prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('r10 H1: an automatic email moves only an open conversation, guarded against a close in between', async () => {
+    const prisma = prismaMock();
+    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4, status: 'open' });
+    const { recorder } = build(prisma);
+    await recorder.capture(snapshot(), SENT);
+    expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+      where: { id: 11, status: { not: 'closed' } },
+      data: { last_message_at: expect.any(Date) },
+    });
+    expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
   });
 
   it('resolves the customer among THIS store customers only, by the exact normalized address (indexed, r2 H6)', async () => {
@@ -327,7 +342,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
 
   it('r7 H12: a conversation already linked needs no second lookup', async () => {
     const prisma = prismaMock();
-    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4 });
+    prisma.crm_conversations.upsert.mockResolvedValue({ id: 11, customer_id: 4, status: 'closed' });
     const { recorder } = build(prisma);
     await recorder.capture(snapshot(), SENT);
     expect(prisma.users.findFirst).toHaveBeenCalledTimes(1);

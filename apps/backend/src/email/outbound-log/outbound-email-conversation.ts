@@ -10,8 +10,11 @@ const logger = new Logger('OutboundEmailConversation');
  * QUI-1198: finds or creates the email conversation of an address for an
  * automatic outbound email. A new conversation is created closed, unassigned
  * and without unread messages (like campaigns), so automatic emails never
- * flood the inbox; an existing one only moves its `last_message_at`: it is
- * never reopened nor marked unread. An unlinked conversation is linked to the
+ * flood the inbox. r10 H1: like campaigns, an automatic email never moves the
+ * `last_message_at` of a closed conversation (new or existing), so a closed
+ * system thread never climbs to the top of "Todas" or "Sin asignar", which
+ * stay ordered by human activity; only an open conversation (a live thread
+ * with the customer) moves. It is never reopened nor marked unread. An unlinked conversation is linked to the
  * store customer with that address, even one who became a customer while
  * this email was being recorded (r7 H12).
  */
@@ -19,6 +22,7 @@ export async function resolveOutboundEmailConversation(
   prisma: GlobalPrismaService,
   input: { store_id: number; address: string; customer_id: number | null; at: Date },
 ): Promise<{ id: number; customer_id: number | null }> {
+  type Row = { id: number; customer_id: number | null; status: string };
   const upsert = () =>
     prisma.crm_conversations.upsert({
       where: {
@@ -35,13 +39,12 @@ export async function resolveOutboundEmailConversation(
         contact_address: input.address,
         status: 'closed',
         closed_at: input.at,
-        last_message_at: input.at,
       },
-      update: { last_message_at: input.at },
-      select: { id: true, customer_id: true },
+      update: {},
+      select: { id: true, customer_id: true, status: true },
     });
 
-  let conversation: { id: number; customer_id: number | null };
+  let conversation: Row;
   try {
     conversation = await upsert();
   } catch (error) {
@@ -55,6 +58,14 @@ export async function resolveOutboundEmailConversation(
     } else {
       throw error;
     }
+  }
+
+  if (conversation.status !== 'closed') {
+    // Guarded by status: an agent closing it meanwhile keeps it in place.
+    await prisma.crm_conversations.updateMany({
+      where: { id: conversation.id, status: { not: 'closed' } },
+      data: { last_message_at: input.at },
+    });
   }
 
   // r7 H12: the caller looked the customer up before this upsert. A guest who
@@ -73,7 +84,7 @@ export async function resolveOutboundEmailConversation(
     });
     conversation = { ...conversation, customer_id: customerId };
   }
-  return conversation;
+  return { id: conversation.id, customer_id: conversation.customer_id };
 }
 
 /** Best effort: a failure leaves the contact grouped by address, as before. */

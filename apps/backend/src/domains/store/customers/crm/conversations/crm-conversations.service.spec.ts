@@ -422,11 +422,21 @@ describe('CrmConversationsService', () => {
       as('ownerA');
       const ids = async (query: Record<string, string>) =>
         (await service.list(query)).data.map((c) => c.id).sort();
-      expect(await ids({ assigned: 'unassigned' })).toEqual([2, 4]);
+      // r10 H1: the triage tab leaves closed conversations out...
+      expect(await ids({ assigned: 'unassigned' })).toEqual([2]);
+      // ...unless the closed ones are asked for explicitly.
+      expect(await ids({ assigned: 'unassigned', status: 'closed' })).toEqual([4]);
       expect(await ids({ assigned: 'me' })).toEqual([]);
       expect(await ids({ assigned: String(SELLER_A) })).toEqual([1]);
       expect(await ids({ status: 'open' })).toEqual([1, 2, 3]);
       expect(await ids({ status: 'closed' })).toEqual([4]);
+    });
+
+    it('r10 H1: «Sin asignar» lista exactamente lo que cuenta su contador', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const { unassigned } = await service.stats();
+      expect((await service.list({ assigned: 'unassigned' })).total).toBe(unassigned);
     });
 
     it('la vista previa ignora las notas internas y describe la media', async () => {

@@ -426,7 +426,14 @@ export class CrmConversationsService {
     if (query.assigned === 'me') {
       and.push({ assigned_user_id: viewer.user_id });
     } else if (query.assigned === 'unassigned') {
-      and.push({ assigned_user_id: null });
+      // r10 H1: the triage tab lists what still waits for someone, exactly
+      // what its counter in `stats()` counts: closed conversations (campaign
+      // and automatic email threads) only show with an explicit status.
+      and.push(
+        query.status
+          ? { assigned_user_id: null }
+          : { assigned_user_id: null, status: { not: 'closed' } },
+      );
     } else if (query.assigned) {
       and.push({ assigned_user_id: Number(query.assigned) });
     }
