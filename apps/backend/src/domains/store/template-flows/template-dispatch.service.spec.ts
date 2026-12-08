@@ -32,6 +32,6 @@ describe('TemplateDispatchService (QUI-1131)', () => {
     email.send.mockRejectedValue(new Error('smtp down'));
     await expect(
       service.dispatch({ storeId: 2, channel: 'email', templateId: 9, recipient: {} }),
-    ).resolves.toEqual({ sent: false, channel: 'email', reason: 'smtp down' });
+    ).resolves.toEqual({ sent: false, channel: 'email', reason: 'provider_error' });
   });
 });

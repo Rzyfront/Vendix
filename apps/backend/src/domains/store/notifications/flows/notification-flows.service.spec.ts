@@ -1238,6 +1238,27 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(result).toEqual({ channel: 'email', status: 'sent', to: 'a***@tienda.com' });
     });
 
+    // Prisma, Meta or SMTP messages never reach the browser (closed set of reasons).
+    it('a failed test gives back a closed reason, never the raw provider text', async () => {
+      email.send.mockResolvedValueOnce({ success: false, error: 'SMTP 535 auth failed for user x@y' });
+      await expect(service.test(NEW_ORDER.key, { channel: 'email' }, 1_000)).resolves.toEqual({
+        channel: 'email',
+        status: 'failed',
+        to: 'a***@tienda.com',
+        reason: 'provider_error',
+      });
+      dispatch.dispatch.mockResolvedValueOnce({ sent: false, channel: 'email', reason: 'Invalid `prisma.x()` call' });
+      await expect(service.test(WA_FLOW.key, { channel: 'email', template_id: 12 }, 40_000)).resolves.toMatchObject({
+        status: 'failed',
+        reason: 'provider_error',
+      });
+      dispatch.dispatch.mockResolvedValueOnce({ sent: false, channel: 'email', reason: 'template_inactive' });
+      await expect(service.test(WA_FLOW.key, { channel: 'email', template_id: 12 }, 80_000)).resolves.toMatchObject({
+        status: 'failed',
+        reason: 'template_inactive',
+      });
+    });
+
     it('tests an unsaved template choice of a staff flow', async () => {
       await service.test(NEW_ORDER.key, { channel: 'email', template_id: 12 }, 1_000);
       expect(email.send).toHaveBeenCalledWith(expect.objectContaining({ template_id: 12 }));

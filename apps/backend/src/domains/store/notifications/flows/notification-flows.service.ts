@@ -193,8 +193,36 @@ export interface NotificationFlowTestResult {
   status: NotificationFlowTestStatus;
   /** Masked address it went to (`j***@correo.com`, `***4567`). */
   to: string | null;
-  /** Why it did not go out, when the provider or sender said so. */
-  reason?: string;
+  /** Why it did not go out: one of `NOTIFICATION_FLOW_TEST_REASONS`, never the raw provider text. */
+  reason?: NotificationFlowTestReason;
+}
+
+/**
+ * Closed set of reasons a test may give back to the browser. Anything else
+ * (Prisma, Meta or SMTP messages) becomes `provider_error`; the raw text
+ * stays in the server log.
+ */
+export const NOTIFICATION_FLOW_TEST_REASONS = [
+  'template_not_found',
+  'template_inactive',
+  'template_not_sendable',
+  'missing_required_token',
+  'no_address',
+  'no_recipient_email',
+  'opted_out',
+  'no_marketing_consent',
+  'duplicate',
+  'media_unavailable',
+  'channel_unavailable',
+  'provider_error',
+] as const;
+
+export type NotificationFlowTestReason = (typeof NOTIFICATION_FLOW_TEST_REASONS)[number];
+
+export function notificationFlowTestReason(raw: string | null | undefined): NotificationFlowTestReason {
+  return (NOTIFICATION_FLOW_TEST_REASONS as readonly string[]).includes(raw ?? '')
+    ? (raw as NotificationFlowTestReason)
+    : 'provider_error';
 }
 
 type FlowOverrideRow = {
@@ -907,7 +935,8 @@ export class NotificationFlowsService {
         templateId: plan.template_id,
         recipient: { email, name },
         context: { extra },
-        source: `notification_flow_test:${flow.key}`,
+        // Each test is its own send, as with WhatsApp.
+        source: `notification_flow_test:${flow.key}:${now}`,
       });
       return this.testResult(sent, maskEmail(email));
     }
@@ -962,7 +991,7 @@ export class NotificationFlowsService {
       channel: 'email',
       status: sent.success ? 'sent' : 'failed',
       to: maskEmail(email),
-      ...(sent.success ? {} : { reason: sent.error ?? 'provider_error' }),
+      ...(sent.success ? {} : { reason: notificationFlowTestReason(sent.error) }),
     };
   }
 
@@ -1247,11 +1276,14 @@ export class NotificationFlowsService {
   }
 
   private testResult(sent: TemplateDispatchResult, to: string | null): NotificationFlowTestResult {
+    if (!sent.sent && notificationFlowTestReason(sent.reason) !== sent.reason) {
+      this.logger.warn(`Test ${sent.channel} of a notification flow failed: ${sent.reason ?? 'unknown'}`);
+    }
     return {
       channel: sent.channel,
       status: sent.sent ? 'sent' : 'failed',
       to,
-      ...(sent.sent ? {} : { reason: sent.reason ?? 'unknown' }),
+      ...(sent.sent ? {} : { reason: notificationFlowTestReason(sent.reason) }),
     };
   }
 

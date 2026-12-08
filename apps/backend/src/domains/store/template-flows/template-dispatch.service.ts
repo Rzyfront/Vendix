@@ -58,7 +58,8 @@ export class TemplateDispatchService {
       this.logger.error(
         `Template ${request.templateId} (${request.channel}) failed for store ${request.storeId}: ${reason}`,
       );
-      return { sent: false, channel: request.channel, reason };
+      // The raw text stays in the log: callers may hand the reason to a browser.
+      return { sent: false, channel: request.channel, reason: 'provider_error' };
     }
   }
 }
