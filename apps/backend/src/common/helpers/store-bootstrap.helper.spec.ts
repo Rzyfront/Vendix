@@ -6,7 +6,6 @@ import {
   DEFAULT_CRM_PIPELINE,
 } from './store-bootstrap.helper';
 import { OrganizationPrismaService } from '../../prisma/services/organization-prisma.service';
-import { NEW_STORE_ENABLED_FLOW_KEYS } from '../../domains/store/notifications/flows/notification-flow-catalog';
 
 /**
  * QUI-654 — every store must be born operable.
@@ -61,7 +60,6 @@ describe('StoreBootstrapHelper — default cash register (QUI-654)', () => {
           ...data,
         })),
       },
-      store_notification_flows: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
       crm_pipelines: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockImplementation(({ data }: any) => ({
@@ -323,7 +321,11 @@ describe('StoreBootstrapHelper — default CRM pipeline (PLAN-CRM PR 2)', () => 
         create: jest.fn().mockImplementation(({ data }: any) => ({ id: 2, ...data })),
       },
       kds: { findFirst: jest.fn(), create: jest.fn() },
-      store_notification_flows: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      store_notification_flows: {
+        create: jest.fn(),
+        createMany: jest.fn(),
+        upsert: jest.fn(),
+      },
       crm_pipelines: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockImplementation(({ data }: any) => ({
@@ -426,9 +428,10 @@ describe('StoreBootstrapHelper — default CRM pipeline (PLAN-CRM PR 2)', () => 
     );
   });
 
-  // QUI-1196 (§7.2): a store created after the module receives the new staff
-  // notices; the stores that existed keep them off (§7.1).
-  it('the bootstrap transaction turns on the new staff notices for a new store', async () => {
+  // QUI-1196 (decision of 2026-12-08): the new staff notices start off for
+  // every store, new stores included. The bootstrap writes no flow row, so
+  // every flow takes the catalog default (new notices: enabled false).
+  it('the bootstrap transaction writes no notification flow row for a new store', async () => {
     const helper = await buildHelper();
 
     await helper.createStoreWithDefaultLocation({
@@ -436,9 +439,8 @@ describe('StoreBootstrapHelper — default CRM pipeline (PLAN-CRM PR 2)', () => 
       store_data: { name: 'CRM Tienda', slug: 'crm-tienda' },
     });
 
-    expect(txMock.store_notification_flows.createMany).toHaveBeenCalledWith({
-      data: NEW_STORE_ENABLED_FLOW_KEYS.map((flow_key) => ({ store_id: STORE_ID, flow_key, enabled: true })),
-      skipDuplicates: true,
-    });
+    expect(txMock.store_notification_flows.create).not.toHaveBeenCalled();
+    expect(txMock.store_notification_flows.createMany).not.toHaveBeenCalled();
+    expect(txMock.store_notification_flows.upsert).not.toHaveBeenCalled();
   });
 });

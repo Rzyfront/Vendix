@@ -10,17 +10,6 @@ import {
 } from '@prisma/client';
 import { OrganizationPrismaService } from '../../prisma/services/organization-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../errors';
-import { NEW_STORE_ENABLED_FLOW_KEYS } from '../../domains/store/notifications/flows/notification-flow-catalog';
-
-/**
- * Rows that turn on, for a store created after QUI-1196, the staff notices
- * that module added (§7.2). Shared by every store creation path.
- */
-export function newStoreNotificationFlowRows(
-  store_id: number,
-): Prisma.store_notification_flowsCreateManyInput[] {
-  return NEW_STORE_ENABLED_FLOW_KEYS.map((flow_key) => ({ store_id, flow_key, enabled: true }));
-}
 
 /**
  * Input shape for bootstrapping a store with its default inventory location.
@@ -476,27 +465,6 @@ export class StoreBootstrapHelper {
     }
   }
 
-  /**
-   * Staff notices added by QUI-1196 start on for a new store (§7.2, D125):
-   * one `enabled: true` row per flow, the rest of the flow on its catalog
-   * defaults (bell with the default sound, email off). Stores that existed
-   * before keep them off (§7.1). Idempotent: an existing row is kept.
-   */
-  async ensureNewStoreNotificationFlows(
-    params: { store_id: number },
-    tx?: Prisma.TransactionClient,
-  ): Promise<void> {
-    if (!tx) {
-      return (this.prisma as any).$transaction((t: Prisma.TransactionClient) =>
-        this.ensureNewStoreNotificationFlows(params, t),
-      );
-    }
-    await tx.store_notification_flows.createMany({
-      data: newStoreNotificationFlowRows(params.store_id),
-      skipDuplicates: true,
-    });
-  }
-
   private validateInput(input: StoreBootstrapInput): void {
     if (!input?.organization_id || input.organization_id <= 0) {
       throw new VendixHttpException(
@@ -697,9 +665,6 @@ export class StoreBootstrapHelper {
     //    other defaults: the CRM board must open with its columns, and the
     //    backfill migration only covers stores that existed before it ran.
     await this.ensureDefaultCrmPipeline({ store_id: store.id }, client);
-
-    // 8) Staff notices added by QUI-1196 start on for a new store (§7.2).
-    await this.ensureNewStoreNotificationFlows({ store_id: store.id }, client);
 
     return {
       store: storeWithDefault,
