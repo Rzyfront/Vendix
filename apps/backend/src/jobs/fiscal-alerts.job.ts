@@ -469,7 +469,11 @@ export class FiscalAlertsJob {
 
     const day_start = colombiaDayStart(now);
     const day_key = colombiaDayKey(now);
-    /** Facts actually told to at least one store in this run. */
+    /**
+     * Facts due today by the store cadence, told or not: the digest is the
+     * Vendix team's follow-up, so a store that silenced the flow (or kept
+     * only its email) does not leave it (QUI-1196 r2 H14).
+     */
     const notified = new Set<FiscalAlertItem>();
     for (const { store_id, type, items: group } of byStoreType.values()) {
       try {
@@ -502,18 +506,16 @@ export class FiscalAlertsJob {
             items: sorted.map((i) => ({ ref: i.ref, stage: i.stage, ...i.data })),
           },
         );
-        if (created) {
-          result.store_notifications++;
-          sorted.forEach((i) => notified.add(i));
-        }
+        sorted.forEach((i) => notified.add(i));
+        if (created) result.store_notifications++;
       } catch (err: any) {
         this.logger.error(`Fiscal alert ${type} for store ${store_id} failed: ${err?.message ?? err}`);
       }
     }
 
     // Internal digest for the Vendix team: one platform row per type per day,
-    // listing only the facts told to a store today, so the team follows the
-    // same 30/15/7 and weekly cadence instead of a daily repeat.
+    // listing only the facts due today by the store cadence, so the team
+    // follows the same 30/15/7 and weekly cadence instead of a daily repeat.
     const byType = new Map<FiscalAlertType, Array<{ item: FiscalAlertItem; stores: Array<{ id: number; name: string }> }>>();
     items.forEach((item, index) => {
       if (!notified.has(item)) return;

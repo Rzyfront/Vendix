@@ -292,6 +292,29 @@ describe('FiscalAlertsJob.runOnce', () => {
     });
   });
 
+  // QUI-1196 r2 H14: the team digest follows the facts, not the store bell.
+  it('a store whose flow has no bell (silenced, or e-mail only) stays in the Vendix digest', async () => {
+    const { job, notifications, platform } = makeJob({
+      certConfigs: [cert()],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+    });
+    notifications.createAndBroadcast.mockResolvedValue(null as never);
+
+    const result = await job.runOnce(NOW);
+
+    expect(platform.notifyPlatform).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'certificate_expiry_fiscal',
+        data: expect.objectContaining({ store_ids: [10] }),
+      }),
+    );
+    expect(result).toEqual({
+      store_notifications: 0,
+      store_skipped_duplicates: 0,
+      platform_notifications: 1,
+    });
+  });
+
   it('is idempotent per day: a row written today for the same fact means nothing is written', async () => {
     const { job, prisma, notifications, platform } = makeJob({
       certConfigs: [cert()],
