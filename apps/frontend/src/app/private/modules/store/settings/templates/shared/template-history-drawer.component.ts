@@ -39,14 +39,20 @@ const SOURCE_BADGE: Readonly<Record<TemplateVersionSource, { label: string; vari
   factory: { label: 'De fábrica', variant: 'neutral' },
 };
 
+const FIRST_VERSION_BADGE: { label: string; variant: BadgeVariant } = { label: 'Primera versión', variant: 'neutral' };
+
 /** A print format (not a library template) goes back to the Vendix standard. */
 function isPrintFormat(channel: TemplatesChannel, ref: string): boolean {
   return channel === 'print' && !ref.startsWith('lib:');
 }
 
 /**
- * QUI-1199 (S6, D9, D46) · «Historial» of an editor: every version with who
- * and when, «Restaurar» on the older ones and «Restaurar de fábrica» (print) or «Volver a la primera versión» (email, WhatsApp). Both
+ * QUI-1199 (S6, D9, D46, D106) · «Historial» of an editor: every version with
+ * who and when, «Restaurar» on the older ones and «Restaurar de fábrica»
+ * (print formats: Vendix has a design of its own for them) or «Volver a la
+ * primera versión» (email, WhatsApp, print library: no Vendix starting point;
+ * the first version is the one saved on creation, hidden while there is no
+ * history). Both
  * ask first and go through the facade, which saves through the channel (it
  * validates again) and keeps what the template had as one more version, so
  * nothing is lost. Opens as a modal (full screen on a phone).
@@ -66,6 +72,7 @@ function isPrintFormat(channel: TemplatesChannel, ref: string): boolean {
       [fullScreenOnMobile]="true"
     >
       <div class="flex min-h-[280px] flex-col gap-3" data-testid="template-history">
+        @if (showFactory()) {
         <div class="flex flex-wrap items-start justify-between gap-3 rounded-xl bg-surface-secondary p-3">
           <p class="min-w-0 flex-1 text-xs text-text-secondary">{{ factoryNote() }}</p>
           <app-button
@@ -81,6 +88,7 @@ function isPrintFormat(channel: TemplatesChannel, ref: string): boolean {
             {{ factoryLabel() }}
           </app-button>
         </div>
+        }
 
         @if (loading()) {
           <div class="flex flex-col gap-2" role="status" aria-label="Cargando historial">
@@ -177,20 +185,28 @@ export class TemplateHistoryDrawerComponent {
 
   private readonly printFormat = computed(() => isPrintFormat(this.channel(), this.templateRef()));
 
+  /** Vendix owns the starting point of a print format only (D106). */
+  private readonly hasSystemFactory = computed(() => this.printFormat());
+
   protected readonly factoryAvailable = computed(
-    () => this.printFormat() || (!this.loading() && this.versions().length > 0),
+    () => this.hasSystemFactory() || (!this.loading() && this.versions().length > 0),
   );
 
-  /** A print format has a factory design; an email or WhatsApp template goes back to its first version. */
+  /** Without a Vendix template and without history there is nothing to go back to: no action. */
+  protected readonly showFactory = computed(
+    () => this.hasSystemFactory() || (this.loaded() && this.versions().length > 0),
+  );
+
   protected readonly factoryLabel = computed(() =>
-    this.printFormat() ? 'Restaurar de fábrica' : 'Volver a la primera versión',
+    this.hasSystemFactory() ? 'Restaurar de fábrica' : 'Volver a la primera versión',
   );
 
-  protected readonly factoryNote = computed(() =>
-    this.printFormat()
-      ? 'Restaurar de fábrica vuelve al formato estándar de Vendix. Lo que tienes ahora queda en el historial.'
-      : 'Volver a la primera versión deja la plantilla como la primera que se guardó. Lo que tienes ahora queda en el historial.',
-  );
+  protected readonly factoryNote = computed(() => {
+    if (!this.hasSystemFactory()) {
+      return 'Volver a la primera versión deja la plantilla como la primera que se guardó. Lo que tienes ahora queda en el historial.';
+    }
+    return 'Restaurar de fábrica vuelve al formato estándar de Vendix. Lo que tienes ahora queda en el historial.';
+  });
 
   protected readonly factoryDisabledReason = computed(() => {
     if (!this.canManage()) return 'No tienes permiso para cambiar esta plantilla.';
@@ -228,6 +244,8 @@ export class TemplateHistoryDrawerComponent {
   }
 
   protected badgeOf(version: TemplateVersionSummary): { label: string; variant: BadgeVariant } {
+    // Only a print format has a Vendix design; elsewhere `factory` was a return to the first version (D106).
+    if (version.source === 'factory' && !this.hasSystemFactory()) return FIRST_VERSION_BADGE;
     return SOURCE_BADGE[version.source] ?? SOURCE_BADGE.manual;
   }
 
@@ -268,7 +286,7 @@ export class TemplateHistoryDrawerComponent {
       this.toast.warning('No tienes permiso para cambiar esta plantilla.');
       return;
     }
-    if (!this.printFormat() && !this.loaded()) await this.load();
+    if (!this.hasSystemFactory() && !this.loaded()) await this.load();
     if (!this.factoryAvailable()) {
       this.toast.info(
         this.error() ? 'No pudimos revisar el historial. Inténtalo de nuevo.' : this.factoryDisabledReason(),
@@ -288,7 +306,7 @@ export class TemplateHistoryDrawerComponent {
     try {
       await firstValueFrom(this.api.restoreFactory(this.channel(), this.templateRef()));
       this.toast.success(
-        this.printFormat() ? 'El formato volvió al estándar de Vendix.' : 'La plantilla volvió a su primera versión.',
+        this.hasSystemFactory() ? 'El formato volvió al estándar de Vendix.' : 'La plantilla volvió a su primera versión.',
       );
       this.restored.emit({ kind: 'factory' });
       await this.load();

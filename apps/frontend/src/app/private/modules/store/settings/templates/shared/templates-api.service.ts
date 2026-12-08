@@ -5,6 +5,7 @@ import { environment } from '../../../../../../../environments/environment';
 import type { TemplatesChannel } from '../../../../../../shared/constants/templates-module.constant';
 import type {
   TemplateDuplicate,
+  TemplateEmailPreview,
   TemplateUsage,
   TemplateVersionSummary,
   TemplatesListResponse,
@@ -26,6 +27,7 @@ interface ApiResponse<T> {
 export class TemplatesApiService {
   private readonly http = inject(HttpClient);
   private readonly url = `${environment.apiUrl}/store/templates`;
+  private readonly emailLibraryUrl = `${environment.apiUrl}/store/email-template-library`;
 
   list(channel: TemplatesChannel, search = ''): Observable<TemplatesListResponse> {
     let params = new HttpParams().set('channel', channel);
@@ -74,10 +76,21 @@ export class TemplatesApiService {
       .pipe(map((response) => response.data));
   }
 
-  /** Print format: the Vendix standard. Others: their first version (D46). */
+  /** Print format: the Vendix standard. Others: their first version (D46, D106). */
   restoreFactory(channel: TemplatesChannel, ref: string): Observable<unknown> {
     return this.http
       .post<ApiResponse<unknown>>(`${this.target(channel, ref)}/factory`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  /**
+   * H16 · A saved email rendered with sample data in ONE call (card thumbnail
+   * and quick preview): the backend reads what is stored, so the client does
+   * not fetch the detail first.
+   */
+  emailPreview(id: number): Observable<TemplateEmailPreview> {
+    return this.http
+      .post<ApiResponse<TemplateEmailPreview>>(`${this.emailLibraryUrl}/${id}/preview`, {})
       .pipe(map((response) => response.data));
   }
 

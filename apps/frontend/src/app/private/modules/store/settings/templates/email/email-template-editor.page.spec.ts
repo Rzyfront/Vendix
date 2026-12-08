@@ -4,6 +4,7 @@ import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
+import { provideMockStore } from '@ngrx/store/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
 import { BehaviorSubject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -22,11 +23,12 @@ import { EMAIL_BASE_TEMPLATES } from '../../../marketing/email-templates/utils/e
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
+import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.component';
 import { TemplateVariableTargetRegistry } from '../shared/template-variable-target';
 import { TemplateVariablesService } from '../shared/template-variables.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
-import { EmailTemplateEditorPage } from './email-template-editor.page';
+import { EmailTemplateEditorPage, emailPreviewScale } from './email-template-editor.page';
 
 /**
  * QUI-1199 (P10) · Editor de correo.
@@ -130,6 +132,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   const page = () => fixture.componentInstance as any;
   const root = () => fixture.nativeElement as HTMLElement;
   const byTestId = (id: string) => root().querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  /** The text field inside a shared `app-input`. */
+  const field = (id: string) => byTestId(id)!.querySelector('input') as HTMLInputElement;
 
   async function settle(ms = 0): Promise<void> {
     fixture.detectChanges();
@@ -179,6 +183,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       imports: [EmailTemplateEditorPage],
       providers: [
         provideRouter([]),
+        // `app-input` reads the tenant currency through the store.
+        provideMockStore({ initialState: {} }),
         // «Cliente real» mounts the customer search, which asks the API.
         provideHttpClient(),
         provideHttpClientTesting(),
@@ -200,7 +206,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
         },
       ],
     })
-      .overrideComponent(EmailTemplateEditorPage, {
+      .overrideComponent(TemplateVexHostComponent, {
         remove: { imports: [VexDesignChatPanelComponent] },
         add: { imports: [FakeVexPanelComponent] },
       })
@@ -228,9 +234,9 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   it('abre la plantilla con su nombre, asunto, prevista y estado, sin cambios por guardar', async () => {
     await setup();
     expect(service.get).toHaveBeenCalledWith(5);
-    expect((byTestId('email-editor-name') as HTMLInputElement).value).toBe('Navidad');
-    expect((byTestId('email-editor-subject') as HTMLInputElement).value).toBe('Hola');
-    expect((byTestId('email-editor-preheader') as HTMLInputElement).value).toBe('Solo hoy');
+    expect(field('email-editor-name').value).toBe('Navidad');
+    expect(field('email-editor-subject').value).toBe('Hola');
+    expect(field('email-editor-preheader').value).toBe('Solo hoy');
     expect(root().textContent).toContain('Activa');
     expect(page().hasUnsavedChanges()).toBeFalse();
     expect(page().editView()).toBe('design');
@@ -260,7 +266,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   it('al escribir la prevista la vista previa se actualiza y queda «Sin guardar»', async () => {
     await setup();
     await afterDebounce();
-    const input = byTestId('email-editor-preheader') as HTMLInputElement;
+    const input = field('email-editor-preheader');
     input.value = 'Envío gratis {{customer.first_name}}';
     input.dispatchEvent(new Event('input'));
     await afterDebounce();
@@ -272,6 +278,86 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       field: 'preheader',
       text: 'Envío gratis {{customer.first_name}}',
     });
+  });
+
+  describe('H4 · vista previa a escala (D104)', () => {
+    const widthOf = () => page().previewWidth();
+
+    it('emailPreviewScale: cabe = 1, no cabe = ancho disponible entre ancho real, redondeado hacia abajo', () => {
+      expect(emailPreviewScale(800, 600)).toBe(1);
+      expect(emailPreviewScale(600, 600)).toBe(1);
+      expect(emailPreviewScale(480, 600)).toBe(0.8);
+      expect(emailPreviewScale(450, 600)).toBe(0.75);
+      expect(emailPreviewScale(200, 375)).toBe(0.53);
+      // Not measured yet: no scale, never a collapsed frame.
+      expect(emailPreviewScale(0, 600)).toBe(1);
+    });
+
+    async function narrowColumn(px: number): Promise<void> {
+      // The column is hidden (display: none, width 0) on the phone layout until «Vista previa» is chosen.
+      page().mobileView.set('preview');
+      await settle();
+      const box = byTestId('email-preview-box')!;
+      box.style.boxSizing = 'border-box';
+      box.style.width = `${px}px`;
+      // ResizeObserver reports on the next frame.
+      await settle(100);
+      await settle(0);
+    }
+
+    it('en una columna angosta «Escritorio» se escala, no se desplaza, y dice «600 px al N %»', async () => {
+      await setup();
+      await afterDebounce();
+      expect(byTestId('email-preview-size')?.textContent).toContain('600 px');
+      expect(byTestId('email-preview-size')?.textContent).not.toContain('al ');
+
+      await narrowColumn(400);
+      const scale = page().previewScale() as number;
+      expect(scale).toBeLessThan(1);
+      const frame = byTestId('email-preview-frame') as HTMLIFrameElement;
+      expect(frame.style.width).toBe('600px');
+      expect(frame.style.transform).toBe(`scale(${scale})`);
+      expect(byTestId('email-preview-size')?.textContent).toContain(`600 px al ${Math.round(scale * 100)} %`);
+      // The wrapper takes the scaled size, so there is no horizontal overflow.
+      const scaled = byTestId('email-preview-scaled')!;
+      expect(scaled.style.width).toBe(`${Math.round(widthOf() * scale)}px`);
+      expect(byTestId('email-preview-box')!.scrollWidth).toBeLessThanOrEqual(byTestId('email-preview-box')!.clientWidth);
+    });
+
+    it('«Celular» (375 px) cabe donde «Escritorio» se escala, y vuelve a 600 px al ensanchar la columna', async () => {
+      await setup();
+      await afterDebounce();
+      await narrowColumn(450);
+      expect(page().previewScale()).toBeLessThan(1);
+
+      byTestId('email-preview-mobile')!.querySelector('button')!.click();
+      await settle();
+      expect(byTestId('email-preview-size')?.textContent).toContain('375 px');
+      expect(byTestId('email-preview-size')?.textContent).not.toContain('al ');
+
+      await narrowColumn(1000);
+      byTestId('email-preview-desktop')!.querySelector('button')!.click();
+      await settle();
+      expect(page().previewScale()).toBe(1);
+      expect((byTestId('email-preview-frame') as HTMLIFrameElement).style.transform).toBe('scale(1)');
+    });
+
+    it('al destruir la página suelta el observador', async () => {
+      await setup();
+      await afterDebounce();
+      const disconnect = spyOn(ResizeObserver.prototype, 'disconnect').and.callThrough();
+      fixture.destroy();
+      expect(disconnect).toHaveBeenCalled();
+    });
+  });
+
+  it('H12: los avisos de cliente y orden no encontrados usan texto legible, no el color de aviso', async () => {
+    await setup();
+    page().sampleData.set({ kind: 'real', customer: { id: 404, name: 'Otro' }, order: null });
+    await afterDebounce();
+    const note = byTestId('customer-not-found')!;
+    expect(note.classList).toContain('text-text-primary');
+    expect(note.classList).not.toContain('text-warning');
   });
 
   it('sin prevista la bandeja lo explica', async () => {
@@ -327,6 +413,21 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(service.update).toHaveBeenCalled();
     expect(service.testSend).toHaveBeenCalledWith(5, {});
     expect(toast.success).toHaveBeenCalledWith('Te enviamos la prueba a yo@tienda.co');
+  });
+
+  it('H30: con cambios el botón dice que guarda primero y explica que se publica en los flujos', async () => {
+    await setup();
+    const action = () =>
+      page()
+        .headerActions()
+        .find((item: { id: string }) => item.id === 'test') as { label: string; title: string };
+    expect(action().label).toBe('Enviarme una prueba');
+    expect(action().title).toBe('');
+
+    page().onName('Cambio');
+    await afterDebounce();
+    expect(action().label).toBe('Guardar y enviarme una prueba');
+    expect(action().title).toContain('se publican en los flujos activos');
   });
 
   it('la prueba se deshabilita con su motivo en una plantilla inactiva', async () => {
@@ -544,7 +645,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   it('las variables del panel van al campo enfocado o al cursor del diseñador', async () => {
     await setup();
     const registry = fixture.debugElement.injector.get(TemplateVariableTargetRegistry);
-    const subject = byTestId('email-editor-subject') as HTMLInputElement;
+    const subject = field('email-editor-subject');
     subject.focus();
     subject.setSelectionRange(4, 4);
     expect(registry.insert({ text: '{{customer.first_name}}', caret: 23 })).toBeTrue();
@@ -637,15 +738,12 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     });
   });
 
-  it('«Más» ofrece historial, punto de partida, duplicar y volver a la primera versión; duplicar abre la copia', async () => {
+  it('«Más» ofrece historial, punto de partida y duplicar (volver a la primera versión vive en Historial); duplicar abre la copia', async () => {
     await setup();
-    const factory = page().menuActions().find((action: { id: string }) => action.id === 'factory');
-    expect(factory.label).toBe('Volver a la primera versión');
     expect(page().menuActions().map((action: { id: string }) => action.id)).toEqual([
       'history',
       'gallery',
       'duplicate',
-      'factory',
     ]);
     page().onAction('duplicate');
     await settle();
@@ -663,7 +761,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(byTestId('email-editor-read-only')?.textContent).toContain(
       'Puedes ver esta plantilla, pero no tienes permiso para cambiarla.',
     );
-    expect((byTestId('email-editor-subject') as HTMLInputElement).disabled).toBeTrue();
+    expect(field('email-editor-subject').disabled).toBeTrue();
     expect(page().canSave()).toBeFalse();
     expect(page().saveBlockedReason()).toBe('No tienes permiso para cambiar plantillas de correo.');
     expect(page().sidePanels().map((panel: { id: string }) => panel.id)).toEqual(['variables']);

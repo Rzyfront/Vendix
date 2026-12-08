@@ -123,12 +123,38 @@ describe('TemplateHistoryDrawerComponent (QUI-1199 P8)', () => {
     expect(factoryButton().disabled).toBeFalse();
   });
 
-  it('disables factory for an email template without versions', async () => {
+  it('H8: hides the action of a library email without versions (no Vendix starting point)', async () => {
     await setup({ channel: 'email', ref: '5', versions: of([]) });
-    expect(factoryButton().disabled).toBeTrue();
+    expect(body().textContent).toContain('Aún no hay versiones');
+    expect(factoryButton()).toBeNull();
+    expect(body().textContent).not.toContain('Volver a la primera versión');
+  });
+
+  it('H8: an email with history says «Volver a la primera versión», never «de fábrica»', async () => {
+    await setup({ channel: 'email', ref: '5' });
+    expect(factoryButton().disabled).toBeFalse();
     expect(factoryButton().textContent).toContain('Volver a la primera versión');
     expect(factoryButton().textContent).not.toContain('Restaurar de fábrica');
     expect(body().textContent).toContain('deja la plantilla como la primera que se guardó');
+  });
+
+  it('H8: a return to the first version is badged «Primera versión» outside print, «De fábrica» on a print format', async () => {
+    const returned: TemplateVersionSummary = {
+      id: 31,
+      version: 4,
+      source: 'factory',
+      label: null,
+      created_at: '2026-12-08T16:00:00.000Z',
+      author: { id: 1, name: 'Ana Ruiz' },
+    };
+    await setup({ channel: 'email', ref: '5', versions: of([returned, ...VERSIONS]) });
+    expect(versionRow(4)?.textContent).toContain('Primera versión');
+    expect(versionRow(4)?.textContent).not.toContain('De fábrica');
+    fixture.destroy();
+    TestBed.resetTestingModule();
+
+    await setup({ versions: of([returned, ...VERSIONS]) });
+    expect(versionRow(4)?.textContent).toContain('De fábrica');
   });
 
   it('print keeps «Restaurar de fábrica» in the button', async () => {

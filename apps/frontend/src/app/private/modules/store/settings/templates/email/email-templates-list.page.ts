@@ -24,9 +24,8 @@ import type {
 import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
-import { EmailTemplatesService } from '../../../marketing/email-templates/email-templates.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
-import type { TemplatesEmailRow } from '../shared/templates.model';
+import type { TemplateEmailPreview, TemplatesEmailRow } from '../shared/templates.model';
 import {
   TemplateCardComponent,
   type TemplateCardAction,
@@ -50,7 +49,6 @@ import {
   matchesSearch,
 } from '../shared/templates-ui';
 import type { TemplateUseKind } from '../shared/templates.model';
-import type { EmailTemplatePreview } from '../../../marketing/email-templates/email-templates.interface';
 
 /** Width of an email in the desktop preview (S6). */
 const EMAIL_WIDTH_PX = 600;
@@ -245,7 +243,6 @@ const FILTERS: FilterConfig[] = [
 })
 export class EmailTemplatesListPage {
   private readonly api = inject(TemplatesApiService);
-  private readonly emails = inject(EmailTemplatesService);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly shellActions = inject(ModuleShellActionsService);
@@ -412,10 +409,8 @@ export class EmailTemplatesListPage {
   }
 
   /** The saved template rendered by the backend with the sample data (same renderer that sends). */
-  private async renderEmail(row: TemplatesEmailRow): Promise<EmailTemplatePreview> {
-    const detail = (await firstValueFrom(this.emails.get(row.id))).data;
-    return (await firstValueFrom(this.emails.preview({ subject: detail.subject, body_html: detail.body_html })))
-      .data;
+  private renderEmail(row: TemplatesEmailRow): Promise<TemplateEmailPreview> {
+    return firstValueFrom(this.api.emailPreview(row.id));
   }
 
   protected thumbnailOf(row: TemplatesEmailRow): () => Promise<TemplateThumbnailContent> {

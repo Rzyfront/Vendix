@@ -87,6 +87,13 @@ export interface TemplateDuplicate {
   id: number;
 }
 
+/** A saved email rendered with sample data (`POST email-template-library/:id/preview`). */
+export interface TemplateEmailPreview {
+  subject: string;
+  body_html: string;
+  preheader?: string;
+}
+
 export type TemplateVersionSource = 'original' | 'manual' | 'vex' | 'restore' | 'factory';
 
 export interface TemplateVersionSummary {

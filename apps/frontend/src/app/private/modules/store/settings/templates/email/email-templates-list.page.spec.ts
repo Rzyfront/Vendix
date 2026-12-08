@@ -5,7 +5,6 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { TemplateAssignmentService } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
-import { EmailTemplatesService } from '../../../marketing/email-templates/email-templates.service';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import type { TemplatesEmailRow, TemplatesListResponse } from '../shared/templates.model';
 import { EmailTemplatesListPage } from './email-templates-list.page';
@@ -40,7 +39,6 @@ const RESPONSE: TemplatesListResponse = {
 describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
   let fixture: ComponentFixture<EmailTemplatesListPage>;
   let api: jasmine.SpyObj<TemplatesApiService>;
-  let emails: jasmine.SpyObj<EmailTemplatesService>;
   let assignments: jasmine.SpyObj<TemplateAssignmentService>;
   let toast: jasmine.SpyObj<ToastService>;
   let permissions: string[];
@@ -52,18 +50,13 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
       'setActive',
       'duplicate',
       'remove',
+      'emailPreview',
     ]);
     api.list.and.returnValue(listResult as never);
     api.duplicate.and.returnValue(of({}) as never);
     api.setActive.and.returnValue(of({}) as never);
     api.remove.and.returnValue(of({}) as never);
-    emails = jasmine.createSpyObj<EmailTemplatesService>('EmailTemplatesService', ['get', 'preview']);
-    emails.get.and.returnValue(
-      of({ success: true, data: { subject: 'Hola {{customer.first_name}}', body_html: '<p>{{customer.first_name}}</p>' } }) as never,
-    );
-    emails.preview.and.returnValue(
-      of({ success: true, data: { subject: 'Hola Ana', body_html: '<p>Ana</p>' } }) as never,
-    );
+    api.emailPreview.and.returnValue(of({ subject: 'Hola Ana', body_html: '<p>Ana</p>' }) as never);
     assignments = jasmine.createSpyObj<TemplateAssignmentService>('TemplateAssignmentService', ['upsert']);
     assignments.upsert.and.returnValue(of({}) as never);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info']);
@@ -73,7 +66,6 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
       providers: [
         provideRouter([]),
         { provide: TemplatesApiService, useValue: api },
-        { provide: EmailTemplatesService, useValue: emails },
         { provide: TemplateAssignmentService, useValue: assignments },
         { provide: ToastService, useValue: toast },
         {
@@ -217,11 +209,7 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
     await setup();
     await menuAction('7', 'preview');
     await settle();
-    expect(emails.get).toHaveBeenCalledWith(7);
-    expect(emails.preview).toHaveBeenCalledWith({
-      subject: 'Hola {{customer.first_name}}',
-      body_html: '<p>{{customer.first_name}}</p>',
-    });
+    expect(api.emailPreview).toHaveBeenCalledOnceWith(7);
     expect(document.body.textContent).toContain('Hola Ana');
     expect(document.body.querySelector('[data-testid="template-preview"] iframe')).not.toBeNull();
   });
@@ -229,9 +217,10 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
   it('P16 · la miniatura de la tarjeta es el correo que renderiza el backend, a 600 px', async () => {
     await setup();
     const row = RESPONSE.email!.find((item) => item.ref === '7')!;
-    emails.get.calls.reset();
+    api.emailPreview.calls.reset();
     const thumbnail = await page()['thumbnailOf'](row)();
-    expect(emails.get).toHaveBeenCalledOnceWith(7);
+    // H16: one request per card, not the detail plus the preview.
+    expect(api.emailPreview).toHaveBeenCalledOnceWith(7);
     expect(thumbnail).toEqual({ html: '<p>Ana</p>', widthPx: 600 });
     expect(fixture.nativeElement.querySelector('[data-testid="template-card-7"] app-template-thumbnail')).not.toBeNull();
   });

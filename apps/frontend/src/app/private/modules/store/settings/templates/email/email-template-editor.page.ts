@@ -2,19 +2,23 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   computed,
   effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
-import { Location } from '@angular/common';
+import { DOCUMENT, Location } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DomSanitizer } from '@angular/platform-browser';
 import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
+import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components/sticky-header/sticky-header.component';
@@ -36,7 +40,6 @@ import {
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
-  VexDesignChatPanelComponent,
   type VexDesignApplyEvent,
   type VexDesignChatCopy,
   type VexDesignDiscardEvent,
@@ -47,6 +50,7 @@ import type { TemplateSaveRequestOptions } from '../../../../../../shared/consta
 import { TemplateEditTabsComponent, type TemplateEditTab } from '../shared/template-edit-tabs.component';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession, type TemplateVexLoadReason } from '../shared/template-vex-session';
+import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import {
   EMAIL_TEMPLATE_DESIGN_CHAT_COPY,
   EmailTemplateDesignChatService,
@@ -99,13 +103,25 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
 
 const BACK_ROUTE = templatesUrl('email');
 
-const INPUT_CLASS =
-  'h-10 w-full rounded-[10px] border border-border bg-surface px-3 text-sm text-text-primary outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-surface-secondary';
+/** Logical height of the preview frame; it is scaled together with its width. */
+const PREVIEW_FRAME_MIN_HEIGHT = 480;
+const PREVIEW_FRAME_VIEWPORT_RATIO = 0.7;
+
+/**
+ * Scale that makes a preview `width` px wide fit the `available` px of its
+ * column (H4, D104): never enlarges, rounds down to whole percent so the
+ * scaled frame never overflows by a fraction, and stays at 1 until the column
+ * has been measured.
+ */
+export function emailPreviewScale(available: number, width: number): number {
+  if (!(available > 0) || !(width > 0)) return 1;
+  return Math.min(1, Math.floor((available / width) * 100) / 100);
+}
 
 /**
  * QUI-1199 (S6, P10) · Email editor of Configuración → Plantillas
  * (`email/new`, `email/:id`), on the shared editor frame: sticky header with
- * state, «Enviarme una prueba», Guardar and «Más» (Historial, Restaurar de
+ * state, «Enviarme una prueba» (saves first when there are changes), Guardar and «Más» (Historial, Restaurar de
  * fábrica, Duplicar, Cambiar el punto de partida); edit and preview side by
  * side, Editar / Vista previa on a phone; Variables and Diseñar con Vex panels.
  *
@@ -119,7 +135,9 @@ const INPUT_CLASS =
   imports: [
     ButtonComponent,
     EmailDesignerComponent,
+    FormsModule,
     IconComponent,
+    InputComponent,
     TemplateEditTabsComponent,
     TemplateEditorLayoutComponent,
     TemplateHistoryDrawerComponent,
@@ -127,7 +145,7 @@ const INPUT_CLASS =
     TemplateVariableTargetDirective,
     TemplateVariablesPanelComponent,
     TemplateVexProposalBarComponent,
-    VexDesignChatPanelComponent,
+    TemplateVexHostComponent,
   ],
   providers: [TemplateVariableTargetRegistry],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -178,50 +196,38 @@ const INPUT_CLASS =
         }
 
         <div class="grid grid-cols-1 gap-3 rounded-2xl border border-border bg-surface p-3 md:grid-cols-2 md:p-4">
-          <label class="flex flex-col gap-1 text-sm md:col-span-2">
-            <span class="font-medium text-text-primary">Nombre de la plantilla</span>
-            <input
-              [class]="inputClass"
-              maxlength="150"
-              data-testid="email-editor-name"
-              placeholder="Ej.: Promoción de temporada"
-              [value]="name()"
-              [disabled]="!canManage()"
-              (input)="onName($any($event.target).value)"
-            />
-            <span class="text-xs text-text-secondary">Solo la ves tú; tus clientes no la ven.</span>
-          </label>
-          <label class="flex flex-col gap-1 text-sm">
-            <span class="font-medium text-text-primary">Asunto</span>
-            <input
-              appTemplateVariableTarget
-              [class]="inputClass"
-              maxlength="255"
-              data-testid="email-editor-subject"
-              [placeholder]="subjectPlaceholder"
-              [value]="subject()"
-              [disabled]="!canManage()"
-              (input)="onSubject($any($event.target).value)"
-            />
-          </label>
-          <label class="flex flex-col gap-1 text-sm">
-            <span class="font-medium text-text-primary">Prevista del asunto <span class="font-normal text-text-secondary">(opcional)</span></span>
-            <input
-              appTemplateVariableTarget
-              [class]="inputClass"
-              [attr.maxlength]="preheaderMax"
-              data-testid="email-editor-preheader"
-              placeholder="Ej.: Solo hasta el domingo, con envío gratis"
-              aria-describedby="email-editor-preheader-help"
-              [value]="preheader()"
-              [disabled]="!canManage()"
-              (input)="onPreheader($any($event.target).value)"
-            />
-            <span id="email-editor-preheader-help" class="flex justify-between gap-2 text-xs text-text-secondary">
-              <span>Se lee junto al asunto en la bandeja de entrada.</span>
-              <span aria-hidden="true">{{ preheader().length }}/{{ preheaderMax }}</span>
-            </span>
-          </label>
+          <app-input
+            class="md:col-span-2"
+            label="Nombre de la plantilla"
+            placeholder="Ej.: Promoción de temporada"
+            data-testid="email-editor-name"
+            [maxlength]="150"
+            [disabled]="!canManage()"
+            helperText="Solo la ves tú; tus clientes no la ven."
+            [ngModel]="name()"
+            (ngModelChange)="onName($event)"
+          ></app-input>
+          <app-input
+            appTemplateVariableTarget
+            label="Asunto"
+            [placeholder]="subjectPlaceholder"
+            data-testid="email-editor-subject"
+            [maxlength]="255"
+            [disabled]="!canManage()"
+            [ngModel]="subject()"
+            (ngModelChange)="onSubject($event)"
+          ></app-input>
+          <app-input
+            appTemplateVariableTarget
+            label="Prevista del asunto (opcional)"
+            placeholder="Ej.: Solo hasta el domingo, con envío gratis"
+            data-testid="email-editor-preheader"
+            [maxlength]="preheaderMax"
+            [disabled]="!canManage()"
+            [helperText]="'Se lee junto al asunto en la bandeja de entrada. ' + preheader().length + '/' + preheaderMax"
+            [ngModel]="preheader()"
+            (ngModelChange)="onPreheader($event)"
+          ></app-input>
         </div>
 
         @if (galleryOpen()) {
@@ -325,14 +331,17 @@ const INPUT_CLASS =
         @if (vex.proposal(); as summary) {
           <app-template-vex-proposal-bar
             [summary]="summary"
-            [busy]="vexPanel()?.streaming() ?? false"
+            [busy]="vexHost()?.streaming() ?? false"
             [applyHint]="vexApplyHint()"
-            (apply)="vexPanel()?.applyPendingProposal()"
-            (discard)="vexPanel()?.discardPendingProposal()"
+            (apply)="vexHost()?.applyPendingProposal()"
+            (discard)="vexHost()?.discardPendingProposal()"
           />
         }
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs font-medium text-text-secondary">Vista previa</span>
+          <span class="text-xs font-medium text-text-secondary">
+            Vista previa
+            <span class="font-normal" data-testid="email-preview-size">· {{ previewSizeLabel() }}</span>
+          </span>
           <div class="flex rounded-xl border border-border p-0.5" role="group" aria-label="Tamaño de la vista previa">
             @for (option of devices; track option.id) {
               <app-button
@@ -383,15 +392,25 @@ const INPUT_CLASS =
               <app-icon name="loader-2" [size]="22" [spin]="true" />
             </div>
           } @else {
-            <div class="relative overflow-x-auto p-3">
-              <iframe
-                title="Vista previa del correo"
-                sandbox=""
-                class="mx-auto block h-[70vh] min-h-[480px] rounded-[10px] border border-border bg-white transition-[width]"
-                data-testid="email-preview-frame"
-                [style.width.px]="previewWidth()"
-                [srcdoc]="previewDocument()"
-              ></iframe>
+            <div #previewBox class="relative overflow-hidden p-3" data-testid="email-preview-box">
+              <!-- Takes the scaled size, so nothing overlaps and nothing scrolls sideways. -->
+              <div
+                class="mx-auto"
+                [style.width.px]="scaledWidth()"
+                [style.height.px]="scaledHeight()"
+                data-testid="email-preview-scaled"
+              >
+                <iframe
+                  title="Vista previa del correo"
+                  sandbox=""
+                  class="block origin-top-left rounded-xl border border-border bg-white"
+                  data-testid="email-preview-frame"
+                  [style.width.px]="previewWidth()"
+                  [style.height.px]="frameHeight()"
+                  [style.transform]="'scale(' + previewScale() + ')'"
+                  [srcdoc]="previewDocument()"
+                ></iframe>
+              </div>
               @if (previewLoading()) {
                 <span class="absolute right-5 top-5 text-text-secondary" role="status" aria-label="Actualizando la vista previa">
                   <app-icon name="loader-2" [size]="16" [spin]="true" />
@@ -401,12 +420,14 @@ const INPUT_CLASS =
           }
         </div>
         @if (customerNotFound()) {
-          <p class="text-xs text-warning" data-testid="customer-not-found">
+          <p class="flex items-start gap-1.5 text-xs text-text-primary" data-testid="customer-not-found">
+            <app-icon name="alert-triangle" [size]="14" class="mt-px shrink-0 text-warning" />
             No encontramos a este cliente en tu tienda; se muestran datos de ejemplo.
           </p>
         }
         @if (orderNotFound()) {
-          <p class="text-xs text-warning" data-testid="order-not-found">
+          <p class="flex items-start gap-1.5 text-xs text-text-primary" data-testid="order-not-found">
+            <app-icon name="alert-triangle" [size]="14" class="mt-px shrink-0 text-warning" />
             No encontramos esta orden en tu tienda; se muestran datos de ejemplo.
           </p>
         }
@@ -420,25 +441,18 @@ const INPUT_CLASS =
             [fieldLabels]="fieldLabels"
           />
         }
-        @if (vex.mounted() && canUseVex()) {
-          @if (vex.draft(); as draft) {
-            @for (key of [vexKind()]; track key) {
-              <div class="h-[32rem] lg:h-[calc(100vh-14rem)]" [class.hidden]="sidePanel() !== 'vex'">
-                <app-vex-design-chat-panel
-                  [kind]="key"
-                  [draft]="draft"
-                  [open]="sidePanel() === 'vex'"
-                  [transport]="vexChat"
-                  [copy]="vexCopy()"
-                  [allowPhotos]="false"
-                  (close)="sidePanel.set(null)"
-                  (previewDraft)="onVexPreview($event)"
-                  (applyDraft)="onVexApply($event)"
-                  (discardDraft)="onVexDiscard($event)"
-                />
-              </div>
-            }
-          }
+        @if (canUseVex()) {
+          <app-template-vex-host
+            [session]="vex"
+            [kind]="vexKind()"
+            [open]="sidePanel() === 'vex'"
+            [transport]="vexChat"
+            [copy]="vexCopy()"
+            (close)="sidePanel.set(null)"
+            (previewDraft)="onVexPreview($event)"
+            (applyDraft)="onVexApply($event)"
+            (discardDraft)="onVexDiscard($event)"
+          />
         }
       </div>
     </app-template-editor-layout>
@@ -470,11 +484,11 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   private readonly location = inject(Location);
 
   private readonly designer = viewChild(EmailDesignerComponent);
-  private readonly history = viewChild(TemplateHistoryDrawerComponent);
+  private readonly previewBox = viewChild<ElementRef<HTMLElement>>('previewBox');
+  private readonly document = inject(DOCUMENT);
 
   protected readonly backRoute = BACK_ROUTE;
   protected readonly fieldLabels = FIELD_LABELS;
-  protected readonly inputClass = INPUT_CLASS;
   protected readonly preheaderMax = EMAIL_PREHEADER_MAX_LENGTH;
   protected readonly subjectPlaceholder = 'Ej.: {{customer.first_name}}, tenemos algo para ti';
   protected readonly devices: ReadonlyArray<{ id: EmailPreviewDevice; label: string; icon: string }> = [
@@ -593,15 +607,22 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
           : !this.html().trim()
             ? 'El correo aún no tiene contenido.'
             : '';
+    // The test sends what is SAVED, so with changes (or a new template) it
+    // saves first, and saving publishes the change in the flows that use it.
+    const savesFirst = this.dirty() || !this.templateId();
     return [
       {
         id: 'test',
-        label: 'Enviarme una prueba',
+        label: savesFirst ? 'Guardar y enviarme una prueba' : 'Enviarme una prueba',
         variant: 'outline',
         icon: 'send',
         loading: this.testing(),
         disabled: !!reason || this.saving() || this.testing(),
-        title: reason,
+        title:
+          reason ||
+          (savesFirst
+            ? 'Guarda los cambios, que se publican en los flujos activos que usan esta plantilla, y luego te envía la prueba.'
+            : ''),
       },
     ];
   });
@@ -613,13 +634,29 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       actions.push(
         { id: 'gallery', label: 'Cambiar el punto de partida', icon: 'layout-template' },
         { id: 'duplicate', label: 'Duplicar', icon: 'copy' },
-        { id: 'factory', label: 'Volver a la primera versión', icon: 'rotate-ccw', danger: true },
       );
+      // D106: «Volver a la primera versión» lives in «Historial», which only
+      // shows it when there is a first version to go back to.
     }
     return actions;
   });
 
   protected readonly previewWidth = computed(() => EMAIL_PREVIEW_WIDTH[this.device()]);
+  /** Width of the preview column (measured), 0 until the first measure. */
+  protected readonly availableWidth = signal(0);
+  private readonly viewportHeight = signal(0);
+  protected readonly previewScale = computed(() => emailPreviewScale(this.availableWidth(), this.previewWidth()));
+  protected readonly frameHeight = computed(() =>
+    Math.max(PREVIEW_FRAME_MIN_HEIGHT, Math.round(this.viewportHeight() * PREVIEW_FRAME_VIEWPORT_RATIO)),
+  );
+  protected readonly scaledWidth = computed(() => Math.round(this.previewWidth() * this.previewScale()));
+  protected readonly scaledHeight = computed(() => Math.round(this.frameHeight() * this.previewScale()));
+  /** «600 px» and, only when the column is narrower, «600 px al 80 %». */
+  protected readonly previewSizeLabel = computed(() => {
+    const scale = this.previewScale();
+    const width = `${this.previewWidth()} px`;
+    return scale < 1 ? `${width} al ${Math.round(scale * 100)} %` : width;
+  });
   protected readonly previewDocument = computed(() =>
     this.sanitizer.bypassSecurityTrustHtml(this.preview()?.body_html ?? ''),
   );
@@ -635,7 +672,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     read: () => (this.hasDesign() ? { subject: this.subject(), mjml: this.mjml() } : null),
     load: (document, reason) => this.loadVexDocument(document, reason),
   });
-  protected readonly vexPanel = viewChild(VexDesignChatPanelComponent);
+  protected readonly vexHost = viewChild(TemplateVexHostComponent);
   protected readonly vexChat = inject(EmailTemplateDesignChatService);
   /**
    * Thread scope: the id of the template that was opened, `new` for a new one.
@@ -695,6 +732,27 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       onCleanup(() => clearTimeout(timer));
     });
     inject(DestroyRef).onDestroy(() => this.registry.release(this.designerTarget));
+    // H4 (D104): the preview scales to the width of its column; the observer
+    // follows the box (it only exists once there is a preview) and is released
+    // with it and with the page.
+    effect((onCleanup) => {
+      const box = this.previewBox()?.nativeElement;
+      if (!box || typeof ResizeObserver === 'undefined') return;
+      const measure = (width: number) => {
+        this.availableWidth.set(width);
+        this.viewportHeight.set(this.document.defaultView?.innerHeight ?? 0);
+      };
+      const style = this.document.defaultView?.getComputedStyle(box);
+      untracked(() =>
+        measure(box.clientWidth - (parseFloat(style?.paddingLeft ?? '0') || 0) - (parseFloat(style?.paddingRight ?? '0') || 0)),
+      );
+      const observer = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect.width;
+        if (width !== undefined) measure(width);
+      });
+      observer.observe(box);
+      onCleanup(() => observer.disconnect());
+    });
     // «Duplicar» opens the copy on the same route: reload on every other id.
     // The id the editor already has (the first save writes it to the URL) is
     // not a navigation to follow: reloading would recreate the designer.
@@ -875,9 +933,6 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
         return;
       case 'history':
         this.historyOpen.set(true);
-        return;
-      case 'factory':
-        void this.history()?.restoreFactory();
         return;
       case 'duplicate':
         void this.duplicate();
