@@ -9,6 +9,10 @@ import {
 } from '../../template-flows/template-flows.types';
 import { DINER_TABLE_ECHO_TYPES } from '../notification-bell-stream.filter';
 import {
+  computeEffectiveNotificationFlow,
+  notificationFlowSettingsSnapshot,
+} from './notification-flow-policy.service';
+import {
   NOTIFICATION_FLOWS,
   NOTIFICATION_FLOW_SETTING_PATHS,
   NOTIFICATION_FLOW_MODULES,
@@ -659,6 +663,20 @@ describe('notification flow catalog', () => {
           false,
           null,
         ]);
+      }
+    });
+
+    it('any other staff flow resolves off in a store without configuration, binding included', () => {
+      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key));
+      // A store with today's default settings, and one whose settings miss every key.
+      const snapshots = [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})];
+      for (const flow of fresh) {
+        for (const settings of snapshots) {
+          expect([flow.key, computeEffectiveNotificationFlow(flow, undefined, settings).enabled]).toEqual([
+            flow.key,
+            false,
+          ]);
+        }
       }
     });
 

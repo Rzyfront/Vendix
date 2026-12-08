@@ -66,7 +66,7 @@ export interface StoreNotificationFlowsSnapshot {
 
 /** What a store receives for one emission, after its configuration (S6.1). */
 export interface EffectiveNotificationFlow {
-  /** `null` = an emission outside the catalog (handled with the admin default). */
+  /** `null` = an emission outside the catalog (a new notice: not sent, see `uncataloguedFlow`). */
   flow_key: string | null;
   audience: NotificationFlowAudience;
   locked: boolean;
@@ -224,20 +224,25 @@ export function configuredNotificationFlowChannels(
   };
 }
 
-/** Emission without a flow (S4.3): admin default, never lost. */
-function uncataloguedFlow(settings: NotificationFlowSettingsSnapshot): EffectiveNotificationFlow {
+/**
+ * Emission without a flow (S4.3). Every type sent today has a flow (the enum
+ * coverage spec), so a type outside the catalog is by definition a new
+ * notice: like every new notice it starts off (D129). The gate logs it as an
+ * error so the missing flow gets added.
+ */
+function uncataloguedFlow(): EffectiveNotificationFlow {
   return {
     flow_key: null,
     audience: 'admin',
     locked: false,
-    enabled: true,
-    in_app: true,
+    enabled: false,
+    in_app: false,
     email_enabled: false,
     hub_email: false,
     whatsapp_enabled: false,
     needs_attention: false,
     whatsapp_switch: null,
-    sound_id: settings.sound_id,
+    sound_id: null,
     recipients: null,
     copies: null,
   };
@@ -346,17 +351,17 @@ export class NotificationFlowPolicyService {
   ): Promise<EffectiveNotificationFlow> {
     const variant = emissionVariant(data);
     const flow = findNotificationFlowByEmission(type, variant);
-    const snapshot = await this.snapshot(store_id);
     if (!flow) {
       const id = variant ? `${type}/${variant}` : type;
       if (!this.warned.has(id)) {
         this.warned.add(id);
-        this.logger.warn(
-          `Notification "${id}" has no flow in the catalog; delivered with the admin default.`,
+        this.logger.error(
+          `Notification "${id}" has no flow in the catalog; not sent (a new notice starts off). Add its flow.`,
         );
       }
-      return uncataloguedFlow(snapshot.settings);
+      return uncataloguedFlow();
     }
+    const snapshot = await this.snapshot(store_id);
     return computeEffectiveNotificationFlow(flow, snapshot.overrides[flow.key], snapshot.settings);
   }
 

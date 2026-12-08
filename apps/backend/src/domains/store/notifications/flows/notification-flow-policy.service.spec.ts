@@ -322,8 +322,8 @@ describe('NotificationFlowPolicyService', () => {
       ).toBe('payment_received');
     });
 
-    it('un tipo sin flujo sale con el default administrativo y avisa una sola vez', async () => {
-      const warn = jest.spyOn(Logger.prototype, 'warn');
+    it('un tipo sin flujo es un aviso nuevo: no sale y registra un error una sola vez', async () => {
+      const error = jest.spyOn(Logger.prototype, 'error');
       const { service } = build({ settings: { notifications: { sound_id: SOUND } } });
       const first = await service.resolveEmission(STORE_ID, 'tipo_que_no_existe');
       await service.resolveEmission(STORE_ID, 'tipo_que_no_existe');
@@ -331,18 +331,18 @@ describe('NotificationFlowPolicyService', () => {
         flow_key: null,
         audience: 'admin',
         locked: false,
-        enabled: true,
-        in_app: true,
+        enabled: false,
+        in_app: false,
         email_enabled: false,
         hub_email: false,
         whatsapp_enabled: false,
         needs_attention: false,
         whatsapp_switch: null,
-        sound_id: SOUND,
+        sound_id: null,
         recipients: null,
         copies: null,
       });
-      expect(warn.mock.calls.filter(([m]) => String(m).includes('tipo_que_no_existe'))).toHaveLength(1);
+      expect(error.mock.calls.filter(([m]) => String(m).includes('tipo_que_no_existe'))).toHaveLength(1);
     });
 
     it('resolveFlow por clave y error ante una clave desconocida', async () => {

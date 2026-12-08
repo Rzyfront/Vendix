@@ -276,7 +276,7 @@ S4.3 **Garantía de que un aviso nuevo aparece solo** (spec `notification-flow-c
 - Falla si una clave de `AUTOMATIC_EMAIL_KEYS` (`template-flows.types.ts:44`) o de `order_event` no tiene flujo de cliente.
 - Falla si un tipo de `NO_EMITTER_TYPES` aparece en un `createAndBroadcast`/`sendToUser` (lectura del árbol `src` en el spec con `fs`, igual que otros specs de auditoría del repo).
 - Falla si dos flujos comparten `key` o si un `match` se repite.
-- El gate (S6) registra `warn` una vez por proceso si llega un tipo/variante sin flujo y lo trata con el default administrativo (encendido, campana, sonido por defecto, sin correo), así nunca se pierde un aviso.
+- El gate (S6) registra `error` una vez por proceso si llega un tipo/variante sin flujo y no lo envía: todo tipo que se emite hoy tiene flujo (spec de cobertura del enum), así que uno fuera del catálogo es un aviso nuevo y nace apagado como los demás (decisión de Rafael del 8-dic-2026, D129, D149).
 
 ### S5. Modelo de datos y migración
 
@@ -633,6 +633,7 @@ Desviaciones intencionales de «una tienda existente recibe exactamente los mism
 - D146 (2026-12-08, r11 H10, H13) Los eventos del KDS (`ticket.*`) no viajan por el stream de la campana. El plano de mesas recibe una sola señal cuando los destinatarios elegidos ya no existen. El aviso a administradores lee la política una vez y, con el flujo apagado, no se difunde ni se registra como «sin administradores». Un fallo al leer la política sin lectura previa se registra como error.
 - D147 (2026-12-08, r11 H14) Se acepta y se declara: «Enviar prueba» por WhatsApp va al teléfono del perfil, que no está verificado. Verificar el teléfono es un flujo de producto nuevo, fuera del ticket. Lo acotan la espera de 30 s por persona, el tope de 10 por tienda y día, el consentimiento de marketing (D138) y la auditoría con el número enmascarado. El correo de prueba solo va al correo de acceso de quien la pide, sin costo por mensaje, así que no lleva tope diario.
 - D148 (2026-12-08, r11 H15) El job de cuotas vencidas lee como máximo 40 x 500 cuotas por corrida y deja un `warn` cuando se corta; el resto lo toma la corrida siguiente dentro de la semana de recuperación. El reclamo es por cuota, no por flujo: un flujo encendido después no repite una cuota ya anunciada.
+- D149 (2026-12-08, r12 H3) Un tipo de aviso sin flujo en el catálogo no se envía y el gate registra `error` una vez por proceso: es un aviso nuevo y nace apagado (D129). `notification-flow-catalog.spec.ts` evalúa además el flujo efectivo de cada aviso administrativo nuevo, con los settings por defecto y con settings vacíos, para que un `enabled_binding` con `missing_value: true` tampoco lo encienda.
 
 ## Log
 
