@@ -12,16 +12,18 @@ import { CustomersImportTargetAdapter } from './customers-import-target.adapter'
  * T0.4 · f0-08 (odd/tasks/importador-universal.md, S4 · S7 · §4.2, §9.2).
  *
  * Como dueño de una tienda que importa su base de clientes en el Importador,
- * quiero que un cliente que ya existe en la organización (por documento —NIT
- * sin su DV— o por correo) se reconozca, que un NIT con el DV equivocado se
- * marque antes de cargar, y que al deshacer la importación un cliente creado
- * solo se archive si nadie lo usó (ventas, membresías activas, otra tienda),
- * para no duplicar clientes ni romper ventas ya hechas.
+ * quiero que la revisión muestre lo mismo que hará la carga: un cliente que ya
+ * existe en la organización (por documento, NIT sin su DV) solo recibe la
+ * dirección de la fila, un correo ya usado en la organización se rechaza, un
+ * NIT con el DV equivocado se marca antes de cargar, y al deshacer un cliente
+ * creado solo se archiva si nadie lo usó, para no duplicar clientes ni romper
+ * ventas ya hechas.
  *
  * Pasos en pantalla: Importador → subir «clientes.xlsx» → Revisar: la fila
- * con «900.123.456-8» aparece como «Actualizar» (ya existe); la fila con
- * «900.123.456-1» muestra «El dígito de verificación…». Historial → Deshacer:
- * un cliente con ventas queda «Ya se usó en ventas; no se archiva».
+ * con «900.123.456-8» y dirección aparece como «Actualizar»; sin dirección,
+ * «Este cliente ya existe…»; la fila con «900.123.456-1» muestra «El dígito de
+ * verificación…». Historial → Deshacer: un cliente con ventas queda «Ya se usó
+ * en ventas; no se archiva».
  */
 
 type Mock = jest.Mock;
@@ -128,7 +130,7 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
   it('matches a NIT written with dots and DV against the stored number, inside the organization', async () => {
     const { adapter, users } = setup();
     users.findMany.mockResolvedValue([
-      { id: 70, document_type: 'NIT', document_number: '900123456', email: null },
+      { id: 70, document_type: 'NIT', document_number: '900123456' },
     ]);
 
     const [v] = await inStore(() =>
@@ -138,23 +140,92 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
             document_number: '900.123.456-8',
             person_type: 'JURIDICA',
             legal_name: 'Acme SAS',
+            address_line_1: 'Cra 7 # 10-20',
+            city: 'Bogotá',
           }),
         ],
         { table_id: 't1', movement: 'upsert' },
       ),
     );
 
-    expect(v).toMatchObject({ row_id: 1, action: 'update', existing_id: 70 });
-    const where = users.findMany.mock.calls[0][0].where;
-    expect(where.AND[1]).toEqual({
-      organization_id: 11,
-      user_roles: { some: { roles: { name: 'customer' } } },
+    expect(v).toMatchObject({
+      row_id: 1,
+      action: 'update',
+      existing_id: 70,
+      status: 'valid',
     });
+    const where = users.findMany.mock.calls[0][0].where;
+    expect(where.AND[1]).toEqual({ organization_id: 11 });
     // The enum column gets an exact match; the number keeps the insensitive one.
     const keyFilter = JSON.stringify(where.AND[0]);
     expect(keyFilter).toContain('"document_type":"NIT"');
     expect(keyFilter).toContain('"equals":"900123456"');
     expect(keyFilter).toContain('"state":{"not":"archived"}');
+    expect(keyFilter).toContain('"name":"customer"');
+    // Only the document resolves an existing customer.
+    expect(keyFilter).not.toContain('"email"');
+  });
+
+  it('rejects an existing customer row without address, like the writer', async () => {
+    const { adapter, users } = setup();
+    users.findMany.mockResolvedValue([
+      { id: 70, document_type: 'CC', document_number: '1020' },
+    ]);
+
+    const [v] = await inStore(() =>
+      adapter.validateRows(
+        [row(1, { first_name: 'Ana', document_number: '1020' })],
+        { table_id: 't1', movement: 'upsert' },
+      ),
+    );
+
+    expect(v).toMatchObject({ action: 'error', status: 'error', existing_id: 70 });
+    expect(v.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'customer_exists',
+        message:
+          'Este cliente ya existe; la importación solo puede agregarle una dirección. Agrega la dirección o quita la fila.',
+      }),
+    );
+  });
+
+  it('rejects a new customer whose email belongs to any user of the organization', async () => {
+    const { adapter, users } = setup();
+    users.findMany.mockImplementation((args: { where: unknown }) =>
+      Promise.resolve(
+        JSON.stringify(args.where).includes('"email":{"in"')
+          ? [{ email: 'Ana@Acme.co' }]
+          : [],
+      ),
+    );
+
+    const [v] = await inStore(() =>
+      adapter.validateRows(
+        [row(1, { first_name: 'Ana', email: 'ana@acme.co ' })],
+        { table_id: 't1', movement: 'create' },
+      ),
+    );
+
+    expect(v).toMatchObject({ action: 'error', status: 'error' });
+    expect(v.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'email_in_use',
+        message: 'El correo «ana@acme.co» ya está registrado en la organización.',
+      }),
+    );
+    const emailCall = users.findMany.mock.calls.find((c) =>
+      JSON.stringify(c[0].where).includes('"email":{"in"'),
+    );
+    // Organization only: an employee with the same email also blocks it.
+    expect(emailCall?.[0].where).toEqual({
+      AND: [
+        {
+          email: { in: ['ana@acme.co'], mode: 'insensitive' },
+          state: { not: 'archived' },
+        },
+        { organization_id: 11 },
+      ],
+    });
   });
 
   it('flags a NIT whose DV does not match the DIAN modulo 11', async () => {
@@ -190,34 +261,24 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     expect(codes(3)).toContain('missing_city');
   });
 
-  it('accepts a repeated document on rows with address (another location) but not without it', async () => {
+  it('marks a repeated document or email as a duplicate even on rows with address, like the writer', async () => {
     const { adapter } = setup();
     const withAddress = (id: number) =>
       row(id, {
         first_name: 'Ana',
         document_number: '1020',
+        email: 'ana@acme.co',
         address_line_1: `Calle ${id}`,
         city: 'Bogotá',
       });
-    const locations = await inStore(() =>
+    const out = await inStore(() =>
       adapter.validateRows([withAddress(1), withAddress(2)], {
         table_id: 't1',
         movement: 'create',
       }),
     );
-    expect(locations.map((v) => v.status)).toEqual(['valid', 'valid']);
-
-    const twins = await inStore(() =>
-      adapter.validateRows(
-        [
-          row(1, { first_name: 'Ana', document_number: '1020' }),
-          row(2, { first_name: 'Ana', document_number: '1020' }),
-        ],
-        { table_id: 't1', movement: 'create' },
-      ),
-    );
-    expect(twins.map((v) => v.status)).toEqual(['error', 'error']);
-    expect(twins[0].issues[0].code).toBe('duplicate_in_file');
+    expect(out.map((v) => v.status)).toEqual(['error', 'error']);
+    expect(out[0].issues.filter((i) => i.code === 'duplicate_in_file')).toHaveLength(2);
   });
 
   it('refuses to read customers without an organization in the context', async () => {
@@ -283,11 +344,16 @@ describe('CustomersImportTargetAdapter — revert', () => {
     expect(users.updateMany).toHaveBeenCalledWith({
       where: {
         AND: [
-          { id: 70 },
           {
-            organization_id: 11,
-            user_roles: { some: { roles: { name: 'customer' } } },
+            AND: [
+              { id: 70 },
+              {
+                organization_id: 11,
+                user_roles: { some: { roles: { name: 'customer' } } },
+              },
+            ],
           },
+          { organization_id: 11 },
         ],
       },
       data: { state: 'archived' },
@@ -306,13 +372,15 @@ describe('CustomersImportTargetAdapter — revert', () => {
     expect(users.updateMany).not.toHaveBeenCalled();
   });
 
-  it('reports that an updated customer only received a location', async () => {
+  it('reports that an updated customer only received a location, which stays', async () => {
     const { adapter, users } = setup();
     const outcome = await inStore(() =>
       adapter.revert(item({ action: 'updated', before: { phone: '1' }, after_hash: 'x' })),
     );
     expect(outcome.status).toBe('skipped');
-    expect(outcome.message).toContain('solo agregó una dirección');
+    expect(outcome.message).toBe(
+      'La importación agregó una dirección a este cliente existente y no cambió sus datos. La dirección no se quita sola: retírala desde la ficha del cliente si no la necesitas.',
+    );
     expect(users.updateMany).not.toHaveBeenCalled();
   });
 });

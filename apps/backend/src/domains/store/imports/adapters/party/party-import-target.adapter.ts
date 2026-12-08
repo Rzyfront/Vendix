@@ -20,6 +20,7 @@ import {
 import {
   nitDvIssues,
   type PartyDocumentFields,
+  type UntypedDocumentRule,
   withCanonicalDocument,
 } from './import-party-document';
 
@@ -49,22 +50,67 @@ export interface PartyImportTargetAdapterConfig
   extends BulkImportTargetAdapterConfig {
   /** Document fields of the staging row (canonicalized before matching). */
   document: PartyDocumentFields;
-  /** A number without type defaults to CC/NIT, like the writer does. */
-  defaultDocumentType: boolean;
+  /** Type of a document number that comes without type (see the rule). */
+  untypedDocument: UntypedDocumentRule;
   /** Uses that block undoing a created record (§9.2). */
   orgWideDependents: readonly OrgWideDependent[];
+  /**
+   * Tenant filter of the target records, read from the request context. The
+   * undo transaction client is the unscoped base client
+   * (`BasePrismaService.$transaction`), so every read and write of `model`
+   * inside it gets this filter explicitly.
+   */
+  tenantWhere: () => Record<string, unknown>;
 }
 
 type RawClient = {
   $queryRaw<T>(query: Prisma.Sql): Promise<T>;
 };
 
-type ScopedFindDelegate = {
-  findMany(args: {
-    where: Record<string, unknown>;
-    select: Record<string, boolean>;
-  }): Promise<Record<string, unknown>[]>;
-};
+type ModelDelegate = Record<string, unknown>;
+
+/** Delegate methods that take a `where` the tenant filter can be added to. */
+const TENANT_FILTERED_METHODS: ReadonlySet<string> = new Set([
+  'findMany',
+  'findFirst',
+  'count',
+  'updateMany',
+]);
+
+/**
+ * `client` whose `model` delegate always adds `tenantWhere()` to its filter.
+ * Unique-key methods (findUnique, update, delete…) cannot take it and are
+ * hidden; the adapters never use them. Everything else (e.g. `$queryRaw`) is
+ * passed through.
+ */
+export function withTenantFilter<T extends object>(
+  client: T,
+  model: string,
+  tenantWhere: () => Record<string, unknown>,
+): T {
+  return new Proxy(client, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop !== model) {
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+      const delegate = value as ModelDelegate;
+      return new Proxy(delegate, {
+        get(inner, method) {
+          const fn = Reflect.get(inner, method, inner);
+          if (typeof method !== 'string' || !TENANT_FILTERED_METHODS.has(method)) {
+            return typeof fn === 'function' ? undefined : fn;
+          }
+          return (args: { where?: Record<string, unknown> } = {}) =>
+            (fn as (a: unknown) => unknown).call(inner, {
+              ...args,
+              where: { AND: [args.where ?? {}, tenantWhere()] },
+            });
+        },
+      });
+    },
+  });
+}
 
 /**
  * Common ground of the customers, suppliers and memberships adapters (T0.4,
@@ -103,7 +149,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
         withCanonicalDocument(
           row,
           this.party.document,
-          this.party.defaultDocumentType,
+          this.party.untypedDocument,
         ),
       ),
       scope,
@@ -117,29 +163,30 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     return nitDvIssues(
       row,
       this.party.document,
-      this.party.defaultDocumentType,
+      this.party.untypedDocument,
     );
   }
 
   /**
    * Archives a created record only when no row of the organization uses it.
-   * The check runs inside the serializable undo transaction (`tx`), after
-   * proving through the tenant-scoped client that the record is ours.
+   * Runs inside the serializable undo transaction; `tx` is the unscoped base
+   * client, so ownership and the archive go through the tenant filter.
    */
   protected override async revertCreated(
     item: ImportRunItem,
     tx: Record<string, unknown>,
   ): Promise<RevertOutcome> {
-    const model = tx[this.party.model] as ScopedFindDelegate | undefined;
-    const owned = model
-      ? await model.findMany({
-          where: { id: { in: [item.entity_id] } },
-          select: { id: true },
-        })
-      : [];
+    const scoped = this.tenantScoped(tx);
+    const model = scoped[this.party.model] as {
+      findMany(args: unknown): Promise<unknown[]>;
+    };
+    const owned = await model.findMany({
+      where: { id: { in: [item.entity_id] } },
+      select: { id: true },
+    });
     if (owned.length > 0) {
       const used = await this.findOrgWideUse(
-        tx as unknown as RawClient,
+        scoped as unknown as RawClient,
         item.entity_id,
       );
       if (used) {
@@ -150,7 +197,47 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
         };
       }
     }
-    return super.revertCreated(item, tx);
+    // Not owned: the base reads through the same filter and answers not found.
+    return super.revertCreated(item, scoped);
+  }
+
+  /** Restores `before` through the tenant filter (see `revertCreated`). */
+  protected override revertUpdated(
+    item: ImportRunItem,
+    tx: Record<string, unknown>,
+  ): Promise<RevertOutcome> {
+    return super.revertUpdated(item, this.tenantScoped(tx));
+  }
+
+  /** Data of the validated rows: the subset in memory, siblings from staging. */
+  protected async rowData(
+    subset: ImportStagingRow[],
+    ids: number[],
+  ): Promise<Map<number, Record<string, unknown>>> {
+    const result = new Map<number, Record<string, unknown>>();
+    for (const row of subset) result.set(row.id, row.data);
+    const missing = ids.filter((id) => !result.has(id));
+    if (missing.length === 0) return result;
+    // Scoped read: only staging rows of the request's store.
+    const staging = (
+      this.prisma as unknown as {
+        import_staging_rows: {
+          findMany(args: unknown): Promise<{ id: bigint | number; data: unknown }[]>;
+        };
+      }
+    ).import_staging_rows;
+    const found = await staging.findMany({
+      where: { id: { in: missing.map((id) => BigInt(id)) } },
+      select: { id: true, data: true },
+    });
+    for (const row of found) {
+      result.set(Number(row.id), (row.data ?? {}) as Record<string, unknown>);
+    }
+    return result;
+  }
+
+  protected tenantScoped(tx: Record<string, unknown>): Record<string, unknown> {
+    return withTenantFilter(tx, this.party.model, this.party.tenantWhere);
   }
 
   private async findOrgWideUse(

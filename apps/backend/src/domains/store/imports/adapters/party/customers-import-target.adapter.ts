@@ -69,6 +69,13 @@ export const CUSTOMER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
   { table: 'layaway_plans', column: 'customer_id', label: 'planes separé' },
   { table: 'bookings', column: 'customer_id', label: 'reservas' },
   { table: 'dispatch_notes', column: 'customer_id', label: 'remisiones' },
+  { table: 'payments', column: 'customer_id', label: 'pagos' },
+  { table: 'refunds', column: 'customer_id', label: 'devoluciones' },
+  { table: 'service_deposits', column: 'customer_id', label: 'anticipos' },
+  { table: 'contracts', column: 'customer_id', label: 'contratos' },
+  { table: 'coupon_uses', column: 'customer_id', label: 'cupones' },
+  { table: 'booking_series', column: 'customer_id', label: 'reservas' },
+  { table: 'lodging_reservations', column: 'customer_id', label: 'reservas de alojamiento' },
   {
     table: 'memberships',
     column: 'customer_id',
@@ -95,21 +102,27 @@ function requestStoreId(): number {
 }
 
 /**
- * Tenant filter of `users`: `StorePrismaService.users` is the unscoped base
- * client (users are organization-wide), so every read and write of this
- * adapter is limited to the customers of the request's organization.
+ * Organization filter of `users`: `StorePrismaService.users` is the unscoped
+ * base client (users are organization-wide), so every read and write of this
+ * adapter is limited to the request's organization.
  */
-function customerTenantWhere(): Record<string, unknown> {
+function organizationWhere(): Record<string, unknown> {
   const organizationId = RequestContextService.getContext()?.organization_id;
   if (!organizationId) {
     throw new ForbiddenException(
       'Access denied - organization context required for customers import',
     );
   }
-  return {
-    organization_id: organizationId,
-    user_roles: { some: { roles: { name: 'customer' } } },
-  };
+  return { organization_id: organizationId };
+}
+
+const CUSTOMER_ROLE_WHERE = {
+  user_roles: { some: { roles: { name: 'customer' } } },
+};
+
+/** Customers of the request's organization: what undo may archive or restore. */
+function customerTenantWhere(): Record<string, unknown> {
+  return { ...organizationWhere(), ...CUSTOMER_ROLE_WHERE };
 }
 
 const DOCUMENT_TYPES: ReadonlySet<string> = new Set(DOCUMENT_TYPE_CODES);
@@ -166,14 +179,14 @@ function scopedUsers(users: UsersDelegate): UsersDelegate {
         (value as (a: unknown) => unknown).call(target, {
           ...args,
           where: {
-            AND: [rewriteEnumFilters(args.where ?? {}), customerTenantWhere()],
+            AND: [rewriteEnumFilters(args.where ?? {}), organizationWhere()],
           },
         });
     },
   });
 }
 
-/** Client whose `users` (also inside `$transaction`) is tenant-filtered. */
+/** Client whose `users` (also inside `$transaction`) is organization-filtered. */
 function withScopedUsers<T extends object>(client: T): T {
   return new Proxy(client, {
     get(target, prop) {
@@ -203,27 +216,29 @@ function withScopedUsers<T extends object>(client: T): T {
   });
 }
 
-const hasAddressAndDocument = (data: Record<string, unknown>): boolean =>
-  !isEmptyValue(data.address_line_1) && !isEmptyValue(data.document_number);
+const normalizedEmail = (value: unknown): string | null =>
+  isEmptyValue(value) ? null : String(value).trim().toLowerCase();
 
 /**
  * Customers target of the universal importer (T0.4, S4 · S7) over the legacy
- * `CustomersBulkImportHandler` (writer untouched).
+ * `CustomersBulkImportHandler` (writer untouched). The preview follows what
+ * `CustomersBulkService.uploadCustomers` does with each row:
  *
  * - Movements: `create` and `upsert`. The writer never changes the data of an
- *   existing customer: an existing customer (same document or email in the
- *   organization) only receives the row's address as a new location, which
- *   it reports as `updated`. `update` is not offered until a writer can
- *   update customers.
- * - Match keys: document (type + number; NIT without its DV) and email,
- *   organization-wide and excluding archived customers, like
- *   `CustomersService.create`.
- * - In-file duplicates: a repeated document or email on a row that brings an
- *   address and a document is another location of the same customer (the
- *   writer's continuation rows), so it is not an error.
+ *   existing customer: a row whose document matches a customer of the
+ *   organization only adds its address as a new location (reported as
+ *   `updated`); without an address the writer rejects it. `update` is not
+ *   offered until a writer can update customers.
+ * - Existing customer: document (type + number; NIT without its DV) among the
+ *   non-archived customers of the organization (`findByDocumentInOrganization`).
+ * - Email: a new customer whose email already belongs to a non-archived user
+ *   of the organization, of any role, is rejected (`CustomersService.create`).
+ * - In-file duplicates: a repeated document or email is an error, like the
+ *   writer's dry run.
  * - Undo: a created customer is archived (`state = archived`) unless the
- *   organization already used it; an `updated` row only added a location and
- *   there is no customer data to restore.
+ *   organization already used it. An `updated` row only added a location: the
+ *   customer data did not change and the location is not removed (the writer
+ *   does not return its id).
  */
 export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
@@ -246,18 +261,20 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
         'email',
         'phone',
       ],
+      // Only the document resolves an existing customer; the email is checked
+      // apart against every user of the organization (see `validateRows`).
       matchColumns: {
         document_type: 'document_type',
         document_number: 'document_number',
-        email: 'email',
       },
-      matchWhere: { state: { not: 'archived' } },
+      matchWhere: { state: { not: 'archived' }, ...CUSTOMER_ROLE_WHERE },
       archive: () => ({ state: 'archived' }),
       // Checked organization-wide by `orgWideDependents`.
       dependents: [],
       document: DOCUMENT,
-      defaultDocumentType: true,
+      untypedDocument: 'by_person_type',
       orgWideDependents: CUSTOMER_IMPORT_DEPENDENTS,
+      tenantWhere: customerTenantWhere,
     });
   }
 
@@ -266,25 +283,89 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
     scope: ImportValidateScope,
   ): Promise<ImportRowValidation[]> {
     const validations = await super.validateRows(rows, scope);
-    const flagged = validations.filter((v) =>
-      v.issues.some((issue) => issue.code === 'duplicate_in_file'),
-    );
-    if (flagged.length === 0) return validations;
+    const active = validations.filter((v) => v.action !== 'skip');
+    if (active.length === 0) return validations;
 
     const dataById = await this.rowData(
       rows,
-      flagged.map((v) => v.row_id),
+      active.map((v) => v.row_id),
     );
+    const takenEmails = await this.emailsInUse(
+      active
+        .filter((v) => (v.existing_id ?? null) === null)
+        .map((v) => normalizedEmail(dataById.get(v.row_id)?.email))
+        .filter((email): email is string => email !== null),
+    );
+
     return validations.map((validation) => {
       const data = dataById.get(validation.row_id);
-      if (!data || !hasAddressAndDocument(data)) return validation;
-      const issues = validation.issues.filter(
-        (issue) => issue.code !== 'duplicate_in_file',
-      );
-      return issues.length === validation.issues.length
+      if (validation.action === 'skip' || !data) return validation;
+      const extra = this.writerConflicts(validation, data, takenEmails);
+      return extra.length === 0
         ? validation
-        : recomputeValidation(validation, issues, scope.movement);
+        : recomputeValidation(
+            validation,
+            [...validation.issues, ...extra],
+            scope.movement,
+          );
     });
+  }
+
+  /** Rows the writer rejects although their fields are valid. */
+  private writerConflicts(
+    validation: ImportRowValidation,
+    data: Record<string, unknown>,
+    takenEmails: ReadonlySet<string>,
+  ): ImportRowIssue[] {
+    if ((validation.existing_id ?? null) !== null) {
+      return isEmptyValue(data.address_line_1)
+        ? [
+            {
+              field: 'document_number',
+              code: 'customer_exists',
+              message:
+                'Este cliente ya existe; la importación solo puede agregarle una dirección. Agrega la dirección o quita la fila.',
+              severity: 'error',
+            },
+          ]
+        : [];
+    }
+    const email = normalizedEmail(data.email);
+    return email !== null && takenEmails.has(email)
+      ? [
+          {
+            field: 'email',
+            code: 'email_in_use',
+            message: `El correo «${email}» ya está registrado en la organización.`,
+            severity: 'error',
+          },
+        ]
+      : [];
+  }
+
+  /** Emails of non-archived users of the organization, any role. */
+  private async emailsInUse(emails: string[]): Promise<Set<string>> {
+    const unique = [...new Set(emails)];
+    if (unique.length === 0) return new Set();
+    const users = (
+      this.prisma as unknown as {
+        users: {
+          findMany(args: unknown): Promise<{ email: string | null }[]>;
+        };
+      }
+    ).users;
+    const found = await users.findMany({
+      where: {
+        email: { in: unique, mode: 'insensitive' },
+        state: { not: 'archived' },
+      },
+      select: { email: true },
+    });
+    return new Set(
+      found
+        .map((user) => normalizedEmail(user.email))
+        .filter((email): email is string => email !== null),
+    );
   }
 
   protected override validateRowData(
@@ -337,33 +418,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
     return {
       status: 'skipped',
       message:
-        'La importación solo agregó una dirección a este cliente existente; sus datos no cambiaron.',
+        'La importación agregó una dirección a este cliente existente y no cambió sus datos. La dirección no se quita sola: retírala desde la ficha del cliente si no la necesitas.',
     };
-  }
-
-  /** Data of the validated rows: the subset in memory, siblings from staging. */
-  private async rowData(
-    subset: ImportStagingRow[],
-    ids: number[],
-  ): Promise<Map<number, Record<string, unknown>>> {
-    const result = new Map<number, Record<string, unknown>>();
-    for (const row of subset) result.set(row.id, row.data);
-    const missing = ids.filter((id) => !result.has(id));
-    if (missing.length === 0) return result;
-    const staging = (
-      this.prisma as unknown as {
-        import_staging_rows: {
-          findMany(args: unknown): Promise<{ id: bigint | number; data: unknown }[]>;
-        };
-      }
-    ).import_staging_rows;
-    const found = await staging.findMany({
-      where: { id: { in: missing.map((id) => BigInt(id)) } },
-      select: { id: true, data: true },
-    });
-    for (const row of found) {
-      result.set(Number(row.id), (row.data ?? {}) as Record<string, unknown>);
-    }
-    return result;
   }
 }

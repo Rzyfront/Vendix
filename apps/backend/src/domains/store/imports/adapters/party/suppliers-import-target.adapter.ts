@@ -1,4 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { DOCUMENT_TYPE_CODES } from '@common/constants/document-types';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -7,13 +8,21 @@ import type { ImportValidateScope } from '../../contracts/import-target-handler.
 import type {
   FieldSpec,
   ImportRowIssue,
+  ImportRowValidation,
+  ImportRunItem,
   ImportStagingRow,
+  RevertOutcome,
 } from '../../contracts/imports-contract';
-import { isEmptyValue } from './import-party-document';
+import {
+  canonicalPartyDocument,
+  isEmptyValue,
+  type PartyDocumentFields,
+} from './import-party-document';
 import {
   type OrgWideDependent,
   PartyImportTargetAdapter,
   profileSynonyms,
+  recomputeValidation,
 } from './party-import-target.adapter';
 
 const syn = profileSynonyms('suppliers');
@@ -69,32 +78,66 @@ export const SUPPLIER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
   { table: 'dispatch_routes', column: 'external_carrier_supplier_id', label: 'rutas de despacho' },
 ];
 
-/**
- * Suppliers visible to the store, like the legacy dry run: organization
- * suppliers (`store_id` null) plus the store's own. The scoped client already
- * limits `suppliers` to the organization.
- */
-function visibleSuppliersWhere(): Record<string, unknown> {
-  const storeId = Number(RequestContextService.getContext()?.store_id);
-  if (!Number.isInteger(storeId) || storeId <= 0) {
+const DOCUMENT: PartyDocumentFields = {
+  type: 'document_type',
+  number: 'tax_id',
+  dv: 'verification_digit',
+  personType: 'person_type',
+};
+
+/** Store and organization of the request; the worker sets them (`runIsolated`). */
+function requestTenant(): { storeId: number; organizationId: number } {
+  const context = RequestContextService.getContext();
+  const storeId = Number(context?.store_id);
+  const organizationId = Number(context?.organization_id);
+  if (
+    !Number.isInteger(storeId) ||
+    storeId <= 0 ||
+    !Number.isInteger(organizationId) ||
+    organizationId <= 0
+  ) {
     throw new ForbiddenException(
       'Access denied - store context required for suppliers import',
     );
   }
+  return { storeId, organizationId };
+}
+
+/**
+ * Suppliers the store sees, like the legacy writer: organization suppliers
+ * (`store_id` null) plus the store's own, archived ones included (the writer
+ * matches and updates them too).
+ */
+function visibleSuppliersWhere(): Record<string, unknown> {
+  const { storeId, organizationId } = requestTenant();
   return {
-    state: { not: 'archived' },
+    organization_id: organizationId,
     OR: [{ store_id: null }, { store_id: storeId }],
   };
 }
 
+interface SupplierByDocument {
+  id: number;
+  code: string;
+  name: string;
+  tax_id: string | null;
+  document_type: string | null;
+}
+
+const alphanumeric = (value: string): string =>
+  value.toUpperCase().replace(/[^0-9A-Z]/g, '');
+
 /**
  * Suppliers target of the universal importer (T0.4, S4 · S7) over the legacy
  * `SuppliersBulkImportHandler` (writer untouched; it updates through
- * `SuppliersService.update` with the row's `existing_id`).
+ * `SuppliersService.update` with the `existing_id` of its own dry run).
  *
  * - Movements: `create`, `update`, `upsert`.
- * - Match keys: supplier code and NIT/document (`tax_id`, without its DV when
- *   it is a NIT), among the non-archived suppliers the store sees.
+ * - Match key: the supplier code, like the writer, among the suppliers the
+ *   store sees. The NIT/document is not a match key: the writer never matches
+ *   by it. A row whose NIT already belongs to another visible supplier gets a
+ *   warning instead (`tax_id_other_supplier`), comparing the canonical NIT on
+ *   both sides (`tax_id` is stored as typed, e.g. `900.123.456-7`).
  * - Undo: a created supplier is archived (`state = archived`, same as
  *   «Eliminar») unless a document of the organization uses it; an updated one
  *   gets its previous values back while nobody changed it after the import.
@@ -108,7 +151,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
       fields: SUPPLIER_IMPORT_FIELDS,
       relations: [],
       dependsOn: [],
-      matchKeys: [['code'], ['tax_id']],
+      matchKeys: [['code']],
       model: 'suppliers',
       columns: [
         'name',
@@ -134,22 +177,130 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
         'bank_account_type',
         'address_id',
       ],
-      matchColumns: { code: 'code', tax_id: 'tax_id' },
+      matchColumns: { code: 'code' },
       get matchWhere() {
         return visibleSuppliersWhere();
       },
       archive: () => ({ state: 'archived' }),
       // Checked organization-wide by `orgWideDependents`.
       dependents: [],
-      document: {
-        type: 'document_type',
-        number: 'tax_id',
-        dv: 'verification_digit',
-        personType: 'person_type',
-      },
-      defaultDocumentType: false,
+      document: DOCUMENT,
+      untypedDocument: 'nit_when_hyphenated',
       orgWideDependents: SUPPLIER_IMPORT_DEPENDENTS,
+      tenantWhere: visibleSuppliersWhere,
     });
+  }
+
+  override async validateRows(
+    rows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    const validations = await super.validateRows(rows, scope);
+    const active = validations.filter((v) => v.action !== 'skip');
+    if (active.length === 0) return validations;
+
+    const dataById = await this.rowData(
+      rows,
+      active.map((v) => v.row_id),
+    );
+    const documents = new Map<number, { number: string; nitWithDv: string | null }>();
+    for (const validation of active) {
+      const data = dataById.get(validation.row_id);
+      if (!data) continue;
+      const doc = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+      if (!doc.number) continue;
+      documents.set(validation.row_id, {
+        number: alphanumeric(doc.number),
+        nitWithDv:
+          doc.type === 'NIT' && doc.expectedDv
+            ? alphanumeric(doc.number) + doc.expectedDv
+            : null,
+      });
+    }
+    const holders = await this.suppliersByDocument(
+      [...documents.values()].map((d) => d.number),
+    );
+    if (holders.length === 0) return validations;
+
+    return validations.map((validation) => {
+      const doc = documents.get(validation.row_id);
+      if (validation.action === 'skip' || !doc) return validation;
+      const holder = holders.find(
+        (supplier) =>
+          supplier.id !== (validation.existing_id ?? null) &&
+          this.sameDocument(supplier, doc),
+      );
+      if (!holder) return validation;
+      return recomputeValidation(
+        validation,
+        [
+          ...validation.issues,
+          {
+            field: 'tax_id',
+            code: 'tax_id_other_supplier',
+            message: `El documento «${doc.number}» ya es del proveedor «${holder.name}» (código «${holder.code}»). Esta fila no lo actualiza: el proveedor se identifica por su código.`,
+            severity: 'warning',
+          },
+        ],
+        scope.movement,
+      );
+    });
+  }
+
+  /** Canonical document of a stored supplier equals the row's. */
+  private sameDocument(
+    supplier: SupplierByDocument,
+    doc: { number: string; nitWithDv: string | null },
+  ): boolean {
+    const stored = canonicalPartyDocument(
+      { tax_id: supplier.tax_id, document_type: supplier.document_type },
+      DOCUMENT,
+      'nit_when_hyphenated',
+    );
+    if (!stored.number) return false;
+    const storedNumber = alphanumeric(stored.number);
+    // A NIT stored with its DV glued (`9001234567`) is the same NIT.
+    return storedNumber === doc.number || storedNumber === doc.nitWithDv;
+  }
+
+  /**
+   * Non-archived suppliers the store sees whose document starts with one of
+   * `numbers` once separators are removed (exact comparison in memory). Raw
+   * SQL with an explicit tenant filter: the stored `tax_id` keeps its dots and
+   * hyphen, so Prisma filters cannot compare it.
+   */
+  private async suppliersByDocument(
+    numbers: string[],
+  ): Promise<SupplierByDocument[]> {
+    const prefixes = [...new Set(numbers)].map((n) => `${n}%`);
+    if (prefixes.length === 0) return [];
+    const { storeId, organizationId } = requestTenant();
+    const raw = this.prisma.withoutScope() as unknown as {
+      $queryRaw<T>(query: Prisma.Sql): Promise<T>;
+    };
+    return raw.$queryRaw<SupplierByDocument[]>(Prisma.sql`
+      SELECT id, code, name, tax_id, document_type::text AS document_type
+      FROM suppliers
+      WHERE organization_id = ${organizationId}
+        AND (store_id IS NULL OR store_id = ${storeId})
+        AND state::text <> 'archived'
+        AND regexp_replace(upper(coalesce(tax_id, '')), '[^0-9A-Z]', '', 'g') LIKE ANY(${prefixes}::text[])
+      LIMIT 1000`);
+  }
+
+  /** The writer edits the address in place; undo says it is not restored. */
+  protected override async revertUpdated(
+    item: ImportRunItem,
+    tx: Record<string, unknown>,
+  ): Promise<RevertOutcome> {
+    const outcome = await super.revertUpdated(item, tx);
+    return outcome.status === 'reverted'
+      ? {
+          ...outcome,
+          message:
+            'Se restauraron los datos anteriores del proveedor. Si la importación cambió su dirección, revísala: la dirección no se restaura.',
+        }
+      : outcome;
   }
 
   protected override validateRowData(

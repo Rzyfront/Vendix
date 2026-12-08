@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
@@ -5,6 +6,7 @@ import type { ImportValidateScope } from '../../contracts/import-target-handler.
 import type {
   FieldSpec,
   ImportRowIssue,
+  ImportRowValidation,
   ImportRunItem,
   ImportStagingRow,
   RevertOutcome,
@@ -14,6 +16,7 @@ import {
   type OrgWideDependent,
   PartyImportTargetAdapter,
   profileSynonyms,
+  recomputeValidation,
 } from './party-import-target.adapter';
 
 const syn = profileSynonyms('memberships');
@@ -39,6 +42,17 @@ export const MEMBERSHIP_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
   { table: 'membership_access_logs', column: 'membership_id', label: 'registros de acceso' },
 ];
 
+/** Memberships of the request's store (the undo client is unscoped). */
+function storeWhere(): Record<string, unknown> {
+  const storeId = Number(RequestContextService.getContext()?.store_id);
+  if (!Number.isInteger(storeId) || storeId <= 0) {
+    throw new ForbiddenException(
+      'Access denied - store context required for memberships import',
+    );
+  }
+  return { store_id: storeId };
+}
+
 /** Single place of the undo label of a withdrawn membership. */
 export const MEMBERSHIP_IMPORT_REVERT_REASON = 'Reversión de importación';
 
@@ -51,9 +65,14 @@ export const MEMBERSHIP_IMPORT_REVERT_REASON = 'Reversión de importación';
  * - Movements: `create` and `upsert` (new and existing members mixed). There
  *   is no `update`: the writer never edits an existing membership.
  * - Match keys: document and email, for in-file duplicates. The existing
- *   member comes from the writer's own roster analysis (`existing_id`).
+ *   member comes from the writer's own roster analysis (`existing_id`, a
+ *   customer id): reusing it is not a conflict, so the base «already exists»
+ *   warning of the `create` movement is dropped.
  * - `dependsOn: ['customers']`: when the run also imports customers, members
- *   load after them and reuse them instead of creating duplicates.
+ *   load after them. The writer resolves the existing member in its dry run,
+ *   so members only reuse customers of the same run when their analysis runs
+ *   again after the customers load (run orchestrator); otherwise those rows
+ *   fail with «ya existe un cliente con este documento».
  * - Undo: both `created` and `updated` items are a membership this run
  *   created; it is withdrawn with the existing soft delete (`deleted_at`,
  *   `cancelled`) unless it already has access records. The customer record of
@@ -92,8 +111,24 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
         number: 'document_number',
         dv: 'verification_digit',
       },
-      defaultDocumentType: false,
+      untypedDocument: 'none',
       orgWideDependents: MEMBERSHIP_IMPORT_DEPENDENTS,
+      tenantWhere: storeWhere,
+    });
+  }
+
+  override async validateRows(
+    rows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    const validations = await super.validateRows(rows, scope);
+    return validations.map((validation) => {
+      const issues = validation.issues.filter(
+        (issue) => issue.code !== 'exists_in_store',
+      );
+      return issues.length === validation.issues.length
+        ? validation
+        : recomputeValidation(validation, issues, scope.movement);
     });
   }
 

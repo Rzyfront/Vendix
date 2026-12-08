@@ -12,16 +12,19 @@ import { SuppliersImportTargetAdapter } from './suppliers-import-target.adapter'
  * T0.4 · f0-08 (odd/tasks/importador-universal.md, S4 · S7 · §4.2, §9.2).
  *
  * Como dueño de una tienda que carga o actualiza sus proveedores en el
- * Importador, quiero que un proveedor que ya existe (por código o por NIT, con
- * o sin DV) se actualice en vez de duplicarse, y que al deshacer la importación
- * un proveedor creado solo se archive si no tiene órdenes de compra ni otros
- * documentos en ninguna tienda de la organización, para no perder historia de
- * compras.
+ * Importador, quiero que la revisión muestre lo mismo que hará la carga: un
+ * proveedor con el mismo código se actualiza, y si el NIT (con o sin puntos y
+ * DV) ya es de otro proveedor se me avisa antes de crear un duplicado; y que al
+ * deshacer la importación un proveedor creado solo se archive si no tiene
+ * órdenes de compra ni otros documentos en la organización, para no perder
+ * historia de compras.
  *
- * Pasos en pantalla: Importador → subir «proveedores.xlsx» con «PRV-01» y
- * «NIT 900.123.456-8» → Revisar: la fila aparece como «Actualizar». Historial
- * → Deshacer: un proveedor con una OC en otra sede queda «Ya se usó en órdenes
- * de compra; no se archiva»; uno sin documentos queda archivado.
+ * Pasos en pantalla: Importador → subir «proveedores.xlsx» con «PRV-01» →
+ * Revisar: la fila aparece como «Actualizar»; una fila «PRV-02» con el NIT
+ * «900123456-8» de «Acme» muestra «El documento «900123456» ya es del
+ * proveedor «Acme»…». Historial → Deshacer: un proveedor con una OC en otra
+ * sede queda «Ya se usó en órdenes de compra; no se archiva»; uno sin
+ * documentos queda archivado.
  */
 
 type Mock = jest.Mock;
@@ -42,6 +45,14 @@ function setup() {
     count: jest.fn().mockResolvedValue(0),
   };
   const queryRaw: Mock = jest.fn().mockResolvedValue([{ found: false }]);
+  const rawQuery: Mock = jest.fn().mockResolvedValue([]);
+  // `$transaction` hands out the unscoped base client, not the scoped one.
+  const txSuppliers = {
+    findMany: jest.fn().mockResolvedValue([]),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    count: jest.fn().mockResolvedValue(0),
+  };
+  const tx = { suppliers: txSuppliers, $queryRaw: queryRaw };
   const prisma: Record<string, unknown> = {
     suppliers,
     import_staging_rows: {
@@ -50,17 +61,17 @@ function setup() {
       count: jest.fn(),
     },
     $queryRaw: queryRaw,
-    withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
+    withoutScope: () => ({ $queryRaw: rawQuery }),
     $transaction: jest.fn(),
   };
   (prisma.$transaction as Mock).mockImplementation(
-    (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
+    (fn: (client: unknown) => Promise<unknown>) => fn(tx),
   );
   const adapter = new SuppliersImportTargetAdapter(
     inner,
     prisma as unknown as StorePrismaService,
   );
-  return { adapter, suppliers, queryRaw };
+  return { adapter, suppliers, txSuppliers, queryRaw, rawQuery };
 }
 
 const ctx = {
@@ -98,6 +109,11 @@ const item = (extra: Partial<ImportRunItem> = {}): ImportRunItem => ({
   ...extra,
 });
 
+const TENANT = {
+  organization_id: 11,
+  OR: [{ store_id: null }, { store_id: 22 }],
+};
+
 const sqlText = (call: unknown[]): string =>
   (call[0] as { strings: string[] }).strings.join('?');
 
@@ -107,7 +123,7 @@ describe('SuppliersImportTargetAdapter — contract', () => {
     expect(adapter.key).toBe('suppliers');
     expect(adapter.requiredPermission).toBe('store:inventory:suppliers:create');
     expect(adapter.movements).toEqual(['create', 'update', 'upsert']);
-    expect(adapter.matchKeys).toEqual([['code'], ['tax_id']]);
+    expect(adapter.matchKeys).toEqual([['code']]);
     expect(adapter.fields.filter((f) => f.required).map((f) => f.key)).toEqual([
       'name',
       'code',
@@ -116,33 +132,86 @@ describe('SuppliersImportTargetAdapter — contract', () => {
 });
 
 describe('SuppliersImportTargetAdapter — validateRows', () => {
-  it('matches by NIT without DV among the suppliers the store sees', async () => {
+  it('matches by code like the writer, among the suppliers the store sees (archived too)', async () => {
     const { adapter, suppliers } = setup();
-    suppliers.findMany.mockResolvedValue([
-      { id: 40, code: 'OTRO', tax_id: '900123456' },
-    ]);
+    suppliers.findMany.mockResolvedValue([{ id: 40, code: 'PRV-01' }]);
 
     const [v] = await inStore(() =>
-      adapter.validateRows(
-        [
-          row(1, {
-            name: 'Acme',
-            code: 'PRV-01',
-            document_type: 'NIT',
-            tax_id: '900.123.456-8',
-          }),
-        ],
-        { table_id: 't1', movement: 'update' },
-      ),
+      adapter.validateRows([row(1, { name: 'Acme', code: 'prv-01' })], {
+        table_id: 't1',
+        movement: 'update',
+      }),
     );
 
     expect(v).toMatchObject({ action: 'update', existing_id: 40, status: 'valid' });
     const where = suppliers.findMany.mock.calls[0][0].where;
     expect(where.AND[0]).toEqual({
-      state: { not: 'archived' },
+      organization_id: 11,
       OR: [{ store_id: null }, { store_id: 22 }],
     });
-    expect(JSON.stringify(where.AND[1])).toContain('"equals":"900123456"');
+    expect(JSON.stringify(where.AND[1])).toContain('"code":{"equals":"prv-01"');
+    expect(JSON.stringify(where)).not.toContain('tax_id');
+  });
+
+  it('warns when the NIT, stored with dots and DV, belongs to another supplier', async () => {
+    const { adapter, rawQuery } = setup();
+    rawQuery.mockResolvedValue([
+      { id: 41, code: 'ACME', name: 'Acme', tax_id: '900.123.456-8', document_type: null },
+    ]);
+
+    const [v] = await inStore(() =>
+      adapter.validateRows(
+        // No document type: the hyphen sets off the DV, so it is a NIT.
+        [row(1, { name: 'Acme Dos', code: 'PRV-02', tax_id: '900123456-8' })],
+        { table_id: 't1', movement: 'upsert' },
+      ),
+    );
+
+    expect(v).toMatchObject({ status: 'warning', action: 'create', existing_id: null });
+    expect(v.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'tax_id_other_supplier',
+        severity: 'warning',
+        message:
+          'El documento «900123456» ya es del proveedor «Acme» (código «ACME»). Esta fila no lo actualiza: el proveedor se identifica por su código.',
+      }),
+    );
+    const sql = rawQuery.mock.calls[0][0] as { strings: string[]; values: unknown[] };
+    expect(sql.strings.join('?')).toContain("regexp_replace(upper(coalesce(tax_id, ''))");
+    expect(sql.values).toEqual([11, 22, ['900123456%']]);
+  });
+
+  it('treats a stored NIT with its DV glued as the same NIT, and ignores the supplier the row updates', async () => {
+    const { adapter, suppliers, rawQuery } = setup();
+    suppliers.findMany.mockResolvedValue([{ id: 40, code: 'PRV-01' }]);
+    rawQuery.mockResolvedValue([
+      { id: 40, code: 'PRV-01', name: 'Mismo', tax_id: '9001234568', document_type: 'NIT' },
+      { id: 41, code: 'ACME', name: 'Acme', tax_id: '9001234568', document_type: null },
+    ]);
+
+    const [v] = await inStore(() =>
+      adapter.validateRows(
+        [row(1, { name: 'Acme', code: 'PRV-01', document_type: 'NIT', tax_id: '900.123.456' })],
+        { table_id: 't1', movement: 'upsert' },
+      ),
+    );
+
+    expect(v.issues).toEqual([
+      expect.objectContaining({ code: 'tax_id_other_supplier', message: expect.stringContaining('«Acme»') }),
+    ]);
+  });
+
+  it('checks the DV of an untyped NIT instead of gluing it to the number', async () => {
+    const { adapter } = setup();
+    const [v] = await inStore(() =>
+      adapter.validateRows(
+        [row(1, { name: 'A', code: 'P1', tax_id: '900.123.456-1' })],
+        { table_id: 't1', movement: 'create' },
+      ),
+    );
+    expect(v.issues).toContainEqual(
+      expect.objectContaining({ code: 'nit_dv_mismatch', suggestion: '8' }),
+    );
   });
 
   it('fails an update whose supplier does not exist', async () => {
@@ -164,6 +233,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
           row(1, { name: 'A', code: 'P1', document_type: 'NIT', tax_id: '900123456', verification_digit: '3' }),
           row(2, { name: 'B', code: 'P2', address_line1: 'Cra 1' }),
           row(3, { name: 'C' }),
+          row(4, { name: 'D', code: 'P4', document_type: 'NIT', tax_id: '900123456', verification_digit: 'X' }),
         ],
         { table_id: 't1', movement: 'create' },
       ),
@@ -172,6 +242,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
       out.find((v) => v.row_id === id)?.issues.map((i) => i.code);
     expect(codes(1)).toContain('nit_dv_mismatch');
     expect(codes(2)).toContain('incomplete_address');
+    expect(codes(4)).toContain('invalid_dv');
     expect(codes(3)).toContain('required');
   });
 
@@ -189,7 +260,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
 
 describe('SuppliersImportTargetAdapter — revert', () => {
   it('blocks archiving a created supplier with purchase orders in any store of the organization', async () => {
-    const { adapter, suppliers, queryRaw } = setup();
+    const { adapter, txSuppliers: suppliers, queryRaw } = setup();
     suppliers.findMany.mockResolvedValue([{ id: 40 }]);
     queryRaw.mockResolvedValueOnce([{ found: true }]);
 
@@ -209,7 +280,7 @@ describe('SuppliersImportTargetAdapter — revert', () => {
   });
 
   it('archives a created supplier with no documents', async () => {
-    const { adapter, suppliers, queryRaw } = setup();
+    const { adapter, txSuppliers: suppliers, queryRaw } = setup();
     suppliers.findMany.mockResolvedValue([{ id: 40 }]);
 
     const outcome = await inStore(() => adapter.revert(item()));
@@ -219,13 +290,13 @@ describe('SuppliersImportTargetAdapter — revert', () => {
     expect(checked.some((s) => s.includes('"accounts_payable"'))).toBe(true);
     expect(checked.some((s) => s.includes('"supplier_products"'))).toBe(false);
     expect(suppliers.updateMany).toHaveBeenCalledWith({
-      where: { id: 40 },
+      where: { AND: [{ id: 40 }, TENANT] },
       data: { state: 'archived' },
     });
   });
 
   it('restores the previous values of an updated supplier while unchanged', async () => {
-    const { adapter, suppliers } = setup();
+    const { adapter, txSuppliers: suppliers } = setup();
     const after = { name: 'Acme Nuevo', payment_terms: '30 días' };
     suppliers.findMany.mockResolvedValue([{ id: 40, ...after }]);
     const hash = computeImportAfterHash(after, ['name', 'payment_terms']);
@@ -240,10 +311,36 @@ describe('SuppliersImportTargetAdapter — revert', () => {
       ),
     );
 
-    expect(outcome).toEqual({ status: 'reverted' });
+    expect(outcome).toEqual({
+      status: 'reverted',
+      message:
+        'Se restauraron los datos anteriores del proveedor. Si la importación cambió su dirección, revísala: la dirección no se restaura.',
+    });
+    expect(suppliers.findMany.mock.calls[0][0].where).toEqual({
+      AND: [{ id: { in: [40] } }, TENANT],
+    });
     expect(suppliers.updateMany).toHaveBeenCalledWith({
-      where: { id: 40 },
+      where: { AND: [{ id: 40 }, TENANT] },
       data: { name: 'Acme', payment_terms: null },
     });
+  });
+
+  it('does not touch a supplier of another organization or store', async () => {
+    const { adapter, txSuppliers, queryRaw } = setup();
+    // The tenant filter hides it in the unscoped transaction client.
+    txSuppliers.findMany.mockImplementation(
+      (args: { where: { AND?: unknown[] } }) =>
+        Promise.resolve(
+          JSON.stringify(args.where.AND?.[1]) === JSON.stringify(TENANT)
+            ? []
+            : [{ id: 40 }],
+        ),
+    );
+
+    const outcome = await inStore(() => adapter.revert(item()));
+
+    expect(outcome).toMatchObject({ status: 'skipped', reason: 'not_found' });
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(txSuppliers.updateMany).not.toHaveBeenCalled();
   });
 });

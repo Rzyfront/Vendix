@@ -43,6 +43,13 @@ function setup() {
     count: jest.fn().mockResolvedValue(0),
   };
   const queryRaw: Mock = jest.fn().mockResolvedValue([{ found: false }]);
+  // `$transaction` hands out the unscoped base client, not the scoped one.
+  const txMemberships = {
+    findMany: jest.fn().mockResolvedValue([]),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    count: jest.fn().mockResolvedValue(0),
+  };
+  const tx = { memberships: txMemberships, $queryRaw: queryRaw };
   const prisma: Record<string, unknown> = {
     memberships,
     import_staging_rows: {
@@ -55,13 +62,13 @@ function setup() {
     $transaction: jest.fn(),
   };
   (prisma.$transaction as Mock).mockImplementation(
-    (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
+    (fn: (client: unknown) => Promise<unknown>) => fn(tx),
   );
   const adapter = new MembershipsImportTargetAdapter(
     inner,
     prisma as unknown as StorePrismaService,
   );
-  return { adapter, memberships, queryRaw };
+  return { adapter, memberships, txMemberships, queryRaw };
 }
 
 const ctx = {
@@ -149,11 +156,22 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
     expect(out[0]).toMatchObject({ existing_id: 300 });
     expect(out.every((v) => v.issues.some((i) => i.code === 'duplicate_in_file'))).toBe(true);
   });
+
+  it('does not warn that a reused member «already exists» on a create', async () => {
+    const { adapter } = setup();
+    const [v] = await inStore(() =>
+      adapter.validateRows(
+        [row(1, { full_name: 'Ana Pérez', plan_name: 'Mensual', document_number: '1020' }, 300)],
+        { table_id: 't1', movement: 'create' },
+      ),
+    );
+    expect(v).toMatchObject({ status: 'valid', action: 'create', existing_id: 300, issues: [] });
+  });
 });
 
 describe('MembershipsImportTargetAdapter — revert', () => {
   it('withdraws a created membership with the soft delete', async () => {
-    const { adapter, memberships, queryRaw } = setup();
+    const { adapter, txMemberships: memberships, queryRaw } = setup();
     memberships.findMany.mockResolvedValue([{ id: 90 }]);
 
     const outcome = await inStore(() => adapter.revert(item()));
@@ -162,8 +180,11 @@ describe('MembershipsImportTargetAdapter — revert', () => {
     expect((queryRaw.mock.calls[0][0] as { strings: string[] }).strings.join('?')).toContain(
       'FROM "membership_access_logs" WHERE "membership_id"',
     );
+    expect(memberships.findMany.mock.calls[0][0].where).toEqual({
+      AND: [{ id: { in: [90] } }, { store_id: 22 }],
+    });
     expect(memberships.updateMany).toHaveBeenCalledWith({
-      where: { id: 90 },
+      where: { AND: [{ id: 90 }, { store_id: 22 }] },
       data: {
         status: 'cancelled',
         deleted_at: expect.any(Date),
@@ -174,7 +195,7 @@ describe('MembershipsImportTargetAdapter — revert', () => {
   });
 
   it('blocks a membership the member already used to enter', async () => {
-    const { adapter, memberships, queryRaw } = setup();
+    const { adapter, txMemberships: memberships, queryRaw } = setup();
     memberships.findMany.mockResolvedValue([{ id: 90 }]);
     queryRaw.mockResolvedValueOnce([{ found: true }]);
 
@@ -189,7 +210,7 @@ describe('MembershipsImportTargetAdapter — revert', () => {
   });
 
   it('undoes an "updated" item (new membership of an existing member) as a creation', async () => {
-    const { adapter, memberships } = setup();
+    const { adapter, txMemberships: memberships } = setup();
     memberships.findMany.mockResolvedValue([{ id: 90 }]);
 
     const outcome = await inStore(() =>
@@ -198,6 +219,25 @@ describe('MembershipsImportTargetAdapter — revert', () => {
 
     expect(outcome).toEqual({ status: 'reverted' });
     expect(memberships.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not touch a membership of another store', async () => {
+    const { adapter, txMemberships, queryRaw } = setup();
+    // The store filter hides it in the unscoped transaction client.
+    txMemberships.findMany.mockImplementation(
+      (args: { where: { AND?: unknown[] } }) =>
+        Promise.resolve(
+          JSON.stringify(args.where.AND?.[1]) === '{"store_id":22}'
+            ? []
+            : [{ id: 90 }],
+        ),
+    );
+
+    const outcome = await inStore(() => adapter.revert(item()));
+
+    expect(outcome).toMatchObject({ status: 'skipped', reason: 'not_found' });
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(txMemberships.updateMany).not.toHaveBeenCalled();
   });
 
   it('reads nothing before the load: the writer never edits existing records', async () => {
