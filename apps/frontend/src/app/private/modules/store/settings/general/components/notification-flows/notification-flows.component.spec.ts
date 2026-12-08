@@ -410,6 +410,39 @@ describe('NotificationFlowsComponent', () => {
     expect(component.inAppTooltip(flow)).toBe('Campana, sin sonido');
   });
 
+  it('«Reintentar» of the load error reads the flows again', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { fixture, component } = setup(makeView([flow]));
+    api.list.and.returnValue(throwError(() => new Error('network down')));
+    component.load();
+    fixture.detectChanges();
+    expect(component.loadError()).not.toBeNull();
+
+    api.list.and.returnValue(of(makeView([flow])));
+    const retry = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Reintentar'),
+    );
+    expect(retry).withContext('Reintentar button').toBeDefined();
+    retry!.click();
+    fixture.detectChanges();
+    expect(api.list).toHaveBeenCalledTimes(3);
+    expect(component.loadError()).toBeNull();
+  });
+
+  it('«Limpiar filtros» of «Sin resultados» clears the search and the filters', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales', name: 'Nueva venta' });
+    const { fixture, component } = setup(makeView([flow]));
+    component.criteria.set({ search: 'no existe ningun aviso asi' });
+    fixture.detectChanges();
+    const clear = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Limpiar filtros'),
+    );
+    expect(clear).withContext('Limpiar filtros button').toBeDefined();
+    clear!.click();
+    fixture.detectChanges();
+    expect(component.criteria()).toEqual({});
+  });
+
   it('the WhatsApp indicator says why it is off', () => {
     const on = makeFlow({
       key: 'order_created',

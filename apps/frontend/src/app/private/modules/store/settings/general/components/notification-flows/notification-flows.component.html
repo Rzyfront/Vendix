@@ -34,8 +34,7 @@
       title="No se pudieron cargar los avisos"
       [description]="loadError()"
       [showActionButton]="false"
-      [showRefreshButton]="true"
-      (refreshClick)="load()"
+      (retry)="load()"
     />
   } @else if (groups().length === 0) {
     @if (hasCriteria()) {
@@ -45,8 +44,7 @@
         title="Sin resultados"
         description="Ningún aviso coincide con la búsqueda o los filtros."
         [showActionButton]="false"
-        [showClearFilters]="true"
-        (clearFiltersClick)="criteria.set({})"
+        (clearFilters)="criteria.set({})"
       />
     } @else {
       <app-empty-state
