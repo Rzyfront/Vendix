@@ -477,7 +477,7 @@ export class NotificationFlowsService {
     }
     const template = await this.prisma.crm_message_templates.findFirst({
       where: { id: dto.template_id },
-      select: { components: true, variable_bindings: true },
+      select: { name: true, language: true, components: true, variable_bindings: true },
     });
     if (!template) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
 
@@ -498,7 +498,7 @@ export class NotificationFlowsService {
         flows: broken.map((other) => other.name),
       });
     }
-    const outside = await this.templateUsesOutsideFlows(dto.template_id);
+    const outside = await this.templateUsesOutsideFlows(dto.template_id, template);
     if (outside.length) {
       throw new VendixHttpException(
         ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED,
@@ -534,9 +534,14 @@ export class NotificationFlowsService {
    * template (S8.6). Its variables live on the template, so changing them
    * from a notice would change those messages too: the change is refused
    * naming them. A campaign already sent or cancelled and an archived
-   * automation send nothing more, so they do not count.
+   * automation send nothing more, so they do not count. WhatsApp campaigns
+   * saved before template assignments existed have no row and still load
+   * the template by name and language (`CrmCampaignDispatcher`): they count too.
    */
-  private async templateUsesOutsideFlows(template_id: number): Promise<string[]> {
+  private async templateUsesOutsideFlows(
+    template_id: number,
+    template: { name: string; language: string },
+  ): Promise<string[]> {
     const rows: { scope: string; scope_ref: string }[] = await this.prisma.template_assignments.findMany({
       where: {
         channel: 'whatsapp',
@@ -557,13 +562,14 @@ export class NotificationFlowsService {
     ];
     const [campaign_ids, product_ids, workflow_ids] = [ids('campaign'), ids('product'), ids('workflow_node')];
     const none = Promise.resolve([] as { name: string }[]);
-    const [campaigns, products, workflows] = await Promise.all([
+    const [campaigns, legacy, products, workflows] = await Promise.all([
       campaign_ids.length
         ? this.prisma.crm_campaigns.findMany({
             where: { id: { in: campaign_ids }, status: { notIn: ['sent', 'cancelled'] } },
             select: { name: true },
           })
         : none,
+      this.legacyCampaignsByName(template, campaign_ids),
       product_ids.length
         ? this.prisma.products.findMany({ where: { id: { in: product_ids } }, select: { name: true } })
         : none,
@@ -575,10 +581,43 @@ export class NotificationFlowsService {
         : none,
     ]);
     return [
-      ...campaigns.map((row: { name: string }) => `la campaña «${row.name}»`),
+      ...[...campaigns, ...legacy].map((row: { name: string }) => `la campaña «${row.name}»`),
       ...products.map((row: { name: string }) => `el producto «${row.name}»`),
       ...workflows.map((row: { name: string }) => `la automatización «${row.name}»`),
     ];
+  }
+
+  /**
+   * WhatsApp campaigns still to send that name this template and have no
+   * assignment row: the dispatcher sends them by name and language with the
+   * variables of the template.
+   */
+  private async legacyCampaignsByName(
+    template: { name: string; language: string },
+    assigned_ids: number[],
+  ): Promise<{ name: string }[]> {
+    const campaigns: { id: number; name: string }[] = await this.prisma.crm_campaigns.findMany({
+      where: {
+        channel: 'whatsapp',
+        template_name: template.name,
+        template_language: template.language,
+        status: { notIn: ['sent', 'cancelled'] },
+        ...(assigned_ids.length && { id: { notIn: assigned_ids } }),
+      },
+      select: { id: true, name: true },
+    });
+    if (!campaigns.length) return [];
+    // A campaign with any WhatsApp assignment row sends that row's template only.
+    const rows: { scope_ref: string }[] = await this.prisma.template_assignments.findMany({
+      where: {
+        scope: 'campaign',
+        channel: 'whatsapp',
+        scope_ref: { in: campaigns.map((campaign) => String(campaign.id)) },
+      },
+      select: { scope_ref: true },
+    });
+    const with_row = new Set(rows.map((row) => row.scope_ref));
+    return campaigns.filter((campaign) => !with_row.has(String(campaign.id)));
   }
 
   /**

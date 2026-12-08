@@ -97,6 +97,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         findFirst: jest.fn().mockResolvedValue({ subject: 'Hola', body_html: '<p>{{customer.first_name}}</p>' }),
       },
       roles: { findMany: jest.fn().mockResolvedValue([]) },
+      crm_campaigns: { findMany: jest.fn().mockResolvedValue([]) },
     };
     // The real interactive transaction hands the UNSCOPED base client: every
     // write inside it names `store_id` itself (asserted below) and the
@@ -965,7 +966,13 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       ]);
       storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...TWO_VARS });
       Object.assign(storePrisma, {
-        crm_campaigns: { findMany: jest.fn().mockResolvedValue([{ name: 'Promo junio' }]) },
+        crm_campaigns: {
+          findMany: jest
+            .fn()
+            .mockImplementation(({ where }: { where: { id?: { in: number[] } } }) =>
+              Promise.resolve(where.id && 'in' in where.id ? [{ name: 'Promo junio' }] : []),
+            ),
+        },
         products: { findMany: jest.fn().mockResolvedValue([{ name: 'Masaje' }]) },
         workflow_definitions: { findMany: jest.fn().mockResolvedValue([]) },
       });
@@ -979,7 +986,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       await expect(attempt).rejects.toMatchObject({
         message: expect.stringContaining('la campaña «Promo junio», el producto «Masaje»'),
       });
-      expect(storePrisma.template_assignments.findMany).toHaveBeenLastCalledWith({
+      expect(storePrisma.template_assignments.findMany).toHaveBeenCalledWith({
         where: {
           channel: 'whatsapp',
           template_id: 30,
@@ -996,6 +1003,45 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(storePrisma.workflow_definitions.findMany).toHaveBeenCalledWith({
         where: { id: { in: [4] }, status: { not: 'archived' } },
         select: { name: true },
+      });
+      expect(storePrisma.crm_message_templates.updateMany).not.toHaveBeenCalled();
+    });
+
+    // The dispatcher sends a campaign without assignment row by template name and language.
+    it('tampoco cambia las variables si una campaña heredada usa la plantilla por nombre (S8.6)', async () => {
+      storePrisma.template_assignments.findMany.mockImplementation(({ where }: { where: { scope?: string } }) =>
+        Promise.resolve(
+          where.scope === 'campaign'
+            ? [{ scope_ref: '9' }]
+            : [assigned(30, false)],
+        ),
+      );
+      storePrisma.crm_message_templates.findFirst.mockResolvedValue({
+        name: 'pedido_listo',
+        language: 'es',
+        ...TWO_VARS,
+      });
+      storePrisma.crm_campaigns.findMany.mockResolvedValue([
+        { id: 8, name: 'Recordatorio heredado' },
+        { id: 9, name: 'Con su asignación' },
+      ]);
+      const attempt = service.assignWhatsappVariables(WA_FLOW.key, {
+        template_id: 30,
+        variables: { 'body.1': WA_FLOW_TOKEN() },
+      });
+      await expect(attempt).rejects.toMatchObject({
+        errorCode: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED',
+        message: expect.stringContaining('la campaña «Recordatorio heredado»'),
+      });
+      await expect(attempt).rejects.toMatchObject({ message: expect.not.stringContaining('Con su asignación') });
+      expect(storePrisma.crm_campaigns.findMany).toHaveBeenCalledWith({
+        where: {
+          channel: 'whatsapp',
+          template_name: 'pedido_listo',
+          template_language: 'es',
+          status: { notIn: ['sent', 'cancelled'] },
+        },
+        select: { id: true, name: true },
       });
       expect(storePrisma.crm_message_templates.updateMany).not.toHaveBeenCalled();
     });
