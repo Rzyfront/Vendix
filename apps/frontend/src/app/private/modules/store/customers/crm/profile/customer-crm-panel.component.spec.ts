@@ -3,8 +3,9 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { StoreUserSelectComponent, ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { VendixAccountBlockComponent } from '../../../platform-crm/vendix-account-block.component';
@@ -136,6 +137,7 @@ describe('CustomerCrmPanelComponent', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: CrmService, useValue: crm },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         { provide: CrmSegmentsService, useValue: { segments: () => of([]) } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         {
@@ -306,6 +308,40 @@ describe('CustomerCrmPanelComponent', () => {
       const all = links().find((link) => link.textContent?.includes('Ver todos'))!;
       expect(all.textContent).toContain('Ver todos (12) en Correos enviados');
       expect(all.getAttribute('href')).toBe('/admin/customers/inbox/emails?customer=5');
+    });
+
+    it('r4 H8: shows the date in the store time zone, like the detail and «Correos enviados»', async () => {
+      emailsResponse = () => of({ data: [email()], total: 1 });
+      await render();
+
+      // 15:00:01 UTC is 10:00 in Bogotá.
+      expect(section()!.textContent).toContain('08/12/2026 10:00');
+    });
+
+    it('r4 H4: the late answer of the previous customer neither shows its emails nor ends the loading of the new one', async () => {
+      const first = new Subject<{ data: CrmEmailListItem[]; total: number }>();
+      const second = new Subject<{ data: CrmEmailListItem[]; total: number }>();
+      const answers = [first, second];
+      emailsResponse = () => answers.shift()!.asObservable();
+      await render();
+      crm.customerEmails.and.callFake(() => answers.shift()!.asObservable());
+
+      fixture.componentRef.setInput('customerId', 6);
+      await settle();
+      first.next({ data: [email({ subject: 'Correo de otro cliente' })], total: 1 });
+      first.complete();
+      await settle();
+
+      expect(section()!.querySelector('[role="status"]')).not.toBeNull();
+      expect(section()!.textContent).not.toContain('Correo de otro cliente');
+      expect(section()!.textContent).not.toContain('Aún no le has enviado correos.');
+
+      second.next({ data: [email({ subject: 'Correo de este cliente' })], total: 1 });
+      second.complete();
+      await settle();
+
+      expect(section()!.querySelector('[role="status"]')).toBeNull();
+      expect(section()!.textContent).toContain('Correo de este cliente');
     });
 
     it('shows the empty state without a «Ver todos» link when the customer has no emails', async () => {

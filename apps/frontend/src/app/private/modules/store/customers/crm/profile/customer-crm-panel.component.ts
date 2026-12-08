@@ -28,6 +28,8 @@ import type { SelectorOption } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import { CrmService } from '../shared/crm.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmSegment } from '../shared/crm-segments.interface';
@@ -415,7 +417,7 @@ const EMAIL_STATUS_CHIP =
                             {{ subject(email.subject) }}
                           </p>
                           <span class="shrink-0 text-xs text-text-secondary">
-                            {{ dateTime(email.sent_at ?? email.created_at) }}
+                            {{ emailDate(email) }}
                           </span>
                         </div>
                         <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-secondary">
@@ -813,6 +815,7 @@ export class CustomerCrmPanelComponent {
   private readonly segmentsApi = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
+  private readonly settings = inject(StoreSettingsFacade);
 
   readonly customerId = input.required<number>();
 
@@ -872,6 +875,8 @@ export class CustomerCrmPanelComponent {
   protected readonly emailsError = signal<string | null>(null);
   protected readonly inboxRoute = INBOX_ROUTE;
   protected readonly sentEmailsLink = computed(() => customerSentEmailsLink(this.customerId()));
+  /** Latest request wins: a load of the previous customer never touches this one (r4 H4). */
+  private emailsSeq = 0;
 
   // Segments
   protected readonly memberships = signal<CustomerCrmMemberships | null>(null);
@@ -906,11 +911,11 @@ export class CustomerCrmPanelComponent {
   protected readonly canReadPipeline = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_pipeline:read'),
   );
-  /** Sin atajo por owner: `platform:crm_link:read` es de sistema (solo Vendix Platform). */
   /** Same permission as the Bandeja API (`store:crm_inbox:read`). */
   protected readonly canReadInbox = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_inbox:read'),
   );
+  /** Sin atajo por owner: `platform:crm_link:read` es de sistema (solo Vendix Platform). */
   protected readonly canSeeVendixAccount = computed(() => canSeeVendixAccount(this.auth));
   protected readonly canManagePipeline = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_pipeline:manage'),
@@ -991,6 +996,9 @@ export class CustomerCrmPanelComponent {
   protected readonly subject = emailSubjectLabel;
   protected readonly failed = (email: CrmEmailListItem) => isFailedEmail(email.status);
   protected readonly status = (email: CrmEmailListItem) => emailStatusMeta(email.status);
+  /** Store time zone, like the detail and «Correos enviados» (r4 H8). */
+  protected readonly emailDate = (email: CrmEmailListItem) =>
+    formatStoreDateTime(email.sent_at ?? email.created_at, this.settings.timezone());
   protected readonly statusChip = (email: CrmEmailListItem) =>
     `${EMAIL_STATUS_CHIP} ${EMAIL_STATUS_TONE_CLASS[emailStatusMeta(email.status).tone]}`;
   protected readonly origin = (email: CrmEmailListItem) =>
@@ -1137,20 +1145,22 @@ export class CustomerCrmPanelComponent {
   async loadEmails(): Promise<void> {
     if (!this.canReadInbox()) return;
     const customerId = this.customerId();
+    const seq = ++this.emailsSeq;
     this.emailsLoading.set(true);
     this.emailsError.set(null);
     try {
       const page = await firstValueFrom(this.crm.customerEmails(customerId, EMAILS_SHOWN));
-      if (customerId !== this.customerId()) return;
+      if (seq !== this.emailsSeq) return;
       this.emails.set(page.data);
       this.emailsTotal.set(page.total);
     } catch (error) {
-      if (customerId !== this.customerId()) return;
+      if (seq !== this.emailsSeq) return;
       this.emails.set([]);
       this.emailsTotal.set(0);
       this.emailsError.set(parseApiError(error).userMessage);
     } finally {
-      this.emailsLoading.set(false);
+      // Only the latest request ends the loading state (r4 H4).
+      if (seq === this.emailsSeq) this.emailsLoading.set(false);
     }
   }
 
