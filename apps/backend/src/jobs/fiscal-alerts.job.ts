@@ -516,6 +516,9 @@ export class FiscalAlertsJob {
     // Internal digest for the Vendix team: one platform row per type per day,
     // listing only the facts due today by the store cadence, so the team
     // follows the same 30/15/7 and weekly cadence instead of a daily repeat.
+    // The cadence is read from the digests themselves (r5 H6): a store that
+    // switched the flow off writes no row, so its rows cannot tell whether
+    // the team already saw the fact at this stage.
     const byType = new Map<FiscalAlertType, Array<{ item: FiscalAlertItem; stores: Array<{ id: number; name: string }> }>>();
     items.forEach((item, index) => {
       if (!notified.has(item)) return;
@@ -523,13 +526,15 @@ export class FiscalAlertsJob {
       list.push({ item, stores: storesByItem[index] });
       byType.set(item.type, list);
     });
-    for (const [type, entries] of byType) {
+    for (const [type, all] of byType) {
       try {
-        const existing = await this.prisma.notifications.findFirst({
-          where: { scope: 'platform', type, created_at: { gte: day_start } },
-          select: { id: true },
+        const max_repeat = Math.max(...all.map(({ item }) => item.repeat_days));
+        const digested = await this.prisma.notifications.findMany({
+          where: { scope: 'platform', type, created_at: { gte: reminderWindowStart(day_start, max_repeat) } },
+          select: { created_at: true, data: true },
         });
-        if (existing) continue;
+        if (digested.some((row) => row.created_at && row.created_at >= day_start)) continue;
+        const entries = all.filter(({ item }) => !alreadyNotified(item, digested, day_start));
         const digest = buildPlatformDigest(type, entries);
         if (!digest) continue;
         const written = await this.platformNotifications.notifyPlatform({
@@ -537,7 +542,12 @@ export class FiscalAlertsJob {
           title: digest.title,
           body: digest.body,
           severity: type === 'onboarding_stale_fiscal' ? 'info' : 'warning',
-          data: { alert_type: type, alert_day: day_key, store_ids: digest.store_ids },
+          data: {
+            alert_type: type,
+            alert_day: day_key,
+            store_ids: digest.store_ids,
+            items: entries.map(({ item }) => ({ ref: item.ref, stage: item.stage })),
+          },
         });
         if (written > 0) result.platform_notifications++;
       } catch (err: any) {

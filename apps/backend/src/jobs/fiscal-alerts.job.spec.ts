@@ -33,7 +33,8 @@ function makeJob(overrides: {
   recentStore?: (where: any) => any[];
   /** E-mails queued without a bell row (bell off, e-mail on). */
   recentEmails?: (where: any) => any[];
-  existingPlatform?: (where: any) => boolean;
+  /** Platform digests written in the cadence look-back (r5 H6). */
+  recentPlatform?: (where: any) => any[];
 }) {
   const prisma = {
     dian_configurations: {
@@ -53,9 +54,10 @@ function makeJob(overrides: {
       findMany: jest.fn(async ({ where }: any) => overrides.recentEmails?.(where) ?? []),
     },
     notifications: {
-      findMany: jest.fn(async ({ where }: any) => overrides.recentStore?.(where) ?? []),
-      findFirst: jest.fn(async ({ where }: any) =>
-        overrides.existingPlatform?.(where) ? { id: 1 } : null,
+      findMany: jest.fn(async ({ where }: any) =>
+        where.scope === 'platform'
+          ? (overrides.recentPlatform?.(where) ?? [])
+          : (overrides.recentStore?.(where) ?? []),
       ),
     },
   };
@@ -290,6 +292,40 @@ describe('FiscalAlertsJob.runOnce', () => {
       store_skipped_duplicates: 0,
       platform_notifications: 1,
     });
+  });
+
+  // r5 H6: with the flow off nothing is written for the store, so the digest
+  // keeps its own cadence instead of repeating the fact every day.
+  it('a fact the digest already listed at this stage is not repeated the next day while the flow is off', async () => {
+    const { job, notifications, platform } = makeJob({
+      // 10 days left: stage tier_15, repeated every 8 days.
+      certConfigs: [cert({ certificate_expiry: new Date(NOW.getTime() + 10 * DAY) })],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+      recentPlatform: () => [
+        {
+          created_at: new Date(NOW.getTime() - DAY),
+          data: { items: [{ ref: 'dian_configuration:1', stage: 'tier_15' }] },
+        },
+      ],
+    });
+    notifications.createAndBroadcast.mockResolvedValue(null as never);
+
+    await job.runOnce(NOW);
+
+    expect(platform.notifyPlatform).not.toHaveBeenCalled();
+  });
+
+  it('the digest records which facts and stages it listed', async () => {
+    const { job, platform } = makeJob({
+      certConfigs: [cert()],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+    });
+    await job.runOnce(NOW);
+    expect(platform.notifyPlatform).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ items: [{ ref: 'dian_configuration:1', stage: 'tier_7' }] }),
+      }),
+    );
   });
 
   // QUI-1196 r2 H14: the team digest follows the facts, not the store bell.
