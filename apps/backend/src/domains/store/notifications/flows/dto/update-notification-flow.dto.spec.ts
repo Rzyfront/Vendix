@@ -1,0 +1,120 @@
+import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import {
+  BulkUpdateNotificationFlowsDto,
+  QueryNotificationFlowsDto,
+  TestNotificationFlowDto,
+  UpdateNotificationFlowDto,
+} from './update-notification-flow.dto';
+
+async function properties<T extends object>(cls: new () => T, body: Record<string, unknown>) {
+  const errors = await validate(plainToInstance(cls, body), {
+    whitelist: true,
+    forbidNonWhitelisted: true,
+  });
+  return errors.map((error) => error.property);
+}
+
+describe('Notification flow DTOs (QUI-1196)', () => {
+  describe('UpdateNotificationFlowDto', () => {
+    it('accepts a full valid change', async () => {
+      expect(
+        await properties(UpdateNotificationFlowDto, {
+          enabled: true,
+          in_app: false,
+          sound: '0b6a4d1e-5c0f-4a8e-9d55-1f2a3b4c5d6e',
+          email_enabled: true,
+          email_template_id: 12,
+          whatsapp_enabled: false,
+          whatsapp_template_id: 30,
+          recipients: { role_ids: [2], user_ids: [50] },
+          params: { ap_due_soon_days: 5 },
+        }),
+      ).toEqual([]);
+    });
+
+    it.each(['default', 'none'])('accepts the sound %s', async (sound) => {
+      expect(await properties(UpdateNotificationFlowDto, { sound })).toEqual([]);
+    });
+
+    it('accepts null templates and null recipients (back to default)', async () => {
+      expect(
+        await properties(UpdateNotificationFlowDto, {
+          email_template_id: null,
+          whatsapp_template_id: null,
+          recipients: null,
+        }),
+      ).toEqual([]);
+    });
+
+    it('rejects wrong types, sounds and ids', async () => {
+      expect(
+        await properties(UpdateNotificationFlowDto, {
+          enabled: 'si',
+          sound: 'ding.mp3',
+          email_template_id: 0,
+          whatsapp_template_id: 'x',
+          params: 'cinco',
+        }),
+      ).toEqual(['enabled', 'sound', 'email_template_id', 'whatsapp_template_id', 'params']);
+    });
+
+    it('rejects recipients that are not positive integer ids', async () => {
+      const errors = await validate(
+        plainToInstance(UpdateNotificationFlowDto, { recipients: { role_ids: [0], user_ids: ['a'] } }),
+      );
+      expect(errors.map((e) => e.property)).toEqual(['recipients']);
+      expect(errors[0].children?.map((c) => c.property)).toEqual(['role_ids', 'user_ids']);
+    });
+
+    it('rejects fields it does not know (a store cannot be named)', async () => {
+      expect(await properties(UpdateNotificationFlowDto, { store_id: 9, needs_attention: false })).toEqual([
+        'store_id',
+        'needs_attention',
+      ]);
+    });
+  });
+
+  describe('QueryNotificationFlowsDto', () => {
+    it('requires an audience of the catalog', async () => {
+      expect(await properties(QueryNotificationFlowsDto, { audience: 'admin' })).toEqual([]);
+      expect(await properties(QueryNotificationFlowsDto, { audience: 'todos' })).toEqual(['audience']);
+      expect(await properties(QueryNotificationFlowsDto, {})).toEqual(['audience']);
+    });
+  });
+
+  describe('BulkUpdateNotificationFlowsDto', () => {
+    it('accepts a module of the catalog and the group fields', async () => {
+      expect(
+        await properties(BulkUpdateNotificationFlowsDto, {
+          audience: 'admin',
+          module: 'sales',
+          patch: { enabled: false, in_app: true, sound: 'none', email_enabled: true },
+        }),
+      ).toEqual([]);
+    });
+
+    it('rejects an unknown module and fields a group action cannot change', async () => {
+      expect(
+        await properties(BulkUpdateNotificationFlowsDto, { audience: 'admin', module: 'otro', patch: {} }),
+      ).toEqual(['module']);
+      expect(
+        await properties(BulkUpdateNotificationFlowsDto, {
+          audience: 'admin',
+          module: 'sales',
+          patch: { whatsapp_enabled: true },
+        }),
+      ).toEqual(['patch']);
+    });
+  });
+
+  describe('TestNotificationFlowDto', () => {
+    it('only email or WhatsApp, with an optional template', async () => {
+      expect(await properties(TestNotificationFlowDto, { channel: 'email' })).toEqual([]);
+      expect(await properties(TestNotificationFlowDto, { channel: 'whatsapp', template_id: 30 })).toEqual([]);
+      expect(await properties(TestNotificationFlowDto, { channel: 'email', template_id: null })).toEqual([]);
+      expect(await properties(TestNotificationFlowDto, { channel: 'sms' })).toEqual(['channel']);
+    });
+  });
+});

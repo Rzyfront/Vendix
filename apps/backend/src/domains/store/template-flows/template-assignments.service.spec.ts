@@ -119,6 +119,21 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
     ).rejects.toBeDefined();
   });
 
+  it('QUI-1196 · accepts `notification_flow` only for flows that keep their template there', async () => {
+    await service.upsert({ scope: 'notification_flow', scope_ref: 'new_order', channel: 'email', template_id: 9 });
+    await service.upsert({ scope: 'notification_flow', scope_ref: 'account_welcome', channel: 'email', template_id: 9 });
+    expect(storePrisma.template_assignments.create).toHaveBeenCalledTimes(2);
+
+    // Unknown flow, a customer flow whose template lives under `order_event`,
+    // and a staff notice whose emitter writes its own email.
+    for (const scope_ref of ['no_existe', 'order_created', 'reminder_due']) {
+      await expect(
+        service.upsert({ scope: 'notification_flow', scope_ref, channel: 'email', template_id: 9 }),
+      ).rejects.toMatchObject({ errorCode: 'TEMPLATE_ASSIGNMENT_INVALID' });
+    }
+    expect(storePrisma.template_assignments.create).toHaveBeenCalledTimes(2);
+  });
+
   describe('resolve', () => {
     it('returns null when there is no enabled assignment (flow behaves as today)', async () => {
       await expect(service.resolve(2, 'product', 15, 'email')).resolves.toBeNull();

@@ -158,6 +158,26 @@ describe('NotificationEmailService.send', () => {
     }
   });
 
+  it('prueba con una plantilla elegida y sin guardar: la usa sin buscar la asignación (S6.6)', async () => {
+    const { service, sendEmail, resolve } = build({ assignment: null });
+    await service.send(delivery({ template_id: TEMPLATE_ID }));
+    expect(resolve).not.toHaveBeenCalled();
+    expect(sendEmail.mock.calls[0][1]).toBe('Nueva orden en Tienda Demo');
+  });
+
+  it('prueba del correo por defecto (`template_id: null`) aunque el flujo tenga plantilla', async () => {
+    const { service, sendEmail, resolve } = build();
+    await service.send(delivery({ template_id: null }));
+    expect(resolve).not.toHaveBeenCalled();
+    expect(sendEmail.mock.calls[0][2]).toContain('Hola Ana,');
+  });
+
+  it('una plantilla elegida de otra tienda nunca se usa', async () => {
+    const { service, sendEmail } = build({ template: { store_id: OTHER_STORE_ID } });
+    await service.send(delivery({ template_id: TEMPLATE_ID }));
+    expect(sendEmail.mock.calls[0][2]).toContain('Hola Ana,');
+  });
+
   it('error del proveedor con la plantilla: lo devuelve para reintentar, sin un segundo correo', async () => {
     const { service, sendEmail } = build({ sendResult: { success: false, error: 'SES throttled' } });
     const result = await service.send(delivery());

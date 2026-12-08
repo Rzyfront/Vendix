@@ -1283,6 +1283,19 @@ export function customerFlowTemplateScope(
   return flow.template_binding ?? { scope: 'notification_flow', scope_ref: flow.key };
 }
 
+/**
+ * Where the store template of any flow lives: staff notices sent by the hub
+ * under `notification_flow:<key>` (D30), customer flows as
+ * {@link customerFlowTemplateScope}. `null` when the flow takes no template.
+ */
+export function notificationFlowTemplateScope(
+  flow: NotificationFlowDefinition,
+): NotificationFlowTemplateBinding | null {
+  if (!flow.templates) return null;
+  if (flow.audience === 'admin') return { scope: 'notification_flow', scope_ref: flow.key };
+  return customerFlowTemplateScope(flow);
+}
+
 const CUSTOMER_FLOWS_BY_TEMPLATE_SCOPE = new Map<string, NotificationFlowDefinition>();
 for (const flow of NOTIFICATION_FLOWS) {
   const binding = customerFlowTemplateScope(flow);

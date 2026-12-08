@@ -1,0 +1,149 @@
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsObject,
+  IsOptional,
+  Matches,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { NOTIFICATION_FLOW_MODULES } from '../notification-flow-catalog';
+import type {
+  NotificationFlowAudience,
+  NotificationFlowModule,
+} from '../notification-flow.types';
+
+export const NOTIFICATION_FLOW_AUDIENCES: readonly NotificationFlowAudience[] = ['admin', 'customer'];
+const MODULE_KEYS = NOTIFICATION_FLOW_MODULES.map((module) => module.key);
+
+/** `default` (store sound), `none` (silent) or the id of a catalog sound. */
+export const NOTIFICATION_FLOW_SOUND_PATTERN =
+  /^(default|none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/** Most roles and people a store can pick for one flow. */
+export const NOTIFICATION_FLOW_MAX_RECIPIENT_ROLES = 50;
+export const NOTIFICATION_FLOW_MAX_RECIPIENT_USERS = 200;
+
+export class QueryNotificationFlowsDto {
+  @IsIn([...NOTIFICATION_FLOW_AUDIENCES])
+  audience!: NotificationFlowAudience;
+}
+
+/** Who receives a flow that today goes to the whole staff. Both empty = today's recipients. */
+export class NotificationFlowRecipientsDto {
+  @IsArray()
+  @ArrayMaxSize(NOTIFICATION_FLOW_MAX_RECIPIENT_ROLES)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  role_ids!: number[];
+
+  @IsArray()
+  @ArrayMaxSize(NOTIFICATION_FLOW_MAX_RECIPIENT_USERS)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  user_ids!: number[];
+}
+
+/**
+ * Change of one flow (S7.1). Every field is optional and only what comes is
+ * changed. Rules that depend on the flow (lock, channels, params range,
+ * templates and WhatsApp requirements, recipients of the store) are checked by
+ * `NotificationFlowsService`.
+ */
+export class UpdateNotificationFlowDto {
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  in_app?: boolean;
+
+  @IsOptional()
+  @Matches(NOTIFICATION_FLOW_SOUND_PATTERN)
+  sound?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  email_enabled?: boolean;
+
+  /** Library template of the store; `null` = the default email. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  email_template_id?: number | null;
+
+  @IsOptional()
+  @IsBoolean()
+  whatsapp_enabled?: boolean;
+
+  /** WhatsApp template of the store; `null` removes it (and WhatsApp goes off). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  whatsapp_template_id?: number | null;
+
+  /** `null` = back to today's recipients (everyone who receives it today). */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => NotificationFlowRecipientsDto)
+  recipients?: NotificationFlowRecipientsDto | null;
+
+  /** `{ <param key>: <integer> }`, checked against the flow catalog. */
+  @IsOptional()
+  @IsObject()
+  params?: Record<string, number>;
+}
+
+/** What a group action may change (S1.12). */
+export class BulkNotificationFlowPatchDto {
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  in_app?: boolean;
+
+  @IsOptional()
+  @Matches(NOTIFICATION_FLOW_SOUND_PATTERN)
+  sound?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  email_enabled?: boolean;
+}
+
+export class BulkUpdateNotificationFlowsDto {
+  @IsIn([...NOTIFICATION_FLOW_AUDIENCES])
+  audience!: NotificationFlowAudience;
+
+  @IsIn(MODULE_KEYS)
+  module!: NotificationFlowModule;
+
+  @ValidateNested()
+  @Type(() => BulkNotificationFlowPatchDto)
+  patch!: BulkNotificationFlowPatchDto;
+}
+
+export const NOTIFICATION_FLOW_TEST_CHANNELS = ['email', 'whatsapp'] as const;
+export type NotificationFlowTestChannel = (typeof NOTIFICATION_FLOW_TEST_CHANNELS)[number];
+
+/**
+ * "Enviar prueba" (S6.6). `template_id` tests a choice not saved yet:
+ * a template of the store, or `null` for the default email of a staff notice.
+ * Absent = what the flow has saved.
+ */
+export class TestNotificationFlowDto {
+  @IsIn([...NOTIFICATION_FLOW_TEST_CHANNELS])
+  channel!: NotificationFlowTestChannel;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  template_id?: number | null;
+}

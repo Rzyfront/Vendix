@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: rzyfront
-  version: "1.1"
+  version: "1.2"
   scope: [root]
   auto_invoke:
     - "Adding or modifying notification types"
@@ -33,6 +33,13 @@ Use this skill for full-stack store notifications: persisted notification rows, 
 `NotificationsService.sendToUser(store_id, user_id, ...)` is the targeted variant: stores `data.target_user_id`, pushes only to that user's SSE subject and push subscriptions. List/unread return store-wide rows plus rows targeted at the caller.
 
 Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver to the subjects of the current process at once AND publish on `SseBusService` (`apps/backend/src/common/sse-bus/`, Redis pub/sub channel `vendix:sse:bus`), so events emitted by the worker (jobs, crons, BullMQ processors) or by the other API during blue/green reach the tabs connected to any API. Each message carries the publisher instance id and the echo is dropped (exactly once, also in `all`). Only `api`/`all` subscribe; Redis down never breaks local delivery nor throws to the emitter. `ProductionSseService` uses the same bus. A new SSE hub with emitters in the worker must `register` a channel and `publish` the same way.
+
+## Per-Store Notification Flows (QUI-1196)
+
+- Catalog: `flows/notification-flow-catalog.ts` is the single list of every notice (staff `admin` and `customer`), with module, channels, lock, params, template scope and defaults. `notification-flow-catalog.spec.ts` fails if an enum type is emitted without a flow.
+- Gate: `NotificationFlowPolicyService.resolveEmission/resolveFlow` decides every emission (hub, dispatcher, direct inserts, staff emails). Without a `store_notification_flows` row the defaults reproduce the pre-QUI-1196 behavior; a locked flow is never switched off.
+- Customer messages go out only through `CustomerFlowSenderService.send` (gate, store template or default email, WhatsApp with its requirements).
+- Settings API `store/notification-flows` (`flows/notification-flows.controller.ts`): `GET ?audience=admin|customer` (`store:settings:read`), `PATCH /:flow_key`, `POST /bulk`, `POST /:flow_key/test` (`store:settings:update`). Values bound to an existing setting (`enabled_binding`, `params[].binding`) are written to that setting, not to the row. Every change drops the gate cache (`policy.invalidate`).
 
 ## Delivery Channels
 
@@ -88,11 +95,12 @@ Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver t
 ## Adding A Notification Type
 
 1. Add the type to `notification_type_enum` through a safe Prisma migration.
-2. Add or update event listener handling in `notifications-events.listener.ts`.
-3. Ensure `createAndBroadcast(...)` receives a valid enum value.
-4. Add default subscription/preferences if users should control the type.
-5. Update frontend icon/label/rendering where needed.
-6. Consider Web Push behavior; `in_app` preferences affect push delivery.
+2. Add its flow to `flows/notification-flow-catalog.ts` (defaults = what the store receives); the catalog spec fails otherwise.
+3. Add or update event listener handling in `notifications-events.listener.ts`.
+4. Ensure `createAndBroadcast(...)` receives a valid enum value.
+5. Add default subscription/preferences if users should control the type.
+6. Update frontend icon/label/rendering where needed.
+7. Consider Web Push behavior; `in_app` preferences affect push delivery.
 
 ## Known Current Mismatches To Watch
 

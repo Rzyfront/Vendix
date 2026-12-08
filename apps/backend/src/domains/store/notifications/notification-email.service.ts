@@ -27,6 +27,12 @@ export interface NotificationEmailDelivery {
   flow_key?: string | null;
   /** Cuándo se generó el aviso (`notification.date` de la plantilla); default: ahora. */
   created_at?: Date;
+  /**
+   * Solo la prueba de un flujo (QUI-1196, S6.6), con una elección aún sin
+   * guardar: esta plantilla de la biblioteca (número) o el correo por defecto
+   * (`null`). Ausente: la plantilla asignada al flujo, si hay.
+   */
+  template_id?: number | null;
 }
 
 /**
@@ -125,19 +131,23 @@ export class NotificationEmailService {
     actionUrl: string | null,
     timezone: string,
   ): Promise<EmailResult | null> {
-    if (!delivery.flow_key) return null;
-    const assignment = await this.template_assignments.resolve(
-      delivery.store_id,
-      NOTIFICATION_FLOW_TEMPLATE_SCOPE,
-      delivery.flow_key,
-      'email',
-    );
-    if (!assignment) return null;
+    if (!delivery.flow_key || delivery.template_id === null) return null;
+    const template_id =
+      delivery.template_id ??
+      (
+        await this.template_assignments.resolve(
+          delivery.store_id,
+          NOTIFICATION_FLOW_TEMPLATE_SCOPE,
+          delivery.flow_key,
+          'email',
+        )
+      )?.template_id;
+    if (!template_id) return null;
 
     const rendered = await this.template_sender.render({
       storeId: delivery.store_id,
       channel: 'email',
-      templateId: assignment.template_id,
+      templateId: template_id,
       recipient: { email: delivery.to, name: delivery.first_name },
       source: `${NOTIFICATION_FLOW_TEMPLATE_SCOPE}:${delivery.flow_key}`,
       context: {
@@ -153,7 +163,7 @@ export class NotificationEmailService {
     });
     if (!rendered.ok) {
       this.logger.warn(
-        `Template ${assignment.template_id} of flow ${delivery.flow_key} (store ${delivery.store_id}) not usable: ${rendered.reason}; default e-mail sent`,
+        `Template ${template_id} of flow ${delivery.flow_key} (store ${delivery.store_id}) not usable: ${rendered.reason}; default e-mail sent`,
       );
       return null;
     }

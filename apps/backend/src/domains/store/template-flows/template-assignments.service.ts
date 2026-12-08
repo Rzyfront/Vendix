@@ -13,6 +13,10 @@ import {
 } from './template-flows.types';
 import { waTemplateSendBlocker } from '../customers/crm/templates/whatsapp-templates';
 import { waTemplateStoredFiles } from './carousel-media';
+import {
+  getNotificationFlow,
+  notificationFlowTemplateScope,
+} from '../notifications/flows/notification-flow-catalog';
 
 /** `scope_ref` of a workflow node: `<definition_id>:<node_key>`. */
 export const WORKFLOW_NODE_REF = /^\d{1,10}:[A-Za-z0-9_-]{1,60}$/;
@@ -29,6 +33,12 @@ export function isValidScopeRef(scope: TemplateAssignmentScope, scopeRef: string
       return (AUTOMATIC_EMAIL_KEYS as readonly string[]).includes(scopeRef);
     case 'workflow_node':
       return WORKFLOW_NODE_REF.test(scopeRef);
+    case 'notification_flow': {
+      // QUI-1196: only flows that keep their template here (not the ones
+      // still under `order_event` / `automatic_email`).
+      const flow = getNotificationFlow(scopeRef);
+      return !!flow && notificationFlowTemplateScope(flow)?.scope === 'notification_flow';
+    }
     default:
       return false;
   }

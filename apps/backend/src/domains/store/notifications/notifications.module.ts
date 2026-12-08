@@ -25,6 +25,8 @@ import { AppointmentQueueModule } from '../reservations/appointment-queue/appoin
 import { SseBusModule } from '../../../common/sse-bus/sse-bus.module';
 import { NotificationFlowsModule } from './flows/notification-flows.module';
 import { NotificationFlowAttentionListener } from './flows/notification-flow-attention.listener';
+import { NotificationFlowsController } from './flows/notification-flows.controller';
+import { NotificationFlowsService } from './flows/notification-flows.service';
 import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 // La entrega PRIMARIA de facturas (`@OnEvent('invoice.pdf.generated')` en
 // `notifications-events.listener.ts`) delega en `InvoiceDeliveryService` para
@@ -53,7 +55,12 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     TemplateFlowsModule,
     forwardRef(() => AppointmentQueueModule),
   ],
-  controllers: [NotificationsController, NotificationSoundsCatalogController],
+  controllers: [
+    NotificationsController,
+    NotificationSoundsCatalogController,
+    // QUI-1196: Configuración → Notificaciones por flujo (S7.1).
+    NotificationFlowsController,
+  ],
   providers: [
     NotificationsService,
     NotificationsSseService,
@@ -75,6 +82,7 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     ScheduledRemindersJob,
     // QUI-1196: «Requiere atención» cuando el WhatsApp de un flujo deja de servir.
     NotificationFlowAttentionListener,
+    NotificationFlowsService,
   ],
   exports: [
     NotificationsService,

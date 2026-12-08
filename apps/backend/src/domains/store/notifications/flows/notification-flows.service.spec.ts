@@ -1,0 +1,648 @@
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '../../../../common/errors';
+import {
+  NOTIFICATION_FLOWS,
+  NOTIFICATION_FLOW_MODULES,
+  getNotificationFlow,
+  notificationFlowTemplateScope,
+} from './notification-flow-catalog';
+import type { NotificationFlowDefinition } from './notification-flow.types';
+import { NotificationFlowsService } from './notification-flows.service';
+
+const STORE = 7;
+const OTHER_STORE = 8;
+const ORG = 3;
+const USER = 41;
+const SOUND = '0b6a4d1e-5c0f-4a8e-9d55-1f2a3b4c5d6e';
+
+function flow(predicate: (f: NotificationFlowDefinition) => boolean): NotificationFlowDefinition {
+  const found = NOTIFICATION_FLOWS.find(predicate);
+  if (!found) throw new Error('catalog fixture not found');
+  return found;
+}
+
+const NEW_ORDER = getNotificationFlow('new_order')!;
+const LOW_STOCK = flow((f) => f.enabled_binding?.path === 'notifications.low_stock_alerts');
+const CRITICAL = flow((f) => f.lock?.kind === 'critical' && f.channels.in_app);
+const MANDATORY_CUSTOMER = flow(
+  (f) => f.audience === 'customer' && f.lock !== null && f.channels.email && f.required_variables.length > 0,
+);
+const WA_FLOW = flow(
+  (f) => f.audience === 'customer' && f.channels.whatsapp && f.template_binding?.scope === 'order_event',
+);
+const AP_PARAM_FLOW = flow((f) => f.params.some((p) => p.binding === 'notifications.ap_due_soon_days'));
+const STAFF_EMITTER_EMAIL = flow((f) => f.audience === 'admin' && f.email_sender === 'emitter');
+
+/** Approved template with one body variable bound to `customer.first_name`. */
+const APPROVED_WA = {
+  status: 'APPROVED',
+  components: [{ type: 'BODY', text: 'Hola {{1}}', example: { body_text: [['María']] } }],
+  variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
+  header_media: null,
+};
+
+function reject(code: string) {
+  return expect.objectContaining({ errorCode: code });
+}
+
+describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
+  let rows: Record<string, unknown>[];
+  let storePrisma: Record<string, Record<string, jest.Mock>>;
+  let globalPrisma: Record<string, Record<string, jest.Mock>>;
+  let policy: { invalidate: jest.Mock };
+  let assignments: { upsert: jest.Mock };
+  let dispatch: { dispatch: jest.Mock };
+  let recipients: { classify: jest.Mock };
+  let email: { isStoreEmailEnabled: jest.Mock; send: jest.Mock };
+  let redis: { set: jest.Mock };
+  let service: NotificationFlowsService;
+
+  beforeEach(() => {
+    rows = [];
+    storePrisma = {
+      store_notification_flows: {
+        findMany: jest.fn().mockImplementation(() => Promise.resolve(rows)),
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({}),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({ settings: { notifications: { sound_id: SOUND } } }),
+        findUnique: jest.fn().mockResolvedValue({
+          settings: { notifications: { sound_id: SOUND, email_enabled: true } },
+        }),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      template_assignments: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      social_channels: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
+      crm_message_templates: { findFirst: jest.fn().mockResolvedValue({ id: 30, ...APPROVED_WA }) },
+      email_templates: {
+        findFirst: jest.fn().mockResolvedValue({ subject: 'Hola', body_html: '<p>{{customer.first_name}}</p>' }),
+      },
+      roles: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    globalPrisma = {
+      notification_sounds: { findFirst: jest.fn().mockResolvedValue({ id: SOUND }) },
+      users: {
+        findUnique: jest.fn().mockResolvedValue({
+          email: 'ana@tienda.com',
+          phone: '+57 300 123 4567',
+          first_name: 'Ana',
+        }),
+      },
+    };
+    policy = { invalidate: jest.fn().mockResolvedValue(undefined) };
+    assignments = { upsert: jest.fn().mockResolvedValue({}) };
+    dispatch = { dispatch: jest.fn().mockResolvedValue({ sent: true, channel: 'email' }) };
+    recipients = { classify: jest.fn().mockResolvedValue(new Map()) };
+    email = {
+      isStoreEmailEnabled: jest.fn().mockResolvedValue(true),
+      send: jest.fn().mockResolvedValue({ success: true }),
+    };
+    redis = { set: jest.fn().mockResolvedValue('OK') };
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: STORE, organization_id: ORG, user_id: USER } as never);
+    service = new NotificationFlowsService(
+      storePrisma as never,
+      globalPrisma as never,
+      policy as never,
+      assignments as never,
+      dispatch as never,
+      recipients as never,
+      email as never,
+      redis as never,
+    );
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('GET (lectura por audiencia)', () => {
+    it('lists only the flows of the audience asked, with the groups that have them', async () => {
+      const admin = await service.list('admin');
+      const customer = await service.list('customer');
+
+      expect(admin.flows.map((f) => f.key)).toEqual(
+        NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin').map((f) => f.key),
+      );
+      expect(customer.flows.every((f) => f.audience === 'customer')).toBe(true);
+      expect(customer.flows).toHaveLength(NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer').length);
+      const groups = new Set(admin.flows.map((f) => f.module));
+      expect(admin.modules.map((m) => m.key)).toEqual(
+        NOTIFICATION_FLOW_MODULES.filter((m) => groups.has(m.key)).map((m) => m.key),
+      );
+    });
+
+    it('without configuration shows what every store receives today (S1.15)', async () => {
+      const view = await service.list('admin');
+      for (const item of view.flows) {
+        const def = getNotificationFlow(item.key)!;
+        expect(item.enabled).toBe(true);
+        expect(item.sound).toBe('default');
+        expect(item.email_enabled).toBe(def.defaults.email && def.channels.email);
+        expect(item.recipients).toBeNull();
+        expect(item.needs_attention).toBe(false);
+      }
+      expect(view.default_sound_id).toBe(SOUND);
+      expect(view.whatsapp_connected).toBe(true);
+    });
+
+    it('reads a bound flow and its params from the existing settings (D3)', async () => {
+      storePrisma.store_settings.findFirst.mockResolvedValue({
+        settings: { notifications: { low_stock_alerts: false, ap_due_soon_days: 9 } },
+      });
+      const view = await service.list('admin');
+      expect(view.flows.find((f) => f.key === LOW_STOCK.key)?.enabled).toBe(false);
+      const param = view.flows
+        .find((f) => f.key === AP_PARAM_FLOW.key)
+        ?.params.find((p) => p.key === 'ap_due_soon_days');
+      expect(param).toEqual(expect.objectContaining({ value: 9 }));
+      expect(param).not.toHaveProperty('binding');
+    });
+
+    it('shows WhatsApp of a customer flow on only with its template on and no attention', async () => {
+      const scope = notificationFlowTemplateScope(WA_FLOW)!;
+      storePrisma.template_assignments.findMany.mockResolvedValue([
+        { ...scope, channel: 'whatsapp', template_id: 30, enabled: true },
+      ]);
+      let view = await service.list('customer');
+      expect(view.flows.find((f) => f.key === WA_FLOW.key)).toEqual(
+        expect.objectContaining({ whatsapp_enabled: true, whatsapp_template: { template_id: 30, enabled: true } }),
+      );
+
+      rows = [{ flow_key: WA_FLOW.key, needs_attention: true, attention_reason: 'template_not_approved' }];
+      view = await service.list('customer');
+      expect(view.flows.find((f) => f.key === WA_FLOW.key)).toEqual(
+        expect.objectContaining({ whatsapp_enabled: false, needs_attention: true, attention_reason: 'template_not_approved' }),
+      );
+    });
+
+    it('tells the screen when the store has no WhatsApp connected (S1.7)', async () => {
+      storePrisma.social_channels.findFirst.mockResolvedValue(null);
+      expect((await service.list('customer')).whatsapp_connected).toBe(false);
+    });
+
+    it('reads everything through the store-scoped client of the request (S1.16)', async () => {
+      await service.list('admin');
+      expect(storePrisma.store_notification_flows.findMany).toHaveBeenCalledTimes(1);
+      expect(storePrisma.social_channels.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ store_id: STORE }) }),
+      );
+    });
+  });
+
+  describe('PATCH (edición de un flujo)', () => {
+    it('switches a flow off in its own row and drops the gate cache', async () => {
+      await service.update(NEW_ORDER.key, { enabled: false });
+      expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
+        data: { enabled: false, updated_by_user_id: USER, store_id: STORE, flow_key: NEW_ORDER.key },
+      });
+      expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+    });
+
+    it('updates the existing row instead of creating another', async () => {
+      storePrisma.store_notification_flows.findFirst.mockResolvedValue({ id: 5 });
+      await service.update(NEW_ORDER.key, { in_app: false, email_enabled: true });
+      expect(storePrisma.store_notification_flows.update).toHaveBeenCalledWith({
+        where: { id: 5 },
+        data: { in_app: false, email_enabled: true, updated_by_user_id: USER },
+      });
+      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects switching off a locked flow or its bell (S1.13)', async () => {
+      await expect(service.update(CRITICAL.key, { enabled: false })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_LOCKED'),
+      );
+      await expect(service.update(CRITICAL.key, { in_app: false })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_LOCKED'),
+      );
+      await expect(service.update(MANDATORY_CUSTOMER.key, { email_enabled: false })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_LOCKED'),
+      );
+      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+      expect(storePrisma.store_notification_flows.update).not.toHaveBeenCalled();
+    });
+
+    it('lets a critical flow keep its sound and email choices (ticket §2.7)', async () => {
+      await service.update(CRITICAL.key, { sound: 'none', email_enabled: true });
+      expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ sound: 'none', email_enabled: true }),
+      });
+    });
+
+    it('writes a bound flow to its setting, keeping the rest of the JSON (D3)', async () => {
+      await service.update(LOW_STOCK.key, { enabled: false });
+      expect(storePrisma.store_settings.upsert).toHaveBeenCalledWith({
+        where: { store_id: STORE },
+        update: {
+          settings: { notifications: { sound_id: SOUND, email_enabled: true, low_stock_alerts: false } },
+          updated_at: expect.any(Date),
+        },
+        create: expect.anything(),
+      });
+      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+    });
+
+    it('validates params against the catalog range and writes them to their setting', async () => {
+      await expect(
+        service.update(AP_PARAM_FLOW.key, { params: { ap_due_soon_days: 999 } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_PARAM_INVALID'));
+      await expect(service.update(AP_PARAM_FLOW.key, { params: { otra_cosa: 1 } })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_PARAM_INVALID'),
+      );
+      expect(storePrisma.store_settings.upsert).not.toHaveBeenCalled();
+
+      await service.update(AP_PARAM_FLOW.key, { params: { ap_due_soon_days: 5 } });
+      expect(storePrisma.store_settings.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            settings: expect.objectContaining({
+              notifications: expect.objectContaining({ ap_due_soon_days: 5 }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('stores `default` sound as no override and rejects a sound outside the catalog', async () => {
+      await service.update(NEW_ORDER.key, { sound: 'default' });
+      expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ sound: null }),
+      });
+      globalPrisma.notification_sounds.findFirst.mockResolvedValue(null);
+      await expect(service.update(NEW_ORDER.key, { sound: SOUND })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_SOUND_INVALID'),
+      );
+    });
+
+    it('rejects a channel the flow does not offer', async () => {
+      const customerWithoutWa = flow((f) => f.audience === 'customer' && !f.channels.whatsapp);
+      await expect(service.update(customerWithoutWa.key, { whatsapp_enabled: true })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'),
+      );
+      await expect(service.update(WA_FLOW.key, { sound: 'none' })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'),
+      );
+      const targeted = flow((f) => f.audience === 'admin' && f.delivery === 'targeted');
+      await expect(
+        service.update(targeted.key, { recipients: { role_ids: [2], user_ids: [] } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'));
+    });
+
+    it('404 for a flow outside the catalog', async () => {
+      await expect(service.update('no_existe', { enabled: false })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_NOT_FOUND'),
+      );
+    });
+
+    describe('recipients (only roles and people of this store)', () => {
+      it('saves roles visible to the store and active staff', async () => {
+        storePrisma.roles.findMany.mockResolvedValue([{ id: 2 }, { id: 4 }]);
+        recipients.classify.mockResolvedValue(new Map([[50, { user_id: 50, kind: 'staff' }]]));
+        await service.update(NEW_ORDER.key, { recipients: { role_ids: [2, 4, 2], user_ids: [50] } });
+
+        const where = storePrisma.roles.findMany.mock.calls[0][0].where;
+        expect(where).toEqual(
+          expect.objectContaining({ id: { in: [2, 4] }, name: { not: 'customer' } }),
+        );
+        expect(JSON.stringify(where.OR)).toContain(`"store_id":${STORE}`);
+        expect(recipients.classify).toHaveBeenCalledWith(STORE, [50]);
+        expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ recipients: { role_ids: [2, 4], user_ids: [50] } }),
+        });
+      });
+
+      it('rejects a role of another store or organization', async () => {
+        storePrisma.roles.findMany.mockResolvedValue([{ id: 2 }]);
+        await expect(
+          service.update(NEW_ORDER.key, { recipients: { role_ids: [2, 99], user_ids: [] } }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_RECIPIENTS_INVALID'));
+      });
+
+      it('rejects a person who is not active staff of this store', async () => {
+        recipients.classify.mockResolvedValue(new Map([[60, { user_id: 60, kind: 'customer' }]]));
+        await expect(
+          service.update(NEW_ORDER.key, { recipients: { role_ids: [], user_ids: [60, 61] } }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_RECIPIENTS_INVALID'));
+        expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+      });
+
+      it('null (or both empty) goes back to today\'s recipients', async () => {
+        await service.update(NEW_ORDER.key, { recipients: null });
+        expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ recipients: Prisma.DbNull }),
+        });
+      });
+    });
+
+    describe('email template', () => {
+      it('assigns a library template of the store to a staff flow the hub sends', async () => {
+        await service.update(NEW_ORDER.key, { email_template_id: 12 });
+        expect(storePrisma.email_templates.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 12, kind: 'library' } }),
+        );
+        expect(assignments.upsert).toHaveBeenCalledWith({
+          scope: 'notification_flow',
+          scope_ref: NEW_ORDER.key,
+          channel: 'email',
+          template_id: 12,
+          enabled: true,
+        });
+      });
+
+      it('null goes back to the default email', async () => {
+        await service.update(NEW_ORDER.key, { email_template_id: null });
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ template_id: null, enabled: false }),
+        );
+      });
+
+      it('rejects a template of another store and one without the required variables (D39)', async () => {
+        storePrisma.email_templates.findFirst.mockResolvedValueOnce(null);
+        await expect(service.update(NEW_ORDER.key, { email_template_id: 12 })).rejects.toEqual(
+          reject('EMAIL_TEMPLATE_NOT_FOUND'),
+        );
+        await expect(
+          service.update(MANDATORY_CUSTOMER.key, { email_template_id: 12 }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_TEMPLATE_MISSING_VARIABLES'));
+        expect(assignments.upsert).not.toHaveBeenCalled();
+      });
+
+      it('accepts a template that uses the required variables of a mandatory flow', async () => {
+        const tokens = MANDATORY_CUSTOMER.required_variables.map((v) => `{{${v.token}}}`).join(' ');
+        storePrisma.email_templates.findFirst.mockResolvedValue({ subject: 'Hola', body_html: tokens });
+        await service.update(MANDATORY_CUSTOMER.key, { email_template_id: 12 });
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ ...notificationFlowTemplateScope(MANDATORY_CUSTOMER)!, template_id: 12 }),
+        );
+      });
+
+      it('rejects a template on a staff notice whose emitter writes its own email', async () => {
+        await expect(
+          service.update(STAFF_EMITTER_EMAIL.key, { email_template_id: 12 }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'));
+      });
+    });
+
+    describe('WhatsApp (S1.8)', () => {
+      const scope = () => notificationFlowTemplateScope(WA_FLOW)!;
+
+      it('turns it on with a connected number and an approved template with every variable assigned', async () => {
+        await service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true });
+        expect(assignments.upsert).toHaveBeenCalledWith({
+          ...scope(),
+          channel: 'whatsapp',
+          template_id: 30,
+          enabled: true,
+        });
+        expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            whatsapp_enabled: true,
+            needs_attention: false,
+            attention_reason: null,
+            attention_since: null,
+          }),
+        });
+      });
+
+      it('rejects it without a connected number', async () => {
+        storePrisma.social_channels.findFirst.mockResolvedValue(null);
+        await expect(
+          service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED'));
+      });
+
+      it('rejects it without a template', async () => {
+        await expect(service.update(WA_FLOW.key, { whatsapp_enabled: true })).rejects.toEqual(
+          reject('NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED'),
+        );
+      });
+
+      it.each(['PENDING', 'REJECTED', 'PAUSED'])('rejects a %s template', async (status) => {
+        storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status });
+        await expect(
+          service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED'));
+      });
+
+      it('rejects an approved template with a variable unassigned or bound to data the flow lacks', async () => {
+        storePrisma.crm_message_templates.findFirst.mockResolvedValue({
+          ...APPROVED_WA,
+          variable_bindings: { header: '', body: [''], buttons: [] },
+        });
+        await expect(
+          service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED'));
+
+        storePrisma.crm_message_templates.findFirst.mockResolvedValue({
+          ...APPROVED_WA,
+          variable_bindings: { header: '', body: ['stay.room_number'], buttons: [] },
+        });
+        await expect(
+          service.update(WA_FLOW.key, { whatsapp_template_id: 30, whatsapp_enabled: true }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED'));
+        expect(assignments.upsert).not.toHaveBeenCalled();
+      });
+
+      it('switching it off keeps the template, turns the assignment off and clears the attention', async () => {
+        storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+        await service.update(WA_FLOW.key, { whatsapp_enabled: false });
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ channel: 'whatsapp', template_id: 30, enabled: false }),
+        );
+        expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ whatsapp_enabled: false, needs_attention: false }),
+        });
+        expect(storePrisma.social_channels.findFirst).not.toHaveBeenCalled();
+      });
+
+      it('a flow in «Requiere atención» stays off until the person turns it on again (D9)', async () => {
+        storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+        storePrisma.store_notification_flows.findFirst.mockResolvedValueOnce({
+          whatsapp_enabled: null,
+          needs_attention: true,
+        });
+        await service.update(WA_FLOW.key, { whatsapp_template_id: 31 });
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({ template_id: 31, enabled: false }),
+        );
+      });
+
+      it('changing only the email keeps «Requiere atención»', async () => {
+        await service.update(WA_FLOW.key, { email_enabled: false });
+        const data = storePrisma.store_notification_flows.create.mock.calls[0][0].data;
+        expect(data).not.toHaveProperty('needs_attention');
+      });
+    });
+  });
+
+  describe('POST /bulk (acciones por grupo, S1.12)', () => {
+    it('changes only the flows of that module and audience', async () => {
+      const result = await service.bulk({ audience: 'admin', module: 'sales', patch: { enabled: false } });
+      const sales = NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin' && f.module === 'sales');
+      expect([...result.updated, ...result.skipped].sort()).toEqual(sales.map((f) => f.key).sort());
+      const written = storePrisma.store_notification_flows.create.mock.calls.map((c) => c[0].data.flow_key);
+      expect(written.every((key: string) => getNotificationFlow(key)?.module === 'sales')).toBe(true);
+      expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+    });
+
+    it('never switches off a locked flow (skips it) but can still apply its sound', async () => {
+      const off = await service.bulk({ audience: 'admin', module: CRITICAL.module, patch: { enabled: false } });
+      expect(off.skipped).toContain(CRITICAL.key);
+      expect(off.updated).not.toContain(CRITICAL.key);
+
+      const sound = await service.bulk({ audience: 'admin', module: CRITICAL.module, patch: { sound: 'none' } });
+      expect(sound.updated).toContain(CRITICAL.key);
+    });
+
+    it('writes a bound flow of the group to its setting', async () => {
+      await service.bulk({ audience: 'admin', module: LOW_STOCK.module, patch: { enabled: false } });
+      expect(storePrisma.store_settings.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            settings: expect.objectContaining({
+              notifications: expect.objectContaining({ low_stock_alerts: false }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('rejects an empty patch and an unknown sound before writing', async () => {
+      await expect(service.bulk({ audience: 'admin', module: 'sales', patch: {} })).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_BULK_EMPTY'),
+      );
+      globalPrisma.notification_sounds.findFirst.mockResolvedValue(null);
+      await expect(
+        service.bulk({ audience: 'admin', module: 'sales', patch: { sound: SOUND } }),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_SOUND_INVALID'));
+      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /:key/test (S1.10)', () => {
+    it('sends the staff email of the flow to the person asking, with its saved template', async () => {
+      const result = await service.test(NEW_ORDER.key, { channel: 'email' }, 1_000);
+      expect(email.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          store_id: STORE,
+          to: 'ana@tienda.com',
+          flow_key: NEW_ORDER.key,
+          template_id: undefined,
+        }),
+      );
+      expect(result).toEqual({ channel: 'email', status: 'sent', to: 'a***@tienda.com' });
+    });
+
+    it('tests an unsaved template choice of a staff flow', async () => {
+      await service.test(NEW_ORDER.key, { channel: 'email', template_id: 12 }, 1_000);
+      expect(email.send).toHaveBeenCalledWith(expect.objectContaining({ template_id: 12 }));
+    });
+
+    it('sends a customer template with the sample data of the flow', async () => {
+      await service.test(WA_FLOW.key, { channel: 'email', template_id: 12 }, 1_000);
+      expect(dispatch.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          storeId: STORE,
+          channel: 'email',
+          templateId: 12,
+          recipient: { email: 'ana@tienda.com', name: 'Ana' },
+          context: { extra: expect.objectContaining({ customer: expect.objectContaining({ first_name: 'María' }) }) },
+        }),
+      );
+    });
+
+    it('asks for a template to test a customer email', async () => {
+      await expect(service.test(WA_FLOW.key, { channel: 'email' }, 1_000)).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_TEST_TEMPLATE_REQUIRED'),
+      );
+    });
+
+    it('sends the WhatsApp test to the phone of the person asking', async () => {
+      dispatch.dispatch.mockResolvedValue({ sent: true, channel: 'whatsapp' });
+      const result = await service.test(WA_FLOW.key, { channel: 'whatsapp', template_id: 30 }, 1_000);
+      expect(dispatch.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: 'whatsapp',
+          templateId: 30,
+          recipient: { phone: '+57 300 123 4567', name: 'Ana' },
+          source: `notification_flow_test:${WA_FLOW.key}:1000`,
+        }),
+      );
+      expect(result).toEqual({ channel: 'whatsapp', status: 'sent', to: '***4567' });
+    });
+
+    it('does not test WhatsApp without the requirements', async () => {
+      storePrisma.social_channels.findFirst.mockResolvedValue(null);
+      await expect(
+        service.test(WA_FLOW.key, { channel: 'whatsapp', template_id: 30 }, 1_000),
+      ).rejects.toEqual(reject('NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED'));
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('one test every 30 s per person and store', async () => {
+      redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+      await service.test(NEW_ORDER.key, { channel: 'email' }, 1_000);
+      await expect(service.test(NEW_ORDER.key, { channel: 'email' }, 2_000)).rejects.toEqual(
+        reject('NOTIFICATION_TEST_RATE_LIMITED'),
+      );
+      expect(redis.set).toHaveBeenCalledWith(
+        `notification-flows:test:${STORE}:${USER}`,
+        '1000',
+        'PX',
+        30_000,
+        'NX',
+      );
+      expect(email.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a missing address or the store email master off without sending', async () => {
+      email.isStoreEmailEnabled.mockResolvedValue(false);
+      expect(await service.test(NEW_ORDER.key, { channel: 'email' }, 1_000)).toEqual(
+        expect.objectContaining({ status: 'store_disabled' }),
+      );
+      globalPrisma.users.findUnique.mockResolvedValue({ email: null, phone: null, first_name: 'Ana' });
+      expect(await service.test(NEW_ORDER.key, { channel: 'email' }, 50_000)).toEqual({
+        channel: 'email',
+        status: 'no_address',
+        to: null,
+      });
+      expect(email.send).not.toHaveBeenCalled();
+    });
+
+    it('has no email test for a staff notice whose emitter writes its own email', async () => {
+      await expect(service.test(STAFF_EMITTER_EMAIL.key, { channel: 'email' }, 1_000)).rejects.toEqual(
+        reject('NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE'),
+      );
+    });
+  });
+
+  describe('multi-tenant (S1.16)', () => {
+    it('without a store in context nothing is read or written', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ user_id: USER } as never);
+      await expect(service.list('admin')).rejects.toBeInstanceOf(VendixHttpException);
+      await expect(service.update(NEW_ORDER.key, { enabled: false })).rejects.toEqual(
+        reject('STORE_CONTEXT_001'),
+      );
+      expect(storePrisma.store_notification_flows.findMany).not.toHaveBeenCalled();
+      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+    });
+
+    it('store B writes only its own row and drops only its own cache', async () => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: OTHER_STORE, organization_id: ORG, user_id: USER } as never);
+      await service.update(NEW_ORDER.key, { enabled: false });
+      expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ store_id: OTHER_STORE }),
+      });
+      expect(policy.invalidate).toHaveBeenCalledWith(OTHER_STORE);
+      expect(policy.invalidate).not.toHaveBeenCalledWith(STORE);
+    });
+  });
+});

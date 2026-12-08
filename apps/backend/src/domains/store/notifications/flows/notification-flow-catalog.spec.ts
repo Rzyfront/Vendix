@@ -12,6 +12,7 @@ import {
   NOTIFICATION_FLOW_MODULES,
   NO_EMITTER_NOTIFICATION_TYPES,
   customerFlowTemplateScope,
+  notificationFlowTemplateScope,
   findCustomerFlowByTemplateScope,
   findNotificationFlowByEmission,
   getNotificationFlow,
@@ -373,6 +374,17 @@ describe('notification flow catalog', () => {
       expect(customerFlowTemplateScope(getNotificationFlow('invoice_delivery')!)).toBeNull();
       expect(customerFlowTemplateScope(getNotificationFlow('new_order')!)).toBeNull();
       expect(findCustomerFlowByTemplateScope('product', '11')).toBeUndefined();
+    });
+
+    it('a staff notice takes a template only when the hub sends its email (D30)', () => {
+      for (const flow of NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin')) {
+        expect(notificationFlowTemplateScope(flow)).toEqual(
+          flow.email_sender === 'hub' ? { scope: 'notification_flow', scope_ref: flow.key } : null,
+        );
+      }
+      for (const flow of customerFlows) {
+        expect(notificationFlowTemplateScope(flow)).toEqual(customerFlowTemplateScope(flow));
+      }
     });
 
     it('existing template rows (automatic emails, order events) keep their scope', () => {

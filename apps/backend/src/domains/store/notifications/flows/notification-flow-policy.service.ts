@@ -128,17 +128,9 @@ export function computeEffectiveNotificationFlow(
     enabled = override?.enabled ?? flow.defaults.enabled;
   }
 
-  // A flow without a configurable bell (`email_only`, like the daily task
-  // digest) keeps the bell row its emitter writes today: only the master
-  // switch turns it off.
-  const in_app =
-    enabled &&
-    (locked || !flow.channels.in_app || (override?.in_app ?? flow.defaults.in_app));
-  const email_enabled =
-    enabled &&
-    flow.channels.email &&
-    ((locked && flow.audience === 'customer') ||
-      (override?.email_enabled ?? flow.defaults.email));
+  const configured = configuredNotificationFlowChannels(flow, override);
+  const in_app = enabled && configured.in_app;
+  const email_enabled = enabled && configured.email_enabled;
   const needs_attention = override?.needs_attention ?? false;
 
   return {
@@ -154,7 +146,30 @@ export function computeEffectiveNotificationFlow(
     needs_attention,
     sound_id: in_app ? resolveSound(override?.sound ?? null, settings.sound_id) : null,
     recipients:
-      flow.delivery === 'broadcast' ? parseRecipients(override?.recipients) : null,
+      flow.delivery === 'broadcast' ? parseNotificationFlowRecipients(override?.recipients) : null,
+  };
+}
+
+/**
+ * Bell and email of a flow as the store configured them, before the master
+ * switch: what the settings screen shows and what the gate applies while the
+ * flow is on.
+ * - A flow without a configurable bell (`email_only`, like the daily task
+ *   digest) keeps the bell row its emitter writes today.
+ * - A locked flow never loses its bell; a locked customer flow never loses
+ *   its email either (S1.13).
+ */
+export function configuredNotificationFlowChannels(
+  flow: NotificationFlowDefinition,
+  override: Pick<NotificationFlowOverride, 'in_app' | 'email_enabled'> | undefined,
+): { in_app: boolean; email_enabled: boolean } {
+  const locked = flow.lock !== null;
+  return {
+    in_app: locked || !flow.channels.in_app || (override?.in_app ?? flow.defaults.in_app),
+    email_enabled:
+      flow.channels.email &&
+      ((locked && flow.audience === 'customer') ||
+        (override?.email_enabled ?? flow.defaults.email)),
   };
 }
 
@@ -188,7 +203,7 @@ function idList(value: unknown): number[] {
 }
 
 /** `null` unless the store picked at least one role or user. */
-function parseRecipients(value: unknown): NotificationFlowRecipientsOverride | null {
+export function parseNotificationFlowRecipients(value: unknown): NotificationFlowRecipientsOverride | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as { role_ids?: unknown; user_ids?: unknown };
   const recipients = { role_ids: idList(raw.role_ids), user_ids: idList(raw.user_ids) };
@@ -197,13 +212,25 @@ function parseRecipients(value: unknown): NotificationFlowRecipientsOverride | n
     : null;
 }
 
-function readPath(settings: unknown, path: string): unknown {
+/** Value at a dotted path (`<section>.<field>`) of the `store_settings.settings` JSON. */
+export function readSettingsPath(settings: unknown, path: string): unknown {
   let current: unknown = settings;
   for (const part of path.split('.')) {
     if (!current || typeof current !== 'object') return undefined;
     current = (current as Record<string, unknown>)[part];
   }
   return current;
+}
+
+/** Default sound and `enabled_binding` values of a store, from its `store_settings.settings`. */
+export function notificationFlowSettingsSnapshot(settings: unknown): NotificationFlowSettingsSnapshot {
+  const sound_id = readSettingsPath(settings, 'notifications.sound_id');
+  const bindings: Record<string, boolean | null> = {};
+  for (const path of BINDING_PATHS) {
+    const value = readSettingsPath(settings, path);
+    bindings[path] = typeof value === 'boolean' ? value : null;
+  }
+  return { sound_id: typeof sound_id === 'string' && sound_id ? sound_id : null, bindings };
 }
 
 /** Variant written by emitters that share a notification type (S6.2). */
@@ -330,19 +357,6 @@ export class NotificationFlowPolicyService {
     const overrides: Record<string, NotificationFlowOverride> = {};
     for (const { flow_key, ...override } of rows) overrides[flow_key] = override;
 
-    const settings = settingsRow?.settings ?? null;
-    const sound_id = readPath(settings, 'notifications.sound_id');
-    const bindings: Record<string, boolean | null> = {};
-    for (const path of BINDING_PATHS) {
-      const value = readPath(settings, path);
-      bindings[path] = typeof value === 'boolean' ? value : null;
-    }
-    return {
-      overrides,
-      settings: {
-        sound_id: typeof sound_id === 'string' && sound_id ? sound_id : null,
-        bindings,
-      },
-    };
+    return { overrides, settings: notificationFlowSettingsSnapshot(settingsRow?.settings ?? null) };
   }
 }

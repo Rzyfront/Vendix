@@ -15,6 +15,7 @@ import {
   type NotificationFlowWhatsappDegradedEvent,
 } from '../notifications/flows/notification-flow-attention.events';
 import type { NotificationFlowTemplateBinding } from '../notifications/flows/notification-flow.types';
+import { connectedWhatsappChannelWhere } from '../notifications/flows/notification-flow-whatsapp';
 import { TemplateDispatchService } from './template-dispatch.service';
 import type {
   TemplateContextRefs,
@@ -200,12 +201,7 @@ export class CustomerFlowSenderService {
   ): Promise<NotificationFlowAttentionReason | null> {
     const [channel, template] = await Promise.all([
       this.prisma.social_channels.findFirst({
-        where: {
-          store_id,
-          channel_type: 'whatsapp',
-          provider: 'meta_cloud',
-          status: 'connected',
-        },
+        where: connectedWhatsappChannelWhere(store_id),
         select: { id: true },
       }),
       this.prisma.crm_message_templates.findFirst({

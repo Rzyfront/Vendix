@@ -1,0 +1,880 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import type Redis from 'ioredis';
+import { REDIS_CLIENT } from '@common/redis/redis.module';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { buildRoleVisibilityWhere } from '../../../../common/utils/role-scope.util';
+import { CUSTOMER_ROLE_NAME } from '../../../../common/utils/vendix-user.util';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  extractEmailTemplateVariables,
+  type EmailTemplateData,
+} from '../../../../email/services/email-template-variables';
+import {
+  normalizeWaTemplateBindings,
+  waTemplateBindingTokens,
+  waTemplateSendBlocker,
+} from '../../customers/crm/templates/whatsapp-templates';
+import { waTemplateStoredFiles } from '../../template-flows/carousel-media';
+import { TemplateAssignmentsService } from '../../template-flows/template-assignments.service';
+import { TemplateDispatchService } from '../../template-flows/template-dispatch.service';
+import type {
+  TemplateChannel,
+  TemplateDispatchResult,
+} from '../../template-flows/template-flows.types';
+import { NotificationEmailService } from '../notification-email.service';
+import { NotificationRecipientsService } from '../notification-recipients.service';
+import { acquireNotificationTestSlot } from '../notification-test-cooldown';
+import { maskEmail } from '../my-notifications.service';
+import {
+  NOTIFICATION_FLOWS,
+  NOTIFICATION_FLOW_MODULES,
+  getNotificationFlow,
+  getNotificationFlowVariables,
+  notificationFlowTemplateScope,
+} from './notification-flow-catalog';
+import {
+  NOTIFICATION_FLOW_SOUND_DEFAULT,
+  NOTIFICATION_FLOW_SOUND_NONE,
+  NotificationFlowPolicyService,
+  computeEffectiveNotificationFlow,
+  configuredNotificationFlowChannels,
+  notificationFlowSettingsSnapshot,
+  parseNotificationFlowRecipients,
+  readSettingsPath,
+  type NotificationFlowRecipientsOverride,
+  type NotificationFlowSettingsSnapshot,
+} from './notification-flow-policy.service';
+import { NOTIFICATION_FLOWS_ROUTE } from './notification-flow-attention.listener';
+import { connectedWhatsappChannelWhere, waTemplateUnassignedVariables } from './notification-flow-whatsapp';
+import type {
+  NotificationFlowAudience,
+  NotificationFlowChannels,
+  NotificationFlowDefinition,
+  NotificationFlowDelivery,
+  NotificationFlowLock,
+  NotificationFlowModule,
+  NotificationFlowParam,
+  NotificationFlowRecipients,
+  NotificationFlowTemplateBinding,
+  NotificationFlowVariable,
+} from './notification-flow.types';
+import type {
+  BulkUpdateNotificationFlowsDto,
+  NotificationFlowRecipientsDto,
+  TestNotificationFlowDto,
+  UpdateNotificationFlowDto,
+} from './dto';
+
+/** Template the store assigned to a flow for one channel. */
+export interface NotificationFlowTemplateView {
+  template_id: number;
+  /** Off = the assignment is kept but the default message goes out. */
+  enabled: boolean;
+}
+
+export interface NotificationFlowParamView extends Omit<NotificationFlowParam, 'binding'> {
+  value: number;
+}
+
+/** One flow as the settings screen shows it (S7.1). */
+export interface NotificationFlowView {
+  key: string;
+  audience: NotificationFlowAudience;
+  module: NotificationFlowModule;
+  name: string;
+  description: string;
+  keywords: readonly string[];
+  /** Channels the flow offers. */
+  channels: NotificationFlowChannels;
+  delivery: NotificationFlowDelivery;
+  default_recipients: NotificationFlowRecipients;
+  lock: NotificationFlowLock | null;
+  /** `panel_ui` keys that make it visible (any of them active), empty = always. */
+  module_keys: readonly string[];
+  /** The store may pick its own email (and WhatsApp) template. */
+  templates: boolean;
+  /** Variables its templates may use, with preview samples. */
+  variables: NotificationFlowVariable[];
+  /** Variables every template of the flow must use (access link, PQR response). */
+  required_tokens: string[];
+  params: NotificationFlowParamView[];
+  /** Master switch, effective (bound settings included). */
+  enabled: boolean;
+  /** Bell, as configured (applies while the flow is on). */
+  in_app: boolean;
+  /** `default` (store sound), `none` or a catalog sound id. */
+  sound: string;
+  email_enabled: boolean;
+  email_template: NotificationFlowTemplateView | null;
+  /** WhatsApp goes out while the flow is on (template on, not stopped, not switched off). */
+  whatsapp_enabled: boolean;
+  whatsapp_template: NotificationFlowTemplateView | null;
+  /** Only broadcast flows; `null` = today's recipients. */
+  recipients: NotificationFlowRecipientsOverride | null;
+  needs_attention: boolean;
+  attention_reason: string | null;
+  attention_since: Date | null;
+}
+
+export interface NotificationFlowsView {
+  audience: NotificationFlowAudience;
+  /** Groups with flows of this audience, in screen order. */
+  modules: { key: NotificationFlowModule; label: string; module_keys: readonly string[] }[];
+  flows: NotificationFlowView[];
+  /** The store has a WhatsApp number connected (S1.7). */
+  whatsapp_connected: boolean;
+  /** Sound of `default` (`notifications.sound_id`); `null` = silent. */
+  default_sound_id: string | null;
+}
+
+export interface NotificationFlowsBulkResult {
+  /** Flows the action changed. */
+  updated: string[];
+  /** Flows of the group it could not change (locked, or without that channel). */
+  skipped: string[];
+}
+
+export type NotificationFlowTestStatus = 'sent' | 'failed' | 'no_address' | 'store_disabled';
+
+export interface NotificationFlowTestResult {
+  channel: TemplateChannel;
+  status: NotificationFlowTestStatus;
+  /** Masked address it went to (`j***@correo.com`, `***4567`). */
+  to: string | null;
+  /** Why it did not go out, when the provider or sender said so. */
+  reason?: string;
+}
+
+type FlowOverrideRow = {
+  flow_key: string;
+  enabled: boolean | null;
+  in_app: boolean | null;
+  sound: string | null;
+  email_enabled: boolean | null;
+  whatsapp_enabled: boolean | null;
+  recipients: Prisma.JsonValue;
+  needs_attention: boolean;
+  attention_reason: string | null;
+  attention_since: Date | null;
+};
+
+type OverrideChanges = Omit<Prisma.store_notification_flowsUncheckedCreateInput, 'store_id' | 'flow_key'>;
+type SettingWrites = Record<string, boolean | number>;
+type TestPlan =
+  | { kind: 'whatsapp'; template_id: number }
+  | { kind: 'customer_email'; template_id: number }
+  | { kind: 'staff_email'; template_id: number | null | undefined };
+type AssignmentRow = { scope: string; scope_ref: string; channel: string; template_id: number; enabled: boolean };
+
+const OVERRIDE_SELECT = {
+  flow_key: true,
+  enabled: true,
+  in_app: true,
+  sound: true,
+  email_enabled: true,
+  whatsapp_enabled: true,
+  recipients: true,
+  needs_attention: true,
+  attention_reason: true,
+  attention_since: true,
+} as const;
+
+/** Scopes where flow templates live (`notificationFlowTemplateScope`). */
+const TEMPLATE_SCOPES = [
+  ...new Set(
+    NOTIFICATION_FLOWS.flatMap((flow) => notificationFlowTemplateScope(flow)?.scope ?? []),
+  ),
+];
+
+/** Admin bell sound applies only to staff flows with a bell. */
+function takesSound(flow: NotificationFlowDefinition): boolean {
+  return flow.audience === 'admin' && flow.channels.in_app;
+}
+
+function assignmentKey(binding: NotificationFlowTemplateBinding, channel: TemplateChannel): string {
+  return `${binding.scope}:${binding.scope_ref}:${channel}`;
+}
+
+/** Sets `value` at a dotted path, creating the objects on the way. */
+function setPath(target: Record<string, unknown>, path: string, value: unknown): void {
+  const parts = path.split('.');
+  let current = target;
+  for (const part of parts.slice(0, -1)) {
+    const next = current[part];
+    if (!next || typeof next !== 'object' || Array.isArray(next)) current[part] = {};
+    current = current[part] as Record<string, unknown>;
+  }
+  current[parts[parts.length - 1]] = value;
+}
+
+/** `+57 300 123 4567` → `***4567`. */
+function maskPhone(phone: string | null | undefined): string | null {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  return digits ? `***${digits.slice(-4)}` : null;
+}
+
+/** Preview data of a flow: each variable filled with its sample. */
+function sampleData(variables: readonly NotificationFlowVariable[]): EmailTemplateData {
+  const data: Record<string, unknown> = {};
+  for (const variable of variables) setPath(data, variable.token, variable.sample);
+  return data;
+}
+
+/**
+ * QUI-1196 · Settings API of the notification flows of the store in context
+ * (S7.1, S6.6): read by audience, change one flow, change a whole group and
+ * send a test to the person asking.
+ *
+ * Every read and write goes through `StorePrismaService` (store of the
+ * request) and every role, person, template and sound a request names is
+ * checked against that same store (S1.16). The catalog decides what can be
+ * changed: a locked flow is never switched off (S1.13), WhatsApp is never
+ * turned on without a connected number and an approved template whose
+ * variables are all assigned (S1.8), and the values bound to an existing
+ * setting are written to that setting (D3). After a change the gate cache of
+ * the store is dropped.
+ */
+@Injectable()
+export class NotificationFlowsService {
+  private readonly logger = new Logger(NotificationFlowsService.name);
+  /** Fallback of the test cooldown when Redis does not answer. */
+  private readonly lastTest = new Map<string, number>();
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly global_prisma: GlobalPrismaService,
+    private readonly policy: NotificationFlowPolicyService,
+    private readonly assignments: TemplateAssignmentsService,
+    private readonly dispatch: TemplateDispatchService,
+    private readonly recipients_service: NotificationRecipientsService,
+    private readonly email_service: NotificationEmailService,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
+  ) {}
+
+  async list(audience: NotificationFlowAudience): Promise<NotificationFlowsView> {
+    const { store_id } = this.context();
+    const flows = NOTIFICATION_FLOWS.filter((flow) => flow.audience === audience);
+    const [state, whatsapp] = await Promise.all([
+      this.loadState(),
+      this.prisma.social_channels.findFirst({
+        where: connectedWhatsappChannelWhere(store_id),
+        select: { id: true },
+      }),
+    ]);
+    const used = new Set(flows.map((flow) => flow.module));
+    return {
+      audience,
+      modules: NOTIFICATION_FLOW_MODULES.filter((module) => used.has(module.key)).map(
+        ({ key, label, module_keys }) => ({ key, label, module_keys }),
+      ),
+      flows: flows.map((flow) => this.toView(flow, state)),
+      whatsapp_connected: !!whatsapp,
+      default_sound_id: state.snapshot.sound_id,
+    };
+  }
+
+  async update(flow_key: string, dto: UpdateNotificationFlowDto): Promise<NotificationFlowView> {
+    const { store_id, organization_id } = this.context();
+    const flow = this.flowOrFail(flow_key);
+    const changes: OverrideChanges = {};
+    const settings: SettingWrites = {};
+
+    if (dto.enabled !== undefined) this.applyEnabled(flow, dto.enabled, changes, settings, true);
+    if (dto.in_app !== undefined) {
+      if (!flow.channels.in_app) this.unavailable();
+      if (flow.lock && !dto.in_app) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_LOCKED);
+      changes.in_app = dto.in_app;
+    }
+    if (dto.sound !== undefined) {
+      if (!takesSound(flow)) this.unavailable();
+      changes.sound = await this.validSound(dto.sound);
+    }
+    if (dto.email_enabled !== undefined) {
+      if (!flow.channels.email) this.unavailable();
+      if (flow.lock && flow.audience === 'customer' && !dto.email_enabled) {
+        throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_LOCKED);
+      }
+      changes.email_enabled = dto.email_enabled;
+    }
+    if (dto.recipients !== undefined) {
+      if (flow.delivery !== 'broadcast') this.unavailable();
+      changes.recipients = dto.recipients
+        ? await this.validRecipients(store_id, organization_id, dto.recipients)
+        : Prisma.DbNull;
+    }
+    if (dto.params !== undefined) Object.assign(settings, this.validParams(flow, dto.params));
+
+    const binding = notificationFlowTemplateScope(flow);
+    if (dto.email_template_id !== undefined) {
+      if (!binding || !flow.channels.email) this.unavailable();
+      if (dto.email_template_id !== null) await this.assertEmailTemplate(flow, dto.email_template_id);
+    }
+    const whatsapp =
+      dto.whatsapp_enabled !== undefined || dto.whatsapp_template_id !== undefined
+        ? await this.resolveWhatsapp(store_id, flow, binding, dto)
+        : null;
+    if (whatsapp) {
+      // A person reviewed WhatsApp: «Requiere atención» is cleared (D9, D37).
+      changes.whatsapp_enabled = whatsapp.enabled;
+      changes.needs_attention = false;
+      changes.attention_reason = null;
+      changes.attention_since = null;
+    }
+
+    // Everything was validated: write.
+    if (binding && dto.email_template_id !== undefined) {
+      await this.assignments.upsert({
+        ...binding,
+        channel: 'email',
+        template_id: dto.email_template_id,
+        enabled: dto.email_template_id !== null,
+      });
+    }
+    if (binding && whatsapp) {
+      await this.assignments.upsert({
+        ...binding,
+        channel: 'whatsapp',
+        template_id: whatsapp.template_id,
+        enabled: whatsapp.enabled,
+      });
+    }
+    await this.writeSettings(store_id, settings);
+    if (Object.keys(changes).length) await this.saveOverride(store_id, flow.key, changes);
+    await this.policy.invalidate(store_id);
+
+    return this.toView(flow, await this.loadState());
+  }
+
+  async bulk(dto: BulkUpdateNotificationFlowsDto): Promise<NotificationFlowsBulkResult> {
+    const { store_id } = this.context();
+    const { patch } = dto;
+    if (
+      patch.enabled === undefined &&
+      patch.in_app === undefined &&
+      patch.sound === undefined &&
+      patch.email_enabled === undefined
+    ) {
+      throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_BULK_EMPTY);
+    }
+    const sound = patch.sound === undefined ? undefined : await this.validSound(patch.sound);
+
+    const result: NotificationFlowsBulkResult = { updated: [], skipped: [] };
+    const settings: SettingWrites = {};
+    const pending: { flow_key: string; changes: OverrideChanges }[] = [];
+    for (const flow of NOTIFICATION_FLOWS) {
+      if (flow.audience !== dto.audience || flow.module !== dto.module) continue;
+      const changes: OverrideChanges = {};
+      const writes: SettingWrites = {};
+      // A group action never switches off what a single change could not.
+      if (patch.enabled !== undefined && (patch.enabled || !flow.lock)) {
+        this.applyEnabled(flow, patch.enabled, changes, writes, false);
+      }
+      if (patch.in_app !== undefined && flow.channels.in_app && (patch.in_app || !flow.lock)) {
+        changes.in_app = patch.in_app;
+      }
+      if (sound !== undefined && takesSound(flow)) changes.sound = sound;
+      const emailLocked = flow.lock !== null && flow.audience === 'customer';
+      if (patch.email_enabled !== undefined && flow.channels.email && (patch.email_enabled || !emailLocked)) {
+        changes.email_enabled = patch.email_enabled;
+      }
+
+      if (!Object.keys(changes).length && !Object.keys(writes).length) {
+        result.skipped.push(flow.key);
+        continue;
+      }
+      Object.assign(settings, writes);
+      if (Object.keys(changes).length) pending.push({ flow_key: flow.key, changes });
+      result.updated.push(flow.key);
+    }
+
+    await this.writeSettings(store_id, settings);
+    for (const { flow_key, changes } of pending) await this.saveOverride(store_id, flow_key, changes);
+    if (result.updated.length) await this.policy.invalidate(store_id);
+    return result;
+  }
+
+  /**
+   * "Enviar prueba" (S6.6): the email or WhatsApp of the flow to the person
+   * asking, with the sample data of its variables. One test every 30 s per
+   * person and store (`NOTIFICATION_TEST_RATE_LIMITED`).
+   */
+  async test(
+    flow_key: string,
+    dto: TestNotificationFlowDto,
+    now: number = Date.now(),
+  ): Promise<NotificationFlowTestResult> {
+    const { store_id, user_id } = this.context();
+    const flow = this.flowOrFail(flow_key);
+    const plan = await this.testPlan(store_id, flow, dto);
+
+    const slot = await acquireNotificationTestSlot(
+      this.redis,
+      this.lastTest,
+      this.logger,
+      `notification-flows:test:${store_id}:${user_id}`,
+      now,
+    );
+    if (!slot) throw new VendixHttpException(ErrorCodes.NOTIFICATION_TEST_RATE_LIMITED);
+
+    const user = await this.global_prisma.users.findUnique({
+      where: { id: user_id },
+      select: { email: true, phone: true, first_name: true },
+    });
+    const name = user?.first_name ?? null;
+    const extra = sampleData(getNotificationFlowVariables(flow));
+
+    if (plan.kind === 'whatsapp') {
+      const phone = user?.phone?.trim();
+      if (!phone) return { channel: 'whatsapp', status: 'no_address', to: null };
+      const sent = await this.dispatch.dispatch({
+        storeId: store_id,
+        channel: 'whatsapp',
+        templateId: plan.template_id,
+        recipient: { phone, name },
+        context: { extra },
+        // Each test is its own send: the 24 h duplicate guard must not swallow it.
+        source: `notification_flow_test:${flow.key}:${now}`,
+      });
+      return this.testResult(sent, maskPhone(phone));
+    }
+
+    const email = user?.email?.trim();
+    if (!email) return { channel: 'email', status: 'no_address', to: null };
+    if (plan.kind === 'customer_email') {
+      const sent = await this.dispatch.dispatch({
+        storeId: store_id,
+        channel: 'email',
+        templateId: plan.template_id,
+        recipient: { email, name },
+        context: { extra },
+        source: `notification_flow_test:${flow.key}`,
+      });
+      return this.testResult(sent, maskEmail(email));
+    }
+
+    const store_email_on = await this.email_service.isStoreEmailEnabled(store_id).catch(() => false);
+    if (!store_email_on) return { channel: 'email', status: 'store_disabled', to: maskEmail(email) };
+    const sent = await this.email_service.send({
+      store_id,
+      to: email,
+      first_name: name,
+      title: flow.name,
+      body: `Aviso de prueba: ${flow.description}`,
+      url: NOTIFICATION_FLOWS_ROUTE,
+      flow_key: flow.key,
+      template_id: plan.template_id,
+    });
+    if (!sent.success) {
+      this.logger.warn(`Test e-mail of flow ${flow.key} (store ${store_id}) failed: ${sent.error}`);
+    }
+    return {
+      channel: 'email',
+      status: sent.success ? 'sent' : 'failed',
+      to: maskEmail(email),
+      ...(sent.success ? {} : { reason: sent.error ?? 'provider_error' }),
+    };
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  private context(): { store_id: number; organization_id: number; user_id: number } {
+    const context = RequestContextService.getContext();
+    if (!context?.store_id || !context.organization_id || !context.user_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    return {
+      store_id: context.store_id,
+      organization_id: context.organization_id,
+      user_id: context.user_id,
+    };
+  }
+
+  private flowOrFail(flow_key: string): NotificationFlowDefinition {
+    const flow = getNotificationFlow(flow_key);
+    if (!flow) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_NOT_FOUND);
+    return flow;
+  }
+
+  private unavailable(): never {
+    throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE);
+  }
+
+  /**
+   * What a test sends, validated before spending the cooldown:
+   * - WhatsApp: the template of the request or the saved one, with every
+   *   requirement of S1.8 (a test never reaches Meta with a broken template).
+   * - Customer email: a store template (request or enabled assignment); the
+   *   default email of a customer flow is built by its emitter with real data.
+   * - Staff email: the template of the request, the default (`null`) or what
+   *   the flow has saved (`undefined`, resolved by `NotificationEmailService`).
+   */
+  private async testPlan(
+    store_id: number,
+    flow: NotificationFlowDefinition,
+    dto: TestNotificationFlowDto,
+  ): Promise<TestPlan> {
+    const binding = notificationFlowTemplateScope(flow);
+    if (dto.channel === 'whatsapp') {
+      if (!flow.channels.whatsapp || !binding) this.unavailable();
+      const template_id =
+        dto.template_id ?? (await this.currentAssignment(binding, 'whatsapp'))?.template_id;
+      if (!template_id) {
+        throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED);
+      }
+      await this.assertWhatsappReady(store_id, flow, template_id);
+      return { kind: 'whatsapp', template_id };
+    }
+
+    if (!this.testsEmail(flow)) this.unavailable();
+    if (typeof dto.template_id === 'number' && !binding) this.unavailable();
+    if (flow.audience === 'admin') {
+      if (typeof dto.template_id === 'number') await this.assertEmailTemplate(flow, dto.template_id);
+      return { kind: 'staff_email', template_id: dto.template_id };
+    }
+    let template_id = dto.template_id;
+    if (template_id === undefined && binding) {
+      const saved = await this.currentAssignment(binding, 'email');
+      template_id = saved?.enabled ? saved.template_id : null;
+    }
+    if (!template_id) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_TEST_TEMPLATE_REQUIRED);
+    await this.assertEmailTemplate(flow, template_id);
+    return { kind: 'customer_email', template_id };
+  }
+
+  /**
+   * Email test: customer flows with a template (their default email is built
+   * by each emitter with real data) and staff notices the hub sends (default
+   * notice or store template). A staff email its emitter writes (personal
+   * reminder, Flujos step) has no generic preview.
+   */
+  private testsEmail(flow: NotificationFlowDefinition): boolean {
+    if (!flow.channels.email) return false;
+    return flow.audience === 'customer'
+      ? notificationFlowTemplateScope(flow) !== null
+      : flow.email_sender === 'hub';
+  }
+
+  /** Master switch: the bound setting when there is one (D3), otherwise the override. */
+  private applyEnabled(
+    flow: NotificationFlowDefinition,
+    enabled: boolean,
+    changes: OverrideChanges,
+    settings: SettingWrites,
+    reject_locked: boolean,
+  ): void {
+    if (flow.lock && !enabled) {
+      if (reject_locked) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_LOCKED);
+      return;
+    }
+    if (flow.enabled_binding) settings[flow.enabled_binding.path] = enabled;
+    else changes.enabled = enabled;
+  }
+
+  /** `default` is stored as null (sparse row); a sound id must be active in the catalog. */
+  private async validSound(sound: string): Promise<string | null> {
+    if (sound === NOTIFICATION_FLOW_SOUND_DEFAULT) return null;
+    if (sound === NOTIFICATION_FLOW_SOUND_NONE) return sound;
+    const id = sound.toLowerCase();
+    const row = await this.global_prisma.notification_sounds.findFirst({
+      where: { id, is_active: true },
+      select: { id: true },
+    });
+    if (!row) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_SOUND_INVALID);
+    return id;
+  }
+
+  /**
+   * Roles must be visible to the store (system, its organization or the store
+   * itself, never `customer`) and people must be active staff of the store.
+   */
+  private async validRecipients(
+    store_id: number,
+    organization_id: number,
+    dto: NotificationFlowRecipientsDto,
+  ): Promise<Prisma.InputJsonValue | typeof Prisma.DbNull> {
+    const role_ids = [...new Set(dto.role_ids)];
+    const user_ids = [...new Set(dto.user_ids)];
+    if (!role_ids.length && !user_ids.length) return Prisma.DbNull;
+
+    if (role_ids.length) {
+      const roles = await this.prisma.roles.findMany({
+        where: {
+          id: { in: role_ids },
+          name: { not: CUSTOMER_ROLE_NAME },
+          ...buildRoleVisibilityWhere({ level: 'store', organization_id, store_id }),
+        },
+        select: { id: true },
+      });
+      if (roles.length !== role_ids.length) {
+        throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_RECIPIENTS_INVALID);
+      }
+    }
+    if (user_ids.length) {
+      const people = await this.recipients_service.classify(store_id, user_ids);
+      if (user_ids.some((id) => people.get(id)?.kind !== 'staff')) {
+        throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_RECIPIENTS_INVALID);
+      }
+    }
+    return { role_ids, user_ids };
+  }
+
+  /** Each value within the catalog range, written to the setting it is bound to (D3). */
+  private validParams(flow: NotificationFlowDefinition, params: Record<string, unknown>): SettingWrites {
+    const writes: SettingWrites = {};
+    for (const [key, value] of Object.entries(params)) {
+      const param = flow.params.find((p) => p.key === key);
+      if (
+        !param ||
+        typeof value !== 'number' ||
+        !Number.isInteger(value) ||
+        value < param.min ||
+        value > param.max
+      ) {
+        throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_PARAM_INVALID, undefined, { param: key });
+      }
+      writes[param.binding] = value;
+    }
+    return writes;
+  }
+
+  /** A library template of the store that uses every required variable of the flow (D39). */
+  private async assertEmailTemplate(flow: NotificationFlowDefinition, template_id: number): Promise<void> {
+    const template = await this.prisma.email_templates.findFirst({
+      where: { id: template_id, kind: 'library' },
+      select: { subject: true, body_html: true },
+    });
+    if (!template) throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND);
+    const used = new Set(
+      extractEmailTemplateVariables(`${template.subject ?? ''} ${template.body_html ?? ''}`),
+    );
+    const missing = flow.required_variables.filter((v) => !used.has(v.token.toLowerCase()));
+    if (missing.length) {
+      throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_TEMPLATE_MISSING_VARIABLES, undefined, {
+        missing: missing.map((v) => v.label),
+      });
+    }
+  }
+
+  /**
+   * Resulting WhatsApp of a flow after the request: template (kept unless
+   * the request names one) and whether it is on. Turning it on, or keeping
+   * it on with another template, checks every requirement (S1.8).
+   */
+  private async resolveWhatsapp(
+    store_id: number,
+    flow: NotificationFlowDefinition,
+    binding: NotificationFlowTemplateBinding | null,
+    dto: UpdateNotificationFlowDto,
+  ): Promise<{ template_id: number | null; enabled: boolean }> {
+    if (!flow.channels.whatsapp || !binding) this.unavailable();
+    const [current, override] = await Promise.all([
+      this.currentAssignment(binding, 'whatsapp'),
+      this.prisma.store_notification_flows.findFirst({
+        where: { flow_key: flow.key },
+        select: { whatsapp_enabled: true, needs_attention: true },
+      }),
+    ]);
+    const template_id =
+      dto.whatsapp_template_id !== undefined ? dto.whatsapp_template_id : (current?.template_id ?? null);
+    const was_on =
+      !!current?.enabled && override?.whatsapp_enabled !== false && !override?.needs_attention;
+    const enabled = dto.whatsapp_enabled ?? was_on;
+    if (enabled && template_id === null) {
+      throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED);
+    }
+    if (template_id !== null) {
+      if (enabled) await this.assertWhatsappReady(store_id, flow, template_id);
+      else await this.assertWhatsappTemplateExists(template_id);
+    }
+    return { template_id, enabled };
+  }
+
+  private async assertWhatsappTemplateExists(template_id: number): Promise<void> {
+    const template = await this.prisma.crm_message_templates.findFirst({
+      where: { id: template_id },
+      select: { id: true },
+    });
+    if (!template) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
+  }
+
+  /** Connected number, approved template Vendix can send, every variable bound to data of the flow. */
+  private async assertWhatsappReady(
+    store_id: number,
+    flow: NotificationFlowDefinition,
+    template_id: number,
+  ): Promise<void> {
+    const [channel, template] = await Promise.all([
+      this.prisma.social_channels.findFirst({
+        where: connectedWhatsappChannelWhere(store_id),
+        select: { id: true },
+      }),
+      this.prisma.crm_message_templates.findFirst({
+        where: { id: template_id },
+        select: { status: true, components: true, variable_bindings: true, header_media: true },
+      }),
+    ]);
+    if (!channel) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED);
+    if (!template) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
+    if (
+      template.status !== 'APPROVED' ||
+      waTemplateSendBlocker(template.components, waTemplateStoredFiles(template.header_media))
+    ) {
+      throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED);
+    }
+    const tokens = new Set(getNotificationFlowVariables(flow).map((v) => v.token));
+    const bound = waTemplateBindingTokens(normalizeWaTemplateBindings(template.variable_bindings));
+    if (
+      waTemplateUnassignedVariables(template.components, template.variable_bindings, tokens) > 0 ||
+      flow.required_variables.some((v) => !bound.includes(v.token))
+    ) {
+      throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED);
+    }
+  }
+
+  private currentAssignment(binding: NotificationFlowTemplateBinding, channel: TemplateChannel) {
+    return this.prisma.template_assignments.findFirst({
+      where: { scope: binding.scope, scope_ref: binding.scope_ref, channel },
+      select: { template_id: true, enabled: true },
+    });
+  }
+
+  private testResult(sent: TemplateDispatchResult, to: string | null): NotificationFlowTestResult {
+    return {
+      channel: sent.channel,
+      status: sent.sent ? 'sent' : 'failed',
+      to,
+      ...(sent.sent ? {} : { reason: sent.reason ?? 'unknown' }),
+    };
+  }
+
+  /** Overrides, settings and template assignments of the store in context. */
+  private async loadState(): Promise<{
+    overrides: Map<string, FlowOverrideRow>;
+    settings: unknown;
+    snapshot: NotificationFlowSettingsSnapshot;
+    assignments: Map<string, AssignmentRow>;
+  }> {
+    const [rows, settingsRow, assignmentRows] = await Promise.all([
+      this.prisma.store_notification_flows.findMany({ select: OVERRIDE_SELECT }),
+      this.prisma.store_settings.findFirst({ select: { settings: true } }),
+      this.prisma.template_assignments.findMany({
+        where: { scope: { in: TEMPLATE_SCOPES } },
+        select: { scope: true, scope_ref: true, channel: true, template_id: true, enabled: true },
+      }),
+    ]);
+    const settings = settingsRow?.settings ?? null;
+    return {
+      overrides: new Map(rows.map((row) => [row.flow_key, row])),
+      settings,
+      snapshot: notificationFlowSettingsSnapshot(settings),
+      assignments: new Map(
+        assignmentRows.map((row) => [`${row.scope}:${row.scope_ref}:${row.channel}`, row]),
+      ),
+    };
+  }
+
+  private toView(
+    flow: NotificationFlowDefinition,
+    state: Awaited<ReturnType<NotificationFlowsService['loadState']>>,
+  ): NotificationFlowView {
+    const override = state.overrides.get(flow.key);
+    const effective = computeEffectiveNotificationFlow(flow, override, state.snapshot);
+    const configured = configuredNotificationFlowChannels(flow, override);
+    const binding = notificationFlowTemplateScope(flow);
+    const assignment = (channel: TemplateChannel): NotificationFlowTemplateView | null => {
+      const row = binding ? state.assignments.get(assignmentKey(binding, channel)) : undefined;
+      return row ? { template_id: row.template_id, enabled: row.enabled } : null;
+    };
+    const email_template = flow.channels.email ? assignment('email') : null;
+    const whatsapp_template = flow.channels.whatsapp ? assignment('whatsapp') : null;
+    const needs_attention = override?.needs_attention ?? false;
+    const module_keys =
+      flow.module_keys ??
+      NOTIFICATION_FLOW_MODULES.find((module) => module.key === flow.module)?.module_keys ??
+      [];
+
+    return {
+      key: flow.key,
+      audience: flow.audience,
+      module: flow.module,
+      name: flow.name,
+      description: flow.description,
+      keywords: flow.keywords,
+      channels: flow.channels,
+      delivery: flow.delivery,
+      default_recipients: flow.default_recipients,
+      lock: flow.lock,
+      module_keys,
+      templates: binding !== null,
+      variables: getNotificationFlowVariables(flow),
+      required_tokens: flow.required_variables.map((v) => v.token),
+      params: flow.params.map(({ binding: path, ...param }) => {
+        const value = readSettingsPath(state.settings, path);
+        return { ...param, value: Number.isInteger(value) ? (value as number) : param.default };
+      }),
+      enabled: effective.enabled,
+      in_app: configured.in_app,
+      sound: override?.sound ?? NOTIFICATION_FLOW_SOUND_DEFAULT,
+      email_enabled: configured.email_enabled,
+      email_template,
+      whatsapp_enabled:
+        !!whatsapp_template?.enabled && override?.whatsapp_enabled !== false && !needs_attention,
+      whatsapp_template,
+      recipients:
+        flow.delivery === 'broadcast' ? parseNotificationFlowRecipients(override?.recipients) : null,
+      needs_attention,
+      attention_reason: override?.attention_reason ?? null,
+      attention_since: override?.attention_since ?? null,
+    };
+  }
+
+  /** Writes values bound to existing settings, keeping every other key of the JSON. */
+  private async writeSettings(store_id: number, writes: SettingWrites): Promise<void> {
+    if (!Object.keys(writes).length) return;
+    const row = await this.prisma.store_settings.findUnique({
+      where: { store_id },
+      select: { settings: true },
+    });
+    const current = row?.settings;
+    const settings: Record<string, unknown> =
+      current && typeof current === 'object' && !Array.isArray(current)
+        ? structuredClone(current as Record<string, unknown>)
+        : {};
+    for (const [path, value] of Object.entries(writes)) setPath(settings, path, value);
+    const json = settings as Prisma.InputJsonValue;
+    await this.prisma.store_settings.upsert({
+      where: { store_id },
+      update: { settings: json, updated_at: new Date() },
+      create: { store_id, settings: json },
+    });
+  }
+
+  /** Sparse override row of the flow, one per store and flow (`@@unique([store_id, flow_key])`). */
+  private async saveOverride(store_id: number, flow_key: string, changes: OverrideChanges): Promise<void> {
+    const { user_id } = this.context();
+    const data = { ...changes, updated_by_user_id: user_id };
+    const existing = await this.prisma.store_notification_flows.findFirst({
+      where: { flow_key },
+      select: { id: true },
+    });
+    if (existing) {
+      await this.prisma.store_notification_flows.update({ where: { id: existing.id }, data });
+      return;
+    }
+    try {
+      await this.prisma.store_notification_flows.create({ data: { ...data, store_id, flow_key } });
+    } catch (error) {
+      // Two saves at once: the unique index keeps one row and the loser updates it.
+      if ((error as { code?: string })?.code !== 'P2002') throw error;
+      const winner = await this.prisma.store_notification_flows.findFirst({
+        where: { flow_key },
+        select: { id: true },
+      });
+      if (!winner) throw error;
+      await this.prisma.store_notification_flows.update({ where: { id: winner.id }, data });
+    }
+  }
+}

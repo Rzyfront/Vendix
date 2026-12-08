@@ -8216,6 +8216,81 @@ export const ErrorCodes = {
     devMessage: 'Espera unos segundos antes de enviarte otra prueba.',
   },
 
+  // QUI-1196 · notification flows per store
+  NOTIFICATION_FLOW_NOT_FOUND: {
+    code: 'NOTIFICATION_FLOW_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'El aviso que intentas configurar no existe.',
+  },
+  NOTIFICATION_FLOW_LOCKED: {
+    code: 'NOTIFICATION_FLOW_LOCKED',
+    httpStatus: 422,
+    devMessage: 'Este aviso es obligatorio: no se puede apagar.',
+  },
+  NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE: {
+    code: 'NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE',
+    httpStatus: 422,
+    devMessage: 'Este aviso no admite ese canal o ajuste.',
+  },
+  NOTIFICATION_FLOW_SOUND_INVALID: {
+    code: 'NOTIFICATION_FLOW_SOUND_INVALID',
+    httpStatus: 422,
+    devMessage: 'El sonido elegido no existe o ya no está disponible.',
+    field: 'sound',
+  },
+  NOTIFICATION_FLOW_RECIPIENTS_INVALID: {
+    code: 'NOTIFICATION_FLOW_RECIPIENTS_INVALID',
+    httpStatus: 422,
+    devMessage: 'Algún rol o persona elegida no pertenece al personal activo de la tienda.',
+    field: 'recipients',
+  },
+  NOTIFICATION_FLOW_PARAM_INVALID: {
+    code: 'NOTIFICATION_FLOW_PARAM_INVALID',
+    httpStatus: 422,
+    devMessage: 'Un valor del aviso no existe o está fuera del rango permitido.',
+    field: 'params',
+  },
+  NOTIFICATION_FLOW_TEMPLATE_MISSING_VARIABLES: {
+    code: 'NOTIFICATION_FLOW_TEMPLATE_MISSING_VARIABLES',
+    httpStatus: 422,
+    devMessage: 'La plantilla no usa las variables obligatorias de este aviso.',
+    field: 'email_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED',
+    httpStatus: 422,
+    devMessage: 'Conecta WhatsApp para usar este canal.',
+    suggested_action: { label: 'Conectar WhatsApp', route: '/admin/integrations/channels' },
+  },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Elige una plantilla de WhatsApp aprobada para activar este canal.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED',
+    httpStatus: 422,
+    devMessage: 'La plantilla de WhatsApp no está aprobada o Vendix no puede enviarla.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED',
+    httpStatus: 422,
+    devMessage: 'Asigna un dato de este aviso a cada variable de la plantilla de WhatsApp.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_BULK_EMPTY: {
+    code: 'NOTIFICATION_FLOW_BULK_EMPTY',
+    httpStatus: 400,
+    devMessage: 'Indica qué quieres cambiar en el grupo.',
+  },
+  NOTIFICATION_FLOW_TEST_TEMPLATE_REQUIRED: {
+    code: 'NOTIFICATION_FLOW_TEST_TEMPLATE_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Elige una plantilla para enviarte la prueba de este aviso.',
+  },
+
   // Help Center
   HELP_ARTICLE_NOT_FOUND: {
     code: 'HELP_ARTICLE_NOT_FOUND',
