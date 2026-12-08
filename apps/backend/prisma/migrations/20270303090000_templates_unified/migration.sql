@@ -18,14 +18,16 @@
 --   Destructive operations: ninguna. Sin DROP, UPDATE, DELETE, TRUNCATE ni CASCADE.
 --   FK/cascade risk: template_versions.store_id RESTRICT, template_versions.created_by SET NULL,
 --     print_templates.store_id RESTRICT. Ninguna FK nueva es CASCADE.
---   Locks: ninguna de las tablas tocadas es caliente; SET LOCAL lock_timeout acota la espera del
---     ALTER TABLE si una transacción larga las tiene tomadas. La FK nueva se crea NOT VALID y se
+--   Locks: ninguna de las tablas tocadas es caliente; SET lock_timeout (a nivel de sesion, porque
+--     `prisma migrate deploy` no envuelve la migracion en una transaccion y SET LOCAL no haria nada)
+--     acota la espera del ALTER TABLE si una transaccion larga las tiene tomadas; se restablece
+--     con RESET lock_timeout al final. La FK nueva se crea NOT VALID y se
 --     valida aparte (la columna nace toda NULL, la validación no tiene filas que revisar).
 --   Idempotency: CREATE TABLE/INDEX IF NOT EXISTS, ADD COLUMN IF NOT EXISTS, constraints guardadas
 --     por pg_constraint, INSERT ON CONFLICT DO NOTHING. Aplicarla dos veces no falla ni duplica filas.
 --   Approval: plan QUI-1199 (Rafael: el plan va dentro del mismo PR), decisiones D3, D5, D8, D9, D10.
 
-SET LOCAL lock_timeout = '5s';
+SET lock_timeout = '5s';
 
 -- 1. Historial de versiones (D9).
 CREATE TABLE IF NOT EXISTS "template_versions" (
@@ -139,3 +141,5 @@ WHERE rp."granted" = TRUE
 GROUP BY rp."role_id", p_new."id"
 HAVING COUNT(DISTINCT p_old."name") = 3
 ON CONFLICT ("role_id", "permission_id") DO NOTHING;
+
+RESET lock_timeout;
