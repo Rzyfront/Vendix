@@ -99,14 +99,17 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterResponse', calls: 1 , origins: ['direct', 'notification'], originIn: [{ member: 'responseOutboundLog' }, { member: 'requesterOutboundLog' }] },
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterStatusUpdate', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
   { file: 'domains/auth/auth.service.ts', member: 'registerCustomer', calls: 1 , origins: ['notification'] },
-  // Shared by staff (excluded) and customers: only `forgotPasswordCustomer` passes the context.
+  // Shared by staff and customers: `forgotPasswordCustomer` passes the
+  // context, and the panel `forgotPassword` passes it through
+  // `panelResetOutboundLog`, whose `exclude_recipient` keeps only accounts
+  // whose every role is customer (r8 H4).
   {
     file: 'domains/auth/auth.service.ts',
     member: 'deliverPasswordResetEmail',
     calls: 1,
     contextIn: 'forgotPasswordCustomer',
     origins: ['notification'],
-    originIn: [{ member: 'forgotPasswordCustomer' }],
+    originIn: [{ member: 'forgotPasswordCustomer' }, { member: 'panelResetOutboundLog' }],
   },
 ];
 
@@ -490,10 +493,15 @@ describe('Email send sites audit (QUI-1198)', () => {
     expect(customerFlow).not.toMatch(/sendEmailVerification\(|sendVerificationEmail\(/);
   });
 
-  it('the staff password reset never gets the inbox context (only the customer flow does)', () => {
-    const staffFlow = memberSource('domains/auth/auth.service.ts', 'forgotPassword');
-    expect(staffFlow).toContain('deliverPasswordResetEmail(');
-    expect(CONTEXT_MARK.test(staffFlow)).toBe(false);
+  it('r8 H4: the panel password reset hands the inbox context only through the customer-only filter', () => {
+    const panelFlow = withoutComments(memberSource('domains/auth/auth.service.ts', 'forgotPassword'));
+    expect(panelFlow).toContain('deliverPasswordResetEmail(');
+    expect(panelFlow).toContain('this.panelResetOutboundLog(');
+    // No other inbox context in the panel flow than the helper's.
+    expect(CONTEXT_MARK.test(panelFlow.split('this.panelResetOutboundLog(').join(''))).toBe(false);
+    const helper = withoutComments(memberSource('domains/auth/auth.service.ts', 'panelResetOutboundLog'));
+    expect(helper).toContain('protected_content: true');
+    expect(helper).toMatch(/exclude_recipient:[\s\S]*every\(\s*\(role\) => role\.roles\?\.name === 'customer'/);
   });
 
   describe('TemplateDispatchService callers (r2 H10)', () => {
