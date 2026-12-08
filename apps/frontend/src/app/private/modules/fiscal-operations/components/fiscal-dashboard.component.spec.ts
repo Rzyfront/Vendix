@@ -222,4 +222,57 @@ describe('FiscalDashboardComponent — prioridad: configuración y próximas obl
       '2026-11 · Tienda Centro · Sede Norte',
     );
   });
+  it('«Próximas obligaciones» no se desborda a media pantalla con nombres largos: periodo y entidad envuelven', async () => {
+    service['getOverview'].and.returnValue(
+      of({
+        data: {
+          ...overview,
+          next_obligations: [
+            {
+              id: 1,
+              type: 'vat_return',
+              period_year: 2026,
+              period_month: 11,
+              due_date: '2026-12-15',
+              status: 'pending',
+              accounting_entity: { business_name: 'Tech Solutions Internacional de Colombia S.A.S.' },
+              store: { name: 'Tienda Principal del Centro Comercial Andino' },
+            },
+          ],
+        },
+      }),
+    );
+    const fixture = TestBed.createComponent(FiscalDashboardComponent);
+    const host = fixture.nativeElement as HTMLElement;
+    // Half-width card at lg: about 360 px of usable width.
+    host.style.display = 'block';
+    host.style.width = '360px';
+    document.body.appendChild(host);
+    try {
+      fixture.componentRef.setInput('scope', 'store');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      for (const block of await fixture.getDeferBlocks()) {
+        await block.render(DeferBlockState.Complete);
+      }
+      fixture.detectChanges();
+      const card = host.querySelector('[data-testid="fiscal-next-obligations"]') as HTMLElement;
+      const table = card.querySelector('table') as HTMLElement;
+      expect(table).withContext('table rendered').not.toBeNull();
+      // The test browser is narrower than md: show the desktop table as the
+      // responsive view does from md up, then measure it.
+      for (let node: HTMLElement | null = table; node && node !== card; node = node.parentElement) {
+        if (getComputedStyle(node).display === 'none') node.style.display = 'block';
+      }
+      expect(table.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+      const meta = card.querySelector('[data-testid="obligation-meta"]') as HTMLElement;
+      // Nothing is cut: the full period and entity are readable.
+      expect(meta.scrollWidth).toBeLessThanOrEqual(meta.clientWidth);
+      expect(meta.textContent!.replace(/\s+/g, ' ').trim()).toBe(
+        '2026-11 · Tech Solutions Internacional de Colombia S.A.S. · Tienda Principal del Centro Comercial Andino',
+      );
+    } finally {
+      host.remove();
+    }
+  });
 });

@@ -307,13 +307,17 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
       </app-card>
     </div>
 
-    <!-- Half-width card: type on top, period and entity stacked below. -->
+    <!--
+      Half-width card: type on top, period and entity stacked below. Both
+      wrap (no truncate): in an auto-layout table nowrap text widens the
+      column instead of cutting it, and a cut entity could not be read.
+    -->
     <ng-template #obligationCell let-item>
       <div class="min-w-0" data-testid="obligation-cell">
-        <span class="block truncate font-medium text-text-primary" data-testid="obligation-type">
+        <span class="block whitespace-normal break-words font-medium text-text-primary" data-testid="obligation-type">
           {{ typeLabel(item.type) }}
         </span>
-        <span class="block truncate text-xs text-text-secondary" data-testid="obligation-meta">
+        <span class="block whitespace-normal break-words text-xs text-text-secondary" data-testid="obligation-meta">
           {{ obligationPeriodLabel(item) }} · {{ entityLabel(item) }}
         </span>
       </div>
