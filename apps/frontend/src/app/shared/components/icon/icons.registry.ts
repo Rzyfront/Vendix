@@ -213,6 +213,7 @@ import {
   Images,
   // Invoice scanner icons
   ScanLine,
+  ScanSearch,
   // Markdown editor icons
   Bold,
   Italic,
@@ -673,6 +674,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
 
   // Invoice scanner icons
   'scan-line': ScanLine,
+  'scan-search': ScanSearch,
 
   // Markdown editor icons
   'bold': Bold,

@@ -33,6 +33,10 @@ export interface NoticeCandidate {
   trusted: boolean;
   /** Visible label of an untrusted candidate (D18 of PR1): it only validates by hand. */
   trust_label?: string | null;
+  /** QUI-1197 F4 · Signals the AI added to the score, one line each (empty without AI). */
+  ai_signals?: string[];
+  /** QUI-1197 F4 · The notice was read by AI: it only suggests, never validates. */
+  ai_read_notice?: boolean;
 }
 
 export interface PaymentCenterItem {

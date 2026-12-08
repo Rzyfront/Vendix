@@ -323,15 +323,6 @@
           </div>
         }
 
-        <div>
-          <h3 class="text-sm font-semibold text-text-primary">Inteligencia artificial</h3>
-          <app-setting-toggle
-            label="Mejorar precisión con IA (próximamente)"
-            description="Leerá el comprobante del cliente para encontrar el aviso del banco. Nunca validará un pago por sí sola."
-            [formControl]="aiCtrl"
-          />
-        </div>
-
         @if (canEdit()) {
           <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <app-button variant="ghost" [disabled]="pristine() || saving()" (clicked)="discard()">Descartar cambios</app-button>
@@ -343,5 +334,107 @@
         }
       </form>
     </app-card>
+
+    <!-- 6 · AI (QUI-1197 F4): real switch, balance and month usage, privacy -->
+    @if (s.ai.available) {
+      <app-card [responsive]="true">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-sm font-semibold text-text-primary">Inteligencia artificial</h3>
+          <span class="vx-ai-badge vx-ai-badge--soft"><app-icon name="sparkles" [size]="12" /> IA</span>
+        </div>
+
+        <app-setting-toggle
+          label="Mejorar precisión con IA"
+          [description]="s.enabled
+            ? 'Lee el comprobante del cliente y lo compara con el pago y el aviso del banco. Nunca valida un pago por sí sola.'
+            : 'Enciende primero el asistente de validación para usar la IA.'"
+          [formControl]="aiCtrl"
+          (changed)="onAiToggle($event)"
+        />
+
+        @if (aiNoBalance()) {
+          <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle">
+            Sin saldo de IA: el asistente sigue solo con reglas.
+            @if (aiUsage()?.balance?.message; as balanceMessage) {
+              <span class="block text-xs mt-0.5">{{ balanceMessage }}</span>
+            }
+            <app-button bannerActions variant="outline" size="sm" (clicked)="goToPlans()">
+              <app-icon slot="icon" name="trending-up" [size]="14" />
+              Mejorar plan
+            </app-button>
+          </app-alert-banner>
+        }
+
+        <div class="mt-4 rounded-xl border border-border p-3" aria-live="polite">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary">Saldo y consumo de IA</h4>
+          @if (aiUsageLoading() && !aiUsage()) {
+            <div class="mt-3 flex items-center gap-2 text-sm text-text-secondary">
+              <app-spinner size="sm" /> Consultando el saldo…
+            </div>
+          } @else if (aiUsageError(); as usageError) {
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <p class="flex items-center gap-2 text-sm text-text-secondary">
+                <app-icon name="alert-circle" [size]="16" class="text-warning" /> {{ usageError }}
+              </p>
+              <app-button variant="ghost" size="sm" (clicked)="loadAiUsage()">
+                <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                Reintentar
+              </app-button>
+            </div>
+          } @else if (aiUsage(); as usage) {
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              @if (usage.balance.allowed) {
+                <app-badge variant="success" size="sm">Con saldo</app-badge>
+              } @else {
+                <app-badge variant="warning" size="sm">Pausado</app-badge>
+              }
+              @if (usage.balance.tier_label) {
+                <span class="text-xs text-text-secondary">Plan: {{ usage.balance.tier_label }}</span>
+              }
+              @if (!usage.balance.allowed && aiPausedUntil()) {
+                <span class="text-xs text-text-secondary">Se reactiva el {{ aiPausedUntil() }}</span>
+              }
+            </div>
+            @if (usage.balance.allowed && usage.balance.message) {
+              <p class="mt-1 text-xs text-text-secondary">{{ usage.balance.message }}</p>
+            }
+            <dl class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div class="rounded-lg bg-background p-2">
+                <dt class="text-[11px] text-text-secondary">Lecturas de comprobantes</dt>
+                <dd class="font-mono text-lg font-bold text-text-primary">{{ formatCount(usage.month.receipt_reads) }}</dd>
+              </div>
+              <div class="rounded-lg bg-background p-2">
+                <dt class="text-[11px] text-text-secondary">Análisis</dt>
+                <dd class="font-mono text-lg font-bold text-text-primary">{{ formatCount(usage.month.analyses) }}</dd>
+              </div>
+              <div class="rounded-lg bg-background p-2">
+                <dt class="text-[11px] text-text-secondary">Avisos leídos con IA</dt>
+                <dd class="font-mono text-lg font-bold text-text-primary">{{ formatCount(usage.month.notice_parses) }}</dd>
+              </div>
+              <div class="rounded-lg bg-background p-2">
+                <dt class="text-[11px] text-text-secondary">Tokens</dt>
+                <dd class="font-mono text-lg font-bold text-text-primary">{{ formatCount(usage.month.tokens) }}</dd>
+              </div>
+            </dl>
+            <p class="mt-2 text-xs text-text-secondary">Consumo del asistente en el mes en curso.</p>
+          }
+        </div>
+
+        <details class="mt-4 rounded-xl border border-border bg-background p-3 text-sm">
+          <summary class="cursor-pointer font-semibold text-text-primary">Privacidad de la IA: qué lee y qué guarda</summary>
+          <ul class="mt-2 list-disc space-y-1 pl-5 text-text-secondary">
+            <li>
+              La IA lee el comprobante que sube el cliente y el texto de los avisos de bancos que Vendix no reconoce.
+            </li>
+            <li>
+              Guardamos solo los datos extraídos (valor, fecha, banco, pagador, referencia y cuenta) y una huella del
+              archivo para detectar si se reutiliza. Nunca guardamos la imagen otra vez.
+            </li>
+            <li>Cada lectura y cada análisis gasta saldo de IA del plan.</li>
+            <li>La IA solo ayuda a revisar: nunca valida un pago por sí sola.</li>
+          </ul>
+        </details>
+      </app-card>
+    }
   }
 </div>

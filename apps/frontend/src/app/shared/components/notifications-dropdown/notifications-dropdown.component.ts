@@ -292,6 +292,8 @@ export class NotificationsDropdownComponent {
       payment_received: 'credit-card',
       new_review: 'star',
       layaway_payment_received: 'credit-card',
+      // QUI-1197 F4 — «Comprobante sospechoso» (IA del asistente de pagos).
+      payment_receipt_suspicious: 'shield-alert',
       layaway_payment_reminder: 'clock',
       credit_installment_reminder: 'calendar-clock',
       layaway_overdue: 'alert-triangle',

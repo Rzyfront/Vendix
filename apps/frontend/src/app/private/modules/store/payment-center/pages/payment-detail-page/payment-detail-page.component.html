@@ -133,6 +133,11 @@
               <p class="text-sm text-text-secondary">Este pago no tiene comprobante.</p>
             }
           </app-card>
+
+          <!-- QUI-1197 F4: lectura con IA (no muestra nada si el asistente tiene la IA apagada) -->
+          @if (isValidatableSource()) {
+            <app-receipt-ai-reading [paymentRef]="d.ref" [canValidate]="canValidate()" />
+          }
         </div>
 
         <!-- Columna lateral -->
@@ -167,6 +172,19 @@
                       <span class="font-mono text-sm font-bold text-text-primary">{{ view.candidate.score }}/100</span>
                     </div>
                     <p class="text-xs text-text-primary">{{ view.candidate.explanation }}</p>
+                    @if (view.candidate.ai_signals?.length) {
+                      <ul class="space-y-0.5 text-xs text-text-secondary" aria-label="Señales de la IA">
+                        @for (signal of view.candidate.ai_signals ?? []; track $index) {
+                          <li class="flex items-start gap-1">
+                            <app-icon name="sparkles" [size]="12" class="mt-0.5 shrink-0 text-primary" />
+                            <span class="break-words">{{ signal }}</span>
+                          </li>
+                        }
+                      </ul>
+                    }
+                    @if (view.candidate.ai_read_notice) {
+                      <span class="vx-ai-badge vx-ai-badge--soft"><app-icon name="sparkles" [size]="12" /> Leído con IA: solo sugerencia</span>
+                    }
                     @if (view.notice; as n) {
                       <p class="text-xs text-text-secondary">
                         {{ bank(n.bank) }} · {{ money(n.amount) }} · {{ date(n.occurred_at) }}
