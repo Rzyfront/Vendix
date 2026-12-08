@@ -351,7 +351,8 @@ export class FiscalIdentityPanelComponent {
     return chips;
   });
 
-  private readonly legalFormRef = viewChild<LegalDataFormComponent>('legalForm');
+  /** The form only exists once loaded (it is not rendered while loading). */
+  private readonly legalForm = viewChild<LegalDataFormComponent>('legalForm');
 
   // ── Dirty tracking ────────────────────────────────────────
   /**
@@ -376,9 +377,6 @@ export class FiscalIdentityPanelComponent {
    * Si es null o falla la red, el formulario LegalDataFormComponent usa su lista de respaldo.
    */
   readonly catalog = signal<FiscalResponsibilitiesCatalog | null>(null);
-
-  private readonly legalForm =
-    viewChild.required<LegalDataFormComponent>('legalForm');
 
   // ── Cambio de periodicidad de IVA (F3) ────────────────────
   /**
@@ -453,13 +451,13 @@ export class FiscalIdentityPanelComponent {
   discard(): void {
     // The seed only carries saved fields: clear first so a field typed after
     // loading (and never saved) does not survive the discard.
-    this.legalFormRef()?.form.reset(undefined, { emitEvent: false });
+    this.legalForm()?.form.reset(undefined, { emitEvent: false });
     this.awaitingBaseline = true;
     this.formSeed.set({ ...this.savedSeed });
   }
 
   private refreshProblems(): void {
-    const form = this.legalFormRef();
+    const form = this.legalForm();
     this.problems.set(form && !this.legalValid() ? form.describeProblems() : []);
   }
 
@@ -478,7 +476,9 @@ export class FiscalIdentityPanelComponent {
    * interno (la sección vive en el form desde la deduplicación).
    */
   onScanConfirmed(result: RutScanResult): void {
-    const current = this.legalForm().getValue();
+    const form = this.legalForm();
+    if (!form) return;
+    const current = form.getValue();
     const scanned: Partial<LegalDataValue> = {
       nit: result.nit,
       nit_dv: result.nit_dv,
@@ -515,6 +515,7 @@ export class FiscalIdentityPanelComponent {
   // ── Guardado ──────────────────────────────────────────────
   save(): void {
     const form = this.legalForm();
+    if (!form) return;
     form.markAllTouched();
     if (!this.legalValid()) {
       // Nombrar lo que falla en vez de decir "hay campos incompletos" sobre un
