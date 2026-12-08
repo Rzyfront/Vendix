@@ -34,6 +34,7 @@ function makeRow(overrides: Record<string, unknown> = {}) {
 describe('EmailTemplateLibraryService (QUI-1131)', () => {
   let prisma: {
     email_templates: Record<string, jest.Mock>;
+    template_assignments: { groupBy: jest.Mock };
   };
   let s3: { signUrl: jest.Mock; getBucketName: jest.Mock };
   let service: EmailTemplateLibraryService;
@@ -51,6 +52,7 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
         update: jest.fn(async ({ data }) => makeRow(data)),
         delete: jest.fn().mockResolvedValue(makeRow()),
       },
+      template_assignments: { groupBy: jest.fn().mockResolvedValue([]) },
     };
     s3 = {
       signUrl: jest.fn(async (key: string) => `https://signed/${key}`),
@@ -103,6 +105,36 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       { name: { contains: 'navi', mode: 'insensitive' } },
       { subject: { contains: 'navi', mode: 'insensitive' } },
     ]);
+  });
+
+  describe('QUI-1199 · E-C2 · activar/desactivar con aviso de usos', () => {
+    it('el listado dice en cuántos usos encendidos está cada plantilla', async () => {
+      prisma.email_templates.findMany.mockResolvedValue([makeRow({ id: 7 }), makeRow({ id: 8 })]);
+      prisma.template_assignments.groupBy.mockResolvedValue([{ template_id: 7, _count: { _all: 2 } }]);
+      const rows = await service.findAll({});
+      expect(prisma.template_assignments.groupBy).toHaveBeenCalledWith({
+        by: ['template_id'],
+        where: { channel: 'email', enabled: true, template_id: { in: [7, 8] } },
+        _count: { _all: true },
+      });
+      expect(rows.map((row) => [row.id, row.active_uses])).toEqual([
+        [7, 2],
+        [8, 0],
+      ]);
+    });
+
+    it('desactivar guarda is_active y responde con los usos que dejarán de enviar la plantilla', async () => {
+      prisma.template_assignments.groupBy.mockResolvedValue([{ template_id: 7, _count: { _all: 1 } }]);
+      const result = await service.update(7, { is_active: false });
+      expect(prisma.email_templates.update.mock.calls[0][0].data.is_active).toBe(false);
+      expect(result).toMatchObject({ is_active: false, active_uses: 1 });
+    });
+
+    it('sin plantillas no consulta asignaciones', async () => {
+      prisma.email_templates.findMany.mockResolvedValue([]);
+      await expect(service.findAll({})).resolves.toEqual([]);
+      expect(prisma.template_assignments.groupBy).not.toHaveBeenCalled();
+    });
   });
 
   it('answers not found for an event override or another store template', async () => {

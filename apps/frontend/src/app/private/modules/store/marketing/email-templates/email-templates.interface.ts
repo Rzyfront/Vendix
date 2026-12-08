@@ -12,6 +12,8 @@ export interface EmailTemplateSummary {
   variables: string[];
   /** `true` when the template has a visual (MJML) design. */
   has_design?: boolean;
+  /** Switched-on flows that send it; deactivating it sends them back to the fixed email. */
+  active_uses: number;
   created_at: string;
   updated_at: string;
 }

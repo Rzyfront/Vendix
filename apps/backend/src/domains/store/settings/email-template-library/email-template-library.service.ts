@@ -140,7 +140,8 @@ export class EmailTemplateLibraryService {
       },
       orderBy: { updated_at: 'desc' },
     });
-    return rows.map((row) => this.toSummary(row));
+    const uses = await this.activeUses(rows.map((row) => row.id));
+    return rows.map((row) => this.toSummary(row, uses.get(row.id) ?? 0));
   }
 
   async findOne(id: number) {
@@ -401,12 +402,29 @@ export class EmailTemplateLibraryService {
     );
   }
 
-  private toSummary(row: EmailTemplateRow) {
+  /**
+   * QUI-1199 · E-C2 · Switched-on uses (`template_assignments`, every scope)
+   * of each template: an inactive template stops resolving and those flows go
+   * back to their fixed email, so the editor warns before deactivating.
+   */
+  private async activeUses(ids: number[]): Promise<Map<number, number>> {
+    if (!ids.length) return new Map();
+    const rows = await this.prisma.template_assignments.groupBy({
+      by: ['template_id'],
+      where: { channel: 'email', enabled: true, template_id: { in: ids } },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((row) => [row.template_id, row._count._all]));
+  }
+
+  private toSummary(row: EmailTemplateRow, activeUses: number) {
     return {
       id: row.id,
       name: row.name ?? row.subject,
       subject: row.subject,
       is_active: row.is_active,
+      /** Switched-on flows that send this template (they stop if it is deactivated). */
+      active_uses: activeUses,
       variables: Array.isArray(row.variables) ? row.variables : [],
       has_design: !!(row.design_json as { mjml?: unknown } | null)?.mjml,
       created_at: row.created_at,
@@ -420,8 +438,9 @@ export class EmailTemplateLibraryService {
       stored && typeof stored.mjml === 'string'
         ? { mjml: await this.signImageKeys(stored.mjml) }
         : null;
+    const uses = await this.activeUses([row.id]);
     return {
-      ...this.toSummary(row),
+      ...this.toSummary(row, uses.get(row.id) ?? 0),
       design_json: design,
       body_html: await this.signImageKeys(row.body_html),
       body_text: row.body_text,
