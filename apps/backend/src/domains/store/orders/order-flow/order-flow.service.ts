@@ -4063,6 +4063,33 @@ export class OrderFlowService {
       if (opts?.paymentId != null && !pendingPayment) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
+      // QUI-1197 (revisión ronda 3, P3-1/P3-3): validar desde Pagos re-chequea
+      // BAJO el bloqueo de la orden lo que Pagos verificó antes de llamar:
+      // - la transferencia salda la orden y no hay otro pago manual por
+      //   confirmar (pudo aparecer entre el chequeo y este commit);
+      // - el pago no fue rechazado desde su último comprobante (un rechazo
+      //   concurrente toma el mismo bloqueo y deja `payment_rejected`).
+      if (opts?.manualValidation && pendingPayment) {
+        const otherManualPending = order.payments.some(
+          (payment) => payment.id !== pendingPayment.id && isManualConfirmationPending(payment),
+        );
+        const unpaid = getUnpaidBalanceForFinish(order);
+        if (otherManualPending || Number(pendingPayment.amount) < unpaid - 0.01) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PARTIAL_PAYMENT, undefined, {
+            remaining_balance: Math.round(unpaid * 100) / 100,
+            payment_amount: Number(pendingPayment.amount),
+          });
+        }
+        const lastRejection = await tx.order_events.findFirst({
+          where: { order_id: orderId, payment_id: pendingPayment.id, event_type: 'payment_rejected' },
+          orderBy: { created_at: 'desc' },
+          select: { created_at: true },
+        });
+        const receiptAt = (pendingPayment as { receipt_uploaded_at?: Date | null }).receipt_uploaded_at ?? null;
+        if (lastRejection && (!receiptAt || new Date(receiptAt).getTime() <= new Date(lastRejection.created_at).getTime())) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+        }
+      }
       if (order.payments.some((payment) =>
         payment.state === 'pending' &&
         payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY',

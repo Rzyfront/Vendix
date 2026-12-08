@@ -341,9 +341,10 @@ export class PaymentAssistantSettingsService {
   /** Código de confirmación de reenvío de Gmail; solo mientras no venza. */
   async gmailCode(): Promise<{ available: boolean; code: string | null; expires_at: string | null }> {
     const empty = { available: false, code: null, expires_at: null };
+    const storeId = this.getStoreId();
     const row = await this.prisma.payment_assistant_settings.findFirst({
-      where: { store_id: this.getStoreId() },
-      select: { gmail_code_encrypted: true, gmail_code_expires_at: true },
+      where: { store_id: storeId },
+      select: { id: true, gmail_code_encrypted: true, gmail_code_expires_at: true },
     });
     if (!row?.gmail_code_encrypted || !row.gmail_code_expires_at) return empty;
     const expires = new Date(row.gmail_code_expires_at);
@@ -351,6 +352,16 @@ export class PaymentAssistantSettingsService {
     try {
       const code = this.encryption.decrypt(row.gmail_code_encrypted);
       if (!/^\d{6,12}$/.test(code)) return empty;
+      // Revelar un secreto de un solo uso queda auditado (nunca el código).
+      await this.audit.log({
+        userId: RequestContextService.getUserId(),
+        storeId,
+        organizationId: RequestContextService.getOrganizationId(),
+        action: 'payment_assistant.gmail_code_revealed',
+        resource: 'payment_assistant_settings',
+        resourceId: row.id,
+        metadata: { expires_at: expires.toISOString() },
+      });
       return { available: true, code, expires_at: expires.toISOString() };
     } catch {
       return empty;

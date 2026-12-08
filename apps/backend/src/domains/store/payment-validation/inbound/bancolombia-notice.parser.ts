@@ -289,11 +289,19 @@ export function parseBancolombiaNotice(text: string, options: { subject?: string
   };
 }
 
+/** Does a body hold notice content (received wording or any money token)? */
+function bodyCarriesNotice(body: string): boolean {
+  const flat = flatten(body.slice(0, MAX_TEXT));
+  return RECEIVED_WORDING.test(flat) || MONEY_PATTERNS.some((re) => new RegExp(re.source, 'i').test(flat)) || /\d\s*(?:mil|millones?)\b/i.test(flat);
+}
+
 /**
  * Reads a whole mail: the text part and the HTML part are read on their own.
  * When both read, they must agree on amount, instant and account; otherwise
- * the mail is ambiguous and `null` (manual review). When only one reads (for
- * example a text part that only says «ver en el navegador»), that one counts.
+ * the mail is ambiguous and `null` (manual review). A body that carries notice
+ * content but does not read also makes the mail `null`. Only when the other
+ * part has no notice content at all (a «ver en el navegador» stub) does the
+ * single reading count.
  */
 export function readBancolombiaNotice(mail: {
   subject?: string | null;
@@ -301,9 +309,19 @@ export function readBancolombiaNotice(mail: {
   html?: string | null;
 }): ParsedBankNotice | null {
   const bodies = [...new Set([mail.text ?? '', htmlToText(mail.html)].map((b) => b.trim()).filter(Boolean))];
-  const readings = bodies
-    .map((body) => parseBancolombiaNotice(body, { subject: mail.subject }))
-    .filter((r): r is ParsedBankNotice => r !== null);
+  const readings: ParsedBankNotice[] = [];
+  for (const body of bodies) {
+    const reading = parseBancolombiaNotice(body, { subject: mail.subject });
+    if (reading) {
+      readings.push(reading);
+      continue;
+    }
+    // A body that carries notice content (received wording or a money token)
+    // and still does not read is ambiguous: the whole mail goes to manual
+    // review. Only a body without any notice content (a «ver en el navegador»
+    // stub) may be ignored in favour of the other part (review round 3, P1-1).
+    if (bodyCarriesNotice(body)) return null;
+  }
   if (!readings.length) return null;
   const [first, ...rest] = readings;
   for (const other of rest) {

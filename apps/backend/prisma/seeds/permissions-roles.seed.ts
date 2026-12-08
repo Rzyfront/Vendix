@@ -5138,7 +5138,7 @@ export async function seedPermissionsAndRoles(
     },
     // QUI-1197 — módulo Pagos (listado unificado, validación y asistente).
     // No dependen de `store:settings:*`. owner/admin/manager los heredan por
-    // el prefijo `store:`; la migración 20270303090000 los otorga en bases
+    // el prefijo `store:`; la migración 20270303100000_payment_validation_assistant los otorga en bases
     // existentes. Nombres distintos de `store:payments:read|process` a
     // propósito: el seed filtra supervisor/cajero con `includes()` de esos.
     {

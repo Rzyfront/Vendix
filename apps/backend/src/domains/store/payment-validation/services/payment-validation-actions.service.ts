@@ -514,6 +514,10 @@ export class PaymentValidationActionsService {
         if (!(await this.matching.noticeFitsPayment(payment, notice))) {
           throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_MISMATCH);
         }
+        const warnings = await this.matching.manualLinkWarnings(payment, notice);
+        if (warnings.length && !acknowledgeUntrusted) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED, undefined, { warnings });
+        }
         const paymentUse: NoticeUse | null = await tx.bank_payment_notice_uses.findFirst({
           where: {
             store_id: ctx.storeId,

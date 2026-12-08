@@ -283,6 +283,16 @@ describe('D18 · readBancolombiaNotice (text and HTML parts)', () => {
     expect(readBancolombiaNotice({ text, html })).toBeNull();
   });
 
+  it.each([
+    ['two amounts in the HTML', 'Recibiste una transferencia por $1.500.000 en tu cuenta **1234 el 08/12/2026 a las 14:32. Saldo $2.000.000'],
+    ['another date in the HTML', 'Recibiste una transferencia por $150.000 en tu cuenta **1234 el 08/12/2026 a las 14:32 y 09/12/2026 10:00'],
+    ['two times in the HTML', 'Recibiste una transferencia por $150.000 en tu cuenta **1234 el 08/12/2026 a las 14:32. Enviado 15:01'],
+  ])('ronda 3 P1-1: one part reads and the other is an ambiguous notice (%s): null', (_name, htmlBody) => {
+    const text = 'Recibiste una transferencia por $150.000 de JUAN PEREZ en tu cuenta **1234, el 08/12/2026 a las 14:32';
+    expect(readBancolombiaNotice({ text, html: `<p>${htmlBody}</p>` })).toBeNull();
+    expect(readBancolombiaNotice({ text: htmlBody, html: `<p>${text}</p>` })).toBeNull();
+  });
+
   it('nothing readable: null', () => {
     expect(readBancolombiaNotice({ text: '', html: '' })).toBeNull();
     expect(readBancolombiaNotice({})).toBeNull();

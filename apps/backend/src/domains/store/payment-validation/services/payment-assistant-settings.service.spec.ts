@@ -259,6 +259,8 @@ describe('PaymentAssistantSettingsService', () => {
       const out = await run(() => service.gmailCode());
       expect(out).toEqual({ available: true, code: '123456', expires_at: expires.toISOString() });
       expect(encryption.decrypt).toHaveBeenCalledWith('cipher');
+      expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'payment_assistant.gmail_code_revealed' }));
+      expect(JSON.stringify(audit.log.mock.calls)).not.toContain('123456');
     });
 
     it('vencido o ausente: no disponible y sin descifrar', async () => {
@@ -267,6 +269,7 @@ describe('PaymentAssistantSettingsService', () => {
       settingsDb.findFirst.mockResolvedValue(null);
       expect(await run(() => service.gmailCode())).toEqual({ available: false, code: null, expires_at: null });
       expect(encryption.decrypt).not.toHaveBeenCalled();
+      expect(audit.log).not.toHaveBeenCalled();
     });
   });
 

@@ -128,6 +128,7 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
   const matching = {
     loadMatchablePayment: jest.fn().mockResolvedValue(opts.payment ?? loaded()),
     noticeFitsPayment: jest.fn().mockResolvedValue(true),
+    manualLinkWarnings: jest.fn().mockResolvedValue([]),
     candidatesForPayment: jest.fn().mockResolvedValue({
       assistant_enabled: true,
       candidates: [
@@ -549,6 +550,24 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     expect(state.uses).toHaveLength(0);
     expect(state.notices[1].status).toBe('unassigned');
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('ronda 3 P2-1: aviso fuera de la ventana o de una cuenta no configurada exige confirmación, sin consumirlo', async () => {
+    const { service, matching, orderFlow, state } = build();
+    matching.manualLinkWarnings.mockResolvedValue(['outside_window', 'account_not_configured']);
+    await expect(service.linkNotice(1, { payment_ref: 'order_payment:10' })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED',
+    });
+    expect(state.uses).toHaveLength(0);
+    expect(state.notices[1].status).toBe('unassigned');
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('ronda 3 P2-1: con la confirmación explícita, el enlace fuera de ventana procede', async () => {
+    const { service, matching, orderFlow } = build();
+    matching.manualLinkWarnings.mockResolvedValue(['outside_window']);
+    await service.linkNotice(1, { payment_ref: 'order_payment:10', acknowledge_untrusted: true });
+    expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
   });
 
   it('reserva huérfana del mismo pago (sin releer tras un error): la siguiente validación la libera', async () => {

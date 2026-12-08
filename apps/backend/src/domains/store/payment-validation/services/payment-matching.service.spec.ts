@@ -485,6 +485,47 @@ describe('PaymentMatchingService.noticeFitsPayment (enlace manual)', () => {
   });
 });
 
+describe('PaymentMatchingService.manualLinkWarnings (ronda 3, P2-1)', () => {
+  const payment = (overrides: Record<string, unknown> = {}) => ({
+    ref: 'order_payment:10', amount: 100000, registered_at: REGISTERED, channel: 'ecommerce',
+    customer_name: null, bank_account_id: null, receipt_reference: null, ...overrides,
+  }) as any;
+  const minutes = (m: number) => new Date(REGISTERED.getTime() + m * 60_000);
+  const setup = () => {
+    const { prisma, service } = build();
+    prisma.bank_accounts.findMany.mockResolvedValue([{ id: 5, account_number: '123-456-781234' }]);
+    return service;
+  };
+
+  it('dentro de la ventana y a una cuenta configurada: sin advertencias', async () => {
+    await expect(setup().manualLinkWarnings(payment(), { occurred_at: minutes(3), destination_account_last4: '1234' })).resolves.toEqual([]);
+  });
+
+  it('aviso de 5 semanas antes del pago: outside_window', async () => {
+    await expect(
+      setup().manualLinkWarnings(payment(), { occurred_at: minutes(-5 * 7 * 24 * 60), destination_account_last4: '1234' }),
+    ).resolves.toEqual(['outside_window']);
+  });
+
+  it('después de la ventana o sin fecha: outside_window', async () => {
+    const service = setup();
+    await expect(service.manualLinkWarnings(payment(), { occurred_at: minutes(73 * 60), destination_account_last4: '1234' })).resolves.toEqual(['outside_window']);
+    await expect(service.manualLinkWarnings(payment(), { occurred_at: null, destination_account_last4: '1234' })).resolves.toEqual(['outside_window']);
+  });
+
+  it('pago sin cuenta declarada y aviso a otra cuenta o sin cuenta: account_not_configured', async () => {
+    const service = setup();
+    await expect(service.manualLinkWarnings(payment(), { occurred_at: minutes(3), destination_account_last4: '9999' })).resolves.toEqual(['account_not_configured']);
+    await expect(service.manualLinkWarnings(payment(), { occurred_at: minutes(3), destination_account_last4: null })).resolves.toEqual(['account_not_configured']);
+  });
+
+  it('pago con cuenta declarada: la cuenta ya la exige noticeFitsPayment, aquí solo la ventana', async () => {
+    await expect(
+      setup().manualLinkWarnings(payment({ bank_account_id: 5 }), { occurred_at: minutes(3), destination_account_last4: '9999' }),
+    ).resolves.toEqual([]);
+  });
+});
+
 describe('isValidatableTransfer (D15)', () => {
   const pay = (type: string, processing_mode = 'DIRECT', state = 'pending') => ({
     state,

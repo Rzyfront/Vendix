@@ -55,7 +55,9 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
     prismaMock = createPrismaMock({
       orders: ['update', 'updateMany', 'findFirst'],
       payments: ['update', 'updateMany'],
+      order_events: ['findFirst'],
     });
+    prismaMock.order_events.findFirst.mockResolvedValue(null);
     prismaMock.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'pending_payment' }]);
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.orders.update.mockResolvedValue({ id: ORDER_ID, state: 'processing' });
@@ -88,7 +90,7 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
       .spyOn(service as any, 'getOrder')
       .mockResolvedValue(
         pendingOrder([
-          manualPayment({ id: 5000 }),
+          manualPayment({ id: 5000, state: 'cancelled' }),
           manualPayment({ id: 5001 }),
         ]),
       );
@@ -110,6 +112,47 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
       expect.objectContaining({ type: 'payment_registered', paymentId: 5001, source: 'http' }),
     );
     expect((result as any).payment_confirmation_applied).toBe(true);
+  });
+
+  it('ronda 3 P3-3: bajo el bloqueo, otro pago manual por confirmar o saldo sin cubrir → PAYVAL_PARTIAL_PAYMENT sin confirmar', async () => {
+    const { service } = buildHarness();
+    const getOrder = jest.spyOn(service as any, 'getOrder');
+    getOrder.mockResolvedValue(pendingOrder([manualPayment({ id: 5000 }), manualPayment({ id: 5001 })]));
+    await expect(
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true }),
+    ).rejects.toMatchObject({ errorCode: 'PAYVAL_PARTIAL_PAYMENT' });
+    getOrder.mockResolvedValue(pendingOrder([manualPayment({ id: 5001, amount: new Prisma.Decimal('20.00') })]));
+    await expect(
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true }),
+    ).rejects.toMatchObject({ errorCode: 'PAYVAL_PARTIAL_PAYMENT' });
+    expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('ronda 3 P3-1: un rechazo concurrente (payment_rejected después del último comprobante) aborta la validación', async () => {
+    const { service } = buildHarness();
+    jest
+      .spyOn(service as any, 'getOrder')
+      .mockResolvedValue(pendingOrder([manualPayment({ id: 5001, receipt_uploaded_at: new Date('2027-01-01T10:00:00Z') })]));
+    prismaMock.order_events.findFirst.mockResolvedValue({ created_at: new Date('2027-01-01T10:05:00Z') });
+    await expect(
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true }),
+    ).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_NOT_PENDING' });
+    expect(prismaMock.order_events.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { order_id: ORDER_ID, payment_id: 5001, event_type: 'payment_rejected' } }),
+    );
+    expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('ronda 3 P3-1: con un comprobante nuevo después del rechazo, sí confirma', async () => {
+    const { service } = buildHarness();
+    jest
+      .spyOn(service as any, 'getOrder')
+      .mockResolvedValue(pendingOrder([manualPayment({ id: 5001, receipt_uploaded_at: new Date('2027-01-01T11:00:00Z') })]));
+    prismaMock.order_events.findFirst.mockResolvedValue({ created_at: new Date('2027-01-01T10:05:00Z') });
+    await service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true });
+    expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 5001, state: 'pending' } }),
+    );
   });
 
   it('manualValidation aplica el gate único de caja antes de tocar nada (igual que Registrar pago)', async () => {

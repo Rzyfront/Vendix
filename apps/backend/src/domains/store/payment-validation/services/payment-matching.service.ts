@@ -383,6 +383,32 @@ export class PaymentMatchingService {
     return !expected || expected === notice.destination_account_last4;
   }
 
+  /**
+   * Enlace manual fuera de lo esperado (revisión ronda 3, P2-1): no se
+   * bloquea (una persona puede enlazar un aviso que llegó tarde o una
+   * transferencia hecha antes de registrar el pago), pero exige la misma
+   * confirmación explícita que un aviso no confiable.
+   * - `outside_window`: el aviso no cae en la ventana del pago (antes o después).
+   * - `account_not_configured`: el pago no declara cuenta y el aviso llegó a
+   *   una cuenta que no es de destino configurada (o sin cuenta legible).
+   */
+  async manualLinkWarnings(
+    payment: MatchablePayment,
+    notice: { occurred_at: Date | string | null; destination_account_last4: string | null },
+  ): Promise<Array<'outside_window' | 'account_not_configured'>> {
+    const settings = await this.getSettings();
+    const warnings: Array<'outside_window' | 'account_not_configured'> = [];
+    const occurredAt = notice.occurred_at ? new Date(notice.occurred_at) : null;
+    if (!occurredAt || !withinWindow(payment, occurredAt, settings)) warnings.push('outside_window');
+    if (payment.bank_account_id == null) {
+      const configured = new Set((await this.destinationAccounts(settings)).values());
+      if (!notice.destination_account_last4 || !configured.has(notice.destination_account_last4)) {
+        warnings.push('account_not_configured');
+      }
+    }
+    return warnings;
+  }
+
   /** Rango [from, to] que cubre las ventanas de todos los pagos dados. */
   private windowRange(
     payments: Array<Pick<MatchablePayment, 'registered_at' | 'channel'>>,
