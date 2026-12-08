@@ -76,7 +76,7 @@ function build(opts: {
     { send, isStoreEmailEnabled } as any,
     { resolveFlow, resolveEmission } as any,
   );
-  return { job, updateMany, queryRaw, classify, send, resolveForUsers, resolveFlow, resolveEmission };
+  return { job, updateMany, queryRaw, classify, send, resolveForUsers, resolveFlow, resolveEmission, isStoreEmailEnabled };
 }
 
 /** La escritura de cierre de la fila (excluye el entierro de abandonadas). */
@@ -105,6 +105,15 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       data: { status: 'sent', sent_at: expect.any(Date), error: null },
     });
     expect(summary).toMatchObject({ claimed: 1, sent: 1, retried: 0, failed: 0 });
+  });
+
+  it('lee el maestro de correo de la tienda una vez por lote, no por fila (r4 H14)', async () => {
+    const { job, send, isStoreEmailEnabled } = build({
+      rows: [row({ id: 1 }), row({ id: 2 }), row({ id: 3, store_id: 11 })],
+    });
+    await job.dispatchBatch(20, NOW);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(isStoreEmailEnabled.mock.calls.map((c) => c[0])).toEqual([STORE_ID, 11]);
   });
 
   it('error del proveedor: reintenta con backoff', async () => {

@@ -119,9 +119,11 @@ export class NotificationDeliveriesJob {
       retried: 0,
       failed: buried,
     };
+    // The store master is read once per store and batch, not per row (r4 H14).
+    const masters = new Map<number, Promise<boolean>>();
     for (const row of rows) {
       try {
-        const outcome = await this.deliver(row);
+        const outcome = await this.deliver(row, masters);
         await this.finish(row, outcome);
         summary[outcome.status]++;
       } catch (error) {
@@ -173,7 +175,10 @@ export class NotificationDeliveriesJob {
     );
   }
 
-  private async deliver(row: ClaimedDelivery): Promise<DeliveryOutcome> {
+  private async deliver(
+    row: ClaimedDelivery,
+    masters: Map<number, Promise<boolean>>,
+  ): Promise<DeliveryOutcome> {
     const recipient = (
       await this.recipients.classify(row.store_id, [row.user_id])
     ).get(row.user_id);
@@ -196,7 +201,12 @@ export class NotificationDeliveriesJob {
     if (!flow.hub_email) {
       return { status: 'skipped', reason: 'Flow e-mail is off in the store' };
     }
-    if (!(await this.email_service.isStoreEmailEnabled(row.store_id))) {
+    let master = masters.get(row.store_id);
+    if (!master) {
+      master = this.email_service.isStoreEmailEnabled(row.store_id);
+      masters.set(row.store_id, master);
+    }
+    if (!(await master)) {
       return { status: 'skipped', reason: 'Store e-mail notifications are disabled' };
     }
 
