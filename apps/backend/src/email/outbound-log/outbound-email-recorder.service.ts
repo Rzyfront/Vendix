@@ -430,8 +430,11 @@ function originColumns(context: OutboundEmailLogContext) {
     origin_name: truncate(context.origin_name, 160),
     template_key: truncate(context.template_key, 120),
     email_template_id: context.email_template_id ?? null,
-    // System outbound (not written by a staff member): «Automático» badge.
-    is_automatic: context.origin === 'notification' || context.origin === 'flow',
+    // System outbound: «Automático» badge. A notification a staff member sent
+    // by hand (e.g. «Enviar factura») carries `sent_by_user_id` and is not.
+    is_automatic:
+      (context.origin === 'notification' || context.origin === 'flow') &&
+      !context.sent_by_user_id,
   };
 }
 

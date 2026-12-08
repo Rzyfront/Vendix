@@ -3,6 +3,7 @@
 jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
 
 import { InvoiceDeliveryService } from './invoice-delivery.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 
 /**
  * Cubre el ciclo de E.6 (ERR-06/07/08): correo inválido → 422, borrador → 409,
@@ -210,6 +211,21 @@ describe('InvoiceDeliveryService', () => {
         provider_error: 'SMTP timeout',
       }),
     });
+  });
+
+  it('QUI-1198 r1 H8: solo «Enviar factura» (sent_by_staff) firma el correo con el usuario; el envío automático no', async () => {
+    const userSpy = jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(9);
+    try {
+      const { service, emailService } = createService();
+      // Automático tras emitir: corre dentro de la petición de quien emitió.
+      await service.deliver(12, { email: 'cliente@test.com' } as any);
+      await service.deliver(12, { email: 'cliente@test.com' } as any, { sent_by_staff: true });
+      const calls = (emailService.sendEmailWithAttachments as jest.Mock).mock.calls;
+      expect(calls[0][6].outbound_log).not.toHaveProperty('sent_by_user_id');
+      expect(calls[1][6].outbound_log).toMatchObject({ origin: 'notification', sent_by_user_id: 9 });
+    } finally {
+      userSpy.mockRestore();
+    }
   });
 
   it('un envío exitoso deja EXACTAMENTE una fila en invoice_delivery_events', async () => {

@@ -164,6 +164,19 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     });
   });
 
+  it('a notification a staff member sent by hand (invoice «Enviar factura») is not automatic', async () => {
+    const { recorder, prisma } = build();
+    await recorder.capture(
+      snapshot({ context: { store_id: 7, origin: 'notification', origin_key: 'invoice_delivery', sent_by_user_id: 4 } }),
+      SENT,
+    );
+    expect(prisma.crm_messages.create.mock.calls[0][0].data).toMatchObject({
+      origin: 'notification',
+      is_automatic: false,
+      sent_by_user_id: 4,
+    });
+  });
+
   it('a failed send is recorded as failed with a plain-language reason', async () => {
     const { recorder, prisma } = build();
     await recorder.capture(snapshot(), { success: false, error: 'smtp 554' });

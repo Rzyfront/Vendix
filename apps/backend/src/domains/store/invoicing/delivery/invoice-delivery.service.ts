@@ -189,7 +189,17 @@ export class InvoiceDeliveryService {
     private readonly fiscal_pdf_render_service: FiscalInvoicePdfRenderService,
   ) {}
 
-  async deliver(invoice_id: number, dto: DeliverInvoiceDto) {
+  /**
+   * `options.sent_by_staff`: only the «Enviar factura» endpoint sets it. The
+   * automatic delivery after issuing (listener, flows, API) may run inside
+   * the request of whoever issued the invoice, so the user in context alone
+   * does not make it a manual send (QUI-1198 «Automático» badge).
+   */
+  async deliver(
+    invoice_id: number,
+    dto: DeliverInvoiceDto,
+    options: { sent_by_staff?: boolean } = {},
+  ) {
     // 1. Lectura alcanzada por tienda — IDOR-safe por construcción.
     //
     // DECISIÓN (E.9): los escalares de `invoices` se leen con `include`
@@ -635,7 +645,9 @@ export class InvoiceDeliveryService {
     }
 
     // 6. Envío. QUI-1198: el correo queda también en la Bandeja del cliente.
-    const created_by_user = RequestContextService.getUserId();
+    const created_by_user = options.sent_by_staff
+      ? RequestContextService.getUserId()
+      : undefined;
     const outbound_log_options: EmailSendOptions = {
       outbound_log: {
         store_id: invoice.store_id,
