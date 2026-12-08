@@ -232,8 +232,33 @@ describe('notification flow catalog', () => {
       );
     });
 
-    it('every customer flow is on and its channels are the ones it uses today', () => {
-      for (const flow of customerFlows) {
+    /**
+     * Customer flows Vendix already sends when the flows ship. §7.2: «A
+     * clientes: apagados, salvo los que hoy ya se envían». A customer flow
+     * added later must start off (`defaults.enabled: false`) and is not added
+     * here.
+     */
+    const CUSTOMER_FLOWS_SENT_TODAY = [
+      'account_welcome', 'account_email_verification', 'account_password_reset', 'customer_updated',
+      'order_created', 'order_paid', 'order_shipped', 'order_delivered', 'order_cancelled',
+      'order_refunded', 'order_status_in_app', 'payment_received_in_app', 'invoice_delivery',
+      'customer_scheduled_order_reminder', 'customer_credit_installment_reminder', 'service_reminder',
+      'booking_reschedule_approved', 'booking_reschedule_rejected', 'booking_reschedule_cancelled',
+      'service_session_link', 'lodging_booking_confirmation', 'lodging_receipt_rejected',
+      'lodging_guest_confirmation', 'lodging_guest_pre_arrival', 'lodging_guest_post_stay',
+      'data_collection_form', 'pqr_received', 'pqr_response', 'pqr_status',
+      'membership_access_credentials',
+    ];
+
+    it('§7.2: a customer flow Vendix did not send before the flows starts off', () => {
+      for (const flow of customerFlows.filter((f) => !CUSTOMER_FLOWS_SENT_TODAY.includes(f.key))) {
+        expect([flow.key, flow.defaults.enabled]).toEqual([flow.key, false]);
+      }
+      expect(customerFlows.map((f) => f.key)).toEqual(expect.arrayContaining(CUSTOMER_FLOWS_SENT_TODAY));
+    });
+
+    it('every customer flow sent today is on and its channels are the ones it uses today', () => {
+      for (const flow of customerFlows.filter((f) => CUSTOMER_FLOWS_SENT_TODAY.includes(f.key))) {
         expect({ key: flow.key, ...flow.defaults }).toEqual({
           key: flow.key,
           enabled: true,
