@@ -2,7 +2,7 @@
 // proveedor SES (nodemailer) solo por importar el tipo.
 jest.mock('./notification-email.service', () => ({ NotificationEmailService: class {} }));
 
-import { NotificationDispatcher, NotifyInput } from './notification-dispatcher.service';
+import { BROADCAST_TARGETS_TTL_MS, NotificationDispatcher, NotifyInput } from './notification-dispatcher.service';
 import { NotificationRecipient } from './notification-recipients.service';
 import { NotificationChannelFlags } from './notification-catalog';
 import type { EffectiveNotificationFlow } from './flows/notification-flow-policy.service';
@@ -447,6 +447,25 @@ describe('NotificationDispatcher.queueBroadcastEmail', () => {
       skipDuplicates: true,
     });
     expect(count).toBe(1);
+  });
+
+  // r6 H11: an emitter that loops reads the staff once per burst.
+  it('una ráfaga de avisos lee el personal una vez; pasado el plazo lo vuelve a leer', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const { dispatcher, classify, staffUserIds, isStoreEmailEnabled, deliveriesCreateMany } = build({
+      recipients: [staff(1)],
+    });
+    await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null });
+    await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null });
+    expect(staffUserIds).toHaveBeenCalledTimes(1);
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(isStoreEmailEnabled).toHaveBeenCalledTimes(2);
+    expect(deliveriesCreateMany).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(1_000_000 + BROADCAST_TARGETS_TTL_MS);
+    await dispatcher.queueBroadcastEmail({ ...broadcast, notification: null });
+    expect(staffUserIds).toHaveBeenCalledTimes(2);
+    now.mockRestore();
   });
 
   it('con personas elegidas por el emisor: solo ellas, y solo si son personal activo', async () => {

@@ -16,6 +16,9 @@ import {
   NotificationFlowPolicyService,
 } from './flows/notification-flow-policy.service';
 
+/** How long the whole-staff list of a broadcast e-mail is reused (r6 H11). */
+export const BROADCAST_TARGETS_TTL_MS = 10_000;
+
 export interface NotifyInput {
   store_id: number;
   user_ids: number[];
@@ -133,6 +136,11 @@ export interface QueueBroadcastEmailInput {
 @Injectable()
 export class NotificationDispatcher {
   private readonly logger = new Logger(NotificationDispatcher.name);
+  /** Whole-staff broadcast targets per store, for a short burst (r6 H11). */
+  private readonly broadcastTargets = new Map<
+    number,
+    { at: number; targets: NotificationRecipient[] }
+  >();
 
   constructor(
     private readonly global_prisma: GlobalPrismaService,
@@ -247,11 +255,7 @@ export class NotificationDispatcher {
   async queueBroadcastEmail(input: QueueBroadcastEmailInput): Promise<number> {
     const type = String(input.type);
     try {
-      const staff = await this.recipients.classify(
-        input.store_id,
-        input.user_ids ?? (await this.recipients.staffUserIds(input.store_id)),
-      );
-      const targets = [...staff.values()].filter((r) => r.kind === 'staff' && r.email);
+      const targets = await this.broadcastEmailTargets(input.store_id, input.user_ids);
       if (targets.length === 0) return 0;
       if (!(await this.storeEmailEnabled(input.store_id, true))) return 0;
 
@@ -285,6 +289,35 @@ export class NotificationDispatcher {
   }
 
   /** `null` = no hizo falta mirarlo (nadie pidió correo). */
+  /**
+   * Active staff with e-mail a broadcast mails. The whole-staff list is kept
+   * per store for {@link BROADCAST_TARGETS_TTL_MS}, so an emitter that loops
+   * (low stock per product) reads it once per burst, not once per notice
+   * (r6 H11). People named by the emitter are always classified again.
+   */
+  private async broadcastEmailTargets(
+    store_id: number,
+    user_ids: number[] | undefined,
+  ): Promise<NotificationRecipient[]> {
+    const now = Date.now();
+    if (!user_ids) {
+      const kept = this.broadcastTargets.get(store_id);
+      if (kept && now - kept.at < BROADCAST_TARGETS_TTL_MS) return kept.targets;
+    }
+    const staff = await this.recipients.classify(
+      store_id,
+      user_ids ?? (await this.recipients.staffUserIds(store_id)),
+    );
+    const targets = [...staff.values()].filter((r) => r.kind === 'staff' && !!r.email);
+    if (!user_ids) {
+      for (const [id, kept] of this.broadcastTargets) {
+        if (now - kept.at >= BROADCAST_TARGETS_TTL_MS) this.broadcastTargets.delete(id);
+      }
+      this.broadcastTargets.set(store_id, { at: now, targets });
+    }
+    return targets;
+  }
+
   private async storeEmailEnabled(
     store_id: number,
     needed: boolean,
