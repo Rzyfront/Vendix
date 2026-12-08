@@ -346,7 +346,7 @@
         <app-setting-toggle
           label="Mejorar precisión con IA"
           [description]="s.enabled
-            ? 'Lee el comprobante del cliente y lo compara con el pago y el aviso del banco. Nunca valida un pago por sí sola.'
+            ? 'Lee el comprobante del cliente y lo compara con el pago y el aviso del banco. Nunca valida un pago por sí sola. Solo analiza sola los comprobantes de los últimos 7 días; los más antiguos, con «Volver a analizar».'
             : 'Enciende primero el asistente de validación para usar la IA.'"
           [formControl]="aiCtrl"
           (changed)="onAiToggle($event)"

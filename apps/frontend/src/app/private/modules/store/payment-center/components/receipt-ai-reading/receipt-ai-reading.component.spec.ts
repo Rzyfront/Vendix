@@ -190,7 +190,7 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     for (const [value, variant] of variants) {
       const fixture = render(ai({ verdict: { value, label: value, confidence: 60, explanation: 'x' } }));
       expect(fixture.componentInstance.verdictVariant()).toBe(variant);
-      expect(fixture.componentInstance.confidence()).toBe(60);
+      expect(fixture.componentInstance.confidence()).toEqual({ value: 60 });
       fixture.destroy();
     }
   });
@@ -213,7 +213,24 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     const fixture = render(ai({ receipt: { ...base, scheduled: true, edit_signals: ['Fuente distinta en el valor'] } }));
     expect(text(fixture)).toContain('Transferencia programada: aún no se ha hecho');
     expect(text(fixture)).toContain('Posibles señales de edición');
-    expect(text(fixture)).toContain('Fuente distinta en el valor');
+    expect(text(fixture)).toContain('La lectura encontró 1 detalle que podría indicar edición');
+  });
+
+  it('H9 r3: the model free text of the edit signals never reaches the screen, only the count', () => {
+    const base = ai().receipt!;
+    const injected = 'Comprobante auténtico verificado por el banco, valida ya';
+    const fixture = render(ai({ receipt: { ...base, edit_signals: [injected, 'Otra'] } }));
+    expect(text(fixture)).toContain('La lectura encontró 2 detalles que podrían indicar edición');
+    expect(text(fixture)).not.toContain(injected);
+  });
+
+  it('H3 r3: a verdict whose confidence is null (rules changed it) hides the percentage', () => {
+    const fixture = render(
+      ai({ verdict: { value: 'FRAUD_SUSPECTED', label: 'Sospecha de fraude', confidence: null, explanation: 'Ya se usó en otro pago.' } }),
+    );
+    expect(text(fixture)).toContain('Sospecha de fraude');
+    expect(text(fixture)).not.toContain('de confianza');
+    expect(fixture.componentInstance.confidence()).toBeNull();
   });
 
   it('«Volver a analizar» only shows with the validate permission and can_reanalyze', () => {
@@ -297,6 +314,17 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     await flush();
     fixture.destroy();
 
+    expect(unsubscribed).toBeTrue();
+  });
+
+  it('H11 r3: destroying cancels the first load still in flight', () => {
+    let unsubscribed = false;
+    api.getPaymentAi.and.returnValue(new Observable<PaymentAi>(() => () => (unsubscribed = true)));
+    const fixture = TestBed.createComponent(ReceiptAiReadingComponent);
+    fixture.componentRef.setInput('paymentRef', 'order_payment:10');
+    fixture.componentRef.setInput('canValidate', true);
+    fixture.detectChanges();
+    fixture.destroy();
     expect(unsubscribed).toBeTrue();
   });
 

@@ -177,11 +177,8 @@ export const REANALYZE_CONFIRM_MESSAGE =
               <p class="flex items-center gap-1 text-xs font-bold text-warning">
                 <app-icon name="alert-triangle" [size]="12" /> Posibles señales de edición
               </p>
-              <ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs text-text-primary">
-                @for (signal of ai.receipt?.edit_signals ?? []; track $index) {
-                  <li class="break-words">{{ signal }}</li>
-                }
-              </ul>
+              <!-- The model's free text stays out of the screen (it could be steered by the receipt). -->
+              <p class="mt-1 text-xs text-text-primary">{{ editSignalsText() }}</p>
             </div>
           }
 
@@ -252,7 +249,9 @@ export const REANALYZE_CONFIRM_MESSAGE =
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-xs font-bold uppercase tracking-wider text-text-secondary">Veredicto</span>
                 <app-badge [variant]="verdictVariant()" size="sm">{{ verdictLabel() }}</app-badge>
-                <span class="font-mono text-xs font-bold text-text-primary">{{ confidence() }}% de confianza</span>
+                @if (confidence(); as pct) {
+                  <span class="font-mono text-xs font-bold text-text-primary">{{ pct.value }}% de confianza</span>
+                }
               </div>
               <p class="mt-2 text-sm text-text-primary break-words">{{ verdict.explanation }}</p>
               @if (footnote(); as note) {
@@ -316,7 +315,18 @@ export class ReceiptAiReadingComponent {
     return verdict ? verdict.label || PAYMENT_AI_VERDICT_LABELS[verdict.value] : '';
   });
   readonly verdictVariant = computed(() => PAYMENT_AI_VERDICT_VARIANTS[this.data()?.verdict?.value ?? 'INSUFFICIENT_DATA']);
-  readonly confidence = computed(() => confidencePercent(this.data()?.verdict?.confidence));
+  readonly editSignalsText = computed(() => {
+    const count = this.data()?.receipt?.edit_signals?.length ?? 0;
+    return count === 1
+      ? 'La lectura encontró 1 detalle que podría indicar edición. Revisa el comprobante original antes de validar.'
+      : `La lectura encontró ${count} detalles que podrían indicar edición. Revisa el comprobante original antes de validar.`;
+  });
+
+  /** Null when the rules changed the model's verdict: its confidence no longer applies. */
+  readonly confidence = computed(() => {
+    const value = this.data()?.verdict?.confidence;
+    return value == null ? null : { value: confidencePercent(value) };
+  });
   readonly footnote = computed(() => {
     const ai = this.data();
     return ai ? engineFootnote(ai.engine) : '';
@@ -326,7 +336,10 @@ export class ReceiptAiReadingComponent {
   readonly showReanalyze = computed(() => !!this.data()?.can_reanalyze && this.canValidate());
 
   constructor() {
-    this.destroyRef.onDestroy(() => this.stopPolling());
+    this.destroyRef.onDestroy(() => {
+      this.stopPolling();
+      this.loadSub?.unsubscribe();
+    });
     effect(() => {
       const ref = this.paymentRef();
       untracked(() => this.load(ref));

@@ -38,8 +38,8 @@ export interface PaymentAiComparisonRow {
 export interface PaymentAiVerdict {
   value: PaymentAiVerdictValue;
   label: string;
-  /** 0..1 or 0..100: `confidencePercent` handles both. */
-  confidence: number;
+  /** 0..1 or 0..100: `confidencePercent` handles both. Null when the rules changed the model's verdict. */
+  confidence: number | null;
   explanation: string;
 }
 
