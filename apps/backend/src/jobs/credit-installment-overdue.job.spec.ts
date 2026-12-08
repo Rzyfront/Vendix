@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { CreditInstallmentOverdueJob } from './credit-installment-overdue.job';
 
 const NOW = new Date('2026-12-08T07:00:00Z');
@@ -103,5 +104,28 @@ describe('CreditInstallmentOverdueJob', () => {
     resolveFlow.mockRejectedValue(new Error('db'));
     expect(await job.run(NOW)).toBe(1);
     expect(emitter.emit).toHaveBeenCalledTimes(1);
+  });
+  it('warns when it stops at the page limit, so the rest is not cut silently', async () => {
+    const page = Array.from({ length: 500 }, (_, i) => installment(i + 1));
+    const { job, findMany } = make(page, new Set(), {});
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      await job.run(NOW);
+      expect(findMany).toHaveBeenCalledTimes(40);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('stopped at 20000 installments'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not warn when the last page is not full', async () => {
+    const { job } = make([installment(1)]);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      await job.run(NOW);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

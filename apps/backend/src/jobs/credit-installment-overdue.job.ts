@@ -29,6 +29,13 @@ export const OVERDUE_FLOW_KEYS = ['installment_overdue', 'credit_installment_ove
  * unclaimed, so if the store turns one on within the catch-up week it is still
  * announced, and no marker row is written for nothing.
  *
+ * The claim is per installment, not per flow: once one flow announced an
+ * installment, a flow the store turns on later does not announce it again.
+ *
+ * One run reads at most MAX_PAGES x PAGE_SIZE installments (oldest id first).
+ * When it stops there it logs a warning; the rest stays unclaimed and the next
+ * run picks it up while it is still inside the catch-up week.
+ *
  * Payload (credit = the credit-sale order): `credit_id` and `credit_number`
  * are the order id and number; `amount` is the installment balance still owed.
  */
@@ -125,9 +132,12 @@ export class CreditInstallmentOverdueJob {
         }
       }
 
-      if (installments.length < PAGE_SIZE) break;
+      if (installments.length < PAGE_SIZE) return emitted;
       after = installments[installments.length - 1].id;
     }
+    this.logger.warn(
+      `CreditInstallmentOverdueJob stopped at ${MAX_PAGES * PAGE_SIZE} installments; the rest waits for the next run`,
+    );
     return emitted;
   }
 
