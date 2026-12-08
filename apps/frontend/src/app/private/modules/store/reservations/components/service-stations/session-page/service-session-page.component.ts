@@ -445,6 +445,11 @@ export class ServiceSessionPageComponent {
     return deposit && !deposit.settled_at ? Number(deposit.balance) || 0 : 0;
   });
 
+  /** D9: why «Cancelar atención» is disabled (the API's reason), only while the action is offered. */
+  readonly cancelBlockedReason = computed(() =>
+    this.session() && !this.isClosed() && this.canCancelSession() ? (this.session()?.void_blocked_reason ?? null) : null,
+  );
+
   /** D9 (review r8): with something served, «Cancelar atención» shows disabled with the API's reason. */
   private cancelSessionAction(): StickyHeaderActionButton {
     const reason = this.session()?.void_blocked_reason ?? null;

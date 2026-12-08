@@ -69,6 +69,7 @@ import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-coll
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
+import { isServedLine, PRODUCED_VOID_REASON, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
@@ -79,15 +80,6 @@ import { ALLOCATION_OF_OCCUPYING_BOOKING, BOOKING_ORDER_NOT_CANCELLED } from '..
 
 const ACTIVE_ALLOCATIONS = ACTIVE_ALLOCATION_STATES;
 const ACTIVE_SESSION_STATUSES = ACTIVE_SERVICE_SESSION_STATUSES;
-/** What the «nothing served» rule reads of an account line (in memory, from `findOne`). */
-type ServedLineCandidate = {
-  product_name: string;
-  cancelled_at: Date | null;
-  service_line_kind: string | null;
-  delivered_at: Date | null;
-  inventory_consumed_at_fire: boolean | null;
-  kitchen_ticket_items?: unknown[] | null;
-};
 
 /** Key of a production order of a sale: one per product + variant (`@@unique([order_id, product_id, product_variant_id])`). */
 const productionKey = (productId: number | null, variantId: number | null | undefined) => `${productId ?? ''}:${variantId ?? ''}`;
@@ -1435,8 +1427,9 @@ export class ServiceSessionsService {
   }
 
   /**
-   * Review r6: the deposit of «Cancelar atención» moves in its own transaction before the void; re-check under the
-   * order lock there, so a dish fired or delivered between the first check and the money move keeps the deposit.
+   * Reviews r6-r8: the void (and the deposit move of «Cancelar atención», same transaction) re-checks «nothing
+   * served» under the order lock. Fire and «Entregar» take the same lock (order → payments → stock), so a dish fired
+   * or delivered meanwhile either commits first and is seen here, or waits and finds the account voided.
    */
   private async lockAndAssertNothingServed(tx: Prisma.TransactionClient, storeId: number, orderId: number | null | undefined) {
     if (!orderId) return;
@@ -1467,29 +1460,14 @@ export class ServiceSessionsService {
     if (!orderId) return null;
     const state = loaded ? loaded.state : (await client.orders.findFirst({ where: { id: orderId }, select: { state: true } }))?.state;
     if (state === 'cancelled') return null;
+    // One rule (`utils/served-line.util.ts`): in memory on the lines `findOne` loaded, or the same filter in the DB.
     const served = loaded
-      ? (loaded.order_items.find(
-          (line) =>
-            !line.cancelled_at &&
-            !line.service_line_kind &&
-            (!!line.delivered_at || !!line.inventory_consumed_at_fire || (line.kitchen_ticket_items?.length ?? 0) > 0),
-        ) ?? null)
+      ? (loaded.order_items.find(isServedLine) ?? null)
       : await client.order_items.findFirst({
-          where: {
-            order_id: orderId,
-            cancelled_at: null,
-            service_line_kind: null,
-            OR: [
-              { delivered_at: { not: null } },
-              { inventory_consumed_at_fire: true },
-              { kitchen_ticket_items: { some: {} } },
-            ],
-          },
+          where: { order_id: orderId, ...SERVED_LINE_WHERE },
           select: { product_name: true, delivered_at: true },
         });
-    if (served) {
-      return `${served.product_name} ya se ${served.delivered_at ? 'entregó al cliente' : 'envió a cocina'}: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.`;
-    }
+    if (served) return servedLineReason(served);
     // A production order that already produced for this account holds finished goods for it (same as served).
     // Orders not started yet are cancelled with the account (PRODUCTION_SALE_CANCELLED after the transition).
     const produced = loaded
@@ -1498,9 +1476,7 @@ export class ServiceSessionsService {
           where: { order_id: orderId, status: { in: ['completed', 'partially_completed'] } },
           select: { id: true },
         }));
-    if (produced) {
-      return 'Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.';
-    }
+    if (produced) return PRODUCED_VOID_REASON;
     return null;
   }
 

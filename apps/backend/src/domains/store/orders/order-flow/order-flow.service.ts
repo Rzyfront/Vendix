@@ -5765,6 +5765,8 @@ export class OrderFlowService {
         // lock; under it the order must still accept deliveries and the line
         // must still be live, so a void that won the race is never followed
         // by a delivery stamp and a void that lost it sees the delivery.
+        // Lock order: order → payments (`lockOrderLifecycle`) → stock
+        // (`commitOrderLines` below), the same as cancel and fire.
         const locked = await lockOrderLifecycle(tx, orderId, order.store_id);
         if (!canDeliverItem({ order_state: locked.state, delivered_at: null, item_type: null }).enabled) {
           throw new VendixHttpException(

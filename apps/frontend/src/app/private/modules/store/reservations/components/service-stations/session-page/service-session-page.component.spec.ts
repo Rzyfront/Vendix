@@ -229,8 +229,11 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
       spyOn(c, 'isClosed').and.returnValue(false);
       const cancel = () => c.headerActions().find((action) => action.id === 'cancel-session');
       expect(cancel()).toEqual(jasmine.objectContaining({ disabled: true, title: reason }));
+      // Visible text too: a tooltip does not show on touch screens (review r9).
+      expect(c.cancelBlockedReason()).toBe(reason);
       c.session.set({ id: 30, void_blocked_reason: null } as never);
       expect(cancel()?.disabled).toBeFalsy();
+      expect(c.cancelBlockedReason()).toBeNull();
     });
 
     it('con la cuenta cancelada desde la orden (anticipo por decidir) abre el diálogo y lo avisa', () => {
