@@ -521,13 +521,12 @@ export function withBlockedRemoteImages(html: string, inlineOrigins: string[]): 
     'font-src data:',
   ].join('; ');
   const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
-  const head = /<head\b[^>]*>/i.exec(html);
-  if (head) return insertAt(html, head.index + head[0].length, meta);
-  const root = /<html\b[^>]*>/i.exec(html);
-  if (root) return insertAt(html, root.index + root[0].length, `<head>${meta}</head>`);
+  // Always at the very start (after a leading doctype, so the email keeps its
+  // standards mode): searching for the email's own <head> can be fooled by a
+  // `<!-- <head> -->` comment that would swallow the policy (r4 H6). The HTML
+  // parser moves this leading <meta> into the implicit <head> anyway.
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  if (doctype) return insertAt(html, doctype[0].length, meta);
-  return meta + html;
+  return doctype ? insertAt(html, doctype[0].length, meta) : meta + html;
 }
 
 function insertAt(text: string, index: number, value: string): string {

@@ -413,18 +413,23 @@ describe('crm-inbox.utils', () => {
     const policy = (origins: string) =>
       `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${origins}; style-src 'unsafe-inline'; font-src data:">`;
 
-    it('puts the policy first in <head>, allowing only the inline image origins', () => {
+    it('puts the policy at the very start, after a leading doctype, allowing only the inline image origins', () => {
       expect(
         withBlockedRemoteImages('<!DOCTYPE html><html><head lang="es"><title>x</title></head><body></body></html>', ['https://s3.test']),
-      ).toBe(`<!DOCTYPE html><html><head lang="es">${policy(' https://s3.test')}<title>x</title></head><body></body></html>`);
-    });
-
-    it('without <head> it adds one after <html>, or goes after the doctype, never before it', () => {
-      expect(withBlockedRemoteImages('<html><body>x</body></html>', [])).toBe(
-        `<html><head>${policy('')}</head><body>x</body></html>`,
-      );
+      ).toBe(`<!DOCTYPE html>${policy(' https://s3.test')}<html><head lang="es"><title>x</title></head><body></body></html>`);
+      expect(withBlockedRemoteImages('<html><body>x</body></html>', [])).toBe(`${policy('')}<html><body>x</body></html>`);
       expect(withBlockedRemoteImages('<!doctype html><p>x</p>', [])).toBe(`<!doctype html>${policy('')}<p>x</p>`);
       expect(withBlockedRemoteImages('<p>x</p>', [])).toBe(`${policy('')}<p>x</p>`);
+    });
+
+    it('r4 H6: a commented-out <head> before the real one cannot swallow the policy', () => {
+      const trap = '<!doctype html><!-- <head> --><html><head><title>x</title></head><body><img src="https://spy.test/p.png"></body></html>';
+      const out = withBlockedRemoteImages(trap, []);
+      expect(out.startsWith(`<!doctype html>${policy('')}<!-- <head> -->`)).toBeTrue();
+      // Parsed as the iframe would: the policy is a real <meta> of the document head.
+      const doc = new DOMParser().parseFromString(out, 'text/html');
+      expect(doc.head.querySelector('meta[http-equiv="Content-Security-Policy"]')).not.toBeNull();
+      expect(doc.compatMode).toBe('CSS1Compat');
     });
 
     it('drops origins that could break out of the policy', () => {
