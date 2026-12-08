@@ -419,7 +419,7 @@ export class StoresService {
     // `findOne` ya comprobó que es de esta organización.
     let updated;
     try {
-      updated = await this.prisma.$transaction(async (tx: any) => {
+      updated = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         // Se vuelve a validar dentro de la transacción, justo antes de
         // escribir: acorta la ventana con otra tienda que tome el mismo slug.
         // El índice único `(organization_id, slug)` cierra el resto (P2002).
@@ -600,13 +600,17 @@ export class StoresService {
     settingsDto: UpdateStoreSettingsDto,
   ) {
     await this.findOne(storeId);
-    // PATCH by key (QUI-1196 r5 H12, r6 H3): a section or a key the request
-    // does not carry keeps what is stored, so a modal opened before a notice
-    // flow saved its bound setting (`notifications.low_stock_alerts`) does
-    // not bring the old value back. The row is locked like the notice flows
-    // do (`NotificationFlowsService.writeSettings`), so two writers never
-    // merge over the same stale copy.
-    const saved = await this.prisma.$transaction(async (tx: any) => {
+    // PATCH by key (QUI-1196): a section or a key the request does not carry
+    // keeps what is stored, so a modal opened before a notice flow saved its
+    // bound setting (`notifications.low_stock_alerts`) does not bring the old
+    // value back. The row is locked like the notice flows do
+    // (`NotificationFlowsService.writeSettings`), so two writers never merge
+    // over the same stale copy.
+    // Known asymmetry (declared in the PR): the store's own settings PATCH
+    // (`store/stores/stores.service.ts`) and the super-admin one still replace
+    // a whole section, so a section sent without a flow-bound key takes that
+    // flow back to its default.
+    const saved = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
       const current = await tx.store_settings.findUnique({
         where: { store_id: storeId },
@@ -623,7 +627,7 @@ export class StoresService {
       });
     });
     // The notice flows cache the default sound and the switches bound to
-    // these settings: drop that copy now, not after its TTL (QUI-1196 r3 H17).
+    // these settings: drop that copy now, not after its TTL (QUI-1196).
     this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
       store_id: storeId,
     } satisfies StoreSettingsUpdatedEvent);

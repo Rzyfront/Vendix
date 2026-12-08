@@ -1,7 +1,7 @@
 import { StoresService } from './stores.service';
 
 /**
- * QUI-1196 r3 H17 — saving the settings of a store from the organization
+ * QUI-1196 — saving the settings of a store from the organization
  * panel announces it, so the notice flows gate drops its cached default
  * sound and bound switches at once instead of after its TTL.
  */
@@ -42,7 +42,7 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
     expect(emit).toHaveBeenCalledWith('store_settings.updated', { store_id: 9 });
   });
 
-  it('una sección que el pedido no trae conserva lo guardado (r5 H12)', async () => {
+  it('una sección que el pedido no trae conserva lo guardado', async () => {
     const { service, prisma } = build(undefined, {
       notifications: { low_stock_alerts: false },
       inventory: { low_stock_threshold: 4 },
@@ -55,7 +55,7 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
     });
   });
 
-  it('una clave que el pedido no trae conserva lo guardado dentro de su sección (r6 H3)', async () => {
+  it('una clave que el pedido no trae conserva lo guardado dentro de su sección', async () => {
     const { service, prisma } = build(undefined, {
       notifications: { low_stock_alerts: false, sound_id: 'chime' },
     });
@@ -66,7 +66,7 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
     });
   });
 
-  it('lee y escribe dentro de una transacción que bloquea la fila de ajustes (r6 H3)', async () => {
+  it('lee y escribe dentro de una transacción que bloquea la fila de ajustes', async () => {
     const { service, prisma } = build(undefined, {});
     await service.updateStoreSettings(9, { settings: { inventory: { low_stock_threshold: 6 } } } as any);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
