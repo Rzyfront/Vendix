@@ -39,7 +39,7 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
-  // --- Notificaciones por flujo (20270303090100, QUI-1196) ---
+  // --- Notificaciones por flujo (20270305090100, QUI-1196) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, la
   // pestaña Notificaciones y guardar un flujo dan 500.
   'store_notification_flows.flow_key',
