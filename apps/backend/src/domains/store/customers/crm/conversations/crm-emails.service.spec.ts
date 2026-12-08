@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import {
   CrmEmailsService,
   SIGNED_URL_TTL_SECONDS,
+  removeOpenTrackingPixel,
   rewriteInlineImages,
   stripActiveContent,
 } from './crm-emails.service';
@@ -201,7 +202,10 @@ function setup() {
     },
   };
 
-  const html = '<html><body><img src="cid:logo@tienda"><script>alert(1)</script><p>Factura</p></body></html>';
+  const pixel =
+    '<img src="https://api.vendix.test/api/public/crm/open?t=abc.def&amp;x=1" width="1" height="1" alt="" style="display:block">';
+  const html = `<html><body><img src="cid:logo@tienda"><script>alert(1)</script><p>Factura</p>${pixel}</body></html>`;
+  const htmlWithoutPixel = html.replace(pixel, '');
   const s3 = {
     downloadFile: jest.fn(async (key: string) =>
       key.endsWith('.gz') ? gzipSync(Buffer.from(html, 'utf8')) : Buffer.from(`contenido de ${key}`),
@@ -223,7 +227,7 @@ function setup() {
     emailService as never,
     limiter as never,
   );
-  return { service, prisma, s3, emailService, limiter, html };
+  return { service, prisma, s3, emailService, limiter, html, htmlWithoutPixel };
 }
 
 function as(user: 'ownerA' | 'sellerA' | 'ownerB') {
@@ -379,6 +383,14 @@ describe('CrmEmailsService', () => {
       expect(html).toContain('<p>Factura</p>');
     });
 
+    it('quita el píxel de apertura: verlo en la Bandeja no lo marca como abierto', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const { html } = await service.preview(8);
+      expect(html).not.toContain('/public/crm/open');
+      expect(html).toContain('<p>Factura</p>');
+    });
+
     it('protegido responde 409 sin leer S3', async () => {
       const { service, s3 } = setup();
       as('ownerA');
@@ -437,8 +449,8 @@ describe('CrmEmailsService', () => {
   });
 
   describe('reenviar', () => {
-    it('envía el mismo asunto, HTML y adjuntos al mismo destinatario, enlazado al original', async () => {
-      const { service, emailService, limiter, html } = setup();
+    it('envía el mismo asunto, HTML (sin píxel de apertura) y adjuntos al mismo destinatario, enlazado al original', async () => {
+      const { service, emailService, limiter, htmlWithoutPixel: html } = setup();
       as('ownerA');
       const result = await service.resend(1);
 
@@ -559,7 +571,15 @@ describe('CrmEmailsService', () => {
   });
 });
 
-describe('rewriteInlineImages / stripActiveContent', () => {
+describe('rewriteInlineImages / stripActiveContent / removeOpenTrackingPixel', () => {
+  it('quita solo la imagen del píxel de apertura', () => {
+    expect(
+      removeOpenTrackingPixel(
+        '<p>Hola</p><IMG width="1" src=\'https://x.co/api/public/crm/open?t=a%2Eb\'><img src="https://x.co/logo.png">',
+      ),
+    ).toBe('<p>Hola</p><img src="https://x.co/logo.png">');
+  });
+
   it('reescribe solo los cid conocidos, sin distinguir mayúsculas ni <>', () => {
     const urls = new Map([['logo@tienda', 'https://s3.test/a?x=1&y=2']]);
     expect(

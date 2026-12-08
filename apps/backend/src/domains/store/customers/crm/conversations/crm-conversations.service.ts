@@ -27,7 +27,6 @@ import {
   resolveInboxViewer,
 } from './crm-inbox-viewer';
 
-
 const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 const PREVIEW_LENGTH = 120;

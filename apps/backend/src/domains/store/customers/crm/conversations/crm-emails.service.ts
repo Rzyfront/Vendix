@@ -180,8 +180,10 @@ export class CrmEmailsService {
 
   /**
    * The HTML exactly as it was sent, with inline images (`cid:`) pointing to
-   * signed URLs. Scripts and meta refreshes are dropped as defence in depth;
-   * the client still renders it inside a sandboxed iframe.
+   * signed URLs. The campaign open pixel is removed (viewing it from the
+   * inbox is not the customer opening it) and scripts and meta refreshes are
+   * dropped as defence in depth; the client still renders it inside a
+   * sandboxed iframe.
    */
   async preview(messageId: number): Promise<{ html: string }> {
     const row = await this.findVisible(this.viewer(), messageId);
@@ -212,7 +214,12 @@ export class CrmEmailsService {
           }
         }),
     );
-    return { html: rewriteInlineImages(stripActiveContent(html), inline) };
+    return {
+      html: rewriteInlineImages(
+        stripActiveContent(removeOpenTrackingPixel(html)),
+        inline,
+      ),
+    };
   }
 
   /** Signed download URL of one attachment of a visible email of the store. */
@@ -278,11 +285,14 @@ export class CrmEmailsService {
       throw new VendixHttpException(ErrorCodes.CRM_EMAIL_RESEND_RATE_LIMITED);
     }
 
-    const [html, attachments, from] = await Promise.all([
+    const [storedHtml, attachments, from] = await Promise.all([
       this.readHtml(row),
       this.readAttachments(row),
       this.sender(viewer.store_id),
     ]);
+    // The campaign pixel carries the token of the original message: a resend
+    // opened by the customer must not mark the original as opened.
+    const html = removeOpenTrackingPixel(storedHtml);
     const to = row.conversation.contact_address;
     const subject = row.subject ?? '';
     const outbound_log_options = {
@@ -497,6 +507,17 @@ export function rewriteInlineImages(
       // Inside an attribute the URL is HTML-escaped; inside CSS `url(` it is not.
       return `${quote}${quote === '(' ? url : escapeAttribute(url)}`;
     },
+  );
+}
+
+/**
+ * Removes the campaign open-tracking pixel (`/public/crm/open?t=...`, see
+ * `CrmUnsubscribeService.openUrl`): loading it marks the message as opened.
+ */
+export function removeOpenTrackingPixel(html: string): string {
+  return html.replace(
+    /<img\b[^>]*\bsrc\s*=\s*["']?[^"'\s>]*\/public\/crm\/open\?[^>]*>/gi,
+    '',
   );
 }
 
