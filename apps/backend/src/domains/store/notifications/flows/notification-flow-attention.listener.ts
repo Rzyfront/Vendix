@@ -26,6 +26,7 @@ const NAMES_IN_NOTICE = 3;
 const REASON_TEXT: Record<NotificationFlowAttentionReason, string> = {
   whatsapp_disconnected: 'El WhatsApp de la tienda se desconectó',
   template_not_approved: 'Una plantilla de WhatsApp dejó de estar aprobada',
+  template_not_sendable: 'Una plantilla de WhatsApp aprobada no se puede enviar (le falta un archivo en Vendix)',
   template_variables_unassigned: 'A una plantilla de WhatsApp le faltan datos en sus variables',
 };
 
@@ -185,7 +186,14 @@ export class NotificationFlowAttentionListener {
     const templates = ids.length
       ? await this.prisma.crm_message_templates.findMany({
           where: { store_id, id: { in: ids } },
-          select: { id: true, status: true, components: true, variable_bindings: true, social_channel_id: true },
+          select: {
+            id: true,
+            status: true,
+            components: true,
+            variable_bindings: true,
+            social_channel_id: true,
+            header_media: true,
+          },
         })
       : [];
     const byId = new Map(templates.map((template) => [template.id, template]));

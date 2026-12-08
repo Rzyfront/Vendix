@@ -4,7 +4,9 @@ import {
   normalizeWaTemplateBindings,
   waTemplateBindingTokens,
   type WaTemplateBindings,
+  waTemplateSendBlocker,
 } from '../../customers/crm/templates/whatsapp-templates';
+import { waTemplateStoredFiles } from '../../template-flows/carousel-media';
 import type { NotificationFlowAttentionReason } from './notification-flow-attention.events';
 import type { NotificationFlowDefinition } from './notification-flow.types';
 import { getNotificationFlowVariables } from './notification-flow-catalog';
@@ -159,6 +161,8 @@ export interface WaFlowTemplateState {
   variable_bindings: unknown;
   /** Number the template belongs to (Meta approves it per number). */
   social_channel_id?: number;
+  /** Header / carousel files kept by Vendix (`waTemplateStoredFiles`). */
+  header_media: unknown;
 }
 
 /**
@@ -195,7 +199,8 @@ export function waTemplateFlowVariablesComplete(
 
 /**
  * Why WhatsApp of a customer flow cannot go out right now, in the order a
- * person fixes it: the number, then the template, then its variables
+ * person fixes it: the number, then the template (approved, and one Vendix
+ * can send: `waTemplateSendBlocker`), then its variables
  * (`check_variables`: only for a flow the store turned on from the screen,
  * where every variable was assigned). `null` = ready. Shared by the
  * settings API, the sender and «Requiere atención», so all three agree.
@@ -208,6 +213,9 @@ export function waFlowProblem(
 ): NotificationFlowAttentionReason | null {
   if (!waTemplateNumberConnected(connected, template)) return 'whatsapp_disconnected';
   if (!template || template.status !== 'APPROVED') return 'template_not_approved';
+  if (waTemplateSendBlocker(template.components, waTemplateStoredFiles(template.header_media)) !== null) {
+    return 'template_not_sendable';
+  }
   if (check_variables && !waTemplateFlowVariablesComplete(flow, template.components, template.variable_bindings)) {
     return 'template_variables_unassigned';
   }

@@ -759,7 +759,14 @@ export class NotificationFlowsService {
     const templates = template_ids.length
       ? await this.prisma.crm_message_templates.findMany({
           where: { id: { in: template_ids } },
-          select: { id: true, status: true, components: true, variable_bindings: true, social_channel_id: true },
+          select: {
+            id: true,
+            status: true,
+            components: true,
+            variable_bindings: true,
+            social_channel_id: true,
+            header_media: true,
+          },
         })
       : [];
     const templateOf = new Map<number, TemplateRow>((templates as TemplateRow[]).map((row) => [row.id, row]));

@@ -15,6 +15,9 @@ export const NOTIFICATION_FLOW_WHATSAPP_DEGRADED = 'notification_flows.whatsapp_
 /**
  * - `whatsapp_disconnected`: the store number disconnected (or Meta rejected its token).
  * - `template_not_approved`: the template stopped being approved.
+ * - `template_not_sendable`: approved, but Vendix cannot send it
+ *   (`waTemplateSendBlocker`: e.g. its header or carousel file is not kept
+ *   in Vendix), so every send would fail.
  * - `template_variables_unassigned`: a flow whose WhatsApp the store turned
  *   on from the settings screen (every variable assigned) found variables of
  *   its template without data of the flow, because someone changed them
@@ -24,11 +27,13 @@ export const NOTIFICATION_FLOW_WHATSAPP_DEGRADED = 'notification_flows.whatsapp_
 export type NotificationFlowAttentionReason =
   | 'whatsapp_disconnected'
   | 'template_not_approved'
+  | 'template_not_sendable'
   | 'template_variables_unassigned';
 
 export const NOTIFICATION_FLOW_ATTENTION_REASONS: readonly NotificationFlowAttentionReason[] = [
   'whatsapp_disconnected',
   'template_not_approved',
+  'template_not_sendable',
   'template_variables_unassigned',
 ];
 

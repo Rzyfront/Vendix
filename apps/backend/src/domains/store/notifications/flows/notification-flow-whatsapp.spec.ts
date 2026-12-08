@@ -127,6 +127,7 @@ describe('waFlowProblem', () => {
     status,
     components: [{ type: 'BODY', text: 'Hola {{1}}', example: { body_text: [['María']] } }],
     variable_bindings: { header: '', body, buttons: [] },
+    header_media: null as unknown,
   });
 
   it('número, luego plantilla, luego variables', () => {
@@ -135,6 +136,19 @@ describe('waFlowProblem', () => {
     expect(waFlowProblem(ORDER, true, null, true)).toBe('template_not_approved');
     expect(waFlowProblem(ORDER, true, template('APPROVED', ['']), true)).toBe('template_variables_unassigned');
     expect(waFlowProblem(ORDER, true, template('APPROVED', ['customer.first_name']), true)).toBeNull();
+  });
+
+  it('una plantilla aprobada que Vendix no puede enviar requiere atención', () => {
+    const image = {
+      ...template('APPROVED', ['customer.first_name']),
+      components: [
+        { type: 'HEADER', format: 'IMAGE' },
+        { type: 'BODY', text: 'Hola {{1}}', example: { body_text: [['María']] } },
+      ],
+    };
+    // The header file is not kept in Vendix: every send would fail.
+    expect(waFlowProblem(ORDER, true, image, true)).toBe('template_not_sendable');
+    expect(waFlowProblem(ORDER, true, { ...image, header_media: { s3_key: 'store/5/wa/header.png' } }, true)).toBeNull();
   });
 
   it('sin revisar variables (asignación de antes de los flujos), solo número y plantilla', () => {

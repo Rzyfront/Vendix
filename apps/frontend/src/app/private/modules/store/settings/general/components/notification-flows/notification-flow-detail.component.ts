@@ -66,6 +66,8 @@ const NO_TEMPLATE = 0;
 const ATTENTION_TEXT: Record<string, string> = {
   whatsapp_disconnected: 'Se desconectó el número de WhatsApp de la tienda.',
   template_not_approved: 'La plantilla de WhatsApp dejó de estar aprobada.',
+  template_not_sendable:
+    'La plantilla de WhatsApp está aprobada, pero le falta en Vendix el archivo del encabezado o de una tarjeta: ábrela y súbelo.',
   template_variables_unassigned:
     'A la plantilla de WhatsApp le faltan datos del aviso en sus variables (alguien las cambió).',
 };

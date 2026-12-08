@@ -60,6 +60,7 @@ export interface NotificationFlowRecipientsOverride {
 export type NotificationFlowAttentionReason =
   | 'whatsapp_disconnected'
   | 'template_not_approved'
+  | 'template_not_sendable'
   | 'template_variables_unassigned';
 
 export interface NotificationFlow {

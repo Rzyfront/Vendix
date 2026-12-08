@@ -287,8 +287,7 @@ export class CustomerFlowSenderService {
    * Why WhatsApp cannot go out right now: number disconnected, the template
    * is gone or no longer approved by Meta, or (flow turned on from the
    * screen) a variable without data of the flow. An approved template that
-   * Vendix cannot fill (`waTemplateSendBlocker`) is reported by the sender,
-   * as before.
+   * Vendix cannot send (`waTemplateSendBlocker`) is reported too.
    */
   private async whatsappProblem(
     store_id: number,
@@ -298,7 +297,7 @@ export class CustomerFlowSenderService {
   ): Promise<{ problem: NotificationFlowAttentionReason | null; announce: boolean }> {
     const template = await this.prisma.crm_message_templates.findFirst({
       where: { id: template_id, store_id },
-      select: { status: true, components: true, variable_bindings: true, social_channel_id: true },
+      select: { status: true, components: true, variable_bindings: true, social_channel_id: true, header_media: true },
     });
     // Meta approves a template per number: only its own number, connected, sends it.
     const channel = await this.prisma.social_channels.findFirst({
