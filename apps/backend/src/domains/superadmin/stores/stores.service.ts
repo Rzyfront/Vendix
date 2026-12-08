@@ -585,13 +585,16 @@ export class StoresService {
     // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
     // las asignaciones a resoluciones archivadas se sueltan (P2-3).
     // GlobalPrismaService has no getter for these models: the helpers run on
-    // the unscoped client, as in the store-side deletion.
-    await prepareStoreDeletionResolutions(this.prisma.withoutScope(), id);
-    // D99: its template versions and private print templates go explicitly.
-    await prepareStoreDeletionTemplates(this.prisma.withoutScope(), id);
+    // the unscoped client, as in the store-side deletion. QUI-1199 r4 H4 · in
+    // one transaction with the delete: if it fails, nothing prepared is lost.
+    return this.prisma.withoutScope().$transaction(async (tx) => {
+      await prepareStoreDeletionResolutions(tx, id);
+      // D99: its template versions and private print templates go explicitly.
+      await prepareStoreDeletionTemplates(tx, id);
 
-    return this.prisma.stores.delete({
-      where: { id },
+      return tx.stores.delete({
+        where: { id },
+      });
     });
   }
 

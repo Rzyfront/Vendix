@@ -7,20 +7,25 @@ import { createPrismaMock } from '../../../testing/prisma-mock';
  */
 describe('Store StoresService.remove — resolución asignada (F8)', () => {
   const build = (assigned: number) => {
-    const prisma = createPrismaMock({
-      orders: ['count'],
+    const prisma = createPrismaMock({ orders: ['count'] });
+    // r4 H4 · every write runs on the transaction client (`tx`), not on the
+    // unscoped client itself: if one fails, all of them roll back.
+    const unscoped = createPrismaMock({});
+    const tx = createPrismaMock({
+      invoice_resolution_establishments: ['count', 'deleteMany'],
+      template_versions: ['deleteMany'],
+      print_templates: ['findMany', 'deleteMany'],
+      invoice_profile_versions: ['findMany'],
       login_attempts: ['deleteMany'],
       stores: ['delete'],
     });
-    const unscoped = createPrismaMock({
-      invoice_resolution_establishments: ['count', 'deleteMany'],
-      template_versions: ['deleteMany'],
-      print_templates: ['deleteMany'],
-    });
+    unscoped.$transaction = jest.fn(async (fn: (client: typeof tx) => unknown) => fn(tx));
     prisma.withoutScope = jest.fn(() => unscoped);
     prisma.orders.count.mockResolvedValue(0);
-    unscoped.invoice_resolution_establishments.count.mockResolvedValue(assigned);
-    prisma.stores.delete.mockResolvedValue({ id: 12 });
+    tx.invoice_resolution_establishments.count.mockResolvedValue(assigned);
+    tx.print_templates.findMany.mockResolvedValue([]);
+    tx.invoice_profile_versions.findMany.mockResolvedValue([]);
+    tx.stores.delete.mockResolvedValue({ id: 12 });
     const service = new StoresService(
       prisma as never,
       {} as never,
@@ -28,7 +33,7 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
       {} as never,
     );
     jest.spyOn(service, 'findOne').mockResolvedValue({ id: 12 } as never);
-    return { service, prisma, unscoped };
+    return { service, prisma: tx, unscoped: tx, outer: unscoped };
   };
 
   it('con resolución asignada rechaza con 409 y el texto pedido, sin borrar nada', async () => {
@@ -86,5 +91,34 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     await service.remove(12).catch(() => undefined);
     expect(unscoped.template_versions.deleteMany).not.toHaveBeenCalled();
     expect(unscoped.print_templates.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('r4 H4 · si el borrado de la tienda falla, todo corre en la misma transacción y el error sale (se revierte)', async () => {
+    const { service, prisma, outer } = build(0);
+    prisma.stores.delete.mockRejectedValue(Object.assign(new Error('FK'), { code: 'P2003' }));
+
+    await expect(service.remove(12)).rejects.toThrow('FK');
+    expect(outer.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.template_versions.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
+    expect(prisma.login_attempts.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
+  });
+
+  it('r4 H4 · una plantilla privada que congeló un perfil de facturación bloquea el borrado con 409 y no borra nada', async () => {
+    const { service, prisma } = build(0);
+    prisma.print_templates.findMany.mockResolvedValue([{ id: 31 }]);
+    prisma.invoice_profile_versions.findMany.mockResolvedValue([
+      { config: { format: { template_id: 31 } }, profile: { id: 4, name: 'Principal' } },
+    ]);
+
+    const error: any = await service.remove(12).catch((e) => e);
+
+    expect(error.errorCode).toBe('TEMPLATE_IN_USE_001');
+    expect(error.getStatus()).toBe(409);
+    expect(error.getResponse().details.uses).toEqual([
+      { kind: 'invoice_profile', ref: '4', label: 'Perfil de facturación: Principal', active: true },
+    ]);
+    expect(prisma.template_versions.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.print_templates.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.stores.delete).not.toHaveBeenCalled();
   });
 });

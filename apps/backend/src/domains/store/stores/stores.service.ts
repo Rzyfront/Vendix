@@ -345,18 +345,22 @@ export class StoresService {
       throw new BadRequestException('Cannot delete store with active orders');
     }
 
-    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
-    // las asignaciones a resoluciones archivadas se sueltan (P2-3).
-    await prepareStoreDeletionResolutions(this.prisma.withoutScope(), id);
-    // D99: its template versions and private print templates go explicitly.
-    await prepareStoreDeletionTemplates(this.prisma.withoutScope(), id);
+    // QUI-1199 r4 H4 · todo en una transacción: si `stores.delete` falla por
+    // otra FK RESTRICT, nada de lo preparado se pierde.
+    return this.prisma.withoutScope().$transaction(async (tx) => {
+      // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
+      // las asignaciones a resoluciones archivadas se sueltan (P2-3).
+      await prepareStoreDeletionResolutions(tx, id);
+      // D99: its template versions and private print templates go explicitly.
+      await prepareStoreDeletionTemplates(tx, id);
 
-    // Eliminar registros relacionados que podrían causar violación de FK
-    await this.prisma.login_attempts.deleteMany({
-      where: { store_id: id },
+      // Eliminar registros relacionados que podrían causar violación de FK
+      await tx.login_attempts.deleteMany({
+        where: { store_id: id },
+      });
+
+      return tx.stores.delete({ where: { id } });
     });
-
-    return this.prisma.stores.delete({ where: { id } });
   }
 
   async updateStoreSettings(

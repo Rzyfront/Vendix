@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { PrismaClient } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { TemplateUse, TemplateUseKind } from './templates.types';
@@ -26,6 +27,55 @@ const ORDER_EVENT_LABELS: Record<string, string> = {
   cancelled: 'Orden cancelada',
   refunded: 'Orden reembolsada',
 };
+
+/**
+ * Invoice profile versions that froze one of `templateIds` (H16: one query for
+ * every template). Every version of a profile counts, not only its current
+ * one: an issued invoice reprints with the template frozen in ITS version
+ * (`print-gateway.resolveProfileTemplateId`), so deleting a template an old
+ * version still names would change a reprint. Shared by the library delete and
+ * the store deletion (r4 H4).
+ */
+export async function invoiceProfileTemplateUses(
+  client: Pick<PrismaClient, 'invoice_profile_versions'>,
+  templateIds: number[],
+  organizationId?: number,
+): Promise<Map<number, TemplateUse[]>> {
+  const uses = new Map<number, TemplateUse[]>();
+  if (!templateIds.length) return uses;
+  const versions = await client.invoice_profile_versions.findMany({
+    where: {
+      ...(organizationId === undefined ? {} : { profile: { organization_id: organizationId } }),
+      OR: templateIds.map((templateId) => ({
+        config: { path: ['format', 'template_id'], equals: templateId },
+      })),
+    },
+    select: { config: true, profile: { select: { id: true, name: true } } },
+  });
+  const wanted = new Set(templateIds);
+  const profilesByTemplate = new Map<number, Map<number, string>>();
+  for (const row of versions) {
+    const templateId = (row.config as { format?: { template_id?: unknown } } | null)?.format?.template_id;
+    if (typeof templateId !== 'number' || !wanted.has(templateId)) continue;
+    const profiles = profilesByTemplate.get(templateId) ?? new Map<number, string>();
+    profiles.set(row.profile.id, row.profile.name);
+    profilesByTemplate.set(templateId, profiles);
+  }
+  for (const templateId of templateIds) {
+    const profiles = profilesByTemplate.get(templateId);
+    if (!profiles) continue;
+    uses.set(
+      templateId,
+      [...profiles].map(([profileId, name]) => ({
+        kind: 'invoice_profile' as const,
+        ref: String(profileId),
+        label: `Perfil de facturación: ${name}`,
+        active: true,
+      })),
+    );
+  }
+  return uses;
+}
 
 interface AssignmentRow {
   scope: string;
@@ -130,37 +180,8 @@ export class TemplatesUsageService {
       });
     }
 
-    // One query for every template (H16). Every version of a profile counts,
-    // not only its current one: an issued invoice reprints with the template
-    // frozen in ITS version (`print-gateway.resolveProfileTemplateId`), so
-    // deleting a template an old version still names would change a reprint.
-    const versions = await unscoped.invoice_profile_versions.findMany({
-      where: {
-        profile: { organization_id: organizationId },
-        OR: templateIds.map((templateId) => ({
-          config: { path: ['format', 'template_id'], equals: templateId },
-        })),
-      },
-      select: { config: true, profile: { select: { id: true, name: true } } },
-    });
-    const wanted = new Set(templateIds);
-    const profilesByTemplate = new Map<number, Map<number, string>>();
-    for (const row of versions) {
-      const templateId = (row.config as { format?: { template_id?: unknown } } | null)?.format?.template_id;
-      if (typeof templateId !== 'number' || !wanted.has(templateId)) continue;
-      const profiles = profilesByTemplate.get(templateId) ?? new Map<number, string>();
-      profiles.set(row.profile.id, row.profile.name);
-      profilesByTemplate.set(templateId, profiles);
-    }
-    for (const templateId of templateIds) {
-      for (const [profileId, name] of profilesByTemplate.get(templateId) ?? []) {
-        push(templateId, {
-          kind: 'invoice_profile',
-          ref: String(profileId),
-          label: `Perfil de facturación: ${name}`,
-          active: true,
-        });
-      }
+    for (const [templateId, profileUses] of await invoiceProfileTemplateUses(unscoped, templateIds, organizationId)) {
+      profileUses.forEach((use) => push(templateId, use));
     }
     return uses;
   }

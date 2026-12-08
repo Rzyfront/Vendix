@@ -1,4 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
+import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { invoiceProfileTemplateUses } from './templates-usage.service';
 
 /**
  * QUI-1199 (D99) · Before deleting a store: remove what the templates module
@@ -10,13 +12,36 @@ import type { PrismaClient } from '@prisma/client';
  * system template (`store_print_format_configs.template_id` is SET NULL, and
  * the configs themselves go with the store).
  *
- * Pass an UNSCOPED client (`withoutScope()`): the scope of the request may be
- * the organization, and the global service exposes no per-model getters.
+ * r4 H4 · Run it inside the SAME transaction as `stores.delete` (pass its
+ * `tx`): if the store delete fails on another RESTRICT FK, the history and the
+ * private templates stay. A private template an invoice profile version froze
+ * blocks the deletion with 409 `TEMPLATE_IN_USE_001`: that profile's issued
+ * invoices reprint with it.
+ *
+ * Pass an UNSCOPED client (`withoutScope()` or its transaction): the scope of
+ * the request may be the organization, and the global service exposes no
+ * per-model getters.
  */
 export async function prepareStoreDeletionTemplates(
-  client: Pick<PrismaClient, 'template_versions' | 'print_templates'>,
+  client: Pick<PrismaClient, 'template_versions' | 'print_templates' | 'invoice_profile_versions'>,
   store_id: number,
 ): Promise<void> {
+  const privateTemplates = await client.print_templates.findMany({
+    where: { store_id },
+    select: { id: true },
+  });
+  const uses = await invoiceProfileTemplateUses(
+    client,
+    privateTemplates.map((template) => template.id),
+  );
+  const live = [...uses.values()].flat();
+  if (live.length) {
+    throw new VendixHttpException(
+      ErrorCodes.TEMPLATE_IN_USE_001,
+      'Un perfil de facturación usa una plantilla de impresión de esta tienda. Cámbiale la plantilla antes de eliminar la tienda.',
+      { uses: live },
+    );
+  }
   await client.template_versions.deleteMany({ where: { store_id } });
   await client.print_templates.deleteMany({ where: { store_id } });
 }

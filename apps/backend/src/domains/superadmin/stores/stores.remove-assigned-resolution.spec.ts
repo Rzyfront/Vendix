@@ -6,19 +6,25 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
   // Like the real GlobalPrismaService: `stores` has a getter, the models the
   // deletion helpers clean up are only reachable through `withoutScope()`.
   const build = (assigned: number) => {
+    // r4 H4 · the deletion runs in `$transaction` on the unscoped client; the
+    // mock hands the callback the same client as `tx`.
     const base = createPrismaMock({
       invoice_resolution_establishments: ['count', 'deleteMany'],
       template_versions: ['deleteMany'],
-      print_templates: ['deleteMany'],
+      print_templates: ['findMany', 'deleteMany'],
+      invoice_profile_versions: ['findMany'],
+      stores: ['delete'],
     });
-    const scoped = createPrismaMock({ stores: ['findUnique', 'delete'] });
+    const scoped = createPrismaMock({ stores: ['findUnique'] });
     const global = Object.assign(scoped, { withoutScope: () => base });
     global.stores.findUnique.mockResolvedValue({
       id: 12,
       _count: { store_users: 0, products: 0, orders: 0 },
     });
     base.invoice_resolution_establishments.count.mockResolvedValue(assigned);
-    global.stores.delete.mockResolvedValue({ id: 12 });
+    base.print_templates.findMany.mockResolvedValue([]);
+    base.invoice_profile_versions.findMany.mockResolvedValue([]);
+    base.stores.delete.mockResolvedValue({ id: 12 });
     const service = new StoresService(
       global as never,
       {} as never,
@@ -26,7 +32,7 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
       { signUrl: jest.fn() } as never,
     );
     // Annotated: a spread drops the index signature of the mock models.
-    const prisma: PrismaMock = { ...base, stores: global.stores };
+    const prisma: PrismaMock = base;
     return { service, prisma };
   };
 
@@ -75,5 +81,26 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
     await service.remove(12).catch(() => undefined);
     expect(prisma.template_versions.deleteMany).not.toHaveBeenCalled();
     expect(prisma.print_templates.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('r4 H4 · el borrado corre en una transacción: si la tienda no se borra, el error sale y se revierte', async () => {
+    const { service, prisma } = build(0);
+    prisma.stores.delete.mockRejectedValue(new Error('FK'));
+
+    await expect(service.remove(12)).rejects.toThrow('FK');
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('r4 H4 · una plantilla privada que usa un perfil de facturación bloquea con 409', async () => {
+    const { service, prisma } = build(0);
+    prisma.print_templates.findMany.mockResolvedValue([{ id: 31 }]);
+    prisma.invoice_profile_versions.findMany.mockResolvedValue([
+      { config: { format: { template_id: 31 } }, profile: { id: 4, name: 'Principal' } },
+    ]);
+
+    const error: any = await service.remove(12).catch((e) => e);
+    expect(error.errorCode).toBe('TEMPLATE_IN_USE_001');
+    expect(prisma.print_templates.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.stores.delete).not.toHaveBeenCalled();
   });
 });
