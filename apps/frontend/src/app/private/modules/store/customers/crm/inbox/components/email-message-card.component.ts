@@ -2,6 +2,8 @@ import { Component, computed, inject, input, output, signal } from '@angular/cor
 import { firstValueFrom } from 'rxjs';
 import { IconComponent, ToastService } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { CrmEmailsService } from '../crm-emails.service';
 import { CrmEmailAttachment, CrmMessage } from '../crm-inbox.interface';
 import {
@@ -14,7 +16,6 @@ import {
   formatBytes,
   isFailedEmail,
   personName,
-  timeLabel,
 } from '../crm-inbox.utils';
 
 /**
@@ -181,6 +182,7 @@ import {
 export class EmailMessageCardComponent {
   private readonly emails = inject(CrmEmailsService);
   private readonly toast = inject(ToastService);
+  private readonly settings = inject(StoreSettingsFacade);
 
   readonly message = input.required<CrmMessage>();
   /** Opens the email detail (preview, history and resend). */
@@ -207,7 +209,14 @@ export class EmailMessageCardComponent {
   protected readonly author = computed(
     () => personName(this.message().sent_by) || 'Equipo',
   );
-  protected readonly time = computed(() => timeLabel(this.message().created_at));
+  /**
+   * Same instant and timezone as the detail, «Correos enviados» and the
+   * customer profile (r5 H11): when it left (`sent_at`), in the store's zone.
+   */
+  protected readonly time = computed(() => {
+    const m = this.message();
+    return formatStoreDateTime(m.sent_at ?? m.created_at, this.settings.timezone());
+  });
   protected readonly statusClass = computed(
     () => EMAIL_STATUS_TONE_CLASS[this.status().tone],
   );

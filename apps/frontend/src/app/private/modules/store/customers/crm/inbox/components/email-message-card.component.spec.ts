@@ -1,6 +1,7 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ToastService } from '../../../../../../../shared/components';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmEmailsService } from '../crm-emails.service';
 import { CrmMessage } from '../crm-inbox.interface';
 import { EmailMessageCardComponent } from './email-message-card.component';
@@ -37,6 +38,7 @@ describe('EmailMessageCardComponent', () => {
         provideZonelessChangeDetection(),
         { provide: CrmEmailsService, useValue: {} },
         { provide: ToastService, useValue: { error: () => undefined } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
       ],
     });
     TestBed.overrideComponent(EmailMessageCardComponent, {
@@ -53,6 +55,20 @@ describe('EmailMessageCardComponent', () => {
     const badge = host.querySelector('app-icon[name="bot"]')?.parentElement as HTMLElement;
     expect(badge).not.toBeNull();
     expect(badge.textContent?.trim()).toBe('Automático');
+  });
+
+  it('r5 H11: the time is when it left, in the store timezone, like the detail', () => {
+    const host = render({
+      created_at: '2026-12-08T14:59:00.000Z',
+      sent_at: '2026-12-08T15:00:00.000Z',
+    });
+    expect(host.textContent).toContain('08/12/2026 10:00');
+    expect(host.textContent).not.toContain('09:59');
+  });
+
+  it('r5 H11: a queued email (no sent_at yet) shows when it was created', () => {
+    const host = render({ status: 'queued', created_at: '2026-12-08T15:30:00.000Z', sent_at: null });
+    expect(host.textContent).toContain('08/12/2026 10:30');
   });
 
   it('an email an advisor sent has no «Automático» badge', () => {
