@@ -7,7 +7,8 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
 
 /**
  * QUI-1198 r2 H7/H11: the email HTML only lives in the `srcdoc` of an iframe
- * with an empty `sandbox` (no scripts, opaque origin), never in the app DOM,
+ * with a `sandbox` without scripts nor same-origin (opaque origin), never in
+ * the app DOM,
  * and its remote images stay blocked until the advisor asks for them.
  */
 describe('EmailPreviewFrameComponent', () => {
@@ -40,13 +41,18 @@ describe('EmailPreviewFrameComponent', () => {
 
   const frame = (host: HTMLElement) => host.querySelector('iframe') as HTMLIFrameElement;
 
-  it('mounts the email in an iframe with an empty sandbox, never in the app DOM', async () => {
+  it('mounts the email in a sandboxed iframe without scripts nor same-origin, never in the app DOM', async () => {
     const { host, emails } = await setup(of(preview()));
     expect(emails.preview).toHaveBeenCalledWith(7);
     const iframe = frame(host);
     expect(iframe).not.toBeNull();
     expect(iframe.hasAttribute('sandbox')).toBeTrue();
-    expect(iframe.getAttribute('sandbox')).toBe('');
+    // r6 H7: only popups that escape the sandbox (links open in a new tab).
+    expect(iframe.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
+    expect(iframe.sandbox.contains('allow-scripts')).toBeFalse();
+    expect(iframe.sandbox.contains('allow-same-origin')).toBeFalse();
+    expect(iframe.sandbox.contains('allow-forms')).toBeFalse();
+    expect(iframe.sandbox.contains('allow-top-navigation')).toBeFalse();
     expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer');
     expect(iframe.hasAttribute('src')).toBeFalse();
     expect(iframe.srcdoc).toContain(MARKER);
@@ -63,6 +69,29 @@ describe('EmailPreviewFrameComponent', () => {
     expect(srcdoc.startsWith('<meta http-equiv="Content-Security-Policy"')).toBeTrue();
     expect(srcdoc).toContain("default-src 'none'; img-src data: https://s3.test;");
     expect(host.textContent).toContain('Las imágenes externas están ocultas');
+  });
+
+  it('r6 H7: links open in a new tab without a referrer, with or without the image policy', async () => {
+    const { fixture, host } = await setup(of(preview()));
+    const blocked = new DOMParser().parseFromString(frame(host).srcdoc, 'text/html');
+    expect(blocked.head.firstElementChild?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+    expect(blocked.querySelector('base')?.getAttribute('target')).toBe('_blank');
+    expect(blocked.querySelector('meta[name="referrer"]')?.getAttribute('content')).toBe('no-referrer');
+
+    (host.querySelector('[data-testid="show-remote-images"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const shown = new DOMParser().parseFromString(frame(host).srcdoc, 'text/html');
+    expect(shown.querySelector('base')?.getAttribute('target')).toBe('_blank');
+  });
+
+  it('r6 H2: Vendix public email images are allowed by exact path, not by their whole origin', async () => {
+    const { host } = await setup(
+      of(preview({ inline_image_origins: ['https://s3.test', 'https://vendix.com/api/public/email-assets'] })),
+    );
+    expect(frame(host).srcdoc).toContain(
+      "img-src data: https://s3.test https://vendix.com/api/public/email-assets;",
+    );
   });
 
   it('«Mostrar imágenes» renders the email as it was sent', async () => {

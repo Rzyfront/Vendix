@@ -14,19 +14,24 @@ import { EmptyStateComponent, IconComponent } from '../../../../../../../shared/
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { CrmEmailsService } from '../crm-emails.service';
 import { CrmEmailPreview } from '../crm-inbox.interface';
-import { withBlockedRemoteImages } from '../crm-inbox.utils';
+import { withBlockedRemoteImages, withLinksInNewTab } from '../crm-inbox.utils';
 
 /**
- * Email exactly as the customer received it (QUI-1198), isolated in an
- * iframe with an empty `sandbox`: no scripts, no forms, no popups and an
- * opaque origin, so the email cannot read or touch the app. The HTML is only
- * trusted for the `srcdoc` of that iframe; it is never written into the DOM
- * of the app.
+ * Email exactly as the customer received it (QUI-1198), isolated in a
+ * sandboxed iframe: no scripts, no forms and an opaque origin, so the email
+ * cannot read or touch the app. The HTML is only trusted for the `srcdoc` of
+ * that iframe; it is never written into the DOM of the app.
+ *
+ * The `sandbox` must NEVER gain `allow-scripts` nor `allow-same-origin`:
+ * `bypassSecurityTrustHtml` below is only safe because of them. It only
+ * allows popups that escape the sandbox (r6 H7): a link the advisor clicks
+ * opens the site in a new tab, like a mail client, instead of inside the
+ * frame.
  *
  * Remote images (and CSS or fonts) are blocked by a Content-Security-Policy
  * until the advisor presses «Mostrar imágenes» (r2 H11): opening the email
  * never tells an outside sender nor leaks the advisor's IP. Its own inline
- * images (signed URLs) always load. The policy is always applied (r5 H2):
+ * images (signed URLs) and Vendix's public email images (r6 H2) always load. The policy is always applied (r5 H2):
  * `remote_images` is a server-side guess (it can miss a `<link>` stylesheet,
  * an `@import` or an SVG `<image>`), so it only decides whether the notice
  * with «Mostrar imágenes» is offered, never whether the email is protected.
@@ -78,7 +83,7 @@ import { withBlockedRemoteImages } from '../crm-inbox.utils';
       }
       <iframe
         class="block h-[60vh] min-h-80 w-full rounded-xl border border-[var(--color-border)] bg-white"
-        sandbox=""
+        sandbox="allow-popups allow-popups-to-escape-sandbox"
         referrerpolicy="no-referrer"
         loading="lazy"
         [title]="frameTitle()"
@@ -107,9 +112,11 @@ export class EmailPreviewFrameComponent {
   protected readonly html = computed<SafeHtml | null>(() => {
     const preview = this.preview();
     if (!preview) return null;
+    const linked = withLinksInNewTab(preview.html);
+    // The policy goes first: a CSP <meta> only covers what follows it.
     const source = this.showRemoteImages()
-      ? preview.html
-      : withBlockedRemoteImages(preview.html, preview.inline_image_origins);
+      ? linked
+      : withBlockedRemoteImages(linked, preview.inline_image_origins);
     return this.sanitizer.bypassSecurityTrustHtml(source);
   });
   protected readonly loading = signal(false);

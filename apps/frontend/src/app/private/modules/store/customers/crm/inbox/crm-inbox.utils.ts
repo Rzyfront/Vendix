@@ -504,7 +504,12 @@ export function filenameFromDisposition(header: string | null): string | null {
   return plain ? plain[1].trim() || null : null;
 }
 
-const SAFE_ORIGIN = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i;
+/**
+ * `https://host[:port]` or, like a CSP source with a path, an exact
+ * `https://host/path` (r6 H2: Vendix's public email images); nothing that
+ * could close the policy (`;`, spaces, quotes).
+ */
+const SAFE_ORIGIN = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/[a-z0-9._~/-]*)?$/i;
 
 /**
  * r2 H11: the email HTML with a Content-Security-Policy that blocks every
@@ -528,6 +533,18 @@ export function withBlockedRemoteImages(html: string, inlineOrigins: string[]): 
   // parser moves this leading <meta> into the implicit <head> anyway.
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
   return doctype ? insertAt(html, doctype[0].length, meta) : meta + html;
+}
+
+/**
+ * r6 H7: every link of the preview opens in a new tab (`<base target>`;
+ * browsers imply `noopener` for `_blank`) and without a referrer, instead of
+ * loading the outside site inside the iframe, where the image policy does
+ * not apply and there is no way back. Placed like the policy above.
+ */
+export function withLinksInNewTab(html: string): string {
+  const head = '<base target="_blank"><meta name="referrer" content="no-referrer">';
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  return doctype ? insertAt(html, doctype[0].length, head) : head + html;
 }
 
 function insertAt(text: string, index: number, value: string): string {

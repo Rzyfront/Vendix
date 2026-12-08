@@ -7,6 +7,7 @@ import {
   MAX_EXPORT_ROWS,
   SIGNED_URL_TTL_SECONDS,
   hasRemoteImages,
+  emailAssetsSource,
   removeOpenTrackingPixel,
   rewriteInlineImages,
   stripActiveContent,
@@ -657,6 +658,41 @@ describe('CrmEmailsService', () => {
       expect(hasRemoteImages("<img srcset='//cdn.co/a.png 2x'>", allowed)).toBe(true);
       expect(hasRemoteImages('<td background="http://img.co/bg.jpg">', allowed)).toBe(true);
       expect(hasRemoteImages('<div style="background-image:url( \'https://img.co/b.png\' )">', allowed)).toBe(true);
+    });
+
+    it('r6 H2 · permite la ruta pública de imágenes de Vendix como ruta exacta, no todo su origen', async () => {
+      const config = (values: Record<string, string>) => ({ get: (key: string) => values[key] });
+      expect(emailAssetsSource(config({ CRM_PUBLIC_API_URL: 'https://vendix.com/api/' }))).toBe(
+        'https://vendix.com/api/public/email-assets',
+      );
+      expect(emailAssetsSource(config({ FRONTEND_URL: 'https://vendix.com' }))).toBe(
+        'https://vendix.com/api/public/email-assets',
+      );
+      // Never widens the policy to plain http nor without a configured base.
+      expect(emailAssetsSource(config({ FRONTEND_URL: 'http://localhost:4200' }))).toBeNull();
+      expect(emailAssetsSource(config({}))).toBeNull();
+      expect(emailAssetsSource(undefined)).toBeNull();
+
+      const allowed = ['https://s3.test', 'https://vendix.com/api/public/email-assets'];
+      expect(
+        hasRemoteImages('<img src="https://vendix.com/api/public/email-assets?k=organizations%2F1%2Flogo.png&s=x">', allowed),
+      ).toBe(false);
+      expect(hasRemoteImages('<img src="https://vendix.com/api/other?x=1">', allowed)).toBe(true);
+      expect(hasRemoteImages('<img src="https://vendix.com/api/public/email-assets/x.png">', allowed)).toBe(true);
+
+      const { prisma, s3, emailService, limiter } = setup();
+      const withConfig = new CrmEmailsService(
+        prisma as never,
+        s3 as never,
+        emailService as never,
+        limiter as never,
+        config({ CRM_PUBLIC_API_URL: 'https://vendix.com/api' }) as never,
+      );
+      as('ownerA');
+      await expect(withConfig.preview(1)).resolves.toMatchObject({
+        inline_image_origins: ['https://s3.test', 'https://vendix.com/api/public/email-assets'],
+        remote_images: false,
+      });
     });
 
     it('quita el píxel de apertura: verlo en la Bandeja no lo marca como abierto', async () => {

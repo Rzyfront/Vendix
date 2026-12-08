@@ -11,22 +11,34 @@ const DEV_SECRET = 'vendix-dev-email-assets';
 const PUBLIC_KEY_PATTERN =
   /^organizations\/[^/]+\/stores\/[^/]+\/(?:marketing|logos|products|categories|brands|ecommerce)\/(?!.*\.\.)[^?#]+\.(png|jpe?g|gif|webp)$/i;
 
+/** Path of {@link EmailAssetsController} under the public API base. */
+export const EMAIL_ASSETS_PATH = '/public/email-assets';
+
+/**
+ * Public API base including `/api` (`CRM_PUBLIC_API_URL`, else
+ * `FRONTEND_URL` + `/api`), shared with the CRM unsubscribe links and the
+ * inbox preview (r6 H2).
+ */
+export function publicApiBaseUrl(config: Pick<ConfigService, 'get'>): string {
+  const configured = config.get<string>('CRM_PUBLIC_API_URL')?.trim();
+  const frontend = config.get<string>('FRONTEND_URL')?.trim();
+  return (configured || (frontend ? `${frontend.replace(/\/+$/, '')}/api` : '')).replace(
+    /\/+$/,
+    '',
+  );
+}
+
 @Injectable()
 export class EmailAssetUrlService {
   constructor(private readonly config: ConfigService) {}
 
   /** Public base including `/api`, shared with the CRM unsubscribe links. */
   baseUrl(): string {
-    const configured = this.config.get<string>('CRM_PUBLIC_API_URL')?.trim();
-    const frontend = this.config.get<string>('FRONTEND_URL')?.trim();
-    return (configured || (frontend ? `${frontend.replace(/\/+$/, '')}/api` : '')).replace(
-      /\/+$/,
-      '',
-    );
+    return publicApiBaseUrl(this.config);
   }
 
   urlFor(key: string): string {
-    return `${this.baseUrl()}/public/email-assets?k=${encodeURIComponent(key)}&s=${this.sign(key)}`;
+    return `${this.baseUrl()}${EMAIL_ASSETS_PATH}?k=${encodeURIComponent(key)}&s=${this.sign(key)}`;
   }
 
   verify(key: string, signature: string): boolean {

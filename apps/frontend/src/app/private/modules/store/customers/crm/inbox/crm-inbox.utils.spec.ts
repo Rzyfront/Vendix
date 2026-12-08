@@ -25,6 +25,7 @@ import {
   customerSentEmailsLink,
   emailSubjectLabel,
   withBlockedRemoteImages,
+  withLinksInNewTab,
 } from './crm-inbox.utils';
 import { CrmConversation, CrmMessage } from './crm-inbox.interface';
 
@@ -409,7 +410,21 @@ describe('crm-inbox.utils', () => {
     });
   });
 
+  describe('withLinksInNewTab (r6 H7)', () => {
+    it('adds a _blank base and no-referrer after a leading doctype', () => {
+      const head = '<base target="_blank"><meta name="referrer" content="no-referrer">';
+      expect(withLinksInNewTab('<!doctype html><p>x</p>')).toBe(`<!doctype html>${head}<p>x</p>`);
+      expect(withLinksInNewTab('<p>x</p>')).toBe(`${head}<p>x</p>`);
+    });
+  });
+
   describe('withBlockedRemoteImages (r2 H11)', () => {
+    it('r6 H2: accepts an exact https path source (Vendix public email images)', () => {
+      expect(withBlockedRemoteImages('<p>x</p>', ['https://vendix.com/api/public/email-assets'])).toContain(
+        'img-src data: https://vendix.com/api/public/email-assets;',
+      );
+    });
+
     const policy = (origins: string) =>
       `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${origins}; style-src 'unsafe-inline'; font-src data:">`;
 
@@ -433,7 +448,13 @@ describe('crm-inbox.utils', () => {
     });
 
     it('drops origins that could break out of the policy', () => {
-      const html = withBlockedRemoteImages('<p>x</p>', ['https://s3.test', 'https://a.co; script-src *', 'http://plain.co', '"><script>']);
+      const html = withBlockedRemoteImages('<p>x</p>', [
+        'https://s3.test',
+        'https://a.co; script-src *',
+        'http://plain.co',
+        '"><script>',
+        'https://a.co/path script-src *',
+      ]);
       expect(html).toContain("img-src data: https://s3.test;");
       expect(html).not.toContain('script-src');
       expect(html).not.toContain('plain.co');

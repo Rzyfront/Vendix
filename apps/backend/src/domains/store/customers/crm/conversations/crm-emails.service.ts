@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { promisify } from 'util';
 import { gunzip } from 'zlib';
@@ -18,6 +19,10 @@ import {
 import { emailNoticeLabel } from '../../../../../email/outbound-log/email-notice-label';
 import { PERMANENT_BOUNCE_REASON_CODES } from '../../../../../email/outbound-log/delivery-reason';
 import { CrmEmailResendLimiter } from './crm-email-resend-limiter';
+import {
+  EMAIL_ASSETS_PATH,
+  publicApiBaseUrl,
+} from '../../../template-flows/email-asset-url.service';
 import { buildReportBuffer } from '../../../../../common/reports/report-builder';
 import { buildReportFilename } from '../../../../../common/reports/report-response.util';
 import type { ReportColumn } from '../../../../../common/reports/report-column.types';
@@ -207,6 +212,7 @@ export class CrmEmailsService {
     private readonly s3: S3Service,
     private readonly email: EmailService,
     private readonly limiter: CrmEmailResendLimiter,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   /**
@@ -385,6 +391,10 @@ export class CrmEmailsService {
    * `remote_images` says whether the email loads images from anywhere else;
    * the client blocks the latter until the advisor asks to show them, so
    * opening the email never tells an outside sender nor leaks the IP.
+   *
+   * r6 H2: the public image route of Vendix (`/api/public/email-assets`, the
+   * store logo and template images) is allowed as an exact path, not its
+   * whole origin: it is ours, so a template email shows its design as sent.
    */
   async preview(
     messageId: number,
@@ -421,7 +431,8 @@ export class CrmEmailsService {
       stripActiveContent(removeOpenTrackingPixel(html)),
       inline,
     );
-    const origins = urlOrigins([...inline.values()]);
+    const assets = emailAssetsSource(this.config);
+    const origins = [...urlOrigins([...inline.values()]), ...(assets ? [assets] : [])];
     return {
       html: rendered,
       inline_image_origins: origins,
@@ -886,6 +897,20 @@ export function rewriteInlineImages(
   );
 }
 
+/**
+ * `https://host/api/public/email-assets` (no query) when the public API base
+ * is https; null otherwise (never widens the policy to plain http).
+ */
+export function emailAssetsSource(config?: Pick<ConfigService, 'get'>): string | null {
+  if (!config) return null;
+  try {
+    const url = new URL(`${publicApiBaseUrl(config)}${EMAIL_ASSETS_PATH}`);
+    return url.protocol === 'https:' ? `${url.origin}${url.pathname}` : null;
+  } catch {
+    return null;
+  }
+}
+
 function urlOrigins(urls: string[]): string[] {
   const origins = new Set<string>();
   for (const url of urls) {
@@ -900,7 +925,9 @@ function urlOrigins(urls: string[]): string[] {
 
 /**
  * r2 H11: whether the HTML loads an image (or any URL from CSS) from outside
- * the given origins: `src`, `srcset`, `background` and `url(...)`.
+ * the given sources: `src`, `srcset`, `background` and `url(...)`. A source
+ * is an origin (`https://host`) or, like a CSP source with a path, an exact
+ * `origin + path` (r6 H2), whatever its query.
  */
 export function hasRemoteImages(html: string, allowedOrigins: string[]): boolean {
   const pattern =
@@ -908,7 +935,12 @@ export function hasRemoteImages(html: string, allowedOrigins: string[]): boolean
   for (const match of html.matchAll(pattern)) {
     try {
       const url = new URL(match[1].startsWith('//') ? `https:${match[1]}` : match[1]);
-      if (!allowedOrigins.includes(url.origin)) return true;
+      if (
+        !allowedOrigins.includes(url.origin) &&
+        !allowedOrigins.includes(`${url.origin}${url.pathname}`)
+      ) {
+        return true;
+      }
     } catch {
       return true;
     }
