@@ -10,7 +10,8 @@ import { parseValidatableRef } from '../payment-validation.types';
 const REASON_MIN = 3;
 const REASON_MAX = 500;
 const ACTIVE_STATES = ['succeeded', 'captured', 'pending'];
-const PAID_STATES = ['succeeded', 'captured'];
+/** `cancelPayment` only voids `succeeded`/`pending` legs, so `captured` is not revertible here. */
+const PAID_STATES = ['succeeded'];
 /** Payment already voided (a revert whose bookkeeping failed, or «Anular pago» from the order). */
 const VOIDED_STATE = 'cancelled';
 
@@ -110,6 +111,10 @@ export class PaymentValidationRevertService {
         alreadyVoided,
       });
     } catch (error) {
+      // Another admin finished this revert first: nothing left to do here.
+      if (error instanceof VendixHttpException && error.errorCode === ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED.code) {
+        throw error;
+      }
       this.logger.error(
         `[revert] ${ref} anulado pero sin liberar aviso ni registro: ${(error as Error).message}`,
       );
@@ -154,6 +159,18 @@ export class PaymentValidationRevertService {
     const { storeId, userId, recordId, sourceType, sourceId, orderId, reason } = args;
     return this.prisma.$transaction(async (tx: any) => {
       let released: number | null = null;
+      // Claim the record first: a concurrent revert that already closed it makes
+      // this one a no-op (no second event, no second release).
+      const claimed = await tx.payment_validation_records.updateMany({
+        where: { id: recordId, store_id: storeId, status: 'validated' },
+        data: {
+          status: 'rejected',
+          rejected_at: new Date(),
+          rejected_by_user_id: userId ?? null,
+          rejection_reason: reason,
+        },
+      });
+      if (!claimed?.count) throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED);
       const use = await tx.bank_payment_notice_uses.findFirst({
         where: { store_id: storeId, source_type: sourceType, source_id: sourceId },
       });
@@ -174,16 +191,6 @@ export class PaymentValidationRevertService {
         }
         released = use.notice_id;
       }
-      await tx.payment_validation_records.update({
-        where: { id: recordId },
-        data: {
-          status: 'rejected',
-          rejected_at: new Date(),
-          rejected_by_user_id: userId ?? null,
-          rejection_reason: reason,
-        },
-        select: { id: true },
-      });
       await tx.payment_validation_events.create({
         data: {
           store_id: storeId,

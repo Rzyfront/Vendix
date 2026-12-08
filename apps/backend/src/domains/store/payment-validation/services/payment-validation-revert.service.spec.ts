@@ -28,7 +28,7 @@ function build(
   const prisma: any = {
     payment_validation_records: {
       findFirst: jest.fn(async () => (opts.record === null ? null : (opts.record ?? validatedRecord()))),
-      update: jest.fn(async () => ({ id: 50 })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
     },
     payments: {
       findFirst: jest.fn(async () =>
@@ -148,9 +148,9 @@ describe('PaymentValidationRevertService.revert', () => {
       where: { id: 5, store_id: 100 },
     });
     expect(state.notice.status).toBe('unassigned');
-    expect(prisma.payment_validation_records.update).toHaveBeenCalledWith(
+    expect(prisma.payment_validation_records.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 50 },
+        where: { id: 50, store_id: 100, status: 'validated' },
         data: expect.objectContaining({
           status: 'rejected',
           rejected_by_user_id: 7,
@@ -203,7 +203,7 @@ describe('PaymentValidationRevertService.revert', () => {
       ErrorCodes.ORD_PAYMENT_CANCEL_FINISHED_001.code,
     );
     expect(prisma.bank_payment_notice_uses.deleteMany).not.toHaveBeenCalled();
-    expect(prisma.payment_validation_records.update).not.toHaveBeenCalled();
+    expect(prisma.payment_validation_records.updateMany).not.toHaveBeenCalled();
     expect(audit.log).not.toHaveBeenCalled();
   });
 
@@ -268,7 +268,7 @@ describe('PaymentValidationRevertService.revert', () => {
     });
     const result = await service.revert(REF, { reason: 'anulado en la orden' }, 'a@b.co');
     expect(orderFlow.cancelPayment).not.toHaveBeenCalled();
-    expect(prisma.payment_validation_records.update).toHaveBeenCalled();
+    expect(prisma.payment_validation_records.updateMany).toHaveBeenCalled();
     expect(result.released_notice_id).toBe(1);
   });
 
@@ -282,5 +282,28 @@ describe('PaymentValidationRevertService.revert', () => {
     expect(orderFlow.cancelPayment).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
-});
 
+  it('doble reversión concurrente: la segunda no deja otro evento ni libera dos veces', async () => {
+    const { service, prisma, state, audit } = build({
+      payment: { id: 10, state: 'cancelled', order_id: 910, orders: { id: 910, payments: [{ id: 10, state: 'cancelled' }] } },
+    });
+    prisma.payment_validation_records.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    expect(await codeOf(service.revert(REF, { reason: 'error de monto' }, 'a@b.co'))).toBe(
+      ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED.code,
+    );
+    expect(prisma.bank_payment_notice_uses.deleteMany).not.toHaveBeenCalled();
+    expect(state.events).toEqual([]);
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('un pago captured no se ofrece a revertir (cancelPayment no lo anula)', async () => {
+    const { service, orderFlow } = build({
+      payment: { id: 10, state: 'captured', order_id: 910, orders: { id: 910, payments: [{ id: 10, state: 'captured' }] } },
+    });
+    expect(await codeOf(service.revert(REF, { reason: 'error de monto' }, 'a@b.co'))).toBe(
+      ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED.code,
+    );
+    expect(orderFlow.cancelPayment).not.toHaveBeenCalled();
+  });
+});

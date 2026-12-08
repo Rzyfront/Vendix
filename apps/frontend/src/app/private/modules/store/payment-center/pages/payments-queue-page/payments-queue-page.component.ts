@@ -90,9 +90,9 @@ export class PaymentsQueuePageComponent implements OnInit {
     () => this.authFacade.isOwner() || this.authFacade.hasPermission(PAYMENTS_VALIDATE_PERMISSION),
   );
   readonly pageAmount = computed(() => this.rows().reduce((sum, r) => sum + (Number(r.amount) || 0), 0));
-  readonly verified = computed(() => this.rows().filter(isBatchValidatable));
+  readonly verified = computed(() => (this.assistantOn() ? this.rows().filter(isBatchValidatable) : []));
 
-  readonly columns: TableColumn[] = [
+  private readonly allColumns: TableColumn[] = [
     { key: 'registered_at', label: 'Registrado', transform: (v, item: PaymentCenterItem) => this.formatDate(v ?? item.created_at) },
     { key: 'customer', label: 'Cliente', transform: (_v, item: PaymentCenterItem) => item.customer?.name || 'Sin cliente' },
     { key: 'origin', label: 'Origen', transform: (_v, item: PaymentCenterItem) => originLabel(item) },
@@ -110,7 +110,7 @@ export class PaymentsQueuePageComponent implements OnInit {
     { key: 'has_receipt', label: 'Comprobante', align: 'center', priority: 2, transform: (v) => (v ? 'Sí' : 'No') },
   ];
 
-  readonly cardConfig: ItemListCardConfig = {
+  private readonly fullCardConfig: ItemListCardConfig = {
     titleKey: 'customer',
     titleTransform: (item: PaymentCenterItem) => item.customer?.name || 'Sin cliente',
     subtitleTransform: (item: PaymentCenterItem) =>
@@ -149,8 +149,24 @@ export class PaymentsQueuePageComponent implements OnInit {
     { label: 'Ver detalle', icon: 'eye', variant: 'primary', action: (item: PaymentCenterItem) => this.open(item) },
   ];
 
+  /** Suggestions (column, badge, batch) only make sense with the assistant on. */
+  readonly assistantOn = signal(false);
+  readonly hasSearch = computed(() => !!this.filters().search);
+  readonly columns = computed(() =>
+    this.assistantOn() ? this.allColumns : this.allColumns.filter((c) => c.key !== 'match'),
+  );
+  readonly cardConfig = computed<ItemListCardConfig>(() => {
+    if (this.assistantOn()) return this.fullCardConfig;
+    const { badgeKey: _b, badgeConfig: _c, badgeTransform: _t, noteTransform: _n, ...rest } = this.fullCardConfig;
+    return rest;
+  });
+
   ngOnInit(): void {
     this.load();
+    this.api
+      .assistantEnabled()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((on) => this.assistantOn.set(on));
   }
 
   onSearch(term: string): void {
@@ -164,7 +180,7 @@ export class PaymentsQueuePageComponent implements OnInit {
   }
 
   open(item: PaymentCenterItem): void {
-    void this.router.navigate(['/admin/payments/detail', item.ref]);
+    void this.router.navigate(['/admin/payments/detail', item.ref], { state: { from: '/admin/payments/queue' } });
   }
 
   retry(): void {

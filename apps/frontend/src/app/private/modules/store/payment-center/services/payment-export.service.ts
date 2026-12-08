@@ -37,7 +37,7 @@ export class PaymentExportService {
     let total = 0;
     for (;;) {
       const result = await firstValueFrom(
-        this.api.list({ ...filters, page, limit: EXPORT_PAGE_SIZE }),
+        this.api.list({ ...filters, page, limit: EXPORT_PAGE_SIZE, include_match: false }),
       );
       total = result.total;
       rows.push(...result.data);

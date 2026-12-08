@@ -5,7 +5,7 @@
     icon="wallet"
     variant="glass"
     [showBackButton]="true"
-    backRoute="/admin/payments/list"
+    [backRoute]="backRoute"
     [badgeText]="validationLabel()"
     [badgeVariant]="validationVariant()"
     [actions]="headerActions()"
@@ -24,11 +24,15 @@
           [description]="message"
           [showActionButton]="false"
           [showRefreshButton]="true"
-          linkLabel="Volver a Pagos"
-          [linkRoute]="['/admin/payments/list']"
           (refreshClick)="load()"
           (retry)="load()"
         />
+        <div class="flex justify-center pb-4">
+          <app-button variant="ghost" size="sm" (clicked)="back()">
+            <app-icon slot="icon" name="arrow-left" [size]="14" />
+            Volver
+          </app-button>
+        </div>
       </app-card>
     } @else if (detail(); as d) {
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">

@@ -409,11 +409,9 @@ export class PaymentCenterQueryService {
     ]);
     const items = (rows as any[]).map((r) => ({ ...this.mapRow(r), match: null as NoticeCandidate | null }));
     // Ticket 4: pending rows carry the assistant confidence, same as the queue.
-    await this.attachMatches(
-      rows as any[],
-      items,
-      (item) => item.validation_state === 'pending',
-    );
+    if (query.include_match !== false) {
+      await this.attachMatches(rows as any[], items, (item) => item.validation_state === 'pending');
+    }
     return {
       data: items,
       total: Number(countRows?.[0]?.total ?? 0),

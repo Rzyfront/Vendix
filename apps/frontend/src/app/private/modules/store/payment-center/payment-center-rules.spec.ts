@@ -42,7 +42,7 @@ describe('Pagos · filtros del listado (E9)', () => {
     });
     expect(f).toEqual(
       jasmine.objectContaining({
-        amount_min: 100_000,
+        amount_min: 100_000.01,
         amount_max: 500_000,
         has_receipt: false,
         bank_account_id: [3, 7],
@@ -62,8 +62,19 @@ describe('Pagos · filtros del listado (E9)', () => {
     expect(f.sort_by).toBe('created_at');
     expect(f.sort_order).toBe('desc');
     expect(paymentFiltersFromValues({ amount_range: 'over_2m' })).toEqual(
-      jasmine.objectContaining({ amount_min: 2_000_000, amount_max: null }),
+      jasmine.objectContaining({ amount_min: 2_000_000.01, amount_max: null }),
     );
+  });
+
+  it('range borders are exclusive at the bottom: $100.000 belongs only to «Hasta $100.000»', () => {
+    const inRange = (key: string, amount: number) => {
+      const f = paymentFiltersFromValues({ amount_range: key });
+      return (f.amount_min == null || amount >= f.amount_min) && (f.amount_max == null || amount <= f.amount_max);
+    };
+    const keys = ['up_to_100k', '100k_500k', '500k_2m', 'over_2m'];
+    for (const amount of [100_000, 500_000, 2_000_000, 100_000.01]) {
+      expect(keys.filter((k) => inRange(k, amount)).length).withContext(String(amount)).toBe(1);
+    }
   });
 
   it('«Pagado» also sends captured', () => {
@@ -131,10 +142,10 @@ describe('PaymentExportService (E4)', () => {
     const { service, api, write } = setup(250);
     const result = await service.export({ page: 3, limit: 20, state: ['pending'] });
     expect(result).toEqual({ rows: 250, truncated: false });
-    expect(api.list.calls.allArgs().map(([f]) => [f.page, f.limit, f.state])).toEqual([
-      [1, 100, ['pending']],
-      [2, 100, ['pending']],
-      [3, 100, ['pending']],
+    expect(api.list.calls.allArgs().map(([f]) => [f.page, f.limit, f.state, f.include_match])).toEqual([
+      [1, 100, ['pending'], false],
+      [2, 100, ['pending'], false],
+      [3, 100, ['pending'], false],
     ]);
     expect(write.calls.mostRecent().args[0].length).toBe(250);
   });

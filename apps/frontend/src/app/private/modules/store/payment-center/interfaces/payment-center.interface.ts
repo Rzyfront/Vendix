@@ -165,6 +165,8 @@ export interface PaymentCenterFilters {
   search?: string;
   sort_by?: 'created_at' | 'amount';
   sort_order?: 'asc' | 'desc';
+  /** `false` skips the assistant suggestion per row (the export does not use it). */
+  include_match?: boolean;
 }
 
 export interface NoticeFilters {

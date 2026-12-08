@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { catchError, forkJoin, map, of, switchMap } from 'rxjs';
+import { catchError, forkJoin, map, of, Subscription, switchMap } from 'rxjs';
 import {
   BadgeComponent,
   ButtonComponent,
@@ -46,8 +46,17 @@ interface CandidateView {
 /** Roles que pueden revertir una validación (E7, igual que «Anular pago»). */
 const REVERT_ROLES = ['owner', 'admin', 'OWNER', 'ADMIN'];
 
+/** Tabs of the module a detail can return to. */
+const BACK_ROUTES = ['/admin/payments/list', '/admin/payments/queue', '/admin/payments/notices'];
+
+/** `history.state.from` set by the tab that opened the detail; anything else goes to the list. */
+export function backRouteFromState(state: unknown): string {
+  const from = (state as { from?: unknown } | null)?.from;
+  return typeof from === 'string' && BACK_ROUTES.includes(from) ? from : BACK_ROUTES[0];
+}
+
 /** Payment states from which «Revertir validación» can run (see the revert service). */
-const REVERTIBLE_PAYMENT_STATES = ['succeeded', 'captured', 'cancelled'];
+const REVERTIBLE_PAYMENT_STATES = ['succeeded', 'cancelled'];
 
 /**
  * Detalle de un pago (QUI-1197, ticket 7-8): datos, cliente, origen enlazado,
@@ -89,6 +98,7 @@ export class PaymentDetailPageComponent implements OnInit {
   readonly candidates = signal<CandidateView[]>([]);
   readonly assistantEnabled = signal(false);
   readonly candidatesLoading = signal(false);
+  private candidatesSub?: Subscription;
   readonly working = signal(false);
 
   readonly canValidate = computed(
@@ -192,8 +202,13 @@ export class PaymentDetailPageComponent implements OnInit {
     if (done) this.load();
   }
 
+  /** Tab the person came from (list, queue or inbox), so «Volver» does not lose it. */
+  readonly backRoute = backRouteFromState(
+    this.router.getCurrentNavigation()?.extras.state ?? (typeof history !== 'undefined' ? history.state : null),
+  );
+
   back(): void {
-    void this.router.navigate(['/admin/payments/list']);
+    void this.router.navigateByUrl(this.backRoute);
   }
 
   load(): void {
@@ -283,13 +298,16 @@ export class PaymentDetailPageComponent implements OnInit {
   }
 
   private loadCandidates(detail: PaymentCenterDetail): void {
+    // A newer load (e.g. after validating) cancels candidates still in flight.
+    this.candidatesSub?.unsubscribe();
     this.candidates.set([]);
+    this.candidatesLoading.set(false);
     if (detail.validation_state !== 'pending' || !this.isValidatableSource()) {
       this.assistantEnabled.set(false);
       return;
     }
     this.candidatesLoading.set(true);
-    this.api
+    this.candidatesSub = this.api
       .paymentCandidates(detail.ref)
       .pipe(
         switchMap((result) => {

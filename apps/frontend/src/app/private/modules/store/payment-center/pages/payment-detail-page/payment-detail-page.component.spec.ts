@@ -1,7 +1,7 @@
 import { NO_ERRORS_SCHEMA } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
-import { BehaviorSubject, of } from 'rxjs';
+import { BehaviorSubject, of, Subject } from 'rxjs';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -134,5 +134,32 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     expect(text).toContain('Pago registrado');
     expect(text).toContain('Pago rechazado');
     expect(text).toContain('Motivo: Valor distinto');
+  });
+
+  it('revert stays available on a voided payment (to finish a revert) but not on a finished order', () => {
+    roles = ['admin'];
+    const validation = { state: 'validated' as const, source: 'manual', validated_by: null, validated_at: '2026-12-08T16:00:00.000Z', rejected_by: null, rejected_at: null, reason: null, score: null, explanation: null };
+    expect(visible(setup(detail({ state: 'cancelled', validation_state: 'validated', validation })))).toEqual(['revert']);
+    TestBed.resetTestingModule();
+    expect(visible(setup(detail({ state: 'succeeded', order_state: 'finished', validation_state: 'validated', validation })))).toEqual([]);
+    TestBed.resetTestingModule();
+    expect(visible(setup(detail({ state: 'captured', validation_state: 'validated', validation })))).toEqual([]);
+  });
+
+  it('candidates still in flight are dropped when the payment reloads (e.g. after validating)', () => {
+    const fixture = setup(detail());
+    const late = new Subject<any>();
+    api.paymentCandidates.and.returnValue(late.asObservable());
+    fixture.componentInstance.load();
+    api.detail.and.returnValue(of(detail({ validation_state: 'validated', state: 'succeeded' })));
+    fixture.componentInstance.load();
+    late.next({ assistant_enabled: true, candidates: [{ notice_id: 4, payment_ref: 'order_payment:10', score: 85, band: 'verified', explanation: 'x', ambiguous: false, trusted: true }] });
+    expect(fixture.componentInstance.candidates()).toEqual([]);
+    expect(fixture.componentInstance.candidatesLoading()).toBeFalse();
+  });
+
+  it('order state is shown in Spanish', () => {
+    const fixture = setup(detail({ order_state: 'created' }));
+    expect(fixture.nativeElement.textContent as string).toContain('Creada');
   });
 });

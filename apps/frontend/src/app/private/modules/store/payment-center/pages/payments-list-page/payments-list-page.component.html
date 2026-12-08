@@ -102,9 +102,9 @@
       } @else {
         <app-responsive-data-view
           [data]="rows()"
-          [columns]="columns"
+          [columns]="columns()"
           [actions]="actions"
-          [cardConfig]="cardConfig"
+          [cardConfig]="cardConfig()"
           [loading]="loading()"
           rowIdKey="ref"
           emptyIcon="wallet"

@@ -205,7 +205,7 @@ export class PaymentNoticesPageComponent implements OnInit {
   }
 
   openPayment(notice: BankNotice): void {
-    if (notice.used_by) void this.router.navigate(['/admin/payments/detail', notice.used_by.payment_ref]);
+    if (notice.used_by) void this.router.navigate(['/admin/payments/detail', notice.used_by.payment_ref], { state: { from: '/admin/payments/notices' } });
   }
 
   async discard(notice: BankNotice): Promise<void> {

@@ -16,14 +16,25 @@
       iconBgColor="bg-primary/10"
       iconColor="text-primary"
     />
-    <app-stats
-      title="Verificados"
-      [value]="loading() ? '—' : verified().length"
-      smallText="Listos para validar en lote"
-      iconName="shield-check"
-      iconBgColor="bg-success/10"
-      iconColor="text-success"
-    />
+    @if (assistantOn()) {
+      <app-stats
+        title="Verificados"
+        [value]="loading() ? '—' : verified().length"
+        smallText="Listos para validar en lote"
+        iconName="shield-check"
+        iconBgColor="bg-success/10"
+        iconColor="text-success"
+      />
+    } @else {
+      <app-stats
+        title="Asistente"
+        value="Apagado"
+        smallText="Valida con el comprobante y tu banco"
+        iconName="sparkles"
+        iconBgColor="bg-gray-100"
+        iconColor="text-gray-500"
+      />
+    }
   </div>
 
   <app-card [responsive]="true" [padding]="false">
@@ -79,14 +90,14 @@
       } @else {
         <app-responsive-data-view
           [data]="rows()"
-          [columns]="columns"
+          [columns]="columns()"
           [actions]="actions"
-          [cardConfig]="cardConfig"
+          [cardConfig]="cardConfig()"
           [loading]="loading()"
           rowIdKey="ref"
-          emptyIcon="check-circle"
-          emptyTitle="Todo al día"
-          emptyDescription="No hay transferencias pendientes de validar."
+          [emptyIcon]="hasSearch() ? 'search' : 'check-circle'"
+          [emptyTitle]="hasSearch() ? 'Sin resultados' : 'Todo al día'"
+          [emptyDescription]="hasSearch() ? 'Ningún pago pendiente coincide con la búsqueda.' : 'No hay transferencias pendientes de validar.'"
           (rowClick)="open($event)"
         />
         @if (totalPages() > 1) {

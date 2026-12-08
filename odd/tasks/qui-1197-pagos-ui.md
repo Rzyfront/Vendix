@@ -65,3 +65,17 @@ Ruta: T1 y T2 son unidades independientes con superficies disjuntas (backend `pa
 - L2 (2026-12-08): exploración. API del PR1 en `store/payment-center` (listado, resumen, detalle, cola, avisos, candidatos, validar, rechazar, enlazar, descartar, configuración). No hay reversión ni export. `cancelPayment` (order-flow.service.ts:4488) es la anulación de administradores reutilizable. Paridad `module-industries.parity.spec.ts` ya existe.
 - L3 (2026-12-08): T1 auditado por el orquestador (diff contra superficie, spec 13/13, spec de acciones 45/45). T1b agregado por E10. Playwright MCP no disponible (npx fuera del PATH): verificación de UI con specs karma JIT.
 - L4 (2026-12-08): revisión ciega R1, 82/100 sin P0/P1. Se corrigen P2-1 a P2-6 y P3-2, P3-3, P3-5, P3-8 y P3-10. Quedan como notas: P3-1 (E13), P3-4 (la reversión cuenta como rechazo en la tarjeta, por E6 sin migración), P3-6 (el enlace «Ver pago» identifica el uso), P3-7 (`unclaimedStatus` vive en un archivo del PR1 que cierra otro agente), P3-9 (las etiquetas de rango son COP).
+- L5 (2026-12-08): revisión ciega R2, 91/100 sin P0/P1. Se corrigen:
+  - P2-1: con el asistente apagado se ocultan la columna «Asistente», la insignia y el lote, y se muestra «Asistente: Apagado».
+  - P3-1: la reversión toma el registro con `updateMany` y estado `validated`, así que la segunda reversión concurrente es un no-op con 409.
+  - P3-2: `captured` ya no se ofrece para revertir.
+  - P3-3: el detalle cancela los candidatos en vuelo.
+  - P3-4: la cola dice «Sin resultados» al buscar.
+  - P3-5: el estado de error tiene botón «Volver».
+  - P3-6: «Volver» regresa a la pestaña de origen.
+  - P3-7: el export pide `include_match=false`.
+  - P3-8: los rangos tienen el borde inferior exclusivo.
+  - P3-10: specs de componentes de la cola, el listado y el detalle.
+  - P3-11: se usa `validationColor`.
+
+  P3-9 queda verificado sin cambios: owner y admin heredan `store:payments:*` por el prefijo `store:` del seed y por la migración del PR1.

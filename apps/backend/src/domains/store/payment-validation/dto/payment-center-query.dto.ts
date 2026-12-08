@@ -112,6 +112,12 @@ export class PaymentCenterQueryDto extends PaymentCenterPageDto {
   @IsBoolean()
   has_receipt?: boolean;
 
+  /** `false` skips the assistant suggestion of each row (the Excel export does not use it). */
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  include_match?: boolean;
+
   @IsOptional()
   @Transform(toNumber)
   @IsNumber()

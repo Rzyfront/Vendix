@@ -202,6 +202,16 @@ describe('PaymentCenterQueryService', () => {
       expect(out.data.map((i: any) => i.match)).toEqual([candidate, null]);
     });
 
+    it('F2: include_match=false (export) no consulta la conciliación aunque el asistente esté activo', async () => {
+      raw.$queryRaw.mockImplementation(async (q: any) =>
+        /COUNT\(\*\)/.test(q.text) ? [{ total: 1n }] : [orderRow()],
+      );
+      matching.getSettings.mockResolvedValue({ enabled: true });
+      const out = await run(() => service.list({ include_match: false }));
+      expect(matching.summarize).not.toHaveBeenCalled();
+      expect(out.data[0].match).toBeNull();
+    });
+
     it('F2: con el asistente apagado el listado no consulta la conciliación', async () => {
       raw.$queryRaw.mockImplementation(async (q: any) =>
         /COUNT\(\*\)/.test(q.text) ? [{ total: 1n }] : [orderRow()],

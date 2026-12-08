@@ -55,10 +55,12 @@ const PAGE_SIZE = 20;
 
 /** Rangos de valor del filtro (E9): mínimo y máximo en pesos. */
 export const AMOUNT_RANGES: Record<string, { min?: number; max?: number; label: string }> = {
+  // Each lower border starts one cent above the previous upper border, so a
+  // payment of exactly $100.000 belongs to a single range.
   up_to_100k: { max: 100_000, label: 'Hasta $100.000' },
-  '100k_500k': { min: 100_000, max: 500_000, label: '$100.000 a $500.000' },
-  '500k_2m': { min: 500_000, max: 2_000_000, label: '$500.000 a $2.000.000' },
-  over_2m: { min: 2_000_000, label: 'Más de $2.000.000' },
+  '100k_500k': { min: 100_000.01, max: 500_000, label: 'Más de $100.000 hasta $500.000' },
+  '500k_2m': { min: 500_000.01, max: 2_000_000, label: 'Más de $500.000 hasta $2.000.000' },
+  over_2m: { min: 2_000_000.01, label: 'Más de $2.000.000' },
 };
 
 export const SORTS: Record<string, Pick<PaymentCenterFilters, 'sort_by' | 'sort_order'> & { label: string }> = {
@@ -196,7 +198,7 @@ export class PaymentsListPageComponent implements OnInit {
     return configs;
   });
 
-  readonly columns: TableColumn[] = [
+  private readonly allColumns: TableColumn[] = [
     { key: 'created_at', label: 'Fecha', transform: (v) => this.formatDate(v) },
     { key: 'customer', label: 'Cliente', transform: (_v, item: PaymentCenterItem) => item.customer?.name || 'Sin cliente' },
     { key: 'origin', label: 'Origen', transform: (_v, item: PaymentCenterItem) => originLabel(item) },
@@ -228,12 +230,12 @@ export class PaymentsListPageComponent implements OnInit {
     { key: 'has_receipt', label: 'Comprobante', align: 'center', priority: 2, transform: (v) => (v ? 'Sí' : 'No') },
   ];
 
-  readonly cardConfig: ItemListCardConfig = {
+  private readonly fullCardConfig: ItemListCardConfig = {
     titleKey: 'customer',
     titleTransform: (item: PaymentCenterItem) => item.customer?.name || 'Sin cliente',
     subtitleTransform: (item: PaymentCenterItem) => `${originLabel(item)} · ${this.formatDate(item.created_at)}`,
     badgeKey: 'validation_state',
-    badgeConfig: { type: 'custom', colorFn: (v) => VARIANT_COLOR[v === 'validated' ? 'success' : v === 'pending' ? 'warning' : v === 'rejected' ? 'error' : 'neutral'] },
+    badgeConfig: { type: 'custom', colorFn: (_v, item: PaymentCenterItem) => validationColor(item) },
     badgeTransform: (v) => VALIDATION_LABELS[v as keyof typeof VALIDATION_LABELS] ?? String(v),
     detailKeys: [
       { key: 'method', label: 'Método', icon: 'credit-card', transform: (_v, item: PaymentCenterItem) => methodLabel(item) },
@@ -252,9 +254,24 @@ export class PaymentsListPageComponent implements OnInit {
     { label: 'Ver detalle', icon: 'eye', variant: 'primary', action: (item: PaymentCenterItem) => this.open(item) },
   ];
 
+  /** «Asistente» column only when the assistant is on (otherwise every row would say «Sin aviso»). */
+  readonly assistantOn = signal(false);
+  readonly columns = computed(() =>
+    this.assistantOn() ? this.allColumns : this.allColumns.filter((c) => c.key !== 'match'),
+  );
+  readonly cardConfig = computed<ItemListCardConfig>(() =>
+    this.assistantOn()
+      ? this.fullCardConfig
+      : { ...this.fullCardConfig, detailKeys: this.fullCardConfig.detailKeys?.filter((k) => k.key !== 'match') },
+  );
+
   ngOnInit(): void {
     this.load();
     this.loadSummary();
+    this.api
+      .assistantEnabled()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((on) => this.assistantOn.set(on));
     this.api
       .bankAccounts()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -290,7 +307,7 @@ export class PaymentsListPageComponent implements OnInit {
   }
 
   open(item: PaymentCenterItem): void {
-    void this.router.navigate(['/admin/payments/detail', item.ref]);
+    void this.router.navigate(['/admin/payments/detail', item.ref], { state: { from: '/admin/payments/list' } });
   }
 
   goToQueue(): void {

@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { map, Observable } from 'rxjs';
+import { catchError, map, Observable, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   BankNotice,
@@ -110,6 +110,19 @@ export class PaymentCenterService {
     return this.http
       .get<Envelope<StoreBankAccount[]>>(`${this.base}/bank-accounts`)
       .pipe(map((r) => (Array.isArray(r?.data) ? r.data : [])));
+  }
+
+  /**
+   * Whether the validation assistant is on for the store. With it off the list
+   * and the queue hide the «Asistente» column instead of saying «Sin aviso».
+   */
+  assistantEnabled(): Observable<boolean> {
+    return this.http
+      .get<Envelope<{ enabled?: boolean }>>(`${this.base}/assistant/settings`)
+      .pipe(
+        map((r) => !!r?.data?.enabled),
+        catchError(() => of(false)),
+      );
   }
 
   discardNotice(id: number, reason: string): Observable<unknown> {
