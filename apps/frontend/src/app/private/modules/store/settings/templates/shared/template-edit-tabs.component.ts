@@ -1,13 +1,5 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  ElementRef,
-  computed,
-  input,
-  output,
-  viewChildren,
-} from '@angular/core';
-import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ScrollableTabsComponent } from '../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 
 /** One tab of an editor's «Qué editar» strip (Bloques, Diseño, Código HTML…). */
 export interface TemplateEditTab<T extends string = string> {
@@ -19,10 +11,11 @@ export interface TemplateEditTab<T extends string = string> {
 let nextTabsId = 0;
 
 /**
- * QUI-1199 (P15) · «Qué editar» card of the print and email editors: a tab
- * strip and its panel, following the WAI-ARIA tabs pattern — one tab in the
- * Tab order (roving tabindex), arrows / Inicio / Fin move and select, and
- * each tab is tied to the panel with `aria-controls` / `aria-labelledby`.
+ * QUI-1199 (P15, r2 H18) · «Qué editar» card of the print and email editors:
+ * the layer-4 tab strip (`app-scrollable-tabs`, `size="sm"`) in its WAI-ARIA
+ * mode — one tab in the Tab order (roving tabindex), arrows / Inicio / Fin move
+ * and select, and each tab is tied to the panel with `aria-controls` /
+ * `aria-labelledby` — and the panel.
  *
  * Presentational: the page owns the selected tab and what each one shows
  * (projected content).
@@ -30,37 +23,20 @@ let nextTabsId = 0;
 @Component({
   selector: 'app-template-edit-tabs',
   standalone: true,
-  imports: [IconComponent],
+  imports: [ScrollableTabsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex flex-col overflow-hidden rounded-2xl border border-border bg-surface">
-      <div
-        class="flex gap-1 overflow-x-auto border-b border-border bg-surface-secondary p-1"
-        role="tablist"
-        [attr.aria-label]="label()"
-        (keydown)="onKeydown($event)"
-      >
-        @for (tab of tabs(); track tab.id) {
-          <button
-            #tabButton
-            type="button"
-            role="tab"
-            class="flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            [class.bg-surface]="active() === tab.id"
-            [class.text-primary]="active() === tab.id"
-            [class.shadow-2xs]="active() === tab.id"
-            [class.text-text-secondary]="active() !== tab.id"
-            [id]="tabId(tab.id)"
-            [attr.aria-selected]="active() === tab.id"
-            [attr.aria-controls]="panelId"
-            [attr.tabindex]="active() === tab.id ? 0 : -1"
-            [attr.data-testid]="testIdPrefix() + tab.id"
-            (click)="selected.emit(tab.id)"
-          >
-            <app-icon [name]="tab.icon" [size]="14" />
-            {{ tab.label }}
-          </button>
-        }
+      <div class="border-b border-border bg-surface-secondary px-1">
+        <app-scrollable-tabs
+          size="sm"
+          [tabs]="tabs()"
+          [activeTab]="active()"
+          [ariaLabel]="label()"
+          [panelId]="panelId"
+          [tabTestIdPrefix]="testIdPrefix()"
+          (tabChange)="onTabChange($event)"
+        />
       </div>
       <div
         role="tabpanel"
@@ -88,39 +64,12 @@ export class TemplateEditTabsComponent<T extends string = string> {
 
   private readonly uid = `template-edit-tabs-${nextTabsId++}`;
   protected readonly panelId = `${this.uid}-panel`;
-  private readonly tabButtons = viewChildren<ElementRef<HTMLButtonElement>>('tabButton');
 
-  protected readonly activeTabId = computed(() => this.tabId(this.active()));
+  /** Same id `app-scrollable-tabs` gives the active tab in its tablist mode. */
+  protected readonly activeTabId = computed(() => `${this.panelId}-tab-${this.active()}`);
 
-  protected tabId(id: T): string {
-    return `${this.uid}-tab-${id}`;
-  }
-
-  /** Arrows wrap around; Inicio / Fin jump to the ends. The new tab is selected and focused. */
-  protected onKeydown(event: KeyboardEvent): void {
-    const tabs = this.tabs();
-    if (!tabs.length) return;
-    const current = Math.max(
-      0,
-      tabs.findIndex((tab) => tab.id === this.active()),
-    );
-    const next = (() => {
-      switch (event.key) {
-        case 'ArrowRight':
-          return (current + 1) % tabs.length;
-        case 'ArrowLeft':
-          return (current - 1 + tabs.length) % tabs.length;
-        case 'Home':
-          return 0;
-        case 'End':
-          return tabs.length - 1;
-        default:
-          return null;
-      }
-    })();
-    if (next === null) return;
-    event.preventDefault();
-    this.selected.emit(tabs[next].id);
-    this.tabButtons()[next]?.nativeElement.focus();
+  /** The strip emits the id of one of `tabs()`. */
+  protected onTabChange(id: string): void {
+    this.selected.emit(id as T);
   }
 }
