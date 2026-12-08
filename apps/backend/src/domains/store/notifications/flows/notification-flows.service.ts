@@ -585,8 +585,11 @@ export class NotificationFlowsService {
     const result: NotificationFlowsBulkResult = { updated: [], skipped: [] };
     const settings: SettingWrites = {};
     const pending: { flow_key: string; changes: OverrideChanges }[] = [];
+    const only = dto.flow_keys ? new Set(dto.flow_keys) : null;
     for (const flow of NOTIFICATION_FLOWS) {
       if (flow.audience !== dto.audience || flow.module !== dto.module) continue;
+      // The screen sends the flows it shows: hidden modules keep their config (r4 H6).
+      if (only && !only.has(flow.key)) continue;
       const changes: OverrideChanges = {};
       const writes: SettingWrites = {};
       // A group action never switches off what a single change could not.

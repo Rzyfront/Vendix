@@ -109,6 +109,15 @@ describe('Notification flow DTOs (QUI-1196)', () => {
     });
   });
 
+  describe('BulkUpdateNotificationFlowsDto.flow_keys (r4 H6)', () => {
+    it('accepts the visible flows of the group and rejects anything but a list of keys', async () => {
+      const base = { audience: 'admin', module: 'sales', patch: { enabled: false } };
+      expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: ['new_order'] })).toEqual([]);
+      expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: 'new_order' })).toEqual(['flow_keys']);
+      expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: [1] })).toEqual(['flow_keys']);
+    });
+  });
+
   describe('TestNotificationFlowDto', () => {
     it('only email or WhatsApp, with an optional template', async () => {
       expect(await properties(TestNotificationFlowDto, { channel: 'email' })).toEqual([]);

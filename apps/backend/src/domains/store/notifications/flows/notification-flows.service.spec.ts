@@ -899,6 +899,20 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
     });
 
+    it('with the visible flows of the group, leaves the others untouched (r4 H6)', async () => {
+      const sales = NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin' && f.module === 'sales');
+      const visible = sales.slice(0, 1).map((f) => f.key);
+      const result = await service.bulk({
+        audience: 'admin',
+        module: 'sales',
+        flow_keys: [...visible, 'payroll_ready'],
+        patch: { enabled: false },
+      });
+      expect([...result.updated, ...result.skipped]).toEqual(visible);
+      const written = storePrisma.store_notification_flows.upsert.mock.calls.map((c) => c[0].create.flow_key);
+      expect(written.every((key: string) => visible.includes(key))).toBe(true);
+    });
+
     it('never switches off a locked flow (skips it) but can still apply its sound', async () => {
       const off = await service.bulk({ audience: 'admin', module: CRITICAL.module, patch: { enabled: false } });
       expect(off.skipped).toContain(CRITICAL.key);

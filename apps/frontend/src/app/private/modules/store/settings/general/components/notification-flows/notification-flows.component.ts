@@ -38,6 +38,7 @@ import {
 } from './notification-flow-finder';
 import { NotificationFlowFinderBarComponent } from './notification-flow-finder-bar.component';
 import {
+  bulkFlowScope,
   NotificationFlowBulkActionKey,
   mergeReloadedFlows,
   notificationFlowBulkPatch,
@@ -88,6 +89,8 @@ interface BulkDraft {
 interface PendingBulk {
   module: string;
   patch: NotificationFlowBulkPatch;
+  /** Flows of the group whose module is active (r4 H6). */
+  flow_keys: string[];
   message: string;
 }
 
@@ -489,7 +492,8 @@ export class NotificationFlowsComponent implements OnInit {
     const draft = this.bulkDraft(group.key);
     const action = this.bulkActions().find((a) => a.key === draft.action);
     if (!action) return;
-    const total = (this.view()?.flows ?? []).filter((f) => f.module === group.key).length;
+    const scope = bulkFlowScope(this.view()?.flows ?? [], group.key, this.isFlowActiveInStore);
+    if (!scope.flow_keys.length) return;
     const sound =
       action.key === 'sound'
         ? this.bulkSoundOptions().find((o) => o.value === draft.sound)?.label ?? ''
@@ -497,17 +501,21 @@ export class NotificationFlowsComponent implements OnInit {
     this.pendingBulk.set({
       module: group.key,
       patch: notificationFlowBulkPatch(action.key, draft.sound),
+      flow_keys: scope.flow_keys,
       message:
-        `Se aplicará «${action.label}${sound ? `: ${sound}` : ''}» a los ${total} avisos de ` +
+        `Se aplicará «${action.label}${sound ? `: ${sound}` : ''}» a los ${scope.flow_keys.length} avisos de ` +
         `«${group.label}», también a los que no se ven por la búsqueda o los filtros. ` +
-        'Los avisos con candado no se apagan y los que no tienen ese canal no cambian.',
+        'Los avisos con candado no se apagan y los que no tienen ese canal no cambian.' +
+        (scope.inactive
+          ? ` Los ${scope.inactive} avisos de módulos no activos en la tienda no cambian.`
+          : ''),
     });
   }
 
   applyBulk(pending: PendingBulk): void {
     this.busyGroup.set(pending.module);
     this.api
-      .bulk(this.audience(), pending.module, pending.patch)
+      .bulk(this.audience(), pending.module, pending.patch, pending.flow_keys)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {

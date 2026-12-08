@@ -1,4 +1,5 @@
 import {
+  bulkFlowScope,
   lockedFlowHint,
   mergeReloadedFlows,
   notificationFlowBulkPatch,
@@ -270,5 +271,24 @@ describe('lockedFlowHint (r4 H3)', () => {
       'Puedes elegir la plantilla del correo.',
     );
     expect(lockedFlowHint({ audience: 'customer', takes_sound: false, channels: channels(true), templates: false })).toBe('');
+  });
+});
+
+describe('bulkFlowScope (r4 H6)', () => {
+  it('takes only the flows of the group whose module is active in the store', () => {
+    const flows = [
+      flow({ key: 'a', module: 'sales' }),
+      flow({ key: 'b', module: 'sales', module_keys: ['scheduled_orders'] }),
+      flow({ key: 'c', module: 'inventory' }),
+    ];
+    const scope = bulkFlowScope(flows, 'sales', (f) => f.key !== 'b');
+    expect(scope).toEqual({ flow_keys: ['a'], inactive: 1 });
+  });
+
+  it('an empty group sends no key', () => {
+    expect(bulkFlowScope([flow({ key: 'a', module: 'sales' })], 'other', () => true)).toEqual({
+      flow_keys: [],
+      inactive: 0,
+    });
   });
 });

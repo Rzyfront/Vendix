@@ -7,6 +7,7 @@ import {
   IsInt,
   IsObject,
   IsOptional,
+  IsString,
   Matches,
   Min,
   ValidateNested,
@@ -128,6 +129,16 @@ export class BulkUpdateNotificationFlowsDto {
   @ValidateNested()
   @Type(() => BulkNotificationFlowPatchDto)
   patch!: BulkNotificationFlowPatchDto;
+
+  /**
+   * The flows of the group the screen shows (r4 H6): flows of modules not
+   * active in the store stay as they are. Absent = every flow of the group.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  flow_keys?: string[];
 }
 
 export const NOTIFICATION_FLOW_TEST_CHANNELS = ['email', 'whatsapp'] as const;

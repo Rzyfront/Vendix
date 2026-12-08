@@ -203,3 +203,18 @@ export function lockedFlowHint(
   );
   return parts.length ? `Puedes cambiar ${parts.join(' y ')}.` : '';
 }
+
+/**
+ * Flows a group action changes (r4 H6): those of the group whose module is
+ * active in the store. Flows of modules not active stay as they are (their
+ * row is disabled and could not be switched back), counted for the message.
+ */
+export function bulkFlowScope(
+  flows: readonly NotificationFlow[],
+  module: string,
+  isFlowActiveInStore: (flow: NotificationFlow) => boolean,
+): { flow_keys: string[]; inactive: number } {
+  const group = flows.filter((flow) => flow.module === module);
+  const flow_keys = group.filter(isFlowActiveInStore).map((flow) => flow.key);
+  return { flow_keys, inactive: group.length - flow_keys.length };
+}

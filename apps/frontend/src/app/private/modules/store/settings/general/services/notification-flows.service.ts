@@ -51,9 +51,15 @@ export class NotificationFlowsService {
     audience: NotificationFlowAudience,
     module: string,
     patch: NotificationFlowBulkPatch,
+    flowKeys: readonly string[],
   ): Observable<NotificationFlowsBulkResult> {
     return this.http
-      .post<ApiResponse<NotificationFlowsBulkResult>>(`${this.url}/bulk`, { audience, module, patch })
+      .post<ApiResponse<NotificationFlowsBulkResult>>(`${this.url}/bulk`, {
+        audience,
+        module,
+        patch,
+        flow_keys: flowKeys,
+      })
       .pipe(map((res) => res.data));
   }
 
