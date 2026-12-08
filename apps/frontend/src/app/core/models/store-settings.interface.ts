@@ -803,6 +803,8 @@ export interface NotificationsSettings {
   sound_id: string | null;
   sound_volume: number;
   sound_muted: boolean;
+  /** Días antes del vencimiento de una membresía en que llega «Membresía por vencer» (1-30). */
+  membership_expiring_days?: number;
   /** Minutos antes del vencimiento en que se avisa de una tarea del CRM (5-1440). */
   task_due_soon_minutes?: number;
   /** Hora de la tienda (0-23) en que sale el resumen diario de tareas. */

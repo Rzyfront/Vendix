@@ -10,6 +10,7 @@ import {
 import type {
   NotificationFlowAudience,
   NotificationFlowDefinition,
+  NotificationFlowParam,
 } from './notification-flow.types';
 
 /** Redis key of the per-store snapshot; dropped when the store saves a flow. */
@@ -220,6 +221,18 @@ export function readSettingsPath(settings: unknown, path: string): unknown {
     current = (current as Record<string, unknown>)[part];
   }
   return current;
+}
+
+/**
+ * Value of a flow parameter for a store: the integer in its bound setting
+ * when it is within the catalog range, otherwise the catalog default. The
+ * screen shows and the emitter uses this same value.
+ */
+export function notificationFlowParamValue(settings: unknown, param: NotificationFlowParam): number {
+  const value = readSettingsPath(settings, param.binding);
+  return typeof value === 'number' && Number.isInteger(value) && value >= param.min && value <= param.max
+    ? value
+    : param.default;
 }
 
 /** Default sound and `enabled_binding` values of a store, from its `store_settings.settings`. */

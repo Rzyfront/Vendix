@@ -239,6 +239,22 @@ const DAILY_DIGEST_HOUR_PARAM: NotificationFlowParam = {
   binding: 'notifications.daily_digest_hour',
 };
 
+/**
+ * Days before `period_end` in which the membership expiring notice fires
+ * (ticket §2.6). Exported because `MembershipExpiryNotifierJob` reads the
+ * same range and default: 3 days was the fixed window before QUI-1196.
+ */
+export const MEMBERSHIP_EXPIRING_DAYS_PARAM: NotificationFlowParam = {
+  key: 'membership_expiring_days',
+  label: 'Anticipación del aviso',
+  type: 'int',
+  min: 1,
+  max: 30,
+  default: 3,
+  unit: 'días',
+  binding: 'notifications.membership_expiring_days',
+};
+
 /** Staff notices (S3.1). */
 const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   // ── Ventas y órdenes ──────────────────────────────────────────────────────
@@ -519,9 +535,16 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   ),
 
   // ── Membresías ────────────────────────────────────────────────────────────
-  admin('membership_expiring', 'memberships', 'Membresía por vencer', 'Cuando la membresía de un cliente está próxima a vencer.', {
-    keywords: ['membresía', 'plan', 'vencimiento', 'gimnasio'],
-  }),
+  admin(
+    'membership_expiring',
+    'memberships',
+    'Membresía por vencer',
+    'Cuando la membresía de un cliente entra en los días de anticipación que definas antes de su vencimiento.',
+    {
+      keywords: ['membresía', 'plan', 'vencimiento', 'gimnasio', 'anticipación'],
+      params: [MEMBERSHIP_EXPIRING_DAYS_PARAM],
+    },
+  ),
   admin('membership_expired', 'memberships', 'Membresía vencida', 'Cuando la membresía de un cliente venció.', {
     keywords: ['membresía', 'plan', 'vencida', 'gimnasio'],
   }),

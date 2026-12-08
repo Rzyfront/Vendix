@@ -42,8 +42,8 @@ import {
   computeEffectiveNotificationFlow,
   configuredNotificationFlowChannels,
   notificationFlowSettingsSnapshot,
+  notificationFlowParamValue,
   parseNotificationFlowRecipients,
-  readSettingsPath,
   type NotificationFlowRecipientsOverride,
   type NotificationFlowSettingsSnapshot,
 } from './notification-flow-policy.service';
@@ -815,13 +815,9 @@ export class NotificationFlowsService {
       templates: binding !== null,
       variables: getNotificationFlowVariables(flow),
       required_tokens: flow.required_variables.map((v) => v.token),
-      params: flow.params.map(({ binding: path, ...param }) => {
-        const value = readSettingsPath(state.settings, path);
-        return {
-          ...param,
-          value: Number.isInteger(value) ? (value as number) : param.default,
-          setting: path,
-        };
+      params: flow.params.map((param) => {
+        const { binding, ...shown } = param;
+        return { ...shown, value: notificationFlowParamValue(state.settings, param), setting: binding };
       }),
       enabled_setting: flow.enabled_binding?.path ?? null,
       enabled: effective.enabled,

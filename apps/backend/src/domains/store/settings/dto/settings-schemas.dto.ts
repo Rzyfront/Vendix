@@ -309,6 +309,18 @@ export class NotificationsSettingsDto {
   ap_due_soon_days?: number;
 
   /**
+   * Días antes del vencimiento de una membresía en que llega "Membresía por
+   * vencer" (QUI-1196, default 3). Lo lee `MembershipExpiryNotifierJob` por
+   * tienda; el rango es el del parámetro del aviso en el catálogo.
+   */
+  @ApiProperty({ example: 3, required: false, minimum: 1, maximum: 30 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(30)
+  membership_expiring_days?: number;
+
+  /**
    * Minutos antes del vencimiento de una tarea CRM en que se avisa "Tarea por
    * vencer" al responsable y a los apoyos (D2: 60).
    */

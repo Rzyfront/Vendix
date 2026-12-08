@@ -170,6 +170,28 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(param).not.toHaveProperty('binding');
     });
 
+    it('shows the value the notice really uses: the default when the setting is missing or out of range', async () => {
+      const membershipDays = async () =>
+        (await service.list('admin')).flows
+          .find((f) => f.key === 'membership_expiring')
+          ?.params.find((p) => p.key === 'membership_expiring_days');
+
+      storePrisma.store_settings.findFirst.mockResolvedValue({ settings: { notifications: {} } });
+      expect(await membershipDays()).toEqual(
+        expect.objectContaining({ value: 3, min: 1, max: 30, setting: 'notifications.membership_expiring_days' }),
+      );
+
+      storePrisma.store_settings.findFirst.mockResolvedValue({
+        settings: { notifications: { membership_expiring_days: 400 } },
+      });
+      expect((await membershipDays())?.value).toBe(3);
+
+      storePrisma.store_settings.findFirst.mockResolvedValue({
+        settings: { notifications: { membership_expiring_days: 12 } },
+      });
+      expect((await membershipDays())?.value).toBe(12);
+    });
+
     it('shows WhatsApp of a customer flow on only with its template on and no attention', async () => {
       const scope = notificationFlowTemplateScope(WA_FLOW)!;
       storePrisma.template_assignments.findMany.mockResolvedValue([
@@ -269,6 +291,27 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
           update: expect.objectContaining({
             settings: expect.objectContaining({
               notifications: expect.objectContaining({ ap_due_soon_days: 5 }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('membership expiring days: 1-30, written to notifications.membership_expiring_days (§2.6)', async () => {
+      const membershipExpiring = getNotificationFlow('membership_expiring')!;
+      for (const days of [0, 31, 2.5]) {
+        await expect(
+          service.update(membershipExpiring.key, { params: { membership_expiring_days: days } }),
+        ).rejects.toEqual(reject('NOTIFICATION_FLOW_PARAM_INVALID'));
+      }
+      expect(storePrisma.store_settings.upsert).not.toHaveBeenCalled();
+
+      await service.update(membershipExpiring.key, { params: { membership_expiring_days: 10 } });
+      expect(storePrisma.store_settings.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            settings: expect.objectContaining({
+              notifications: expect.objectContaining({ membership_expiring_days: 10 }),
             }),
           }),
         }),

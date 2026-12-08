@@ -3,14 +3,22 @@ import { Cron } from '@nestjs/schedule';
 import { Prisma, membership_status_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { NotificationsService } from '../domains/store/notifications/notifications.service';
+import { MEMBERSHIP_EXPIRING_DAYS_PARAM } from '../domains/store/notifications/flows/notification-flow-catalog';
+import { notificationFlowParamValue } from '../domains/store/notifications/flows/notification-flow-policy.service';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Most memberships one run notifies, as before QUI-1196. */
+const EXPIRING_BATCH_SIZE = 500;
 
 /**
  * Daily cron (06:00 UTC) that closes the membership retention loop with two
  * complementary passes over `memberships`:
  *
  *  1. **Pre-expiry notice** (`membership_expiring`): warn the store about
- *     `active` memberships whose `period_end` falls within the next
- *     `EXPIRING_WINDOW_DAYS`. Delivered in-app + SSE + web push through
+ *     `active` memberships whose `period_end` falls within the store's
+ *     `notifications.membership_expiring_days` (QUI-1196, 1-30, default 3:
+ *     the fixed window before). Delivered in-app + SSE + web push through
  *     `NotificationsService.createAndBroadcast`.
  *
  *  2. **Post-expiry transition** (`membership_expired`): memberships still
@@ -34,9 +42,6 @@ import { NotificationsService } from '../domains/store/notifications/notificatio
 export class MembershipExpiryNotifierJob {
   private readonly logger = new Logger(MembershipExpiryNotifierJob.name);
   private isRunning = false;
-
-  /** How many days ahead of `period_end` the pre-expiry notice fires. */
-  private static readonly EXPIRING_WINDOW_DAYS = 3;
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -70,35 +75,48 @@ export class MembershipExpiryNotifierJob {
 
   /**
    * Pass 1 — pre-expiry notice for `active` memberships expiring within the
-   * window. Visible for tests. Returns the count of notifications emitted.
+   * window of their store. Visible for tests. Returns the count of
+   * notifications emitted.
+   *
+   * Three reads, none per row: the stores with an active membership inside
+   * the widest allowed window, their settings, and the memberships inside
+   * each store's own window. Filtering by window in the query keeps the batch
+   * cap for memberships that are really due, so a store with a long window
+   * never pushes out the ones a 3-day store gets today.
    */
   async runExpiringPass(): Promise<number> {
     const now = new Date();
-    const windowEnd = new Date(
-      now.getTime() +
-        MembershipExpiryNotifierJob.EXPIRING_WINDOW_DAYS *
-          24 *
-          60 *
-          60 *
-          1000,
-    );
+    const client = this.prisma.withoutScope();
 
-    const candidates = await this.prisma.withoutScope().memberships.findMany(
-      {
-        where: {
-          status: membership_status_enum.active,
-          period_end: { gte: now, lte: windowEnd },
-        },
-        select: {
-          id: true,
-          store_id: true,
-          customer_id: true,
-          plan_id: true,
-          period_end: true,
-        },
-        take: 500,
+    const stores = await client.memberships.findMany({
+      where: {
+        status: membership_status_enum.active,
+        period_end: { gte: now, lte: this.windowEnd(now, MEMBERSHIP_EXPIRING_DAYS_PARAM.max) },
       },
-    );
+      distinct: ['store_id'],
+      select: { store_id: true },
+    });
+    if (stores.length === 0) return 0;
+
+    const windows = await this.storeWindows(stores.map((s) => s.store_id));
+    const candidates = await client.memberships.findMany({
+      where: {
+        status: membership_status_enum.active,
+        OR: [...windows].map(([days, store_ids]) => ({
+          store_id: { in: store_ids },
+          period_end: { gte: now, lte: this.windowEnd(now, days) },
+        })),
+      },
+      select: {
+        id: true,
+        store_id: true,
+        customer_id: true,
+        plan_id: true,
+        period_end: true,
+      },
+      orderBy: { period_end: 'asc' },
+      take: EXPIRING_BATCH_SIZE,
+    });
 
     let notified = 0;
     for (const m of candidates) {
@@ -144,6 +162,25 @@ export class MembershipExpiryNotifierJob {
     }
 
     return notified;
+  }
+
+  /** Store ids grouped by their days of anticipation, from one settings read. */
+  private async storeWindows(store_ids: number[]): Promise<Map<number, number[]>> {
+    const rows = await this.prisma.withoutScope().store_settings.findMany({
+      where: { store_id: { in: store_ids } },
+      select: { store_id: true, settings: true },
+    });
+    const settingsByStore = new Map(rows.map((row) => [row.store_id, row.settings]));
+    const windows = new Map<number, number[]>();
+    for (const store_id of store_ids) {
+      const days = notificationFlowParamValue(settingsByStore.get(store_id), MEMBERSHIP_EXPIRING_DAYS_PARAM);
+      windows.set(days, [...(windows.get(days) ?? []), store_id]);
+    }
+    return windows;
+  }
+
+  private windowEnd(now: Date, days: number): Date {
+    return new Date(now.getTime() + days * DAY_MS);
   }
 
   /**

@@ -57,6 +57,8 @@ export interface NotificationsSettings {
    * La consume el cron `ApDueNotificationsJob` por tienda.
    */
   ap_due_soon_days?: number;
+  /** Días antes del vencimiento de una membresía en que llega «Membresía por vencer» (1-30). */
+  membership_expiring_days?: number;
   /** Minutos antes del vencimiento en que se avisa de una tarea del CRM (5-1440). */
   task_due_soon_minutes?: number;
   /** Hora de la tienda (0-23) del resumen diario de tareas del CRM. */
