@@ -1,5 +1,6 @@
 import {Component, inject, OnInit, OnChanges, SimpleChanges, input, output, model, signal, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { changedSettingKeys } from './changed-settings';
 import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule } from '@angular/forms';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -423,6 +424,11 @@ export class StoreConfigurationModalComponent
    * reverted by a copy read before (QUI-1196 r5 H12).
    */
   private readonly dirtySections = new Set<keyof StoreSettings>();
+  /**
+   * Settings as last read or saved: inside a changed section only the keys
+   * that differ from it are sent (r6 H3).
+   */
+  private readSettings: StoreSettings = {} as StoreSettings;
   readonly lastSaved = signal<Date | null>(null);
 
   // Tabs del modal
@@ -536,6 +542,7 @@ export class StoreConfigurationModalComponent
           } else {
             this.settings.set({ ...this.defaultSettings });
           }
+          this.readSettings = this.settings();
           this.dirtySections.clear();
           this.isLoading.set(false);
           this.hasUnsavedChanges.set(false);
@@ -544,6 +551,7 @@ export class StoreConfigurationModalComponent
           console.error('Error loading settings:', error);
           this.toast_service.error('Error cargando configuración');
           this.settings.set({ ...this.defaultSettings });
+          this.readSettings = this.settings();
           this.isLoading.set(false);
         },
       });
@@ -568,11 +576,11 @@ export class StoreConfigurationModalComponent
     if (!storeId) return;
 
     this.isSaving.set(true);
-    const settings = this.settings();
-    const changed: Partial<StoreSettings> = {};
-    for (const section of this.dirtySections) {
-      (changed as Record<string, unknown>)[section] = settings[section];
-    }
+    const changed = changedSettingKeys(
+      this.readSettings as unknown as Record<string, unknown>,
+      this.settings() as unknown as Record<string, unknown>,
+      this.dirtySections,
+    ) as Partial<StoreSettings>;
     this.settings_service
       .saveSettingsNow(storeId, changed)
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -583,6 +591,7 @@ export class StoreConfigurationModalComponent
               this.storeName.set(response.data.app.name);
             }
           }
+          this.readSettings = this.settings();
           this.dirtySections.clear();
           this.isSaving.set(false);
           this.hasUnsavedChanges.set(false);
@@ -667,6 +676,7 @@ export class StoreConfigurationModalComponent
                 this.storeName.set(response.data.app.name);
               }
             }
+            this.readSettings = this.settings();
             this.isLoading.set(false);
             this.hasUnsavedChanges.set(false);
             this.lastSaved.set(new Date());

@@ -600,23 +600,27 @@ export class StoresService {
     settingsDto: UpdateStoreSettingsDto,
   ) {
     await this.findOne(storeId);
-    // PATCH by section (QUI-1196 r5 H12): a section the request does not
-    // carry keeps what is stored, so a modal opened before a notice flow
-    // saved its bound setting (`notifications.low_stock_alerts`) does not
-    // bring the old value back.
-    const current = await this.prisma.store_settings.findUnique({
-      where: { store_id: storeId },
-      select: { settings: true },
-    });
-    const stored =
-      current?.settings && typeof current.settings === 'object' && !Array.isArray(current.settings)
-        ? (current.settings as Record<string, unknown>)
-        : {};
-    const settings = { ...stored, ...(settingsDto.settings as Record<string, unknown>) } as Prisma.InputJsonValue;
-    const saved = await this.prisma.store_settings.upsert({
-      where: { store_id: storeId },
-      update: { settings, updated_at: new Date() },
-      create: { store_id: storeId, settings },
+    // PATCH by key (QUI-1196 r5 H12, r6 H3): a section or a key the request
+    // does not carry keeps what is stored, so a modal opened before a notice
+    // flow saved its bound setting (`notifications.low_stock_alerts`) does
+    // not bring the old value back. The row is locked like the notice flows
+    // do (`NotificationFlowsService.writeSettings`), so two writers never
+    // merge over the same stale copy.
+    const saved = await this.prisma.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
+      const current = await tx.store_settings.findUnique({
+        where: { store_id: storeId },
+        select: { settings: true },
+      });
+      const settings = this.mergeSettingsSections(
+        current?.settings,
+        settingsDto.settings as Record<string, any>,
+      ) as Prisma.InputJsonValue;
+      return tx.store_settings.upsert({
+        where: { store_id: storeId },
+        update: { settings, updated_at: new Date() },
+        create: { store_id: storeId, settings },
+      });
     });
     // The notice flows cache the default sound and the switches bound to
     // these settings: drop that copy now, not after its TTL (QUI-1196 r3 H17).

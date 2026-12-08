@@ -13,7 +13,9 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
         findUnique: jest.fn().mockResolvedValue(stored === undefined ? null : { settings: stored }),
         upsert: jest.fn().mockResolvedValue({ store_id: 9 }),
       },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
+    prisma.$transaction = jest.fn((work: (tx: any) => Promise<unknown>) => work(prisma));
     const service = new StoresService(
       prisma,
       {} as any,
@@ -51,6 +53,29 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
       notifications: { low_stock_alerts: false },
       inventory: { low_stock_threshold: 6 },
     });
+  });
+
+  it('una clave que el pedido no trae conserva lo guardado dentro de su sección (r6 H3)', async () => {
+    const { service, prisma } = build(undefined, {
+      notifications: { low_stock_alerts: false, sound_id: 'chime' },
+    });
+    await service.updateStoreSettings(9, { settings: { notifications: { sound_id: 'bell' } } } as any);
+    const saved = prisma.store_settings.upsert.mock.calls[0][0];
+    expect(saved.update.settings).toEqual({
+      notifications: { low_stock_alerts: false, sound_id: 'bell' },
+    });
+  });
+
+  it('lee y escribe dentro de una transacción que bloquea la fila de ajustes (r6 H3)', async () => {
+    const { service, prisma } = build(undefined, {});
+    await service.updateStoreSettings(9, { settings: { inventory: { low_stock_threshold: 6 } } } as any);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    const [sql, id] = prisma.$queryRaw.mock.calls[0];
+    expect((sql as string[]).join('?')).toBe('SELECT 1 FROM store_settings WHERE store_id = ? FOR UPDATE');
+    expect(id).toBe(9);
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.store_settings.findUnique.mock.invocationCallOrder[0],
+    );
   });
 
   it('sin bus de eventos guarda igual', async () => {
