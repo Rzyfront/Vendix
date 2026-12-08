@@ -752,6 +752,11 @@ export class DocumentPrintService {
     options: { detectDialog?: boolean } = {},
   ): Promise<void> {
     const iframe = window.document.createElement('iframe');
+    // QUI-1199 (r2 H11, D107): print HTML can come from an organization or from
+    // Vex. No scripts, forms or popups run in it; `allow-same-origin` lets the
+    // parent read the document and call print(), `allow-modals` allows the
+    // print dialog. Set BEFORE the iframe is attached.
+    iframe.setAttribute('sandbox', 'allow-same-origin allow-modals');
     iframe.style.position = 'fixed';
     iframe.style.width = '0';
     iframe.style.height = '0';

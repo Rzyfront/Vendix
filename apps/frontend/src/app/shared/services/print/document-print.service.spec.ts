@@ -375,6 +375,17 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(detector.recordPrintDuration).toHaveBeenCalledTimes(1);
     });
 
+    it('prints inside a sandboxed iframe without scripts (r2 H11)', async () => {
+      await service.printGatewayHtml(rollHtml, 1);
+
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      const tokens = (created.getAttribute('sandbox') ?? '').split(/\s+/);
+      expect(tokens).toContain('allow-same-origin');
+      expect(tokens).toContain('allow-modals');
+      expect(tokens).not.toContain('allow-scripts');
+      expect(view.print).toHaveBeenCalledTimes(1);
+    });
+
     it('prints even if the reading throws', async () => {
       spyOn(detector, 'recordPrintDuration').and.throwError('storage');
 
