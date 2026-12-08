@@ -3,7 +3,6 @@ import { Prisma } from '@prisma/client';
 import Redis from 'ioredis';
 import { Observable, filter } from 'rxjs';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
@@ -21,10 +20,13 @@ import {
   SendCrmMessageDto,
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
+import {
+  CRM_INBOX_READ_PERMISSION,
+  InboxViewer,
+  inboxVisibility,
+  resolveInboxViewer,
+} from './crm-inbox-viewer';
 
-/** Seeing every conversation of the store comes with being able to assign them. */
-export const CRM_INBOX_SEE_ALL_PERMISSION = 'store:crm_inbox:assign';
-export const CRM_INBOX_READ_PERMISSION = 'store:crm_inbox:read';
 
 const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
@@ -50,12 +52,6 @@ type ConversationRow = Prisma.crm_conversationsGetPayload<{
 type MessageRow = Prisma.crm_messagesGetPayload<{
   include: { sent_by: { select: typeof PERSON_SELECT } };
 }>;
-
-interface InboxViewer {
-  store_id: number;
-  user_id: number;
-  can_see_all: boolean;
-}
 
 /**
  * Store inbox (PLAN-CRM §4.3).
@@ -378,24 +374,13 @@ export class CrmConversationsService {
   }
 
   private viewer(): InboxViewer {
-    const context = RequestContextService.getContext();
-    if (!context?.store_id || !context.user_id) {
-      throw new VendixHttpException(ErrorCodes.CRM_INBOX_001);
-    }
-    return {
-      store_id: context.store_id,
-      user_id: context.user_id,
-      can_see_all:
-        !!context.is_super_admin ||
-        !!context.is_owner ||
-        !!context.permissions?.includes(CRM_INBOX_SEE_ALL_PERMISSION),
-    };
+    return resolveInboxViewer();
   }
 
   private visibility(
     viewer: InboxViewer,
   ): Prisma.crm_conversationsWhereInput {
-    return viewer.can_see_all ? {} : { assigned_user_id: viewer.user_id };
+    return inboxVisibility(viewer);
   }
 
   private listWhere(

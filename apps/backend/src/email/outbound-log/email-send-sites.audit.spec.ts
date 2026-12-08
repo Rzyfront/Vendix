@@ -50,6 +50,7 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
   { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleRejected', calls: 1 },
   { file: 'domains/store/customers/customer-email.listener.ts', member: 'handleCustomerUpdated', calls: 1 },
   { file: 'domains/store/template-flows/email-template.sender.ts', member: 'send', calls: 1 },
+  { file: 'domains/store/customers/crm/conversations/crm-emails.service.ts', member: 'resend', calls: 2 },
   { file: 'domains/store/accounts-receivable/listeners/credit-installment-reminder-email.listener.ts', member: 'handle', calls: 1 },
   { file: 'domains/store/scheduled-orders/listeners/reminder-email.listener.ts', member: 'handle', calls: 1 },
   { file: 'domains/store/service-reminders/service-reminders.service.ts', member: 'deliverEmail', calls: 1 },

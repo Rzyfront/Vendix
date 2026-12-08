@@ -1,0 +1,45 @@
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  ErrorCodeEntry,
+  ErrorCodes,
+  VendixHttpException,
+} from '../../../../../common/errors';
+
+/** Seeing every conversation of the store comes with being able to assign them. */
+export const CRM_INBOX_SEE_ALL_PERMISSION = 'store:crm_inbox:assign';
+export const CRM_INBOX_READ_PERMISSION = 'store:crm_inbox:read';
+
+export interface InboxViewer {
+  store_id: number;
+  user_id: number;
+  can_see_all: boolean;
+}
+
+/**
+ * Store and user of the request. Without a store context the inbox answers
+ * `notFound` (the caller's 404), never another store's data.
+ */
+export function resolveInboxViewer(
+  notFound: ErrorCodeEntry = ErrorCodes.CRM_INBOX_001,
+): InboxViewer {
+  const context = RequestContextService.getContext();
+  if (!context?.store_id || !context.user_id) {
+    throw new VendixHttpException(notFound);
+  }
+  return {
+    store_id: context.store_id,
+    user_id: context.user_id,
+    can_see_all:
+      !!context.is_super_admin ||
+      !!context.is_owner ||
+      !!context.permissions?.includes(CRM_INBOX_SEE_ALL_PERMISSION),
+  };
+}
+
+/** Without `store:crm_inbox:assign` a user only sees what is assigned to them. */
+export function inboxVisibility(
+  viewer: InboxViewer,
+): Prisma.crm_conversationsWhereInput {
+  return viewer.can_see_all ? {} : { assigned_user_id: viewer.user_id };
+}

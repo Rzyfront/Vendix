@@ -1,0 +1,580 @@
+import { Logger } from '@nestjs/common';
+import { gzipSync } from 'zlib';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  CrmEmailsService,
+  SIGNED_URL_TTL_SECONDS,
+  rewriteInlineImages,
+  stripActiveContent,
+} from './crm-emails.service';
+
+// The shared node_modules lacks nodemailer (plan D31): only the token is needed.
+jest.mock('../../../../../email/email.service', () => ({
+  EmailService: class EmailService {},
+}));
+
+const STORE_A = 10;
+const STORE_B = 20;
+const OWNER_A = 1;
+const SELLER_A = 2;
+const OWNER_B = 9;
+const CUSTOMER_A = 4;
+
+type Row = Record<string, any>;
+
+function conversation(id: number, store_id: number, extra: Row = {}): Row {
+  return {
+    id,
+    store_id,
+    channel: 'email',
+    contact_address: `cliente${id}@correo.co`,
+    customer_id: null,
+    assigned_user_id: null,
+    ...extra,
+  };
+}
+
+function email(id: number, conversation_id: number, store_id: number, extra: Row = {}): Row {
+  return {
+    id,
+    store_id,
+    conversation_id,
+    direction: 'outbound',
+    channel: 'email',
+    status: 'sent',
+    subject: `Asunto ${id}`,
+    origin: 'notification',
+    origin_key: 'invoice_delivery',
+    origin_name: null,
+    template_key: 'invoice',
+    email_template_id: null,
+    is_automatic: true,
+    html_s3_key: `stores/${store_id}/outbound-email/2026/12/${id}/body.html.gz`,
+    storage_status: 'stored',
+    content_protected: false,
+    status_reason_code: null,
+    error_message: null,
+    business_ref_type: 'invoice',
+    business_ref_id: 77,
+    campaign_id: null,
+    resent_from_message_id: null,
+    created_at: new Date('2026-12-01T10:00:00Z'),
+    sent_at: new Date('2026-12-01T10:00:00Z'),
+    delivered_at: null,
+    read_at: null,
+    failed_at: null,
+    bounced_at: null,
+    sent_by_user_id: null,
+    ...extra,
+  };
+}
+
+function attachment(id: number, message_id: number, store_id: number, extra: Row = {}): Row {
+  return {
+    id,
+    message_id,
+    store_id,
+    filename: `Factura-${id}.zip`,
+    content_type: 'application/zip',
+    size_bytes: 1200,
+    content_id: null,
+    s3_key: `stores/${store_id}/outbound-email/2026/12/${message_id}/att-${id}.zip`,
+    ...extra,
+  };
+}
+
+/**
+ * In-memory stand-in for `StorePrismaService`: like the real scope extension,
+ * every read is narrowed to the store of the request context, and the nested
+ * `conversation` filter is applied against the conversation rows.
+ */
+function setup() {
+  const conversations: Row[] = [
+    conversation(100, STORE_A, { customer_id: CUSTOMER_A }),
+    conversation(101, STORE_A, { assigned_user_id: SELLER_A }),
+    conversation(102, STORE_A, { contact_address: 'no-es-correo' }),
+    conversation(200, STORE_B),
+    conversation(103, STORE_A, { channel: 'whatsapp', contact_address: '+573000000000' }),
+  ];
+  const messages: Row[] = [
+    email(1, 100, STORE_A),
+    email(2, 101, STORE_A, { origin: 'campaign', origin_key: 'crm_campaign', campaign_id: 5, origin_name: 'Black Friday', is_automatic: false }),
+    email(3, 100, STORE_A, { content_protected: true, storage_status: 'protected', html_s3_key: null, body: 'Contenido protegido' }),
+    email(4, 100, STORE_A, { storage_status: 'failed', html_s3_key: null }),
+    email(5, 100, STORE_A),
+    email(6, 100, STORE_A, { origin: 'resend', resent_from_message_id: 1 }),
+    email(7, 102, STORE_A),
+    email(8, 100, STORE_A, { origin: 'campaign', origin_key: 'crm_campaign', campaign_id: 5, is_automatic: false }),
+    email(9, 100, STORE_A, { status: 'bounced', status_reason_code: 'bounce_mailbox_full', error_message: 'El buzón del cliente está lleno.' }),
+    email(20, 200, STORE_B),
+    { ...email(30, 103, STORE_A), channel: 'whatsapp' },
+    email(31, 100, STORE_A, { direction: 'inbound', status: 'received' }),
+  ];
+  const attachments: Row[] = [
+    attachment(11, 1, STORE_A),
+    attachment(12, 1, STORE_A, { filename: 'logo.png', content_type: 'image/png', content_id: '<logo@tienda>', s3_key: 'stores/10/outbound-email/2026/12/1/att-2-logo.png' }),
+    attachment(13, 5, STORE_A, { s3_key: null }),
+    attachment(21, 20, STORE_B),
+  ];
+  const events: Row[] = [
+    { id: 1, store_id: STORE_A, message_id: 1, event_type: 'sent', reason_code: null, reason_text: null, occurred_at: new Date('2026-12-01T10:00:00Z') },
+    { id: 2, store_id: STORE_A, message_id: 1, event_type: 'delivered', reason_code: null, reason_text: null, occurred_at: new Date('2026-12-01T10:00:05Z') },
+    { id: 3, store_id: STORE_B, message_id: 20, event_type: 'sent', reason_code: null, reason_text: null, occurred_at: new Date('2026-12-01T10:00:00Z') },
+  ];
+  const storeUsers: Row[] = [
+    { store_id: STORE_A, user_id: CUSTOMER_A, email_consent: 'opted_out' },
+  ];
+  const people = new Map<number, Row>([
+    [CUSTOMER_A, { id: CUSTOMER_A, first_name: 'Ana', last_name: 'Cliente' }],
+  ]);
+
+  const currentStore = () => RequestContextService.getContext()?.store_id;
+  const conversationOf = (row: Row) =>
+    conversations.find((c) => c.id === row.conversation_id) as Row;
+  const matchesConversation = (row: Row, where: Row | undefined) => {
+    if (!where) return true;
+    const conv = conversationOf(row);
+    return Object.entries(where).every(([key, value]) => conv[key] === value);
+  };
+  const hydrate = (row: Row) => {
+    const conv = conversationOf(row);
+    const parent = messages.find((m) => m.id === row.resent_from_message_id);
+    return {
+      ...row,
+      sent_by: null,
+      campaign: row.campaign_id ? { id: row.campaign_id, name: 'Campaña 5' } : null,
+      resent_from: parent ? { id: parent.id, created_at: parent.created_at } : null,
+      conversation: {
+        id: conv.id,
+        contact_address: conv.contact_address,
+        customer_id: conv.customer_id,
+        customer: people.get(conv.customer_id) ?? null,
+      },
+      attachments: attachments
+        .filter((a) => a.message_id === row.id)
+        .map(({ message_id: _m, store_id: _s, ...rest }) => rest),
+    };
+  };
+
+  const prisma = {
+    crm_messages: {
+      findFirst: jest.fn(async ({ where }: Row) => {
+        const found = messages.find(
+          (m) =>
+            m.store_id === currentStore() &&
+            m.id === where.id &&
+            m.store_id === where.store_id &&
+            m.channel === where.channel &&
+            m.direction === where.direction &&
+            matchesConversation(m, where.conversation),
+        );
+        return found ? hydrate(found) : null;
+      }),
+    },
+    crm_message_events: {
+      findMany: jest.fn(async ({ where }: Row) =>
+        events
+          .filter(
+            (e) =>
+              e.store_id === currentStore() &&
+              e.message_id === where.message_id &&
+              e.store_id === where.store_id,
+          )
+          .map(({ store_id: _s, message_id: _m, ...rest }) => rest),
+      ),
+    },
+    store_users: {
+      findFirst: jest.fn(async ({ where }: Row) =>
+        storeUsers.find(
+          (s) =>
+            s.store_id === currentStore() &&
+            s.store_id === where.store_id &&
+            s.user_id === where.user_id,
+        ) ?? null,
+      ),
+    },
+    stores: {
+      findFirst: jest.fn(async () => ({
+        name: 'Tienda A',
+        organizations: { email: 'hola@tienda-a.co' },
+      })),
+    },
+  };
+
+  const html = '<html><body><img src="cid:logo@tienda"><script>alert(1)</script><p>Factura</p></body></html>';
+  const s3 = {
+    downloadFile: jest.fn(async (key: string) =>
+      key.endsWith('.gz') ? gzipSync(Buffer.from(html, 'utf8')) : Buffer.from(`contenido de ${key}`),
+    ),
+    getPresignedUrl: jest.fn(
+      async (key: string, expires: number) => `https://s3.test/${key}?X-Amz-Expires=${expires}&sig=1`,
+    ),
+  };
+  const sent = async (..._args: unknown[]) => ({ success: true, messageId: '<id@ses>' });
+  const emailService = {
+    sendEmail: jest.fn(sent),
+    sendEmailWithAttachments: jest.fn(sent),
+  };
+  const limiter = { acquire: jest.fn(async () => 'ok') };
+
+  const service = new CrmEmailsService(
+    prisma as never,
+    s3 as never,
+    emailService as never,
+    limiter as never,
+  );
+  return { service, prisma, s3, emailService, limiter, html };
+}
+
+function as(user: 'ownerA' | 'sellerA' | 'ownerB') {
+  const contexts = {
+    ownerA: { store_id: STORE_A, user_id: OWNER_A, is_owner: true, permissions: [] },
+    sellerA: {
+      store_id: STORE_A,
+      user_id: SELLER_A,
+      permissions: ['store:crm_inbox:read', 'store:crm_inbox:manage'],
+    },
+    ownerB: { store_id: STORE_B, user_id: OWNER_B, is_owner: true, permissions: [] },
+  };
+  jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+    is_super_admin: false,
+    is_owner: false,
+    ...contexts[user],
+  } as never);
+}
+
+const error = (code: string) => expect.objectContaining({ errorCode: code });
+const NOT_FOUND = error('CRM_EMAIL_NOT_FOUND');
+
+describe('CrmEmailsService', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('aislamiento entre tiendas y visibilidad', () => {
+    it.each([
+      ['findOne', (s: CrmEmailsService) => s.findOne(1)],
+      ['preview', (s: CrmEmailsService) => s.preview(1)],
+      ['attachmentUrl', (s: CrmEmailsService) => s.attachmentUrl(1, 11)],
+      ['resend', (s: CrmEmailsService) => s.resend(1)],
+    ])('%s: la tienda B no ve el correo de A (404) y no toca S3 ni envía', async (_name, call) => {
+      const { service, s3, emailService, limiter } = setup();
+      as('ownerB');
+      await expect(call(service)).rejects.toEqual(NOT_FOUND);
+      expect(s3.downloadFile).not.toHaveBeenCalled();
+      expect(s3.getPresignedUrl).not.toHaveBeenCalled();
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+      expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+      expect(limiter.acquire).not.toHaveBeenCalled();
+    });
+
+    it('sin store:crm_inbox:assign solo ve correos de conversaciones asignadas', async () => {
+      const { service } = setup();
+      as('sellerA');
+      await expect(service.findOne(1)).rejects.toEqual(NOT_FOUND);
+      await expect(service.findOne(2)).resolves.toMatchObject({ id: 2 });
+    });
+
+    it('un mensaje que no es correo saliente responde 404', async () => {
+      const { service } = setup();
+      as('ownerA');
+      await expect(service.findOne(30)).rejects.toEqual(NOT_FOUND);
+      await expect(service.findOne(31)).rejects.toEqual(NOT_FOUND);
+    });
+
+    it('sin tienda en el contexto responde 404', async () => {
+      const { service } = setup();
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue(undefined as never);
+      await expect(service.findOne(1)).rejects.toEqual(NOT_FOUND);
+    });
+  });
+
+  describe('detalle', () => {
+    it('devuelve origen, estado, historial y adjuntos sin exponer claves de S3', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const detail = await service.findOne(1);
+      expect(detail).toMatchObject({
+        id: 1,
+        subject: 'Asunto 1',
+        to_address: 'cliente100@correo.co',
+        origin: 'notification',
+        is_automatic: true,
+        business_ref: { type: 'invoice', id: 77 },
+        preview_available: true,
+        can_resend: true,
+        resend_blocked_reason: null,
+        conversation: { id: 100, customer: { first_name: 'Ana' } },
+      });
+      expect(detail.events.map((e) => e.event_type)).toEqual(['sent', 'delivered']);
+      expect(detail.attachments).toEqual([
+        { id: 11, filename: 'Factura-11.zip', content_type: 'application/zip', size_bytes: 1200, inline: false, available: true },
+        { id: 12, filename: 'logo.png', content_type: 'image/png', size_bytes: 1200, inline: true, available: true },
+      ]);
+      expect(JSON.stringify(detail)).not.toContain('outbound-email/');
+    });
+
+    it('rebotado: motivo en lenguaje simple', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const detail = await service.findOne(9);
+      expect(detail.status).toBe('bounced');
+      expect(detail.status_reason).toBe('El buzón del cliente está lleno.');
+    });
+
+    it('protegido: sin vista previa ni reenvío', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const detail = await service.findOne(3);
+      expect(detail).toMatchObject({
+        content_protected: true,
+        preview_available: false,
+        can_resend: false,
+        resend_blocked_reason: 'protected',
+      });
+    });
+
+    it('campaña: nombre de la campaña como origen', async () => {
+      const { service } = setup();
+      as('ownerA');
+      await expect(service.findOne(2)).resolves.toMatchObject({
+        origin: 'campaign',
+        origin_name: 'Black Friday',
+        is_automatic: false,
+      });
+    });
+
+    it('adjunto sin guardar o dirección inválida: no se puede reenviar', async () => {
+      const { service } = setup();
+      as('ownerA');
+      await expect(service.findOne(5)).resolves.toMatchObject({
+        can_resend: false,
+        resend_blocked_reason: 'attachment_unavailable',
+      });
+      await expect(service.findOne(7)).resolves.toMatchObject({
+        can_resend: false,
+        resend_blocked_reason: 'invalid_address',
+      });
+    });
+  });
+
+  describe('vista previa', () => {
+    it('descomprime el HTML, reescribe cid: a URL firmada de 300 s y quita scripts', async () => {
+      const { service, s3 } = setup();
+      as('ownerA');
+      const { html } = await service.preview(1);
+      expect(s3.downloadFile).toHaveBeenCalledWith('stores/10/outbound-email/2026/12/1/body.html.gz');
+      expect(s3.getPresignedUrl).toHaveBeenCalledWith(
+        'stores/10/outbound-email/2026/12/1/att-2-logo.png',
+        SIGNED_URL_TTL_SECONDS,
+      );
+      expect(SIGNED_URL_TTL_SECONDS).toBe(300);
+      expect(html).toContain(
+        'src="https://s3.test/stores/10/outbound-email/2026/12/1/att-2-logo.png?X-Amz-Expires=300&amp;sig=1"',
+      );
+      expect(html).not.toContain('cid:');
+      expect(html).not.toContain('<script');
+      expect(html).toContain('<p>Factura</p>');
+    });
+
+    it('protegido responde 409 sin leer S3', async () => {
+      const { service, s3 } = setup();
+      as('ownerA');
+      await expect(service.preview(3)).rejects.toEqual(error('CRM_EMAIL_CONTENT_PROTECTED'));
+      expect(s3.downloadFile).not.toHaveBeenCalled();
+    });
+
+    it('contenido no guardado responde 409', async () => {
+      const { service } = setup();
+      as('ownerA');
+      await expect(service.preview(4)).rejects.toEqual(error('CRM_EMAIL_CONTENT_UNAVAILABLE'));
+    });
+
+    it('S3 caído responde 409 con mensaje claro', async () => {
+      const { service, s3 } = setup();
+      as('ownerA');
+      s3.downloadFile.mockRejectedValueOnce(new Error('S3 down'));
+      await expect(service.preview(1)).rejects.toEqual(error('CRM_EMAIL_CONTENT_UNAVAILABLE'));
+    });
+  });
+
+  describe('URL de adjunto', () => {
+    it('firma 300 s con nombre de descarga y no devuelve la clave', async () => {
+      const { service, s3 } = setup();
+      as('ownerA');
+      const result = await service.attachmentUrl(1, 11);
+      expect(s3.getPresignedUrl).toHaveBeenCalledWith(
+        'stores/10/outbound-email/2026/12/1/att-11.zip',
+        300,
+        { downloadName: 'Factura-11.zip' },
+      );
+      expect(result).toEqual({
+        url: expect.stringContaining('X-Amz-Expires=300'),
+        filename: 'Factura-11.zip',
+        content_type: 'application/zip',
+        expires_in: 300,
+      });
+      expect(Object.keys(result)).not.toContain('s3_key');
+    });
+
+    it('adjunto de otro correo u otra tienda responde 404', async () => {
+      const { service, s3 } = setup();
+      as('ownerA');
+      await expect(service.attachmentUrl(1, 13)).rejects.toEqual(NOT_FOUND);
+      await expect(service.attachmentUrl(1, 21)).rejects.toEqual(NOT_FOUND);
+      expect(s3.getPresignedUrl).not.toHaveBeenCalled();
+    });
+
+    it('adjunto sin guardar responde 409', async () => {
+      const { service } = setup();
+      as('ownerA');
+      await expect(service.attachmentUrl(5, 13)).rejects.toEqual(
+        error('CRM_EMAIL_ATTACHMENT_UNAVAILABLE'),
+      );
+    });
+  });
+
+  describe('reenviar', () => {
+    it('envía el mismo asunto, HTML y adjuntos al mismo destinatario, enlazado al original', async () => {
+      const { service, emailService, limiter, html } = setup();
+      as('ownerA');
+      const result = await service.resend(1);
+
+      expect(limiter.acquire).toHaveBeenCalledWith(STORE_A, OWNER_A, 1);
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+      expect(emailService.sendEmailWithAttachments).toHaveBeenCalledWith(
+        'cliente100@correo.co',
+        'Asunto 1',
+        html,
+        [
+          {
+            filename: 'Factura-11.zip',
+            contentType: 'application/zip',
+            content: Buffer.from('contenido de stores/10/outbound-email/2026/12/1/att-11.zip'),
+          },
+          {
+            filename: 'logo.png',
+            contentType: 'image/png',
+            content: Buffer.from('contenido de stores/10/outbound-email/2026/12/1/att-2-logo.png'),
+            cid: '<logo@tienda>',
+          },
+        ],
+        undefined,
+        { name: 'Tienda A', email: 'hola@tienda-a.co' },
+        {
+          outbound_log: {
+            store_id: STORE_A,
+            origin: 'resend',
+            origin_key: 'invoice_delivery',
+            template_key: 'invoice',
+            customer_id: CUSTOMER_A,
+            business_ref: { type: 'invoice', id: 77 },
+            sent_by_user_id: OWNER_A,
+            resent_from_message_id: 1,
+          },
+        },
+      );
+      expect(result).toEqual({
+        resent: true,
+        to_address: 'cliente100@correo.co',
+        resent_from_message_id: 1,
+        conversation_id: 100,
+      });
+    });
+
+    it('reenviar un reenvío queda enlazado al correo original', async () => {
+      const { service, emailService, limiter } = setup();
+      as('ownerA');
+      await service.resend(6);
+      expect(limiter.acquire).toHaveBeenCalledWith(STORE_A, OWNER_A, 1);
+      const options = emailService.sendEmail.mock.calls[0][5] as Row;
+      expect(options.outbound_log).toMatchObject({ origin: 'resend', resent_from_message_id: 1 });
+    });
+
+    it.each([
+      [3, 'CRM_EMAIL_CONTENT_PROTECTED'],
+      [4, 'CRM_EMAIL_RESEND_UNAVAILABLE'],
+      [5, 'CRM_EMAIL_RESEND_UNAVAILABLE'],
+      [7, 'CRM_EMAIL_RESEND_UNAVAILABLE'],
+    ])('correo %s no reenviable responde %s sin consumir cupo ni enviar', async (id, code) => {
+      const { service, emailService, limiter } = setup();
+      as('ownerA');
+      await expect(service.resend(id)).rejects.toEqual(error(code));
+      expect(limiter.acquire).not.toHaveBeenCalled();
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+      expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+    });
+
+    it('campaña a un cliente que se dio de baja: rechazo', async () => {
+      const { service, emailService } = setup();
+      as('ownerA');
+      await expect(service.resend(8)).rejects.toEqual(error('CRM_EMAIL_RESEND_OPTED_OUT'));
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('transaccional al mismo cliente dado de baja de marketing: se reenvía', async () => {
+      const { service, emailService } = setup();
+      as('ownerA');
+      await expect(service.resend(1)).resolves.toMatchObject({ resent: true });
+      expect(emailService.sendEmailWithAttachments).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['cooldown', 'original_limit', 'user_limit'])(
+      'límite %s: 429 sin enviar',
+      async (limit) => {
+        const { service, emailService, limiter } = setup();
+        as('ownerA');
+        limiter.acquire.mockResolvedValueOnce(limit);
+        await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_RATE_LIMITED'));
+        expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+      },
+    );
+
+    it('el proveedor rechaza: 502 (el registro lo deja como fallido)', async () => {
+      const { service, emailService } = setup();
+      as('ownerA');
+      emailService.sendEmailWithAttachments.mockResolvedValueOnce({ success: false, error: 'boom' } as never);
+      await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_FAILED'));
+    });
+
+    it('adjunto que ya no está en S3: 409 sin enviar', async () => {
+      const { service, s3, emailService } = setup();
+      as('ownerA');
+      s3.downloadFile.mockImplementation(async (key: string) => {
+        if (key.endsWith('.gz')) return gzipSync(Buffer.from('<p>x</p>'));
+        throw new Error('NoSuchKey');
+      });
+      await expect(service.resend(1)).rejects.toEqual(error('CRM_EMAIL_RESEND_UNAVAILABLE'));
+      expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+    });
+
+    it('el vendedor no puede reenviar un correo de una conversación que no ve', async () => {
+      const { service, emailService } = setup();
+      as('sellerA');
+      await expect(service.resend(1)).rejects.toEqual(NOT_FOUND);
+      expect(emailService.sendEmailWithAttachments).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('rewriteInlineImages / stripActiveContent', () => {
+  it('reescribe solo los cid conocidos, sin distinguir mayúsculas ni <>', () => {
+    const urls = new Map([['logo@tienda', 'https://s3.test/a?x=1&y=2']]);
+    expect(
+      rewriteInlineImages('<img src="cid:LOGO@tienda"><img src=\'cid:otro\'>', urls),
+    ).toBe('<img src="https://s3.test/a?x=1&amp;y=2"><img src=\'cid:otro\'>');
+    expect(rewriteInlineImages('background:url(cid:logo@tienda)', urls)).toBe(
+      'background:url(https://s3.test/a?x=1&y=2)',
+    );
+  });
+
+  it('quita scripts, iframes y meta refresh y deja el resto', () => {
+    const html =
+      '<meta http-equiv="refresh" content="0;url=https://x"><SCRIPT src="x.js"></SCRIPT><iframe src="https://x"></iframe><table><tr><td style="color:red">Hola</td></tr></table>';
+    expect(stripActiveContent(html)).toBe(
+      '<table><tr><td style="color:red">Hola</td></tr></table>',
+    );
+  });
+});
