@@ -48,6 +48,21 @@ describe('Notification flow DTOs (QUI-1196)', () => {
       ).toEqual([]);
     });
 
+    // `null` means nothing on these fields: it must not reach the service
+    // (a 500) nor the store settings (a null switch).
+    it('rejects null where null means nothing', async () => {
+      expect(
+        await properties(UpdateNotificationFlowDto, {
+          enabled: null,
+          in_app: null,
+          sound: null,
+          email_enabled: null,
+          whatsapp_enabled: null,
+          params: null,
+        }),
+      ).toEqual(['enabled', 'in_app', 'sound', 'email_enabled', 'whatsapp_enabled', 'params']);
+    });
+
     it('rejects wrong types, sounds and ids', async () => {
       expect(
         await properties(UpdateNotificationFlowDto, {
@@ -93,6 +108,16 @@ describe('Notification flow DTOs (QUI-1196)', () => {
           patch: { enabled: false, in_app: true, sound: 'none', email_enabled: true },
         }),
       ).toEqual([]);
+    });
+
+    it('a group action rejects null fields', async () => {
+      expect(
+        await properties(BulkUpdateNotificationFlowsDto, {
+          audience: 'admin',
+          module: 'sales',
+          patch: { enabled: null, in_app: null, sound: null, email_enabled: null, whatsapp_enabled: null },
+        }),
+      ).toEqual(['patch']);
     });
 
     it('a group action only switches WhatsApp off, never on (S8.8)', async () => {

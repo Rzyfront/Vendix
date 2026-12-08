@@ -10,6 +10,7 @@ import {
   IsString,
   Matches,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { NOTIFICATION_FLOW_MODULES } from '../notification-flow-catalog';
@@ -24,6 +25,13 @@ const MODULE_KEYS = NOTIFICATION_FLOW_MODULES.map((module) => module.key);
 /** `default` (store sound), `none` (silent) or the id of a catalog sound. */
 export const NOTIFICATION_FLOW_SOUND_PATTERN =
   /^(default|none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/**
+ * Optional, but never `null`: on these fields `null` means nothing (unlike
+ * the templates or the recipients), so it is rejected instead of reaching the
+ * service or the store settings.
+ */
+const OptionalNotNull = () => ValidateIf((_object: object, value: unknown) => value !== undefined);
 
 /** Most roles and people a store can pick for one flow. */
 export const NOTIFICATION_FLOW_MAX_RECIPIENT_ROLES = 50;
@@ -56,19 +64,19 @@ export class NotificationFlowRecipientsDto {
  * `NotificationFlowsService`.
  */
 export class UpdateNotificationFlowDto {
-  @IsOptional()
+  @OptionalNotNull()
   @IsBoolean()
   enabled?: boolean;
 
-  @IsOptional()
+  @OptionalNotNull()
   @IsBoolean()
   in_app?: boolean;
 
-  @IsOptional()
+  @OptionalNotNull()
   @Matches(NOTIFICATION_FLOW_SOUND_PATTERN)
   sound?: string;
 
-  @IsOptional()
+  @OptionalNotNull()
   @IsBoolean()
   email_enabled?: boolean;
 
@@ -78,7 +86,7 @@ export class UpdateNotificationFlowDto {
   @Min(1)
   email_template_id?: number | null;
 
-  @IsOptional()
+  @OptionalNotNull()
   @IsBoolean()
   whatsapp_enabled?: boolean;
 
@@ -95,26 +103,26 @@ export class UpdateNotificationFlowDto {
   recipients?: NotificationFlowRecipientsDto | null;
 
   /** `{ <param key>: <number> }`, checked against the type and range of the flow catalog. */
-  @IsOptional()
+  @OptionalNotNull()
   @IsObject()
   params?: Record<string, number>;
 }
 
 /** What a group action may change (S1.12). */
 export class BulkNotificationFlowPatchDto {
-  @IsOptional()
+  @OptionalNotNull()
   @IsBoolean()
   enabled?: boolean;
 
-  @IsOptional()
+  @OptionalNotNull()
   @IsBoolean()
   in_app?: boolean;
 
-  @IsOptional()
+  @OptionalNotNull()
   @Matches(NOTIFICATION_FLOW_SOUND_PATTERN)
   sound?: string;
 
-  @IsOptional()
+  @OptionalNotNull()
   @IsBoolean()
   email_enabled?: boolean;
 
@@ -122,7 +130,7 @@ export class BulkNotificationFlowPatchDto {
    * Only switches WhatsApp off: turning it on needs a ready template in each
    * flow, so it is done one flow at a time (S1.8).
    */
-  @IsOptional()
+  @OptionalNotNull()
   @IsIn([false])
   whatsapp_enabled?: false;
 }
