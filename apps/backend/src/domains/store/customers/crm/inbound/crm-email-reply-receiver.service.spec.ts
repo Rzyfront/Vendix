@@ -8,6 +8,8 @@ import { Readable } from 'node:stream';
 import {
   CRM_EMAIL_INBOUND_PROVIDER,
   CrmEmailReplyReceiverService,
+  REPLY_DAILY_MAX_ATTACHMENT_BYTES,
+  REPLY_DAILY_MAX_MESSAGES,
 } from './crm-email-reply-receiver.service';
 import type { CrmEmailReplyDelivery } from './crm-email-reply.types';
 
@@ -24,7 +26,10 @@ type Row = Record<string, any>;
  * In-memory stand-in for `GlobalPrismaService` (no tenant scope: the receiver
  * names the store of the mailbox in every query, and the spec checks it).
  */
-function setup(mail: Partial<{ sender: string; subject: string; text: string; thread_message_ids: string[]; parts: Row[] }> = {}) {
+function setup(
+  mail: Partial<{ sender: string; subject: string; text: string; thread_message_ids: string[]; parts: Row[] }> = {},
+  options: { redis?: unknown } = {},
+) {
   const mailboxes: Row[] = [
     { id: 1, store_id: STORE_A, local_part: BOX_A, domain: DOMAIN },
     { id: 2, store_id: STORE_B, local_part: BOX_B, domain: DOMAIN },
@@ -102,6 +107,13 @@ function setup(mail: Partial<{ sender: string; subject: string; text: string; th
       findFirst: jest.fn(async ({ where }: Row) =>
         where.email === 'nuevo-cliente@correo.co' && where.store_users.some.store_id === STORE_A ? { id: 55 } : null,
       ),
+      // r7 H1: staff of the organization that owns the mailbox's store.
+      count: jest.fn(async ({ where }: Row) =>
+        where.email === 'asesor@tienda.co' && where.organizations.stores.some.id === STORE_A ? 1 : 0,
+      ),
+    },
+    organizations: {
+      count: jest.fn(async ({ where }: Row) => (where.email.equals === 'info@tienda.co' ? 1 : 0)),
     },
     crm_message_attachments: {
       createMany: jest.fn(async ({ data }: Row) => {
@@ -122,7 +134,13 @@ function setup(mail: Partial<{ sender: string; subject: string; text: string; th
   const mime = { parse: jest.fn().mockResolvedValue(parsed) };
   const events = { publish: jest.fn().mockResolvedValue(undefined) };
   const s3 = { uploadFile: jest.fn(async (_buffer: Buffer, key: string) => key) };
-  const service = new CrmEmailReplyReceiverService(prisma as never, mime as never, events as never, s3 as never);
+  const service = new CrmEmailReplyReceiverService(
+    prisma as never,
+    mime as never,
+    events as never,
+    s3 as never,
+    options.redis as never,
+  );
   return { service, prisma, mime, events, s3, messages, conversations, attachments };
 }
 
@@ -295,6 +313,93 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
     const h = setup({ sender: 'ana@correo.co', thread_message_ids: [] });
     await h.service.receive(delivery({ facts: { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'PASS', dkim_status: 'FAIL', dmarc_status: 'GRAY' } }));
     expect(h.messages.at(-1)).toMatchObject({ conversation_id: 100, sender_verified: false });
+    // r7 H8: an unverified sender never moves the customer's last contact.
+    expect(h.prisma.store_users.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('r7 H8: a verified reply moves the last contact of the conversation customer', async () => {
+    const h = setup({ thread_message_ids: [] });
+    await h.service.receive(delivery());
+    expect(h.prisma.store_users.updateMany).toHaveBeenCalledWith({
+      where: { store_id: STORE_A, user_id: CUSTOMER_A },
+      data: { crm_last_contact_at: expect.any(Date) },
+    });
+  });
+
+  it('r7 H8: an unverified new sender gets its conversation, but it is not linked to the customer with that address', async () => {
+    const h = setup({ sender: 'nuevo-cliente@correo.co', thread_message_ids: [] });
+    const outcome = await h.service.receive(
+      delivery({ facts: { virus_status: 'PASS', spam_status: 'PASS', spf_status: 'PASS', dmarc_status: 'GRAY' } }),
+    );
+    expect(outcome).toMatchObject({ status: 'accepted' });
+    expect(h.conversations.at(-1)).toMatchObject({ contact_address: 'nuevo-cliente@correo.co', customer_id: null, status: 'open' });
+    expect(h.prisma.users.findFirst).not.toHaveBeenCalled();
+    expect(h.messages.at(-1)).toMatchObject({ sender_verified: false });
+    expect(h.prisma.store_users.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a staff member of the store organization', 'Asesor@Tienda.co'],
+    ['the organization mailbox', 'info@tienda.co'],
+    ['a Vendix reception mailbox', 'flujos-0123456789abcdef0123456789abcdef@recepcion.vendix.online'],
+  ])('r7 H1: a reply from %s is dropped: internal mail never lands in the customer inbox', async (_name, sender) => {
+    const h = setup({ sender });
+    await expect(h.service.receive(delivery())).resolves.toEqual({ status: 'rejected' });
+    expect(h.prisma.crm_messages.create).not.toHaveBeenCalled();
+    expect(h.prisma.crm_conversations.create).not.toHaveBeenCalled();
+    expect(h.prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+    expect(h.events.publish).not.toHaveBeenCalled();
+  });
+
+  it('r7 H1: staff of another organization is a regular sender', async () => {
+    const h = setup({ sender: 'asesor@tienda.co' });
+    const outcome = await h.service.receive(delivery({ recipient: `${BOX_B}@${DOMAIN}` }));
+    expect(outcome).toMatchObject({ status: 'accepted' });
+  });
+
+  describe('r7 H9: daily limit per mailbox', () => {
+    function redis(messages: number, bytes: number) {
+      const chain = {
+        incr: jest.fn(() => chain),
+        expire: jest.fn(() => chain),
+        incrby: jest.fn(() => chain),
+        exec: jest.fn(async () => [[null, messages], [null, 1], [null, bytes], [null, 1]]),
+      };
+      return { multi: jest.fn(() => chain), chain };
+    }
+
+    it('counts each reply and its attachment bytes under UTC-day keys of the mailbox, with a 48 h expiry', async () => {
+      const r = redis(1, 3);
+      const h = setup({ parts: [{ filename: 'a.pdf', content_type: 'application/pdf', bytes: Buffer.from('pdf') }] }, { redis: r });
+      await expect(h.service.receive(delivery())).resolves.toMatchObject({ status: 'accepted' });
+      const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      expect(r.chain.incr).toHaveBeenCalledWith(`crm:inbox-replies:1:messages:${day}`);
+      expect(r.chain.incrby).toHaveBeenCalledWith(`crm:inbox-replies:1:bytes:${day}`, 3);
+      expect(r.chain.expire).toHaveBeenCalledWith(`crm:inbox-replies:1:messages:${day}`, 172_800);
+      expect(h.s3.uploadFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('above the replies of the day: rejected without creating a conversation nor a message', async () => {
+      const h = setup({ sender: 'desconocido@spam.co', thread_message_ids: [] }, { redis: redis(REPLY_DAILY_MAX_MESSAGES + 1, 0) });
+      await expect(h.service.receive(delivery())).resolves.toEqual({ status: 'rejected' });
+      expect(h.prisma.crm_conversations.create).not.toHaveBeenCalled();
+      expect(h.prisma.crm_messages.create).not.toHaveBeenCalled();
+    });
+
+    it('above the attachment bytes of the day: the reply is kept with its attachments as metadata only', async () => {
+      const parts = [{ filename: 'a.pdf', content_type: 'application/pdf', bytes: Buffer.from('pdf') }];
+      const h = setup({ parts }, { redis: redis(5, REPLY_DAILY_MAX_ATTACHMENT_BYTES + 1) });
+      await expect(h.service.receive(delivery())).resolves.toMatchObject({ status: 'accepted' });
+      expect(h.s3.uploadFile).not.toHaveBeenCalled();
+      expect(h.attachments).toEqual([expect.objectContaining({ filename: 'a.pdf', size_bytes: 3, s3_key: null })]);
+    });
+
+    it('Redis down: the reply is kept as before (fails open)', async () => {
+      const r = redis(0, 0);
+      r.chain.exec.mockRejectedValue(new Error('redis down'));
+      const h = setup({}, { redis: r });
+      await expect(h.service.receive(delivery())).resolves.toMatchObject({ status: 'accepted' });
+    });
   });
 
   it('the same SES mail delivered twice is stored once', async () => {

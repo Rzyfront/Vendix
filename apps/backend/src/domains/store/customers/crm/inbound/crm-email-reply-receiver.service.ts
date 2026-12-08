@@ -1,5 +1,7 @@
-import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type Redis from 'ioredis';
+import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { CrmInboxEventsService } from '../../../../../messaging/events/crm-inbox-events.service';
@@ -11,6 +13,7 @@ import {
   maskEmail,
 } from '../../../../../email/outbound-log/outbound-email-address';
 import { findStoreCustomerIdByEmail } from '../../../../../email/outbound-log/outbound-email-conversation';
+import { staffRecipientExcluder } from '../../../../../email/outbound-log/outbound-email-staff';
 import { safeFilename } from '../../../../../email/outbound-log/outbound-email-recorder.service';
 import type {
   CrmEmailReplyDelivery,
@@ -26,6 +29,17 @@ const OUTBOUND_EMAIL_PROVIDERS = ['ses_email', 'resend_email', 'sendgrid_email',
 export const REPLY_BODY_MAX_LENGTH = 20_000;
 /** Same total as the outbound log: above it only the attachment metadata is kept. */
 export const REPLY_ATTACHMENTS_MAX_BYTES = 10 * 1024 * 1024;
+/**
+ * r7 H9: the mailbox address travels in the Reply-To of every registered
+ * email, so anyone who got one can write to it. Per mailbox and UTC day:
+ * above {@link REPLY_DAILY_MAX_MESSAGES} replies are rejected, and above
+ * {@link REPLY_DAILY_MAX_ATTACHMENT_BYTES} of attachments only their metadata
+ * is kept. Real replies of a store stay far below both.
+ */
+export const REPLY_DAILY_MAX_MESSAGES = 1_000;
+export const REPLY_DAILY_MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024;
+/** The daily keys outlive their day (UTC) so a late counter never restarts. */
+const REPLY_QUOTA_TTL_SECONDS = 48 * 60 * 60;
 /** RFC 5322 line limit, the size of `crm_messages.subject` (r5 H19). */
 const SUBJECT_MAX_LENGTH = 998;
 const FROM_ADDRESS_MAX_LENGTH = 254;
@@ -72,6 +86,14 @@ function isTransient(error: unknown): boolean {
  * passed and the sender is the conversation's own address; otherwise the card
  * reads «Remitente no verificado», so the advisor never takes it at face value.
  *
+ * r7 H8: an unverified reply is shown, but it never vouches for a customer:
+ * a new conversation is not linked to the customer with that address, and
+ * the customer's last contact date does not move.
+ *
+ * r7 H1: a reply from the store's own team (staff of the organization, its
+ * mailbox, a Vendix reception mailbox) is dropped: internal mail never lands
+ * in the customer inbox.
+ *
  * Dedupes by SES message id. A bad mail is dropped and logged, never thrown;
  * a database failure is thrown so the queue delivers the mail again.
  */
@@ -84,6 +106,7 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     private readonly mime: DocumentEmailMimeService,
     private readonly events: CrmInboxEventsService,
     @Optional() private readonly s3?: S3Service,
+    @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
 
   async receive(delivery: CrmEmailReplyDelivery): Promise<CrmEmailReplyOutcome> {
@@ -131,15 +154,28 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
       this.logger.warn(`Inbox mailbox ${box.id}: reply without a valid sender.`);
       return { status: 'rejected' };
     }
+    if (await staffRecipientExcluder(this.prisma, { store_id: storeId })(sender)) {
+      this.logger.warn(
+        `Inbox mailbox ${box.id}: reply from the store's own team (${maskEmail(sender)}) dropped.`,
+      );
+      return { status: 'rejected' };
+    }
+    const quota = await this.consumeDailyQuota(box.id, mail.parts);
+    if (!quota.accepted) {
+      this.logger.warn(
+        `Inbox mailbox ${box.id}: daily limit of ${REPLY_DAILY_MAX_MESSAGES} replies reached; reply from ${maskEmail(sender)} dropped.`,
+      );
+      return { status: 'rejected' };
+    }
 
     const receivedAt = new Date();
+    // DMARC vouches for the From domain; the spam verdict for the content.
+    const authenticated = facts.dmarc_status === 'PASS' && facts.spam_status === 'PASS';
     const conversation =
       (await this.answeredConversation(storeId, mail.thread_message_ids)) ??
-      (await this.senderConversation(storeId, sender, receivedAt));
+      (await this.senderConversation(storeId, sender, receivedAt, authenticated));
     const senderVerified =
-      facts.dmarc_status === 'PASS' &&
-      facts.spam_status === 'PASS' &&
-      conversation.contact_address?.toLowerCase() === sender;
+      authenticated && conversation.contact_address?.toLowerCase() === sender;
     if (!senderVerified) {
       this.logger.warn(
         `Inbox mailbox ${box.id}: reply from ${maskEmail(sender)} kept as an unverified sender.`,
@@ -192,7 +228,8 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
           closed_at: null,
         },
       });
-      if (conversation.customer_id) {
+      // r7 H8: an unverified sender may not be the customer: no contact recorded.
+      if (conversation.customer_id && senderVerified) {
         await this.prisma.store_users.updateMany({
           where: { store_id: storeId, user_id: conversation.customer_id },
           data: { crm_last_contact_at: receivedAt },
@@ -203,7 +240,14 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
         `Inbox reply ${messageId} (store ${storeId}) stored but its conversation was not updated: ${errorMessage(error)}`,
       );
     }
-    await this.storeAttachments(storeId, messageId, receivedAt, mail.parts, sender);
+    await this.storeAttachments(
+      storeId,
+      messageId,
+      receivedAt,
+      mail.parts,
+      sender,
+      quota.store_attachments,
+    );
     await this.events.publish({
       type: 'crm.message',
       store_id: storeId,
@@ -243,11 +287,16 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     return answered?.conversation ?? null;
   }
 
-  /** Conversation of the sender's address; a new contact gets an open one. */
+  /**
+   * Conversation of the sender's address; a new contact gets an open one,
+   * linked to the store customer with that address only when the sender is
+   * authenticated (r7 H8).
+   */
   private async senderConversation(
     storeId: number,
     address: string,
     at: Date,
+    linkCustomer: boolean,
   ): Promise<ConversationRow> {
     const where = {
       store_id_channel_contact_address: {
@@ -261,7 +310,9 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
       select: CONVERSATION_SELECT,
     });
     if (existing) return existing;
-    const customerId = await findStoreCustomerIdByEmail(this.prisma, storeId, address);
+    const customerId = linkCustomer
+      ? await findStoreCustomerIdByEmail(this.prisma, storeId, address)
+      : null;
     try {
       return await this.prisma.crm_conversations.create({
         data: {
@@ -290,6 +341,42 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     }
   }
 
+  /**
+   * r7 H9: counts the reply and its attachment bytes for the mailbox's UTC
+   * day. Fails open: without Redis (or with Redis down) the reply is kept as
+   * before, with the per-reply attachment limit.
+   */
+  private async consumeDailyQuota(
+    mailboxId: number,
+    parts: Array<{ bytes: Buffer }>,
+  ): Promise<{ accepted: boolean; store_attachments: boolean }> {
+    if (!this.redis) return { accepted: true, store_attachments: true };
+    const bytes = parts.reduce((sum, part) => sum + part.bytes.length, 0);
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const messagesKey = `crm:inbox-replies:${mailboxId}:messages:${day}`;
+    const bytesKey = `crm:inbox-replies:${mailboxId}:bytes:${day}`;
+    try {
+      const results = await this.redis
+        .multi()
+        .incr(messagesKey)
+        .expire(messagesKey, REPLY_QUOTA_TTL_SECONDS)
+        .incrby(bytesKey, bytes)
+        .expire(bytesKey, REPLY_QUOTA_TTL_SECONDS)
+        .exec();
+      const messages = Number(results?.[0]?.[1] ?? 0);
+      const totalBytes = Number(results?.[2]?.[1] ?? 0);
+      return {
+        accepted: messages <= REPLY_DAILY_MAX_MESSAGES,
+        store_attachments: totalBytes <= REPLY_DAILY_MAX_ATTACHMENT_BYTES,
+      };
+    } catch (error) {
+      this.logger.warn(
+        `Inbox mailbox ${mailboxId}: daily reply counter unavailable, reply kept: ${errorMessage(error)}`,
+      );
+      return { accepted: true, store_attachments: true };
+    }
+  }
+
   /** Best effort: a storage failure keeps the metadata with `s3_key` null. */
   private async storeAttachments(
     storeId: number,
@@ -297,10 +384,16 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     at: Date,
     parts: Array<{ filename: string; content_type: string; bytes: Buffer }>,
     sender: string,
+    withinDailyLimit: boolean,
   ): Promise<void> {
     if (!parts.length) return;
     const total = parts.reduce((sum, part) => sum + part.bytes.length, 0);
-    const upload = total <= REPLY_ATTACHMENTS_MAX_BYTES;
+    const upload = withinDailyLimit && total <= REPLY_ATTACHMENTS_MAX_BYTES;
+    if (!withinDailyLimit) {
+      this.logger.warn(
+        `Inbox reply ${messageId} (store ${storeId}): daily attachment limit reached, only their metadata is kept.`,
+      );
+    }
     const base = `stores/${storeId}/inbound-email/${at.getUTCFullYear()}/${String(
       at.getUTCMonth() + 1,
     ).padStart(2, '0')}/${messageId}`;
