@@ -295,7 +295,8 @@ export function scoreCandidate(input: {
     band,
     explanation: text.charAt(0).toUpperCase() + text.slice(1),
     ambiguous,
-    trusted: notice.trusted,
+    // H10 r3: un aviso leído con IA (formato desconocido) nunca sale como confiable.
+    trusted: notice.trusted && !ai?.ai_read_notice,
     trust_label: notice.trusted ? null : UNTRUSTED_NOTICE_LABEL,
   };
   if (ai) {

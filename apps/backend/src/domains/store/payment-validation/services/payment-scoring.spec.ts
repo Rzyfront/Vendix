@@ -269,6 +269,9 @@ describe('scoreCandidate con señales de IA (QUI-1197 F4, H4)', () => {
     expect(result.band).toBe('review');
     expect(result.ai_read_notice).toBe(true);
     expect(result.trust_label).toBe('Leído con IA: solo sugerencia');
+    // H10 r3: nunca sale como confiable, aunque el aviso esté sin asignar.
+    expect(result.trusted).toBe(false);
+    expect(run(undefined).trusted).toBe(true);
   });
 
   it('la IA nunca sube la banda: sin aviso confiable sigue en revisión, y el puntaje se queda en 0-100', () => {
