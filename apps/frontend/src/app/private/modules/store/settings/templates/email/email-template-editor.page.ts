@@ -537,6 +537,11 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected readonly testing = signal(false);
   protected readonly duplicating = signal(false);
   protected readonly dirty = signal(false);
+  /**
+   * r4 H6 · Counts the edits: a save clears `dirty` only when nothing changed
+   * after its payload was taken, so what is typed while it runs stays unsaved.
+   */
+  private edits = 0;
   protected readonly preview = signal<EmailTemplatePreview | null>(null);
   protected readonly previewLoading = signal(false);
   protected readonly previewError = signal<string | null>(null);
@@ -839,26 +844,26 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected onName(value: string): void {
     if (!this.canEdit()) return;
     this.name.set(value);
-    this.dirty.set(true);
+    this.markDirty();
   }
 
   protected onSubject(value: string): void {
     if (!this.canEdit()) return;
     this.subject.set(value);
-    this.dirty.set(true);
+    this.markDirty();
   }
 
   protected onPreheader(value: string): void {
     if (!this.canEdit()) return;
     this.preheader.set(value);
-    this.dirty.set(true);
+    this.markDirty();
   }
 
   /** Only editable for templates created with HTML. */
   protected onCode(value: string): void {
     if (this.hasDesign() || !this.canEdit()) return;
     this.html.set(value);
-    this.dirty.set(true);
+    this.markDirty();
   }
 
   protected onDesignChanged(change: EmailDesignerChange): void {
@@ -866,7 +871,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     if (!this.canEdit()) return;
     this.mjml.set(change.mjml);
     this.html.set(change.html);
-    this.dirty.set(true);
+    this.markDirty();
   }
 
   /** The design was loaded by code (initial load, Vex): compile without marking edits. */
@@ -902,7 +907,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     }
     this.galleryOpen.set(false);
     this.editView.set('design');
-    this.dirty.set(true);
+    this.markDirty();
   }
 
   /** Opening «Diseñar con Vex» checks the plan switch first (paywall when it is off). */
@@ -947,6 +952,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   private loadVexDocument(document: EmailTemplateDraftDocument, reason: TemplateVexLoadReason): void {
     this.designer()?.setMjml(document.mjml);
     this.subject.set(document.subject);
+    this.edits++;
     this.dirty.set(reason === 'restore' ? this.dirtyBeforeVex : true);
   }
 
@@ -973,6 +979,11 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     if (request) void this.loadPreview(request);
   }
 
+  private markDirty(): void {
+    this.edits++;
+    this.dirty.set(true);
+  }
+
   async save(options: TemplateSaveRequestOptions = {}): Promise<boolean> {
     if (!this.canManage() || this.saving()) return false;
     this.saving.set(true);
@@ -985,6 +996,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       if (reason) this.toast.warning(reason);
       return false;
     }
+    const revision = this.edits;
     const payload: EmailTemplatePayload = {
       name: this.name().trim(),
       subject: this.subject().trim(),
@@ -997,7 +1009,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       const response = await firstValueFrom(
         id ? this.service.update(id, payload, options) : this.service.create(payload),
       );
-      this.dirty.set(false);
+      if (this.edits === revision) this.dirty.set(false);
       this.toast.success('Plantilla guardada.');
       if (!id && response.data) {
         // The first save gives the template its address without a navigation: the

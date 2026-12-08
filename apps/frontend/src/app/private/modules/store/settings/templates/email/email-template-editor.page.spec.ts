@@ -5,7 +5,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideMockStore } from '@ngrx/store/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
-import { BehaviorSubject, of, throwError } from 'rxjs';
+import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -397,6 +397,24 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     }, {});
     expect(page().hasUnsavedChanges()).toBeFalse();
     expect(toast.success).toHaveBeenCalledWith('Plantilla guardada.');
+  });
+
+  it('r4 H6 · lo que se escribe mientras se guarda queda «Sin guardar»', async () => {
+    await setup();
+    page().onPreheader('Primera');
+    await afterDebounce();
+    const response = new Subject<ReturnType<typeof detail>>();
+    service.update.and.returnValue(response.asObservable() as never);
+
+    const saving = page().save();
+    await afterDebounce();
+    page().onSubject('Escrito durante el guardado');
+    response.next(detail());
+    response.complete();
+    expect(await saving).toBeTrue();
+
+    expect(page().hasUnsavedChanges()).toBeTrue();
+    expect(service.update.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ subject: 'Hola' }));
   });
 
   it('«Enviarme una prueba» guarda primero si hay cambios y avisa a qué correo llegó', async () => {
