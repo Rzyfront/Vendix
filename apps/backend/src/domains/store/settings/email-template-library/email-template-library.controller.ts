@@ -22,6 +22,7 @@ import {
   UpdateEmailTemplateDto,
 } from './email-template-library.dto';
 import { TEMPLATES_PERMISSIONS } from '../../templates/templates-permissions.constant';
+import { TemplateSaveQueryDto, templateSaveOptions } from '../../templates/core/template-save-query.dto';
 
 /**
  * QUI-1131 · Marketing → Plantillas de correo. Reusable templates of the
@@ -74,9 +75,10 @@ export class EmailTemplateLibraryController {
   async update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateEmailTemplateDto,
+    @Query() query: TemplateSaveQueryDto = {},
   ) {
     return this.responseService.success(
-      await this.library.update(id, dto),
+      await this.library.update(id, dto, templateSaveOptions(query)),
       'Plantilla guardada',
     );
   }

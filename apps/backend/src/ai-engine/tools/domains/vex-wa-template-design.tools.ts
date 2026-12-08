@@ -7,6 +7,7 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import type { WaTemplateDesignService } from '../../../domains/store/customers/crm/templates/vex-design/wa-template-design.service';
 import type { PlanFeatureGateService } from '../../../domains/store/subscriptions/services/plan-feature-gate.service';
+import { TEMPLATES_PERMISSIONS } from '../../../domains/store/templates/templates-permissions.constant';
 
 export interface VexWaTemplateDesignToolDeps {
   design: Pick<WaTemplateDesignService, 'read' | 'apply' | 'discardLast'>;
@@ -18,7 +19,12 @@ export interface VexWaTemplateDesignToolDeps {
 }
 
 const DOMAIN = 'vex_wa_template_design';
-const PERMISSION = 'store:social_sales:manage';
+/**
+ * QUI-1199 (D83): the module's permission, like the print tools (D81). The
+ * registry requires every listed permission, and the D3 migration granted
+ * it to every role that held the old channel permission.
+ */
+const PERMISSION = TEMPLATES_PERMISSIONS.MANAGE;
 const CONVERSATION_ARG = {
   type: 'number',
   description:

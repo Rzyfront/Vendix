@@ -1,7 +1,5 @@
-import {
-  EMAIL_TEMPLATE_VARIABLE_GROUPS,
-  extractEmailTemplateVariables,
-} from '../../../email/services/email-template-variables';
+import { buildEmailVariableCatalog, catalogKeys } from '../templates/variables/message-variables.catalog';
+import { findInvalidEmailVariables } from '../templates/variables/template-variables.validator';
 import {
   VEX_EMAIL_DESIGN_MAX_BYTES,
   VexEmailDesignIssue,
@@ -44,12 +42,11 @@ const ALLOWED_HTML_TAGS: ReadonlySet<string> = new Set([
   'blockquote', 'font',
 ]);
 
-/** Variables válidas del catálogo (`customer.first_name`, `store.logo_url`…). */
-export const EMAIL_TOKEN_KEYS: readonly string[] = EMAIL_TEMPLATE_VARIABLE_GROUPS.flatMap(
-  (group) => group.variables.map((variable) => variable.key),
-);
-
-const TOKEN_KEY_SET = new Set(EMAIL_TOKEN_KEYS);
+/**
+ * Variables válidas: el catálogo único de correo (QUI-1199 S7), el mismo que
+ * valida «Guardar» (`customer.first_name`, `store.logo_url`…).
+ */
+export const EMAIL_TOKEN_KEYS: readonly string[] = [...catalogKeys(buildEmailVariableCatalog())];
 
 const MAX_SUBJECT = 200;
 
@@ -125,21 +122,20 @@ export function validateEmailMjml(
     add('CSS_FORBIDDEN', 'En mj-style no se permite @import, expression() ni url(javascript:).');
   }
 
-  const text = `${doc}\n${typeof subject === 'string' ? subject : ''}`;
-  const rawOpenings = (text.match(/\{\{/g) ?? []).length;
-  const keys = extractEmailTemplateVariables(text);
-  const unknown = keys.filter((key) => !TOKEN_KEY_SET.has(key));
-  const wellFormed = (
-    text.match(/\{\{\s*[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*\s*(?:\|[^{}]*)?\}\}/gi) ?? []
-  ).length;
-  if (unknown.length) {
+  // QUI-1199 (S7): la misma regla de variables que el guardado de la
+  // plantilla (`findInvalidEmailVariables`): lo que Vex propone siempre se
+  // puede guardar.
+  const variableIssues = findInvalidEmailVariables([
+    { field: 'mjml', text: doc },
+    { field: 'subject', text: typeof subject === 'string' ? subject : '' },
+  ]);
+  if (variableIssues.length) {
+    const invalid = [...new Set(variableIssues.map((item) => (item.key.startsWith('{{') ? item.key : `{{${item.key}}}`)))];
+    const reasons = [...new Set(variableIssues.map((item) => item.message))];
     add(
-      'TOKEN_UNKNOWN',
-      `Variables desconocidas: ${unknown.map((k) => `{{${k}}}`).join(', ')}. Usa solo: ${EMAIL_TOKEN_KEYS.map((k) => `{{${k}}}`).join(', ')}.`,
+      'TOKEN_INVALID',
+      `Variables no válidas: ${invalid.join(', ')}. ${reasons.join(' ')} Usa solo: ${EMAIL_TOKEN_KEYS.map((k) => `{{${k}}}`).join(', ')}.`,
     );
-  }
-  if (rawOpenings > wellFormed) {
-    add('TOKEN_MALFORMED', 'Hay variables mal escritas: usa el formato {{grupo.campo}}.');
   }
 
   if (subject !== undefined) {

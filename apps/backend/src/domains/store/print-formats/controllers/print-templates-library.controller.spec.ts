@@ -198,6 +198,25 @@ describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
       );
     });
 
+    it('una propuesta de Vex aplicada (?version_source=vex) queda como versión «vex» (D14)', async () => {
+      const { controller, versions } = await build(row());
+
+      await controller.updateTemplate(4, { name: 'Con Vex' }, { version_source: 'vex' });
+
+      expect(versions.record).toHaveBeenCalledWith(
+        expect.objectContaining({ ref: 'lib:4', source: 'vex', label: 'Propuesta de Vex' }),
+      );
+    });
+
+    it('sin version_source el guardado no declara origen (queda manual)', async () => {
+      const { controller, versions } = await build(row());
+
+      await controller.updateTemplate(4, { name: 'A mano' });
+
+      const [input] = versions.record.mock.calls[0];
+      expect(input.source).toBeUndefined();
+    });
+
     it('valida la definición nueva igual que al crear (variable inexistente → 422)', async () => {
       const { controller, printTemplates } = await build(row());
       const error = await failure(

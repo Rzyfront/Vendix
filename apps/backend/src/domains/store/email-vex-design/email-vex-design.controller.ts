@@ -24,6 +24,7 @@ import {
 } from '../subscriptions/services/plan-feature-gate.service';
 import { AIChatService } from '../ai-chat/ai-chat.service';
 import { FINISH_TURN_TOOL } from '../../../ai-engine/tools/domains/turn.tools';
+import { TEMPLATES_PERMISSIONS } from '../templates/templates-permissions.constant';
 import { EmailDesignSessionDto, EmailDesignStreamIntentDto } from './email-vex-design.dto';
 import { EmailVexDesignService } from './email-vex-design.service';
 import {
@@ -61,7 +62,7 @@ export class EmailVexDesignController {
     warnIfPlanFeatureGateMissing(planFeatures, EmailVexDesignController.name);
   }
 
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   @UseGuards(AiAccessGuard)
   @RequireAIFeature('streaming_chat')
   @Post(':templateId/stream-intent')
@@ -141,7 +142,7 @@ export class EmailVexDesignController {
    * SSE: los frames de Vex más un frame `design_draft` `{ subject, mjml,
    * summary }` cada vez que Vex aplica o deshace un cambio validado.
    */
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   @UseGuards(AiAccessGuard)
   @RequireAIFeature('streaming_chat')
   @Sse(':templateId/stream')
@@ -224,7 +225,7 @@ export class EmailVexDesignController {
   }
 
   /** «Descartar» la propuesta: revierte el último cambio de Vex en la sesión. */
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   @Post(':templateId/discard')
   async discardLast(
     @Param('templateId') rawTemplateId: string,
@@ -239,7 +240,7 @@ export class EmailVexDesignController {
   }
 
   /** «Nueva conversación»: borra el borrador efímero del hilo. */
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', TEMPLATES_PERMISSIONS.MANAGE)
   @Post(':templateId/reset')
   async resetConversation(
     @Param('templateId') rawTemplateId: string,

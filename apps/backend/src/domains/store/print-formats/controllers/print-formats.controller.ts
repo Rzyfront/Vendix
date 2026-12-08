@@ -40,6 +40,7 @@ import {
 import { PrintFiscalGateService } from '../services/print-fiscal-gate.service';
 import { ParsePrintFormatTypePipe } from '../lib/parse-print-format-type.pipe';
 import { TEMPLATES_PERMISSIONS } from '../../templates/templates-permissions.constant';
+import { TemplateSaveQueryDto, templateSaveOptions } from '../../templates/core/template-save-query.dto';
 
 @ApiTags('Store Print Formats Hub')
 @Controller('store/print-formats')
@@ -104,6 +105,7 @@ export class PrintFormatsController {
   async updateFormat(
     @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,
     @Body() dto: UpdatePrintFormatConfigDto,
+    @Query() query: TemplateSaveQueryDto = {},
   ) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
@@ -118,6 +120,7 @@ export class PrintFormatsController {
       orgId,
       formatType,
       dto,
+      templateSaveOptions(query),
     );
     return this.responseService.success(updated, 'Formato de impresión actualizado correctamente.');
   }

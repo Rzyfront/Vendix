@@ -29,6 +29,7 @@ import {
 import { AIChatService } from '../../../../ai-chat/ai-chat.service';
 import { FINISH_TURN_TOOL } from '../../../../../../ai-engine/tools/domains/turn.tools';
 import { DesignChatStreamIntentDto } from '../../../../apps/vex-design/vex-design.dto';
+import { TEMPLATES_PERMISSIONS } from '../../../../templates/templates-permissions.constant';
 import { WaTemplateDesignService } from './wa-template-design.service';
 import {
   WA_TEMPLATE_DESIGN_CONVERSATION_SURFACE,
@@ -75,7 +76,7 @@ export class WaTemplateDesignController {
    * Handshake previo al SSE: valida plan y plantilla, crea o reutiliza el hilo
    * de Vex, sincroniza el borrador del editor y emite el `stream_id`.
    */
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   @UseGuards(AiAccessGuard)
   @RequireAIFeature('streaming_chat')
   @Post(':kind/stream-intent')
@@ -172,7 +173,7 @@ export class WaTemplateDesignController {
    * SSE: los frames de Vex más un frame `design_draft` cada vez que Vex aplica
    * o deshace un cambio validado; el panel lo muestra como propuesta.
    */
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   @UseGuards(AiAccessGuard)
   @RequireAIFeature('streaming_chat')
   @Sse(':kind/stream')
@@ -262,7 +263,7 @@ export class WaTemplateDesignController {
   }
 
   /** Descarta el último cambio de la pila del borrador (undo de un paso). */
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   @Post(':kind/conversations/:conversationId/discard')
   async discardLast(
     @Param('kind') rawRef: string,
@@ -281,7 +282,7 @@ export class WaTemplateDesignController {
   }
 
   /** Revierte el borrador al documento previo al inicio de la conversación. */
-  @Permissions('store:social_sales:manage')
+  @Permissions('store:social_sales:manage', TEMPLATES_PERMISSIONS.MANAGE)
   @Post(':kind/conversations/:conversationId/reset')
   async resetConversation(
     @Param('kind') rawRef: string,

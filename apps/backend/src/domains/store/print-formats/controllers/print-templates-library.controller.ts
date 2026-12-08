@@ -26,6 +26,7 @@ import {
 } from '../dto/print-template.dto';
 import { ParsePrintFormatTypePipe } from '../lib/parse-print-format-type.pipe';
 import { TEMPLATES_PERMISSIONS } from '../../templates/templates-permissions.constant';
+import { TemplateSaveQueryDto, templateSaveOptions } from '../../templates/core/template-save-query.dto';
 import { requireTemplatesStoreScope } from '../../templates/core/store-scope';
 
 @ApiTags('Store Print Templates Library')
@@ -156,9 +157,16 @@ export class PrintTemplatesLibraryController {
   async updateTemplate(
     @Param('id', ParseIntPipe) templateId: number,
     @Body() dto: UpdatePrintTemplateDto,
+    @Query() query: TemplateSaveQueryDto = {},
   ) {
     const { storeId, organizationId } = requireTemplatesStoreScope();
-    const updated = await this.printFormatsService.updateLibraryTemplate(storeId, organizationId, templateId, dto);
+    const updated = await this.printFormatsService.updateLibraryTemplate(
+      storeId,
+      organizationId,
+      templateId,
+      dto,
+      templateSaveOptions(query),
+    );
     return this.responseService.success(updated, 'Plantilla guardada.');
   }
 

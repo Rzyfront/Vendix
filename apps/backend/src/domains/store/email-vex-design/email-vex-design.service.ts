@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
-import { EMAIL_TEMPLATE_VARIABLE_GROUPS } from '../../../email/services/email-template-variables';
+import { buildEmailVariableCatalog } from '../templates/variables/message-variables.catalog';
 import { validateEmailMjml } from './email-mjml-validator';
 import {
   EmailDraft,
@@ -190,7 +190,9 @@ export class EmailVexDesignService {
   async buildPromptContext(storeId: number, conversationId: number): Promise<string | null> {
     const session = await this.loadSession(storeId, conversationId);
     if (!session) return null;
-    const tokens = EMAIL_TEMPLATE_VARIABLE_GROUPS.map(
+    // QUI-1199 (S7): the single email catalog, the same one the editor's
+    // Variables panel shows and the save validates.
+    const tokens = buildEmailVariableCatalog().groups.map(
       (group) =>
         `- ${group.label}: ${group.variables.map((v) => `{{${v.key}}} (${v.label})`).join(', ')}`,
     );

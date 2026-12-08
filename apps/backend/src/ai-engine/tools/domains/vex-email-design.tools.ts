@@ -8,6 +8,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import type { EmailVexDesignService } from '../../../domains/store/email-vex-design/email-vex-design.service';
 import type { PlanFeatureGateService } from '../../../domains/store/subscriptions/services/plan-feature-gate.service';
 import { EMAIL_TOKEN_KEYS } from '../../../domains/store/email-vex-design/email-mjml-validator';
+import { TEMPLATES_PERMISSIONS } from '../../../domains/store/templates/templates-permissions.constant';
 
 export interface VexEmailDesignToolDeps {
   design: Pick<EmailVexDesignService, 'read' | 'apply' | 'discardLast'>;
@@ -16,7 +17,12 @@ export interface VexEmailDesignToolDeps {
 }
 
 const DOMAIN = 'vex_email_design';
-const PERMISSION = 'store:email_templates:write';
+/**
+ * QUI-1199 (D83): the module's permission, like the print tools (D81). The
+ * registry requires every listed permission, and the D3 migration granted
+ * it to every role that held the old channel permission.
+ */
+const PERMISSION = TEMPLATES_PERMISSIONS.MANAGE;
 const CONVERSATION_ARG = {
   type: 'number',
   description: 'Conversación del diseñador. El servidor la fija automáticamente al turno actual.',
