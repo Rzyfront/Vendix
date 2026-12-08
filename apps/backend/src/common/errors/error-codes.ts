@@ -7577,6 +7577,9 @@ export const ErrorCodes = {
   PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso está fuera de la ventana del pago o llegó a una cuenta no configurada: confirma que verificaste el pago en tu banco para usarlo.' },
   PAYVAL_NOTICE_RAW_UNAVAILABLE: { code: 'PAYVAL_NOTICE_RAW_UNAVAILABLE', httpStatus: 410, devMessage: 'El correo original de este aviso ya no está disponible (venció o el aviso fue descartado).' },
   PAYVAL_NOTICE_RAW_STORAGE_ERROR: { code: 'PAYVAL_NOTICE_RAW_STORAGE_ERROR', httpStatus: 503, devMessage: 'No pudimos leer el correo original en este momento. Intenta de nuevo.' },
+  PAYVAL_REVERT_UNSUPPORTED: { code: 'PAYVAL_REVERT_UNSUPPORTED', httpStatus: 409, devMessage: 'Los anticipos no se pueden revertir desde Pagos. Usa Solicitudes de pago.' },
+  PAYVAL_REVERT_NOT_VALIDATED: { code: 'PAYVAL_REVERT_NOT_VALIDATED', httpStatus: 409, devMessage: 'Este pago no está validado desde Pagos, no hay validación que revertir.' },
+  PAYVAL_REVERT_MULTI_LEG: { code: 'PAYVAL_REVERT_MULTI_LEG', httpStatus: 409, devMessage: 'La orden tiene otros pagos. Anula este pago desde la orden.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

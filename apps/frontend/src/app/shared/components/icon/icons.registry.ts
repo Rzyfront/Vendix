@@ -369,12 +369,20 @@ import {
   BedDouble,
   BellOff,
   Rocket,
+  // QUI-1197 · módulo Pagos (zoom del comprobante, revertir validación).
+  ZoomIn,
+  ZoomOut,
+  Undo2,
 } from 'lucide-angular';
 
 /**
  * Registry mapping current icon names to Lucide icons
  */
 export const ICON_REGISTRY: Record<string, LucideIconData> = {
+  // QUI-1197 · módulo Pagos.
+  'zoom-in': ZoomIn,
+  'zoom-out': ZoomOut,
+  'undo-2': Undo2,
   // Gym Suite (Ola 1) icons
   dumbbell: Dumbbell,
   'door-open': DoorOpen,

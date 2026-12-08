@@ -252,6 +252,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         orders_sales: true,
         orders_purchase_orders: true,
         orders_quotations: true,
+        payments: true,
         orders_layaway: true,
         orders_reservations: true,
         orders_service_stations: true,

@@ -407,12 +407,44 @@ export class PaymentCenterQueryService {
         Prisma.sql`${union} SELECT u.* FROM u WHERE ${where} ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`,
       ),
     ]);
+    const items = (rows as any[]).map((r) => ({ ...this.mapRow(r), match: null as NoticeCandidate | null }));
+    // Ticket 4: pending rows carry the assistant confidence, same as the queue.
+    if (query.include_match !== false) {
+      await this.attachMatches(rows as any[], items, (item) => item.validation_state === 'pending');
+    }
     return {
-      data: (rows as any[]).map((r) => this.mapRow(r)),
+      data: items,
       total: Number(countRows?.[0]?.total ?? 0),
       page,
       limit,
     };
+  }
+
+  /**
+   * Fills `match` with the best assistant candidate of the selected rows.
+   * With the assistant off nothing is queried (S10).
+   */
+  private async attachMatches<T extends { ref: string; match: NoticeCandidate | null }>(
+    rows: any[],
+    items: T[],
+    include: (item: T) => boolean = () => true,
+  ): Promise<void> {
+    const picked = items.map((item, i) => ({ item, row: rows[i] })).filter(({ item }) => include(item));
+    if (!picked.length) return;
+    const settings = await this.matching.getSettings();
+    if (!settings.enabled) return;
+    const matchable: MatchablePayment[] = picked.map(({ item, row: r }) => ({
+      ref: item.ref,
+      source_type: r.source_type as PaymentSourceType,
+      source_id: Number(r.source_id),
+      amount: toNum(r.amount),
+      registered_at: r.registered_at instanceof Date ? r.registered_at : new Date(r.registered_at),
+      channel: r.channel ?? null,
+      customer_name: r.customer_name ?? null,
+      bank_account_id: r.bank_account_id != null ? Number(r.bank_account_id) : null,
+    }));
+    const matches = await this.matching.summarize(matchable);
+    for (const { item } of picked) item.match = matches.get(item.ref) ?? null;
   }
 
   // ==================== SUMMARY ====================
@@ -493,21 +525,7 @@ export class PaymentCenterQueryService {
     }));
 
     // S10: con el asistente apagado no se consulta ni cambia nada.
-    const settings = await this.matching.getSettings();
-    if (settings.enabled && items.length) {
-      const matchable: MatchablePayment[] = (rows as any[]).map((r, i) => ({
-        ref: items[i].ref,
-        source_type: r.source_type as PaymentSourceType,
-        source_id: Number(r.source_id),
-        amount: toNum(r.amount),
-        registered_at: r.registered_at instanceof Date ? r.registered_at : new Date(r.registered_at),
-        channel: r.channel ?? null,
-        customer_name: r.customer_name ?? null,
-        bank_account_id: r.bank_account_id != null ? Number(r.bank_account_id) : null,
-      }));
-      const matches = await this.matching.summarize(matchable);
-      for (const item of items) item.match = matches.get(item.ref) ?? null;
-    }
+    await this.attachMatches(rows as any[], items);
 
     return { data: items, total: Number(countRows?.[0]?.total ?? 0), page, limit };
   }
