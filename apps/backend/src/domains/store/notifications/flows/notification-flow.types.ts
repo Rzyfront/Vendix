@@ -1,0 +1,187 @@
+import type {
+  notification_type_enum,
+  template_assignment_scope_enum,
+} from '@prisma/client';
+import type { WaTemplateTokenGroup } from '../../customers/crm/templates/whatsapp-templates';
+import type { NotificationGroupKey } from '../notification-catalog';
+
+/**
+ * QUI-1196 · Notification flows configured per store (odd/tasks/notificaciones-por-flujo.md §S4).
+ *
+ * A flow is one notice Vendix emits today, either to the store staff
+ * (`admin`) or to a customer (`customer`). The catalog is the single source:
+ * the API serves it to the frontend and the gate (`NotificationFlowPolicyService`)
+ * resolves every emission against it.
+ */
+export type NotificationFlowAudience = 'admin' | 'customer';
+
+/** Group a flow is shown in, in the order of `NOTIFICATION_FLOW_MODULES`. */
+export type NotificationFlowModule =
+  | 'sales'
+  | 'payments'
+  | 'restaurant'
+  | 'customer_queue'
+  | 'inventory'
+  | 'purchasing'
+  | 'receivables'
+  | 'layaway'
+  | 'bookings'
+  | 'memberships'
+  | 'customers_crm'
+  | 'workflows'
+  | 'dispatch_routes'
+  | 'fiscal'
+  | 'cash'
+  | 'accounting'
+  | 'payroll'
+  | 'lodging'
+  | 'vendix_account'
+  | 'integrations'
+  | 'customer_account'
+  | 'customer_orders';
+
+export interface NotificationFlowModuleDefinition {
+  key: NotificationFlowModule;
+  label: string;
+  /**
+   * `panel_ui` keys (`common/access/module-industries.ts`) that make the group
+   * visible: any of them active is enough. Empty = always visible. Visibility
+   * only filters the screen; the gate never blocks an emission by module (D10).
+   */
+  module_keys: readonly string[];
+}
+
+/**
+ * Which emissions a flow governs: the notification type and, when several
+ * flows share a type, the variant the emitter writes in `data.flow_variant`.
+ * A flow without `variant` is the base flow of its type and also receives the
+ * emissions whose variant has no flow of its own.
+ */
+export interface NotificationFlowMatch {
+  type: notification_type_enum;
+  variant?: string;
+}
+
+export interface NotificationFlowChannels {
+  in_app: boolean;
+  email: boolean;
+  whatsapp: boolean;
+}
+
+/**
+ * - `broadcast`: today goes to the whole store; recipients are editable.
+ * - `targeted`: today goes to specific people (owner of a task, assigned
+ *   waiter, the customer); recipients are informative.
+ * - `email_only`: no bell notice, only an email.
+ */
+export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only';
+
+/** Who receives the flow when the store did not choose recipients. */
+export type NotificationFlowRecipients = 'all_staff' | 'flow_owner' | 'customer';
+
+export interface NotificationFlowLock {
+  /** `critical`: Vendix account notices. `mandatory`: legal or access emails. */
+  kind: 'critical' | 'mandatory';
+  /** Shown next to the padlock. */
+  reason: string;
+}
+
+export interface NotificationFlowParam {
+  key: string;
+  label: string;
+  type: 'int' | 'hour';
+  min: number;
+  max: number;
+  default: number;
+  /** Unit shown next to the value (`días`, `minutos`, `horas`). */
+  unit?: string;
+  /**
+   * Store setting that already is the source of this value
+   * (`<section>.<field>` of `store_settings.settings`). The flow reads and
+   * writes that setting instead of keeping a copy (D3).
+   */
+  binding: string;
+}
+
+/**
+ * Store setting that already decides, by itself and only for this notice,
+ * whether it is emitted. The flow reads and writes it instead of keeping its
+ * own `enabled` (D3). `missing_value` is what the emitter assumes when the
+ * setting is absent.
+ */
+export interface NotificationFlowEnabledBinding {
+  path: string;
+  missing_value: boolean;
+}
+
+/** Where the flow template lives today (`template_assignments`). */
+export interface NotificationFlowTemplateBinding {
+  scope: template_assignment_scope_enum;
+  scope_ref: string;
+}
+
+/**
+ * Per-person preference the flow keeps from the previous catalog
+ * (`notification-catalog.ts`): group shown in "Mis notificaciones" and which
+ * channels the person controls.
+ */
+export interface NotificationFlowUserPreference {
+  group: NotificationGroupKey;
+  kind: 'broadcast' | 'personal' | 'email_only';
+}
+
+/** Effective value of a flow when the store has no override row (S5.3). */
+export interface NotificationFlowDefaults {
+  enabled: boolean;
+  in_app: boolean;
+  email: boolean;
+  whatsapp: boolean;
+}
+
+export interface NotificationFlowDefinition {
+  /** Stable id of the flow and of its `store_notification_flows` row. */
+  key: string;
+  audience: NotificationFlowAudience;
+  module: NotificationFlowModule;
+  name: string;
+  /** When it fires, in business words. */
+  description: string;
+  /** Extra search words (synonyms, partial words). */
+  keywords: readonly string[];
+  /** Emissions governed by the flow. Empty for flows without a bell notice. */
+  match: readonly NotificationFlowMatch[];
+  channels: NotificationFlowChannels;
+  delivery: NotificationFlowDelivery;
+  default_recipients: NotificationFlowRecipients;
+  lock: NotificationFlowLock | null;
+  params: readonly NotificationFlowParam[];
+  enabled_binding?: NotificationFlowEnabledBinding;
+  template_binding?: NotificationFlowTemplateBinding;
+  /** Overrides the module visibility keys for this flow. */
+  module_keys?: readonly string[];
+  /** Token groups a template of this flow may use (`WA_TEMPLATE_TOKENS`). */
+  variable_groups: readonly NotificationFlowVariableGroup[];
+  defaults: NotificationFlowDefaults;
+  user_preference?: NotificationFlowUserPreference;
+}
+
+/** Customer tokens plus the `notification` group of staff notices. */
+export type NotificationFlowVariableGroup = WaTemplateTokenGroup | 'notification';
+
+export interface NotificationFlowVariable {
+  token: string;
+  label: string;
+  sample: string;
+}
+
+/** Enum value with no emitter today: not shown, kept with its reason (D2). */
+export interface NoEmitterNotificationType {
+  type: notification_type_enum;
+  reason: string;
+  /**
+   * Event a listener already turns into this notice although nobody emits it.
+   * The catalog spec fails as soon as someone emits the event, so the type
+   * moves to a visible flow.
+   */
+  listener_event?: string;
+}

@@ -1,0 +1,306 @@
+import { readdirSync, readFileSync, statSync } from 'fs';
+import { join, relative } from 'path';
+import { MODULE_INDUSTRIES } from '../../../../common/access/module-industries';
+import { WA_TEMPLATE_TOKENS } from '../../customers/crm/templates/whatsapp-templates';
+import { getDefaultStoreSettings } from '../../settings/defaults/default-store-settings';
+import {
+  AUTOMATIC_EMAIL_KEYS,
+  ORDER_TEMPLATE_EVENTS,
+} from '../../template-flows/template-flows.types';
+import {
+  NOTIFICATION_FLOWS,
+  NOTIFICATION_FLOW_MODULES,
+  NO_EMITTER_NOTIFICATION_TYPES,
+  findNotificationFlowByEmission,
+  getNotificationFlow,
+  getNotificationFlowVariables,
+} from './notification-flow-catalog';
+
+const BACKEND_ROOT = join(__dirname, '../../../../..');
+const SRC_ROOT = join(BACKEND_ROOT, 'src');
+
+/** Values of `notification_type_enum` read from the worktree schema. */
+function schemaNotificationTypes(): string[] {
+  const schema = readFileSync(join(BACKEND_ROOT, 'prisma/schema.prisma'), 'utf8');
+  const block = /enum notification_type_enum \{([\s\S]*?)\n\}/.exec(schema)?.[1] ?? '';
+  return block
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('//'));
+}
+
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return sourceFiles(path);
+    return path.endsWith('.ts') && !path.endsWith('.spec.ts') ? [path] : [];
+  });
+}
+
+const adminFlows = NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin');
+const customerFlows = NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer');
+
+describe('notification flow catalog', () => {
+  describe('S1.2: every notice Vendix emits is a flow', () => {
+    const enumTypes = schemaNotificationTypes();
+    const matched = new Set(NOTIFICATION_FLOWS.flatMap((f) => f.match.map((m) => m.type)));
+    const noEmitter = new Set(NO_EMITTER_NOTIFICATION_TYPES.map((t) => t.type));
+
+    it('reads the enum from the schema', () => {
+      expect(enumTypes).toContain('new_order');
+      expect(enumTypes).toContain('notification_flow_attention');
+      expect(enumTypes.length).toBe(98);
+    });
+
+    it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
+      const uncovered = enumTypes.filter((t) => !matched.has(t as never) && !noEmitter.has(t as never));
+      expect(uncovered).toEqual([]);
+    });
+
+    it('a type is either shown as a flow or listed without emitter, never both', () => {
+      expect([...noEmitter].filter((t) => matched.has(t))).toEqual([]);
+    });
+
+    it('every type a flow or the no-emitter list names exists in the enum', () => {
+      const known = new Set(enumTypes);
+      expect([...matched, ...noEmitter].filter((t) => !known.has(t))).toEqual([]);
+    });
+
+    it('the no-emitter types still have no emitter in src (otherwise they must become flows)', () => {
+      const files = sourceFiles(SRC_ROOT)
+        .filter((path) => !path.includes(`${join('notifications', 'flows')}`))
+        .map((path) => ({ path, text: readFileSync(path, 'utf8') }));
+      const emitters = files.filter(({ text }) =>
+        /createAndBroadcast|sendToUser|notifications\.create|notify\(/.test(text),
+      );
+      expect(emitters.some(({ path }) => path.endsWith('notifications-events.listener.ts'))).toBe(true);
+      const offenders: string[] = [];
+      for (const entry of NO_EMITTER_NOTIFICATION_TYPES) {
+        if (entry.listener_event) {
+          const emit = new RegExp(`\\.emit(Async)?\\(\\s*['"]${entry.listener_event.replace('.', '\\.')}['"]`);
+          for (const { path, text } of files) {
+            if (emit.test(text)) offenders.push(`${entry.listener_event} @ ${relative(SRC_ROOT, path)}`);
+          }
+          continue;
+        }
+        const literal = new RegExp(`['"]${entry.type}['"]`);
+        for (const { path, text } of emitters) {
+          if (literal.test(text)) offenders.push(`${entry.type} @ ${relative(SRC_ROOT, path)}`);
+        }
+      }
+      expect(offenders).toEqual([]);
+    });
+
+    it('every automatic customer email and every order event has its customer flow', () => {
+      const bindings = new Set(
+        customerFlows
+          .filter((f) => f.template_binding)
+          .map((f) => `${f.template_binding!.scope}:${f.template_binding!.scope_ref}`),
+      );
+      const expected = [
+        ...AUTOMATIC_EMAIL_KEYS.map((k) => `automatic_email:${k}`),
+        ...ORDER_TEMPLATE_EVENTS.map((k) => `order_event:${k}`),
+      ];
+      expect(expected.filter((b) => !bindings.has(b))).toEqual([]);
+    });
+
+    it('keeps the inventory size of the plan: 87 staff flows and 30 customer flows', () => {
+      expect(adminFlows).toHaveLength(87);
+      expect(customerFlows).toHaveLength(30);
+    });
+  });
+
+  describe('structure', () => {
+    it('flow keys are unique across both audiences (one override row per key)', () => {
+      const keys = NOTIFICATION_FLOWS.map((f) => f.key);
+      expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([]);
+    });
+
+    it('a type/variant pair belongs to one flow only', () => {
+      const ids = NOTIFICATION_FLOWS.flatMap((f) =>
+        f.match.map((m) => (m.variant ? `${m.type}/${m.variant}` : m.type)),
+      );
+      expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+    });
+
+    it('every variant has a base flow for its type, so an unlabelled emission keeps a flow', () => {
+      const bases = new Set(
+        NOTIFICATION_FLOWS.flatMap((f) => f.match.filter((m) => !m.variant).map((m) => m.type)),
+      );
+      const orphan = NOTIFICATION_FLOWS.flatMap((f) =>
+        f.match.filter((m) => m.variant && !bases.has(m.type)).map((m) => `${m.type}/${m.variant}`),
+      );
+      expect(orphan).toEqual([]);
+    });
+
+    it('every flow names its module, a description and search keywords', () => {
+      const modules = new Set(NOTIFICATION_FLOW_MODULES.map((m) => m.key));
+      for (const flow of NOTIFICATION_FLOWS) {
+        expect({ key: flow.key, module: modules.has(flow.module) }).toEqual({ key: flow.key, module: true });
+        expect(flow.name.length).toBeGreaterThan(0);
+        expect(flow.description.length).toBeGreaterThan(0);
+        expect(flow.keywords.length).toBeGreaterThan(0);
+      }
+    });
+
+    it('S1.14: visibility uses panel keys that exist in the module/industry map', () => {
+      const keys = [
+        ...NOTIFICATION_FLOW_MODULES.flatMap((m) => m.module_keys),
+        ...NOTIFICATION_FLOWS.flatMap((f) => f.module_keys ?? []),
+      ];
+      expect(keys.filter((k) => !(k in MODULE_INDUSTRIES))).toEqual([]);
+    });
+
+    it('template variables exist in the shared token catalog', () => {
+      const groups = new Set<string>(['notification', ...WA_TEMPLATE_TOKENS.map((t) => t.group)]);
+      for (const flow of NOTIFICATION_FLOWS) {
+        expect(flow.variable_groups.filter((g) => !groups.has(g))).toEqual([]);
+      }
+    });
+
+    it('staff flows never offer WhatsApp; customer flows never offer the bell to the staff', () => {
+      expect(adminFlows.filter((f) => f.channels.whatsapp).map((f) => f.key)).toEqual([]);
+      expect(customerFlows.every((f) => f.delivery === 'targeted' && f.default_recipients === 'customer')).toBe(true);
+    });
+
+    it('only broadcast staff flows let the store choose recipients', () => {
+      for (const flow of adminFlows) {
+        expect({ key: flow.key, all: flow.default_recipients === 'all_staff' }).toEqual({
+          key: flow.key,
+          all: flow.delivery === 'broadcast',
+        });
+      }
+    });
+  });
+
+  describe('S1.15: without an override the defaults reproduce today', () => {
+    /** Staff flows that already send email today (D7). */
+    const EMAIL_TODAY = [
+      'crm_task_assigned',
+      'crm_task_reassigned',
+      'crm_task_due_soon',
+      'crm_task_due',
+      'crm_task_closed',
+      'crm_task_digest',
+      'reminder_due',
+      'workflow_step_notice',
+      'dispatch_route_overdue',
+      'fiscal_scope_changed',
+      'cash_blind_close_email',
+    ];
+
+    it('every staff flow is on, in the bell (unless email only) and without WhatsApp', () => {
+      for (const flow of adminFlows) {
+        expect({ key: flow.key, ...flow.defaults }).toEqual({
+          key: flow.key,
+          enabled: true,
+          in_app: flow.delivery !== 'email_only',
+          email: EMAIL_TODAY.includes(flow.key),
+          whatsapp: false,
+        });
+      }
+    });
+
+    it('email-only flows are exactly the daily digest and the blind cash close', () => {
+      expect(adminFlows.filter((f) => f.delivery === 'email_only').map((f) => f.key).sort()).toEqual(
+        ['cash_blind_close_email', 'crm_task_digest'],
+      );
+    });
+
+    it('every customer flow is on and its channels are the ones it uses today', () => {
+      for (const flow of customerFlows) {
+        expect({ key: flow.key, ...flow.defaults }).toEqual({
+          key: flow.key,
+          enabled: true,
+          in_app: flow.channels.in_app,
+          email: flow.channels.email,
+          whatsapp: false,
+        });
+      }
+    });
+
+    it('a bound parameter defaults to the value the store settings already use', () => {
+      const settings = getDefaultStoreSettings() as unknown as Record<string, Record<string, unknown>>;
+      for (const param of NOTIFICATION_FLOWS.flatMap((f) => f.params)) {
+        const [section, field] = param.binding.split('.');
+        const current = settings[section]?.[field];
+        if (current !== undefined) expect({ key: param.key, value: param.default }).toEqual({ key: param.key, value: current });
+        expect(param.default).toBeGreaterThanOrEqual(param.min);
+        expect(param.default).toBeLessThanOrEqual(param.max);
+      }
+    });
+
+    it('the low stock flow reads the setting that already decides it', () => {
+      expect(getNotificationFlow('low_stock')?.enabled_binding).toEqual({
+        path: 'notifications.low_stock_alerts',
+        missing_value: true,
+      });
+      expect(getDefaultStoreSettings().notifications?.low_stock_alerts).toBe(true);
+    });
+  });
+
+  describe('S1.13: padlocks', () => {
+    it('critical Vendix account notices are locked', () => {
+      expect(adminFlows.filter((f) => f.lock).map((f) => [f.key, f.lock!.kind])).toEqual([
+        ['subscription_payment_reminder_soft', 'critical'],
+        ['subscription_payment_reminder_hard', 'critical'],
+        ['auto_renew_disabled_no_credential', 'critical'],
+        ['auto_renew_charge_failed', 'critical'],
+        ['subscription_reactivated', 'critical'],
+      ]);
+    });
+
+    it('mandatory customer emails are locked and never go through WhatsApp', () => {
+      const locked = customerFlows.filter((f) => f.lock);
+      expect(locked.map((f) => f.key).sort()).toEqual(
+        [
+          'account_email_verification',
+          'account_password_reset',
+          'invoice_delivery',
+          'service_reminder',
+          'pqr_received',
+          'pqr_response',
+          'membership_access_credentials',
+          'service_session_link',
+        ].sort(),
+      );
+      expect(locked.every((f) => f.lock!.kind === 'mandatory' && f.lock!.reason.length > 0)).toBe(true);
+      expect(locked.filter((f) => f.channels.whatsapp && f.key !== 'service_reminder').map((f) => f.key)).toEqual([]);
+    });
+  });
+
+  describe('lookups', () => {
+    it('resolves an emission by exact variant, otherwise by its base flow', () => {
+      expect(findNotificationFlowByEmission('payment_received', 'late_payment')?.key).toBe('payment_late');
+      expect(findNotificationFlowByEmission('payment_received', 'customer')?.key).toBe('payment_received_in_app');
+      expect(findNotificationFlowByEmission('payment_received')?.key).toBe('payment_received');
+      expect(findNotificationFlowByEmission('workflow_task', 'notify_step')?.key).toBe('workflow_step_notice');
+      expect(findNotificationFlowByEmission('weekly_report', 'accounting_entry_failures')?.key).toBe(
+        'accounting_entry_failures',
+      );
+    });
+
+    it('an unknown or no-emitter type has no flow (the gate applies the new-flow default)', () => {
+      expect(findNotificationFlowByEmission('review_moderated')).toBeUndefined();
+      expect(findNotificationFlowByEmission('not_a_type', 'x')).toBeUndefined();
+    });
+
+    it('staff and customer flows sharing a notice keep distinct keys', () => {
+      expect(getNotificationFlow('scheduled_order_reminder')?.audience).toBe('admin');
+      expect(getNotificationFlow('customer_scheduled_order_reminder')?.template_binding).toEqual({
+        scope: 'automatic_email',
+        scope_ref: 'scheduled_order_reminder',
+      });
+    });
+
+    it('lists the template variables of a flow with preview samples', () => {
+      const staff = getNotificationFlowVariables(getNotificationFlow('new_order')!).map((v) => v.token);
+      expect(staff).toEqual(expect.arrayContaining(['notification.title', 'notification.url', 'store.name']));
+      expect(staff).not.toContain('order.number');
+
+      const order = getNotificationFlowVariables(getNotificationFlow('order_created')!);
+      expect(order.map((v) => v.token)).toEqual(expect.arrayContaining(['customer.first_name', 'order.number']));
+      expect(order.every((v) => v.sample.length > 0)).toBe(true);
+    });
+  });
+});

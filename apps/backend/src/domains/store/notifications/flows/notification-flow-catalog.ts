@@ -1,0 +1,1219 @@
+import type { notification_type_enum } from '@prisma/client';
+import { WA_TEMPLATE_TOKENS } from '../../customers/crm/templates/whatsapp-templates';
+import type {
+  NoEmitterNotificationType,
+  NotificationFlowChannels,
+  NotificationFlowDefinition,
+  NotificationFlowDelivery,
+  NotificationFlowEnabledBinding,
+  NotificationFlowLock,
+  NotificationFlowMatch,
+  NotificationFlowModule,
+  NotificationFlowModuleDefinition,
+  NotificationFlowParam,
+  NotificationFlowTemplateBinding,
+  NotificationFlowUserPreference,
+  NotificationFlowVariable,
+  NotificationFlowVariableGroup,
+} from './notification-flow.types';
+
+/**
+ * QUI-1196 · Single catalog of the notices Vendix emits today, one entry per
+ * flow (odd/tasks/notificaciones-por-flujo.md §S3-S4).
+ *
+ * Rules every entry keeps:
+ * - Without an override row the `defaults` reproduce exactly what the store
+ *   receives today (S1.15): staff notices on, in the bell, store default
+ *   sound, no email except the personal ones that already send it; customer
+ *   notices on (the ones that only go out with a template keep depending on
+ *   their `template_assignments` row).
+ * - A notice type with no flow and no entry in `NO_EMITTER_NOTIFICATION_TYPES`
+ *   fails `notification-flow-catalog.spec.ts`, so a new notice cannot ship
+ *   outside the catalog.
+ */
+
+/** Group order on screen. Admin groups first, then the customer-only ones. */
+export const NOTIFICATION_FLOW_MODULES: readonly NotificationFlowModuleDefinition[] = [
+  { key: 'sales', label: 'Ventas y órdenes', module_keys: ['orders', 'pos'] },
+  { key: 'payments', label: 'Pagos', module_keys: ['orders', 'pos'] },
+  { key: 'restaurant', label: 'Restaurante', module_keys: ['restaurant_ops'] },
+  { key: 'customer_queue', label: 'Cola de clientes', module_keys: ['pos'] },
+  { key: 'inventory', label: 'Inventario', module_keys: ['inventory'] },
+  {
+    key: 'purchasing',
+    label: 'Compras y proveedores',
+    module_keys: ['cartera_payables', 'orders_purchase_orders'],
+  },
+  { key: 'receivables', label: 'Créditos y cartera', module_keys: ['cartera_receivables'] },
+  { key: 'layaway', label: 'Separados', module_keys: ['orders_layaway'] },
+  { key: 'bookings', label: 'Reservas y citas', module_keys: ['orders_reservations'] },
+  { key: 'memberships', label: 'Membresías', module_keys: ['memberships'] },
+  { key: 'customers_crm', label: 'Clientes y CRM', module_keys: ['customers'] },
+  { key: 'workflows', label: 'Flujos y tareas', module_keys: ['customers_tasks', 'flows'] },
+  { key: 'dispatch_routes', label: 'Rutas de despacho', module_keys: ['orders_dispatch_routes'] },
+  { key: 'fiscal', label: 'Facturación y fiscal', module_keys: ['invoicing'] },
+  { key: 'cash', label: 'Caja', module_keys: ['pos'] },
+  { key: 'accounting', label: 'Contabilidad', module_keys: ['accounting'] },
+  { key: 'payroll', label: 'Nómina', module_keys: ['payroll'] },
+  { key: 'lodging', label: 'Hotelería', module_keys: ['hospitality'] },
+  { key: 'vendix_account', label: 'Cuenta Vendix y reportes', module_keys: [] },
+  { key: 'integrations', label: 'Integraciones', module_keys: [] },
+  { key: 'customer_account', label: 'Cuenta del cliente', module_keys: [] },
+  { key: 'customer_orders', label: 'Órdenes y pagos', module_keys: ['orders', 'pos'] },
+];
+
+const CRITICAL_ACCOUNT_LOCK: NotificationFlowLock = {
+  kind: 'critical',
+  reason: 'Aviso crítico de tu cuenta Vendix: no se puede apagar.',
+};
+
+function mandatory(reason: string): NotificationFlowLock {
+  return { kind: 'mandatory', reason };
+}
+
+/** Variables of a staff notice, available to the store email templates. */
+export const NOTIFICATION_VARIABLES: readonly NotificationFlowVariable[] = [
+  { token: 'notification.title', label: 'Título del aviso', sample: 'Nueva orden' },
+  {
+    token: 'notification.body',
+    label: 'Detalle del aviso',
+    sample: 'Nueva orden #ORD-001245 por $ 185.900',
+  },
+  {
+    token: 'notification.url',
+    label: 'Enlace al detalle',
+    sample: 'https://tiendademo.vendix.com/admin/orders/sales',
+  },
+  { token: 'notification.date', label: 'Fecha del aviso', sample: '6 de diciembre de 2026' },
+];
+
+interface AdminFlowOptions {
+  keywords?: readonly string[];
+  /** Default: the type named like the key. */
+  match?: readonly NotificationFlowMatch[];
+  /** Default: `broadcast`. */
+  delivery?: NotificationFlowDelivery;
+  /** Personal notices that already send email today keep it allowed (D7). */
+  email_default?: boolean;
+  lock?: NotificationFlowLock;
+  params?: readonly NotificationFlowParam[];
+  enabled_binding?: NotificationFlowEnabledBinding;
+  module_keys?: readonly string[];
+  user_preference?: NotificationFlowUserPreference;
+}
+
+function admin(
+  key: string,
+  module: NotificationFlowModule,
+  name: string,
+  description: string,
+  options: AdminFlowOptions = {},
+): NotificationFlowDefinition {
+  const delivery = options.delivery ?? 'broadcast';
+  const in_app = delivery !== 'email_only';
+  return {
+    key,
+    audience: 'admin',
+    module,
+    name,
+    description,
+    keywords: options.keywords ?? [],
+    match: options.match ?? [{ type: key as notification_type_enum }],
+    channels: { in_app, email: true, whatsapp: false },
+    delivery,
+    default_recipients: delivery === 'broadcast' ? 'all_staff' : 'flow_owner',
+    lock: options.lock ?? null,
+    params: options.params ?? [],
+    enabled_binding: options.enabled_binding,
+    module_keys: options.module_keys,
+    variable_groups: ['notification', 'store'],
+    defaults: {
+      enabled: true,
+      in_app,
+      email: options.email_default ?? false,
+      whatsapp: false,
+    },
+    user_preference: options.user_preference,
+  };
+}
+
+interface CustomerFlowOptions {
+  keywords?: readonly string[];
+  /** Bell notice to the customer, when the flow has one. */
+  match?: readonly NotificationFlowMatch[];
+  channels: Partial<NotificationFlowChannels>;
+  lock?: NotificationFlowLock;
+  template_binding?: NotificationFlowTemplateBinding;
+  enabled_binding?: NotificationFlowEnabledBinding;
+  params?: readonly NotificationFlowParam[];
+  module_keys?: readonly string[];
+  variable_groups: readonly NotificationFlowVariableGroup[];
+}
+
+function customer(
+  key: string,
+  module: NotificationFlowModule,
+  name: string,
+  description: string,
+  options: CustomerFlowOptions,
+): NotificationFlowDefinition {
+  const channels: NotificationFlowChannels = {
+    in_app: options.channels.in_app ?? false,
+    email: options.channels.email ?? false,
+    whatsapp: options.channels.whatsapp ?? false,
+  };
+  return {
+    key,
+    audience: 'customer',
+    module,
+    name,
+    description,
+    keywords: options.keywords ?? [],
+    match: options.match ?? [],
+    channels,
+    delivery: 'targeted',
+    default_recipients: 'customer',
+    lock: options.lock ?? null,
+    params: options.params ?? [],
+    enabled_binding: options.enabled_binding,
+    template_binding: options.template_binding,
+    module_keys: options.module_keys,
+    variable_groups: options.variable_groups,
+    defaults: {
+      enabled: true,
+      in_app: channels.in_app,
+      email: channels.email,
+      whatsapp: false,
+    },
+  };
+}
+
+function orderEvent(scope_ref: string): NotificationFlowTemplateBinding {
+  return { scope: 'order_event', scope_ref };
+}
+
+function automaticEmail(scope_ref: string): NotificationFlowTemplateBinding {
+  return { scope: 'automatic_email', scope_ref };
+}
+
+const CUSTOMER_STORE: readonly NotificationFlowVariableGroup[] = ['customer', 'store', 'extra'];
+const ORDER_VARS: readonly NotificationFlowVariableGroup[] = ['customer', 'order', 'store', 'extra'];
+const BOOKING_VARS: readonly NotificationFlowVariableGroup[] = ['customer', 'booking', 'store', 'extra'];
+const STAY_VARS: readonly NotificationFlowVariableGroup[] = ['customer', 'stay', 'store', 'extra'];
+
+const DAILY_DIGEST_HOUR_PARAM: NotificationFlowParam = {
+  key: 'daily_digest_hour',
+  label: 'Hora del resumen diario (la comparten las tareas y las rutas)',
+  type: 'hour',
+  min: 0,
+  max: 23,
+  default: 7,
+  binding: 'notifications.daily_digest_hour',
+};
+
+/** Staff notices (S3.1). */
+const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
+  // ── Ventas y órdenes ──────────────────────────────────────────────────────
+  admin('new_order', 'sales', 'Nuevas órdenes', 'Cuando entra un pedido nuevo, venga del POS o de la tienda.', {
+    keywords: ['venta', 'pedido', 'orden', 'pos', 'compra'],
+    user_preference: { group: 'sales', kind: 'broadcast' },
+  }),
+  admin(
+    'order_status_change',
+    'sales',
+    'Cambios de estado de orden',
+    'Cuando una orden avanza o retrocede: confirmada, despachada, entregada, anulada.',
+    {
+      keywords: ['estado', 'cancelada', 'cancelación', 'anulada', 'devolución', 'entregada', 'despachada'],
+      user_preference: { group: 'sales', kind: 'broadcast' },
+    },
+  ),
+  admin(
+    'order_awaiting_carrier',
+    'sales',
+    'Pedido esperando repartidor',
+    'Cuando un pedido a domicilio queda listo y espera que un repartidor lo tome. Llega a los repartidores; si la tienda no tiene, a todo el equipo.',
+    { keywords: ['domicilio', 'repartidor', 'envío', 'mensajero'], delivery: 'targeted' },
+  ),
+  admin(
+    'scheduled_order_reminder',
+    'sales',
+    'Pedido programado próximo',
+    'Antes de la entrega de un pedido programado, según los recordatorios de Pedidos programados.',
+    { keywords: ['programado', 'agendado', 'entrega', 'recordatorio'], module_keys: ['orders_scheduled'] },
+  ),
+
+  // ── Pagos ─────────────────────────────────────────────────────────────────
+  admin('payment_received', 'payments', 'Pagos recibidos', 'Cuando se registra un pago sobre una orden o una cuenta.', {
+    keywords: ['pago', 'cobro', 'abono', 'dinero'],
+    user_preference: { group: 'payments', kind: 'broadcast' },
+  }),
+  admin(
+    'payment_receipt_submitted',
+    'payments',
+    'Comprobante de pago por revisar',
+    'Cuando un cliente sube un comprobante de transferencia en un enlace de pago, y cuando un comprobante lleva tiempo sin revisarse.',
+    {
+      keywords: ['comprobante', 'transferencia', 'enlace de pago', 'cobro'],
+      match: [{ type: 'payment_received', variant: 'receipt_submitted' }],
+    },
+  ),
+  admin(
+    'payment_late',
+    'payments',
+    'Pago tardío o sobre una reserva cancelada',
+    'Cuando llega un pago o anticipo de una reserva, alquiler o pedido que ya estaba cancelado o vencido y hay que decidir qué hacer con el dinero.',
+    {
+      keywords: ['pago tardío', 'anticipo', 'reembolso', 'cancelado', 'vencido'],
+      match: [{ type: 'payment_received', variant: 'late_payment' }],
+    },
+  ),
+
+  // ── Restaurante ───────────────────────────────────────────────────────────
+  admin('kitchen_ticket_ready', 'restaurant', 'Pedido listo en cocina', 'Cuando cocina marca un pedido como listo para llevar a la mesa.', {
+    keywords: ['cocina', 'comanda', 'listo', 'mesa', 'kds'],
+    user_preference: { group: 'restaurant', kind: 'broadcast' },
+  }),
+  admin('table_call_waiter', 'restaurant', 'Mesa llama al mesero', 'Cuando un comensal pide atención desde el QR de la mesa.', {
+    keywords: ['mesa', 'mesero', 'qr', 'llamado'],
+  }),
+  admin(
+    'table_request_bill',
+    'restaurant',
+    'Mesa pide la cuenta',
+    'Cuando un comensal pide la cuenta desde el QR. Llega a los meseros asignados a la mesa; si no hay, a todo el equipo.',
+    { keywords: ['mesa', 'cuenta', 'qr', 'pagar'], delivery: 'targeted' },
+  ),
+  admin(
+    'table_request_split',
+    'restaurant',
+    'Mesa pide dividir la cuenta',
+    'Cuando un comensal pide dividir la cuenta desde el QR. Llega a los meseros asignados a la mesa; si no hay, a todo el equipo.',
+    { keywords: ['mesa', 'dividir', 'cuenta', 'qr'], delivery: 'targeted' },
+  ),
+  admin(
+    'qr_table_scan',
+    'restaurant',
+    'Mesa escaneada pendiente de aprobar',
+    'Cuando alguien escanea el QR de una mesa que requiere aprobación del personal para abrir.',
+    { keywords: ['mesa', 'qr', 'escaneo', 'aprobar'], delivery: 'targeted' },
+  ),
+  admin('table_payment_pending', 'restaurant', 'Pago de mesa en proceso', 'Cuando un comensal inicia el pago en línea de su mesa.', {
+    keywords: ['mesa', 'pago', 'wompi', 'en línea'],
+  }),
+  admin('table_payment_confirmed', 'restaurant', 'Pago de mesa confirmado', 'Cuando se confirma el pago de una mesa, en línea o registrado por el personal.', {
+    keywords: ['mesa', 'pago', 'confirmado', 'wompi'],
+  }),
+
+  // ── Cola de clientes ──────────────────────────────────────────────────────
+  admin('customer_queue_new', 'customer_queue', 'Nuevo cliente en cola', 'Cuando un cliente se registra en la cola de la tienda.', {
+    keywords: ['cola', 'turno', 'fila'],
+  }),
+  admin('customer_queue_selected', 'customer_queue', 'Cliente tomado de la cola', 'Cuando alguien del equipo toma un cliente de la cola para atenderlo.', {
+    keywords: ['cola', 'turno', 'atender'],
+  }),
+  admin('customer_queue_consumed', 'customer_queue', 'Cliente de la cola atendido', 'Cuando el cliente tomado de la cola termina en una venta.', {
+    keywords: ['cola', 'turno', 'venta'],
+  }),
+  admin('customer_queue_cancelled', 'customer_queue', 'Cliente sale de la cola', 'Cuando se cancela el turno de un cliente en la cola.', {
+    keywords: ['cola', 'turno', 'cancelado', 'cancelación'],
+  }),
+  admin('customer_queue_released', 'customer_queue', 'Cliente devuelto a la cola', 'Cuando un cliente tomado se libera y vuelve a quedar disponible en la cola.', {
+    keywords: ['cola', 'turno', 'liberado'],
+  }),
+
+  // ── Inventario ────────────────────────────────────────────────────────────
+  admin('low_stock', 'inventory', 'Stock bajo', 'Cuando un producto baja del mínimo que definiste en Inventario.', {
+    keywords: ['stock', 'existencias', 'agotado', 'mínimo', 'inventario'],
+    enabled_binding: { path: 'notifications.low_stock_alerts', missing_value: true },
+    user_preference: { group: 'inventory', kind: 'broadcast' },
+  }),
+
+  // ── Compras y proveedores ─────────────────────────────────────────────────
+  admin(
+    'ap_installment_due_soon',
+    'purchasing',
+    'Pago a proveedor por vencer',
+    'Cuando una cuota de Cuentas por Pagar entra en la ventana de anticipación que definiste en los ajustes de la tienda.',
+    {
+      keywords: ['proveedor', 'cuentas por pagar', 'cxp', 'cuota', 'vencimiento'],
+      params: [
+        {
+          key: 'ap_due_soon_days',
+          label: 'Días de anticipación (0 desactiva el aviso anticipado)',
+          type: 'int',
+          min: 0,
+          max: 30,
+          default: 1,
+          unit: 'días',
+          binding: 'notifications.ap_due_soon_days',
+        },
+      ],
+      user_preference: { group: 'accounts_payable', kind: 'broadcast' },
+    },
+  ),
+  admin(
+    'ap_installment_overdue',
+    'purchasing',
+    'Pago a proveedor vencido',
+    'Cuando una cuota de Cuentas por Pagar pasó su fecha de vencimiento sin pagarse.',
+    {
+      keywords: ['proveedor', 'cuentas por pagar', 'cxp', 'cuota', 'vencido'],
+      user_preference: { group: 'accounts_payable', kind: 'broadcast' },
+    },
+  ),
+
+  // ── Créditos y cartera ────────────────────────────────────────────────────
+  admin(
+    'credit_installment_reminder',
+    'receivables',
+    'Cuota de crédito por vencer',
+    'Cuando una cuota de una venta a crédito entra en un recordatorio de Configuración → Venta → Ventas a crédito.',
+    {
+      keywords: ['crédito', 'cuota', 'cartera', 'cobro', 'recordatorio'],
+      user_preference: { group: 'credit', kind: 'broadcast' },
+    },
+  ),
+  admin('installment_paid', 'receivables', 'Pago de cuota recibido', 'Cuando un cliente paga una cuota de una venta a crédito.', {
+    keywords: ['crédito', 'cuota', 'cartera', 'pago', 'abono'],
+  }),
+
+  // ── Separados ─────────────────────────────────────────────────────────────
+  admin('layaway_created', 'layaway', 'Nuevo separado', 'Cuando se crea un plan separado.', {
+    keywords: ['separado', 'separé', 'apartado'],
+    match: [{ type: 'layaway_completed', variant: 'created' }],
+  }),
+  admin('layaway_payment_received', 'layaway', 'Abono a separado', 'Cuando un cliente abona a un plan separado.', {
+    keywords: ['separado', 'separé', 'apartado', 'abono', 'pago'],
+    user_preference: { group: 'layaway', kind: 'broadcast' },
+  }),
+  admin(
+    'layaway_payment_reminder',
+    'layaway',
+    'Cuota de separado por vencer',
+    'Cuando se acerca la fecha de una cuota de un plan separado.',
+    {
+      keywords: ['separado', 'separé', 'apartado', 'cuota', 'recordatorio'],
+      user_preference: { group: 'layaway', kind: 'broadcast' },
+    },
+  ),
+  admin('layaway_overdue', 'layaway', 'Cuota de separado vencida', 'Cuando una cuota de un plan separado pasó su fecha sin pagarse.', {
+    keywords: ['separado', 'separé', 'apartado', 'cuota', 'vencida'],
+    user_preference: { group: 'layaway', kind: 'broadcast' },
+  }),
+  admin('layaway_completed', 'layaway', 'Separado completado', 'Cuando un plan separado queda pagado por completo.', {
+    keywords: ['separado', 'separé', 'apartado', 'pagado'],
+    user_preference: { group: 'layaway', kind: 'broadcast' },
+  }),
+  admin('layaway_cancelled', 'layaway', 'Separado cancelado', 'Cuando se cancela un plan separado.', {
+    keywords: ['separado', 'separé', 'apartado', 'cancelación'],
+    user_preference: { group: 'layaway', kind: 'broadcast' },
+  }),
+
+  // ── Reservas y citas ──────────────────────────────────────────────────────
+  admin('booking_created', 'bookings', 'Nueva reserva', 'Cuando se crea una reserva o cita, desde el panel, el POS o la tienda en línea.', {
+    keywords: ['reserva', 'cita', 'agenda', 'booking'],
+  }),
+  admin('booking_confirmed', 'bookings', 'Reserva confirmada', 'Cuando una reserva queda confirmada.', {
+    keywords: ['reserva', 'cita', 'confirmación'],
+  }),
+  admin('booking_cancelled', 'bookings', 'Reserva cancelada', 'Cuando se cancela una reserva.', {
+    keywords: ['reserva', 'cita', 'cancelación'],
+  }),
+  admin('booking_no_show', 'bookings', 'Cliente no asistió', 'Cuando una reserva se marca como no asistida.', {
+    keywords: ['reserva', 'cita', 'no show', 'inasistencia'],
+  }),
+  admin('booking_reminder', 'bookings', 'Recordatorio de reserva', 'Antes de una reserva, según los recordatorios de la tienda.', {
+    keywords: ['reserva', 'cita', 'recordatorio'],
+  }),
+  admin('booking_rescheduled', 'bookings', 'Reserva reprogramada', 'Cuando se cambia la fecha u hora de una reserva.', {
+    keywords: ['reserva', 'cita', 'reprogramación', 'reagenda'],
+  }),
+  admin(
+    'booking_reschedule_requested',
+    'bookings',
+    'Solicitud de reprogramación',
+    'Cuando un cliente pide cambiar la fecha de su reserva y la tienda debe aprobarlo.',
+    { keywords: ['reserva', 'cita', 'reagenda', 'solicitud'] },
+  ),
+  admin(
+    'booking_provider_turn',
+    'bookings',
+    'Turno del profesional',
+    'Cuando una reserva pasa a atención. Llega al profesional asignado; si no tiene usuario, a todo el equipo.',
+    { keywords: ['reserva', 'cita', 'profesional', 'turno', 'atención'], match: [{ type: 'booking_attending' }], delivery: 'targeted' },
+  ),
+  admin(
+    'booking_double_booking',
+    'bookings',
+    'Doble reserva detectada',
+    'Cuando al confirmar una reserva se detecta otra en el mismo horario y recurso.',
+    {
+      keywords: ['reserva', 'cita', 'doble', 'cruce', 'conflicto'],
+      match: [{ type: 'booking_attending', variant: 'double_booking' }],
+    },
+  ),
+  admin('booking_completed', 'bookings', 'Reserva completada', 'Cuando una reserva se marca como completada.', {
+    keywords: ['reserva', 'cita', 'terminada'],
+  }),
+  admin('booking_arrival', 'bookings', 'Cliente en sala de espera', 'Cuando se registra la llegada del cliente de una reserva.', {
+    keywords: ['reserva', 'cita', 'llegada', 'sala de espera', 'check-in'],
+  }),
+  admin(
+    'booking_confirmation_request',
+    'bookings',
+    'Solicitud de confirmación enviada',
+    'Cuando se le pide al cliente confirmar su reserva.',
+    { keywords: ['reserva', 'cita', 'confirmación'] },
+  ),
+  admin(
+    'booking_auto_cancelled',
+    'bookings',
+    'Reserva cancelada automáticamente',
+    'Cuando una reserva se cancela sola porque el cliente no la confirmó a tiempo.',
+    { keywords: ['reserva', 'cita', 'cancelación', 'automática'] },
+  ),
+  admin('appointment_upcoming', 'bookings', 'Cita por comenzar', 'Pocos minutos antes de que empiece una cita (30, 15 y 5 minutos).', {
+    keywords: ['cita', 'reserva', 'próxima', 'por comenzar'],
+  }),
+  admin('appointment_queued', 'bookings', 'Turno de cita en la cola', 'Cuando un cliente en sala de espera avanza en la cola de citas.', {
+    keywords: ['cita', 'cola', 'turno', 'sala de espera'],
+  }),
+  admin('service_reminder_due', 'bookings', 'Recordatorio de servicio pendiente', 'Cuando un cliente cumple la fecha para repetir un servicio y toca recordárselo.', {
+    keywords: ['servicio', 'recordatorio', 'mantenimiento', 'repetir'],
+  }),
+  admin(
+    'service_session_email_failed',
+    'bookings',
+    'Correo de sesión de servicio sin entregar',
+    'Cuando no se pudo entregar al cliente el correo con el acceso a su sesión de servicio.',
+    { keywords: ['sesión', 'servicio', 'correo', 'fallido'], module_keys: ['orders_service_stations', 'orders_reservations'] },
+  ),
+
+  // ── Membresías ────────────────────────────────────────────────────────────
+  admin('membership_expiring', 'memberships', 'Membresía por vencer', 'Cuando la membresía de un cliente está próxima a vencer.', {
+    keywords: ['membresía', 'plan', 'vencimiento', 'gimnasio'],
+  }),
+  admin('membership_expired', 'memberships', 'Membresía vencida', 'Cuando la membresía de un cliente venció.', {
+    keywords: ['membresía', 'plan', 'vencida', 'gimnasio'],
+  }),
+
+  // ── Clientes y CRM ────────────────────────────────────────────────────────
+  admin('new_customer', 'customers_crm', 'Nuevos clientes', 'Cuando se registra un cliente nuevo en la tienda.', {
+    keywords: ['cliente', 'registro', 'cuenta'],
+    user_preference: { group: 'customers', kind: 'broadcast' },
+  }),
+  admin('crm_contact_request', 'customers_crm', 'Solicitud de contacto', 'Cuando alguien deja sus datos en un formulario de contacto público de la tienda.', {
+    keywords: ['contacto', 'prospecto', 'lead', 'formulario'],
+  }),
+  admin('new_review', 'customers_crm', 'Nuevas reseñas', 'Cuando un cliente califica un producto o la tienda.', {
+    keywords: ['reseña', 'calificación', 'opinión', 'estrellas'],
+    user_preference: { group: 'customers', kind: 'broadcast' },
+  }),
+  admin('pqr_new', 'customers_crm', 'Nueva PQR', 'Cuando un cliente radica una petición, queja o reclamo. Llega a los administradores de la tienda.', {
+    keywords: ['pqr', 'queja', 'reclamo', 'petición', 'soporte'],
+    delivery: 'targeted',
+  }),
+  admin('pqr_update', 'customers_crm', 'PQR actualizada', 'Cuando se responde una PQR. Llega a las personas que la siguen.', {
+    keywords: ['pqr', 'queja', 'reclamo', 'respuesta'],
+    delivery: 'targeted',
+  }),
+  admin('data_collection_created', 'customers_crm', 'Formulario de preconsulta creado', 'Cuando se crea un formulario de preconsulta para un cliente.', {
+    keywords: ['formulario', 'preconsulta', 'datos'],
+    module_keys: ['customers_data_collection'],
+  }),
+  admin('data_collection_submitted', 'customers_crm', 'Formulario de preconsulta completado', 'Cuando un cliente termina de llenar su formulario de preconsulta.', {
+    keywords: ['formulario', 'preconsulta', 'respuesta'],
+    module_keys: ['customers_data_collection'],
+  }),
+  admin(
+    'data_collection_prediagnosis_ready',
+    'customers_crm',
+    'Prediagnóstico listo',
+    'Cuando la IA termina el prediagnóstico de un formulario de preconsulta.',
+    { keywords: ['formulario', 'preconsulta', 'ia', 'prediagnóstico'], module_keys: ['customers_data_collection'] },
+  ),
+  admin(
+    'invoice_data_request_submitted',
+    'customers_crm',
+    'Datos para factura recibidos',
+    'Cuando un cliente envía sus datos para que le facturen una compra.',
+    { keywords: ['factura', 'datos', 'solicitud', 'facturación'] },
+  ),
+
+  // ── Flujos y tareas ───────────────────────────────────────────────────────
+  admin('crm_task_assigned', 'workflows', 'Tarea asignada', 'Cuando alguien te asigna una tarea del CRM o te suma como apoyo.', {
+    keywords: ['tarea', 'crm', 'asignación', 'responsable'],
+    delivery: 'targeted',
+    email_default: true,
+    user_preference: { group: 'crm', kind: 'personal' },
+  }),
+  admin(
+    'crm_task_reassigned',
+    'workflows',
+    'Tarea reasignada o reprogramada',
+    'Cuando una tarea que era tuya pasa a otra persona, o cuando alguien más le cambia la fecha a una tarea tuya.',
+    {
+      keywords: ['tarea', 'crm', 'reasignación', 'reprogramación'],
+      delivery: 'targeted',
+      email_default: true,
+      user_preference: { group: 'crm', kind: 'personal' },
+    },
+  ),
+  admin(
+    'crm_task_due_soon',
+    'workflows',
+    'Tarea por vencer',
+    'Antes de que venza una tarea tuya o en la que eres apoyo, con la anticipación que define la tienda.',
+    {
+      keywords: ['tarea', 'crm', 'vencimiento', 'recordatorio'],
+      delivery: 'targeted',
+      email_default: true,
+      params: [
+        {
+          key: 'task_due_soon_minutes',
+          label: 'Minutos de anticipación',
+          type: 'int',
+          min: 5,
+          max: 1440,
+          default: 60,
+          unit: 'minutos',
+          binding: 'notifications.task_due_soon_minutes',
+        },
+      ],
+      user_preference: { group: 'crm', kind: 'personal' },
+    },
+  ),
+  admin(
+    'crm_task_due',
+    'workflows',
+    'Tarea vencida',
+    'Cuando una tarea tuya o en la que eres apoyo pasa su fecha sin completarse, y cuando una tarea que creaste para otra persona sigue vencida 24 horas después.',
+    {
+      keywords: ['tarea', 'crm', 'vencida', 'escalamiento'],
+      delivery: 'targeted',
+      email_default: true,
+      user_preference: { group: 'crm', kind: 'personal' },
+    },
+  ),
+  admin('crm_task_closed', 'workflows', 'Tarea completada o cancelada', 'Cuando otra persona completa o cancela una tarea que tú creaste.', {
+    keywords: ['tarea', 'crm', 'completada', 'cancelación'],
+    delivery: 'targeted',
+    email_default: true,
+    user_preference: { group: 'crm', kind: 'personal' },
+  }),
+  admin(
+    'crm_task_digest',
+    'workflows',
+    'Resumen diario de tareas',
+    'Cada mañana, a la hora que define la tienda, un correo con tus tareas que vencen ese día.',
+    {
+      keywords: ['tarea', 'crm', 'resumen', 'diario', 'correo'],
+      delivery: 'email_only',
+      email_default: true,
+      params: [DAILY_DIGEST_HOUR_PARAM],
+      user_preference: { group: 'crm', kind: 'email_only' },
+    },
+  ),
+  admin('reminder_due', 'workflows', 'Recordatorio personal', 'Cuando llega la hora de un recordatorio que creaste para ti.', {
+    keywords: ['recordatorio', 'personal', 'alarma'],
+    delivery: 'targeted',
+    email_default: true,
+    module_keys: [],
+  }),
+  admin(
+    'workflow_step_notice',
+    'workflows',
+    'Aviso de un paso de Flujos',
+    'Cuando un flujo automatizado te asigna un paso, te pide una aprobación o termina una exportación que solicitaste.',
+    {
+      keywords: ['flujo', 'automatización', 'aprobación', 'paso', 'exportación'],
+      match: [{ type: 'workflow_task' }],
+      delivery: 'targeted',
+      email_default: true,
+      module_keys: ['flows'],
+    },
+  ),
+  admin(
+    'workflow_usage_alert',
+    'workflows',
+    'Consumo de Flujos',
+    'Cuando la tienda se acerca al límite de ejecuciones o de IA de Flujos, o hay recomendaciones nuevas sobre sus flujos.',
+    {
+      keywords: ['flujo', 'límite', 'cuota', 'ia', 'consumo'],
+      match: [{ type: 'workflow_task', variant: 'usage_alert' }],
+      module_keys: ['flows'],
+    },
+  ),
+  admin('document_expiry', 'workflows', 'Documento por vencer', 'Cuando un documento del archivo de la tienda está próximo a vencer.', {
+    keywords: ['documento', 'vencimiento', 'archivo', 'expediente'],
+    match: [{ type: 'workflow_task', variant: 'document_expiry' }],
+    module_keys: ['documents'],
+  }),
+
+  // ── Rutas de despacho ─────────────────────────────────────────────────────
+  admin(
+    'dispatch_route_overdue',
+    'dispatch_routes',
+    'Ruta pendiente de cierre',
+    'Una vez al día, a la hora del resumen diario de la tienda, por cada ruta que sigue en Borrador, Despachada o En ruta después de su fecha planeada.',
+    {
+      keywords: ['ruta', 'despacho', 'planilla', 'cierre', 'pendiente'],
+      delivery: 'targeted',
+      email_default: true,
+      params: [DAILY_DIGEST_HOUR_PARAM],
+      user_preference: { group: 'dispatch', kind: 'personal' },
+    },
+  ),
+
+  // ── Facturación y fiscal ──────────────────────────────────────────────────
+  admin(
+    'certificate_expiry_fiscal',
+    'fiscal',
+    'Certificado digital por vencer',
+    'Cuando al certificado de firma de la DIAN le quedan 30 días o menos, o ya venció.',
+    { keywords: ['dian', 'certificado', 'firma', 'factura electrónica'], user_preference: { group: 'fiscal', kind: 'broadcast' } },
+  ),
+  admin(
+    'resolution_range_low_fiscal',
+    'fiscal',
+    'Numeración por agotarse',
+    'Cuando a una resolución de numeración le queda el 10 % o menos de su rango autorizado.',
+    { keywords: ['dian', 'resolución', 'numeración', 'consecutivo'], user_preference: { group: 'fiscal', kind: 'broadcast' } },
+  ),
+  admin(
+    'onboarding_stale_fiscal',
+    'fiscal',
+    'Activación de facturación sin avanzar',
+    'Cuando la activación de la facturación electrónica lleva varios días hábiles sin avanzar.',
+    { keywords: ['dian', 'habilitación', 'activación', 'factura electrónica'], user_preference: { group: 'fiscal', kind: 'broadcast' } },
+  ),
+  admin(
+    'fiscal_scope_changed',
+    'fiscal',
+    'Cambio de alcance fiscal',
+    'Cuando la organización cambia quién responde ante la DIAN (la tienda o la organización). También envía un correo a los administradores de la organización.',
+    { keywords: ['fiscal', 'nit', 'organización', 'alcance'], email_default: true, module_keys: [] },
+  ),
+
+  // ── Caja ──────────────────────────────────────────────────────────────────
+  admin(
+    'cash_blind_close_email',
+    'cash',
+    'Cierre ciego de caja',
+    'Cuando se cierra una caja en modo ciego, un correo a los dueños con lo contado y lo esperado.',
+    { keywords: ['caja', 'cierre', 'ciego', 'arqueo', 'descuadre'], match: [], delivery: 'email_only', email_default: true },
+  ),
+
+  // ── Contabilidad ──────────────────────────────────────────────────────────
+  admin(
+    'accounting_entry_failures',
+    'accounting',
+    'Asientos contables con error',
+    'Cuando hay operaciones que no generaron su asiento contable automático y requieren revisión.',
+    {
+      keywords: ['contabilidad', 'asiento', 'error', 'puc'],
+      match: [{ type: 'weekly_report', variant: 'accounting_entry_failures' }],
+    },
+  ),
+
+  // ── Nómina ────────────────────────────────────────────────────────────────
+  admin('payroll_rules_update', 'payroll', 'Actualización de reglas de nómina', 'Cuando Vendix publica nuevos valores legales de nómina (salario mínimo, aportes, retenciones).', {
+    keywords: ['nómina', 'salario', 'aportes', 'ley'],
+  }),
+
+  // ── Hotelería ─────────────────────────────────────────────────────────────
+  admin('lodging_rnt_renewal', 'lodging', 'Renovación del RNT', 'Cada marzo, para renovar el Registro Nacional de Turismo antes del 31.', {
+    keywords: ['rnt', 'turismo', 'registro', 'hotel'],
+    user_preference: { group: 'lodging', kind: 'broadcast' },
+  }),
+
+  // ── Cuenta Vendix y reportes ──────────────────────────────────────────────
+  admin('weekly_report', 'vendix_account', 'Reporte semanal', 'Cuando Vendix envía el reporte semanal de la tienda.', {
+    keywords: ['reporte', 'semanal', 'resumen'],
+  }),
+  admin(
+    'subscription_payment_reminder_soft',
+    'vendix_account',
+    'Recordatorio de pago de la suscripción',
+    'Cuando el pago de la suscripción a Vendix está pendiente.',
+    { keywords: ['suscripción', 'plan', 'pago', 'vendix'], lock: CRITICAL_ACCOUNT_LOCK },
+  ),
+  admin(
+    'subscription_payment_reminder_hard',
+    'vendix_account',
+    'Aviso urgente de pago de la suscripción',
+    'Cuando el pago de la suscripción a Vendix está vencido y la cuenta puede suspenderse.',
+    { keywords: ['suscripción', 'plan', 'pago', 'suspensión', 'vendix'], lock: CRITICAL_ACCOUNT_LOCK },
+  ),
+  admin(
+    'auto_renew_disabled_no_credential',
+    'vendix_account',
+    'Renovación automática desactivada',
+    'Cuando la renovación automática de la suscripción se apaga porque no hay un medio de pago guardado.',
+    { keywords: ['suscripción', 'renovación', 'tarjeta', 'medio de pago'], lock: CRITICAL_ACCOUNT_LOCK },
+  ),
+  admin(
+    'auto_renew_charge_failed',
+    'vendix_account',
+    'Cobro de renovación fallido',
+    'Cuando falla el cobro automático de la renovación de la suscripción.',
+    { keywords: ['suscripción', 'renovación', 'cobro', 'rechazado', 'fallido'], lock: CRITICAL_ACCOUNT_LOCK },
+  ),
+  admin(
+    'subscription_reactivated',
+    'vendix_account',
+    'Renovación automática reactivada',
+    'Cuando la renovación automática de la suscripción vuelve a quedar activa.',
+    { keywords: ['suscripción', 'renovación', 'reactivada'], lock: CRITICAL_ACCOUNT_LOCK },
+  ),
+  admin(
+    'crm_sms_spend_limit_reached',
+    'vendix_account',
+    'Tope de SMS alcanzado',
+    'Cuando la tienda llega al tope de gasto en SMS de sus campañas y mensajes.',
+    { keywords: ['sms', 'tope', 'gasto', 'campaña'] },
+  ),
+  admin('vexi_task_completed', 'vendix_account', 'Tarea de Vexi terminada', 'Cuando Vexi termina una tarea que le pediste.', {
+    keywords: ['vexi', 'ia', 'asistente', 'tarea'],
+    delivery: 'targeted',
+  }),
+  admin('vexi_task_failed', 'vendix_account', 'Tarea de Vexi fallida', 'Cuando Vexi no pudo terminar una tarea que le pediste.', {
+    keywords: ['vexi', 'ia', 'asistente', 'tarea', 'error'],
+    delivery: 'targeted',
+  }),
+
+  // ── Integraciones ─────────────────────────────────────────────────────────
+  admin(
+    'notification_flow_attention',
+    'integrations',
+    'Notificación que requiere atención',
+    'Cuando un flujo deja de enviar por WhatsApp porque su plantilla dejó de estar aprobada o el canal se desconectó.',
+    { keywords: ['whatsapp', 'plantilla', 'requiere atención', 'desconectado'] },
+  ),
+];
+
+/** Customer notices (S3.3). */
+const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
+  // ── Cuenta del cliente ────────────────────────────────────────────────────
+  customer('account_welcome', 'customer_account', 'Bienvenida', 'Cuando un cliente crea su cuenta en la tienda.', {
+    keywords: ['bienvenida', 'registro', 'cuenta'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+  }),
+  customer(
+    'account_email_verification',
+    'customer_account',
+    'Verificación de correo',
+    'Cuando un cliente se registra o pide reenviar el enlace para verificar su correo.',
+    {
+      keywords: ['verificación', 'correo', 'registro', 'enlace'],
+      channels: { email: true },
+      lock: mandatory('Sin este correo el cliente no puede activar su cuenta.'),
+      variable_groups: CUSTOMER_STORE,
+    },
+  ),
+  customer(
+    'account_password_reset',
+    'customer_account',
+    'Recuperación de contraseña',
+    'Cuando un cliente pide restablecer su contraseña.',
+    {
+      keywords: ['contraseña', 'clave', 'recuperar', 'olvidé'],
+      channels: { email: true },
+      lock: mandatory('Sin este correo el cliente no puede recuperar el acceso a su cuenta.'),
+      variable_groups: CUSTOMER_STORE,
+    },
+  ),
+  customer('customer_updated', 'customer_account', 'Datos del cliente actualizados', 'Cuando se actualizan los datos de un cliente.', {
+    keywords: ['datos', 'perfil', 'actualización'],
+    channels: { email: true, whatsapp: true },
+    template_binding: automaticEmail('customer_updated'),
+    variable_groups: CUSTOMER_STORE,
+  }),
+
+  // ── Órdenes y pagos ───────────────────────────────────────────────────────
+  customer('order_created', 'customer_orders', 'Confirmación del pedido', 'Cuando el cliente hace un pedido. Hoy solo sale si el flujo tiene una plantilla asignada.', {
+    keywords: ['pedido', 'orden', 'compra', 'confirmación'],
+    channels: { email: true, whatsapp: true },
+    template_binding: orderEvent('created'),
+    variable_groups: ORDER_VARS,
+  }),
+  customer('order_paid', 'customer_orders', 'Pago del pedido recibido', 'Cuando se registra el pago del pedido. Hoy solo sale si el flujo tiene una plantilla asignada.', {
+    keywords: ['pago', 'pedido', 'orden', 'cobro'],
+    channels: { email: true, whatsapp: true },
+    template_binding: orderEvent('paid'),
+    variable_groups: ORDER_VARS,
+  }),
+  customer('order_shipped', 'customer_orders', 'Pedido enviado', 'Cuando el pedido sale para entrega. Hoy solo sale si el flujo tiene una plantilla asignada.', {
+    keywords: ['envío', 'despacho', 'pedido', 'domicilio'],
+    channels: { email: true, whatsapp: true },
+    template_binding: orderEvent('shipped'),
+    variable_groups: ORDER_VARS,
+  }),
+  customer('order_delivered', 'customer_orders', 'Pedido entregado', 'Cuando el pedido se marca como entregado. Hoy solo sale si el flujo tiene una plantilla asignada.', {
+    keywords: ['entrega', 'pedido', 'recibido'],
+    channels: { email: true, whatsapp: true },
+    template_binding: orderEvent('delivered'),
+    variable_groups: ORDER_VARS,
+  }),
+  customer('order_cancelled', 'customer_orders', 'Pedido cancelado', 'Cuando se cancela el pedido. Hoy solo sale si el flujo tiene una plantilla asignada.', {
+    keywords: ['cancelación', 'pedido', 'anulado'],
+    channels: { email: true, whatsapp: true },
+    template_binding: orderEvent('cancelled'),
+    variable_groups: ORDER_VARS,
+  }),
+  customer('order_refunded', 'customer_orders', 'Pedido reembolsado', 'Cuando se reembolsa el pedido. Hoy solo sale si el flujo tiene una plantilla asignada.', {
+    keywords: ['reembolso', 'devolución', 'pedido'],
+    channels: { email: true, whatsapp: true },
+    template_binding: orderEvent('refunded'),
+    variable_groups: ORDER_VARS,
+  }),
+  customer(
+    'order_status_in_app',
+    'customer_orders',
+    'Estado del pedido en la cuenta del cliente',
+    'Cuando cambia el estado de un pedido, un aviso en la campana de la cuenta del cliente.',
+    {
+      keywords: ['estado', 'pedido', 'campana', 'cuenta'],
+      match: [{ type: 'order_status_change', variant: 'customer' }],
+      channels: { in_app: true },
+      variable_groups: ORDER_VARS,
+    },
+  ),
+  customer(
+    'payment_received_in_app',
+    'customer_orders',
+    'Pago registrado en la cuenta del cliente',
+    'Cuando se registra un pago de un pedido, un aviso en la campana de la cuenta del cliente.',
+    {
+      keywords: ['pago', 'pedido', 'campana', 'cuenta'],
+      match: [{ type: 'payment_received', variant: 'customer' }],
+      channels: { in_app: true },
+      variable_groups: ORDER_VARS,
+    },
+  ),
+  customer(
+    'invoice_delivery',
+    'customer_orders',
+    'Entrega de la factura electrónica',
+    'Cuando se genera la factura electrónica, un correo al cliente con el PDF y el XML.',
+    {
+      keywords: ['factura', 'dian', 'pdf', 'xml', 'facturación'],
+      channels: { email: true },
+      lock: mandatory('La entrega de la factura electrónica al adquiriente es obligatoria.'),
+      module_keys: ['invoicing'],
+      variable_groups: ORDER_VARS,
+    },
+  ),
+  customer(
+    'customer_scheduled_order_reminder',
+    'customer_orders',
+    'Recordatorio de pedido programado',
+    'Antes de la entrega de un pedido programado, cuando la regla del recordatorio incluye al cliente.',
+    {
+      keywords: ['programado', 'agendado', 'entrega', 'recordatorio'],
+      channels: { email: true, whatsapp: true },
+      template_binding: automaticEmail('scheduled_order_reminder'),
+      module_keys: ['orders_scheduled'],
+      variable_groups: ORDER_VARS,
+    },
+  ),
+
+  // ── Créditos y cartera ────────────────────────────────────────────────────
+  customer(
+    'customer_credit_installment_reminder',
+    'receivables',
+    'Recordatorio de cuota de crédito',
+    'Cuando una cuota de una venta a crédito entra en un recordatorio que incluye al cliente.',
+    {
+      keywords: ['crédito', 'cuota', 'cartera', 'cobro', 'recordatorio'],
+      channels: { email: true, whatsapp: true },
+      template_binding: automaticEmail('credit_installment_reminder'),
+      variable_groups: ORDER_VARS,
+    },
+  ),
+
+  // ── Reservas y citas ──────────────────────────────────────────────────────
+  customer(
+    'service_reminder',
+    'bookings',
+    'Recordatorio de servicio',
+    'Cuando alguien del equipo envía el recordatorio para repetir un servicio.',
+    {
+      keywords: ['servicio', 'recordatorio', 'mantenimiento'],
+      channels: { email: true, whatsapp: true },
+      lock: mandatory('Es un envío manual: sale siempre que alguien del equipo lo pide.'),
+      template_binding: automaticEmail('service_reminder'),
+      variable_groups: BOOKING_VARS,
+    },
+  ),
+  customer(
+    'booking_reschedule_approved',
+    'bookings',
+    'Reprogramación aprobada',
+    'Cuando la tienda aprueba el cambio de fecha que pidió el cliente.',
+    {
+      keywords: ['reserva', 'cita', 'reagenda', 'aprobada'],
+      match: [{ type: 'booking_reschedule_approved' }],
+      channels: { in_app: true, email: true, whatsapp: true },
+      variable_groups: BOOKING_VARS,
+    },
+  ),
+  customer(
+    'booking_reschedule_rejected',
+    'bookings',
+    'Reprogramación rechazada',
+    'Cuando la tienda rechaza el cambio de fecha que pidió el cliente.',
+    {
+      keywords: ['reserva', 'cita', 'reagenda', 'rechazada'],
+      match: [{ type: 'booking_reschedule_rejected' }],
+      channels: { in_app: true, email: true, whatsapp: true },
+      variable_groups: BOOKING_VARS,
+    },
+  ),
+  customer(
+    'booking_reschedule_cancelled',
+    'bookings',
+    'Solicitud de reprogramación cancelada',
+    'Cuando se cancela una solicitud de cambio de fecha del cliente.',
+    {
+      keywords: ['reserva', 'cita', 'reagenda', 'cancelación'],
+      match: [{ type: 'booking_reschedule_cancelled' }],
+      channels: { in_app: true },
+      variable_groups: BOOKING_VARS,
+    },
+  ),
+  customer(
+    'service_session_link',
+    'bookings',
+    'Acceso a la sesión de servicio',
+    'Cuando se emite el acceso del cliente a su sesión de servicio.',
+    {
+      keywords: ['sesión', 'servicio', 'acceso', 'enlace'],
+      channels: { email: true },
+      lock: mandatory('Sin este correo el cliente no puede entrar a su sesión.'),
+      module_keys: ['orders_service_stations', 'orders_reservations'],
+      variable_groups: BOOKING_VARS,
+    },
+  ),
+
+  // ── Hotelería ─────────────────────────────────────────────────────────────
+  customer(
+    'lodging_booking_confirmation',
+    'lodging',
+    'Confirmación de reserva de hotel',
+    'Cuando el motor de reservas confirma una estadía.',
+    {
+      keywords: ['hotel', 'reserva', 'estadía', 'confirmación'],
+      channels: { email: true, whatsapp: true },
+      template_binding: automaticEmail('lodging_booking_confirmation'),
+      variable_groups: STAY_VARS,
+    },
+  ),
+  customer(
+    'lodging_receipt_rejected',
+    'lodging',
+    'Comprobante de pago de hotel rechazado',
+    'Cuando la tienda rechaza el comprobante de pago de una reserva de hotel.',
+    {
+      keywords: ['hotel', 'comprobante', 'pago', 'rechazado'],
+      channels: { email: true, whatsapp: true },
+      template_binding: automaticEmail('lodging_receipt_rejected'),
+      variable_groups: STAY_VARS,
+    },
+  ),
+  customer(
+    'lodging_guest_confirmation',
+    'lodging',
+    'Confirmación al huésped',
+    'Cuando una reserva de hotel queda confirmada sin pago en línea.',
+    {
+      keywords: ['hotel', 'huésped', 'confirmación'],
+      channels: { email: true, whatsapp: true },
+      template_binding: automaticEmail('lodging_guest_confirmation'),
+      enabled_binding: { path: 'hospitality.guest_email_confirmation', missing_value: true },
+      variable_groups: STAY_VARS,
+    },
+  ),
+  customer(
+    'lodging_guest_pre_arrival',
+    'lodging',
+    'Mensaje antes de la llegada',
+    'Unas horas antes de la llegada del huésped, con la información del check-in.',
+    {
+      keywords: ['hotel', 'huésped', 'llegada', 'check-in'],
+      channels: { email: true, whatsapp: true },
+      template_binding: automaticEmail('lodging_guest_pre_arrival'),
+      enabled_binding: { path: 'hospitality.guest_email_pre_arrival', missing_value: true },
+      params: [
+        {
+          key: 'guest_email_pre_arrival_hours',
+          label: 'Horas antes de la llegada',
+          type: 'int',
+          min: 12,
+          max: 168,
+          default: 48,
+          unit: 'horas',
+          binding: 'hospitality.guest_email_pre_arrival_hours',
+        },
+      ],
+      variable_groups: STAY_VARS,
+    },
+  ),
+  customer(
+    'lodging_guest_post_stay',
+    'lodging',
+    'Mensaje después de la estadía',
+    'Después de la salida del huésped, para agradecer y pedir su opinión.',
+    {
+      keywords: ['hotel', 'huésped', 'salida', 'reseña', 'opinión'],
+      channels: { email: true, whatsapp: true },
+      template_binding: automaticEmail('lodging_guest_post_stay'),
+      enabled_binding: { path: 'hospitality.guest_email_post_stay', missing_value: true },
+      variable_groups: STAY_VARS,
+    },
+  ),
+
+  // ── Clientes y CRM ────────────────────────────────────────────────────────
+  customer(
+    'data_collection_form',
+    'customers_crm',
+    'Formulario de preconsulta',
+    'Cuando se crea un formulario de preconsulta, un correo al cliente con el enlace para llenarlo.',
+    {
+      keywords: ['formulario', 'preconsulta', 'enlace'],
+      channels: { email: true, whatsapp: true },
+      module_keys: ['customers_data_collection'],
+      variable_groups: BOOKING_VARS,
+    },
+  ),
+  customer('pqr_received', 'customers_crm', 'Acuse de recibo de PQR', 'Cuando un cliente radica una PQR, el correo con su número de radicado.', {
+    keywords: ['pqr', 'queja', 'reclamo', 'radicado'],
+    channels: { email: true },
+    lock: mandatory('El acuse de recibo de una PQR es obligatorio por ley.'),
+    variable_groups: CUSTOMER_STORE,
+  }),
+  customer('pqr_response', 'customers_crm', 'Respuesta a la PQR', 'Cuando la tienda responde una PQR.', {
+    keywords: ['pqr', 'queja', 'reclamo', 'respuesta'],
+    channels: { email: true },
+    lock: mandatory('La respuesta a una PQR debe llegar al cliente por ley.'),
+    variable_groups: CUSTOMER_STORE,
+  }),
+  customer('pqr_status', 'customers_crm', 'PQR resuelta o cerrada', 'Cuando una PQR se marca como resuelta o cerrada.', {
+    keywords: ['pqr', 'queja', 'reclamo', 'resuelta', 'cerrada'],
+    channels: { email: true },
+    variable_groups: CUSTOMER_STORE,
+  }),
+
+  // ── Membresías ────────────────────────────────────────────────────────────
+  customer(
+    'membership_access_credentials',
+    'memberships',
+    'Credenciales de acceso a la membresía',
+    'Cuando se crea o renueva la credencial de acceso de un miembro.',
+    {
+      keywords: ['membresía', 'acceso', 'credencial', 'qr'],
+      channels: { email: true },
+      lock: mandatory('Sin este correo el miembro no recibe su acceso.'),
+      module_keys: ['memberships_access'],
+      variable_groups: CUSTOMER_STORE,
+    },
+  ),
+];
+
+/** Every flow of the catalog: staff notices first, then customer notices. */
+export const NOTIFICATION_FLOWS: readonly NotificationFlowDefinition[] = [
+  ...ADMIN_FLOWS,
+  ...CUSTOMER_FLOWS,
+];
+
+/**
+ * Enum values with no emitter today (§S3.2, D2): not shown, no emitter is
+ * invented. `notification-flow-catalog.spec.ts` fails as soon as one of them
+ * gets an emitter, so it moves to a visible flow.
+ */
+export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[] = [
+  { type: 'review_moderated', reason: 'Nadie emite el aviso de reseña moderada.' },
+  { type: 'scheduled_order_rescheduled', reason: 'La reprogramación de pedidos programados no emite aviso.' },
+  { type: 'booking_started', reason: 'El inicio de una reserva no emite aviso.' },
+  { type: 'booking_check_in', reason: 'El check-in usa booking_arrival; este tipo no se emite.' },
+  { type: 'booking_pending_attention', reason: 'Ningún proceso emite reservas pendientes de atención.' },
+  { type: 'appointment_no_show', reason: 'La inasistencia usa booking_no_show; este tipo no se emite.' },
+  { type: 'subscription_suspended', reason: 'La suspensión de la suscripción no emite aviso a la tienda.' },
+  { type: 'subscription_blocked', reason: 'El bloqueo de la suscripción no emite aviso a la tienda.' },
+  { type: 'subscription_promo_applied', reason: 'La promoción aplicada no emite aviso a la tienda.' },
+  { type: 'subscription_renewal_upcoming', reason: 'La renovación próxima no emite aviso a la tienda.' },
+  { type: 'partner_commission_available', reason: 'Las comisiones de partner no emiten aviso de tienda.' },
+  { type: 'checkout_reconciliation_required', reason: 'La conciliación de checkout no emite aviso.' },
+  {
+    type: 'installment_reminder',
+    reason: 'Hay listener, pero nadie emite el evento.',
+    listener_event: 'installment.reminder',
+  },
+  {
+    type: 'installment_overdue',
+    reason: 'Hay listener, pero nadie emite el evento.',
+    listener_event: 'installment.overdue',
+  },
+  {
+    type: 'credit_completed',
+    reason: 'Hay listener, pero nadie emite el evento.',
+    listener_event: 'credit.completed',
+  },
+  {
+    type: 'appointment_checked_in',
+    reason: 'Hay listener, pero nadie emite el evento.',
+    listener_event: 'appointment.checked_in',
+  },
+];
+
+const FLOWS_BY_KEY = new Map<string, NotificationFlowDefinition>();
+const FLOWS_BY_MATCH = new Map<string, NotificationFlowDefinition>();
+
+function matchId(type: string, variant?: string | null): string {
+  return variant ? `${type}/${variant}` : type;
+}
+
+for (const flow of NOTIFICATION_FLOWS) {
+  FLOWS_BY_KEY.set(flow.key, flow);
+  for (const m of flow.match) FLOWS_BY_MATCH.set(matchId(m.type, m.variant), flow);
+}
+
+/** Flow by key; keys are unique across both audiences. */
+export function getNotificationFlow(
+  key: string,
+): NotificationFlowDefinition | undefined {
+  return FLOWS_BY_KEY.get(key);
+}
+
+/**
+ * Flow that governs an emission: the exact variant, otherwise the base flow
+ * of the type (a variant without its own flow keeps today's behavior of the
+ * base notice). `undefined` = the gate applies the default for new flows.
+ */
+export function findNotificationFlowByEmission(
+  type: string,
+  variant?: string | null,
+): NotificationFlowDefinition | undefined {
+  return (
+    (variant ? FLOWS_BY_MATCH.get(matchId(type, variant)) : undefined) ??
+    FLOWS_BY_MATCH.get(type)
+  );
+}
+
+/** Variables a template of the flow may use, with their preview samples. */
+export function getNotificationFlowVariables(
+  flow: NotificationFlowDefinition,
+): NotificationFlowVariable[] {
+  const groups = new Set<string>(flow.variable_groups);
+  const variables: NotificationFlowVariable[] = groups.has('notification')
+    ? [...NOTIFICATION_VARIABLES]
+    : [];
+  for (const token of WA_TEMPLATE_TOKENS) {
+    if (groups.has(token.group)) {
+      variables.push({ token: token.token, label: token.label, sample: token.sample });
+    }
+  }
+  return variables;
+}
