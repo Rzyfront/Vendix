@@ -2060,7 +2060,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       deposits.balanceOfInTx.mockResolvedValue(balance(500000));
       await service.addDeposit(30, { ...dto, method: 'bank_transfer' } as any);
       expect(cashGate.assertSessionForSales).toHaveBeenCalledWith(9);
-      expect(deposits.receiveInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ amount: 100000, method: 'bank_transfer', user_id: 9, session_id: 30 }));
+      expect(deposits.receiveInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ amount: 100000, method: 'bank_transfer', user_id: 9, session_id: 30, in_person_only: true }));
     });
 
     it('una atención liquidada no recibe más anticipo', async () => {

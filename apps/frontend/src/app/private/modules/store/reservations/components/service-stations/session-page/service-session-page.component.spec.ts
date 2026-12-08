@@ -134,6 +134,22 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
       expect(api.addItem).toHaveBeenCalledTimes(2);
     });
 
+    it('the retry resends the captured item even if the form changed while the modal was open', () => {
+      api.addItem.and.returnValues(exhausted(), of({}));
+      const c = withDepositPanel();
+      c.addItem();
+      const first = api.addItem.calls.argsFor(0);
+      c.addProductId.set(9);
+      c.addQuantity.set(5);
+      c.addUnitPrice.set(1000);
+      c.onDepositRecharged();
+      expect(api.addItem).toHaveBeenCalledTimes(2);
+      expect(api.addItem.calls.argsFor(1)).toEqual(first);
+      // The cashier's edited form is left as is.
+      expect(c.addProductId()).toBe(9);
+      expect(c.addQuantity()).toBe(5);
+    });
+
     it('a «closed» emitted by the programmatic close after a saved recharge does not undo the retry', () => {
       api.addItem.and.returnValues(exhausted(), of({}));
       const c = withDepositPanel();

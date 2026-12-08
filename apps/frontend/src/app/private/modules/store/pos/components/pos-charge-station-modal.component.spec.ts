@@ -60,6 +60,8 @@ describe('PosChargeStationModalComponent — anticipo al abrir una estación (QU
       canOpen: () => true,
       customer: signal(customer),
       deposit: signal<unknown>(null),
+      depositMinimum: signal<number | null>(20000),
+      depositQuoteFailed: signal(false),
       depositModalOpen: signal(true),
       planId: () => null,
       variantId: () => null,
@@ -99,5 +101,22 @@ describe('PosChargeStationModalComponent — anticipo al abrir una estación (QU
     modal.openDepositModal();
     expect(modal.depositModalOpen()).toBeFalse();
     expect(modal.toastService.warning).toHaveBeenCalledWith('Identifica al cliente para recibir el anticipo.');
+  });
+
+  it('without a loaded quote the deposit modal does not open and the retry message shows', () => {
+    const { modal } = makeModal();
+    modal.depositModalOpen.set(false);
+    modal.depositMinimum.set(null);
+    modal.depositQuoteFailed.set(true);
+    modal.openDepositModal();
+    expect(modal.depositModalOpen()).toBeFalse();
+    expect(modal.toastService.warning).toHaveBeenCalledWith('No se pudo consultar el anticipo de la estación. Intenta de nuevo.');
+  });
+
+  it('retryDepositQuote asks for the quote again', () => {
+    const { modal } = makeModal();
+    modal.quoteNonce = signal(0);
+    modal.retryDepositQuote();
+    expect(modal.quoteNonce()).toBe(1);
   });
 });

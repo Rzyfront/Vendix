@@ -780,6 +780,7 @@ export class ServiceSessionsService {
           method: dto.deposit.method,
           store_payment_method_id: dto.deposit.store_payment_method_id ?? null,
           bank_account_id: dto.deposit.bank_account_id ?? null,
+          in_person_only: true,
           request_id: dto.deposit.request_id,
           user_id: userId ?? null,
         });
@@ -3026,6 +3027,7 @@ export class ServiceSessionsService {
         method: dto.method,
         store_payment_method_id: dto.store_payment_method_id ?? null,
         bank_account_id: dto.bank_account_id ?? null,
+        in_person_only: true,
         request_id: dto.request_id,
         user_id: userId ?? null,
       });

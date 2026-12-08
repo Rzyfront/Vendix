@@ -358,6 +358,7 @@ export class ReservationDepositsService {
         method: dto.method ?? 'cash',
         store_payment_method_id: dto.store_payment_method_id ?? null,
         bank_account_id: dto.bank_account_id ?? null,
+        in_person_only: true,
         request_id: dto.request_id,
         user_id: userId,
       });
@@ -444,7 +445,8 @@ export class ReservationDepositsService {
         bank_account_id: deposit.bank_account_id ?? null,
         // POS sale: the deposit is its own charge, never a payment of the sale order the booking hangs from.
         attach_to_order: args.attachToOrder ?? true,
-        in_person_only: args.inPersonOnly,
+        // A desk deposit is taken in person on every channel (D3): never a gateway, link or cash-on-delivery method.
+        in_person_only: true,
         request_id: deposit.request_id,
         user_id: args.userId,
       });

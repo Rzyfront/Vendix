@@ -48,6 +48,7 @@ import {
 } from '../../reservations/components/service-stations/session-intake-form/session-intake-form.component';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import type { CartItem } from '../models/cart.model';
+import { STATION_QUOTE_RETRY_MESSAGE } from '../utils/pos-station-deposit.util';
 import { PosServiceSessionPickerComponent } from './pos-service-session-picker.component';
 
 /**
@@ -203,10 +204,16 @@ export interface StationChargedEvent {
                   Anticipo registrado: {{ saved.amount | currency }}
                 </p>
               }
+              @if (depositQuoteFailed()) {
+                <div class="flex items-center gap-2 flex-wrap" data-testid="pos-open-deposit-quote-error">
+                  <p class="text-xs text-[var(--color-error)]">{{ quoteRetryMessage }}</p>
+                  <app-button variant="secondary" size="sm" (clicked)="retryDepositQuote()">Reintentar</app-button>
+                </div>
+              }
               <app-button
                 variant="secondary"
                 size="sm"
-                [disabled]="!customer()?.id"
+                [disabled]="!customer()?.id || depositMinimum() == null"
                 (clicked)="openDepositModal()"
               >{{ deposit() ? 'Cambiar anticipo' : 'Registrar anticipo' }}</app-button>
               @if (!customer()?.id) {
@@ -372,6 +379,10 @@ export class PosChargeStationModalComponent {
   readonly deposit = signal<OpenSessionDepositValue | null>(null);
   /** Minimum of the deposit quote for the chosen station and service. */
   readonly depositMinimum = signal<number | null>(null);
+  /** The deposit quote could not be read: no deposit is registered until a retry loads it. */
+  readonly depositQuoteFailed = signal(false);
+  private readonly quoteNonce = signal(0);
+  readonly quoteRetryMessage = STATION_QUOTE_RETRY_MESSAGE;
   readonly depositModalOpen = signal(false);
   readonly providerId = signal<number | null>(null);
   /** Staff availability of the chosen station right now; null when unknown (the list stays as is). */
@@ -540,17 +551,23 @@ export class PosChargeStationModalComponent {
       const station = this.selectedStation();
       const productId = this.planId();
       const variantId = this.variantId();
+      this.quoteNonce();
       untracked(() => {
         this.deposit.set(null);
         this.depositMinimum.set(null);
+        this.depositQuoteFailed.set(false);
       });
       if (!station || !station.deposit_policy || station.deposit_policy === 'none') return;
       const sub = this.stationsApi.getDepositQuote(station.id, productId, variantId).subscribe({
         next: (quote) => {
           const minimum = Number(quote?.minimum_amount);
           this.depositMinimum.set(Number.isFinite(minimum) ? minimum : null);
+          this.depositQuoteFailed.set(!Number.isFinite(minimum));
         },
-        error: () => this.depositMinimum.set(null),
+        error: () => {
+          this.depositMinimum.set(null);
+          this.depositQuoteFailed.set(true);
+        },
       });
       onCleanup(() => sub.unsubscribe());
     });
@@ -568,7 +585,16 @@ export class PosChargeStationModalComponent {
     });
   }
 
+  retryDepositQuote(): void {
+    this.quoteNonce.update((n) => n + 1);
+  }
+
   openDepositModal(): void {
+    // Without the quote the modal would open at the station's floor amount, not the real minimum.
+    if (this.depositMinimum() == null) {
+      if (this.depositQuoteFailed()) this.toastService.warning(STATION_QUOTE_RETRY_MESSAGE);
+      return;
+    }
     if (!this.customer()?.id) {
       this.toastService.warning('Identifica al cliente para recibir el anticipo.');
       return;

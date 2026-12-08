@@ -113,12 +113,41 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     expect(charge).not.toHaveBeenCalled();
   });
 
-  it('credit sale: the deposit is asked before the credit plan is created', () => {
+  const creditSubmit = {
+    mode: 'credito',
+    method: { id: '1', type: 'cash' },
+    credit: { type: 'installments', numInstallments: 2, frequency: 'monthly', firstInstallmentDate: '2026-01-01', interestRate: 0, interestType: 'simple', initialPayment: 0 },
+  } as any;
+
+  it('credit sale: the deposit is asked after the register/hours checks, before the plan is created', () => {
     const { step } = makeStep([freeLine]);
-    step.runCreditSale = jasmine.createSpy('runCreditSale');
-    step.onCollectorSubmit({ mode: 'credito', method: { id: '1', type: 'cash' }, credit: null } as any);
+    const credit = jasmine.createSpy('credit');
+    step.paymentService.processCreditSaleWithTerms = credit;
+    step.onCollectorSubmit(creditSubmit);
     expect(step.depositModalOpen()).toBeTrue();
-    expect(step.runCreditSale).not.toHaveBeenCalled();
+    expect(credit).not.toHaveBeenCalled();
+    expect(step.processing()).toBeFalse();
+  });
+
+  it('credit sale outside business hours is refused and the deposit modal never opens', () => {
+    const { step, toastService } = makeStep([freeLine]);
+    const credit = jasmine.createSpy('credit');
+    step.paymentService.processCreditSaleWithTerms = credit;
+    step.isWithinBusinessHours = () => false;
+    step.onCollectorSubmit(creditSubmit);
+    expect(toastService.show).toHaveBeenCalledWith(jasmine.objectContaining({ title: 'Fuera del horario de atención' }));
+    expect(step.depositModalOpen()).toBeFalse();
+    expect(credit).not.toHaveBeenCalled();
+  });
+
+  it('credit sale: a confirmed deposit resumes the plan once, without asking twice', () => {
+    const { step } = makeStep([freeLine]);
+    const credit = jasmine.createSpy('credit').and.returnValue({ pipe: () => ({ subscribe: () => {} }) });
+    step.paymentService.processCreditSaleWithTerms = credit;
+    step.onCollectorSubmit(creditSubmit);
+    step.onStationDepositConfirmed({ amount: 20000 } as any);
+    expect(credit).toHaveBeenCalledTimes(1);
+    expect(step.depositModalOpen()).toBeFalse();
   });
 
   it('closing the modal without a deposit sends nothing and explains why', () => {

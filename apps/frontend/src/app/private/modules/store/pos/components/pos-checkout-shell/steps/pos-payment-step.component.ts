@@ -1136,9 +1136,7 @@ export class PosPaymentStepComponent implements OnInit {
 
     // Credito plan creation.
     if (submit.mode === 'credito') {
-      // QUI-1193: a station that asks a deposit to reserve it.
-      if (this.gateStationDeposit(submit)) return;
-      this.runCreditSale(submit.credit ?? null);
+      this.runCreditSale(submit.credit ?? null, submit);
       return;
     }
 
@@ -1435,7 +1433,7 @@ export class PosPaymentStepComponent implements OnInit {
     }));
   }
 
-  private runCreditSale(terms: CreditTerms | null): void {
+  private runCreditSale(terms: CreditTerms | null, submit: PaymentSubmit): void {
     if (!this.cartState() || !this.cartState()!.customer) {
       this.toastService.info('Seleccione un cliente para continuar');
       return;
@@ -1452,7 +1450,7 @@ export class PosPaymentStepComponent implements OnInit {
     }
 
     if (!register_id) {
-      this.recoverMissingRegister(() => this.runCreditSale(terms));
+      this.recoverMissingRegister(() => this.runCreditSale(terms, submit));
       return;
     }
 
@@ -1474,6 +1472,10 @@ export class PosPaymentStepComponent implements OnInit {
       });
       return;
     }
+
+    // QUI-1193: the station deposit is collected last, after the customer, register and
+    // business-hours checks; the modal resumes this credit sale through onCollectorSubmit.
+    if (this.gateStationDeposit(submit)) return;
 
     this.processing.set(true);
 

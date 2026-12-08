@@ -896,31 +896,61 @@ export class ServiceSessionPageComponent {
     }
     const quantity = Math.max(1, Number(this.addQuantity() || 1));
     const price = this.addPriceEdited() && this.addUnitPrice() != null ? Number(this.addUnitPrice()) : undefined;
-    this.addingItem.set(true);
-    this.api
-      .addItem(current.id, {
+    this.sendAddItem(
+      current.id,
+      {
         product_id: productId,
         product_variant_id: this.addVariantId() ?? undefined,
         quantity,
         unit_price: price,
-      })
+      },
+      price ?? this.addUnitPrice() ?? 0,
+      retrying,
+    );
+  }
+
+  /**
+   * Sends one captured payload. The recharge retry resends exactly this payload, never the form as
+   * it is when the modal closes: the cashier may have changed it meanwhile (that form is then left
+   * untouched on success).
+   */
+  private sendAddItem(
+    sessionId: number,
+    payload: { product_id: number; product_variant_id?: number; quantity: number; unit_price?: number },
+    unitForShortfall: number,
+    retrying: boolean,
+  ): void {
+    const formMatches = () =>
+      this.addProductId() === payload.product_id &&
+      (this.addVariantId() ?? undefined) === payload.product_variant_id &&
+      Math.max(1, Number(this.addQuantity() || 1)) === payload.quantity;
+    this.addingItem.set(true);
+    this.api
+      .addItem(sessionId, payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.addingItem.set(false);
-          this.addProductId.set(null);
-          this.addVariantId.set(null);
-          this.addQuantity.set(1);
-          this.addUnitPrice.set(null);
-          this.addPriceEdited.set(false);
+          if (!retrying || formMatches()) {
+            this.addProductId.set(null);
+            this.addVariantId.set(null);
+            this.addQuantity.set(1);
+            this.addUnitPrice.set(null);
+            this.addPriceEdited.set(false);
+          }
           this.toast.success('Ítem agregado a la cuenta de la estación.');
           this.refreshSession();
         },
         error: (error: unknown) => {
           this.addingItem.set(false);
           if (!retrying && this.isDepositExhausted(error)) {
-            const unit = price ?? this.addUnitPrice() ?? 0;
-            if (this.promptRecharge(error, unit * quantity, () => this.addItem(true))) return;
+            const snapshot = { ...payload };
+            if (
+              this.promptRecharge(error, unitForShortfall * payload.quantity, () =>
+                this.sendAddItem(sessionId, snapshot, unitForShortfall, true),
+              )
+            )
+              return;
           }
           this.toast.error(this.errorText(error, 'No fue posible agregar el ítem a la cuenta.'));
         },

@@ -1149,7 +1149,7 @@ describe('ReservationDepositsService', () => {
       await built.service.receiveInPerson(77, { amount: 300000, method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, request_id: 'dep-1' });
       expect(built.deposits.receiveInTx).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8 }),
+        expect.objectContaining({ method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, in_person_only: true }),
       );
     });
 
