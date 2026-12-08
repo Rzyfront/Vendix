@@ -329,25 +329,33 @@ export class NotificationFlowsService {
       changes.attention_since = null;
     }
 
-    // Everything was validated: write.
-    if (binding && dto.email_template_id !== undefined) {
-      await this.assignments.upsert({
-        ...binding,
-        channel: 'email',
-        template_id: dto.email_template_id,
-        enabled: dto.email_template_id !== null,
-      });
-    }
-    if (binding && whatsapp) {
-      await this.assignments.upsert({
-        ...binding,
-        channel: 'whatsapp',
-        template_id: whatsapp.template_id,
-        enabled: whatsapp.enabled,
-      });
-    }
-    await this.writeSettings(store_id, settings);
-    if (Object.keys(changes).length) await this.saveOverride(store_id, flow.key, changes);
+    // Everything was validated: write it all or nothing (template, setting, row).
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      if (binding && dto.email_template_id !== undefined) {
+        await this.assignments.upsert(
+          {
+            ...binding,
+            channel: 'email',
+            template_id: dto.email_template_id,
+            enabled: dto.email_template_id !== null,
+          },
+          tx,
+        );
+      }
+      if (binding && whatsapp) {
+        await this.assignments.upsert(
+          {
+            ...binding,
+            channel: 'whatsapp',
+            template_id: whatsapp.template_id,
+            enabled: whatsapp.enabled,
+          },
+          tx,
+        );
+      }
+      await this.writeSettings(tx, store_id, settings);
+      if (Object.keys(changes).length) await this.saveOverride(tx, store_id, flow.key, changes);
+    });
     await this.policy.invalidate(store_id);
 
     return this.toView(flow, await this.loadState());
@@ -395,9 +403,15 @@ export class NotificationFlowsService {
       result.updated.push(flow.key);
     }
 
-    await this.writeSettings(store_id, settings);
-    for (const { flow_key, changes } of pending) await this.saveOverride(store_id, flow_key, changes);
-    if (result.updated.length) await this.policy.invalidate(store_id);
+    if (result.updated.length) {
+      await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        await this.writeSettings(tx, store_id, settings);
+        for (const { flow_key, changes } of pending) {
+          await this.saveOverride(tx, store_id, flow_key, changes);
+        }
+      });
+      await this.policy.invalidate(store_id);
+    }
     return result;
   }
 
@@ -831,10 +845,20 @@ export class NotificationFlowsService {
     };
   }
 
-  /** Writes values bound to existing settings, keeping every other key of the JSON. */
-  private async writeSettings(store_id: number, writes: SettingWrites): Promise<void> {
+  /**
+   * Writes values bound to existing settings, keeping every other key of the
+   * JSON. The row is locked first, so the merge starts from the latest saved
+   * JSON and a save of the general preferences that committed meanwhile is
+   * never overwritten with an old copy.
+   */
+  private async writeSettings(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    writes: SettingWrites,
+  ): Promise<void> {
     if (!Object.keys(writes).length) return;
-    const row = await this.prisma.store_settings.findUnique({
+    await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${store_id} FOR UPDATE`;
+    const row = await tx.store_settings.findUnique({
       where: { store_id },
       select: { settings: true },
     });
@@ -845,36 +869,29 @@ export class NotificationFlowsService {
         : {};
     for (const [path, value] of Object.entries(writes)) setPath(settings, path, value);
     const json = settings as Prisma.InputJsonValue;
-    await this.prisma.store_settings.upsert({
+    await tx.store_settings.upsert({
       where: { store_id },
       update: { settings: json, updated_at: new Date() },
       create: { store_id, settings: json },
     });
   }
 
-  /** Sparse override row of the flow, one per store and flow (`@@unique([store_id, flow_key])`). */
-  private async saveOverride(store_id: number, flow_key: string, changes: OverrideChanges): Promise<void> {
+  /**
+   * Sparse override row of the flow, one per store and flow: a single upsert
+   * on `@@unique([store_id, flow_key])`, so two saves at once keep one row.
+   */
+  private async saveOverride(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    flow_key: string,
+    changes: OverrideChanges,
+  ): Promise<void> {
     const { user_id } = this.context();
     const data = { ...changes, updated_by_user_id: user_id };
-    const existing = await this.prisma.store_notification_flows.findFirst({
-      where: { flow_key },
-      select: { id: true },
+    await tx.store_notification_flows.upsert({
+      where: { store_id_flow_key: { store_id, flow_key } },
+      update: data,
+      create: { ...data, store_id, flow_key },
     });
-    if (existing) {
-      await this.prisma.store_notification_flows.update({ where: { id: existing.id }, data });
-      return;
-    }
-    try {
-      await this.prisma.store_notification_flows.create({ data: { ...data, store_id, flow_key } });
-    } catch (error) {
-      // Two saves at once: the unique index keeps one row and the loser updates it.
-      if ((error as { code?: string })?.code !== 'P2002') throw error;
-      const winner = await this.prisma.store_notification_flows.findFirst({
-        where: { flow_key },
-        select: { id: true },
-      });
-      if (!winner) throw error;
-      await this.prisma.store_notification_flows.update({ where: { id: winner.id }, data });
-    }
   }
 }

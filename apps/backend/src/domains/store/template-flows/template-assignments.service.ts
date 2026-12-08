@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { template_assignments } from '@prisma/client';
+import { Prisma, template_assignments } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -85,19 +85,28 @@ export class TemplateAssignmentsService {
     });
   }
 
-  async upsert(input: UpsertTemplateAssignmentInput): Promise<template_assignments | null> {
+  /**
+   * `tx`: the caller's transaction (the notice flows save the assignment and
+   * the flow row together). Inside it a lost double-click race aborts the
+   * whole save instead of recovering, so the person retries.
+   */
+  async upsert(
+    input: UpsertTemplateAssignmentInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<template_assignments | null> {
+    const db = tx ?? this.prisma;
     const storeId = this.storeId();
     const scopeRef = String(input.scope_ref ?? '').trim();
     if (!scopeRef || scopeRef.length > 100 || !isValidScopeRef(input.scope, scopeRef)) {
       throw new VendixHttpException(ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID);
     }
-    const current = await this.prisma.template_assignments.findFirst({
+    const current = await db.template_assignments.findFirst({
       where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
     });
 
     if (input.template_id === null) {
       if (current) {
-        await this.prisma.template_assignments.delete({ where: { id: current.id } });
+        await db.template_assignments.delete({ where: { id: current.id } });
       }
       return null;
     }
@@ -106,13 +115,13 @@ export class TemplateAssignmentsService {
     const enabled = input.enabled ?? current?.enabled ?? false;
 
     const update = (id: number) =>
-      this.prisma.template_assignments.update({
+      db.template_assignments.update({
         where: { id },
         data: { template_id: input.template_id!, enabled, updated_at: new Date() },
       });
     if (current) return update(current.id);
     try {
-      return await this.prisma.template_assignments.create({
+      return await db.template_assignments.create({
         data: {
           store_id: storeId,
           scope: input.scope,
@@ -125,7 +134,7 @@ export class TemplateAssignmentsService {
     } catch (error) {
       // Two saves at once (double click): the unique index keeps one row and
       // the loser updates it instead of answering 500.
-      if ((error as { code?: string })?.code !== 'P2002') throw error;
+      if (tx || (error as { code?: string })?.code !== 'P2002') throw error;
       const winner = await this.prisma.template_assignments.findFirst({
         where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
       });

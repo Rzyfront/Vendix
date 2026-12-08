@@ -48,7 +48,8 @@ function reject(code: string) {
 
 describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
   let rows: Record<string, unknown>[];
-  let storePrisma: Record<string, Record<string, jest.Mock>>;
+  let storePrisma: Record<string, Record<string, jest.Mock>> & Record<string, any>;
+  let tx: Record<string, any>;
   let globalPrisma: Record<string, Record<string, jest.Mock>>;
   let policy: { invalidate: jest.Mock };
   let assignments: { upsert: jest.Mock };
@@ -64,8 +65,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       store_notification_flows: {
         findMany: jest.fn().mockImplementation(() => Promise.resolve(rows)),
         findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({}),
-        update: jest.fn().mockResolvedValue({}),
+        upsert: jest.fn().mockResolvedValue({}),
       },
       store_settings: {
         findFirst: jest.fn().mockResolvedValue({ settings: { notifications: { sound_id: SOUND } } }),
@@ -85,6 +85,12 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       },
       roles: { findMany: jest.fn().mockResolvedValue([]) },
     };
+    // The interactive transaction hands the same scoped delegates to the callback.
+    tx = storePrisma;
+    Object.assign(storePrisma, {
+      $transaction: jest.fn(async (fn: (client: unknown) => unknown) => fn(tx)),
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    });
     globalPrisma = {
       notification_sounds: { findFirst: jest.fn().mockResolvedValue({ id: SOUND }) },
       users: {
@@ -243,20 +249,53 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
   describe('PATCH (edición de un flujo)', () => {
     it('switches a flow off in its own row and drops the gate cache', async () => {
       await service.update(NEW_ORDER.key, { enabled: false });
-      expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
-        data: { enabled: false, updated_by_user_id: USER, store_id: STORE, flow_key: NEW_ORDER.key },
-      });
+      expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+        create: { enabled: false, updated_by_user_id: USER, store_id: STORE, flow_key: NEW_ORDER.key },
+        }),
+      );
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
     });
 
-    it('updates the existing row instead of creating another', async () => {
-      storePrisma.store_notification_flows.findFirst.mockResolvedValue({ id: 5 });
+    // QUI-1196 r1 H6: one upsert on the (store_id, flow_key) unique, inside the
+    // same transaction as the bound setting and the templates.
+    it('saves the row with one upsert on (store_id, flow_key) inside a transaction', async () => {
       await service.update(NEW_ORDER.key, { in_app: false, email_enabled: true });
-      expect(storePrisma.store_notification_flows.update).toHaveBeenCalledWith({
-        where: { id: 5 },
-        data: { in_app: false, email_enabled: true, updated_by_user_id: USER },
+      expect(storePrisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith({
+        where: { store_id_flow_key: { store_id: STORE, flow_key: NEW_ORDER.key } },
+        update: { in_app: false, email_enabled: true, updated_by_user_id: USER },
+        create: {
+          in_app: false,
+          email_enabled: true,
+          updated_by_user_id: USER,
+          store_id: STORE,
+          flow_key: NEW_ORDER.key,
+        },
       });
-      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+      expect(tx.store_notification_flows.upsert).toBe(storePrisma.store_notification_flows.upsert);
+    });
+
+    it('a failing write leaves the gate cache untouched and surfaces the error', async () => {
+      storePrisma.store_notification_flows.upsert.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.update(NEW_ORDER.key, { enabled: false })).rejects.toThrow('db down');
+      expect(policy.invalidate).not.toHaveBeenCalled();
+    });
+
+    it('locks the settings row before merging a bound value, inside the transaction', async () => {
+      await service.update(LOW_STOCK.key, { enabled: false });
+      expect(storePrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      const [sql, store] = storePrisma.$queryRaw.mock.calls[0];
+      expect((sql as string[]).join('?')).toBe('SELECT 1 FROM store_settings WHERE store_id = ? FOR UPDATE');
+      expect(store).toBe(STORE);
+      expect(storePrisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        storePrisma.store_settings.findUnique.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('passes the transaction to the template assignment', async () => {
+      await service.update(WA_FLOW.key, { email_template_id: null });
+      expect(assignments.upsert).toHaveBeenCalledWith(expect.objectContaining({ channel: 'email' }), tx);
     });
 
     it('rejects switching off a locked flow or its bell (S1.13)', async () => {
@@ -269,15 +308,16 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       await expect(service.update(MANDATORY_CUSTOMER.key, { email_enabled: false })).rejects.toEqual(
         reject('NOTIFICATION_FLOW_LOCKED'),
       );
-      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
-      expect(storePrisma.store_notification_flows.update).not.toHaveBeenCalled();
+      expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
     });
 
     it('lets a critical flow keep its sound and email choices (ticket §2.7)', async () => {
       await service.update(CRITICAL.key, { sound: 'none', email_enabled: true });
-      expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ sound: 'none', email_enabled: true }),
-      });
+      expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+        create: expect.objectContaining({ sound: 'none', email_enabled: true }),
+        }),
+      );
     });
 
     it('writes a bound flow to its setting, keeping the rest of the JSON (D3)', async () => {
@@ -290,7 +330,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         },
         create: expect.anything(),
       });
-      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+      expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
     });
 
     it('validates params against the catalog range and writes them to their setting', async () => {
@@ -358,9 +398,11 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
 
     it('stores `default` sound as no override and rejects a sound outside the catalog', async () => {
       await service.update(NEW_ORDER.key, { sound: 'default' });
-      expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ sound: null }),
-      });
+      expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+        create: expect.objectContaining({ sound: null }),
+        }),
+      );
       globalPrisma.notification_sounds.findFirst.mockResolvedValue(null);
       await expect(service.update(NEW_ORDER.key, { sound: SOUND })).rejects.toEqual(
         reject('NOTIFICATION_FLOW_SOUND_INVALID'),
@@ -399,9 +441,11 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         );
         expect(JSON.stringify(where.OR)).toContain(`"store_id":${STORE}`);
         expect(recipients.classify).toHaveBeenCalledWith(STORE, [50]);
-        expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
-          data: expect.objectContaining({ recipients: { role_ids: [2, 4], user_ids: [50] } }),
-        });
+        expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+          create: expect.objectContaining({ recipients: { role_ids: [2, 4], user_ids: [50] } }),
+          }),
+        );
       });
 
       it('rejects a role of another store or organization', async () => {
@@ -416,14 +460,16 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         await expect(
           service.update(NEW_ORDER.key, { recipients: { role_ids: [], user_ids: [60, 61] } }),
         ).rejects.toEqual(reject('NOTIFICATION_FLOW_RECIPIENTS_INVALID'));
-        expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+        expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
       });
 
       it('null (or both empty) goes back to today\'s recipients', async () => {
         await service.update(NEW_ORDER.key, { recipients: null });
-        expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
-          data: expect.objectContaining({ recipients: Prisma.DbNull }),
-        });
+        expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+          create: expect.objectContaining({ recipients: Prisma.DbNull }),
+          }),
+        );
       });
     });
 
@@ -439,13 +485,14 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
           channel: 'email',
           template_id: 12,
           enabled: true,
-        });
+        }, tx);
       });
 
       it('null goes back to the default email', async () => {
         await service.update(NEW_ORDER.key, { email_template_id: null });
         expect(assignments.upsert).toHaveBeenCalledWith(
           expect.objectContaining({ template_id: null, enabled: false }),
+          tx,
         );
       });
 
@@ -466,6 +513,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         await service.update(MANDATORY_CUSTOMER.key, { email_template_id: 12 });
         expect(assignments.upsert).toHaveBeenCalledWith(
           expect.objectContaining({ ...notificationFlowTemplateScope(MANDATORY_CUSTOMER)!, template_id: 12 }),
+          tx,
         );
       });
 
@@ -486,15 +534,17 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
           channel: 'whatsapp',
           template_id: 30,
           enabled: true,
-        });
-        expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
-          data: expect.objectContaining({
+        }, tx);
+        expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+          create: expect.objectContaining({
             whatsapp_enabled: true,
             needs_attention: false,
             attention_reason: null,
             attention_since: null,
           }),
-        });
+          }),
+        );
       });
 
       it('rejects it without a connected number', async () => {
@@ -541,10 +591,13 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         await service.update(WA_FLOW.key, { whatsapp_enabled: false });
         expect(assignments.upsert).toHaveBeenCalledWith(
           expect.objectContaining({ channel: 'whatsapp', template_id: 30, enabled: false }),
+          tx,
         );
-        expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
-          data: expect.objectContaining({ whatsapp_enabled: false, needs_attention: false }),
-        });
+        expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+          create: expect.objectContaining({ whatsapp_enabled: false, needs_attention: false }),
+          }),
+        );
         expect(storePrisma.social_channels.findFirst).not.toHaveBeenCalled();
       });
 
@@ -557,12 +610,13 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         await service.update(WA_FLOW.key, { whatsapp_template_id: 31 });
         expect(assignments.upsert).toHaveBeenCalledWith(
           expect.objectContaining({ template_id: 31, enabled: false }),
+          tx,
         );
       });
 
       it('changing only the email keeps «Requiere atención»', async () => {
         await service.update(WA_FLOW.key, { email_enabled: false });
-        const data = storePrisma.store_notification_flows.create.mock.calls[0][0].data;
+        const data = storePrisma.store_notification_flows.upsert.mock.calls[0][0].create;
         expect(data).not.toHaveProperty('needs_attention');
       });
     });
@@ -573,8 +627,10 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       const result = await service.bulk({ audience: 'admin', module: 'sales', patch: { enabled: false } });
       const sales = NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin' && f.module === 'sales');
       expect([...result.updated, ...result.skipped].sort()).toEqual(sales.map((f) => f.key).sort());
-      const written = storePrisma.store_notification_flows.create.mock.calls.map((c) => c[0].data.flow_key);
+      const written = storePrisma.store_notification_flows.upsert.mock.calls.map((c) => c[0].create.flow_key);
       expect(written.every((key: string) => getNotificationFlow(key)?.module === 'sales')).toBe(true);
+      expect(storePrisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(storePrisma.store_notification_flows.findFirst).not.toHaveBeenCalled();
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
     });
 
@@ -608,7 +664,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       await expect(
         service.bulk({ audience: 'admin', module: 'sales', patch: { sound: SOUND } }),
       ).rejects.toEqual(reject('NOTIFICATION_FLOW_SOUND_INVALID'));
-      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+      expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
     });
   });
 
@@ -717,7 +773,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         reject('STORE_CONTEXT_001'),
       );
       expect(storePrisma.store_notification_flows.findMany).not.toHaveBeenCalled();
-      expect(storePrisma.store_notification_flows.create).not.toHaveBeenCalled();
+      expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
     });
 
     it('store B writes only its own row and drops only its own cache', async () => {
@@ -725,9 +781,11 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         .spyOn(RequestContextService, 'getContext')
         .mockReturnValue({ store_id: OTHER_STORE, organization_id: ORG, user_id: USER } as never);
       await service.update(NEW_ORDER.key, { enabled: false });
-      expect(storePrisma.store_notification_flows.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ store_id: OTHER_STORE }),
-      });
+      expect(storePrisma.store_notification_flows.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+        create: expect.objectContaining({ store_id: OTHER_STORE }),
+        }),
+      );
       expect(policy.invalidate).toHaveBeenCalledWith(OTHER_STORE);
       expect(policy.invalidate).not.toHaveBeenCalledWith(STORE);
     });

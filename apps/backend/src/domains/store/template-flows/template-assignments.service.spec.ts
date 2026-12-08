@@ -113,6 +113,27 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
     );
   });
 
+  // QUI-1196 r1 H6: the notice flows save the assignment inside their transaction.
+  it('inside a caller transaction writes through it and lets a race abort the whole save', async () => {
+    const tx = {
+      template_assignments: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockRejectedValueOnce({ code: 'P2002' }),
+        update: jest.fn(),
+        delete: jest.fn(),
+      },
+    };
+    await expect(
+      service.upsert(
+        { scope: 'notification_flow', scope_ref: 'new_order', channel: 'email', template_id: 9, enabled: true },
+        tx as never,
+      ),
+    ).rejects.toEqual({ code: 'P2002' });
+    expect(tx.template_assignments.create).toHaveBeenCalledTimes(1);
+    expect(storePrisma.template_assignments.create).not.toHaveBeenCalled();
+    expect(storePrisma.template_assignments.update).not.toHaveBeenCalled();
+  });
+
   it('rejects an empty scope_ref', async () => {
     await expect(
       service.upsert({ scope: 'product', scope_ref: '  ', channel: 'email', template_id: 9 }),
