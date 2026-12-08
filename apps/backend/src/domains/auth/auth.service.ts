@@ -2908,9 +2908,38 @@ export class AuthService {
         organizationSlug,
       );
 
-      // También enviamos email de bienvenida después del registro
-      await this.emailService.sendWelcomeEmail(user.email, user.first_name);
+      // También enviamos email de bienvenida después del registro. Un cliente
+      // de una tienda la recibe solo si la tienda no apagó «Bienvenida» o no
+      // la cambió por su plantilla (QUI-1196 r5 H5).
+      if (await this.welcomeDefaultOnResend(user)) {
+        await this.emailService.sendWelcomeEmail(user.email, user.first_name);
+      }
     }
+  }
+
+  /**
+   * The welcome of a verification resend asks the store flow «Bienvenida»
+   * when the account is a customer of its main store; any other account
+   * keeps today's welcome.
+   */
+  private async welcomeDefaultOnResend(user: {
+    id: number;
+    email: string | null;
+    main_store_id: number | null;
+  }): Promise<boolean> {
+    if (!user.main_store_id || !this.customerFlows) return true;
+    const isCustomer = await this.prismaService.user_roles.findFirst({
+      where: { user_id: user.id, roles: { name: 'customer' } },
+      select: { id: true },
+    });
+    if (!isCustomer) return true;
+    const welcome = await this.customerFlows.send({
+      storeId: user.main_store_id,
+      flow_key: 'account_welcome',
+      recipient: { customer_id: user.id, email: user.email },
+      context: { customer_id: user.id },
+    });
+    return welcome.send_default_email;
   }
 
   async verifyEmail(token: string): Promise<{ message: string }> {

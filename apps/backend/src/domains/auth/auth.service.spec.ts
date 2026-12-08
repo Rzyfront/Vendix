@@ -1319,6 +1319,32 @@ describe('AuthService Login Flow', () => {
    * alimenta la sesión del frontend debe exponer la URL firmada: una key cruda
    * en `<img src>` se resuelve contra el host del frontend y da 404.
    */
+  describe('welcome of a verification resend (QUI-1196 r5 H5)', () => {
+    const user = { id: 77, email: 'cliente@x.com', main_store_id: 22 };
+    const flows = (send_default_email: boolean) => {
+      const send = jest.fn().mockResolvedValue({ send_default_email, email: null, whatsapp: null });
+      (service as any).customerFlows = { send };
+      return send;
+    };
+
+    it('a customer of a store that switched «Bienvenida» off does not get it again', async () => {
+      mockPrismaService.user_roles.findFirst.mockResolvedValueOnce({ id: 1 });
+      const send = flows(false);
+      await expect((service as any).welcomeDefaultOnResend(user)).resolves.toBe(false);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ storeId: 22, flow_key: 'account_welcome', recipient: { customer_id: 77, email: 'cliente@x.com' } }),
+      );
+    });
+
+    it('an account that is not a store customer keeps the welcome of today', async () => {
+      mockPrismaService.user_roles.findFirst.mockResolvedValueOnce(null);
+      const send = flows(false);
+      await expect((service as any).welcomeDefaultOnResend(user)).resolves.toBe(true);
+      await expect((service as any).welcomeDefaultOnResend({ ...user, main_store_id: null })).resolves.toBe(true);
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
   describe('session user avatar (QUI-982)', () => {
     const AVATAR_KEY = 'organizations/org-a-1/users/1/avatars/123-a.webp';
     const SIGNED = `https://bucket.s3.amazonaws.com/${AVATAR_KEY}?X-Amz-Signature=sig`;
