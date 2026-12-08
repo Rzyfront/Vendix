@@ -101,7 +101,7 @@
           <span class="text-sm text-text-secondary">Enviar por correo</span>
           <app-toggle
             [checked]="f.email_enabled"
-            [disabled]="busy() || (emailLocked() && f.email_enabled)"
+            [disabled]="busy() || !f.enabled || (emailLocked() && f.email_enabled)"
             ariaLabel="Enviar por correo"
             (changed)="setEmail($event)"
           />
