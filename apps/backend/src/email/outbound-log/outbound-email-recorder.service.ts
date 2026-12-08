@@ -136,7 +136,12 @@ function withoutAttachmentContent(
 /** A flow retry completes a failed row of the same instance at most this old (r7 H6). */
 export const FLOW_RETRY_WINDOW_MS = 24 * 60 * 60_000;
 
-/** Maps the configured email provider to the `crm_messages.provider` column. */
+/**
+ * Maps the configured email provider to the `crm_messages.provider` column.
+ * It names the transport that really sent (r7 N6): `smtp` is sent by
+ * `SesProvider` and `mailgun` has no provider, so `EmailService` falls back
+ * to the console one (`email.service.ts`, provider switch).
+ */
 export function outboundProviderColumn(provider: string): string {
   switch (provider) {
     case 'ses':
@@ -387,6 +392,7 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     ) {
       return;
     }
+    const resentFromId = await this.resentFromId(snapshot);
     const message = await this.prisma.crm_messages.create({
       data: {
         store_id: context.store_id,
@@ -420,14 +426,14 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
         storage_status: isProtected ? 'protected' : null,
         business_ref_type: context.business_ref?.type ?? null,
         business_ref_id: context.business_ref?.id ?? null,
-        resent_from_message_id: context.resent_from_message_id ?? null,
+        resent_from_message_id: resentFromId,
       },
       select: { id: true },
     });
 
     await this.recordSendEvent(snapshot, result, message.id, reason, now);
-    if (context.resent_from_message_id) {
-      await this.recordResentEvent(snapshot, context.resent_from_message_id, now);
+    if (resentFromId) {
+      await this.recordResentEvent(snapshot, resentFromId, now);
     }
     assertInTime(deadline);
     await this.storeContent(snapshot, message.id, now, isProtected);
@@ -655,22 +661,32 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     }
   }
 
-  /** Marks the original message as resent; only if it belongs to the store. */
+  /**
+   * The original of a resend, only if it belongs to the store of the send
+   * (r7 N7): the column is never linked to another store's message, even if
+   * a future caller forgets to check it. `null` when absent or foreign.
+   */
+  private async resentFromId(snapshot: OutboundEmailSnapshot): Promise<number | null> {
+    const originalId = snapshot.context.resent_from_message_id;
+    if (!originalId) return null;
+    const original = await this.prisma.crm_messages.findFirst({
+      where: { id: originalId, store_id: snapshot.context.store_id },
+      select: { id: true },
+    });
+    return original?.id ?? null;
+  }
+
+  /** Marks the original message (already checked by {@link resentFromId}) as resent. */
   private async recordResentEvent(
     snapshot: OutboundEmailSnapshot,
     originalId: number,
     at: Date,
   ): Promise<void> {
     try {
-      const original = await this.prisma.crm_messages.findFirst({
-        where: { id: originalId, store_id: snapshot.context.store_id },
-        select: { id: true },
-      });
-      if (!original) return;
       await this.prisma.crm_message_events.create({
         data: {
           store_id: snapshot.context.store_id,
-          message_id: original.id,
+          message_id: originalId,
           event_type: 'resent',
           provider: snapshot.provider,
           occurred_at: at,

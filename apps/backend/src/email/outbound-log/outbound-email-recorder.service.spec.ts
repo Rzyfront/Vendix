@@ -747,6 +747,21 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
     });
   });
 
+  it('r7 N7: a resend whose original is of another store (or gone) is recorded without the link nor the resent event', async () => {
+    const prisma = prismaMock();
+    prisma.crm_messages.findFirst.mockResolvedValue(null);
+    const { recorder } = build(prisma);
+    await recorder.capture(
+      snapshot({
+        context: { store_id: 7, origin: 'resend', origin_key: 'invoice_delivery', resent_from_message_id: 99, sent_by_user_id: 3 },
+      }),
+      SENT,
+    );
+    expect(prisma.crm_messages.findFirst.mock.calls[0][0].where).toEqual({ id: 99, store_id: 7 });
+    expect(prisma.crm_messages.create.mock.calls[0][0].data.resent_from_message_id).toBeNull();
+    expect(prisma.crm_message_events.create.mock.calls.map((call) => call[0].data.event_type)).not.toContain('resent');
+  });
+
   it('gives up after the timeout without rejecting; a query that never settles frees its slot at the hard limit', async () => {
     jest.useFakeTimers();
     const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
