@@ -527,6 +527,9 @@ describe('NotificationsEventsListener — comprobante de reserva sin revisar (QU
         route: '/admin/reservations/payment-requests',
         flow_variant: 'receipt_submitted',
       },
+      // QUI-1196 r1 H2: the job runs every hour and dedupes by the bell row;
+      // with the bell off the stable key keeps the e-mail to one per day.
+      { dedupe_key: 'payment_review_reminder:70:2026-12-03T10:00:00.000Z:2' },
     );
   });
 });

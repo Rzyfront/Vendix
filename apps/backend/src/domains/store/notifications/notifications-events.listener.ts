@@ -523,6 +523,12 @@ export class NotificationsEventsListener {
         flow_variant: 'receipt_submitted',
         route: '/admin/reservations/payment-requests',
       },
+      // The hourly job finds today's reminder by its bell row; with the bell
+      // off and the e-mail on there is none, so this key keeps the e-mail to
+      // one per receipt and day (QUI-1196 r1 H2).
+      {
+        dedupe_key: `payment_review_reminder:${event.payment_request_id}:${event.submitted_at}:${event.days}`,
+      },
     );
   }
 
