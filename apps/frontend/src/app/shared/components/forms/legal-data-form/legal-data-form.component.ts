@@ -217,6 +217,17 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
   ],
   template: `
     <form [formGroup]="form" class="space-y-4">
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-identification" data-testid="legal-section-identification">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="fingerprint" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Datos de identificación</h3>
+            <p class="text-xs text-text-secondary">Tal como aparecen en tu RUT: nombre, documento, tipo de persona y régimen.</p>
+          </div>
+        </div>
+      }
       <!--
         Razón social FIRST: it is the primary legal-identity field and heads
         the form. (annotation A3 — input de razón social como primer input)
@@ -291,13 +302,27 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         full RUT list below — help text spells the difference out so the two
         controls no longer read as duplicates. (annotations A5/A6)
       -->
-      <app-selector
-        label="Responsabilidad principal del emisor (DIAN)"
-        formControlName="tax_scheme"
-        [options]="taxSchemeOptions"
-        placeholder="Seleccione la principal"
-        helpText="Código TaxLevelCode que viaja en TUS facturas como emisor. Debe ser una de las responsabilidades marcadas más abajo."
-      ></app-selector>
+      @if (!sectioned()) {
+        <app-selector
+          label="Responsabilidad principal del emisor (DIAN)"
+          formControlName="tax_scheme"
+          [options]="taxSchemeOptions"
+          placeholder="Seleccione la principal"
+          helpText="Código TaxLevelCode que viaja en TUS facturas como emisor. Debe ser una de las responsabilidades marcadas más abajo."
+        ></app-selector>
+      }
+
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-activity" data-testid="legal-section-activity">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="briefcase" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Actividad económica</h3>
+            <p class="text-xs text-text-secondary">Código CIIU de tu actividad principal (casilla 46 del RUT).</p>
+          </div>
+        </div>
+      }
 
       <app-input
         label="Código CIIU (Actividad económica)"
@@ -305,6 +330,18 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         placeholder="Ej: 4711"
         helperText="Clasificación Industrial Internacional Uniforme"
       ></app-input>
+
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-location" data-testid="legal-section-location">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="map-pin" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Ubicación fiscal</h3>
+            <p class="text-xs text-text-secondary">Dirección y municipio registrados ante la DIAN.</p>
+          </div>
+        </div>
+      }
 
       <app-input
         label="Dirección fiscal"
@@ -388,7 +425,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 placeholder="Ej: 11001 (Bogotá)"
                 [maxlength]="10"
                 [required]="requireMunicipalityCode()"
-                helperText="Divipola 5 dígitos. Se persiste en store.municipality_code."
+                helperText="Código Divipola de 5 dígitos de tu municipio (ej. 11001 Bogotá)."
               ></app-input>
             </div>
             <div>
@@ -397,7 +434,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 formControlName="ciiu_code"
                 placeholder="Ej: 4711 (Comercio al por menor)"
                 [maxlength]="10"
-                helperText="4 dígitos. Se persiste en store.ciiu_code (cascada store→org)."
+                helperText="4 dígitos; con él se calcula la tarifa de ICA."
               ></app-input>
             </div>
           </div>
@@ -452,12 +489,38 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         selector de periodicidad de IVA debajo del toggle.
       -->
       @if (showResponsibilities()) {
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-responsibilities" data-testid="legal-section-responsibilities">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="list-checks" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Responsabilidades y tributos</h3>
+            <p class="text-xs text-text-secondary">Casilla 53 del RUT: lo que declaras y cómo facturas.</p>
+          </div>
+        </div>
+      }
         <fieldset
           class="space-y-3 rounded-lg border border-border p-3 md:p-4"
         >
           <legend class="text-sm font-medium text-text-primary px-1">
             Responsabilidades tributarias (RUT)
+            <span
+              class="ml-1 rounded-full bg-[var(--color-primary-light)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-primary)]"
+              data-testid="responsibilities-count"
+            >
+              {{ checkedCount() }} {{ checkedCount() === 1 ? 'marcada' : 'marcadas' }}
+            </span>
           </legend>
+          @if (sectioned()) {
+            <app-selector
+              label="Responsabilidad principal del emisor (DIAN)"
+              formControlName="tax_scheme"
+              [options]="taxSchemeOptions"
+              placeholder="Seleccione la principal"
+              helpText="Es la que viaja en tus facturas electrónicas; debe estar marcada abajo."
+            ></app-selector>
+          }
           <p class="text-xs text-text-secondary -mt-1">
             Marca todas las responsabilidades registradas en tu RUT. La
             principal (la de arriba) debe estar entre las marcadas.
@@ -581,6 +644,8 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 @for (code of selectedSecondaryCodes(); track code) {
                   <span
                     data-testid="secondary-responsibility-chip"
+                    [attr.data-code]="code"
+                    [attr.title]="getResponsibilityDescription(code) || null"
                     class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--color-surface-secondary)] border border-border text-xs text-text-primary"
                   >
                     <span class="font-semibold text-[var(--color-primary)]">{{ code }}</span>
@@ -608,6 +673,17 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         régimen de autorretenedor. Son excluyentes solo a nivel conceptual —
         el panel "Identidad" los renderiza sin bloqueo, igual que acá.
       -->
+      @if (sectioned()) {
+        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-withholding" data-testid="legal-section-withholding">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+            <app-icon name="hand-coins" [size]="16"></app-icon>
+          </span>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-text-primary">Retenciones</h3>
+            <p class="text-xs text-text-secondary">Si practicas retención en la fuente o eres autorretenedor.</p>
+          </div>
+        </div>
+      }
       <fieldset class="space-y-3 rounded-lg border border-border p-3 md:p-4">
         <legend class="text-sm font-medium text-text-primary px-1">
           Retención en la fuente
@@ -723,6 +799,13 @@ export class LegalDataFormComponent implements OnInit {
    * tarjeta ICA; el wizard lo deja activo por defecto.
    */
   readonly showLocationHelpers = input<boolean>(true);
+  /**
+   * Renders titled sections (identification, activity, location,
+   * responsibilities, withholding) and moves the principal responsibility
+   * into the responsibilities section. Used by Identidad fiscal; the
+   * activation wizards keep the compact layout.
+   */
+  readonly sectioned = input<boolean>(false);
 
   /**
    * Hace que `municipality_code` sea obligatorio (aparece como `required` en
@@ -1285,6 +1368,9 @@ export class LegalDataFormComponent implements OnInit {
     return this.checkedResponsibilities().has(normalized);
   }
 
+  /** How many responsibilities are checked (legend badge). */
+  readonly checkedCount = computed(() => this.checkedResponsibilities().size);
+
   private syncResponsibilities(): void {
     this.taxResponsibilitiesValue.set([
       ...(this.form.controls.tax_responsibilities.value ?? []),
@@ -1326,8 +1412,20 @@ export class LegalDataFormComponent implements OnInit {
     const entry = this.responsibilityEntries().find(
       (e) => e.code === normalized || e.code === code,
     );
-    if (entry?.label) return entry.label;
-    return getFiscalResponsibilityLabel(normalized);
+    const label = entry?.label || getFiscalResponsibilityLabel(normalized);
+    // The fallback list labels some codes as «CODE - text»; the chip already
+    // shows the code, so drop the repeated prefix.
+    const prefix = `${normalized} - `;
+    return label.startsWith(prefix) ? label.slice(prefix.length) : label;
+  }
+
+  /** Catalog description of a code (chip tooltip), empty when unknown. */
+  getResponsibilityDescription(code: string): string {
+    const normalized = normalizeFiscalResponsibilityCode(code) || code;
+    return (
+      this.responsibilityEntries().find((e) => e.code === normalized)
+        ?.description ?? ''
+    );
   }
 
   onSecondarySelect(code: string | number | null): void {
