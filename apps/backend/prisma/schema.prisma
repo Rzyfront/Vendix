@@ -11219,6 +11219,8 @@ model bank_accounts {
   refund_items         refund_items[]
   // CP-POLLO-ARABE-727 A.3 — pagos asociados a esta cuenta (FK Restrict)
   payments             payments[]
+  // QUI-1195 — anticipos de estación recibidos por transferencia a esta cuenta (FK Restrict)
+  service_deposits     service_deposits[]
 
   // QUI-1061 — unicidad según el scope fiscal de la organización:
   // - cuentas de tienda: única por (organización, tienda, número);
@@ -18382,6 +18384,8 @@ model service_deposits {
   amount                  Decimal                     @db.Decimal(12, 2)
   method                  String?                     @db.VarChar(30)
   store_payment_method_id Int?
+  /// QUI-1195: cuenta bancaria de destino cuando el anticipo se recibe por transferencia.
+  bank_account_id         Int?
   payment_request_id      Int?                        @unique
   wallet_transaction_id   Int?                        @unique
   payment_id              Int?                        @unique
@@ -18399,11 +18403,13 @@ model service_deposits {
   payment_request    payment_requests?    @relation(fields: [payment_request_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   wallet_transaction wallet_transactions? @relation(fields: [wallet_transaction_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   payment            payments?            @relation(fields: [payment_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  bank_account       bank_accounts?       @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([store_id, request_id])
   @@index([store_id, booking_id])
   @@index([store_id, session_id])
   @@index([customer_id])
+  @@index([bank_account_id])
   @@map("service_deposits")
 }
 

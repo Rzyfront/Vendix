@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import {
   addDaysToDateString,
@@ -23,6 +25,7 @@ import { ServiceAllocationCoordinator } from './service-allocation-coordinator.s
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
 import { toCents } from '../service-deposits/utils/service-deposit-math';
+import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
   formatMoneyEs,
@@ -34,6 +37,19 @@ import {
  * QUI-1089 — schedule of a service line, configured in the POS cart and sent
  * with the order (same shape as the editor's `booking` block, C.4).
  */
+/** QUI-1193 — station deposit collected in person with the POS sale (`items[].booking.deposit`). */
+export interface PosBookingDepositBlock {
+  amount: number;
+  /** Canonical method type: cash, bank_transfer, card... */
+  method: string;
+  store_payment_method_id?: number | null;
+  bank_account_id?: number | null;
+  request_id: string;
+}
+
+/** Methods that settle through a gateway, a link or at delivery: they never settle a deposit in person (D3). */
+const DEPOSIT_NOT_IN_PERSON_METHODS = ['wompi', 'paypal', 'cash_on_delivery', 'wallet'];
+
 export interface OrderLineBookingBlock {
   station_id?: number | null;
   provider_id?: number | null;
@@ -46,6 +62,8 @@ export interface OrderLineBookingBlock {
   pax_adults?: number | null;
   pax_children?: number | null;
   departure_id?: number | null;
+  /** QUI-1193: only the POS sale route reads it (it passes `depositEvents` to `createForOrder`). */
+  deposit?: PosBookingDepositBlock | null;
 }
 
 export interface OrderLineBookingInput {
@@ -164,6 +182,8 @@ export class OrderLineBookingsService {
     private readonly eventEmitter: EventEmitter2,
     // Modo Plan: grupo, salida, cupos y precio del paquete. Opcional para instanciar sin DI (specs).
     @Optional() private readonly servicePlans?: ServicePlansService,
+    // QUI-1193: lazy lookup of the deposit services (they live in modules that must not be imported here).
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {
     this.requestValidator = new BookingRequestValidator(availability);
   }
@@ -201,6 +221,11 @@ export class OrderLineBookingsService {
       customerId: number | null | undefined;
       lines: OrderLineBookingInput[];
       paidNow?: CartPaidNow;
+      /**
+       * QUI-1193: when given, a station line may carry a consumable deposit (`booking.deposit`); the events of
+       * the deposits received are pushed here to announce AFTER the sale commits (`announceDeposits`).
+       */
+      depositEvents?: ServiceDepositReceivedEvent[];
     },
   ): Promise<number[]> {
     if (input.lines.length === 0) return [];
@@ -423,6 +448,7 @@ export class OrderLineBookingsService {
       line: OrderLineBookingInput;
       paidNow?: CartPaidNow;
       charges?: { requiredCents: number };
+      depositEvents?: ServiceDepositReceivedEvent[];
     },
   ): Promise<number> {
     const { storeId, orderId, customerId, line } = input;
@@ -464,7 +490,7 @@ export class OrderLineBookingsService {
       throw new VendixHttpException(ErrorCodes.STATION_012);
     }
     // QUI-1166: the cart applies the station deposit rule of the agenda and the online store.
-    const quotedCents = product.requires_station
+    const cartCharge = product.requires_station
       ? await this.assertCartStationCharge(tx, {
           storeId,
           orderId,
@@ -472,8 +498,10 @@ export class OrderLineBookingsService {
           orderItemId: line.orderItemId,
           paidNow: input.paidNow,
           charges: input.charges ?? { requiredCents: 0 },
+          deposit: input.depositEvents ? b.deposit ?? null : null,
         })
-      : null;
+      : { quotedCents: null, consumableDeposit: null };
+    const quotedCents = cartCharge.quotedCents;
     // QUI-1090 (B6, P1-1/P1-2): a service booked by date (one or more days, free
     // booking, no station) ignores the time the cart sends: it starts at the
     // service's arrival time (or 00:00) and lasts its duration, possibly several
@@ -579,6 +607,31 @@ export class OrderLineBookingsService {
         excludeBookingId: created.id,
       });
     }
+    // QUI-1193: the consumable deposit of the station is received with the booking, in the sale's transaction
+    // (a failure rolls the sale back: the booking is never confirmed without its deposit).
+    if (cartCharge.consumableDeposit) {
+      // Loaded on demand: the deposit services import the order flow, which imports this file (import cycle).
+      const { ReservationDepositsService } = await import('./reservation-deposits.service');
+      const deposits = this.moduleRef?.get(ReservationDepositsService, { strict: false });
+      if (!deposits) throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, 'No se pudo registrar el anticipo de la estación. Intenta de nuevo.', { stage: 'booking_validation' });
+      const started = await deposits.startInTx(tx, {
+        storeId,
+        bookingId: created.id,
+        customerId,
+        stationId: b.station_id!,
+        deposit: {
+          mode: 'desk',
+          amount: cartCharge.consumableDeposit.amount,
+          method: cartCharge.consumableDeposit.method,
+          store_payment_method_id: cartCharge.consumableDeposit.store_payment_method_id ?? undefined,
+          bank_account_id: cartCharge.consumableDeposit.bank_account_id ?? undefined,
+          request_id: cartCharge.consumableDeposit.request_id,
+        },
+        userId: RequestContextService.getUserId() ?? null,
+        attachToOrder: false,
+      });
+      if (started?.event) input.depositEvents?.push(started.event);
+    }
     // Flujos P1.1: same outbox row `ReservationsService.create` writes.
     await recordTriggerEvent(tx, 'booking.created', {
       store_id: created.store_id,
@@ -592,10 +645,11 @@ export class OrderLineBookingsService {
   }
 
   /**
-   * QUI-1166 — the station deposit rule in the POS cart. A $0 rental with a consumable deposit is refused
-   * (the deposit is a customer credit, not a line of a sale: it is taken from Reservas or Estaciones). A
-   * rental with a minimum deposit needs the sale to pay at least the minimum of all its station lines.
-   * Returns the rental cents the booking freezes as its quote, or null when the station asks nothing.
+   * QUI-1166 — the station deposit rule in the POS cart. A rental with a minimum deposit needs the sale to pay
+   * at least the minimum of all its station lines. QUI-1193: a $0 rental with a consumable deposit is booked only
+   * when the line carries the deposit collected in person (`deposit`, at least the station minimum): the booking
+   * receives it after it is allocated. Returns the rental cents the booking freezes as its quote (null when the
+   * station asks nothing) and the deposit to receive, if any.
    */
   private async assertCartStationCharge(
     tx: Prisma.TransactionClient,
@@ -606,24 +660,50 @@ export class OrderLineBookingsService {
       orderItemId: number;
       paidNow: CartPaidNow | undefined;
       charges: { requiredCents: number };
+      deposit: PosBookingDepositBlock | null;
     },
-  ): Promise<number | null> {
+  ): Promise<{ quotedCents: number | null; consumableDeposit: PosBookingDepositBlock | null }> {
     const [station, item] = await Promise.all([
       tx.service_stations.findFirst({ where: { id: args.stationId, store_id: args.storeId }, select: STATION_CHARGE_SELECT }),
       tx.order_items.findFirst({ where: { id: args.orderItemId, order_id: args.orderId }, select: { final_unit_price: true, quantity: true } }),
     ]);
     const rentalCents = item ? toCents(item.final_unit_price) * Number(item.quantity ?? 1) : 0;
     const charge = stationBookingCharge(station, rentalCents / 100);
-    if (charge.mode === 'none') return null;
+    if (charge.mode === 'none') return { quotedCents: null, consumableDeposit: null };
     if (charge.mode === 'consumable') {
+      const { deposit } = args;
+      if (!deposit) {
+        throw new VendixHttpException(
+          ErrorCodes.STATION_BOOKING_023,
+          `Cobra el anticipo de la estación (${formatMoneyEs(charge.min_cents)}) en el POS antes de agendarla.`,
+          { stage: 'booking_validation' },
+        );
+      }
+      if (DEPOSIT_NOT_IN_PERSON_METHODS.includes(deposit.method)) {
+        throw new VendixHttpException(
+          ErrorCodes.POS_BOOKING_INVALID,
+          'El anticipo de la estación se cobra en el momento: efectivo, tarjeta o transferencia. Un cobro por pasarela, enlace o contra entrega no lo asienta.',
+          { stage: 'booking_validation' },
+        );
+      }
+      if (toCents(deposit.amount) < charge.min_cents) {
+        throw new VendixHttpException(
+          ErrorCodes.STATION_BOOKING_023,
+          `El anticipo de la estación es de ${formatMoneyEs(charge.min_cents)} y se cobraron ${formatMoneyEs(toCents(deposit.amount))}. Falta ${formatMoneyEs(charge.min_cents - toCents(deposit.amount))}: cobra el anticipo completo en el POS antes de agendarla.`,
+          { stage: 'booking_validation' },
+        );
+      }
+      return { quotedCents: null, consumableDeposit: deposit };
+    }
+    if (args.deposit) {
       throw new VendixHttpException(
-        ErrorCodes.STATION_BOOKING_023,
-        `Esta estación exige un anticipo de ${formatMoneyEs(charge.min_cents)} para agendarla: agéndala desde Reservas o ábrela desde Estaciones.`,
+        ErrorCodes.STATION_BOOKING_022,
+        'En esta estación el anticipo es el pago mínimo del alquiler: cóbralo con la venta, no como un anticipo aparte.',
         { stage: 'booking_validation' },
       );
     }
     args.charges.requiredCents += charge.min_cents;
-    if (args.paidNow === 'full') return rentalCents;
+    if (args.paidNow === 'full') return { quotedCents: rentalCents, consumableDeposit: null };
     const paidCents =
       args.paidNow ??
       toCents(
@@ -641,7 +721,15 @@ export class OrderLineBookingsService {
         { stage: 'booking_validation' },
       );
     }
-    return rentalCents;
+    return { quotedCents: rentalCents, consumableDeposit: null };
+  }
+
+  /** QUI-1193: announces the deposits a POS sale received, after the sale committed. */
+  async announceDeposits(events: ServiceDepositReceivedEvent[]): Promise<void> {
+    if (events.length === 0) return;
+    const { ServiceDepositsService } = await import('../service-deposits/service-deposits.service');
+    const deposits = this.moduleRef?.get(ServiceDepositsService, { strict: false });
+    for (const event of events) deposits?.announceReceived(event);
   }
 
   /**

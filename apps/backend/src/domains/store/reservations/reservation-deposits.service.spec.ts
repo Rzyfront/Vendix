@@ -192,6 +192,18 @@ describe('ReservationDepositsService', () => {
       });
     });
 
+    it('QUI-1195/QUI-1193: a desk deposit carries its bank account and can stay off the order of a POS sale', async () => {
+      const { service, tx, deposits } = build();
+      await service.startInTx(tx, { ...startArgs, attachToOrder: false, deposit: { ...link, mode: 'desk', method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8 } });
+      expect(deposits.receiveInTx).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, attach_to_order: false }),
+      );
+      const agenda = build();
+      await agenda.service.startInTx(agenda.tx, { ...startArgs, deposit: { ...link, mode: 'desk' } });
+      expect(agenda.deposits.receiveInTx).toHaveBeenCalledWith(agenda.tx, expect.objectContaining({ attach_to_order: true }));
+    });
+
     it('S15 desk: receives the money with the idempotency key, defaults to cash and confirms the booking', async () => {
       const { service, tx, deposits } = build();
       const result = await service.startInTx(tx, { ...startArgs, deposit: { ...link, mode: 'desk' } });
@@ -1126,6 +1138,17 @@ describe('ReservationDepositsService', () => {
       expect(built.deposits.receiveInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ booking_id: 77, customer_id: 1, amount: 300000, request_id: 'dep-1' }));
       expect(built.tx.service_allocations.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: 'confirmed' }) }));
       expect(built.tx.bookings.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ status: 'pending' }), data: expect.objectContaining({ status: 'confirmed' }) }));
+    });
+
+    it('QUI-1195: «Registrar anticipo» por transferencia pasa el método guardado y la cuenta bancaria al libro', async () => {
+      const built = build({ balance: 0 });
+      built.tx.service_allocations.findFirst.mockResolvedValue({ id: 1, state: 'payment_pending', start_at: new Date(), expires_at: null, station: station({ deposit_amount: 300000 }) });
+      built.tx.bookings.findFirst.mockResolvedValue({ id: 77, status: 'pending', customer_id: 1, quoted_amount: 0, order_id: null, deposit_decision_due_at: null });
+      await built.service.receiveInPerson(77, { amount: 300000, method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, request_id: 'dep-1' });
+      expect(built.deposits.receiveInTx).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8 }),
+      );
     });
 
     it('«Registrar anticipo» por debajo del mínimo responde STATION_BOOKING_003 sin mover dinero', async () => {

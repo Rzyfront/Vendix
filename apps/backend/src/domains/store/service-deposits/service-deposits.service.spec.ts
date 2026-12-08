@@ -53,6 +53,7 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
   if (options.orderPaid) order.payments.push({ amount: new Prisma.Decimal(options.orderPaid), state: 'succeeded' });
   const orderUpdates: any[] = [];
   const payments: any[] = [];
+  const bankAccounts = [] as any[];
 
   const service_deposits = {
     findFirst: jest.fn(async ({ where }: any) => rows.find((r) => match(r, where)) ?? null),
@@ -72,6 +73,11 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
   const tx = {
     $queryRaw: jest.fn(async () => [{ id: 500 }]),
     service_deposits,
+    stores: { findUnique: jest.fn(async () => ({ organization_id: 1 })) },
+    bank_accounts: {
+      count: jest.fn(async () => bankAccounts.filter((a) => a.status === 'active').length),
+      findFirst: jest.fn(async ({ where }: any) => bankAccounts.find((a) => a.id === where.id) ?? null),
+    },
     wallets: { findFirst: jest.fn(async () => ({ ...wallet })) },
     orders: {
       findUnique: jest.fn(async () => order),
@@ -117,7 +123,7 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
   );
   // These cases pin the previous flow (deposit in the wallet), kept for attentions opened before the change.
   jest.spyOn(service, 'onOrderModeOf').mockResolvedValue(false);
-  return { service, rows, wallet, order, orderUpdates, payments, tx: tx as any, walletBalance, wallets, movements, orderHistory, eventEmitter };
+  return { service, rows, wallet, order, orderUpdates, payments, bankAccounts, tx: tx as any, walletBalance, wallets, movements, orderHistory, eventEmitter };
 }
 
 async function errorOf(promise: Promise<unknown>): Promise<VendixHttpException> {
@@ -551,6 +557,7 @@ describe('ServiceDepositsService', () => {
 function buildOnOrder(options: { orderGrand?: number } = {}) {
   const rows: any[] = [];
   const payments: any[] = [];
+  const bankAccounts: any[] = [];
   const order: any = {
     id: 500,
     store_id: 3,
@@ -583,6 +590,11 @@ function buildOnOrder(options: { orderGrand?: number } = {}) {
     $queryRaw: jest.fn(async () => [{ id: 500 }]),
     service_deposits,
     service_sessions: { findFirst: jest.fn(async () => ({ deposit_on_order: true, order_id: 500 })) },
+    stores: { findUnique: jest.fn(async () => ({ organization_id: 1 })) },
+    bank_accounts: {
+      count: jest.fn(async () => bankAccounts.filter((a) => a.status === 'active').length),
+      findFirst: jest.fn(async ({ where }: any) => bankAccounts.find((a) => a.id === where.id) ?? null),
+    },
     bookings: { findFirst: jest.fn(async () => null) },
     wallets: { findFirst: jest.fn(async () => null) },
     orders: {
@@ -626,7 +638,7 @@ function buildOnOrder(options: { orderGrand?: number } = {}) {
     orderHistory as any,
     { emit: jest.fn() } as any,
   );
-  return { service, rows, payments, order, tx, walletBalance, movements };
+  return { service, rows, payments, order, tx, walletBalance, movements, bankAccounts };
 }
 
 const receiveOnOrder = (service: ServiceDepositsService, tx: any, extra: Record<string, unknown> = {}) =>
@@ -657,7 +669,9 @@ describe('ServiceDepositsService · deposit as a payment of the account (cierre)
     expect(rows[0]).toMatchObject({ kind: 'received', status: 'completed', amount: 400000, on_order: true });
     expect(payments).toHaveLength(1);
     expect(payments[0]).toMatchObject({ order_id: 500, state: 'succeeded', transaction_id: 'SVC-11-ADVANCE-1' });
-    expect(payments[0].store_payment_method_id).toBeUndefined();
+    // QUI-1194: the advance payment carries the deposit's payment method.
+    expect(payments[0].store_payment_method_id).toBe(4);
+    expect(payments[0].bank_account_id).toBeNull();
     expect(Number(payments[0].amount)).toBe(400000);
     expect(Number(order.total_paid)).toBe(400000);
     expect(Number(order.remaining_balance)).toBe(0);
@@ -718,5 +732,154 @@ describe('ServiceDepositsService · deposit as a payment of the account (cierre)
     expect(walletBalance.creditInTransaction).toHaveBeenCalledTimes(1);
     expect(payments).toHaveLength(0);
     expect(rows[0].on_order).toBe(false);
+  });
+});
+
+
+describe('ServiceDepositsService · QUI-1195 bank account of a transfer deposit', () => {
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 3, organization_id: 1 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const account = (extra: Record<string, unknown> = {}) => ({
+    id: 8,
+    status: 'active',
+    organization_id: 1,
+    store_id: null,
+    available_in_all_stores: true,
+    store_assignments: [],
+    ...extra,
+  });
+
+  it('a transfer with a valid account stores it on the deposit and on the order payment', async () => {
+    const { service, tx, rows, payments, bankAccounts } = buildOnOrder();
+    bankAccounts.push(account());
+
+    await receiveOnOrder(service, tx, { method: 'bank_transfer', bank_account_id: 8 });
+
+    expect(rows[0]).toMatchObject({ method: 'bank_transfer', store_payment_method_id: 4, bank_account_id: 8 });
+    expect(payments[0]).toMatchObject({ store_payment_method_id: 4, bank_account_id: 8 });
+  });
+
+  it('a wallet-flow transfer deposit stores the account too', async () => {
+    const { service, tx, rows, bankAccounts } = build();
+    bankAccounts.push(account());
+    await receive(service, tx, { method: 'bank_transfer', bank_account_id: 8 });
+    expect(rows[0]).toMatchObject({ bank_account_id: 8 });
+  });
+
+  it('D4: a transfer without account is rejected when the store has accounts (SERVICE_DEPOSIT_012) and writes nothing', async () => {
+    const { service, tx, rows, payments, bankAccounts } = buildOnOrder();
+    bankAccounts.push(account());
+
+    const error = await errorOf(receiveOnOrder(service, tx, { method: 'bank_transfer' }));
+
+    expect(error.errorCode).toBe('SERVICE_DEPOSIT_012');
+    expect(rows).toHaveLength(0);
+    expect(payments).toHaveLength(0);
+  });
+
+  it('D4: a transfer without account passes when the store has no accounts configured', async () => {
+    const { service, tx, rows } = buildOnOrder();
+    await receiveOnOrder(service, tx, { method: 'bank_transfer' });
+    expect(rows[0].bank_account_id).toBeNull();
+  });
+
+  it('an inactive or foreign account is rejected (SERVICE_DEPOSIT_013)', async () => {
+    const inactive = buildOnOrder();
+    inactive.bankAccounts.push(account({ status: 'inactive' }));
+    expect((await errorOf(receiveOnOrder(inactive.service, inactive.tx, { method: 'bank_transfer', bank_account_id: 8 }))).errorCode).toBe('SERVICE_DEPOSIT_013');
+
+    const otherOrg = buildOnOrder();
+    otherOrg.bankAccounts.push(account({ organization_id: 2 }));
+    expect((await errorOf(receiveOnOrder(otherOrg.service, otherOrg.tx, { method: 'bank_transfer', bank_account_id: 8 }))).errorCode).toBe('SERVICE_DEPOSIT_013');
+
+    const otherStore = buildOnOrder();
+    otherStore.bankAccounts.push(account({ store_id: 99 }));
+    expect((await errorOf(receiveOnOrder(otherStore.service, otherStore.tx, { method: 'bank_transfer', bank_account_id: 8 }))).errorCode).toBe('SERVICE_DEPOSIT_013');
+
+    const missing = buildOnOrder();
+    expect((await errorOf(receiveOnOrder(missing.service, missing.tx, { method: 'bank_transfer', bank_account_id: 8 }))).errorCode).toBe('SERVICE_DEPOSIT_013');
+  });
+
+  it('only a transfer keeps the account: a cash deposit ignores it', async () => {
+    const { service, tx, rows } = buildOnOrder();
+    await receiveOnOrder(service, tx, { method: 'cash', bank_account_id: 8 });
+    expect(rows[0].bank_account_id).toBeNull();
+  });
+
+  it('a replay of already received money (skip_bank_account_check) needs no account', async () => {
+    const { service, tx, rows, bankAccounts } = buildOnOrder();
+    bankAccounts.push(account());
+    await receiveOnOrder(service, tx, { method: 'bank_transfer', skip_bank_account_check: true });
+    expect(rows[0].bank_account_id).toBeNull();
+  });
+
+  it('a booking deposit with attach_to_order=false stays in the ledger and is not a payment of the sale order', async () => {
+    const { service, tx, rows, payments } = buildOnOrder();
+    tx.bookings.findFirst.mockResolvedValue({ order_id: 500 });
+    await service.receiveInTx(tx, { store_id: 3, customer_id: 9, booking_id: 70, amount: 100000, method: 'cash', store_payment_method_id: 4, request_id: 'dep-pos-1', user_id: 42, attach_to_order: false });
+    expect(rows[0]).toMatchObject({ booking_id: 70, on_order: true, amount: 100000 });
+    expect(payments).toHaveLength(0);
+  });
+});
+
+/**
+ * QUI-1194 (S3.1, S3.2, S3.4, S3.5): deposit + recharge by another method + refund/settle. The order always shows the
+ * same paid amount as the station balance, every payment carries its method and no cash movement is duplicated.
+ */
+describe('ServiceDepositsService · QUI-1194 deposit, recharge and charge end to end', () => {
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 3, organization_id: 1 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const live = (payments: any[]) => payments.filter((p) => p.state === 'succeeded');
+  const liveSum = (payments: any[]) => live(payments).reduce((sum, p) => sum + Number(p.amount), 0);
+
+  it('deposit $400.000 cash + recharge $100.000 transfer: order paid = station balance, each payment with its method', async () => {
+    const { service, tx, payments, order, rows, movements, bankAccounts } = buildOnOrder({ orderGrand: 250000 });
+    bankAccounts.push({ id: 8, status: 'active', organization_id: 1, store_id: null, available_in_all_stores: true, store_assignments: [] });
+
+    await receiveOnOrder(service, tx, { request_id: 'dep-1' });
+    await receiveOnOrder(service, tx, { amount: 100000, method: 'bank_transfer', store_payment_method_id: 6, bank_account_id: 8, request_id: 'dep-2' });
+
+    const balance = await service.balanceOfInTx(tx, { store_id: 3, sessionId: 11 });
+    expect(balance.balance).toBe(500000);
+    expect(liveSum(payments)).toBe(500000);
+    expect(Number(order.total_paid)).toBe(500000);
+    expect(payments.map((p) => [Number(p.amount), p.store_payment_method_id, p.bank_account_id])).toEqual([
+      [400000, 4, null],
+      [100000, 6, 8],
+    ]);
+    // One cash-flow entry per deposit, none from the order payments.
+    expect(movements.recordModuleCashMovement).toHaveBeenCalledTimes(2);
+    expect(movements.recordModuleCashMovement).toHaveBeenLastCalledWith(tx, expect.objectContaining({ amount: 100000, payment_method: 'bank_transfer' }));
+    expect(rows.filter((r) => r.kind === 'received')).toHaveLength(2);
+  });
+
+  it('charging from the order recognizes the deposit once; the leftover refund leaves both sides at the same figure', async () => {
+    const { service, tx, payments, order, rows, movements } = buildOnOrder({ orderGrand: 250000 });
+    await receiveOnOrder(service, tx, { request_id: 'dep-1' });
+    await receiveOnOrder(service, tx, { amount: 100000, method: 'bank_transfer', store_payment_method_id: 6, request_id: 'dep-2', skip_bank_account_check: true });
+
+    const applied = await service.applyToOrderInTx(tx, { store_id: 3, order_id: 500, session_id: 11, user_id: 42 });
+    // A second charge of the same account applies nothing more: no double application.
+    const again = await service.applyToOrderInTx(tx, { store_id: 3, order_id: 500, session_id: 11, user_id: 42 });
+
+    expect(applied.amount).toBe(250000);
+    expect(again.applied).toBe(false);
+    expect(liveSum(payments)).toBe(250000);
+    expect(Number(order.total_paid)).toBe(250000);
+    expect(rows.filter((r) => r.kind === 'applied').reduce((sum, r) => sum + Number(r.amount), 0)).toBe(250000);
+    expect((await service.balanceOfInTx(tx, { store_id: 3, sessionId: 11 })).balance).toBe(250000);
+
+    const refunded = await service.refundInTx(tx, { store_id: 3, customer_id: 9, session_id: 11, request_id: 'ref-1', user_id: 42, method: 'cash' });
+    expect(refunded.amount).toBe(250000);
+    expect((await service.balanceOfInTx(tx, { store_id: 3, sessionId: 11 })).balance).toBe(0);
+    // Order keeps exactly what the account used; cash: 2 receipts + 1 refund, nothing duplicated by the charge.
+    expect(liveSum(payments)).toBe(250000);
+    expect(movements.recordModuleCashMovement).toHaveBeenCalledTimes(3);
   });
 });
