@@ -102,4 +102,36 @@ describe('ConversationListComponent advanced filters', () => {
     clearButton()!.click();
     expect(emitted).toEqual([{}]);
   });
+
+  it('r8 H7: with WhatsApp chosen, email-only filters are disabled and explain why, never flipping to email', async () => {
+    await render({ channel: 'whatsapp' });
+    const filters = (
+      dropdown().nativeElement as HTMLElement & {
+        filters: Array<{ key: string; disabled?: boolean; helpText?: string }>;
+      }
+    ).filters;
+    const channel = filters.find((item) => item.key === 'channel');
+    const emailOnly = filters.filter((item) => item.key !== 'channel');
+    expect(channel?.disabled).toBeFalsy();
+    expect(emailOnly.map((item) => item.key)).toEqual(['origin', 'message_status', 'date']);
+    expect(emailOnly.every((item) => item.disabled === true)).toBeTrue();
+    expect(emailOnly.every((item) => item.helpText?.includes('Correo'))).toBeTrue();
+
+    dropdown().triggerEventHandler('filterChange', {
+      channel: 'whatsapp',
+      origin: 'campaign',
+      date_from: '2026-12-01',
+    });
+    expect(emitted).toEqual([{ channel: 'whatsapp' }]);
+  });
+
+  it('r8 H7: with email or no channel chosen, all email filters stay enabled', async () => {
+    await render({ channel: 'email' });
+    const filters = (
+      dropdown().nativeElement as HTMLElement & {
+        filters: Array<{ key: string; disabled?: boolean }>;
+      }
+    ).filters;
+    expect(filters.every((item) => !item.disabled)).toBeTrue();
+  });
 });

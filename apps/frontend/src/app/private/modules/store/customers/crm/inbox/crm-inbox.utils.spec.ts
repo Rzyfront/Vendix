@@ -16,6 +16,8 @@ import {
   isFailedEmail,
   groupByDay,
   inboxQuery,
+  INBOX_SEARCH_MAX_LENGTH,
+  SENT_EMAILS_SEARCH_MAX_LENGTH,
   initials,
   listTimeLabel,
   mergeMessages,
@@ -98,10 +100,28 @@ describe('crm-inbox.utils', () => {
       expect(inboxQuery('all', '', {})).toEqual({ q: undefined });
     });
 
-    it('pins the email channel when an email filter is set', () => {
+    it('r8 H7: another channel wins over the email filters', () => {
       expect(
         inboxQuery('mine', 'factura', {
           channel: 'whatsapp',
+          origin: 'notification',
+          message_status: 'failed_or_bounced',
+          date_from: '2026-12-01',
+        }),
+      ).toEqual({ assigned: 'me', q: 'factura', channel: 'whatsapp' });
+    });
+
+    it('r8 H5: cuts the search to the 100 characters the conversations API accepts', () => {
+      const subject = `  ${'a'.repeat(99)} ${'b'.repeat(80)}`;
+      const query = inboxQuery('all', subject);
+      expect(query.q).toBe('a'.repeat(99));
+      expect(inboxQuery('all', 'x'.repeat(250)).q).toBe('x'.repeat(INBOX_SEARCH_MAX_LENGTH));
+    });
+
+    it('pins the email channel when an email filter is set', () => {
+      expect(
+        inboxQuery('mine', 'factura', {
+          channel: 'email',
           origin: 'notification',
           message_status: 'failed_or_bounced',
           date_from: '2026-12-01',
@@ -214,7 +234,11 @@ describe('crm-inbox.utils', () => {
     });
 
     it('shows the email channel when an email filter is set, any other channel alone', () => {
-      expect(toAdvancedFilters({ channel: 'whatsapp', origin: 'flow' })).toEqual({
+      // r8 H7: WhatsApp chosen is not switched to email: the email filters go.
+      expect(
+        toAdvancedFilters({ channel: 'whatsapp', origin: 'flow', date_from: '2026-12-01' }),
+      ).toEqual({ channel: 'whatsapp' });
+      expect(toAdvancedFilters({ channel: 'email', origin: 'flow' })).toEqual({
         channel: 'email',
         origin: 'flow',
       });
@@ -358,6 +382,8 @@ describe('crm-inbox.utils', () => {
 
     it('builds the query without empty values', () => {
       expect(sentEmailsQuery({}, '   ')).toEqual({});
+      // r8 H5: a pasted long subject is cut to the 120 characters the API accepts.
+      expect(sentEmailsQuery({}, 'y'.repeat(300)).q).toBe('y'.repeat(SENT_EMAILS_SEARCH_MAX_LENGTH));
       expect(sentEmailsQuery({ status: 'read' }, ' Factura ', 7)).toEqual({
         status: 'read',
         q: 'Factura',

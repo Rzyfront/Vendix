@@ -180,6 +180,7 @@
                 [showPresets]="filter.showPresets !== false"
                 [presetRange]="filter.presetRange ?? 'toDate'"
                 [stacked]="true"
+                [disabled]="filter.disabled || false"
                 (valueChange)="onDateRangeChange(filter, $event)"
               ></vendix-date-range-filter>
             }

@@ -304,18 +304,22 @@ export function newClientRequestId(): string {
 /**
  * List query for a tab, the search box and the advanced filters; a blank
  * search sends no `q` and unset filters send nothing. Email filters (origin,
- * delivery, dates) only exist for emails, so they also pin the channel.
+ * delivery, dates) only exist for emails: without a channel they pin it to
+ * email, and with another channel they are left out.
  */
 export function inboxQuery(
   filter: InboxFilter,
   search: string,
   advanced: InboxAdvancedFilters = {},
 ): CrmConversationsQuery {
-  const q = search.trim() || undefined;
+  const q = searchTerm(search, INBOX_SEARCH_MAX_LENGTH);
   const query: CrmConversationsQuery = { ...tabQuery(filter), q };
-  const emailOnly = hasEmailFilters(advanced);
-  const channel = emailOnly ? 'email' : advanced.channel;
-  if (channel) query.channel = channel;
+  // Same rule as `toAdvancedFilters` (r8 H7): another channel wins.
+  if (advanced.channel && advanced.channel !== 'email') {
+    query.channel = advanced.channel;
+    return query;
+  }
+  if (advanced.channel || hasEmailFilters(advanced)) query.channel = 'email';
   if (advanced.origin) query.origin = advanced.origin;
   if (advanced.message_status) query.message_status = advanced.message_status;
   if (advanced.date_from) query.date_from = advanced.date_from;
@@ -336,6 +340,19 @@ function tabQuery(filter: InboxFilter): CrmConversationsQuery {
     default:
       return {};
   }
+}
+
+/**
+ * r8 H5: longest `q` each list accepts (`@MaxLength` of the conversations and
+ * the sent-emails DTOs). A longer search, such as a pasted subject, is cut
+ * instead of failing the whole list with a 400.
+ */
+export const INBOX_SEARCH_MAX_LENGTH = 100;
+export const SENT_EMAILS_SEARCH_MAX_LENGTH = 120;
+
+/** Trimmed search cut to `max` characters; undefined when blank. */
+function searchTerm(search: string, max: number): string | undefined {
+  return search.trim().slice(0, max).trim() || undefined;
 }
 
 export function hasEmailFilters(advanced: InboxAdvancedFilters): boolean {
@@ -386,8 +403,18 @@ export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
   const [from, to] = orderDays(day(values['date_from']), day(values['date_to']));
   if (from) filters.date_from = from;
   if (to) filters.date_to = to;
-  // Email filters only match emails: the dropdown shows the channel queried.
-  if (hasEmailFilters(filters)) filters.channel = 'email';
+  // r8 H7: another channel wins over the email filters (they are disabled
+  // in the dropdown then) instead of being switched to email behind the
+  // user's back. Without a channel, an email filter pins it to email and the
+  // dropdown shows it.
+  if (filters.channel && filters.channel !== 'email') {
+    delete filters.origin;
+    delete filters.message_status;
+    delete filters.date_from;
+    delete filters.date_to;
+  } else if (hasEmailFilters(filters)) {
+    filters.channel = 'email';
+  }
   return filters;
 }
 
@@ -463,7 +490,7 @@ export function sentEmailsQuery(
   customerId: number | null = null,
 ): CrmEmailsQuery {
   const query: CrmEmailsQuery = { ...filters };
-  const q = search.trim();
+  const q = searchTerm(search, SENT_EMAILS_SEARCH_MAX_LENGTH);
   if (q) query.q = q;
   if (customerId) query.customer_id = customerId;
   return query;

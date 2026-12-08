@@ -40,6 +40,7 @@ imports: [
             [options]="presetOptions"
             [ngModel]="selectedPreset()"
             (ngModelChange)="onPresetChange($event)"
+            [disabled]="disabled()"
             size="sm"
             placeholder="Período"
           ></app-selector>
@@ -53,7 +54,8 @@ imports: [
             type="date"
             [ngModel]="customStartDate()"
             (ngModelChange)="onDayChange($event)"
-            class="flex-1 px-3 py-2 text-sm border-[3px] border-black rounded-2xl bg-background text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors w-full"
+            [disabled]="disabled()"
+            class="flex-1 px-3 py-2 text-sm border-[3px] border-black rounded-2xl bg-background text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors w-full disabled:opacity-60 disabled:cursor-not-allowed"
           />
         </div>
       }
@@ -65,14 +67,16 @@ imports: [
             type="date"
             [ngModel]="customStartDate()"
             (ngModelChange)="onStartDateChange($event)"
-            class="flex-1 px-3 py-2 text-sm border-[3px] border-black rounded-2xl bg-background text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors w-full"
+            [disabled]="disabled()"
+            class="flex-1 px-3 py-2 text-sm border-[3px] border-black rounded-2xl bg-background text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors w-full disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <span class="text-text-secondary text-sm">-</span>
           <input
             type="date"
             [ngModel]="customEndDate()"
             (ngModelChange)="onEndDateChange($event)"
-            class="flex-1 px-3 py-2 text-sm border-[3px] border-black rounded-2xl bg-background text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors w-full"
+            [disabled]="disabled()"
+            class="flex-1 px-3 py-2 text-sm border-[3px] border-black rounded-2xl bg-background text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors w-full disabled:opacity-60 disabled:cursor-not-allowed"
           />
         </div>
         <!-- QUI-1018: an inverted range is not emitted; this says why. -->
@@ -116,6 +120,9 @@ export class DateRangeFilterComponent {
    *   dejar por fuera citas y pedidos programados después de hoy.
    */
   presetRange = input<DatePresetRange>('toDate');
+
+  /** Deshabilita el selector de período y las entradas de fecha. */
+  disabled = input<boolean>(false);
 
   valueChange = output<DateRangeFilter>();
 

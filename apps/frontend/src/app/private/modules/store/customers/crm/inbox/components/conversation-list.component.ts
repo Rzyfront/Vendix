@@ -110,7 +110,7 @@ const ADVANCED_FILTERS: FilterConfig[] = [
             title="Filtrar conversaciones"
             triggerLabel="Filtros"
             triggerIcon="filter"
-            [filters]="advancedFilters"
+            [filters]="advancedFilters()"
             [filterValues]="filterValues()"
             [panelFit]="true"
             (filterChange)="advancedChange.emit(toFilters($event))"
@@ -282,7 +282,19 @@ export class ConversationListComponent {
   readonly clearFilters = output<void>();
 
   protected readonly skeletonRows = [1, 2, 3, 4, 5];
-  protected readonly advancedFilters = ADVANCED_FILTERS;
+  /**
+   * r8 H7: with another channel chosen, the email filters stay visible but
+   * disabled and say why, instead of switching the channel to email.
+   */
+  protected readonly advancedFilters = computed<FilterConfig[]>(() => {
+    const channel = this.advanced().channel;
+    if (!channel || channel === 'email') return ADVANCED_FILTERS;
+    return ADVANCED_FILTERS.map((config) =>
+      config.key === 'channel'
+        ? config
+        : { ...config, disabled: true, helpText: 'Solo correos: elige el canal Correo para usarlo.' },
+    );
+  });
   protected readonly toFilters = toAdvancedFilters;
 
   protected readonly filterValues = computed<FilterValues>(() => {
