@@ -139,7 +139,11 @@ export class PrintFiscalValidatorService {
     if ((formatType as string) === 'pos_sale_ticket') {
       const customTemplate = definition?.custom_template;
       const usesCustomTemplate = typeof customTemplate === 'string' && customTemplate.trim().length > 0;
-      const hasToken = usesCustomTemplate && /\{\{document\.non_fiscal_disclaimer\}\}/.test(customTemplate);
+      // QUI-1199 (E-P2, D12): `{{ document.non_fiscal_disclaimer }}` con espacios
+      // es la misma variable para el compilador; exigir la forma compacta
+      // bloqueaba guardar tickets cuya leyenda se insertó desde el editor.
+      const hasToken =
+        usesCustomTemplate && /\{\{\s*document\.non_fiscal_disclaimer\s*\}\}/.test(customTemplate);
       const hasStructuredDisclaimer =
         !usesCustomTemplate &&
         (definition?.sections ?? []).some(

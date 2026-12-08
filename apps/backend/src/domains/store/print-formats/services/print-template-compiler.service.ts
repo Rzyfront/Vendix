@@ -69,14 +69,14 @@ export class PrintTemplateCompilerService {
     }
 
     // Verificar bloques if / each no cerrados
-    const ifOpens = (template.match(/\{\{#if\s+[^}]+\}\}/g) || []).length;
-    const ifCloses = (template.match(/\{\{\/if\}\}/g) || []).length;
+    const ifOpens = (template.match(/\{\{\s*#if\s+[^}]+\}\}/g) || []).length;
+    const ifCloses = (template.match(/\{\{\s*\/if\s*\}\}/g) || []).length;
     if (ifOpens !== ifCloses) {
       errors.push(`Bloques {{#if}} abiertos (${ifOpens}) no coinciden con cierres {{/if}} (${ifCloses})`);
     }
 
-    const eachOpens = (template.match(/\{\{#each\s+[^}]+\}\}/g) || []).length;
-    const eachCloses = (template.match(/\{\{\/each\}\}/g) || []).length;
+    const eachOpens = (template.match(/\{\{\s*#each\s+[^}]+\}\}/g) || []).length;
+    const eachCloses = (template.match(/\{\{\s*\/each\s*\}\}/g) || []).length;
     if (eachOpens !== eachCloses) {
       errors.push(`Bloques {{#each}} abiertos (${eachOpens}) no coinciden con cierres {{/each}} (${eachCloses})`);
     }
@@ -110,7 +110,8 @@ export class PrintTemplateCompilerService {
     let result = template;
 
     // 1. Procesar bloques {{#each collection}}...{{/each}}
-    const eachRegex = /\{\{#each\s+([a-zA-Z0-9_.]+)\}\}([\s\S]*?)\{\{\/each\}\}/g;
+    const eachRegex =
+      /\{\{\s*#each\s+([a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)\{\{\s*\/each\s*\}\}/g;
     result = result.replace(eachRegex, (_, collectionPath, innerTemplate) => {
       usedTokens.push(`each:${collectionPath}`);
       const collection = this.resolvePath(data, collectionPath);
@@ -173,7 +174,8 @@ export class PrintTemplateCompilerService {
   }
 
   private processConditionals(template: string, data: any, usedTokens: string[]): string {
-    const ifRegex = /\{\{#if\s+([!a-zA-Z0-9_.]+)\}\}([\s\S]*?)(?:\{\{else\}\}([\s\S]*?))?\{\{\/if\}\}/g;
+    const ifRegex =
+      /\{\{\s*#if\s+(!?\s*[a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)(?:\{\{\s*else\s*\}\}([\s\S]*?))?\{\{\s*\/if\s*\}\}/g;
     return template.replace(ifRegex, (_, conditionExpr, trueBranch, falseBranch = '') => {
       let isNegated = false;
       let path = conditionExpr.trim();
@@ -212,7 +214,7 @@ export class PrintTemplateCompilerService {
     tz?: string,
   ): string {
     // Soportar {{#raw}}...{{/raw}} o triple llave {{{raw_html}}} para contenido HTML explícito (ej: QR svg o base64 image tag)
-    const rawTokenRegex = /\{\{\{([@a-zA-Z0-9_.]+)\}\}\}/g;
+    const rawTokenRegex = /\{\{\{\s*([@a-zA-Z0-9_.]+)\s*\}\}\}/g;
     let res = template.replace(rawTokenRegex, (_, tokenPath) => {
       usedTokens.push(tokenPath);
       if (mode === 'tokenized') {
@@ -223,7 +225,7 @@ export class PrintTemplateCompilerService {
     });
 
     // Helper tokens: {{helperName path}}
-    const helperRegex = /\{\{(money|date|upper|lower|raw)\s+([@a-zA-Z0-9_.]+)\}\}/g;
+    const helperRegex = /\{\{\s*(money|date|upper|lower|raw)\s+([@a-zA-Z0-9_.]+)\s*\}\}/g;
     res = res.replace(helperRegex, (_, helperName, tokenPath) => {
       usedTokens.push(`${helperName}:${tokenPath}`);
       if (mode === 'tokenized') {
@@ -254,7 +256,7 @@ export class PrintTemplateCompilerService {
     });
 
     // Standard tokens: {{path.to.val}}
-    const standardTokenRegex = /\{\{([@a-zA-Z0-9_.]+)\}\}/g;
+    const standardTokenRegex = /\{\{\s*([@a-zA-Z0-9_.]+)\s*\}\}/g;
     res = res.replace(standardTokenRegex, (_, tokenPath) => {
       usedTokens.push(tokenPath);
       if (mode === 'tokenized') {

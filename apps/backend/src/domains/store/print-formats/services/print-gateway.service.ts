@@ -39,6 +39,7 @@ import {
   DEFAULT_STORE_TIMEZONE,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
+import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
 
 export interface RenderResult {
   format_type: print_format_type_enum;
@@ -473,6 +474,47 @@ export class PrintGatewayService {
   }
 
   /**
+   * QUI-1199 (E-P10, E-P14): definición base sobre la que se aplican los
+   * `overrides` de la tienda — la plantilla asignada (solo si es del sistema o
+   * de la organización de la tienda) o, si no hay, la plantilla del sistema —.
+   * El guardado la funde con `mergeDefinition`, el mismo merge que usa el
+   * render, para validar exactamente lo que después se imprime.
+   */
+  async resolveBaseDefinition(
+    storeId: number,
+    formatType: print_format_type_enum,
+    templateId?: number | null,
+  ): Promise<PrintFormatDefinition> {
+    if (templateId) {
+      const owned = await this.resolveOwnedTemplate(storeId, formatType, templateId);
+      if (owned) return owned as PrintFormatDefinition;
+    }
+    const systemTemplate = await this.prisma.print_templates.findFirst({
+      where: { is_system: true, format_type: formatType },
+      select: { definition: true },
+    });
+    if (!systemTemplate?.definition) {
+      throw new VendixHttpException(
+        ErrorCodes.PRINT_FORMAT_NOT_FOUND_001,
+        `No se encontró plantilla base para el formato: ${formatType}`,
+      );
+    }
+    return systemTemplate.definition as unknown as PrintFormatDefinition;
+  }
+
+  /**
+   * QUI-1199 (E-P14): una plantilla solo se puede asignar a la tienda si es
+   * del sistema o de su organización, y del mismo tipo de formato.
+   */
+  async isTemplateAssignable(
+    storeId: number,
+    formatType: print_format_type_enum,
+    templateId: number,
+  ): Promise<boolean> {
+    return (await this.resolveOwnedTemplate(storeId, formatType, templateId)) !== null;
+  }
+
+  /**
    * Plantilla del Hub verificada contra el tipo de formato y el dueño.
    *
    * `print_templates` es un modelo de ORGANIZACIÓN y el cliente de esta clase
@@ -655,7 +697,7 @@ export class PrintGatewayService {
       if (paperErrors.length > 0) {
         throw new VendixHttpException(
           ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-          'schema validation failed for print preview draft',
+          describeDefinitionErrors(paperErrors, 'No se puede previsualizar el borrador'),
           { errors: validation.errors },
         );
       }
@@ -804,7 +846,11 @@ export class PrintGatewayService {
     return paper as PrintFormatDefinition['paper'];
   }
 
-  private mergeDefinition(
+  /**
+   * Fusión base + overrides de la tienda. Pública para que el guardado valide
+   * con la misma regla que el render (QUI-1199, E-P10).
+   */
+  mergeDefinition(
     base: PrintFormatDefinition,
     overrides: Record<string, any>,
   ): PrintFormatDefinition {

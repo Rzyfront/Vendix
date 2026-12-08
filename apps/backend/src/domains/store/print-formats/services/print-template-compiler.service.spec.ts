@@ -97,4 +97,48 @@ describe('PrintTemplateCompilerService', () => {
     const badTemplate = '<div>{{#if user.name}}Hola {{user.name}}</div>'; // unclosed if
     expect(() => service.compile(badTemplate, {})).toThrow(VendixHttpException);
   });
+  // E-P1 (QUI-1199): el editor históricamente insertaba `{{ ruta }}` con
+  // espacios y el compilador solo reconocía la forma compacta, así que el
+  // ticket imprimía la variable literal. Toda forma acepta espacios.
+  describe('tokens con espacios dentro de las llaves (E-P1)', () => {
+    const data = {
+      store: { name: 'Mi Tienda' },
+      totals: { grand_total: 15000 },
+      logo: '<img src="x.png">',
+      items: [{ product_name: 'Item A' }, { product_name: 'Item B' }],
+      show: true,
+    };
+
+    it('resuelve un token simple con espacios', () => {
+      const res = service.compile('<b>{{ store.name }}</b>', data);
+      expect(res.compiled).toBe('<b>Mi Tienda</b>');
+      expect(res.usedTokens).toContain('store.name');
+    });
+
+    it('resuelve un helper con espacios', () => {
+      const res = service.compile('{{ money totals.grand_total }}', data);
+      expect(res.compiled).toBe('$15.000');
+    });
+
+    it('resuelve la triple llave con espacios', () => {
+      const res = service.compile('{{{ logo }}}', data);
+      expect(res.compiled).toBe('<img src="x.png">');
+    });
+
+    it('resuelve bloques #if/else con espacios', () => {
+      const tpl = '{{ #if show }}SI{{ else }}NO{{ /if }}|{{#if !show}}A{{else}}B{{/if}}';
+      expect(service.compile(tpl, data).compiled).toBe('SI|B');
+    });
+
+    it('resuelve bloques #each con espacios', () => {
+      const tpl = '{{ #each items }}[{{ product_name }}]{{ /each }}';
+      expect(service.compile(tpl, data).compiled).toBe('[Item A][Item B]');
+    });
+
+    it('la forma compacta sigue produciendo exactamente lo mismo', () => {
+      const compact = service.compile('{{store.name}}-{{money totals.grand_total}}', data);
+      const spaced = service.compile('{{ store.name }}-{{ money totals.grand_total }}', data);
+      expect(spaced.compiled).toBe(compact.compiled);
+    });
+  });
 });

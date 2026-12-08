@@ -38,6 +38,7 @@ import {
   ResolveDocumentTypeEnum,
 } from '../dto/print-resolve.dto';
 import { PrintFiscalGateService } from '../services/print-fiscal-gate.service';
+import { ParsePrintFormatTypePipe } from '../lib/parse-print-format-type.pipe';
 
 @ApiTags('Store Print Formats Hub')
 @Controller('store/print-formats')
@@ -84,7 +85,7 @@ export class PrintFormatsController {
   @Permissions('store:settings:read', 'invoicing:read', 'store:pos:access', 'store:orders:read')
   // Quien imprime también debe poder leer la política automática vigente.
   @ApiOperation({ summary: 'Get print format configuration and template detail' })
-  async getFormatDetail(@Param('formatType') formatType: print_format_type_enum) {
+  async getFormatDetail(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
 
@@ -100,7 +101,7 @@ export class PrintFormatsController {
   @Permissions('store:settings:update')
   @ApiOperation({ summary: 'Update print format configuration and overrides for store' })
   async updateFormat(
-    @Param('formatType') formatType: print_format_type_enum,
+    @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,
     @Body() dto: UpdatePrintFormatConfigDto,
   ) {
     const context = RequestContextService.getContext();
@@ -123,7 +124,7 @@ export class PrintFormatsController {
   @Delete(':formatType')
   @Permissions('store:settings:update')
   @ApiOperation({ summary: 'Reset print format to system defaults' })
-  async resetFormat(@Param('formatType') formatType: print_format_type_enum) {
+  async resetFormat(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
 
@@ -142,7 +143,7 @@ export class PrintFormatsController {
   // siendo de sólo lectura: no persiste ni toma consecutivo.
   @ApiOperation({ summary: 'Generate live preview of print format with draft overrides' })
   async previewFormat(
-    @Param('formatType') formatType: print_format_type_enum,
+    @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,
     @Body() dto: PrintPreviewRequestDto,
   ) {
     const context = RequestContextService.getContext();
@@ -165,7 +166,7 @@ export class PrintFormatsController {
   @Post(':formatType/activate')
   @Permissions('store:settings:update')
   @ApiOperation({ summary: 'Activate print gateway for format type' })
-  async activateGateway(@Param('formatType') formatType: print_format_type_enum) {
+  async activateGateway(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
     const orgId = context?.organization_id;
@@ -181,7 +182,7 @@ export class PrintFormatsController {
   @Post(':formatType/deactivate')
   @Permissions('store:settings:update')
   @ApiOperation({ summary: 'Deactivate print gateway for format type (fallback to legacy)' })
-  async deactivateGateway(@Param('formatType') formatType: print_format_type_enum) {
+  async deactivateGateway(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
     const orgId = context?.organization_id;
@@ -289,7 +290,7 @@ export class PrintFormatsController {
   @Permissions('store:settings:read')
   @ApiOperation({ summary: 'List recent documents of a print format for the current store' })
   async getRecentDocuments(
-    @Param('formatType') formatType: string,
+    @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,
     @Query('limit') limit?: string,
   ) {
     const context = RequestContextService.getContext();

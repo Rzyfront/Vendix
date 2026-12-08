@@ -21,6 +21,7 @@ import {
   CreatePrintTemplateDto,
   UpdateTemplateShareDto,
 } from '../dto/print-template.dto';
+import { ParsePrintFormatTypePipe } from '../lib/parse-print-format-type.pipe';
 
 @ApiTags('Store Print Templates Library')
 @Controller('store/print-formats/library')
@@ -37,7 +38,7 @@ export class PrintTemplatesLibraryController {
   // factura (E.1) lista esta biblioteca, y quien factura no siempre tiene
   // permisos de ajustes de tienda u organización.
   @ApiOperation({ summary: 'List shared print templates available for organization' })
-  async listTemplates(@Query('formatType') formatType?: print_format_type_enum) {
+  async listTemplates(@Query('formatType', ParsePrintFormatTypePipe) formatType?: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const orgId = context?.organization_id;
 

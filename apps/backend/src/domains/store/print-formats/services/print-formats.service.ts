@@ -31,6 +31,7 @@ import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 // forma snake_case canónica ANTES de validar, y estampa `v: 2` cuando falta.
 // Ver doc del módulo para la razón de cada alias y del estampado.
 import { normalizeDefinition } from '../schemas/definition-normalizer';
+import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
 
 /**
  * @deprecated [print-editor-dsk] — La validación pasó a ser INCONDICIONAL:
@@ -307,7 +308,7 @@ export class PrintFormatsService {
       if (!result.valid) {
         throw new VendixHttpException(
           ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-          'schema validation failed for store format overrides',
+          describeDefinitionErrors(result.errors),
           { errors: result.errors },
         );
       }
@@ -322,16 +323,37 @@ export class PrintFormatsService {
       );
     }
 
-    // Si se están enviando overrides con definición estructurada o custom, validar fiscalmente
-    if (normalizedOverrides) {
-      const current = await this.gateway.resolveEffectiveConfig(storeId, formatType);
-      const merged = { ...current.definition, ...normalizedOverrides };
-      this.fiscalValidator.assertSaveCompliance(formatType, merged as any);
-    }
-
     const existing = await this.storePrisma.store_print_format_configs.findFirst({
       where: { store_id: storeId, format_type: formatType },
     });
+
+    // QUI-1199 (E-P14): la plantilla que se asigna debe ser del sistema o de
+    // la organización de la tienda y del mismo formato. Sin esto, cualquier id
+    // ajeno quedaba guardado y se imprimía (y el detalle lo devolvía). Solo se
+    // comprueba cuando cambia: el editor reenvía el `template_id` vigente en
+    // cada guardado y una asignación previa nunca debe impedir guardar.
+    if (typeof dto.template_id === 'number' && dto.template_id !== existing?.template_id) {
+      const assignable = await this.gateway.isTemplateAssignable(storeId, formatType, dto.template_id);
+      if (!assignable) {
+        throw new VendixHttpException(
+          ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001,
+          'La plantilla elegida no existe o no está disponible para este formato.',
+        );
+      }
+    }
+
+    // Si se están enviando overrides con definición estructurada o custom,
+    // validar fiscalmente lo que de verdad se imprimirá: la base vigente tras
+    // guardar (plantilla asignada o del sistema) fundida con los overrides
+    // nuevos mediante el mismo `mergeDefinition` del render (QUI-1199, E-P10).
+    // Antes se fundía en superficial sobre la definición con los overrides
+    // VIEJOS, y podía aceptar o rechazar algo distinto de lo impreso.
+    if (normalizedOverrides) {
+      const templateId = dto.template_id !== undefined ? dto.template_id : existing?.template_id ?? null;
+      const base = await this.gateway.resolveBaseDefinition(storeId, formatType, templateId);
+      const merged = this.gateway.mergeDefinition(base, normalizedOverrides);
+      this.fiscalValidator.assertSaveCompliance(formatType, merged);
+    }
 
     let result;
     if (existing) {
@@ -464,7 +486,7 @@ export class PrintFormatsService {
     if (!result.valid) {
       throw new VendixHttpException(
         ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-        'schema validation failed for library template definition',
+        describeDefinitionErrors(result.errors),
         { errors: result.errors },
       );
     }

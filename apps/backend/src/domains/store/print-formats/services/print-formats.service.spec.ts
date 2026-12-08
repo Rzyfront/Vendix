@@ -50,6 +50,8 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
 
   async function build(
     storePrismaStub: ReturnType<typeof buildStorePrismaStub>,
+    gatewayExtras: Partial<Record<'isTemplateAssignable' | 'resolveBaseDefinition' | 'mergeDefinition', jest.Mock>> = {},
+    fiscalValidator: unknown = { assertFiscalCompliance: jest.fn() },
   ): Promise<PrintFormatsService> {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -65,9 +67,11 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
               gateway_enabled: false,
               is_customized: false,
             }),
+            isTemplateAssignable: jest.fn().mockResolvedValue(true),
+            ...gatewayExtras,
           },
         },
-        { provide: PrintFiscalValidatorService, useValue: { assertFiscalCompliance: jest.fn() } },
+        { provide: PrintFiscalValidatorService, useValue: fiscalValidator },
         {
           provide: DocumentDataProviderRegistry,
           useValue: { getProvider: jest.fn().mockReturnValue({ getAvailableTokens: jest.fn().mockReturnValue([]) }) },
@@ -269,6 +273,107 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
           data: expect.objectContaining({ template_id: 9, is_active: false }),
         }),
       );
+    });
+  });
+
+  describe('QUI-1199 — validación del guardado', () => {
+    it('E-P14: rechaza un template_id ajeno (otra organización o formato) sin persistir nada', async () => {
+      const prisma = buildStorePrismaStub({ findFirstConfig: null });
+      const isTemplateAssignable = jest.fn().mockResolvedValue(false);
+      const service = await build(prisma, { isTemplateAssignable });
+
+      await expect(
+        service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', { template_id: 999 }),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_TEMPLATE_NOT_FOUND_001' });
+      expect(isTemplateAssignable).toHaveBeenCalledWith(10, 'fiscal_electronic_invoice', 999);
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('E-P14: reenviar el template_id ya asignado no vuelve a exigir pertenencia', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: null },
+      });
+      const isTemplateAssignable = jest.fn().mockResolvedValue(false);
+      const service = await build(prisma, { isTemplateAssignable });
+
+      await service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', { template_id: 9, is_active: true });
+
+      expect(isTemplateAssignable).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalled();
+    });
+
+    it('E-P14: template_id null (volver a la del sistema) no consulta pertenencia y se persiste', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: null },
+      });
+      const isTemplateAssignable = jest.fn();
+      const service = await build(prisma, { isTemplateAssignable });
+
+      await service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', { template_id: null });
+
+      expect(isTemplateAssignable).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ template_id: null }) }),
+      );
+    });
+
+    it('E-P10: valida la fusión por id del render (mergeDefinition), no una fusión superficial', async () => {
+      // Base del ticket POS con el pie y su leyenda no fiscal. El override
+      // solo cambia la sección de ítems: con la fusión superficial de antes
+      // `sections` del override reemplazaba TODAS las secciones, el pie
+      // desaparecía y el guardado fallaba aunque lo impreso sí la lleva.
+      const posBase: PrintFormatDefinition = {
+        paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 0, copies: 1 },
+        sections: [
+          { id: 'sec_items', type: 'items_table', title: 'Ítems', enabled: true, order: 1 },
+          {
+            id: 'sec_footer', type: 'footer', title: 'Pie', enabled: true, order: 2,
+            fields: [{ id: 'f_disclaimer', key: 'document.non_fiscal_disclaimer', label: 'Leyenda', enabled: true }],
+          },
+        ],
+      };
+      const prisma = buildStorePrismaStub({ findFirstConfig: null });
+      const resolveBaseDefinition = jest.fn().mockResolvedValue(posBase);
+      // Fusión real del gateway (método de instancia sin dependencias).
+      const realGateway = Object.create(PrintGatewayService.prototype) as PrintGatewayService;
+      const mergeDefinition = jest.fn((b, o) => realGateway.mergeDefinition(b, o));
+      const service = await build(
+        prisma,
+        { resolveBaseDefinition, mergeDefinition },
+        new PrintFiscalValidatorService(),
+      );
+
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_sale_ticket', {
+          overrides: {
+            v: 2,
+            paper: { format: 'thermal_80', width_mm: 80 },
+            sections: [{ id: 'sec_items', type: 'items_table', title: 'Productos', enabled: true, order: 1 }],
+          },
+        }),
+      ).resolves.toBeDefined();
+      expect(resolveBaseDefinition).toHaveBeenCalledWith(10, 'pos_sale_ticket', null);
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalled();
+    });
+
+    it('E-P10: la base validada es la de la plantilla que quedará asignada tras guardar', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: null },
+      });
+      const resolveBaseDefinition = jest.fn().mockResolvedValue(baseDefinition);
+      const mergeDefinition = jest.fn((b) => b);
+      const assertSaveCompliance = jest.fn();
+      const service = await build(
+        prisma,
+        { resolveBaseDefinition, mergeDefinition },
+        { assertSaveCompliance },
+      );
+
+      await service.updateStoreFormat(10, 3, 'quotation', { overrides: { v: 2, paper: { format: 'letter' }, styles: { font_size_base_pt: 11 } } });
+
+      expect(resolveBaseDefinition).toHaveBeenCalledWith(10, 'quotation', 9);
+      expect(assertSaveCompliance).toHaveBeenCalledWith('quotation', baseDefinition);
     });
   });
 });
