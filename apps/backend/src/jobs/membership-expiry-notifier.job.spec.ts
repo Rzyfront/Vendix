@@ -63,7 +63,16 @@ function membershipsTable(rows: MembershipRow[]) {
   });
 }
 
-function build(opts: { memberships: MembershipRow[]; settings?: { store_id: number; settings: unknown }[] }) {
+/** Flow of a store as the policy resolves it: only `enabled` matters to the job. */
+const flow = (enabled: boolean) => ({ flow_key: 'x', enabled }) as never;
+const STAFF_ON = flow(true);
+
+function build(opts: {
+  memberships: MembershipRow[];
+  settings?: { store_id: number; settings: unknown }[];
+  /** `staff` / `customer` switches by store id; stores not listed have the staff flow on and the customer one off. */
+  flows?: Record<number, { staff?: boolean; customer?: boolean }>;
+}) {
   const membershipsFindMany = membershipsTable(opts.memberships);
   const settingsFindMany = jest.fn(async (args: { where: { store_id: { in: number[] } } }) =>
     (opts.settings ?? []).filter((row) => args.where.store_id.in.includes(row.store_id)),
@@ -75,8 +84,18 @@ function build(opts: { memberships: MembershipRow[]; settings?: { store_id: numb
   };
   const prisma = { withoutScope: () => client };
   const createAndBroadcast = jest.fn(async () => ({ id: 1 }));
-  const job = new MembershipExpiryNotifierJob(prisma as never, { createAndBroadcast } as never);
-  return { job, createAndBroadcast, membershipsFindMany, settingsFindMany };
+  const resolveFlow = jest.fn(async (store_id: number, key: string) => {
+    const f = opts.flows?.[store_id];
+    return key.endsWith('_customer') ? flow(f?.customer ?? false) : f?.staff === false ? flow(false) : STAFF_ON;
+  });
+  const emit = jest.fn();
+  const job = new MembershipExpiryNotifierJob(
+    prisma as never,
+    { createAndBroadcast } as never,
+    { resolveFlow } as never,
+    { emit } as never,
+  );
+  return { job, createAndBroadcast, membershipsFindMany, settingsFindMany, resolveFlow, emit, client };
 }
 
 const notifiedIds = (mock: jest.Mock) =>
@@ -111,7 +130,7 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
       'Membresía por vencer',
       `La membresía #1 vence el ${inDays(2).toISOString().slice(0, 10)}.`,
       { membership_id: 1, customer_id: 3, plan_id: 4, period_end: inDays(2).toISOString() },
-      { dedupe_key: `membership_expiring:1:${inDays(2).toISOString()}` },
+      { dedupe_key: `membership_expiring:1:${inDays(2).toISOString()}`, flow: STAFF_ON },
     );
   });
 
@@ -190,7 +209,7 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
     expect(batch.orderBy).toEqual([{ period_end: 'asc' }, { id: 'asc' }]);
   });
 
-  it('más de 500 membresías en ventana: lee las páginas siguientes en la misma corrida (r5 H7)', async () => {
+  it('más de 500 membresías en ventana: lee las páginas siguientes en la misma corrida', async () => {
     const many = Array.from({ length: 501 }, (_, i) => ({ id: i + 1, store_id: 7, period_end: inDays(2) }));
     const { job, createAndBroadcast, membershipsFindMany } = build({
       memberships: [...many, { id: 9000, store_id: 8, period_end: inDays(2) }],
@@ -215,7 +234,7 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
     expect(settingsFindMany.mock.calls[0][0].where.store_id.in.sort()).toEqual([7, 8]);
   });
 
-  // QUI-1196 r1 H2: con la campana apagada y el correo encendido no queda fila
+  // QUI-1196: con la campana apagada y el correo encendido no queda fila
   // de campana que el job encuentre; la clave estable que envía hace que la
   // cola no repita el correo en la corrida siguiente.
   it('dos corridas con la campana apagada envían la misma clave estable por membresía y periodo', async () => {
@@ -230,7 +249,110 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
     const key = `membership_expiring:5:${inDays(2).toISOString()}`;
     expect(createAndBroadcast).toHaveBeenCalledTimes(2);
     for (const call of createAndBroadcast.mock.calls as unknown[][]) {
-      expect(call[5]).toEqual({ dedupe_key: key });
+      expect(call[5]).toEqual({ dedupe_key: key, flow: STAFF_ON });
     }
+  });
+});
+
+describe('MembershipExpiryNotifierJob · flujos resueltos una vez por tienda (H8) y mensaje al cliente', () => {
+  beforeAll(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(NOW);
+  });
+  afterAll(() => jest.useRealTimers());
+
+  it('con el aviso del equipo y el del cliente apagados no recorre membresías ni busca filas de campana', async () => {
+    const { job, createAndBroadcast, membershipsFindMany, settingsFindMany, client, emit } = build({
+      memberships: [{ id: 1, store_id: 7, period_end: inDays(2) }],
+      flows: { 7: { staff: false, customer: false } },
+    });
+
+    expect(await job.runExpiringPass()).toBe(0);
+    expect(membershipsFindMany).toHaveBeenCalledTimes(1); // only the store discovery
+    expect(settingsFindMany).not.toHaveBeenCalled();
+    expect(client.notifications.findFirst).not.toHaveBeenCalled();
+    expect(createAndBroadcast).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('resuelve cada flujo una sola vez por tienda y no por membresía', async () => {
+    const { job, resolveFlow } = build({
+      memberships: [
+        { id: 1, store_id: 7, period_end: inDays(1) },
+        { id: 2, store_id: 7, period_end: inDays(2) },
+        { id: 3, store_id: 8, period_end: inDays(2) },
+      ],
+    });
+
+    await job.runExpiringPass();
+    expect(resolveFlow.mock.calls.filter(([, key]) => key === 'membership_expiring')).toHaveLength(2);
+    expect(resolveFlow.mock.calls.filter(([, key]) => key === 'membership_expiring_customer')).toHaveLength(2);
+  });
+
+  it('con solo el mensaje al cliente encendido emite el evento sin crear fila de campana', async () => {
+    const { job, createAndBroadcast, client, emit } = build({
+      memberships: [{ id: 1, store_id: 7, period_end: inDays(2) }],
+      flows: { 7: { staff: false, customer: true } },
+    });
+
+    expect(await job.runExpiringPass()).toBe(0);
+    expect(client.notifications.findFirst).not.toHaveBeenCalled();
+    expect(createAndBroadcast).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith('membership.customer_expiring', {
+      store_id: 7,
+      membership_id: 1,
+      customer_id: 3,
+      plan_id: 4,
+      period_end: inDays(2).toISOString(),
+    });
+  });
+
+  it('con los dos encendidos avisa al equipo con el flujo ya resuelto y también al cliente', async () => {
+    const { job, createAndBroadcast, emit } = build({
+      memberships: [{ id: 1, store_id: 7, period_end: inDays(2) }],
+      flows: { 7: { staff: true, customer: true } },
+    });
+
+    expect(await job.runExpiringPass()).toBe(1);
+    expect(createAndBroadcast).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('el aviso del cliente no depende de la fila de campana: una fila previa del equipo no lo frena', async () => {
+    const { job, client, emit } = build({
+      memberships: [{ id: 1, store_id: 7, period_end: inDays(2) }],
+      flows: { 7: { staff: true, customer: true } },
+    });
+    client.notifications.findFirst.mockResolvedValue({ id: 99 } as never);
+
+    await job.runExpiringPass();
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+
+  describe('vencidas', () => {
+    function buildExpired(flows: Record<number, { staff?: boolean; customer?: boolean }>) {
+      const ctx = build({ memberships: [], flows });
+      const rows = [{ id: 11, store_id: 7, customer_id: 3, plan_id: 4, period_end: inDays(-1) }];
+      const updateMany = jest.fn(async () => ({ count: 1 }));
+      (ctx.client as any).memberships.findMany = jest.fn(async () => rows);
+      (ctx.client as any).memberships.updateMany = updateMany;
+      return { ...ctx, updateMany };
+    }
+
+    it('transiciona siempre; con ambos flujos apagados no avisa a nadie', async () => {
+      const { job, updateMany, createAndBroadcast, emit } = buildExpired({ 7: { staff: false, customer: false } });
+      expect(await job.runExpiredPass()).toBe(1);
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(createAndBroadcast).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('con ambos flujos encendidos avisa al equipo con su flujo y emite el evento del cliente', async () => {
+      const { job, createAndBroadcast, emit } = buildExpired({ 7: { staff: true, customer: true } });
+      await job.runExpiredPass();
+      expect(createAndBroadcast).toHaveBeenCalledTimes(1);
+      expect((createAndBroadcast.mock.calls[0] as unknown[])[5]).toEqual({ flow: STAFF_ON });
+      expect(emit).toHaveBeenCalledWith('membership.customer_expired', expect.objectContaining({ store_id: 7, membership_id: 11, customer_id: 3 }));
+    });
   });
 });

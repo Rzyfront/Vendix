@@ -1,0 +1,342 @@
+import { CustomerNoticesListener } from './customer-notices.listener';
+
+/**
+ * QUI-1196 · New customer notices (S8.2): each event asks the single sender
+ * of customer messages through `CustomerNoticeEmailService.notify` with the
+ * flow of the notice, the recipient and the context; a notice never repeats
+ * for the same case and never throws into the emitter.
+ */
+const STORE = 7;
+
+function build(opts: { claimed?: boolean; baseUrl?: string | null } = {}) {
+  const prisma = {
+    orders: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 31,
+        order_number: 'ORD-31',
+        customer_id: 5,
+        delivery_type: 'direct_delivery',
+        shipping_method: null,
+      }),
+    },
+    bookings: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 90,
+        booking_number: 'RES-90',
+        date: new Date('2027-03-05T00:00:00.000Z'),
+        start_time: '15:30',
+        customer_id: 5,
+        customer: { email: 'ana@test.co', phone: '3001112233', first_name: 'Ana', last_name: 'Pérez' },
+        product: { name: 'Corte de cabello' },
+      }),
+    },
+    customer_queue: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 12,
+        position: 4,
+        first_name: 'Luis',
+        last_name: 'Mora',
+        email: 'luis@test.co',
+        phone: null,
+        customer_id: null,
+      }),
+    },
+    invoice_data_requests: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 3,
+        order_id: 31,
+        token: 'tok-abc',
+        email: 'cliente@test.co',
+        phone: '3009998877',
+        first_name: 'Carla',
+        last_name: 'Ruiz',
+      }),
+    },
+  };
+  // Models GlobalPrismaService does not expose are read from its base client.
+  Object.assign(prisma, { withoutScope: jest.fn(() => prisma) });
+  const notices = { notify: jest.fn().mockResolvedValue(undefined) };
+  const branding = {
+    getStoreEcommerceUrl: jest
+      .fn()
+      .mockResolvedValue(opts.baseUrl === undefined ? 'https://tienda.test' : opts.baseUrl),
+  };
+  const redis = { set: jest.fn().mockResolvedValue(opts.claimed ? null : 'OK') };
+  const listener = new CustomerNoticesListener(
+    prisma as any,
+    notices as any,
+    branding as any,
+    redis as any,
+  );
+  return { listener, prisma, notices, branding, redis };
+}
+
+function lastCall(notices: { notify: jest.Mock }) {
+  expect(notices.notify).toHaveBeenCalledTimes(1);
+  return notices.notify.mock.calls[0][0];
+}
+
+describe('CustomerNoticesListener · pedidos y pagos', () => {
+  it('payment.failed avisa del pago rechazado con el pedido y el cliente', async () => {
+    const { listener, notices } = build();
+    await listener.onPaymentFailed({
+      store_id: STORE, order_id: 31, order_number: 'ORD-31', payment_id: 8, amount: 50000, reason: 'declined', customer_id: 5,
+    });
+    const call = lastCall(notices);
+    expect(call).toMatchObject({
+      storeId: STORE,
+      flow_key: 'customer_payment_failed',
+      recipient: { customer_id: 5 },
+      context: { order_id: 31, customer_id: 5 },
+    });
+    expect(call.notice.lines.join(' ')).toContain('ORD-31');
+  });
+
+  it('payment.failed sin cliente no envía nada', async () => {
+    const { listener, notices } = build();
+    await listener.onPaymentFailed({ store_id: STORE, order_id: 31, order_number: 'ORD-31', payment_id: 8, amount: 1, reason: 'x', customer_id: null });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('el pedido que pasa a processing avisa que se está preparando, una vez por pedido', async () => {
+    const { listener, notices, redis } = build();
+    await listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'pending_payment', new_state: 'processing' });
+    expect(lastCall(notices)).toMatchObject({
+      flow_key: 'order_processing',
+      recipient: { customer_id: 5 },
+      context: { order_id: 31, customer_id: 5 },
+    });
+    expect(redis.set).toHaveBeenCalledWith(expect.stringContaining('order_processing'), '1', 'EX', expect.any(Number), 'NX');
+  });
+
+  it('un pedido para recoger que pasa a shipped avisa que está listo; uno a domicilio no', async () => {
+    const pickup = build();
+    pickup.prisma.orders.findFirst.mockResolvedValue({ id: 31, order_number: 'ORD-31', customer_id: 5, delivery_type: 'pickup', shipping_method: null });
+    await pickup.listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'processing', new_state: 'shipped' });
+    expect(lastCall(pickup.notices)).toMatchObject({ flow_key: 'order_ready_for_pickup' });
+
+    const bySlip = build();
+    bySlip.prisma.orders.findFirst.mockResolvedValue({ id: 31, order_number: 'ORD-31', customer_id: 5, delivery_type: 'other', shipping_method: { type: 'pickup' } });
+    await bySlip.listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'processing', new_state: 'shipped' });
+    expect(lastCall(bySlip.notices)).toMatchObject({ flow_key: 'order_ready_for_pickup' });
+
+    const home = build();
+    home.prisma.orders.findFirst.mockResolvedValue({ id: 31, order_number: 'ORD-31', customer_id: 5, delivery_type: 'home_delivery', shipping_method: { type: 'delivery' } });
+    await home.listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'processing', new_state: 'shipped' });
+    expect(home.notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('un pedido entregado pide la reseña con el enlace del pedido público, y sin enlace no envía', async () => {
+    const ok = build();
+    ok.prisma.invoice_data_requests.findFirst.mockResolvedValue({ token: 'tok-abc' });
+    await ok.listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'shipped', new_state: 'delivered' });
+    const call = lastCall(ok.notices);
+    expect(call).toMatchObject({
+      flow_key: 'review_request',
+      context: { order_id: 31, customer_id: 5, extra: { review: { url: 'https://tienda.test/pedido/tok-abc' } } },
+    });
+    expect(call.notice.button.url).toBe('https://tienda.test/pedido/tok-abc');
+
+    const noToken = build();
+    noToken.prisma.invoice_data_requests.findFirst.mockResolvedValue(null);
+    await noToken.listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'delivered', new_state: 'finished' });
+    expect(noToken.notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('otros estados o la misma transición no envían nada', async () => {
+    const { listener, notices } = build();
+    await listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'A', old_state: 'created', new_state: 'created' });
+    await listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'A', old_state: 'created', new_state: 'cancelled' });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('el mismo caso ya avisado no se repite', async () => {
+    const { listener, notices } = build({ claimed: true });
+    await listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'created', new_state: 'processing' });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('CustomerNoticesListener · reservas', () => {
+  const event = { store_id: STORE, booking_id: 90 };
+
+  it.each([
+    ['onBookingConfirmed', 'booking_confirmed_customer', {}],
+    ['onBookingCancelled', 'booking_cancelled_customer', {}],
+    ['onBookingAutoCancelled', 'booking_cancelled_customer', {}],
+    ['onBookingReminder', 'booking_reminder_customer', { channels: ['email', 'push'], time_before: '24h' }],
+  ])('%s envía %s con la reserva y los datos de la persona', async (method, flow_key, extra) => {
+    const { listener, notices } = build();
+    await (listener as any)[method]({ ...event, ...extra });
+    const call = lastCall(notices);
+    expect(call).toMatchObject({
+      storeId: STORE,
+      flow_key,
+      recipient: { customer_id: 5, email: 'ana@test.co', phone: '3001112233', name: 'Ana Pérez' },
+      context: { booking_id: 90, customer_id: 5 },
+    });
+    expect(call.notice.lines.join(' ')).toContain('Corte de cabello');
+    expect(call.notice.lines.join(' ')).toContain('15:30');
+  });
+
+  it('el recordatorio con solo push no sale por correo ni WhatsApp', async () => {
+    const { listener, notices } = build();
+    await listener.onBookingReminder({ ...event, channels: ['push'], time_before: '1h' });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('cancelar por el cliente y por la cancelación automática avisa una sola vez por reserva', async () => {
+    const { listener, notices, redis } = build();
+    redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+    await listener.onBookingCancelled(event);
+    await listener.onBookingAutoCancelled(event);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('una reserva sin cliente no envía nada', async () => {
+    const { listener, prisma, notices } = build();
+    prisma.bookings.findFirst.mockResolvedValue({ id: 90, booking_number: 'R', date: new Date(), start_time: '10:00', customer_id: null, customer: null, product: null });
+    await listener.onBookingConfirmed(event);
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('CustomerNoticesListener · crédito y separados', () => {
+  it('installment.overdue avisa la cuota vencida', async () => {
+    const { listener, notices } = build();
+    await listener.onInstallmentOverdue({
+      store_id: STORE, credit_id: 31, credit_number: 'ORD-31', installment_id: 4, installment_number: 2, customer_id: 5, amount: 120000, due_date: '2027-03-01', order_id: 31,
+    });
+    const call = lastCall(notices);
+    expect(call).toMatchObject({
+      flow_key: 'credit_installment_overdue_customer',
+      recipient: { customer_id: 5 },
+      context: { order_id: 31, customer_id: 5 },
+    });
+    expect(call.notice.lines.join(' ')).toContain('ORD-31');
+  });
+
+  it('installment_payment.received avisa el pago recibido, uno por pago', async () => {
+    const { listener, notices, redis } = build();
+    await listener.onInstallmentPaid({
+      store_id: STORE, credit_id: 31, credit_number: 'ORD-31', installment_id: 0, installment_number: 0, payment_id: 66, amount: 30000, customer_id: 5, order_id: 31,
+    });
+    expect(lastCall(notices)).toMatchObject({ flow_key: 'credit_payment_received_customer', recipient: { customer_id: 5 } });
+    expect(redis.set).toHaveBeenCalledWith(expect.stringContaining('66'), '1', 'EX', expect.any(Number), 'NX');
+  });
+
+  it('un pago de crédito sin cliente no envía nada', async () => {
+    const { listener, notices } = build();
+    await listener.onInstallmentPaid({ store_id: STORE, credit_id: 31, credit_number: 'X', installment_id: 0, installment_number: 0, payment_id: 66, amount: 1, customer_id: null as any, order_id: 31 });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('credit.completed avisa que el crédito quedó pagado', async () => {
+    const { listener, notices } = build();
+    await listener.onCreditCompleted({ store_id: STORE, credit_id: 31, credit_number: 'ORD-31', customer_id: 5, order_id: 31 });
+    expect(lastCall(notices)).toMatchObject({ flow_key: 'credit_completed_customer', context: { order_id: 31, customer_id: 5 } });
+  });
+
+  it.each([
+    ['onLayawayPaymentReceived', 'layaway_payment_received_customer', { payment_id: 9, amount: 40000 }],
+    ['onLayawayCompleted', 'layaway_completed_customer', { total_amount: 200000 }],
+    ['onLayawayCancelled', 'layaway_cancelled_customer', { refund_amount: 10000 }],
+    ['onLayawayReminder', 'layaway_payment_reminder_customer', { due_date: '2027-03-05', amount: 40000 }],
+    ['onLayawayOverdue', 'layaway_overdue_customer', { overdue_count: 1 }],
+  ])('%s envía %s con el plan y el cliente', async (method, flow_key, extra) => {
+    const { listener, notices } = build();
+    await (listener as any)[method]({ store_id: STORE, plan_id: 14, plan_number: 'SEP-14', customer_id: 5, ...extra });
+    const call = lastCall(notices);
+    expect(call).toMatchObject({ storeId: STORE, flow_key, recipient: { customer_id: 5 }, context: { customer_id: 5 } });
+    expect(call.notice.lines.join(' ')).toContain('SEP-14');
+  });
+
+  it('un evento de separado sin cliente (payload anterior) no envía nada', async () => {
+    const { listener, notices } = build();
+    await listener.onLayawayOverdue({ store_id: STORE, plan_id: 14, plan_number: 'SEP-14', overdue_count: 1 });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('CustomerNoticesListener · membresías, cola y factura', () => {
+  it('las membresías por vencer y vencidas avisan al cliente', async () => {
+    const { listener, notices } = build();
+    await listener.onMembershipExpiring({ store_id: STORE, membership_id: 2, customer_id: 5, plan_id: 1, period_end: '2027-03-10T00:00:00.000Z' });
+    expect(lastCall(notices)).toMatchObject({ flow_key: 'membership_expiring_customer', recipient: { customer_id: 5 } });
+    expect(lastCall(notices).notice.lines.join(' ')).toContain('10/03/2027');
+
+    const expired = build();
+    await expired.listener.onMembershipExpired({ store_id: STORE, membership_id: 2, customer_id: 5, plan_id: 1, period_end: '2027-03-10T00:00:00.000Z' });
+    expect(lastCall(expired.notices)).toMatchObject({ flow_key: 'membership_expired_customer' });
+  });
+
+  it('la membresía por vencer no se repite en el mismo periodo', async () => {
+    const { listener, notices, redis } = build();
+    redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+    const event = { store_id: STORE, membership_id: 2, customer_id: 5, plan_id: 1, period_end: '2027-03-10T00:00:00.000Z' };
+    await listener.onMembershipExpiring(event);
+    await listener.onMembershipExpiring(event);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+    expect(redis.set.mock.calls[0][0]).toContain('2027-03-10');
+  });
+
+  it('el turno asignado y el turno llamado usan los datos de la fila de la cola', async () => {
+    const { listener, notices } = build();
+    await listener.onQueueEntryAdded({ store_id: STORE, entry_id: 12, position: 4 });
+    expect(lastCall(notices)).toMatchObject({
+      flow_key: 'queue_turn_assigned',
+      recipient: { email: 'luis@test.co', name: 'Luis Mora' },
+    });
+    expect(lastCall(notices).notice.lines.join(' ')).toContain('4');
+
+    const next = build();
+    await next.listener.onQueueEntrySelected({ store_id: STORE, entry_id: 12 });
+    expect(lastCall(next.notices)).toMatchObject({ flow_key: 'queue_your_turn' });
+  });
+
+  it('una fila de la cola sin correo ni teléfono no envía nada', async () => {
+    const { listener, prisma, notices } = build();
+    prisma.customer_queue.findFirst.mockResolvedValue({ id: 12, position: 1, first_name: 'A', last_name: 'B', email: null, phone: null, customer_id: null });
+    await listener.onQueueEntryAdded({ store_id: STORE, entry_id: 12, position: 1 });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('la solicitud de datos de factura lleva el enlace público como invoice_data.form_url', async () => {
+    const { listener, notices } = build();
+    await listener.onInvoiceDataRequestCreated({ store_id: STORE, request_id: 3, order_id: 31, token: 'tok-abc', status: 'pending' });
+    const call = lastCall(notices);
+    expect(call).toMatchObject({
+      flow_key: 'invoice_data_request_customer',
+      recipient: { email: 'cliente@test.co', phone: '3009998877', name: 'Carla Ruiz' },
+      context: { order_id: 31, extra: { invoice_data: { form_url: 'https://tienda.test/factura/tok-abc' } } },
+    });
+    expect(call.notice.button.url).toBe('https://tienda.test/factura/tok-abc');
+  });
+
+  it('sin dominio de la tienda no hay enlace y no se envía la solicitud', async () => {
+    const { listener, notices } = build({ baseUrl: null });
+    await listener.onInvoiceDataRequestCreated({ store_id: STORE, request_id: 3, order_id: 31, token: 'tok-abc', status: 'pending' });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('CustomerNoticesListener · nunca lanza', () => {
+  it('si el envío o la lectura fallan, el emisor no se entera', async () => {
+    const { listener, notices, prisma } = build();
+    notices.notify.mockRejectedValue(new Error('boom'));
+    await expect(
+      listener.onCreditCompleted({ store_id: STORE, credit_id: 1, credit_number: 'X', customer_id: 5, order_id: 1 }),
+    ).resolves.toBeUndefined();
+    prisma.bookings.findFirst.mockRejectedValue(new Error('db'));
+    await expect(listener.onBookingConfirmed({ store_id: STORE, booking_id: 1 })).resolves.toBeUndefined();
+  });
+
+  it('si Redis falla usa la reserva en memoria y sigue sin repetir', async () => {
+    const { listener, notices, redis } = build();
+    redis.set.mockRejectedValue(new Error('redis down'));
+    const event = { store_id: STORE, credit_id: 1, credit_number: 'X', customer_id: 5, order_id: 1 };
+    await listener.onCreditCompleted(event);
+    await listener.onCreditCompleted(event);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+  });
+});

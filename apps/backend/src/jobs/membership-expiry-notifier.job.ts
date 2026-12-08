@@ -1,17 +1,30 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, membership_status_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { NotificationsService } from '../domains/store/notifications/notifications.service';
 import { MEMBERSHIP_EXPIRING_DAYS_PARAM } from '../domains/store/notifications/flows/notification-flow-catalog';
-import { notificationFlowParamValue } from '../domains/store/notifications/flows/notification-flow-policy.service';
+import {
+  NotificationFlowPolicyService,
+  notificationFlowParamValue,
+  type EffectiveNotificationFlow,
+} from '../domains/store/notifications/flows/notification-flow-policy.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** What a store wants from one pass: its staff notice and its customer message. */
+interface StoreFlows {
+  /** Resolved staff flow; `null` = could not be read (the hub decides, as before). */
+  staff: EffectiveNotificationFlow | null;
+  staffOn: boolean;
+  customerOn: boolean;
+}
 
 /** Most memberships one run notifies, as before QUI-1196. */
 const EXPIRING_BATCH_SIZE = 500;
 /**
- * Pages read per run (r5 H7): with windows up to 30 days a batch of 500 could
+ * Pages read per run: with windows up to 30 days a batch of 500 could
  * hold the same memberships every run and never reach the rest.
  */
 const EXPIRING_MAX_PAGES = 40;
@@ -39,6 +52,13 @@ const EXPIRING_MAX_PAGES = 40;
  *  - Pass 2 is naturally idempotent: the `status='active'` filter excludes rows
  *    already transitioned to `expired`, so a membership is expired-notified once.
  *
+ * The flows are resolved once per store and run (not per membership): a store
+ * where the staff notice and the customer message are both off is skipped
+ * before any membership is read. The customer message leaves as the event
+ * `membership.customer_expiring` / `membership.customer_expired`, which
+ * `CustomerNoticesListener` sends once per membership and period (its own
+ * claim, independent of the staff bell row).
+ *
  * The job never throws out of the cron handler — notification failures are
  * swallowed by `createAndBroadcast` (returns null) and per-row errors are logged
  * and skipped so one bad membership cannot abort the batch.
@@ -51,6 +71,8 @@ export class MembershipExpiryNotifierJob {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly notifications: NotificationsService,
+    private readonly flowPolicy: NotificationFlowPolicyService,
+    private readonly events: EventEmitter2,
   ) {}
 
   @Cron('0 6 * * *')
@@ -103,7 +125,15 @@ export class MembershipExpiryNotifierJob {
     });
     if (stores.length === 0) return 0;
 
-    const windows = await this.storeWindows(stores.map((s) => s.store_id));
+    const flows = await this.resolveStoreFlows(
+      stores.map((s) => s.store_id),
+      'membership_expiring',
+      'membership_expiring_customer',
+    );
+    const active = [...flows].filter(([, f]) => f.staffOn || f.customerOn).map(([id]) => id);
+    if (active.length === 0) return 0;
+
+    const windows = await this.storeWindows(active);
     let notified = 0;
     let after: number | undefined;
     for (let page = 0; page < EXPIRING_MAX_PAGES; page++) {
@@ -126,7 +156,7 @@ export class MembershipExpiryNotifierJob {
         take: EXPIRING_BATCH_SIZE,
         ...(after !== undefined && { cursor: { id: after }, skip: 1 }),
       });
-      notified += await this.notifyExpiring(candidates);
+      notified += await this.notifyExpiring(candidates, flows);
       if (candidates.length < EXPIRING_BATCH_SIZE) break;
       after = candidates[candidates.length - 1].id;
     }
@@ -142,12 +172,22 @@ export class MembershipExpiryNotifierJob {
       plan_id: number;
       period_end: Date | null;
     }>,
+    flows: Map<number, StoreFlows>,
   ): Promise<number> {
     let notified = 0;
     for (const m of candidates) {
       try {
         if (!m.period_end) continue;
         const periodEndIso = m.period_end.toISOString();
+        const storeFlows = flows.get(m.store_id);
+        if (!storeFlows) continue;
+
+        if (storeFlows.customerOn) {
+          // Once per membership and period: the listener claims it, so the
+          // daily rescan costs one cheap claim, never a second message.
+          this.emitCustomer('membership.customer_expiring', m);
+        }
+        if (!storeFlows.staffOn) continue;
 
         // Dedup: one notice per membership per period_end.
         const existing = await this.prisma
@@ -177,8 +217,11 @@ export class MembershipExpiryNotifierJob {
             period_end: periodEndIso,
           } as Prisma.InputJsonValue,
           // With the bell off there is no row to find above: the stable key
-          // keeps the e-mail to one per person and period (QUI-1196 r1 H2).
-          { dedupe_key: `membership_expiring:${m.id}:${periodEndIso}` },
+          // keeps the e-mail to one per person and period (QUI-1196).
+          {
+            dedupe_key: `membership_expiring:${m.id}:${periodEndIso}`,
+            ...(storeFlows.staff && { flow: storeFlows.staff }),
+          },
         );
         if (result) notified++;
       } catch (perRowErr: any) {
@@ -190,6 +233,46 @@ export class MembershipExpiryNotifierJob {
     }
 
     return notified;
+  }
+
+  /**
+   * Staff and customer flows of each store, read once per run (the policy
+   * keeps one cached snapshot per store). A flow that cannot be read leaves
+   * the staff notice to the hub, as before, and the customer message off.
+   */
+  private async resolveStoreFlows(
+    store_ids: number[],
+    staffKey: string,
+    customerKey: string,
+  ): Promise<Map<number, StoreFlows>> {
+    const flows = new Map<number, StoreFlows>();
+    for (const store_id of store_ids) {
+      let staff: EffectiveNotificationFlow | null = null;
+      let customerOn = false;
+      try {
+        staff = await this.flowPolicy.resolveFlow(store_id, staffKey);
+        customerOn = (await this.flowPolicy.resolveFlow(store_id, customerKey)).enabled;
+      } catch (err: any) {
+        this.logger.error(
+          `Membership flows of store ${store_id} unresolved: ${err?.message ?? err}`,
+        );
+      }
+      flows.set(store_id, { staff, staffOn: staff ? staff.enabled : true, customerOn });
+    }
+    return flows;
+  }
+
+  private emitCustomer(
+    event: 'membership.customer_expiring' | 'membership.customer_expired',
+    m: { id: number; store_id: number; customer_id: number; plan_id: number; period_end: Date | null },
+  ): void {
+    this.events.emit(event, {
+      store_id: m.store_id,
+      membership_id: m.id,
+      customer_id: m.customer_id,
+      plan_id: m.plan_id,
+      period_end: m.period_end ? m.period_end.toISOString() : null,
+    });
   }
 
   /** Store ids grouped by their days of anticipation, from one settings read. */
@@ -236,6 +319,13 @@ export class MembershipExpiryNotifierJob {
       },
     );
 
+    // The transition always happens; the flows only decide who is told.
+    const flows = await this.resolveStoreFlows(
+      [...new Set(candidates.map((m) => m.store_id))],
+      'membership_expired',
+      'membership_expired_customer',
+    );
+
     let transitioned = 0;
     for (const m of candidates) {
       try {
@@ -251,6 +341,13 @@ export class MembershipExpiryNotifierJob {
 
         transitioned++;
 
+        const storeFlows = flows.get(m.store_id);
+        if (storeFlows?.customerOn) this.emitCustomer('membership.customer_expired', m);
+        if (storeFlows && !storeFlows.staffOn) {
+          this.logger.log(`MEMBERSHIP_EXPIRED membership_id=${m.id} store_id=${m.store_id}`);
+          continue;
+        }
+
         await this.notifications.createAndBroadcast(
           m.store_id,
           'membership_expired',
@@ -264,6 +361,7 @@ export class MembershipExpiryNotifierJob {
             plan_id: m.plan_id,
             period_end: m.period_end ? m.period_end.toISOString() : null,
           } as Prisma.InputJsonValue,
+          storeFlows?.staff ? { flow: storeFlows.staff } : {},
         );
 
         this.logger.log(

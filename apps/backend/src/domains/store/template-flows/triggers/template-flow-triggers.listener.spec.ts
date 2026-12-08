@@ -17,6 +17,8 @@ function build(opts: {
   body?: string;
   /** `store_notification_flows` rows of the store (QUI-1196). */
   flows?: Array<{ flow_key: string; enabled: boolean; email_enabled?: boolean }>;
+  /** The order is picked up at the store. */
+  pickup?: boolean;
 }) {
   const sendEmail = jest.fn().mockResolvedValue({ success: true, messageId: 'm1' });
   const rows = opts.assignments.map((a, i) => ({
@@ -115,6 +117,8 @@ function build(opts: {
     contact_email: null,
     total_paid: opts.orderPaid === false ? 0 : 1000,
     remaining_balance: opts.orderPaid === false ? 1000 : 0,
+    delivery_type: opts.pickup ? 'pickup' : 'home_delivery',
+    shipping_method: null,
     order_items: select?.order_items?.select?.product_id
       ? [{ product_id: 11 }, { product_id: 11 }]
       : [{ product_name: 'Curso', quantity: 1 }],
@@ -150,7 +154,7 @@ function build(opts: {
   const redis: any = { get: jest.fn(async () => null), set: jest.fn(async () => 'OK') };
   const policy = new NotificationFlowPolicyService(globalPrisma, redis);
   const customerFlows = new CustomerFlowSenderService(policy, dispatch, globalPrisma, { emit: jest.fn() } as any);
-  const listener = new TemplateFlowTriggersListener(globalPrisma, customerFlows);
+  const listener = new TemplateFlowTriggersListener(globalPrisma, customerFlows, policy);
   return { listener, sendEmail, globalPrisma };
 }
 
@@ -182,7 +186,7 @@ describe('TemplateFlowTriggersListener', () => {
     expect(none.sendEmail).not.toHaveBeenCalled();
   });
 
-  it('QUI-1196 r5 H1: the store switched «Producto o servicio adquirido» off: the product template is not sent', async () => {
+  it('QUI-1196: the store switched «Producto o servicio adquirido» off: the product template is not sent', async () => {
     const { listener, sendEmail } = build({
       assignments: [{ store_id: STORE, scope: 'product', scope_ref: '11', enabled: true }],
       flows: [{ flow_key: 'product_acquired', enabled: false }],
@@ -191,7 +195,7 @@ describe('TemplateFlowTriggersListener', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it('QUI-1196 r5 H1: its email switched off keeps the product email from going out', async () => {
+  it('QUI-1196: its email switched off keeps the product email from going out', async () => {
     const { listener, sendEmail } = build({
       assignments: [{ store_id: STORE, scope: 'product', scope_ref: '11', enabled: true }],
       flows: [{ flow_key: 'product_acquired', enabled: true, email_enabled: false }],
@@ -227,6 +231,24 @@ describe('TemplateFlowTriggersListener', () => {
     });
     await listener.onOrderStatusChanged({ ...ref, old_state: 'shipped', new_state: 'delivered' });
     expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('S8.2: a pickup order gets «Listo para recoger» instead of «Pedido enviado» only when the store turned it on', async () => {
+    const shipped = [{ store_id: STORE, scope: 'order_event', scope_ref: 'shipped', enabled: true }];
+    const event = { ...ref, old_state: 'processing', new_state: 'shipped' };
+
+    const replaced = build({ assignments: shipped, pickup: true, flows: [{ flow_key: 'order_ready_for_pickup', enabled: true }] });
+    await replaced.listener.onOrderStatusChanged(event);
+    expect(replaced.sendEmail).not.toHaveBeenCalled();
+
+    // Every store today: the new message is off, so «Pedido enviado» goes out as before.
+    const asToday = build({ assignments: shipped, pickup: true });
+    await asToday.listener.onOrderStatusChanged(event);
+    expect(asToday.sendEmail).toHaveBeenCalledTimes(1);
+
+    const delivered = build({ assignments: shipped, flows: [{ flow_key: 'order_ready_for_pickup', enabled: true }] });
+    await delivered.listener.onOrderStatusChanged(event);
+    expect(delivered.sendEmail).toHaveBeenCalledTimes(1);
   });
 
   it('never fires an assignment of another store', async () => {

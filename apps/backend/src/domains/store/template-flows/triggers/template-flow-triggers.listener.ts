@@ -6,6 +6,7 @@ import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { CustomerFlowSenderService } from '../customer-flow-sender.service';
 import { OrderTemplateEvent } from '../template-flows.types';
 import { PRODUCT_TEMPLATES_FLOW } from '../../notifications/flows/notification-flow-catalog';
+import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 
 const IDEMPOTENCY_TTL_SECONDS = 30 * 24 * 60 * 60;
 const SKIP_SOURCES = new Set(['kitchen_bridge']);
@@ -19,6 +20,9 @@ const ORDER_EVENT_FLOW: Record<OrderTemplateEvent, string> = {
   cancelled: 'order_cancelled',
   refunded: 'order_refunded',
 };
+
+/** Customer message a pickup order gets when it reaches `shipped` (`CustomerNoticesListener`). */
+const PICKUP_READY_FLOW = 'order_ready_for_pickup';
 
 interface OrderRef {
   store_id: number;
@@ -54,6 +58,7 @@ export class TemplateFlowTriggersListener {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly customerFlows: CustomerFlowSenderService,
+    private readonly flowPolicy: NotificationFlowPolicyService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
 
@@ -111,9 +116,10 @@ export class TemplateFlowTriggersListener {
   private async sendOrderEvent(event: OrderRef, name: OrderTemplateEvent): Promise<void> {
     if (!event?.store_id || !event?.order_id) return;
     if (!(await this.hasEnabled(event.store_id, 'order_event', name))) return;
-    if (!(await this.claim(`tpl-flow:${event.store_id}:${event.order_id}:${name}`))) return;
     const order = await this.loadOrder(event);
     if (!order) return;
+    if (name === 'shipped' && (await this.pickupReadyReplaces(event.store_id, order))) return;
+    if (!(await this.claim(`tpl-flow:${event.store_id}:${event.order_id}:${name}`))) return;
     // No default email exists for order events: only their templates go out.
     await this.customerFlows.send({
       storeId: event.store_id,
@@ -141,7 +147,7 @@ export class TemplateFlowTriggersListener {
       if (!(await this.hasEnabled(event.store_id, 'product', String(productId)))) continue;
       const key = `tpl-flow:${event.store_id}:${event.order_id}:product:${productId}`;
       if (!(await this.claim(key))) continue;
-      // Through the flow «Producto o servicio adquirido» (r5 H1): the store can
+      // Through the flow «Producto o servicio adquirido»: the store can
       // switch it, its email or its WhatsApp off, and WhatsApp is checked.
       await this.customerFlows.send({
         storeId: event.store_id,
@@ -166,6 +172,25 @@ export class TemplateFlowTriggersListener {
     return Number(order.total_paid) > 0 && Number(order.remaining_balance) <= 0;
   }
 
+  /**
+   * A pickup order reaches `shipped` when the team marks it «Listo para
+   * recoger». If the store turned that message on, it replaces «Pedido
+   * enviado» for the order, so the customer never gets both (S8.2). With it
+   * off (every store until it chooses) nothing changes.
+   */
+  private async pickupReadyReplaces(storeId: number, order: LoadedOrder): Promise<boolean> {
+    const pickup = order.delivery_type === 'pickup' || order.shipping_method?.type === 'pickup';
+    if (!pickup) return false;
+    try {
+      return (await this.flowPolicy.resolveFlow(storeId, PICKUP_READY_FLOW)).enabled;
+    } catch (error) {
+      this.logger.warn(
+        `Flow ${PICKUP_READY_FLOW} of store ${storeId} unresolved; «Pedido enviado» goes out: ${(error as Error)?.message}`,
+      );
+      return false;
+    }
+  }
+
   private loadOrder(event: OrderRef): Promise<LoadedOrder | null> {
     return this.prisma.orders.findFirst({
       where: { id: event.order_id, store_id: event.store_id },
@@ -174,6 +199,8 @@ export class TemplateFlowTriggersListener {
         contact_email: true,
         total_paid: true,
         remaining_balance: true,
+        delivery_type: true,
+        shipping_method: { select: { type: true } },
         order_items: { select: { product_id: true } },
         // QUI-1131: an order that booked a service fills `booking.*` too.
         bookings: {
@@ -229,6 +256,8 @@ interface LoadedOrder {
   contact_email: string | null;
   total_paid: unknown;
   remaining_balance: unknown;
+  delivery_type?: string | null;
+  shipping_method?: { type: string | null } | null;
   order_items: { product_id: number | null }[];
   /** Bookings of the same store tied to the order (service sales). */
   bookings?: { id: number; product_id: number | null }[];

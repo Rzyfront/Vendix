@@ -15,6 +15,8 @@ import { EmailAssetsController } from './email-assets.controller';
 import { TemplateFlowTriggersListener } from './triggers/template-flow-triggers.listener';
 import { TemplateFlowBookingListener } from './triggers/template-flow-booking.listener';
 import { CustomerFlowSenderService } from './customer-flow-sender.service';
+import { CustomerNoticeEmailService } from './customer-notice-email.service';
+import { CustomerNoticesListener } from './customer-notices.listener';
 import { NotificationFlowsModule } from '../notifications/flows/notification-flows.module';
 
 /**
@@ -37,6 +39,8 @@ import { NotificationFlowsModule } from '../notifications/flows/notification-flo
     TemplateFlowTriggersListener,
     TemplateFlowBookingListener,
     CustomerFlowSenderService,
+    CustomerNoticeEmailService,
+    CustomerNoticesListener,
     ResponseService,
   ],
   exports: [
@@ -47,6 +51,7 @@ import { NotificationFlowsModule } from '../notifications/flows/notification-flo
     WhatsappTemplateSender,
     EmailAssetUrlService,
     CustomerFlowSenderService,
+    CustomerNoticeEmailService,
   ],
 })
 export class TemplateFlowsModule implements OnModuleInit {
