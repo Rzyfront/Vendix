@@ -390,10 +390,15 @@ export class OutboundEmailRecorderService {
     const isProtected = context.protected_content === true;
     const now = new Date();
     const reason = result.success ? null : failureReason(parseRecipientAddresses(snapshot.to)[0] ?? '');
+    // r4 H10: the CRM row may already name its library template (campaign):
+    // a context without one never overwrites it with null.
+    const { template_key, email_template_id, ...origin } = originColumns(context);
     await this.prisma.crm_messages.update({
       where: { id: existing.id },
       data: {
-        ...originColumns(context),
+        ...origin,
+        ...(template_key ? { template_key } : {}),
+        ...(email_template_id ? { email_template_id } : {}),
         to_address: truncate(snapshot.to, TO_ADDRESS_MAX_LENGTH),
         content_protected: isProtected,
         ...(isProtected ? { storage_status: 'protected' } : {}),

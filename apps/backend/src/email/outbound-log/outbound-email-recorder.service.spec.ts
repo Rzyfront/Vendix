@@ -479,6 +479,9 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
         provider_message_id_alt: '<rfc-1@vendix.online>',
       });
       expect(update.data).not.toHaveProperty('status');
+      // r4 H10: the template the campaign row already names is never cleared.
+      expect(update.data).not.toHaveProperty('template_key');
+      expect(update.data).not.toHaveProperty('email_template_id');
       expect(s3.uploadFile.mock.calls[0][1]).toMatch(/\/50\/body\.html\.gz$/);
     });
 

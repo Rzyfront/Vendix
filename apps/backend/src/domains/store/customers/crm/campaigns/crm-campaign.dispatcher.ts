@@ -273,6 +273,8 @@ export class CrmCampaignDispatcher {
     // QUI-1131: an email campaign with an active library template is rendered
     // per recipient by the outbound worker (HTML footer + open pixel); a
     // template that is gone fails the campaign instead of sending its name.
+    // QUI-1198 r4 H10: the library template is recorded on each inbox row.
+    let emailTemplate: { id: number; name: string | null } | null = null;
     if (channel === 'email') {
       const assignment = await this.prisma.template_assignments.findFirst({
         where: {
@@ -292,18 +294,20 @@ export class CrmCampaignDispatcher {
             kind: 'library',
             is_active: true,
           },
-          select: { id: true },
+          select: { id: true, name: true },
         });
         if (!usable) {
           await this.fail(campaign, 'crm_campaign_template_unavailable');
           return 0;
         }
+        emailTemplate = usable;
       }
     }
     for (const recipient of audience.eligible) {
       await this.messageFor(campaign, content, channel, recipient, store_name, now, {
         storeTokens,
         parts,
+        emailTemplate,
       });
     }
 
@@ -391,7 +395,11 @@ export class CrmCampaignDispatcher {
     recipient: CampaignRecipient,
     storeName: string,
     now: Date,
-    extra: { storeTokens?: Record<string, string>; parts?: CampaignTemplateParts | null } = {},
+    extra: {
+      storeTokens?: Record<string, string>;
+      parts?: CampaignTemplateParts | null;
+      emailTemplate?: { id: number; name: string | null } | null;
+    } = {},
   ): Promise<number | null> {
     const conversation = await this.prisma.crm_conversations.upsert({
       where: {
@@ -460,6 +468,12 @@ export class CrmCampaignDispatcher {
         provider: PROVIDER_BY_CAMPAIGN_CHANNEL[channel],
         sent_by_user_id: campaign.created_by_user_id,
         campaign_id: campaign.id,
+        ...(channel === 'email' && extra.emailTemplate
+          ? {
+              email_template_id: extra.emailTemplate.id,
+              template_key: extra.emailTemplate.name?.slice(0, 120) ?? null,
+            }
+          : {}),
       },
       select: { id: true },
     });
