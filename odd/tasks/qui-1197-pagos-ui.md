@@ -1,0 +1,62 @@
+# QUI-1197 · Fase 2 — módulo Pagos usable en la web (UI + «Revertir validación»)
+
+Objetivo: dejar el módulo Pagos del PR1 (API) usable en el admin de la tienda para una demo con el equipo. Rama `feat/qui-1197-pagos-ui` apilada sobre `feat/qui-1197-pagos-base` (PR1); se rebasa sobre `origin/develop` cuando el PR1 se mergee. Entrega `single-pr`. Runners: Jest backend (`jest.isolated.config.js`, una ruta) y Karma/Jasmine frontend (un spec), siempre con `heavy-lock.sh`.
+
+## Historia de usuario
+
+Como dueño o administrador de una tienda en el admin de Vendix (`https://<tienda>.vendix.com/admin`), quiero una entrada **Pagos** en el menú donde vea todos los pagos de mis clientes, valide o rechace las transferencias pendientes, revise los avisos que llegan de mi banco y revierta una validación equivocada, para confirmar transferencias rápido sin abrir orden por orden.
+
+Pasos en pantalla:
+1. En el menú, grupo **Órdenes**, pulsa **Pagos**. Ve las pestañas **Pagos**, **Por validar**, **Bandeja de avisos** y **Asistente de validación**.
+2. Pestaña **Pagos**: ve cuatro tarjetas (total recibido en el periodo, pendientes por validar con cantidad y valor, validados hoy, rechazados), un buscador, filtros (fechas, estado, estado de validación, método, cuenta de destino, origen, canal, con/sin comprobante, rango de valor), orden por fecha o valor, paginación y el botón **Exportar** que baja un Excel con los filtros aplicados.
+3. Pulsa un pago: se abre su **detalle** con datos, cliente, origen enlazado (botón para ir a la orden o a la solicitud), el comprobante en grande con zoom, el historial y, si el asistente está activo, los avisos candidatos con puntaje, banda (Verificado / Revisar / Sin coincidencia / Alerta) y explicación en una línea.
+4. En el detalle pulsa **Validar** (con un aviso candidato o sin aviso): el pago queda validado y la orden avanza. Pulsa **Rechazar**, escribe el motivo (obligatorio) y confirma: el pago queda rechazado y el historial muestra el motivo.
+5. Si es administrador y el pago de una orden ya estaba validado desde Pagos, ve **Revertir validación**; escribe el motivo y confirma: el pago queda anulado, la orden vuelve a «creada» sin pago y el aviso del banco queda libre para enlazarse al pago correcto.
+6. Pestaña **Por validar**: ve primero los pagos más antiguos, con su mejor candidato si el asistente está activo, y valida o rechaza desde la fila sin abrir el detalle.
+7. Pestaña **Bandeja de avisos**: ve cada aviso (banco, valor, fecha y hora, cuenta destino, pagador, estado: asignado, sin asignar, no confiable, descartado; formato no reconocido como «Revisar»). En un aviso sin asignar pulsa **Enlazar a un pago**, elige un pago pendiente y confirma. Si el aviso ya se usó, ve con qué pago (enlace al detalle). Puede descartar un aviso con motivo.
+8. Pestaña **Asistente de validación**: en esta fase muestra un estado vacío que explica que la configuración llega en la siguiente fase (F3 la reemplaza).
+9. En el celular todo se ve en tarjetas, sin desbordes; iconos del sistema, sin emojis; estados de carga, vacío y error.
+
+## Specs
+
+Citas literales del brief de F2/F3 (`BRIEF-F2F3.md`) y del ticket (`ticket-pagos.md`).
+
+- **S1 · Menú y acceso.** «Entrada **Pagos** en el menú del admin de tienda, todas las industrias, permisos `store:payments:view` / `store:payments:validate` (D13), clave de panel UI `payments` (D14, con la copia byte a byte y la spec de paridad).»
+- **S2 · Pestaña Pagos.** «**Pagos** (listado unificado, tarjetas de resumen, filtros, búsqueda, orden, paginación, export a Excel si el backend lo permite o con lo que ya exista en el frontend)». Ticket 4-6: columnas «fecha y hora, cliente, origen (orden, anticipo, separe, reserva) con su número, método de pago, cuenta de destino, valor, estado, estado de validación (con su indicador de confianza si el asistente está activo) y si tiene comprobante»; tarjetas «total recibido en el periodo, pendientes por validar (cantidad y valor), validados hoy, rechazados»; «Exportar a Excel con los filtros aplicados».
+- **S3 · Por validar.** «**Por validar** (cola, más antiguos primero, validar/rechazar rápido)».
+- **S4 · Bandeja de avisos.** «**Bandeja de avisos** (estado de cada aviso incluido «sin leer / revisar» y «no confiable», enlace manual a un pago pendiente, bloqueo de doble uso mostrando con qué pago se usó)».
+- **S5 · Pestaña Asistente.** «**Asistente de validación** (la llena F3; en F2 deja la pestaña con un estado vacío decente o escóndela hasta F3)».
+- **S6 · Detalle.** «**Detalle del pago**: datos, cliente, origen enlazado con acceso directo, comprobante grande con zoom, historial, candidatos del banco con puntaje, banda (Verificado / Revisar / Sin coincidencia / Alerta) y explicación en una línea. Acciones Validar, Rechazar (motivo obligatorio)».
+- **S7 · Revertir validación.** «**Revertir validación** (solo administradores, con motivo; si el backend no lo tiene, impleméntalo en el backend con la misma disciplina del PR1: confirmador/servicios existentes, auditoría, tests).»
+- **S8 · Solicitudes de pago.** ««Solicitudes de pago» queda como un origen más del listado, sin quitar sus pantallas actuales.»
+- **S9 · Calidad.** «componentes y estilos del sistema de diseño de Vendix, iconos del sistema, CERO emojis, estados vacío/carga/error, celular cuidado, montos con formato de moneda uniforme.»
+
+## Decisiones tomadas
+
+- **E1 · Ubicación en el menú.** Grupo **Órdenes**, después de «Ordenes de Venta», icono `wallet`, ruta `/admin/payments`. Es donde el diagnóstico la recomendó y donde ya vive «Solicitudes de pago».
+- **E2 · Panel UI `payments`.** `default_visible_for_privileged_users = true` (útil para toda tienda; el permiso sigue mandando), `show_new_badge = yes`. Industrias `'all'`. Se agrega a `PANEL_UI_FALLBACK`, `APP_MODULES` (hijo de Órdenes), catálogo de rutas, `moduleKeyMap` y a los defaults del rol `manager` (D13 le da los permisos); supervisor y cajero no.
+- **E3 · Rutas.** `/admin/payments` con hijos `list` | `queue` | `notices` | `assistant` (pestañas de `app-sticky-header` que navegan) y `/admin/payments/detail/:ref` como página de detalle (cabe el comprobante grande y permite enlazar desde un aviso usado). El guard del panel resuelve la clave por prefijo de ruta.
+- **E4 · Exportar.** El backend no tiene export del centro de pagos: se exporta en el navegador con la librería `xlsx` que ya usa el frontend, recorriendo las páginas del listado con los filtros aplicados (máximo 5.000 filas; se avisa si se corta).
+- **E5 · Candidatos del detalle.** La API devuelve `notice_id` + puntaje; la UI pide cada aviso (`notices/:id`) para mostrar banco, valor, fecha y pagador. Sin cambio de backend (el PR1 sigue en revisión en otra rama).
+- **E6 · Revertir validación = anular el pago con el servicio existente.** Solo pagos de **orden** validados desde Pagos (registro `validated`). Reusa `OrderFlowService.cancelPayment` (el «Anular pago» de administradores: anula, revierte contabilidad con `payment.voided`, compensa caja, bloquea órdenes finalizadas o facturadas). Se exige que la transferencia sea el único pago activo de la orden (si no, 409 y se anula desde la orden). Después se libera el aviso (vuelve a su confianza original), el registro queda `rejected` con el motivo, se registra el evento `validation_reverted` y la auditoría. Anticipos: 409 `PAYVAL_REVERT_UNSUPPORTED` (no existe des-confirmación de anticipos; la UI no muestra el botón). Sin migración: no se agrega estado «revertido» al enum; el historial distingue la reversión.
+- **E7 · Solo administradores.** El endpoint usa `RolesGuard` con owner/admin (igual que `cancel-payment`) además de `store:payments:validate`; la UI muestra el botón solo a owner/admin.
+- **E8 · Pestaña Asistente en F2.** Visible con un estado vacío que explica qué hará y que la configuración llega en la siguiente versión; F3 la reemplaza.
+- **E9 · Filtro de valor.** Rangos predefinidos en un select (hasta 100 mil, 100 mil a 500 mil, 500 mil a 2 millones, más de 2 millones) que se traducen a `amount_min`/`amount_max`; el desplegable de filtros no tiene campo numérico libre.
+- **E10 · Filtro por cuenta destino.** Endpoint propio de solo lectura `GET store/payment-center/bank-accounts` con `store:payments:view`, que devuelve nombre, banco y últimos 4 dígitos (nunca el número completo). El endpoint contable exige permisos de contabilidad que un cajero o administrador de pagos puede no tener.
+
+## Tasks
+
+| ID | S# | Ruta | Estado | Commit / evidencia |
+|---|---|---|---|---|
+| T1 | S7 | delegado (escritor backend, paralelo con T2): servicio + endpoint de reversión, códigos de error, specs | hecho (13 tests) | |
+| T1b | S3 | inline: endpoint de cuentas destino para el filtro (E10) | hecho | |
+| T2 | S1-S6, S8, S9 | inline (orquestador): panel UI `payments`, rutas, menú, servicio HTTP, pestañas, detalle, bandeja, export | hecho, specs en curso | |
+| T3 | todos | revisión ciega ≥95 sin P0/P1 (proceso nuevo, Opus) | pendiente | |
+
+Ruta: T1 y T2 son unidades independientes con superficies disjuntas (backend `payment-validation/` vs `apps/frontend` + config de panel), cada una de varios archivos y más de 100 líneas, lanzadas juntas (Writer trigger a).
+
+## Log
+
+- L1 (2026-12-08, pedido original): brief `QUI-1197 · Fases 2 y 3 — módulo Pagos USABLE en la web + asistente y configuración` (Rafael vía Aurora, 8-dic 12:48): «probarlo en una DEMO con el equipo y sus cuentas, así que tiene que quedar **usable en la web**». Fase 2 citada en las Specs.
+- L2 (2026-12-08): exploración. API del PR1 en `store/payment-center` (listado, resumen, detalle, cola, avisos, candidatos, validar, rechazar, enlazar, descartar, configuración). No hay reversión ni export. `cancelPayment` (order-flow.service.ts:4488) es la anulación de administradores reutilizable. Paridad `module-industries.parity.spec.ts` ya existe.
+- L3 (2026-12-08): T1 auditado por el orquestador (diff contra superficie, spec 13/13, spec de acciones 45/45). T1b agregado por E10. Playwright MCP no disponible (npx fuera del PATH): verificación de UI con specs karma JIT.

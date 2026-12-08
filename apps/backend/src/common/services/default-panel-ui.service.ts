@@ -100,6 +100,10 @@ export class DefaultPanelUIService {
         orders_purchase_orders: true,
         orders_quotations: true,
         orders_scheduled: true,
+        // QUI-1197 · Pagos. Plan decisions: `default_visible_for_privileged_users=true`
+        // (owner/admin lo ven sin backfill; el permiso `store:payments:view`
+        // sigue mandando), `show_new_badge=yes`.
+        payments: true,
         // Contratos de obra (A.2, ADR-02, FB-02).
         // Plan decisions: `default_visible_for_privileged_users=true`
         // (owner/admin de una constructora ven "Contratos" en el proximo

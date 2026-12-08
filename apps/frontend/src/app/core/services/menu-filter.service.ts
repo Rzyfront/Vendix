@@ -154,6 +154,8 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/documents/retention': ['store:workflows:design'],
   '/admin/documents/templates': ['store:documents:read'],
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
+  // QUI-1197: módulo Pagos; su API exige `store:payments:view`.
+  '/admin/payments': ['store:payments:view'],
   // QUI-1131: Marketing → Plantillas de correo; its API needs this permission.
   '/admin/marketing/email-templates': ['store:email_templates:read'],
 };

@@ -1,0 +1,375 @@
+import type { BadgeVariant } from '../../../../../shared/components/badge/badge.component';
+
+/**
+ * QUI-1197 · Módulo Pagos — contratos de la API `store/payment-center` (PR1).
+ * Fuente del backend: `apps/backend/src/domains/store/payment-validation/`.
+ */
+
+export const PAYMENTS_VIEW_PERMISSION = 'store:payments:view';
+export const PAYMENTS_VALIDATE_PERMISSION = 'store:payments:validate';
+
+export type PaymentListSource = 'order_payment' | 'payment_request' | 'layaway_payment' | 'lodging_payment';
+export type PaymentValidationState = 'not_required' | 'pending' | 'validated' | 'rejected';
+export type MatchBand = 'verified' | 'review' | 'no_match' | 'alert';
+export type NoticeStatus = 'unassigned' | 'assigned' | 'untrusted' | 'discarded';
+
+export interface PaymentOrigin {
+  type: string;
+  id: number | null;
+  number: string | null;
+  order_id: number | null;
+  payment_request_id: number | null;
+  layaway_plan_id: number | null;
+  reservation_id: number | null;
+}
+
+export interface NoticeCandidate {
+  notice_id: number;
+  payment_ref: string;
+  score: number;
+  band: MatchBand;
+  explanation: string;
+  ambiguous: boolean;
+  trusted: boolean;
+}
+
+export interface PaymentCenterItem {
+  ref: string;
+  source_type: PaymentListSource;
+  source_id: number;
+  origin: PaymentOrigin;
+  customer: { id: number | null; name: string } | null;
+  method: { type: string | null; name: string | null } | null;
+  bank_account: { id: number; name: string; last4: string | null } | null;
+  amount: number;
+  currency: string | null;
+  state: string;
+  validation_state: PaymentValidationState;
+  has_receipt: boolean;
+  channel: string | null;
+  created_at: string | null;
+  paid_at: string | null;
+  /** Solo en la cola «Por validar». */
+  registered_at?: string | null;
+  /** Mejor candidato (cola con el asistente activo). */
+  match?: NoticeCandidate | null;
+}
+
+export interface PaymentActor {
+  id: number | null;
+  name: string | null;
+}
+
+export interface PaymentHistoryItem {
+  at: string;
+  action: string;
+  actor: PaymentActor | null;
+  reason: string | null;
+}
+
+export interface PaymentCenterDetail extends PaymentCenterItem {
+  reference: string | null;
+  order_state: string | null;
+  description: string | null;
+  receipt: {
+    available: boolean;
+    url: string | null;
+    expires_in_seconds: number | null;
+    uploaded_at: string | null;
+  };
+  validation: {
+    state: PaymentValidationState;
+    source: string | null;
+    validated_by: PaymentActor | null;
+    validated_at: string | null;
+    rejected_by: PaymentActor | null;
+    rejected_at: string | null;
+    reason: string | null;
+    score: number | null;
+    explanation: string | null;
+  };
+  matched_notice: {
+    id: number;
+    bank: string | null;
+    amount: number | null;
+    currency: string | null;
+    occurred_at: string | null;
+    payer_name: string | null;
+    destination_account_last4: string | null;
+    reference: string | null;
+    used_at: string | null;
+    method: string | null;
+  } | null;
+  history: PaymentHistoryItem[];
+}
+
+export interface PaymentCenterSummary {
+  total_received: { amount: number; count: number };
+  pending_validation: { amount: number; count: number };
+  validated_today: { amount: number; count: number };
+  rejected: { count: number };
+}
+
+/** Aviso descartado: solo estado, motivo y fecha (no es un aviso bancario). */
+export interface BankNotice {
+  id: number;
+  status: NoticeStatus;
+  received_at: string | null;
+  reason?: string | null;
+  bank?: string | null;
+  amount?: number | null;
+  currency?: string | null;
+  occurred_at?: string | null;
+  destination_account_last4?: string | null;
+  payer_name?: string | null;
+  reference?: string | null;
+  parse_status?: string;
+  suggestion_only?: boolean;
+  trust?: {
+    signature_method: string;
+    signature_verified: boolean;
+    forwarder_authorized: boolean;
+    reason: string | null;
+  };
+  used_by?: { payment_ref: string; used_at: string | null } | null;
+}
+
+export interface CandidatesResult {
+  assistant_enabled: boolean;
+  candidates: NoticeCandidate[];
+}
+
+export interface Page<T> {
+  data: T[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+/** Filtros del listado (ticket 6). Las listas viajan como valores repetidos. */
+export interface PaymentCenterFilters {
+  page: number;
+  limit: number;
+  date_from?: string | null;
+  date_to?: string | null;
+  state?: string[];
+  validation_state?: string[];
+  method_type?: string[];
+  bank_account_id?: number[];
+  source?: string[];
+  channel?: string[];
+  has_receipt?: boolean | null;
+  amount_min?: number | null;
+  amount_max?: number | null;
+  search?: string;
+  sort_by?: 'created_at' | 'amount';
+  sort_order?: 'asc' | 'desc';
+}
+
+export interface NoticeFilters {
+  page: number;
+  limit: number;
+  status?: string[];
+  date_from?: string | null;
+  date_to?: string | null;
+  search?: string;
+}
+
+export interface ValidateResult {
+  payment_ref: string;
+  status: 'validated';
+  notice_id: number | null;
+  score: number | null;
+  explanation: string | null;
+  warning: string | null;
+}
+
+export interface StoreBankAccount {
+  id: number;
+  name: string;
+  bank_name: string | null;
+  last4: string | null;
+}
+
+export interface RevertResult {
+  ref: string;
+  order_id: number;
+  released_notice_id: number | null;
+  warning?: string;
+}
+
+// ------------------------------------------------------------------ etiquetas
+
+export const SOURCE_LABELS: Record<PaymentListSource, string> = {
+  order_payment: 'Orden',
+  payment_request: 'Anticipo',
+  layaway_payment: 'Plan separe',
+  lodging_payment: 'Reserva',
+};
+
+export const STATE_LABELS: Record<string, string> = {
+  pending: 'Pendiente',
+  authorized: 'Autorizado',
+  succeeded: 'Pagado',
+  captured: 'Pagado',
+  failed: 'Fallido',
+  cancelled: 'Anulado',
+  refunded: 'Reembolsado',
+  partially_refunded: 'Reembolso parcial',
+};
+
+export const VALIDATION_LABELS: Record<PaymentValidationState, string> = {
+  not_required: 'No requiere',
+  pending: 'Por validar',
+  validated: 'Validado',
+  rejected: 'Rechazado',
+};
+
+export const VALIDATION_VARIANTS: Record<PaymentValidationState, BadgeVariant> = {
+  not_required: 'neutral',
+  pending: 'warning',
+  validated: 'success',
+  rejected: 'error',
+};
+
+export const BAND_LABELS: Record<MatchBand, string> = {
+  verified: 'Verificado',
+  review: 'Revisar',
+  no_match: 'Sin coincidencia',
+  alert: 'Alerta',
+};
+
+export const BAND_VARIANTS: Record<MatchBand, BadgeVariant> = {
+  verified: 'success',
+  review: 'warning',
+  no_match: 'neutral',
+  alert: 'error',
+};
+
+export const NOTICE_STATUS_LABELS: Record<NoticeStatus, string> = {
+  unassigned: 'Sin asignar',
+  assigned: 'Asignado',
+  untrusted: 'No confiable',
+  discarded: 'Descartado',
+};
+
+export const NOTICE_STATUS_VARIANTS: Record<NoticeStatus, BadgeVariant> = {
+  unassigned: 'info',
+  assigned: 'success',
+  untrusted: 'warning',
+  discarded: 'neutral',
+};
+
+export const CHANNEL_LABELS: Record<string, string> = {
+  pos: 'POS',
+  ecommerce: 'Tienda en línea',
+  agent: 'Agente',
+  whatsapp: 'WhatsApp',
+  marketplace: 'Marketplace',
+};
+
+export const METHOD_TYPE_LABELS: Record<string, string> = {
+  cash: 'Efectivo',
+  card: 'Tarjeta',
+  bank_transfer: 'Transferencia',
+  voucher: 'Voucher',
+  wompi: 'Wompi',
+  wallet: 'Billetera',
+  cash_on_delivery: 'Contra entrega',
+  paypal: 'PayPal',
+};
+
+export const BANK_LABELS: Record<string, string> = {
+  bancolombia: 'Bancolombia',
+  bbva: 'BBVA',
+  davivienda: 'Davivienda',
+  nequi: 'Nequi',
+  daviplata: 'Daviplata',
+};
+
+/** Acciones del historial (eventos de orden, anticipo y validación). */
+export const HISTORY_LABELS: Record<string, string> = {
+  created: 'Solicitud creada',
+  receipt_submitted: 'Comprobante enviado',
+  confirmed: 'Pago confirmado',
+  validated: 'Pago validado',
+  rejected: 'Pago rechazado',
+  validation_reverted: 'Validación revertida',
+  notice_linked: 'Aviso del banco enlazado',
+  notice_released: 'Aviso del banco liberado',
+  payment_registered: 'Pago registrado',
+  payment_received: 'Pago recibido',
+  payment_confirmed: 'Pago confirmado',
+  payment_rejected: 'Pago rechazado',
+  payment_cancelled: 'Pago anulado',
+  payment_refunded: 'Pago reembolsado',
+  refund_created: 'Reembolso creado',
+  refund_resolved: 'Reembolso resuelto',
+  receipt_uploaded: 'Comprobante subido',
+  state_changed: 'Cambio de estado de la orden',
+};
+
+/** Motivo legible de un aviso no confiable o descartado (`status_reason`). */
+export const NOTICE_REASON_LABELS: Record<string, string> = {
+  not_bank_sender: 'No viene de un banco admitido',
+  not_payment_notice: 'No es un aviso de transferencia',
+  unsigned: 'Sin firma del banco',
+  forwarder_not_authorized: 'Reenviado desde un correo no autorizado',
+  manual: 'Descartado a mano',
+};
+
+export function historyLabel(action: string): string {
+  return HISTORY_LABELS[action] ?? action.replace(/_/g, ' ');
+}
+
+export function noticeReasonLabel(reason: string | null | undefined): string {
+  if (!reason) return '';
+  return NOTICE_REASON_LABELS[reason] ?? reason.replace(/_/g, ' ');
+}
+
+export function bankLabel(bank: string | null | undefined): string {
+  if (!bank) return 'Banco no identificado';
+  return BANK_LABELS[bank] ?? bank;
+}
+
+export function originLabel(item: Pick<PaymentCenterItem, 'source_type' | 'origin'>): string {
+  const base = SOURCE_LABELS[item.source_type] ?? 'Origen';
+  const number = item.origin?.number;
+  return number ? `${base} ${number.startsWith('#') ? number : `#${number}`}` : base;
+}
+
+/** Ruta del admin del origen enlazado; `null` si no tiene pantalla propia. */
+export function originRoute(item: Pick<PaymentCenterItem, 'source_type' | 'origin'>): string[] | null {
+  const origin = item.origin;
+  switch (item.source_type) {
+    case 'order_payment':
+      return origin?.order_id ? ['/admin/orders', String(origin.order_id)] : null;
+    case 'layaway_payment':
+      return origin?.layaway_plan_id ? ['/admin/orders/layaway', String(origin.layaway_plan_id)] : null;
+    case 'payment_request':
+      return ['/admin/reservations/payment-requests'];
+    case 'lodging_payment':
+      return ['/admin/hospitality/front-desk'];
+    default:
+      return null;
+  }
+}
+
+/** Un aviso no descartado con valor y fecha se puede enlazar (ticket 13). */
+export function isNoticeLinkable(notice: BankNotice): boolean {
+  return (
+    (notice.status === 'unassigned' || notice.status === 'untrusted') &&
+    !notice.used_by &&
+    notice.amount != null &&
+    !!notice.occurred_at
+  );
+}
+
+/** Fila de la bandeja: «Revisar» cuando el formato no se reconoció. */
+export function noticeDisplayStatus(notice: BankNotice): { label: string; variant: BadgeVariant } {
+  if (notice.status !== 'discarded' && notice.status !== 'assigned' && notice.suggestion_only) {
+    return { label: 'Sin leer · revisar', variant: 'warning' };
+  }
+  return { label: NOTICE_STATUS_LABELS[notice.status], variant: NOTICE_STATUS_VARIANTS[notice.status] };
+}

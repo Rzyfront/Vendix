@@ -31,6 +31,8 @@ export const ROLE_DEFAULT_PANEL_UI_KEYS: Record<
       'ecommerce',
       'orders',
       'orders_sales',
+      // QUI-1197 (D13): manager recibe store:payments:view/validate.
+      'payments',
       'orders_purchase_orders',
       'orders_quotations',
       'orders_contracts',

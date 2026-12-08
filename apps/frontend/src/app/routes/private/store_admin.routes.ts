@@ -1147,6 +1147,15 @@ export const storeAdminRoutes: Routes = [
             (m) => m.carteraRoutes,
           ),
       },
+      {
+        // QUI-1197: módulo Pagos (listado, por validar, bandeja de avisos,
+        // asistente y detalle del pago).
+        path: 'payments',
+        loadChildren: () =>
+          import('../../private/modules/store/payment-center/payment-center.routes').then(
+            (m) => m.PAYMENT_CENTER_ROUTES,
+          ),
+      },
       // Payroll Routes
       {
         path: 'payroll',
