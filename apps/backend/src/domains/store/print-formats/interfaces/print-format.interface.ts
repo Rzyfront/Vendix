@@ -129,6 +129,16 @@ export interface PrintSectionDefinition {
   show_notes?: boolean;
   show_item_discounts?: boolean;
   show_item_taxes?: boolean;
+  /**
+   * QUI-1199 (r3 H4): tamano y peso de la letra de ESTE bloque. Opcional:
+   * ausente = el bloque se imprime exactamente como antes (byte-identico).
+   */
+  style?: PrintSectionStyle;
+}
+
+export interface PrintSectionStyle {
+  font_size_pt?: number;
+  font_weight?: 'normal' | 'bold';
 }
 
 export interface PrintColumnDefinition {

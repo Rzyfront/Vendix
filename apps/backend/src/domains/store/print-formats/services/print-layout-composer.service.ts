@@ -130,7 +130,7 @@ export class PrintLayoutComposerService {
     for (const section of sortedSections) {
       const sectionHtml = this.renderSection(section, definition, data, mode, tz);
       if (sectionHtml) {
-        rendered.push({ section, html: sectionHtml });
+        rendered.push({ section, html: this.applySectionStyle(section, sectionHtml) });
       }
     }
 
@@ -213,6 +213,67 @@ export class PrintLayoutComposerService {
     `;
 
     return this.wrapInHtmlDocument(definition, bodyContent);
+  }
+
+  /**
+   * QUI-1199 (r3 H4): tamano y peso de la letra propios de un bloque
+   * (`section.style`). Sin `style` valido devuelve el HTML tal cual (salida
+   * byte-identica a la de siempre); con el, envuelve el bloque en un `div`
+   * cuyo estilo se hereda hacia todo su contenido (ver `sectionStyleCss`).
+   */
+  private applySectionStyle(section: any, html: string): string {
+    const style = this.resolveSectionStyle(section);
+    if (!style) return html;
+    const classes = [
+      style.fontSize !== undefined ? 'vx-sec-size' : '',
+      style.fontWeight !== undefined ? 'vx-sec-weight' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const inline = [
+      style.fontSize !== undefined ? `font-size: ${style.fontSize}pt` : '',
+      style.fontWeight !== undefined ? `font-weight: ${style.fontWeight}` : '',
+    ]
+      .filter(Boolean)
+      .join('; ');
+    return `<div class="${classes}" style="${inline}">${html}</div>`;
+  }
+
+  /** Only a finite size in range and a known weight count; anything else is ignored. */
+  private resolveSectionStyle(
+    section: any,
+  ): { fontSize?: number; fontWeight?: 'normal' | 'bold' } | null {
+    const raw = section?.style;
+    if (!raw || typeof raw !== 'object') return null;
+    const size = raw.font_size_pt;
+    const fontSize =
+      typeof size === 'number' && Number.isFinite(size) && size >= 6 && size <= 24
+        ? Math.round(size * 10) / 10
+        : undefined;
+    const fontWeight =
+      raw.font_weight === 'normal' || raw.font_weight === 'bold' ? raw.font_weight : undefined;
+    if (fontSize === undefined && fontWeight === undefined) return null;
+    return { fontSize, fontWeight };
+  }
+
+  /**
+   * CSS of the styled blocks: the block's size / weight wins over the explicit
+   * sizes of its inner pieces (only when a block asked for it).
+   */
+  private sectionStyleCss(definition: PrintFormatDefinition): string {
+    if (definition.custom_template && definition.custom_template.trim().length > 0) return '';
+    const styles = (definition.sections || [])
+      .filter((s) => s.enabled)
+      .map((s) => this.resolveSectionStyle(s))
+      .filter((s): s is NonNullable<typeof s> => s !== null);
+    const rules: string[] = [];
+    if (styles.some((s) => s.fontSize !== undefined)) {
+      rules.push('.vx-sec-size * { font-size: inherit !important; }');
+    }
+    if (styles.some((s) => s.fontWeight !== undefined)) {
+      rules.push('.vx-sec-weight * { font-weight: inherit !important; }');
+    }
+    return rules.length ? `\n    ${rules.join('\n    ')}` : '';
   }
 
   private renderSection(
@@ -2363,6 +2424,16 @@ export class PrintLayoutComposerService {
     const { margins } = geometry;
     const contentWidth = geometry.content_width_mm;
     const pageSize = geometry.page_size;
+    // QUI-1199 (r3 H6): with asymmetric side margins the print box already
+    // starts at the left margin (the container is as wide as the page content),
+    // but a screen preview has no @page margins and `margin: 0 auto` would
+    // centre it by (left - right) / 2 mm. Screen only; symmetric margins keep
+    // the exact output of before.
+    const screenMarginCss =
+      margins.left !== margins.right
+        ? `\n    @media screen { .print-container { margin: 0 0 0 ${margins.left}mm; } }`
+        : '';
+    const sectionCss = this.sectionStyleCss(definition);
 
     return `<!DOCTYPE html>
 <html lang="es">
@@ -2400,11 +2471,11 @@ export class PrintLayoutComposerService {
       box-sizing: border-box;
       margin: 0 auto;
       padding: 0;
-    }
+    }${screenMarginCss}
     @media print {
       body { padding: 0; }
       .print-container { padding: 0; }
-    }
+    }${sectionCss}
     .company-block {
       margin-top: 4px;
       font-size: ${fontSize - 1}pt;

@@ -242,6 +242,24 @@
           "show_item_taxes": {
             "type": "boolean",
             "description": "Solo `items_table` / `kitchen_items`: muestra el impuesto por línea. Ausente = visible."
+          },
+          "style": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Tamaño y peso de la letra de este bloque. Opcional: ausente = el bloque se imprime como siempre.",
+            "properties": {
+              "font_size_pt": {
+                "type": "number",
+                "minimum": 6,
+                "maximum": 24,
+                "description": "Tamaño de la letra del bloque en puntos."
+              },
+              "font_weight": {
+                "type": "string",
+                "enum": ["normal", "bold"],
+                "description": "Peso de la letra del bloque."
+              }
+            }
           }
         }
       }

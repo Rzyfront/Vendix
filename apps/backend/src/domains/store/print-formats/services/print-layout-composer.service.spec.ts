@@ -485,3 +485,82 @@ describe('PrintLayoutComposerService — política de cancelación en el footer 
     expect(renderFooter({ cancellation_policy_text: '  ' })).not.toContain('footer-cancellation-policy');
   });
 });
+
+/**
+ * QUI-1199 (r3 H4, H6): tamano y peso por bloque, y margenes laterales
+ * asimetricos. Regla de oro: sin `section.style` y con margenes simetricos
+ * la salida es byte-identica a la de antes.
+ */
+describe('PrintLayoutComposerService — style por bloque y margenes asimetricos (QUI-1199 r3)', () => {
+  const service = new PrintLayoutComposerService({
+    escapeHtml: (v: any) => String(v ?? ''),
+    compile: (tpl: string) => ({ compiled: tpl }),
+  } as any);
+
+  function definition(over: { paper?: any; style?: any } = {}): any {
+    return {
+      version: 2,
+      paper: {
+        format: 'letter',
+        width_mm: 216,
+        is_roll: false,
+        margin_mm: 12,
+        ...(over.paper ?? {}),
+      },
+      sections: [
+        {
+          id: 'sec_notes',
+          type: 'custom_text',
+          title: 'Notas',
+          enabled: true,
+          order: 1,
+          custom_content: '<p>Gracias</p>',
+          ...(over.style ? { style: over.style } : {}),
+        },
+      ],
+      columns: [],
+    };
+  }
+
+  const data: any = { store: {}, document: {}, totals: {}, items: [] };
+  const compose = (def: any) => service.compose(def, data, 'dummy');
+
+  it('sin style el bloque sale igual que antes (sin envoltorio ni CSS nuevo)', () => {
+    const html = compose(definition());
+    expect(html).not.toContain('vx-sec-');
+    expect(html).toContain(
+      '<div class="print-section section-custom_text" data-section-id="sec_notes"><p>Gracias</p></div>',
+    );
+  });
+
+  it('un style invalido se ignora y la salida es la de antes', () => {
+    const plain = compose(definition());
+    expect(compose(definition({ style: { font_size_pt: 99, font_weight: 'heavy' } }))).toBe(plain);
+    expect(compose(definition({ style: {} }))).toBe(plain);
+  });
+
+  it('el tamano y el peso se aplican solo al bloque que los pide', () => {
+    const html = compose(definition({ style: { font_size_pt: 12, font_weight: 'bold' } }));
+    expect(html).toContain('<div class="vx-sec-size vx-sec-weight" style="font-size: 12pt; font-weight: bold">');
+    expect(html).toContain('.vx-sec-size * { font-size: inherit !important; }');
+    expect(html).toContain('.vx-sec-weight * { font-weight: inherit !important; }');
+  });
+
+  it('solo el tamano pide solo la regla de tamano', () => {
+    const html = compose(definition({ style: { font_size_pt: 8 } }));
+    expect(html).toContain('<div class="vx-sec-size" style="font-size: 8pt">');
+    expect(html).not.toContain('.vx-sec-weight');
+  });
+
+  it('margenes simetricos: ninguna regla de pantalla nueva', () => {
+    const html = compose(definition({ paper: { margin_left_mm: 10, margin_right_mm: 10 } }));
+    expect(html).not.toContain('@media screen');
+  });
+
+  it('margenes laterales asimetricos: la vista previa parte del margen izquierdo, la impresion no cambia', () => {
+    const html = compose(definition({ paper: { margin_left_mm: 20, margin_right_mm: 8 } }));
+    expect(html).toContain('@media screen { .print-container { margin: 0 0 0 20mm; } }');
+    expect(html).toContain('margin: 12mm 8mm 12mm 20mm;');
+    expect(html).toContain('margin: 0 auto;');
+  });
+});
