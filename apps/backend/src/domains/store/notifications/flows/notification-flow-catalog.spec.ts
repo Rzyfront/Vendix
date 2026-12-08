@@ -40,6 +40,59 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+/**
+ * Names of the constants whose value is `type` (`const RNT_RENEWAL_NOTIFICATION_TYPE = 'lodging_rnt_renewal'`),
+ * so an emitter that passes the type through a constant is still seen.
+ */
+let constantIndex: Map<string, string[]> | null = null;
+function typeConstantNames(type: string): string[] {
+  if (!constantIndex) {
+    constantIndex = new Map();
+    const decl = /\b(?:const|readonly)\s+([A-Z][A-Z0-9_]+)\s*(?::[^=;]+)?=\s*['"]([a-z][a-z0-9_]*)['"]/g;
+    for (const file of sourceFiles(SRC_ROOT)) {
+      for (const m of readFileSync(file, 'utf8').matchAll(decl)) {
+        constantIndex.set(m[2], [...(constantIndex.get(m[2]) ?? []), m[1]]);
+      }
+    }
+  }
+  return constantIndex.get(type) ?? [];
+}
+
+/** Literal or constant reference to a notification type inside a source text. */
+function namesType(text: string, type: string): boolean {
+  const names = typeConstantNames(type);
+  const pattern = names.length ? `['"]${type}['"]|\\b(${names.join('|')})\\b` : `['"]${type}['"]`;
+  return new RegExp(pattern).test(text);
+}
+
+/**
+ * Callers of `EmailService.send*` under `domains/` that do not consult a notification flow,
+ * each with the reason it stays outside the flows (S1.2, S1.5). A new direct sender must
+ * either ask its flow (policy service, customer flow sender) or be added here on purpose.
+ */
+const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
+  'domains/organization/onboarding/onboarding-wizard.service.ts': 'account verification, not a notice',
+  'domains/organization/users/users.service.ts': 'account verification and invitation, not a notice',
+  'domains/store/customers/crm/campaigns/crm-campaign-email.service.ts': 'marketing campaign the store sends by hand',
+  'domains/store/customers/crm/campaigns/crm-campaigns.controller.ts': 'marketing campaign test the store sends by hand',
+  'domains/store/documents/signatures/signature-delivery.service.ts': 'signature link the store sends by hand',
+  'domains/store/invoicing/delivery/invoice-delivery.service.ts': 'fiscal document delivery (DIAN), not a notice',
+  'domains/store/membership-access/membership-access.service.ts': 'membership_access_credentials is a locked mandatory flow',
+  'domains/store/notifications/my-notifications.service.ts': 'test email the user asks for from My notifications',
+  'domains/store/quotations/quotations.service.ts': 'quotation the store sends by hand',
+  'domains/store/settings/email-template-library/email-template-library.service.ts': 'template test send by hand',
+  'domains/store/template-flows/email-template.sender.ts': 'low-level sender; its callers ask the customer flow',
+  'domains/store/workflows/connectors/connectors.service.ts': 'workflow connector configured by the store',
+  'domains/store/workflows/engine/actions/connectors.actions.ts': 'workflow action configured by the store',
+  'domains/store/workflows/tracking/workflow-tracking-links.service.ts': 'workflow tracking link configured by the store',
+  'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts': 'platform (Vendix) fiscal delivery, not a store notice',
+  'domains/superadmin/workflows-ops/workflows-ops-alerts.service.ts': 'platform operations alert, not a store notice',
+  'domains/support/notifications/support-notifications.service.ts': 'platform support tickets, not a store notice',
+};
+
+const EMAIL_SEND_CALL = /(emailService|email_service|this\.email)\.send[A-Za-z]*\(/;
+const FLOW_GATE = /NotificationFlowPolicyService|flowPolicy|flow_policy|CustomerFlowSender|customerFlowSender|flow_key/;
+
 const adminFlows = NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin');
 const customerFlows = NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer');
 
@@ -86,7 +139,7 @@ describe('notification flow catalog', () => {
           }
           continue;
         }
-        const literal = new RegExp(`['"]${entry.type}['"]`);
+        const literal = new RegExp(`['"]${entry.type}['"]|\\b(${typeConstantNames(entry.type).join('|') || '$^'})\\b`);
         for (const { path, text } of emitters) {
           if (literal.test(text)) offenders.push(`${entry.type} @ ${relative(SRC_ROOT, path)}`);
         }
@@ -105,6 +158,25 @@ describe('notification flow catalog', () => {
         ...ORDER_TEMPLATE_EVENTS.map((k) => `order_event:${k}`),
       ];
       expect(expected.filter((b) => !bindings.has(b))).toEqual([]);
+    });
+
+    it('every direct EmailService sender under domains/ asks its flow or is a documented exemption', () => {
+      const senders = sourceFiles(join(SRC_ROOT, 'domains'))
+        .filter((path) => EMAIL_SEND_CALL.test(readFileSync(path, 'utf8')))
+        .map((path) => ({ path: relative(SRC_ROOT, path).split('\\').join('/'), text: readFileSync(path, 'utf8') }));
+      const ungated = senders
+        .filter(({ path, text }) => !FLOW_GATE.test(text) && !(path in EMAIL_SENDERS_OUTSIDE_FLOWS))
+        .map(({ path }) => path);
+      expect(ungated).toEqual([]);
+      const known = new Set(senders.map(({ path }) => path));
+      const stale = Object.keys(EMAIL_SENDERS_OUTSIDE_FLOWS).filter((path) => !known.has(path));
+      expect(stale).toEqual([]);
+    });
+
+    it('sees a type passed through a constant, not only a quoted literal', () => {
+      expect(typeConstantNames('lodging_rnt_renewal')).toContain('RNT_RENEWAL_NOTIFICATION_TYPE');
+      expect(namesType('this.notify(RNT_RENEWAL_NOTIFICATION_TYPE)', 'lodging_rnt_renewal')).toBe(true);
+      expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
     it('keeps the inventory size of the plan: 87 staff flows and 30 customer flows', () => {
@@ -136,15 +208,16 @@ describe('notification flow catalog', () => {
       expect(orphan).toEqual([]);
     });
 
-    it('every variant is written by an emitter (data.flow_variant), otherwise its flow would never apply', () => {
-      const emitted = new Set<string>();
-      for (const file of sourceFiles(SRC_ROOT)) {
-        for (const m of readFileSync(file, 'utf8').matchAll(/flow_variant:\s*'([a-z_]+)'/g)) {
-          emitted.add(m[1]);
-        }
-      }
+    it('every type/variant pair is written by an emitter that also names that type, otherwise its flow would never apply', () => {
+      const texts = sourceFiles(SRC_ROOT).map((file) => readFileSync(file, 'utf8'));
       const unwritten = NOTIFICATION_FLOWS.flatMap((f) =>
-        f.match.filter((m) => m.variant && !emitted.has(m.variant)).map((m) => `${f.key}: ${m.variant}`),
+        f.match
+          .filter((m) => m.variant)
+          .filter((m) => {
+            const variant = new RegExp(`flow_variant:\\s*'${m.variant}'`);
+            return !texts.some((text) => variant.test(text) && namesType(text, m.type));
+          })
+          .map((m) => `${f.key}: ${m.type}/${m.variant}`),
       );
       expect(unwritten).toEqual([]);
     });
