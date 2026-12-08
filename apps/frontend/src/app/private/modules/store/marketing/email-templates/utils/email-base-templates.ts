@@ -169,11 +169,3 @@ export const EMAIL_BASE_TEMPLATES: readonly EmailBaseTemplate[] = [
   },
 ];
 
-/** Tokens (`{{group.key}}` or `{{group.key|fallback}}`) used by a template. */
-export function tokensOf(source: string): string[] {
-  const keys = new Set<string>();
-  for (const match of source.matchAll(/\{\{\s*([a-z_]+\.[a-z_]+)\s*(?:\|[^}]*)?\}\}/gi)) {
-    keys.add(match[1].toLowerCase());
-  }
-  return [...keys];
-}
