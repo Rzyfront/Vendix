@@ -911,6 +911,11 @@ export const APP_MODULES: {
           description: 'Plantillas de impresi\u00f3n de documentos',
         },
         {
+          key: 'settings_imports',
+          label: 'Importador',
+          description: 'Importaci\u00f3n de datos desde archivos',
+        },
+        {
           key: 'settings_appearance',
           label: 'Apariencia',
           description: 'Personalizaci\u00f3n visual',
