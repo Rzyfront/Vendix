@@ -2,7 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 
-import { LegalDataFormComponent } from './legal-data-form.component';
+import { LegalDataFormComponent, LegalDataValue } from './legal-data-form.component';
 import { CountryService } from '../../../../services/country.service';
 import {
   FiscalResponsibilitiesCatalog,
@@ -178,7 +178,8 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
     fixture.componentRef.setInput('initialValue', {
       tax_responsibilities: ['O-48'],
       vat_periodicity: 'monthly',
-    } as never);
+      // «mensual» is a legacy stored value outside FiscalVatPeriodicity.
+    } as unknown as Partial<LegalDataValue>);
     fixture.detectChanges();
 
     expect(component.getValue().vat_periodicity).toBe('');
@@ -346,7 +347,7 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       fixture.componentRef.setInput('initialValue', {
         tax_responsibilities: SAVED,
         vat_periodicity: 'bimonthly',
-      } as never);
+      } satisfies Partial<LegalDataValue>);
       fixture.detectChanges();
 
       // Toggles of the frequent list.
@@ -380,13 +381,13 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
     });
 
     it('al recargar otra identidad (guardar → recargar) los chips siguen a lo nuevo', () => {
-      fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } as never);
+      fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } satisfies Partial<LegalDataValue>);
       fixture.detectChanges();
       expect(component.selectedSecondaryCodes()).toEqual(['O-14']);
 
       fixture.componentRef.setInput('initialValue', {
         tax_responsibilities: ['O-48', 'O-49', 'O-42'],
-      } as never);
+      } satisfies Partial<LegalDataValue>);
       fixture.detectChanges();
       expect(component.selectedSecondaryCodes()).toEqual(['O-42']);
       expect(component.vatConflict()).toBe(true);
@@ -405,7 +406,7 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
         },
       ],
     } satisfies FiscalResponsibilitiesCatalog);
-    fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } as never);
+    fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } satisfies Partial<LegalDataValue>);
     fixture.detectChanges();
 
     const chip = (fixture.nativeElement as HTMLElement).querySelector(
@@ -418,7 +419,7 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
   });
 
   it('el botón «Quitar» de cada responsabilidad tiene área táctil de al menos 24 × 24 px (WCAG 2.5.8)', () => {
-    fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } as never);
+    fixture.componentRef.setInput('initialValue', { tax_responsibilities: ['O-14'] } satisfies Partial<LegalDataValue>);
     fixture.detectChanges();
     const button = (fixture.nativeElement as HTMLElement).querySelector(
       '[data-testid="secondary-responsibility-chip"] button',
@@ -455,7 +456,7 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       fixture.componentRef.setInput('initialValue', {
         ciiu: '4711',
         ciiu_code: '4719',
-      } as never);
+      } satisfies Partial<LegalDataValue>);
       fixture.detectChanges();
       expect(component.form.controls.ciiu.value).toBe('4719');
       expect(component.getValue().ciiu_code).toBe('4719');
@@ -470,7 +471,7 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       fixture.componentRef.setInput('initialValue', {
         ciiu: '4711',
         ciiu_code: '4719',
-      } as never);
+      } satisfies Partial<LegalDataValue>);
       fixture.detectChanges();
       const notice = () =>
         (fixture.nativeElement as HTMLElement).querySelector(
@@ -484,7 +485,7 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       fixture.componentRef.setInput('initialValue', {
         ciiu: '4719',
         ciiu_code: '4719',
-      } as never);
+      } satisfies Partial<LegalDataValue>);
       fixture.detectChanges();
       expect(component.ciiuConflict()).toBeNull();
       expect(notice()).toBeNull();
@@ -492,7 +493,7 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
 
     it('si solo hay ciiu guardado, no se pierde: también viaja como ciiu_code', () => {
       fixture.componentRef.setInput('sectioned', true);
-      fixture.componentRef.setInput('initialValue', { ciiu: '4711' } as never);
+      fixture.componentRef.setInput('initialValue', { ciiu: '4711' } satisfies Partial<LegalDataValue>);
       fixture.detectChanges();
       expect(component.form.controls.ciiu.value).toBe('4711');
       expect(component.getValue().ciiu_code).toBe('4711');
@@ -519,7 +520,7 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       fixture.componentRef.setInput('initialValue', {
         ciiu: '4711',
         ciiu_code: '4719',
-      } as never);
+      } satisfies Partial<LegalDataValue>);
       fixture.detectChanges();
       expect(component.getValue().ciiu).toBe('4711');
       expect(component.getValue().ciiu_code).toBe('4719');
