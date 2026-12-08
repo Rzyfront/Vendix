@@ -146,7 +146,7 @@ export class AuthService {
     private readonly customersService: CustomersService,
     private readonly concurrentSessions: ConcurrentSessionsService,
     // QUI-1196: the store can switch off (or template) the customer welcome.
-    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
+    private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   /**
@@ -2910,7 +2910,7 @@ export class AuthService {
 
       // También enviamos email de bienvenida después del registro. Un cliente
       // de una tienda la recibe solo si la tienda no apagó «Bienvenida» o no
-      // la cambió por su plantilla (QUI-1196 r5 H5).
+      // la cambió por su plantilla (QUI-1196).
       if (await this.welcomeDefaultOnResend(user)) {
         await this.emailService.sendWelcomeEmail(user.email, user.first_name);
       }
@@ -2918,28 +2918,44 @@ export class AuthService {
   }
 
   /**
-   * The welcome of a verification resend asks the store flow «Bienvenida»
-   * when the account is a customer of its main store; any other account
-   * keeps today's welcome.
+   * The welcome of a verification resend asks the flow «Bienvenida» of the
+   * store where the customer registered (its first store membership; the
+   * main store when it has none). Any other account keeps today's welcome,
+   * and so does a customer whose store cannot be read: the verification
+   * email already went out, so the resend never fails here (S8.7).
    */
   private async welcomeDefaultOnResend(user: {
     id: number;
     email: string | null;
     main_store_id: number | null;
   }): Promise<boolean> {
-    if (!user.main_store_id || !this.customerFlows) return true;
-    const isCustomer = await this.prismaService.user_roles.findFirst({
-      where: { user_id: user.id, roles: { name: 'customer' } },
-      select: { id: true },
-    });
-    if (!isCustomer) return true;
-    const welcome = await this.customerFlows.send({
-      storeId: user.main_store_id,
-      flow_key: 'account_welcome',
-      recipient: { customer_id: user.id, email: user.email },
-      context: { customer_id: user.id },
-    });
-    return welcome.send_default_email;
+    if (!this.customerFlows) return true;
+    try {
+      const isCustomer = await this.prismaService.user_roles.findFirst({
+        where: { user_id: user.id, roles: { name: 'customer' } },
+        select: { id: true },
+      });
+      if (!isCustomer) return true;
+      const registration = await this.prismaService.store_users.findFirst({
+        where: { user_id: user.id },
+        orderBy: { id: 'asc' },
+        select: { store_id: true },
+      });
+      const storeId = registration?.store_id ?? user.main_store_id;
+      if (!storeId) return true;
+      const welcome = await this.customerFlows.send({
+        storeId,
+        flow_key: 'account_welcome',
+        recipient: { customer_id: user.id, email: user.email },
+        context: { customer_id: user.id },
+      });
+      return welcome.send_default_email;
+    } catch (error) {
+      this.logger.warn(
+        `Welcome flow of user ${user.id} unresolved on resend; the default welcome goes out: ${(error as Error)?.message}`,
+      );
+      return true;
+    }
   }
 
   async verifyEmail(token: string): Promise<{ message: string }> {

@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
+import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { GlobalPrismaService as PrismaService } from '../../prisma/services/global-prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -198,6 +199,13 @@ describe('AuthService Login Flow', () => {
         {
           provide: ConcurrentSessionsService,
           useValue: mockConcurrentSessions,
+        },
+        // The customer welcome asks its flow first; as a store without configuration.
+        {
+          provide: CustomerFlowSenderService,
+          useValue: {
+            send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }),
+          },
         },
       ],
     }).compile();
@@ -1319,7 +1327,7 @@ describe('AuthService Login Flow', () => {
    * alimenta la sesión del frontend debe exponer la URL firmada: una key cruda
    * en `<img src>` se resuelve contra el host del frontend y da 404.
    */
-  describe('welcome of a verification resend (QUI-1196 r5 H5)', () => {
+  describe('welcome of a verification resend (QUI-1196)', () => {
     const user = { id: 77, email: 'cliente@x.com', main_store_id: 22 };
     const flows = (send_default_email: boolean) => {
       const send = jest.fn().mockResolvedValue({ send_default_email, email: null, whatsapp: null });
