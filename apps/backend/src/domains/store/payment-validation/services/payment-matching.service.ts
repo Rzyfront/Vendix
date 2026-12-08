@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { DEFAULT_STORE_TIMEZONE, resolveStoreTimezone } from '../../../../common/utils/store-timezone.util';
 import { isManualConfirmationPending } from '../../orders/order-flow/order-flow.service';
 import {
   AiVerdict,
@@ -57,9 +58,12 @@ interface NoticeRow {
 
 /** QUI-1197 F4 (H4): lo último que la IA dejó de un pago (lectura, veredicto y reutilización). */
 export interface PaymentAiState {
-  reading: ReceiptReading;
+  /** null = sin lectura (falló, sin saldo, muy grande): solo cuenta la reutilización por archivo (H5 r1). */
+  reading: ReceiptReading | null;
   reuse: ReuseSummary;
   verdict: AiVerdict | null;
+  /** Zona horaria de la tienda para comparar fecha y hora del comprobante (H9 r1). */
+  tz: string;
 }
 
 /**
@@ -173,6 +177,17 @@ export class PaymentMatchingService {
     });
     if (!request) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
     return this.toLoadedRequest(request);
+  }
+
+  /** Regla D3 para un solo pago: base «por validar» y registro de validación (mismo criterio que las acciones). */
+  async isPendingValidation(ref: string): Promise<boolean> {
+    const payment = await this.loadMatchablePayment(ref);
+    if (!payment.pending_basis) return false;
+    const record = await this.prisma.payment_validation_records.findFirst({
+      where: { source_type: payment.source_type, source_id: payment.source_id },
+      select: { status: true, rejected_at: true },
+    });
+    return isPendingByRecord(record, payment.resubmitted_at);
   }
 
   /**
@@ -498,17 +513,19 @@ export class PaymentMatchingService {
     const byType = (type: string) => payments.filter((p) => p.source_type === type).map((p) => p.source_id);
     const rows = (await this.prisma.payment_ai_analyses.findMany({
       where: {
-        status: 'done',
+        // Las lecturas terminadas sin éxito también: traen la reutilización por archivo (H5 r1).
+        status: { in: ['done', 'failed', 'no_balance', 'skipped'] },
         kind: { in: ['receipt_read', 'classification'] },
         OR: [
           { source_type: 'order_payment', source_id: { in: byType('order_payment') } },
           { source_type: 'payment_request', source_id: { in: byType('payment_request') } },
         ],
       },
-      select: { kind: true, source_type: true, source_id: true, result: true, verdict: true, created_at: true },
+      select: { kind: true, status: true, source_type: true, source_id: true, result: true, verdict: true, created_at: true },
       orderBy: { id: 'desc' },
     })) as Array<{
       kind: string;
+      status: string;
       source_type: string;
       source_id: number;
       result: unknown;
@@ -524,23 +541,44 @@ export class PaymentMatchingService {
       if (at) uploadedAt.set(p.ref, new Date(at).getTime());
     }
     const reads = new Map<string, { reading: ReceiptReading; reuse: ReuseSummary }>();
+    const unreadReuse = new Map<string, ReuseSummary>();
     const verdicts = new Map<string, AiVerdict>();
     for (const row of rows) {
       const ref = `${row.source_type}:${row.source_id}`;
       const since = uploadedAt.get(ref);
       if (since != null && new Date(row.created_at).getTime() < since) continue;
-      if (row.kind === 'receipt_read' && !reads.has(ref) && row.result && typeof row.result === 'object') {
+      if (row.kind === 'receipt_read' && row.result && typeof row.result === 'object') {
         const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
-        reads.set(ref, { reading: reading as ReceiptReading, reuse: reuse ?? EMPTY_REUSE });
+        if (row.status === 'done' && !reads.has(ref)) {
+          reads.set(ref, { reading: reading as ReceiptReading, reuse: reuse ?? EMPTY_REUSE });
+        } else if (row.status !== 'done' && reuse?.reused && !unreadReuse.has(ref)) {
+          unreadReuse.set(ref, reuse);
+        }
       }
-      if (row.kind === 'classification' && !verdicts.has(ref) && row.verdict) {
+      if (row.kind === 'classification' && row.status === 'done' && !verdicts.has(ref) && row.verdict) {
         verdicts.set(ref, row.verdict as AiVerdict);
       }
     }
+    if (!reads.size && !unreadReuse.size) return state;
+    const tz = await this.storeTimezone();
     for (const [ref, read] of reads) {
-      state.set(ref, { ...read, verdict: verdicts.get(ref) ?? null });
+      state.set(ref, { ...read, verdict: verdicts.get(ref) ?? null, tz });
+    }
+    for (const [ref, reuse] of unreadReuse) {
+      if (!state.has(ref)) state.set(ref, { reading: null, reuse, verdict: null, tz });
     }
     return state;
+  }
+
+  /** Zona de la tienda; si no se puede leer, Bogotá (la comparación degrada, no falla). */
+  private async storeTimezone(): Promise<string> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return DEFAULT_STORE_TIMEZONE;
+    try {
+      return await resolveStoreTimezone(this.prisma, storeId);
+    } catch {
+      return DEFAULT_STORE_TIMEZONE;
+    }
   }
 
   /**
@@ -558,7 +596,7 @@ export class PaymentMatchingService {
     const aiRead = notice.parse_status === 'ai';
     const ai = state.get(payment.ref);
     if (!ai && !aiRead) return undefined;
-    const coherent = ai
+    const coherent = ai?.reading
       ? compareReceipt(
           ai.reading,
           {
@@ -577,6 +615,7 @@ export class PaymentMatchingService {
             destination_account_last4: notice.destination_account_last4 ?? null,
             bank: null,
           },
+          ai.tz,
         ).coherent_with_notice
       : false;
     return buildScoreSignals({

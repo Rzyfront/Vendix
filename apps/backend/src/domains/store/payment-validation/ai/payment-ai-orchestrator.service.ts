@@ -6,6 +6,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { AuditService } from '../../../../common/audit/audit.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { DEFAULT_STORE_TIMEZONE, resolveStoreTimezone } from '../../../../common/utils/store-timezone.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { NotificationsService } from '../../notifications/notifications.service';
@@ -210,16 +211,22 @@ export class PaymentAiOrchestratorService {
       return { row: claim.row, reading: stored.reading, reuse: stored.reuse };
     }
 
+    // H5 r1: el mismo archivo en otro pago es una regla, no IA. Se registra y se
+    // busca ANTES de leer, así la alerta no depende de que la visión funcione.
+    const source = { type: ctx.parsed.source_type, id: ctx.parsed.source_id };
+    await this.reuse.recordImage(source, ctx.sha256);
+    const imageReuse = await this.reuse.find(source, ctx.sha256, null, ctx.receiptKey);
+    const unreadEnd = async (patch: Record<string, unknown>) => {
+      const row = await this.finish(claim.row, { ...patch, result: { reuse: imageReuse } });
+      await this.auditStep(ctx.storeId, row, ctx.opts);
+      if (imageReuse.reused) await this.notifyOnce(ctx, row.id, 'ya se usó en otro pago');
+      return { row, reading: null, reuse: imageReuse };
+    };
+
     const decision = await this.pool.check(ctx.storeId);
-    if (!decision.allowed) {
-      const row = await this.finish(claim.row, { status: 'no_balance', error_code: 'AI_POOL_001' });
-      await this.auditStep(ctx.storeId, row, ctx.opts);
-      return { row, reading: null, reuse: EMPTY_REUSE };
-    }
+    if (!decision.allowed) return unreadEnd({ status: 'no_balance', error_code: 'AI_POOL_001' });
     if (ctx.size > PAYMENT_AI_LIMITS.max_receipt_bytes) {
-      const row = await this.finish(claim.row, { status: 'skipped', error_code: 'receipt_too_large' });
-      await this.auditStep(ctx.storeId, row, ctx.opts);
-      return { row, reading: null, reuse: EMPTY_REUSE };
+      return unreadEnd({ status: 'skipped', error_code: 'receipt_too_large' });
     }
 
     let outcome: PaymentAiOutcome<ReceiptReading>;
@@ -244,11 +251,11 @@ export class PaymentAiOrchestratorService {
     const trace = summarizeCalls(outcome.calls);
     let row: AnalysisRow;
     let reading: ReceiptReading | null = null;
-    let reuse = EMPTY_REUSE;
+    let reuse = imageReuse;
     if (outcome.ok) {
       reading = outcome.data;
-      reuse = await this.reuse.find({ type: ctx.parsed.source_type, id: ctx.parsed.source_id }, ctx.sha256, reading);
-      await this.reuse.record({ type: ctx.parsed.source_type, id: ctx.parsed.source_id }, ctx.sha256, reading);
+      reuse = await this.reuse.find(source, ctx.sha256, reading, ctx.receiptKey);
+      await this.reuse.record(source, ctx.sha256, reading);
       row = await this.finish(claim.row, {
         status: 'done',
         engine_path: outcome.path,
@@ -260,18 +267,17 @@ export class PaymentAiOrchestratorService {
       row = await this.finish(claim.row, {
         status: outcome.reason === 'no_balance' ? 'no_balance' : 'failed',
         error_code: outcome.error_code ?? null,
+        result: { reuse: imageReuse },
         ...trace,
       });
     }
     await this.ledger(ctx.storeId, 'receipt_read', key, trace.tokens, ctx.parsed);
     await this.auditStep(ctx.storeId, row, ctx.opts);
 
-    if (outcome.ok) {
-      const reasons: string[] = [];
-      if (reuse.reused) reasons.push('ya se usó en otro pago');
-      if (reading?.scheduled) reasons.push('es de una transferencia programada');
-      if (reasons.length) await this.notifyOnce(ctx.storeId, row.id, ctx.ref, reasons.join(' y '));
-    }
+    const reasons: string[] = [];
+    if (reuse.reused) reasons.push('ya se usó en otro pago');
+    if (reading?.scheduled) reasons.push('es de una transferencia programada');
+    if (reasons.length) await this.notifyOnce(ctx, row.id, reasons.join(' y '));
     return { row, reading, reuse };
   }
 
@@ -301,7 +307,7 @@ export class PaymentAiOrchestratorService {
       : null;
     const key = classificationKey(ctx.parsed.source_type, ctx.parsed.source_id, ctx.sha256, notice?.id ?? null, ctx.nonce);
 
-    // Tope de análisis automáticos por comprobante (H7). El manual no cuenta.
+    // Tope de análisis automáticos por comprobante de ESTE pago (H7). El manual no cuenta.
     if (!ctx.opts.manual) {
       const existing = await this.prisma.payment_ai_analyses.findFirst({
         where: { store_id: ctx.storeId, dedup_key: key },
@@ -309,7 +315,15 @@ export class PaymentAiOrchestratorService {
       });
       if (!existing) {
         const used = await this.prisma.payment_ai_analyses.count({
-          where: { store_id: ctx.storeId, kind: 'classification', receipt_sha256: ctx.sha256, manual: false },
+          where: {
+            store_id: ctx.storeId,
+            kind: 'classification',
+            receipt_sha256: ctx.sha256,
+            // H7 r1: por pago. Con un comprobante reutilizado, los análisis del otro pago no cuentan.
+            source_type: ctx.parsed.source_type,
+            source_id: ctx.parsed.source_id,
+            manual: false,
+          },
         });
         if (used >= PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt) return { state: 'capped', retryable: false };
       }
@@ -361,6 +375,7 @@ export class PaymentAiOrchestratorService {
             bank: notice.bank ?? null,
           }
         : null,
+      await this.storeTimezone(ctx.storeId),
     );
     const input: ClassificationInput = {
       payment: {
@@ -405,17 +420,24 @@ export class PaymentAiOrchestratorService {
     const baseResult = { comparison: comparison.rows, reuse, notice_id: notice?.id ?? null, ...extras };
     let row: AnalysisRow;
     if (outcome.ok) {
-      const reason = outcome.data.reason?.trim();
-      const explanation = reason
-        ? reason.slice(0, 200)
-        : rulesExplanation({ verdict: outcome.data.verdict, rows: comparison.rows, reuse, scheduled: extras.scheduled, edit_signals: extras.edit_signals });
+      // H3 r1: la explicación que lee quien valida sale SIEMPRE de las reglas. El
+      // motivo libre del modelo (que un comprobante podría dirigir) solo queda
+      // guardado para auditoría, nunca se muestra.
+      const modelReason = outcome.data.reason?.trim().slice(0, 200) || null;
+      const explanation = rulesExplanation({
+        verdict: outcome.data.verdict,
+        rows: comparison.rows,
+        reuse,
+        scheduled: extras.scheduled,
+        edit_signals: extras.edit_signals,
+      });
       row = await this.finish(claim.row, {
         status: 'done',
         engine_path: outcome.path,
         verdict: outcome.data.verdict,
         confidence: outcome.data.confidence,
         explanation,
-        result: baseResult,
+        result: { ...baseResult, model_reason: modelReason },
         error_code: null,
         ...trace,
       });
@@ -446,7 +468,7 @@ export class PaymentAiOrchestratorService {
       if (readRow?.notified_at) {
         await this.prisma.payment_ai_analyses.updateMany({ where: { id: row.id, notified_at: null }, data: { notified_at: new Date() } });
       } else {
-        await this.notifyOnce(ctx.storeId, row.id, ctx.ref, 'tiene señales de fraude');
+        await this.notifyOnce(ctx, row.id, 'tiene señales de fraude');
       }
     }
     return this.classificationState(row);
@@ -529,7 +551,7 @@ export class PaymentAiOrchestratorService {
     let row: AnalysisRow;
     if (outcome.ok) {
       const data = outcome.data;
-      const when = parseLocalDateTime(data.occurred_at);
+      const when = parseLocalDateTime(data.occurred_at, await this.storeTimezone(storeId));
       let applied = false;
       if (data.is_transfer_received && data.amount != null && data.amount > 0 && when) {
         // Solo cambia los datos leídos y `parse_status`: estado y confianza del aviso quedan intactos.
@@ -694,34 +716,60 @@ export class PaymentAiOrchestratorService {
     }
   }
 
+  /** Zona de la tienda (H9 r1); si no se puede leer, Bogotá: la comparación degrada, no falla. */
+  private async storeTimezone(storeId: number): Promise<string> {
+    try {
+      return await resolveStoreTimezone(this.prisma, storeId);
+    } catch {
+      return DEFAULT_STORE_TIMEZONE;
+    }
+  }
+
+  /** «de la orden #1234 por $50.000» / «del anticipo #12 por $50.000» (H4 r1). */
+  private async paymentLabel(ctx: PaymentCtx): Promise<string> {
+    const amount = `$${Math.round(ctx.payment.amount).toLocaleString('es-CO')}`;
+    if (ctx.parsed.source_type === 'order_payment') {
+      const order = ctx.payment.order_id
+        ? ((await this.prisma.orders.findFirst({
+            where: { id: ctx.payment.order_id, store_id: ctx.storeId },
+            select: { order_number: true },
+          })) as { order_number: string | null } | null)
+        : null;
+      const number = order?.order_number ?? (ctx.payment.order_id ? String(ctx.payment.order_id) : null);
+      return number ? `de la orden #${number} por ${amount}` : `del pago por ${amount}`;
+    }
+    return `del anticipo #${ctx.parsed.source_id} por ${amount}`;
+  }
+
   /** H11: una sola notificación por fila de análisis (guarda `notified_at`). */
-  private async notifyOnce(storeId: number, rowId: number, ref: string, reason: string): Promise<void> {
+  private async notifyOnce(ctx: PaymentCtx, rowId: number, reason: string): Promise<void> {
     const claimed = await this.prisma.payment_ai_analyses.updateMany({
-      where: { id: rowId, store_id: storeId, notified_at: null },
+      where: { id: rowId, store_id: ctx.storeId, notified_at: null },
       data: { notified_at: new Date() },
     });
     if (!claimed.count) return;
     try {
+      const label = await this.paymentLabel(ctx);
       // QUI-1196 (flujos) aún no está en develop: se usa el mecanismo actual de
       // notificaciones. TODO(QUI-1196): migrar este aviso a un flujo cuando exista.
       await this.notifications.createAndBroadcast(
-        storeId,
+        ctx.storeId,
         'payment_receipt_suspicious',
         'Un comprobante parece falso',
-        `El comprobante del pago ${ref} ${reason}. Revísalo antes de validar.`,
-        { ref },
+        `El comprobante ${label} ${reason}. Revísalo antes de validar.`,
+        { ref: ctx.ref, route: `/admin/payments/detail/${ctx.ref}` },
       );
     } catch {
-      this.logger.warn(`PAYVAL_AI notification failed ref=${ref}`);
+      this.logger.warn(`PAYVAL_AI notification failed ref=${ctx.ref}`);
     }
   }
 
   /** Lectura guardada de una fila `receipt_read` ya hecha. */
   readStored(row: AnalysisRow): { reading: ReceiptReading | null; reuse: ReuseSummary } {
-    if (row.status !== 'done' || !row.result || typeof row.result !== 'object') {
-      return { reading: null, reuse: EMPTY_REUSE };
-    }
+    if (!row.result || typeof row.result !== 'object') return { reading: null, reuse: EMPTY_REUSE };
     const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
+    // Sin lectura (falló, sin saldo, muy grande) igual queda la reutilización por archivo (H5 r1).
+    if (row.status !== 'done') return { reading: null, reuse: reuse ?? EMPTY_REUSE };
     return { reading: reading as ReceiptReading, reuse: reuse ?? EMPTY_REUSE };
   }
 }

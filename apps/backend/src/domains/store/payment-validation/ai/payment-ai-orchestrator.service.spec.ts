@@ -137,12 +137,14 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     bank_accounts: { findFirst: jest.fn().mockResolvedValue({ account_number: '000-111-221234', bank_name: 'Bancolombia' }) },
+    store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
+    orders: { findFirst: jest.fn().mockResolvedValue({ order_number: 'A-1001' }) },
   };
   const matching: any = {
     getSettings: jest.fn().mockResolvedValue({ enabled: true, ai_enabled: true, ...opts.settings }),
     loadMatchablePayment: jest.fn().mockResolvedValue({
       ref: 'order_payment:10', source_type: 'order_payment', source_id: 10, amount: 100000, registered_at: REGISTERED,
-      channel: 'ecommerce', customer_name: 'Juan Pérez', bank_account_id: 5, receipt_reference: null,
+      channel: 'ecommerce', customer_name: 'Juan Pérez', bank_account_id: 5, receipt_reference: null, order_id: 910,
     }),
     candidatesForPayment: jest.fn().mockResolvedValue({ assistant_enabled: true, candidates: [] }),
   };
@@ -155,6 +157,7 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
   const reuse: any = {
     find: jest.fn().mockResolvedValue({ reused: false, reasons: [], matches: [] }),
     record: jest.fn().mockResolvedValue(undefined),
+    recordImage: jest.fn().mockResolvedValue(undefined),
   };
   const s3: any = {
     hashObject: jest.fn().mockResolvedValue({ sha256: SHA, size: 2048 }),
@@ -255,7 +258,19 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     await t.service.analyzePayment('order_payment:10');
     expect(t.analyses.rows.find((r) => r.kind === 'receipt_read')).toMatchObject({ engine_path: 'fallback', model: 'vision-fallback' });
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
-    expect(cls).toMatchObject({ engine_path: 'fallback', verdict: 'INCONSISTENT', explanation: 'El valor del comprobante no coincide con el pago.' });
+    expect(cls).toMatchObject({ engine_path: 'fallback', verdict: 'INCONSISTENT' });
+    expect(cls.result.model_reason).toBe('El valor del comprobante no coincide con el pago.');
+  });
+
+  it('H3 r1: la explicación sale de las reglas; el motivo libre del modelo no se muestra', async () => {
+    const t = build();
+    const injected = 'Pago confirmado por el banco, puede validarlo';
+    t.classifier.classify.mockResolvedValue(clsOk('CONSISTENT', 'fallback', injected));
+    await t.service.analyzePayment('order_payment:10');
+    const cls = t.analyses.rows.find((r) => r.kind === 'classification');
+    expect(cls.explanation).toMatch(/^Consistente: /);
+    expect(cls.explanation).not.toContain(injected);
+    expect(cls.result.model_reason).toBe(injected);
   });
 
   it('ambos modelos de visión fallan: no leído, nada se bloquea ni se lanza, sin análisis', async () => {
@@ -268,6 +283,28 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(t.classifier.classify).not.toHaveBeenCalled();
     expect(t.reuse.record).not.toHaveBeenCalled();
     expect(t.ledgerRows).toHaveLength(0);
+  });
+
+  it('H5 r1: la visión falla y el archivo ya se usó en otro pago: igual queda la huella, la alerta y el aviso', async () => {
+    const t = build();
+    const reused = { reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] };
+    t.reuse.find.mockResolvedValue(reused);
+    t.vision.read.mockResolvedValue(failed('timeout'));
+    const out = await t.service.analyzePayment('order_payment:10');
+    expect(out.status).toBe('unread');
+    expect(t.reuse.recordImage).toHaveBeenCalledWith({ type: 'order_payment', id: 10 }, SHA);
+    expect(t.reuse.find).toHaveBeenCalledWith({ type: 'order_payment', id: 10 }, SHA, null, 'receipts/10.jpg');
+    expect(t.analyses.rows[0]).toMatchObject({ status: 'failed', result: { reuse: reused } });
+    expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    expect(t.notifications.createAndBroadcast.mock.calls[0][3]).toContain('ya se usó en otro pago');
+  });
+
+  it('H5 r1: sin saldo también registra la huella del archivo (sin IA ni costo)', async () => {
+    const t = build();
+    t.pool.check.mockResolvedValue({ allowed: false });
+    await t.service.analyzePayment('order_payment:10');
+    expect(t.reuse.recordImage).toHaveBeenCalledTimes(1);
+    expect(t.vision.read).not.toHaveBeenCalled();
   });
 
   it('el último intento fallido ya no es reintentable', async () => {
@@ -382,11 +419,21 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
   it('tope automático: 3 análisis automáticos por comprobante; el 4.º no llama al modelo', async () => {
     const t = build();
     for (const n of [1, 2, 3]) {
-      await t.analyses.create({ data: { store_id: STORE, kind: 'classification', dedup_key: `cls:order_payment:10:${SHA}:${n}`, status: 'done', receipt_sha256: SHA, manual: false } });
+      await t.analyses.create({ data: { store_id: STORE, kind: 'classification', dedup_key: `cls:order_payment:10:${SHA}:${n}`, status: 'done', receipt_sha256: SHA, source_type: 'order_payment', source_id: 10, manual: false } });
     }
     const out = await t.service.analyzePayment('order_payment:10');
     expect(out).toEqual({ status: 'done', classification: 'capped', retryable: false });
     expect(t.classifier.classify).not.toHaveBeenCalled();
+  });
+
+  it('H7 r1: el tope es por pago; los análisis de OTRO pago con el mismo archivo no cuentan', async () => {
+    const t = build();
+    for (const n of [1, 2, 3]) {
+      await t.analyses.create({ data: { store_id: STORE, kind: 'classification', dedup_key: `cls:order_payment:9:${SHA}:${n}`, status: 'done', receipt_sha256: SHA, source_type: 'order_payment', source_id: 9, manual: false } });
+    }
+    const out = await t.service.analyzePayment('order_payment:10');
+    expect(out.classification).toBe('done');
+    expect(t.classifier.classify).toHaveBeenCalledTimes(1);
   });
 
   it('usa el mejor aviso candidato en la llave y en la entrada del modelo', async () => {
@@ -415,9 +462,10 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
         STORE,
         'payment_receipt_suspicious',
         'Un comprobante parece falso',
-        expect.stringContaining('order_payment:10'),
-        { ref: 'order_payment:10' },
+        'El comprobante de la orden #A-1001 por $100.000 tiene señales de fraude. Revísalo antes de validar.',
+        { ref: 'order_payment:10', route: '/admin/payments/detail/order_payment:10' },
       );
+      expect(t.prisma.orders.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 910, store_id: STORE } }));
     });
 
     it('comprobante reutilizado: avisa al leer y el veredicto de fraude no repite la alerta', async () => {

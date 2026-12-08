@@ -4,6 +4,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { localCivil, resolveStoreTimezone, zonedWallClockToUtc } from '../../../../common/utils/store-timezone.util';
 import { PaymentMatchingService } from '../services/payment-matching.service';
 import {
   AI_VERDICT_LABELS,
@@ -102,9 +103,14 @@ export class PaymentAiQueryService {
     const doneRead = rows.find((r) => r.kind === 'receipt_read' && r.status === 'done') ?? null;
     const latestCls = rows.find((r) => r.kind === 'classification') ?? null;
     const doneCls = rows.find((r) => r.kind === 'classification' && r.status === 'done') ?? null;
+    // Veredicto y camino del clasificador de la MISMA fila (H13 r1): la última
+    // terminada; mientras un análisis nuevo corre se sigue mostrando la anterior.
+    const inFlight = latestCls?.status === 'pending' || latestCls?.status === 'running';
+    const shownCls = inFlight ? doneCls : latestCls;
 
     const view = EMPTY_VIEW(true, this.statusOf(latestRead));
-    view.can_reanalyze = true;
+    // Solo pagos por validar (H8 r1): reanalizar uno validado o cobrado gasta saldo sin servir.
+    view.can_reanalyze = await this.matching.isPendingValidation(ref);
 
     let reading: ReceiptReading | null = null;
     let reuse: ReuseSummary = EMPTY_REUSE;
@@ -115,12 +121,16 @@ export class PaymentAiQueryService {
       view.receipt = reading;
       view.reuse = { reused: reuse.reused, matches: reuse.matches };
       view.engine.vision = doneRead.engine_path === 'primary' || doneRead.engine_path === 'fallback' ? doneRead.engine_path : null;
+    } else if (latestRead) {
+      // Sin lectura igual se avisa si el mismo archivo ya se usó en otro pago (H5 r1).
+      reuse = this.orchestrator.readStored(latestRead as never).reuse;
+      view.reuse = { reused: reuse.reused, matches: reuse.matches };
     }
-    if (latestCls) {
-      const path = latestCls.engine_path;
+    if (shownCls) {
+      const path = shownCls.engine_path;
       view.engine.classifier = path === 'primary' || path === 'fallback' || path === 'rules_only' ? path : null;
     }
-    const clsResult = (latestCls?.result ?? null) as { comparison?: AiComparisonRow[] } | null;
+    const clsResult = (shownCls?.result ?? null) as { comparison?: AiComparisonRow[] } | null;
     if (clsResult?.comparison?.length) {
       view.comparison = clsResult.comparison;
     } else if (reading) {
@@ -137,18 +147,19 @@ export class PaymentAiQueryService {
           bank: null,
         },
         null,
+        await resolveStoreTimezone(this.prisma, this.storeId()),
       ).rows;
     }
-    if (doneCls?.verdict && (doneCls.verdict as AiVerdict) in AI_VERDICT_LABELS) {
-      const value = doneCls.verdict as AiVerdict;
+    if (shownCls?.status === 'done' && shownCls.verdict && (shownCls.verdict as AiVerdict) in AI_VERDICT_LABELS) {
+      const value = shownCls.verdict as AiVerdict;
       view.verdict = {
         value,
         label: AI_VERDICT_LABELS[value],
-        confidence: Number(doneCls.confidence ?? 0),
-        explanation: doneCls.explanation ?? '',
+        confidence: Number(shownCls.confidence ?? 0),
+        explanation: shownCls.explanation ?? '',
       };
     }
-    const times = [doneRead?.completed_at, latestCls?.completed_at].filter((d): d is Date => !!d).map((d) => d.getTime());
+    const times = [doneRead?.completed_at, shownCls?.completed_at].filter((d): d is Date => !!d).map((d) => d.getTime());
     view.analyzed_at = times.length ? new Date(Math.max(...times)).toISOString() : null;
     return view;
   }
@@ -177,6 +188,9 @@ export class PaymentAiQueryService {
     const settings = await this.matching.getSettings();
     if (!settings.enabled || !settings.ai_enabled) throw new VendixHttpException(ErrorCodes.PAYVAL_AI_DISABLED);
     if (confirm !== true) throw new VendixHttpException(ErrorCodes.PAYVAL_AI_CONFIRM_REQUIRED);
+    if (!(await this.matching.isPendingValidation(ref))) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+    }
     const receipt = await this.receipts.load(parsed);
     if (!receipt.key) throw new VendixHttpException(ErrorCodes.PAYVAL_AI_NO_RECEIPT);
 
@@ -205,9 +219,10 @@ export class PaymentAiQueryService {
     const settings = await this.matching.getSettings();
     const [status, decision] = await Promise.all([this.pool.getStatus(storeId), this.pool.check(storeId)]);
 
-    // Mes calendario de la tienda (Bogotá, UTC-5): 1.º 00:00 locales.
-    const local = new Date(Date.now() - 5 * 3_600_000);
-    const from = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1, 5));
+    // Mes calendario en la zona de la tienda (H9 r1): 1.º 00:00 locales.
+    const tz = await resolveStoreTimezone(this.prisma, storeId);
+    const now = localCivil(new Date(), tz);
+    const from = zonedWallClockToUtc(now.year, now.month, 1, 0, 0, 0, 0, tz);
     const grouped = (await this.prisma.payment_assistant_ai_usage.groupBy({
       by: ['kind'],
       where: { created_at: { gte: from } },
