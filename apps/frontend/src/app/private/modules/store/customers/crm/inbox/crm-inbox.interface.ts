@@ -123,9 +123,7 @@ export interface CrmMessage {
   is_automatic?: boolean;
   content_protected?: boolean;
   status_reason?: string | null;
-  has_attachments?: boolean;
   attachments?: CrmEmailAttachment[];
-  resent_from_message_id?: number | null;
   bounced_at?: string | null;
 }
 
@@ -136,7 +134,9 @@ export type CrmEmailResendBlockReason =
   | 'attachment_unavailable'
   | 'invalid_address'
   | 'bounced_permanent'
-  | 'complained';
+  | 'complained'
+  /** The original is still queued or sending (r5 H7). */
+  | 'in_progress';
 
 export interface CrmEmailEvent {
   id: number;
@@ -200,13 +200,11 @@ export interface CrmEmailAttachmentUrl {
   url: string;
   filename: string;
   content_type: string | null;
-  expires_in: number;
 }
 
 export interface CrmEmailResendResult {
   resent: boolean;
   to_address: string;
-  resent_from_message_id: number;
   conversation_id: number;
 }
 
@@ -228,7 +226,6 @@ export interface CrmEmailListItem {
   is_automatic: boolean;
   sent_by: CrmPerson | null;
   attachments_count: number;
-  resent_from_message_id: number | null;
   created_at: string;
   sent_at: string | null;
   delivered_at: string | null;
@@ -261,8 +258,6 @@ export interface CrmEmailsPage {
 
 /** `GET /store/customers/crm/emails/stats`: same filters, every state. */
 export interface CrmEmailStats {
-  total: number;
-  queued: number;
   /** Accepted by the provider: sent, delivered or opened. */
   sent: number;
   /** Delivered or opened. */

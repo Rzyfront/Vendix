@@ -163,6 +163,7 @@ export const RESEND_BLOCK_TEXT: Record<string, string> = {
     'Esta dirección no existe o rechaza los correos. Pide al cliente otra dirección antes de volver a escribirle.',
   complained:
     'El cliente marcó un correo de la tienda como no deseado, así que no se le reenvía.',
+  in_progress: 'Este correo todavía se está enviando. Podrás reenviarlo cuando termine.',
 };
 
 export const EMAIL_ORIGIN_OPTIONS: { label: string; value: CrmEmailOrigin }[] = (

@@ -64,7 +64,7 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
       [title]="detail()?.subject || 'Correo enviado'"
-      subtitle="Así lo recibió tu cliente."
+      [subtitle]="detail() ? 'Así lo recibió tu cliente.' : ''"
       size="xl"
       [fullScreenOnMobile]="true"
     >
@@ -77,6 +77,14 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
           [showActionButton]="false"
           [showRefreshButton]="true"
           (refreshClick)="reload()"
+        ></app-empty-state>
+      } @else if (messageId() === null) {
+        <app-empty-state
+          icon="mail"
+          title="No hay un correo seleccionado"
+          description="Elige un correo de la lista para ver su detalle."
+          [showActionButton]="false"
+          [showRefreshButton]="false"
         ></app-empty-state>
       } @else if (loading() || !detail()) {
         <div class="flex flex-col gap-3" role="status" aria-label="Cargando correo">
@@ -389,7 +397,13 @@ export class EmailDetailModalComponent {
       untracked(() => {
         if (open && id !== null) {
           void this.load(id);
-        } else if (!open) {
+        } else if (open) {
+          // Nothing to open: drop any stale load so the empty state shows (r5 H20).
+          this.seq++;
+          this.loading.set(false);
+          this.error.set(null);
+          this.detail.set(null);
+        } else {
           this.seq++;
           this.confirmOpen.set(false);
         }

@@ -254,7 +254,6 @@ describe('CustomerCrmPanelComponent', () => {
       is_automatic: true,
       sent_by: null,
       attachments_count: 0,
-      resent_from_message_id: null,
       created_at: '2026-12-08T15:00:00.000Z',
       sent_at: '2026-12-08T15:00:01.000Z',
       delivered_at: '2026-12-08T15:00:05.000Z',

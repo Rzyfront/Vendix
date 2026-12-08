@@ -135,6 +135,8 @@ export class EmailChannelSettingsModalComponent {
     this.saving.set(true);
     try {
       // The `crm` section only holds this flag, so it is written whole.
+      // `saveSettingsNow` also publishes the saved settings to the store
+      // (`updateStoreSettingsSuccess`), so StoreSettingsFacade is already fresh.
       const response = await firstValueFrom(
         this.settings.saveSettingsNow({
           crm: { email_replies_to_inbox: this.draft() },

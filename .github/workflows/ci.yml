@@ -863,6 +863,7 @@ jobs:
           --include='**/customers/crm/inbox/components/email-preview-frame.component.spec.ts'
           --include='**/customers/crm/inbox/components/email-message-card.component.spec.ts'
           --include='**/customers/crm/sent-emails/sent-emails.component.spec.ts'
+          --include='**/customers/crm/inbox/components/email-detail-modal.component.spec.ts'
           --include='**/customers/details/customer-details.component.spec.ts'
           --include='**/pos/utils/customer-tier-prompt.util.spec.ts'
           --include='**/pos/components/pos-customer-tier-modal.component.spec.ts'
