@@ -2301,7 +2301,7 @@ export class ServiceSessionsService {
     parts: {
       order: { payments?: ChargePaymentSource[] | null } | null;
       rentalOrder: { payments?: ChargePaymentSource[] | null } | null;
-      deposit: { received: number; balance: number; on_order?: number; leftover_policy?: string | null } | null;
+      deposit: { received: number; prepaid?: number; balance: number; on_order?: number; leftover_policy?: string | null } | null;
       consumption: { total: number; remaining: number } | null;
       rental: { total: number; remaining: number } | null;
       toCollect: number;
@@ -2321,7 +2321,9 @@ export class ServiceSessionsService {
       depositCoverableCents: toCents(parts.consumption?.remaining ?? 0),
       reservationFeeCents:
         heldCents > 0 && parts.deposit?.leftover_policy === 'minimum_spend'
-          ? Math.max(0, toCents(parts.deposit.received) - toCents(parts.consumption?.total ?? 0))
+          ? // Same basis as the settlement (`planSettlement` gets the ledger's received): the booking prepayment
+            // counted inside `received` for the «recargar» check is a payment of the account, never deposit money.
+            Math.max(0, toCents(parts.deposit.received) - toCents(parts.deposit.prepaid ?? 0) - toCents(parts.consumption?.total ?? 0))
           : 0,
     });
   }

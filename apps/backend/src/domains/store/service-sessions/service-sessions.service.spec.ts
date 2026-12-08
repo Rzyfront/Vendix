@@ -2552,6 +2552,22 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       jest.spyOn(service as any, 'buildIntakeSummary').mockResolvedValue(null);
     });
 
+    it('r11 P2-1: los gastos de reserva de la precuenta salen del anticipo del libro, no del excedente de pagos de la reserva', async () => {
+      jest.spyOn(service as any, 'depositMethodLabels').mockResolvedValue([]);
+      const charge: any = await (service as any).buildChargeSummary(1, { id: 30, booking_id: 70, opened_at: open, settled_at: null }, {
+        order: { payments: [] },
+        rentalOrder: null,
+        // Ledger 100k + 30k paid over on the booking (counted inside `received` for the «recargar» check).
+        deposit: { received: 130000, prepaid: 30000, balance: 100000, on_order: 0, leftover_policy: 'minimum_spend' },
+        consumption: { total: 60000, remaining: 30000 },
+        rental: null,
+        toCollect: 30000,
+      });
+      // Settlement: received (ledger) 100k − consumption 60k = 40k of fee, never 70k.
+      expect(charge.reservation_fee).toBe(40000);
+      expect(charge.deposit_leftover).toBe(30000);
+    });
+
     it('QUI-1169: el resumen de cobro muestra el anticipo retenido con su método y lo descuenta del saldo', async () => {
       prisma.service_sessions.findFirst.mockResolvedValue({ ...base, deposit_policy: 'required', deposit_required_amount: 100000, deposit_exhausted_policy: 'recharge', leftover_policy: 'refund_or_credit', settled_at: null });
       deposits.balanceOf.mockResolvedValue(balance(100000));

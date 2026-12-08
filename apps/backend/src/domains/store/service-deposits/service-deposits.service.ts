@@ -12,6 +12,8 @@ import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
   bankAccountAvailableInStoreWhere,
+  collectBankTransferAccountIds,
+  hasLegacyBankTransferAccount,
   isBankAccountAvailableInStore,
 } from '@common/helpers/bank-account-availability.helper';
 import type {
@@ -37,10 +39,11 @@ export { isDepositAdvancePayment };
 /** Orders that can still hold the deposit as a payment of the account (open, not billed nor cancelled). */
 const ACCOUNT_ORDER_STATES: string[] = ['draft', 'created', 'pending_payment', 'processing'];
 
-/** Payload of `service_deposit.received` (booked DR cash/bank, CR 2805). */
+/** D3: why a gateway, link or cash-on-delivery method cannot seat a desk deposit. */
 const NOT_IN_PERSON_DEPOSIT_MESSAGE =
   'El anticipo de la estación se cobra en el momento: efectivo, tarjeta o transferencia. Un cobro por pasarela, enlace o contra entrega no lo asienta.';
 
+/** Payload of `service_deposit.received` (booked DR cash/bank, CR 2805). */
 export interface ServiceDepositReceivedEvent {
   store_id: number;
   organization_id?: number;
@@ -934,7 +937,13 @@ export class ServiceDepositsService {
    */
   private async resolveBankAccountInTx(
     tx: Tx,
-    input: { store_id: number; method: string; bank_account_id?: number | null; skip_bank_account_check?: boolean },
+    input: {
+      store_id: number;
+      method: string;
+      bank_account_id?: number | null;
+      store_payment_method_id?: number | null;
+      skip_bank_account_check?: boolean;
+    },
   ): Promise<number | null> {
     if (input.method !== 'bank_transfer') return null;
     const store = await tx.stores.findUnique({ where: { id: input.store_id }, select: { organization_id: true } });
@@ -942,9 +951,19 @@ export class ServiceDepositsService {
     // Replay of money already received: the original account is kept as is (it may have been deactivated since).
     if (input.skip_bank_account_check && input.bank_account_id != null) return input.bank_account_id;
     if (input.bank_account_id == null) {
-      if (input.skip_bank_account_check) return null;
+      if (input.skip_bank_account_check || input.store_payment_method_id == null) return null;
+      // D4, same rule as the POS collector and the credit initial payment: the account is required only when the
+      // chosen transfer method lists real accounts (`custom_config.accounts` with an id) that are usable in the
+      // store. A legacy entry without id (or no list) cannot be picked in the modal: the deposit goes without one.
+      const method = await tx.store_payment_methods.findFirst({
+        where: { id: input.store_payment_method_id, store_id: input.store_id },
+        select: { custom_config: true },
+      });
+      if (hasLegacyBankTransferAccount(method?.custom_config)) return null;
+      const ids = collectBankTransferAccountIds(method?.custom_config);
+      if (ids.length === 0) return null;
       const available = await tx.bank_accounts.count({
-        where: { status: 'active', ...bankAccountAvailableInStoreWhere(input.store_id, store.organization_id) },
+        where: { id: { in: ids }, status: 'active', ...bankAccountAvailableInStoreWhere(input.store_id, store.organization_id) },
       });
       if (available > 0) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_012);
       return null;

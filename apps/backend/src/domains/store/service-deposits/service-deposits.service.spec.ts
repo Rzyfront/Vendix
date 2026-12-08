@@ -55,10 +55,10 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
   const orderUpdates: any[] = [];
   const payments: any[] = [];
   const bankAccounts = [] as any[];
-  const paymentMethods: Array<{ id: number; store_id: number; type: string; state?: string; processing_mode?: string }> = [
+  const paymentMethods: Array<{ id: number; store_id: number; type: string; state?: string; processing_mode?: string; custom_config?: unknown }> = [
     { id: 4, store_id: 3, type: 'cash' },
     { id: 5, store_id: 3, type: 'card' },
-    { id: 6, store_id: 3, type: 'bank_transfer' },
+    { id: 6, store_id: 3, type: 'bank_transfer', custom_config: { accounts: [{ bank_account_id: 8 }, { bank_account_id: 9 }] } },
     { id: 7, store_id: 3, type: 'cash', state: 'disabled' },
   ];
 
@@ -84,7 +84,7 @@ function build(options: { walletBalance?: number; orderGrand?: number; orderPaid
     store_payment_methods: {
       findFirst: jest.fn(async ({ where }: any) => {
         const method = paymentMethods.find((m) => m.id === where.id && m.store_id === where.store_id && (m.state ?? 'enabled') === (where.state ?? (m.state ?? 'enabled')));
-        return method ? { system_payment_method: { type: method.type, processing_mode: method.processing_mode ?? 'DIRECT' } } : null;
+        return method ? { custom_config: method.custom_config ?? null, system_payment_method: { type: method.type, processing_mode: method.processing_mode ?? 'DIRECT' } } : null;
       }),
     },
     bank_accounts: {
@@ -627,10 +627,10 @@ function buildOnOrder(options: { orderGrand?: number } = {}) {
   const rows: any[] = [];
   const payments: any[] = [];
   const bankAccounts: any[] = [];
-  const paymentMethods: Array<{ id: number; store_id: number; type: string; state?: string }> = [
+  const paymentMethods: Array<{ id: number; store_id: number; type: string; state?: string; custom_config?: unknown }> = [
     { id: 4, store_id: 3, type: 'cash' },
     { id: 5, store_id: 3, type: 'card' },
-    { id: 6, store_id: 3, type: 'bank_transfer' },
+    { id: 6, store_id: 3, type: 'bank_transfer', custom_config: { accounts: [{ bank_account_id: 8 }, { bank_account_id: 9 }] } },
     { id: 7, store_id: 3, type: 'cash', state: 'disabled' },
   ];
   const order: any = {
@@ -669,7 +669,7 @@ function buildOnOrder(options: { orderGrand?: number } = {}) {
     store_payment_methods: {
       findFirst: jest.fn(async ({ where }: any) => {
         const method = paymentMethods.find((m) => m.id === where.id && m.store_id === where.store_id && (m.state ?? 'enabled') === (where.state ?? (m.state ?? 'enabled')));
-        return method ? { system_payment_method: { type: method.type } } : null;
+        return method ? { custom_config: method.custom_config ?? null, system_payment_method: { type: method.type } } : null;
       }),
     },
     bank_accounts: {
@@ -883,6 +883,17 @@ describe('ServiceDepositsService · QUI-1195 bank account of a transfer deposit'
     bankAccounts.push(account());
     await receive(service, tx, { method: 'bank_transfer', store_payment_method_id: 6, bank_account_id: 8 });
     expect(rows[0]).toMatchObject({ bank_account_id: 8 });
+  });
+
+  it('r11 P1-1 (D4): a legacy transfer method (accounts without id, or none) records the deposit without account even if the store has bank accounts', async () => {
+    for (const custom_config of [{ accounts: [{ bank_name: 'Bancolombia', account_number: '123' }] }, { accounts: [] }, null]) {
+      const { service, tx, rows, bankAccounts, paymentMethods } = buildOnOrder();
+      bankAccounts.push(account());
+      paymentMethods.push({ id: 60, store_id: 3, type: 'bank_transfer', custom_config });
+      await receiveOnOrder(service, tx, { method: 'bank_transfer', store_payment_method_id: 60 });
+      expect(rows).toEqual([expect.objectContaining({ kind: 'received', method: 'bank_transfer' })]);
+      expect(rows[0].bank_account_id ?? null).toBeNull();
+    }
   });
 
   it('D4: a transfer without account is rejected when the store has accounts (SERVICE_DEPOSIT_012) and writes nothing', async () => {
