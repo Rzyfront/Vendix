@@ -1,6 +1,7 @@
 import {
   flowChannelActive,
   flowGroupCounter,
+  flowKeywordHits,
   flowMatchesCriteria,
   groupFlows,
   hasFlowCriteria,
@@ -143,5 +144,19 @@ describe('notification-flow-finder (QUI-1196 §6)', () => {
     expect(flowGroupCounter(all[1])).toBe('0 de 1 activa');
     expect(all.find((g) => g.key === 'restaurant')?.inactive).toBe(true);
     expect(all.find((g) => g.key === 'sales')?.inactive).toBe(false);
+  });
+
+  // QUI-1196 r1 H8: a flow found only by a keyword shows which one matched.
+  it('lists the keywords that matched when the name and description do not', () => {
+    const delivery = flow({
+      name: 'Pedido en camino',
+      description: 'Cuando sale el repartidor.',
+      keywords: ['Domicilio', 'envío', 'reparto'],
+    });
+    expect(flowKeywordHits(delivery, 'domicilio')).toEqual(['Domicilio']);
+    expect(flowKeywordHits(delivery, 'envio')).toEqual(['envío']);
+    expect(flowKeywordHits(delivery, 'camino')).toEqual([]);
+    expect(flowKeywordHits(delivery, 'repart')).toEqual([]);
+    expect(flowKeywordHits(delivery, '')).toEqual([]);
   });
 });

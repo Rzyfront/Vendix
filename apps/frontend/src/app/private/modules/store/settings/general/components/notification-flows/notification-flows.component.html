@@ -135,6 +135,18 @@
                         <span class="text-xs text-text-secondary">
                           @for (part of highlight(flow.description); track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
                         </span>
+                        @if (keywordHits(flow); as hits) {
+                          @if (hits.length) {
+                            <span class="flex flex-wrap items-center gap-1 text-xs text-text-secondary">
+                              <span>Coincide con:</span>
+                              @for (keyword of hits; track keyword) {
+                                <span class="rounded-full border border-border px-2 py-0.5">
+                                  @for (part of highlight(keyword); track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                                </span>
+                              }
+                            </span>
+                          }
+                        }
                       </span>
                     </button>
 

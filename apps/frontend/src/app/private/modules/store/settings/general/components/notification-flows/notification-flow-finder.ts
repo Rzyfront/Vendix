@@ -50,6 +50,20 @@ export function flowMatchesSearch(flow: NotificationFlow, search: string | undef
   );
 }
 
+/**
+ * Keywords that matched the search when neither the name nor the description
+ * did: the row shows them highlighted so the person sees why it appeared.
+ */
+export function flowKeywordHits(
+  flow: Pick<NotificationFlow, 'name' | 'description' | 'keywords'>,
+  search: string | undefined,
+): string[] {
+  const term = normalizeText(search);
+  if (!term) return [];
+  if ([flow.name, flow.description].some((text) => normalizeText(text).includes(term))) return [];
+  return flow.keywords.filter((keyword) => normalizeText(keyword).includes(term));
+}
+
 /** The channel goes out today: the flow is on and that channel too. */
 export function flowChannelActive(flow: NotificationFlow, channel: FlowChannelFilter): boolean {
   if (!flow.enabled) return false;

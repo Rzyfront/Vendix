@@ -29,6 +29,7 @@ import {
   FlowGroup,
   flowChannelActive,
   flowGroupCounter,
+  flowKeywordHits,
   groupFlows,
   hasFlowCriteria,
   isFlowModuleActive,
@@ -282,6 +283,10 @@ export class NotificationFlowsComponent implements OnInit {
 
   highlight(text: string): HighlightPart[] {
     return highlightParts(text, this.criteria().search ?? '');
+  }
+
+  keywordHits(flow: NotificationFlow): string[] {
+    return flowKeywordHits(flow, this.criteria().search);
   }
 
   channelOn(flow: NotificationFlow, channel: 'in_app' | 'email' | 'whatsapp'): boolean {
