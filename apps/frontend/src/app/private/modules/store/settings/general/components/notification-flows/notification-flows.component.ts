@@ -38,6 +38,9 @@ import {
 } from './notification-flow-finder';
 import { NotificationFlowFinderBarComponent } from './notification-flow-finder-bar.component';
 import {
+  applyReloadedFlows,
+  BoundSettingWrite,
+  boundSettingWrites,
   bulkFlowScope,
   NotificationFlowBulkActionKey,
   mergeReloadedFlows,
@@ -273,9 +276,16 @@ export class NotificationFlowsComponent implements OnInit {
         next: (view) => {
           if (read !== this.listRead) return;
           // Flows still saving keep what the screen shows (r3 H12, r4 H15).
-          this.view.set(
-            mergeReloadedFlows(this.view(), view, protectedFlowKeys(this.busyFlows(), this.savedAt, startedAt)),
+          // The rest copy their bound settings to the page and only a read
+          // that answered clears «stale» (r6 H1).
+          const applied = applyReloadedFlows(
+            this.view(),
+            view,
+            protectedFlowKeys(this.busyFlows(), this.savedAt, startedAt),
           );
+          this.view.set(applied.view);
+          this.writeBoundSettings(applied.bound);
+          this.stale.set(false);
         },
         error: (error) => {
           if (read === this.listRead) this.loadError.set(parseApiError(error).userMessage);
@@ -484,6 +494,8 @@ export class NotificationFlowsComponent implements OnInit {
         next: (view) => {
           const fresh = view.flows.find((f) => f.key === previous.key);
           this.replaceFlow(fresh ?? previous);
+          // The save may have landed although it answered an error (r6 H2).
+          if (fresh) this.syncBoundSettings(fresh);
         },
         error: () => {
           this.replaceFlow(previous);
@@ -525,8 +537,11 @@ export class NotificationFlowsComponent implements OnInit {
    * copy, so «Guardar Cambios» does not send the old value back.
    */
   private syncBoundSettings(flow: NotificationFlow): void {
-    if (flow.enabled_setting) this.settingsStore.syncPersistedSetting(flow.enabled_setting, flow.enabled);
-    for (const param of flow.params) this.settingsStore.syncPersistedSetting(param.setting, param.value);
+    this.writeBoundSettings(boundSettingWrites(flow));
+  }
+
+  private writeBoundSettings(writes: readonly BoundSettingWrite[]): void {
+    for (const [setting, value] of writes) this.settingsStore.syncPersistedSetting(setting, value);
   }
 
   // ── Group actions (S1.12) ──
@@ -621,9 +636,11 @@ export class NotificationFlowsComponent implements OnInit {
       });
   }
 
-  /** «Volver a cargar» after a failed reload. */
+  /**
+   * «Volver a cargar» after a failed reload. «stale» stays until a read
+   * answers, so «Guardar Cambios» is not released by a read that fails (r6 H1).
+   */
   reload(): void {
-    this.stale.set(false);
     this.load();
   }
 }

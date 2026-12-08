@@ -1,4 +1,6 @@
 import {
+  applyReloadedFlows,
+  boundSettingWrites,
   bulkFlowScope,
   flowsSavedSince,
   lockedFlowHint,
@@ -274,6 +276,46 @@ describe('notification flow state (QUI-1196 r2)', () => {
       const keep = protectedFlowKeys(new Set(['b']), new Map([['a', 8]]), 5);
       expect([...keep].sort()).toEqual(['a', 'b']);
       expect(mergeReloadedFlows(shown, staleRead, keep).flows.map((f) => f.in_app)).toEqual([false, false]);
+    });
+  });
+
+  // r6 H1/H2: every applied read copies the bound settings to the page.
+  describe('boundSettingWrites / applyReloadedFlows', () => {
+    const view = (flows: NotificationFlow[]): NotificationFlowsView => ({
+      audience: 'admin',
+      modules: [],
+      flows,
+      whatsapp_connected: false,
+      default_sound_id: null,
+    });
+    const lowStock = (enabled: boolean) =>
+      flow({ key: 'low_stock', enabled, enabled_setting: 'notifications.low_stock_alerts' });
+
+    it('copia el interruptor ligado y los parámetros del aviso', () => {
+      expect(boundSettingWrites(flow({ key: 'ap', params: [{ ...PARAM, value: 5 }] }))).toEqual([
+        ['notifications.ap_due_soon_days', 5],
+      ]);
+      expect(boundSettingWrites(lowStock(false))).toEqual([['notifications.low_stock_alerts', false]]);
+      expect(boundSettingWrites(flow())).toEqual([]);
+    });
+
+    it('acción de grupo, recarga fallida y «Volver a cargar»: la página toma el valor del servidor', () => {
+      // The group action saved low_stock off at tick 3; the reload after it failed.
+      const shown = view([lowStock(true)]);
+      const savedAt = new Map([['low_stock', 3]]);
+      // «Volver a cargar» starts its read at tick 5 and the server answers off.
+      const keep = protectedFlowKeys(new Set(), savedAt, 5);
+      const applied = applyReloadedFlows(shown, view([lowStock(false)]), keep);
+      expect(applied.view.flows[0].enabled).toBe(false);
+      expect(applied.bound).toEqual([['notifications.low_stock_alerts', false]]);
+    });
+
+    it('un aviso guardado después de empezar la lectura no copia el valor viejo', () => {
+      const shown = view([lowStock(false)]);
+      const keep = protectedFlowKeys(new Set(), new Map([['low_stock', 8]]), 5);
+      const applied = applyReloadedFlows(shown, view([lowStock(true)]), keep);
+      expect(applied.view.flows[0].enabled).toBe(false);
+      expect(applied.bound).toEqual([]);
     });
   });
 

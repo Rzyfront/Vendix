@@ -138,6 +138,36 @@ export function mergeReloadedFlows(
   };
 }
 
+/** A store setting a flow keeps (D3) and its value, to copy to the page. */
+export type BoundSettingWrite = readonly [setting: string, value: unknown];
+
+/**
+ * Store settings the flow edits (its switch and its params, D3), as the
+ * page must hold them so «Guardar Cambios» does not send an old value back.
+ */
+export function boundSettingWrites(flow: NotificationFlow): BoundSettingWrite[] {
+  const writes: BoundSettingWrite[] = [];
+  if (flow.enabled_setting) writes.push([flow.enabled_setting, flow.enabled]);
+  for (const param of flow.params) writes.push([param.setting, param.value]);
+  return writes;
+}
+
+/**
+ * A list read applied to the screen (r6 H1): the flows to show and the bound
+ * settings to copy to the page. Flows saving or saved after the read started
+ * (`keep`) keep what the screen shows and copy nothing.
+ */
+export function applyReloadedFlows(
+  current: NotificationFlowsView | null,
+  reloaded: NotificationFlowsView,
+  keep: ReadonlySet<string>,
+): { view: NotificationFlowsView; bound: BoundSettingWrite[] } {
+  return {
+    view: mergeReloadedFlows(current, reloaded, keep),
+    bound: reloaded.flows.filter((flow) => !keep.has(flow.key)).flatMap(boundSettingWrites),
+  };
+}
+
 /**
  * Flows whose save finished AFTER a list read started: that read may carry
  * their old values, so it must not be applied to them (r5 H3). `savedAt`
