@@ -24,6 +24,7 @@ import { S3Module } from '../../../common/services/s3.module';
 import { AppointmentQueueModule } from '../reservations/appointment-queue/appointment-queue.module';
 import { SseBusModule } from '../../../common/sse-bus/sse-bus.module';
 import { NotificationFlowsModule } from './flows/notification-flows.module';
+import { NotificationFlowAttentionListener } from './flows/notification-flow-attention.listener';
 import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 // La entrega PRIMARIA de facturas (`@OnEvent('invoice.pdf.generated')` en
 // `notifications-events.listener.ts`) delega en `InvoiceDeliveryService` para
@@ -72,6 +73,8 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     ReminderScheduler,
     ReminderSourceRegistry,
     ScheduledRemindersJob,
+    // QUI-1196: «Requiere atención» cuando el WhatsApp de un flujo deja de servir.
+    NotificationFlowAttentionListener,
   ],
   exports: [
     NotificationsService,

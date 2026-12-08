@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -19,6 +20,10 @@ import {
   resolveMetaWhatsappPlatformConfig,
 } from './meta-whatsapp-platform-config.resolver';
 import { buildWhatsappDisconnectData } from './whatsapp-channel-disconnect';
+import {
+  NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  type NotificationFlowWhatsappDegradedEvent,
+} from '../../notifications/flows/notification-flow-attention.events';
 
 interface MetaTokenResponse {
   access_token?: string;
@@ -77,6 +82,8 @@ export class MetaWhatsappEmbeddedSignupService {
     private readonly globalPrisma: GlobalPrismaService,
     private readonly configService: ConfigService,
     private readonly encryption: ChannelEncryptionService,
+    // QUI-1196: flows whose WhatsApp stops working go to «Requiere atención».
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async getReadiness() {
@@ -373,6 +380,12 @@ export class MetaWhatsappEmbeddedSignupService {
       },
       data: buildWhatsappDisconnectData(this.asRecord(existing.metadata)),
     });
+    if (existing.status === 'connected') {
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id: this.requireStoreId(),
+        reason: 'whatsapp_disconnected',
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
 
     return this.getWhatsappChannel();
   }

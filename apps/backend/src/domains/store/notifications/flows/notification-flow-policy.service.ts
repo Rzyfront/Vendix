@@ -33,7 +33,9 @@ export interface NotificationFlowOverride {
   in_app: boolean | null;
   sound: string | null;
   email_enabled: boolean | null;
+  whatsapp_enabled: boolean | null;
   recipients: unknown;
+  needs_attention: boolean;
 }
 
 /** Store settings the gate needs: default sound and the legacy `enabled_binding`s. */
@@ -65,6 +67,14 @@ export interface EffectiveNotificationFlow {
    * that sends its own email). False for emissions outside the catalog.
    */
   hub_email: boolean;
+  /**
+   * The store allows WhatsApp for this customer flow. A message still needs
+   * an enabled WhatsApp template assignment, a connected channel and an
+   * approved template.
+   */
+  whatsapp_enabled: boolean;
+  /** WhatsApp stopped (template no longer approved, channel disconnected). */
+  needs_attention: boolean;
   /** Effective sound id, `null` = silent. */
   sound_id: string | null;
   /** Only flows delivered to the whole store; `null` = today's recipients. */
@@ -94,7 +104,12 @@ const BINDING_PATHS: readonly string[] = [
  *   flow without a configurable bell keeps whatever its emitter writes).
  * - `email_enabled`: the catalog default (broadcasts off, personal notices on).
  * - `sound_id`: the store default sound (`notifications.sound_id`); null = silent.
- * A locked flow can never be switched off nor lose its bell.
+ * - `whatsapp_enabled`: on unless the store switched it off; whether a
+ *   message goes out is still decided by its `template_assignments` row, as
+ *   today. A flow that needs attention sends no WhatsApp until a person
+ *   reviews it (D9).
+ * A locked flow can never be switched off nor lose its bell; a locked
+ * customer flow never loses its email either (S1.13).
  */
 export function computeEffectiveNotificationFlow(
   flow: NotificationFlowDefinition,
@@ -122,7 +137,9 @@ export function computeEffectiveNotificationFlow(
   const email_enabled =
     enabled &&
     flow.channels.email &&
-    (override?.email_enabled ?? flow.defaults.email);
+    ((locked && flow.audience === 'customer') ||
+      (override?.email_enabled ?? flow.defaults.email));
+  const needs_attention = override?.needs_attention ?? false;
 
   return {
     flow_key: flow.key,
@@ -132,6 +149,9 @@ export function computeEffectiveNotificationFlow(
     in_app,
     email_enabled,
     hub_email: email_enabled && flow.email_sender === 'hub',
+    whatsapp_enabled:
+      enabled && flow.channels.whatsapp && !needs_attention && override?.whatsapp_enabled !== false,
+    needs_attention,
     sound_id: in_app ? resolveSound(override?.sound ?? null, settings.sound_id) : null,
     recipients:
       flow.delivery === 'broadcast' ? parseRecipients(override?.recipients) : null,
@@ -148,6 +168,8 @@ function uncataloguedFlow(settings: NotificationFlowSettingsSnapshot): Effective
     in_app: true,
     email_enabled: false,
     hub_email: false,
+    whatsapp_enabled: false,
+    needs_attention: false,
     sound_id: settings.sound_id,
     recipients: null,
   };
@@ -294,7 +316,9 @@ export class NotificationFlowPolicyService {
           in_app: true,
           sound: true,
           email_enabled: true,
+          whatsapp_enabled: true,
           recipients: true,
+          needs_attention: true,
         },
       }),
       this.global_prisma.store_settings.findFirst({

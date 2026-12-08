@@ -53,7 +53,13 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
   });
 
   it('con plantilla encendida pasa la reserva del servicio al resolver (booking.*)', async () => {
-    const templates = { dispatchAutomaticEmail: jest.fn().mockResolvedValue(true) };
+    const templates = {
+      send: jest.fn().mockResolvedValue({
+        send_default_email: false,
+        email: { sent: true, channel: 'email' },
+        whatsapp: null,
+      }),
+    };
     service = new ServiceRemindersService(
       prisma as unknown as StorePrismaService,
       {} as any,
@@ -67,10 +73,10 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
       .mockResolvedValue({ ...ctx, row: { ...ctx.row, customer: { ...ctx.row.customer, id: 3 }, service: { ...ctx.row.service, id: 11 }, source_order_id: 40 }, bookingId: 77 });
     const result = await RequestContextService.runIsolated(context, () => service.sendEmail(9));
     expect(result.success).toBe(true);
-    expect(templates.dispatchAutomaticEmail).toHaveBeenCalledWith(
+    expect(templates.send).toHaveBeenCalledWith(
       expect.objectContaining({
         storeId: 1,
-        key: 'service_reminder',
+        flow_key: 'service_reminder',
         context: { customer_id: 3, product_id: 11, order_id: 40, booking_id: 77 },
       }),
     );

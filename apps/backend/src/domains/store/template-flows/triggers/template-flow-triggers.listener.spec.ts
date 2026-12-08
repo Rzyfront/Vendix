@@ -5,6 +5,8 @@ import { TemplateDispatchService } from '../template-dispatch.service';
 import { TemplateAssignmentsService } from '../template-assignments.service';
 import { EmailTemplateSender } from '../email-template.sender';
 import { TemplateTokenResolver } from '../template-token-resolver.service';
+import { CustomerFlowSenderService } from '../customer-flow-sender.service';
+import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 
 const STORE = 7;
 const OTHER_STORE = 8;
@@ -13,6 +15,8 @@ function build(opts: {
   assignments: Array<{ store_id: number; scope: string; scope_ref: string; enabled: boolean }>;
   orderPaid?: boolean;
   body?: string;
+  /** `store_notification_flows` rows of the store (QUI-1196). */
+  flows?: Array<{ flow_key: string; enabled: boolean }>;
 }) {
   const sendEmail = jest.fn().mockResolvedValue({ success: true, messageId: 'm1' });
   const rows = opts.assignments.map((a, i) => ({
@@ -21,8 +25,29 @@ function build(opts: {
     template_id: 50,
     ...a,
   }));
+  const matches = (r: (typeof rows)[number], where: any) =>
+    r.store_id === where.store_id &&
+    r.scope === where.scope &&
+    r.scope_ref === where.scope_ref &&
+    r.enabled === where.enabled &&
+    (where.channel === undefined || r.channel === where.channel);
   const globalPrisma: any = {
+    store_notification_flows: {
+      findMany: jest.fn(async () =>
+        (opts.flows ?? []).map((f) => ({
+          in_app: null,
+          sound: null,
+          email_enabled: null,
+          whatsapp_enabled: null,
+          recipients: null,
+          needs_attention: false,
+          ...f,
+        })),
+      ),
+    },
+    store_settings: { findFirst: jest.fn(async () => null) },
     template_assignments: {
+      findFirst: jest.fn(async ({ where }: any) => rows.find((r) => matches(r, where)) ?? null),
       findMany: jest.fn(async ({ where }: any) =>
         rows.filter(
           (r) =>
@@ -122,7 +147,10 @@ function build(opts: {
   const assignments = new TemplateAssignmentsService({} as any, globalPrisma);
   const dispatch = new TemplateDispatchService(assignments);
   dispatch.registerSender(sender);
-  const listener = new TemplateFlowTriggersListener(globalPrisma, dispatch);
+  const redis: any = { get: jest.fn(async () => null), set: jest.fn(async () => 'OK') };
+  const policy = new NotificationFlowPolicyService(globalPrisma, redis);
+  const customerFlows = new CustomerFlowSenderService(policy, dispatch, globalPrisma, { emit: jest.fn() } as any);
+  const listener = new TemplateFlowTriggersListener(globalPrisma, dispatch, customerFlows);
   return { listener, sendEmail, globalPrisma };
 }
 
@@ -163,6 +191,24 @@ describe('TemplateFlowTriggersListener', () => {
     await listener.onOrderStatusChanged(event);
     expect(sendEmail).toHaveBeenCalledTimes(1);
     expect(sendEmail.mock.calls[0][1]).toContain('ORD-9');
+  });
+
+  it('QUI-1196: the store switched the flow «Pedido entregado» off: the template is not sent', async () => {
+    const { listener, sendEmail } = build({
+      assignments: [{ store_id: STORE, scope: 'order_event', scope_ref: 'delivered', enabled: true }],
+      flows: [{ flow_key: 'order_delivered', enabled: false }],
+    });
+    await listener.onOrderStatusChanged({ ...ref, old_state: 'shipped', new_state: 'delivered' });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1196: switching off another flow does not touch this one', async () => {
+    const { listener, sendEmail } = build({
+      assignments: [{ store_id: STORE, scope: 'order_event', scope_ref: 'delivered', enabled: true }],
+      flows: [{ flow_key: 'order_shipped', enabled: false }],
+    });
+    await listener.onOrderStatusChanged({ ...ref, old_state: 'shipped', new_state: 'delivered' });
+    expect(sendEmail).toHaveBeenCalledTimes(1);
   });
 
   it('never fires an assignment of another store', async () => {

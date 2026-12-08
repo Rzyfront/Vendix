@@ -17,7 +17,9 @@ interface Row {
   in_app?: boolean | null;
   sound?: string | null;
   email_enabled?: boolean | null;
+  whatsapp_enabled?: boolean | null;
   recipients?: unknown;
+  needs_attention?: boolean;
 }
 
 function build(opts: {
@@ -36,7 +38,9 @@ function build(opts: {
             in_app: null,
             sound: null,
             email_enabled: null,
+            whatsapp_enabled: null,
             recipients: null,
+            needs_attention: false,
             ...r,
           })),
         ),
@@ -88,6 +92,8 @@ describe('NotificationFlowPolicyService', () => {
           in_app: true,
           email_enabled: flow.defaults.email,
           hub_email: flow.defaults.email && flow.email_sender === 'hub',
+          whatsapp_enabled: flow.channels.whatsapp,
+          needs_attention: false,
           sound_id: SOUND,
           recipients: null,
         });
@@ -294,6 +300,8 @@ describe('NotificationFlowPolicyService', () => {
         in_app: true,
         email_enabled: false,
         hub_email: false,
+        whatsapp_enabled: false,
+        needs_attention: false,
         sound_id: SOUND,
         recipients: null,
       });
@@ -306,6 +314,80 @@ describe('NotificationFlowPolicyService', () => {
       const effective = await service.resolveFlow(STORE_ID, flow.key);
       expect(effective).toMatchObject({ flow_key: flow.key, enabled: true, email_enabled: true });
       await expect(service.resolveFlow(STORE_ID, 'no_existe')).rejects.toThrow('no_existe');
+    });
+  });
+
+  describe('flujos a clientes (S1.6, S1.9, S1.13)', () => {
+    const customerFlows = NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer');
+    const LOCKED = [
+      'account_email_verification',
+      'account_password_reset',
+      'invoice_delivery',
+      'service_reminder',
+      'pqr_received',
+      'pqr_response',
+      'membership_access_credentials',
+      'service_session_link',
+    ];
+
+    it('sin configuración cada flujo a clientes sale como hoy; WhatsApp lo sigue decidiendo su plantilla asignada', async () => {
+      const { service } = build();
+      for (const flow of customerFlows) {
+        const effective = await service.resolveFlow(STORE_ID, flow.key);
+        expect({ key: flow.key, ...effective }).toMatchObject({
+          key: flow.key,
+          audience: 'customer',
+          enabled: true,
+          email_enabled: flow.channels.email,
+          whatsapp_enabled: flow.channels.whatsapp,
+          needs_attention: false,
+        });
+      }
+    });
+
+    it('un flujo a clientes apagado no envía por ningún canal', async () => {
+      const { service } = build({ rows: [{ flow_key: 'order_created', enabled: false }] });
+      expect(await service.resolveFlow(STORE_ID, 'order_created')).toMatchObject({
+        enabled: false,
+        email_enabled: false,
+        whatsapp_enabled: false,
+      });
+    });
+
+    it.each(LOCKED)('%s: con candado no se apaga ni pierde el correo aunque exista una fila', async (flow_key) => {
+      const { service } = build({ rows: [{ flow_key, enabled: false, email_enabled: false }] });
+      expect(await service.resolveFlow(STORE_ID, flow_key)).toMatchObject({
+        locked: true,
+        enabled: true,
+        email_enabled: true,
+      });
+    });
+
+    it('los candados de cliente son exactamente los del plan (D8)', () => {
+      expect(customerFlows.filter((f) => f.lock).map((f) => f.key).sort()).toEqual([...LOCKED].sort());
+    });
+
+    it('requiere atención: deja WhatsApp y conserva el correo', async () => {
+      const { service } = build({ rows: [{ flow_key: 'order_created', needs_attention: true }] });
+      expect(await service.resolveFlow(STORE_ID, 'order_created')).toMatchObject({
+        enabled: true,
+        email_enabled: true,
+        whatsapp_enabled: false,
+        needs_attention: true,
+      });
+    });
+
+    it('WhatsApp apagado por la tienda no envía; el correo sigue', async () => {
+      const { service } = build({ rows: [{ flow_key: 'order_paid', whatsapp_enabled: false }] });
+      expect(await service.resolveFlow(STORE_ID, 'order_paid')).toMatchObject({
+        email_enabled: true,
+        whatsapp_enabled: false,
+      });
+    });
+
+    it('los avisos al personal nunca usan WhatsApp', async () => {
+      const { service } = build({ rows: [{ flow_key: 'new_order', whatsapp_enabled: true }] });
+      expect((await service.resolveFlow(STORE_ID, 'new_order')).whatsapp_enabled).toBe(false);
     });
   });
 

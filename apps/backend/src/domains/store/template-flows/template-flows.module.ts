@@ -14,15 +14,18 @@ import { EmailAssetUrlService } from './email-asset-url.service';
 import { EmailAssetsController } from './email-assets.controller';
 import { TemplateFlowTriggersListener } from './triggers/template-flow-triggers.listener';
 import { TemplateFlowBookingListener } from './triggers/template-flow-booking.listener';
+import { CustomerFlowSenderService } from './customer-flow-sender.service';
+import { NotificationFlowsModule } from '../notifications/flows/notification-flows.module';
 
 /**
  * QUI-1131 · Templates in business flows (CONTRATO-PLANTILLAS-FLUJOS.md):
  * assignments, token resolver, dispatcher and the channel senders: email
  * (QUI-1131) and `WhatsappTemplateSender` (QUI-1132), both registered with
- * `TemplateDispatchService.registerSender`.
+ * `TemplateDispatchService.registerSender`. QUI-1196: `CustomerFlowSenderService`
+ * is the entry point of every customer message (flow gate first).
  */
 @Module({
-  imports: [PrismaModule, EmailModule, S3Module, MessagingModule],
+  imports: [PrismaModule, EmailModule, S3Module, MessagingModule, NotificationFlowsModule],
   controllers: [TemplateAssignmentsController, EmailAssetsController],
   providers: [
     TemplateAssignmentsService,
@@ -33,6 +36,7 @@ import { TemplateFlowBookingListener } from './triggers/template-flow-booking.li
     EmailAssetUrlService,
     TemplateFlowTriggersListener,
     TemplateFlowBookingListener,
+    CustomerFlowSenderService,
     ResponseService,
   ],
   exports: [
@@ -42,6 +46,7 @@ import { TemplateFlowBookingListener } from './triggers/template-flow-booking.li
     EmailTemplateSender,
     WhatsappTemplateSender,
     EmailAssetUrlService,
+    CustomerFlowSenderService,
   ],
 })
 export class TemplateFlowsModule implements OnModuleInit {

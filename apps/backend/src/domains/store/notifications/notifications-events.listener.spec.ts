@@ -932,3 +932,94 @@ describe('NotificationsEventsListener — pago tardío sin cupo («el pago gana 
     );
   });
 });
+
+describe('NotificationsEventsListener — correos a clientes con su flujo (QUI-1196)', () => {
+  function build(sendDefault: boolean | null) {
+    const globalPrisma = {
+      users: {
+        findUnique: jest.fn().mockResolvedValue({ email: 'ana@shop.co', first_name: 'Ana', last_name: 'Ruiz' }),
+      },
+      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) },
+    } as any;
+    const emailService = { sendEmail: jest.fn().mockResolvedValue({ success: true }) } as any;
+    const customerFlows =
+      sendDefault === null
+        ? undefined
+        : ({
+            send: jest.fn().mockResolvedValue({
+              send_default_email: sendDefault,
+              email: null,
+              whatsapp: null,
+            }),
+          } as any);
+    const listener = new NotificationsEventsListener(
+      {
+        createAndBroadcast: jest.fn().mockResolvedValue({}),
+        sendToUser: jest.fn().mockResolvedValue({}),
+      } as any,
+      globalPrisma,
+      emailService,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+      customerFlows,
+    );
+    jest.spyOn(listener as any, 'resolveFromForAction').mockResolvedValue(null);
+    jest.spyOn(listener as any, 'buildPublicFormUrl').mockResolvedValue('https://tienda.test/form/tok');
+    return { listener, emailService, customerFlows };
+  }
+
+  const approved = {
+    store_id: 7,
+    booking_id: 3,
+    booking_number: 'RES-3',
+    request_id: 1,
+    new_date: '2026-12-20',
+    new_start_time: '10:00',
+    new_end_time: '11:00',
+    customer_id: 9,
+    decision_reason: null,
+    decided_by_user_id: 2,
+  };
+  const rejected = { ...approved, decision_reason: 'Sin cupo' };
+  const submission = { store_id: 7, submission_id: 5, token: 'tok', booking_id: 3, customer_id: 9 };
+
+  it('reprogramación aprobada: pregunta a su flujo con la reserva y manda el correo de siempre', async () => {
+    const { listener, emailService, customerFlows } = build(true);
+    await listener.handleBookingRescheduleApproved(approved);
+    expect(customerFlows.send).toHaveBeenCalledWith({
+      storeId: 7,
+      flow_key: 'booking_reschedule_approved',
+      recipient: { customer_id: 9, email: 'ana@shop.co' },
+      context: { customer_id: 9, booking_id: 3 },
+    });
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('flujo apagado o plantilla enviada: sin el correo de siempre', async () => {
+    const off = build(false);
+    await off.listener.handleBookingRescheduleApproved(approved);
+    await off.listener.handleBookingRescheduleRejected(rejected);
+    await off.listener.handleSubmissionCreated(submission);
+    expect(off.customerFlows.send.mock.calls.map(([call]: any[]) => call.flow_key)).toEqual([
+      'booking_reschedule_approved',
+      'booking_reschedule_rejected',
+      'data_collection_form',
+    ]);
+    expect(off.emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('formulario de preconsulta encendido: sale el correo con el enlace', async () => {
+    const { listener, emailService } = build(true);
+    await listener.handleSubmissionCreated(submission);
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+    expect(emailService.sendEmail.mock.calls[0][2]).toContain('https://tienda.test/form/tok');
+  });
+
+  it('sin el módulo de flujos (cableado antiguo) los correos salen como antes', async () => {
+    const { listener, emailService } = build(null);
+    await listener.handleBookingRescheduleRejected(rejected);
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+  });
+});

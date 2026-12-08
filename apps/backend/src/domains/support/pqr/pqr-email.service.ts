@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { EmailService } from '../../../email/email.service';
+import { CustomerFlowSenderService } from '../../store/template-flows/customer-flow-sender.service';
 import {
   PqrCreatedEvent,
   PqrResponseSentEvent,
@@ -28,6 +29,8 @@ export class PqrEmailService {
     private readonly emailService: EmailService,
     // Reserved for future use (e.g. fetching requester preferences).
     private readonly globalPrisma: GlobalPrismaService,
+    // QUI-1196: the store can switch off (or template) «PQR resuelta o cerrada».
+    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   @OnEvent('pqr.created')
@@ -324,6 +327,16 @@ export class PqrEmailService {
       where: { ticket_number: payload.ticket_number },
       select: { store_id: true, organization_id: true },
     });
+    // Tickets of a store follow its «PQR resuelta o cerrada» flow; platform
+    // tickets (no store) keep their email.
+    if (ticket?.store_id && this.customerFlows) {
+      const outcome = await this.customerFlows.send({
+        storeId: ticket.store_id,
+        flow_key: 'pqr_status',
+        recipient: { email: contact.email, name: contact.name },
+      });
+      if (!outcome.send_default_email) return;
+    }
     const storeInfo = await this.getStoreInfo(
       ticket?.store_id,
       ticket?.organization_id,

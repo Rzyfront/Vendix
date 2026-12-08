@@ -44,15 +44,19 @@ function createService(overrides?: {
     },
   } as any;
 
+  const eventEmitter = { emit: jest.fn() };
+
   return {
     service: new MetaWhatsappEmbeddedSignupService(
       prisma,
       globalPrisma,
       config,
       encryption,
+      eventEmitter as any,
     ),
     prisma,
     encryption,
+    eventEmitter,
   };
 }
 
@@ -984,6 +988,31 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
       expect(call.data.metadata.keep).toBe(true);
       expect(typeof call.data.metadata.disconnected_at).toBe('string');
       expect(call.data.metadata.disconnection).toBeUndefined();
+    });
+
+    it('QUI-1196: sends the WhatsApp flows of the store to «Requiere atención»', async () => {
+      const { service, eventEmitter } = createService({
+        updateMany: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue({ id: 3, status: 'connected', metadata: null }),
+      });
+
+      await run(() => service.disconnectWhatsapp());
+
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: 10,
+        reason: 'whatsapp_disconnected',
+      });
+    });
+
+    it('QUI-1196: an already disconnected channel announces nothing', async () => {
+      const { service, eventEmitter } = createService({
+        updateMany: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue({ id: 3, status: 'disconnected', metadata: null }),
+      });
+
+      await run(() => service.disconnectWhatsapp());
+
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });
 });

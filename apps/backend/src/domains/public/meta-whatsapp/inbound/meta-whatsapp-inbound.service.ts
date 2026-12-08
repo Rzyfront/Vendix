@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
@@ -18,6 +19,10 @@ import {
   resolveWhatsappDisconnectionMessage,
 } from '../../../store/integrations/channels/whatsapp-channel-disconnect';
 import { normalizeWaTemplateStatus } from '../../../store/customers/crm/templates/whatsapp-templates';
+import {
+  NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  type NotificationFlowWhatsappDegradedEvent,
+} from '../../../store/notifications/flows/notification-flow-attention.events';
 
 const PROVIDER = 'meta_cloud';
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'] as const;
@@ -134,6 +139,8 @@ export class MetaWhatsappInboundService {
     private readonly s3: S3Service,
     private readonly s3Path: S3PathHelper,
     private readonly events: CrmInboxEventsService,
+    // QUI-1196: flows whose WhatsApp stops working go to «Requiere atención».
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async processEvent(
@@ -515,6 +522,7 @@ export class MetaWhatsappInboundService {
         social_channel_id: channel.id,
       };
       let count = 0;
+      let matchedBy: Prisma.crm_message_templatesWhereInput = { ...scope, meta_template_id: metaId };
       if (metaId) {
         count = (
           await this.prisma.crm_message_templates.updateMany({
@@ -524,17 +532,21 @@ export class MetaWhatsappInboundService {
         ).count;
       }
       if (count === 0 && typeof name === 'string' && typeof language === 'string') {
+        // A local draft never sent to Meta only shares the name: keep it.
+        // (`submit` stamps `submitted_at` before calling Meta, so a submit
+        // still waiting for Meta's answer does match.)
+        matchedBy = { ...scope, name, language, NOT: { status: 'DRAFT', submitted_at: null } };
         count = (
           await this.prisma.crm_message_templates.updateMany({
-            // A local draft never sent to Meta only shares the name: keep it.
-            // (`submit` stamps `submitted_at` before calling Meta, so a submit
-            // still waiting for Meta's answer does match.)
-            where: { ...scope, name, language, NOT: { status: 'DRAFT', submitted_at: null } },
+            where: matchedBy,
             data: { ...data, ...(metaId && { meta_template_id: metaId }) },
           })
         ).count;
       }
       matched += count;
+      if (count > 0 && status !== 'APPROVED') {
+        await this.announceTemplateNotApproved(channel.store_id, matchedBy);
+      }
     }
     if (!matched) {
       this.logger.debug(
@@ -542,6 +554,32 @@ export class MetaWhatsappInboundService {
       );
     }
     return { handled: true };
+  }
+
+  /**
+   * QUI-1196 (S1.9): customer flows sending these templates stop WhatsApp and
+   * go to «Requiere atención». Best effort: the status update itself stands.
+   */
+  private async announceTemplateNotApproved(
+    store_id: number,
+    where: Prisma.crm_message_templatesWhereInput,
+  ): Promise<void> {
+    try {
+      const templates = await this.prisma.crm_message_templates.findMany({
+        where,
+        select: { id: true },
+      });
+      if (!templates.length) return;
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id,
+        reason: 'template_not_approved',
+        template_ids: templates.map((template) => template.id),
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    } catch (error) {
+      this.logger.warn(
+        `Flows of store ${store_id} not flagged after a template status change: ${(error as Error)?.message}`,
+      );
+    }
   }
 
   /**
@@ -615,6 +653,11 @@ export class MetaWhatsappInboundService {
         this.logger.log(
           `WhatsApp channel ${channel.id} (store ${channel.store_id}) disconnected by ${event}`,
         );
+        // QUI-1196 (S1.9): customer flows with WhatsApp go to «Requiere atención».
+        this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+          store_id: channel.store_id,
+          reason: 'whatsapp_disconnected',
+        } satisfies NotificationFlowWhatsappDegradedEvent);
       }
     }
     if (disconnected === 0) {

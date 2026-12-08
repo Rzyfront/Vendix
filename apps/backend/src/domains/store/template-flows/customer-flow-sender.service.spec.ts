@@ -1,0 +1,301 @@
+import { Logger } from '@nestjs/common';
+import { CustomerFlowSenderService } from './customer-flow-sender.service';
+import { NotificationFlowPolicyService } from '../notifications/flows/notification-flow-policy.service';
+import { NOTIFICATION_FLOWS } from '../notifications/flows/notification-flow-catalog';
+
+/**
+ * QUI-1196 · Every customer message asks the flow first (S1.6), keeps its
+ * template or default email, and only sends WhatsApp with the number
+ * connected and the template approved; otherwise the flow goes to «Requiere
+ * atención» and the email is untouched (S1.9). Locked flows always go out
+ * (S1.13).
+ */
+const STORE = 7;
+const OTHER_STORE = 8;
+
+interface FlowRow {
+  flow_key: string;
+  enabled?: boolean | null;
+  email_enabled?: boolean | null;
+  whatsapp_enabled?: boolean | null;
+  needs_attention?: boolean;
+}
+
+function build(opts: {
+  flows?: FlowRow[];
+  emailAssignment?: { template_id: number } | null;
+  emailSent?: boolean;
+  whatsappAssignment?: { store_id: number; template_id: number } | null;
+  channelConnected?: boolean;
+  templateStatus?: string | null;
+} = {}) {
+  const prisma = {
+    store_notification_flows: {
+      findMany: jest.fn(async ({ where }: { where: { store_id: number } }) =>
+        where.store_id !== STORE
+          ? []
+          : (opts.flows ?? []).map((row) => ({
+              enabled: null,
+              in_app: null,
+              sound: null,
+              email_enabled: null,
+              whatsapp_enabled: null,
+              recipients: null,
+              needs_attention: false,
+              ...row,
+            })),
+      ),
+    },
+    store_settings: { findFirst: jest.fn(async () => null) },
+    template_assignments: {
+      findFirst: jest.fn(async ({ where }: { where: { store_id: number } }) => {
+        const row = opts.whatsappAssignment;
+        return row && row.store_id === where.store_id ? { template_id: row.template_id } : null;
+      }),
+    },
+    social_channels: {
+      findFirst: jest.fn(async () => (opts.channelConnected === false ? null : { id: 1 })),
+    },
+    crm_message_templates: {
+      findFirst: jest.fn(async () =>
+        opts.templateStatus === null ? null : { status: opts.templateStatus ?? 'APPROVED' },
+      ),
+    },
+  };
+  const redis = { get: jest.fn(async () => null), set: jest.fn(async () => 'OK') };
+  const policy = new NotificationFlowPolicyService(prisma as never, redis as never);
+  const dispatch = {
+    resolve: jest.fn(async () =>
+      opts.emailAssignment === undefined ? null : opts.emailAssignment,
+    ),
+    dispatch: jest.fn(async (request: { channel: 'email' | 'whatsapp' }) => ({
+      sent: request.channel === 'whatsapp' ? true : opts.emailSent !== false,
+      channel: request.channel,
+    })),
+  };
+  const events = { emit: jest.fn() };
+  const sender = new CustomerFlowSenderService(
+    policy,
+    dispatch as never,
+    prisma as never,
+    events as never,
+  );
+  return { sender, dispatch, events, prisma };
+}
+
+const send = (sender: CustomerFlowSenderService, flow_key: string, storeId = STORE) =>
+  sender.send({
+    storeId,
+    flow_key,
+    recipient: { customer_id: 3, email: 'ana@shop.co' },
+    context: { customer_id: 3, order_id: 40 },
+  });
+
+describe('CustomerFlowSenderService', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('tienda sin configuración: sale lo mismo que hoy (S1.15)', () => {
+    it('sin plantilla asignada sale el correo de siempre', async () => {
+      const { sender, dispatch } = build();
+      const result = await send(sender, 'customer_updated');
+      expect(result).toEqual({ send_default_email: true, email: null, whatsapp: null });
+      expect(dispatch.resolve).toHaveBeenCalledWith(STORE, 'automatic_email', 'customer_updated', 'email');
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('con plantilla de correo encendida sale la plantilla en lugar del correo de siempre', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      const result = await send(sender, 'customer_scheduled_order_reminder');
+      expect(result.send_default_email).toBe(false);
+      expect(dispatch.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          storeId: STORE,
+          channel: 'email',
+          templateId: 9,
+          source: 'automatic_email:scheduled_order_reminder',
+        }),
+      );
+    });
+
+    it('si la plantilla no pudo salir, sale el correo de siempre', async () => {
+      const { sender } = build({ emailAssignment: { template_id: 9 }, emailSent: false });
+      expect((await send(sender, 'customer_updated')).send_default_email).toBe(true);
+    });
+
+    it('cada evento de orden usa su plantilla de siempre (order_event)', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      await send(sender, 'order_delivered');
+      expect(dispatch.resolve).toHaveBeenCalledWith(STORE, 'order_event', 'delivered', 'email');
+    });
+
+    it('un flujo sin plantilla previa la busca en notification_flow:<clave>', async () => {
+      const { sender, dispatch } = build();
+      await send(sender, 'account_welcome');
+      expect(dispatch.resolve).toHaveBeenCalledWith(STORE, 'notification_flow', 'account_welcome', 'email');
+    });
+
+    it('WhatsApp con su plantilla aprobada y el número conectado sale como hoy', async () => {
+      const { sender, dispatch, events } = build({
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      const result = await send(sender, 'order_created');
+      expect(result.whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
+      expect(dispatch.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'whatsapp', templateId: 21, source: 'order_event:created' }),
+      );
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('S1.6: la tienda decide cada flujo', () => {
+    it('flujo apagado: ni plantilla, ni correo de siempre, ni WhatsApp', async () => {
+      const { sender, dispatch, prisma } = build({
+        flows: [{ flow_key: 'order_created', enabled: false }],
+        emailAssignment: { template_id: 9 },
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      const result = await send(sender, 'order_created');
+      expect(result).toEqual({ send_default_email: false, email: null, whatsapp: null });
+      expect(dispatch.resolve).not.toHaveBeenCalled();
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+      expect(prisma.template_assignments.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('correo apagado y WhatsApp encendido: solo WhatsApp', async () => {
+      const { sender, dispatch } = build({
+        flows: [{ flow_key: 'order_paid', email_enabled: false }],
+        emailAssignment: { template_id: 9 },
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      const result = await send(sender, 'order_paid');
+      expect(result.send_default_email).toBe(false);
+      expect(result.email).toBeNull();
+      expect(dispatch.dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.dispatch.mock.calls[0][0]).toMatchObject({ channel: 'whatsapp' });
+    });
+
+    it('apagar un flujo en una tienda no afecta a otra (S1.16)', async () => {
+      const { sender } = build({ flows: [{ flow_key: 'customer_updated', enabled: false }] });
+      expect((await send(sender, 'customer_updated', STORE)).send_default_email).toBe(false);
+      expect((await send(sender, 'customer_updated', OTHER_STORE)).send_default_email).toBe(true);
+    });
+
+    it('nunca usa la plantilla de WhatsApp de otra tienda', async () => {
+      const { sender, dispatch } = build({
+        whatsappAssignment: { store_id: OTHER_STORE, template_id: 21 },
+      });
+      await send(sender, 'order_created');
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('un flujo cuyo enlace no es una variable (preconsulta) nunca busca plantilla', async () => {
+      const { sender, dispatch, prisma } = build({ emailAssignment: { template_id: 9 } });
+      const result = await send(sender, 'data_collection_form');
+      expect(result.send_default_email).toBe(true);
+      expect(dispatch.resolve).not.toHaveBeenCalled();
+      expect(prisma.template_assignments.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('S1.13: candados', () => {
+    const locked = NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer' && f.lock);
+
+    it.each(locked.map((f) => [f.key]))(
+      '%s sale siempre aunque exista una fila que lo apague',
+      async (flow_key) => {
+        const { sender } = build({
+          flows: [{ flow_key, enabled: false, email_enabled: false }],
+        });
+        expect((await send(sender, flow_key)).send_default_email).toBe(true);
+      },
+    );
+
+    it('los candados legales o de acceso no aceptan plantilla: su contenido no se puede perder', async () => {
+      const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
+      for (const flow of locked.filter((f) => f.key !== 'service_reminder')) {
+        expect((await send(sender, flow.key)).send_default_email).toBe(true);
+      }
+      expect(dispatch.resolve).not.toHaveBeenCalled();
+    });
+
+    it('el recordatorio de servicio (envío manual) conserva su plantilla', async () => {
+      const { sender } = build({ emailAssignment: { template_id: 9 } });
+      expect((await send(sender, 'service_reminder')).send_default_email).toBe(false);
+    });
+  });
+
+  describe('S1.9: WhatsApp que deja de servir', () => {
+    it('plantilla que dejó de estar aprobada: no sale WhatsApp, pide atención y el correo sigue', async () => {
+      const { sender, dispatch, events } = build({
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+        templateStatus: 'PAUSED',
+        emailAssignment: { template_id: 9 },
+      });
+      const result = await send(sender, 'order_shipped');
+      expect(result.whatsapp).toEqual({ sent: false, channel: 'whatsapp', reason: 'template_not_approved' });
+      expect(result.email).toEqual({ sent: true, channel: 'email' });
+      expect(dispatch.dispatch).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: STORE,
+        reason: 'template_not_approved',
+        flow_keys: ['order_shipped'],
+      });
+    });
+
+    it('plantilla borrada: igual que no aprobada', async () => {
+      const { sender, events } = build({
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+        templateStatus: null,
+      });
+      await send(sender, 'order_shipped');
+      expect(events.emit.mock.calls[0][1]).toMatchObject({ reason: 'template_not_approved' });
+    });
+
+    it('número desconectado: no sale WhatsApp, pide atención y sale el correo de siempre', async () => {
+      const { sender, dispatch, events } = build({
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+        channelConnected: false,
+      });
+      const result = await send(sender, 'customer_updated');
+      expect(result.send_default_email).toBe(true);
+      expect(result.whatsapp).toMatchObject({ sent: false, reason: 'whatsapp_disconnected' });
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: STORE,
+        reason: 'whatsapp_disconnected',
+        flow_keys: ['customer_updated'],
+      });
+    });
+
+    it('flujo en «Requiere atención»: no vuelve a WhatsApp solo aunque la plantilla se apruebe (D9)', async () => {
+      const { sender, dispatch, prisma } = build({
+        flows: [{ flow_key: 'order_created', needs_attention: true }],
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      const result = await send(sender, 'order_created');
+      expect(result.whatsapp).toBeNull();
+      expect(result.send_default_email).toBe(true);
+      expect(prisma.template_assignments.findFirst).not.toHaveBeenCalled();
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('un fallo leyendo WhatsApp no tumba el envío ni el correo', async () => {
+      const { sender, prisma } = build({ emailAssignment: { template_id: 9 } });
+      prisma.template_assignments.findFirst.mockRejectedValueOnce(new Error('db down'));
+      const result = await send(sender, 'order_created');
+      expect(result.email).toEqual({ sent: true, channel: 'email' });
+      expect(result.whatsapp).toMatchObject({ sent: false, reason: 'db down' });
+    });
+  });
+
+  it('una clave que no es un flujo a clientes deja salir el correo de siempre (nunca bloquea)', async () => {
+    const { sender, dispatch } = build();
+    expect((await send(sender, 'new_order')).send_default_email).toBe(true);
+    expect((await send(sender, 'no_existe')).send_default_email).toBe(true);
+    expect(dispatch.dispatch).not.toHaveBeenCalled();
+  });
+});

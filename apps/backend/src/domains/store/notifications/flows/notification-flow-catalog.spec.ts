@@ -11,6 +11,8 @@ import {
   NOTIFICATION_FLOWS,
   NOTIFICATION_FLOW_MODULES,
   NO_EMITTER_NOTIFICATION_TYPES,
+  customerFlowTemplateScope,
+  findCustomerFlowByTemplateScope,
   findNotificationFlowByEmission,
   getNotificationFlow,
   getNotificationFlowVariables,
@@ -288,6 +290,60 @@ describe('notification flow catalog', () => {
       );
       expect(locked.every((f) => f.lock!.kind === 'mandatory' && f.lock!.reason.length > 0)).toBe(true);
       expect(locked.filter((f) => f.channels.whatsapp && f.key !== 'service_reminder').map((f) => f.key)).toEqual([]);
+    });
+  });
+
+  describe('templates (S1.3, S1.6)', () => {
+    it('a staff flow takes a template only when the hub sends its email', () => {
+      for (const flow of adminFlows) {
+        expect({ key: flow.key, templates: flow.templates }).toEqual({
+          key: flow.key,
+          templates: flow.email_sender === 'hub',
+        });
+      }
+    });
+
+    it('locked legal or access emails and the data collection form keep their default message', () => {
+      const without = customerFlows.filter((f) => !f.templates).map((f) => f.key).sort();
+      expect(without).toEqual(
+        [
+          'account_email_verification',
+          'account_password_reset',
+          'invoice_delivery',
+          'pqr_received',
+          'pqr_response',
+          'membership_access_credentials',
+          'service_session_link',
+          'data_collection_form',
+        ].sort(),
+      );
+    });
+
+    it('WhatsApp is only offered where a template can be chosen (WhatsApp always needs one)', () => {
+      expect(customerFlows.filter((f) => f.channels.whatsapp && !f.templates).map((f) => f.key)).toEqual([]);
+    });
+
+    it('every customer flow with templates maps back from its template scope', () => {
+      for (const flow of customerFlows.filter((f) => f.templates)) {
+        const scope = customerFlowTemplateScope(flow)!;
+        expect(findCustomerFlowByTemplateScope(scope.scope, scope.scope_ref)?.key).toBe(flow.key);
+      }
+      expect(customerFlowTemplateScope(getNotificationFlow('account_welcome')!)).toEqual({
+        scope: 'notification_flow',
+        scope_ref: 'account_welcome',
+      });
+      expect(customerFlowTemplateScope(getNotificationFlow('pqr_received')!)).toBeNull();
+      expect(customerFlowTemplateScope(getNotificationFlow('new_order')!)).toBeNull();
+      expect(findCustomerFlowByTemplateScope('product', '11')).toBeUndefined();
+    });
+
+    it('existing template rows (automatic emails, order events) keep their scope', () => {
+      for (const key of AUTOMATIC_EMAIL_KEYS) {
+        expect(findCustomerFlowByTemplateScope('automatic_email', key)?.audience).toBe('customer');
+      }
+      for (const event of ORDER_TEMPLATE_EVENTS) {
+        expect(findCustomerFlowByTemplateScope('order_event', event)?.key).toBe(`order_${event}`);
+      }
     });
   });
 

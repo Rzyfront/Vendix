@@ -168,6 +168,13 @@ export interface NotificationFlowDefinition {
   params: readonly NotificationFlowParam[];
   enabled_binding?: NotificationFlowEnabledBinding;
   template_binding?: NotificationFlowTemplateBinding;
+  /**
+   * The store may replace the default message with its own template (email
+   * library, WhatsApp). False for staff notices whose emitter sends its own
+   * email and for customer messages whose content (an access link, a legal
+   * text, an attachment) no template token can carry.
+   */
+  templates: boolean;
   /** Overrides the module visibility keys for this flow. */
   module_keys?: readonly string[];
   /** Token groups a template of this flow may use (`WA_TEMPLATE_TOKENS`). */

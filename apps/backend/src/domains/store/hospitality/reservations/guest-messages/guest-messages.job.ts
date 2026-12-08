@@ -1,5 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
+import { CustomerFlowSenderService } from '../../../template-flows/customer-flow-sender.service';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
@@ -95,7 +95,7 @@ export class LodgingGuestMessagesJob {
     private readonly precheckin: LodgingPrecheckinService,
     private readonly stayReview: LodgingStayReviewService,
     private readonly storeContextRunner: StoreContextRunner,
-    @Optional() private readonly templates?: TemplateDispatchService,
+    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
@@ -312,12 +312,12 @@ export class LodgingGuestMessagesJob {
       if (manual && !precheckin_url) throw new Error('online check-in link unavailable');
       const review_url =
         key === 'post_stay' && settings.post_stay_review ? await this.reviewUrl(reservation.id) : null;
-      // QUI-1131: template assigned and switched on → it replaces the fixed email.
+      // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
       // The check-in and review links go as `{{stay.precheckin_url}}` and
       // `{{stay.review_url}}`.
-      const templated = await this.templates?.dispatchAutomaticEmail({
+      const outcome = await this.customerFlows?.send({
         storeId: store_id,
-        key: `lodging_guest_${key}`,
+        flow_key: `lodging_guest_${key}`,
         recipient: { customer_id: reservation.customer_id, email: to },
         context: {
           customer_id: reservation.customer_id,
@@ -335,7 +335,9 @@ export class LodgingGuestMessagesJob {
         // `{{stay.precheckin_url}}` is skipped and the usual email goes out.
         required_tokens: manual && key === 'pre_arrival' ? ['stay.precheckin_url'] : undefined,
       });
-      if (templated) return 1;
+      // QUI-1196: template sent → 1; flow or email off → 0 and the log stays, so
+      // the cron does not retry it.
+      if (outcome && !outcome.send_default_email) return outcome.email?.sent ? 1 : 0;
       const message = guestMessageEmail(key, {
         guest_name: reservation.customer.first_name?.trim() || 'Hola',
         store_name: reservation.store?.name ?? 'el hotel',

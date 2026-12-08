@@ -4,10 +4,21 @@ import type Redis from 'ioredis';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { TemplateDispatchService } from '../template-dispatch.service';
+import { CustomerFlowSenderService } from '../customer-flow-sender.service';
 import { OrderTemplateEvent } from '../template-flows.types';
 
 const IDEMPOTENCY_TTL_SECONDS = 30 * 24 * 60 * 60;
 const SKIP_SOURCES = new Set(['kitchen_bridge']);
+
+/** Customer flow (QUI-1196 catalog) of each order event template. */
+const ORDER_EVENT_FLOW: Record<OrderTemplateEvent, string> = {
+  created: 'order_created',
+  paid: 'order_paid',
+  shipped: 'order_shipped',
+  delivered: 'order_delivered',
+  cancelled: 'order_cancelled',
+  refunded: 'order_refunded',
+};
 
 interface OrderRef {
   store_id: number;
@@ -18,7 +29,8 @@ interface OrderRef {
  * QUI-1131 · Triggers of the templates assigned to business flows.
  *
  * - Order events (created, paid, shipped, delivered, cancelled, refunded) send
- *   the template assigned to `order_event:<event>`.
+ *   the template assigned to `order_event:<event>` through the customer flow
+ *   of the event (QUI-1196: a flow switched off by the store sends nothing).
  * - When an order becomes paid, every distinct product/service of the order
  *   sends the template assigned to `product:<product_id>` ("al adquirirlo").
  *
@@ -42,6 +54,7 @@ export class TemplateFlowTriggersListener {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly dispatch: TemplateDispatchService,
+    private readonly customerFlows: CustomerFlowSenderService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
 
@@ -102,10 +115,10 @@ export class TemplateFlowTriggersListener {
     if (!(await this.claim(`tpl-flow:${event.store_id}:${event.order_id}:${name}`))) return;
     const order = await this.loadOrder(event);
     if (!order) return;
-    await this.dispatch.dispatchAssigned({
+    // No default email exists for order events: only their templates go out.
+    await this.customerFlows.send({
       storeId: event.store_id,
-      scope: 'order_event',
-      scopeRef: name,
+      flow_key: ORDER_EVENT_FLOW[name],
       recipient: this.recipient(order),
       context: {
         order_id: event.order_id,

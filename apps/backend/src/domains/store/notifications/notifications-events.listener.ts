@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent, EventEmitter2 } from '@nestjs/event-emitter';
 import { NotificationsService } from './notifications.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -41,6 +41,7 @@ import { writeInvoiceDeliveryEvent } from '../invoicing/delivery/invoice-deliver
 // forjar contexto desde un listener con `run` dejaría el tenant en el estático
 // de clase y el siguiente ejecutor fuera del ALS lo adoptaría en silencio.
 import { InvoiceDeliveryService } from '../invoicing/delivery/invoice-delivery.service';
+import { CustomerFlowSenderService } from '../template-flows/customer-flow-sender.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { SmsSpendLimitReachedEvent } from '../../../messaging/spend/sms-spend.service';
 import type {
@@ -76,7 +77,30 @@ export class NotificationsEventsListener {
     private readonly appointment_queue_service: AppointmentQueueService,
     private readonly event_emitter: EventEmitter2,
     private readonly invoice_delivery_service: InvoiceDeliveryService,
+    // QUI-1196: gate (and template) of the customer emails sent from here.
+    @Optional() private readonly customer_flows?: CustomerFlowSenderService,
   ) {}
+
+  /**
+   * Whether the default customer email of a flow goes out: the flow and its
+   * email are on and no store template replaced it. Without the sender
+   * (isolated tests) it behaves as before QUI-1196.
+   */
+  private async sendsDefaultCustomerEmail(
+    store_id: number,
+    flow_key: string,
+    customer: { id?: number | null; email?: string | null },
+    context: { booking_id?: number | null } = {},
+  ): Promise<boolean> {
+    if (!this.customer_flows) return true;
+    const outcome = await this.customer_flows.send({
+      storeId: store_id,
+      flow_key,
+      recipient: { customer_id: customer.id ?? null, email: customer.email ?? null },
+      context: { customer_id: customer.id ?? null, booking_id: context.booking_id ?? null },
+    });
+    return outcome.send_default_email;
+  }
 
   /**
    * Appointment redesign phase 2 — resolves the FROM address for emails
@@ -1555,7 +1579,15 @@ export class NotificationsEventsListener {
           select: { email: true, first_name: true, last_name: true },
         });
 
-        if (customer?.email) {
+        if (
+          customer?.email &&
+          (await this.sendsDefaultCustomerEmail(
+            event.store_id,
+            'data_collection_form',
+            { id: event.customer_id, email: customer.email },
+            { booking_id: event.booking_id },
+          ))
+        ) {
           const formUrl = await this.buildPublicFormUrl(
             event.store_id,
             event.token,
@@ -1970,7 +2002,13 @@ export class NotificationsEventsListener {
         where: { id: event.store_id },
         select: { name: true },
       });
-      if (customer?.email) {
+      const sendDefault = await this.sendsDefaultCustomerEmail(
+        event.store_id,
+        'booking_reschedule_approved',
+        { id: event.customer_id, email: customer?.email },
+        { booking_id: event.booking_id },
+      );
+      if (customer?.email && sendDefault) {
         const fullName = `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim();
         const subject = `Tu reagenda fue aprobada - ${store?.name ?? 'tu tienda'}`;
         const html = `
@@ -2043,7 +2081,13 @@ export class NotificationsEventsListener {
         where: { id: event.store_id },
         select: { name: true },
       });
-      if (customer?.email) {
+      const sendDefault = await this.sendsDefaultCustomerEmail(
+        event.store_id,
+        'booking_reschedule_rejected',
+        { id: event.customer_id, email: customer?.email },
+        { booking_id: event.booking_id },
+      );
+      if (customer?.email && sendDefault) {
         const fullName = `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim();
         const subject = `Tu reagenda fue rechazada - ${store?.name ?? 'tu tienda'}`;
         const html = `

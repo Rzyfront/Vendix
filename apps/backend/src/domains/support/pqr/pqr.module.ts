@@ -9,6 +9,7 @@ import { PqrEmailService } from './pqr-email.service';
 import { PqrNotificationsListener } from './pqr-notifications.listener';
 import { PlatformNotificationsModule } from '../../superadmin/platform-notifications/platform-notifications.module';
 import { NotificationFlowsModule } from '../../store/notifications/flows/notification-flows.module';
+import { TemplateFlowsModule } from '../../store/template-flows/template-flows.module';
 
 /**
  * PQR module. Exposes:
@@ -24,7 +25,14 @@ import { NotificationFlowsModule } from '../../store/notifications/flows/notific
  *   (QUI-658; that module depends only on Prisma/Response, so no cycle).
  */
 @Module({
-  imports: [PrismaModule, EmailModule, PlatformNotificationsModule, NotificationFlowsModule],
+  imports: [
+    PrismaModule,
+    EmailModule,
+    PlatformNotificationsModule,
+    NotificationFlowsModule,
+    // QUI-1196: «PQR resuelta o cerrada» goes through the customer flow sender.
+    TemplateFlowsModule,
+  ],
   controllers: [PqrController, StorePqrController, AdminPqrController],
   providers: [PqrService, PqrEmailService, PqrNotificationsListener],
   exports: [PqrService],

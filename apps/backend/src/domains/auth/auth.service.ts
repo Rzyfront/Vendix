@@ -7,6 +7,7 @@ import {
   NotFoundException,
   HttpException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import {
   buildIntendedPlan,
@@ -55,6 +56,7 @@ import {
   isSessionBlockedState,
 } from './constants/account-state.constants';
 import { CustomersService } from '../store/customers/customers.service';
+import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { S3Service } from '@common/services/s3.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, organizations } from '@prisma/client';
@@ -143,6 +145,8 @@ export class AuthService {
     private readonly eventEmitter: EventEmitter2,
     private readonly customersService: CustomersService,
     private readonly concurrentSessions: ConcurrentSessionsService,
+    // QUI-1196: the store can switch off (or template) the customer welcome.
+    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   /**
@@ -1387,8 +1391,16 @@ export class AuthService {
         // Continuar sin branding si hay error
       }
 
-      // Customers reciben email con branding de la tienda (si tienen correo)
-      if (userWithRoles.email) {
+      // Customers reciben email con branding de la tienda (si tienen correo),
+      // salvo que la tienda apague el flujo «Bienvenida» o lo cambie por su
+      // plantilla (QUI-1196).
+      const welcome = await this.customerFlows?.send({
+        storeId: store_id,
+        flow_key: 'account_welcome',
+        recipient: { customer_id: user.id, email: userWithRoles.email },
+        context: { customer_id: user.id },
+      });
+      if (userWithRoles.email && (welcome?.send_default_email ?? true)) {
         await this.emailService.sendWelcomeEmail(
           userWithRoles.email,
           userWithRoles.first_name,

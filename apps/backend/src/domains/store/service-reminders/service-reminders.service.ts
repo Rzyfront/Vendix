@@ -1,5 +1,5 @@
 import { Injectable, Logger, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
-import { TemplateDispatchService } from '../template-flows/template-dispatch.service';
+import { CustomerFlowSenderService } from '../template-flows/customer-flow-sender.service';
 import { Cron } from '@nestjs/schedule';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -92,7 +92,7 @@ export class ServiceRemindersService {
     private readonly storeContextRunner: StoreContextRunner,
     private readonly notifications: NotificationsService,
     private readonly email: EmailService,
-    @Optional() private readonly templates?: TemplateDispatchService,
+    @Optional() private readonly customerFlows?: CustomerFlowSenderService,
   ) {}
 
   private requireStoreId(): number {
@@ -581,12 +581,12 @@ export class ServiceRemindersService {
     if (!ctx.row.customer.email) {
       throw new BadRequestException('El cliente no tiene un correo electrónico registrado');
     }
-    // QUI-1131: template assigned and switched on → it replaces the fixed email.
+    // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
     const storeId = RequestContextService.getContext()?.store_id;
-    const templated = storeId
-      ? await this.templates?.dispatchAutomaticEmail({
+    const outcome = storeId
+      ? await this.customerFlows?.send({
           storeId,
-          key: 'service_reminder',
+          flow_key: 'service_reminder',
           recipient: {
             customer_id: ctx.row.customer.id,
             email: ctx.row.customer.email,
@@ -599,8 +599,10 @@ export class ServiceRemindersService {
             booking_id: ctx.bookingId ?? null,
           },
         })
-      : false;
-    if (templated) {
+      : undefined;
+    // Locked flow (manual send): it never skips the email, so this means the
+    // template email went out.
+    if (outcome && !outcome.send_default_email) {
       if (logId) await this.markSent(logId, 'email');
       return { success: true, message: 'Correo enviado correctamente', reminder_id: logId };
     }

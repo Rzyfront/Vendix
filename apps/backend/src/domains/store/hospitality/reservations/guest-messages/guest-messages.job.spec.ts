@@ -27,6 +27,8 @@ describe('LodgingGuestMessagesJob', () => {
     sendOk?: boolean;
     duplicate?: boolean;
     templated?: boolean;
+    /** QUI-1196: the store switched the flow (or its email) off. */
+    flowOff?: boolean;
   }) => {
     const byStatus = opts.byStatus ?? {};
     const findMany = jest.fn(async (args: { where: { status: string } }) => byStatus[args.where.status] ?? []);
@@ -60,7 +62,13 @@ describe('LodgingGuestMessagesJob', () => {
     };
     const stayReview = { linkFor: jest.fn(async () => 'https://roku.example/calificar-estadia/tok') };
     const runner = { runInStoreContext: jest.fn(async (_id: number, fn: () => Promise<number>) => fn()) };
-    const templates = { dispatchAutomaticEmail: jest.fn(async () => opts.templated === true) };
+    const templates = {
+      send: jest.fn(async () => ({
+        send_default_email: opts.templated !== true && opts.flowOff !== true,
+        email: opts.templated === true ? { sent: true, channel: 'email' } : null,
+        whatsapp: null,
+      })),
+    };
     const job = new LodgingGuestMessagesJob(
       prisma as any,
       email as any,
@@ -113,6 +121,22 @@ describe('LodgingGuestMessagesJob', () => {
     expect(precheckin.getLink).toHaveBeenCalledWith(7);
   });
 
+  it('QUI-1196: flujo apagado por la tienda: no sale correo y el registro queda, así el cron no lo reintenta', async () => {
+    const { job, email, create, deleteMany, templates } = build({
+      hospitality: { guest_email_confirmation: false, guest_email_post_stay: false },
+      byStatus: { confirmed: [reservation()] },
+      flowOff: true,
+    });
+    await job.run(IN_WINDOW);
+
+    expect(templates.send).toHaveBeenCalledWith(
+      expect.objectContaining({ storeId: 5, flow_key: 'lodging_guest_pre_arrival' }),
+    );
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(email.sendEmail).not.toHaveBeenCalled();
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
   it('QUI-1131: con plantilla, el recordatorio lleva el enlace de pre-registro en {{stay.precheckin_url}}', async () => {
     const { job, email, templates } = build({
       hospitality: { guest_email_confirmation: false, guest_email_post_stay: false },
@@ -121,9 +145,9 @@ describe('LodgingGuestMessagesJob', () => {
     });
     await job.run(IN_WINDOW);
 
-    expect(templates.dispatchAutomaticEmail).toHaveBeenCalledWith(
+    expect(templates.send).toHaveBeenCalledWith(
       expect.objectContaining({
-        key: 'lodging_guest_pre_arrival',
+        flow_key: 'lodging_guest_pre_arrival',
         context: expect.objectContaining({
           lodging_reservation_id: 7,
           extra: expect.objectContaining({
@@ -302,9 +326,9 @@ describe('LodgingGuestMessagesJob', () => {
         templated: false,
       });
       await expect(job.sendPrecheckinNow([7])).resolves.toEqual({ sent: ['H-0007'], failed: [] });
-      expect(templates.dispatchAutomaticEmail).toHaveBeenCalledWith(
+      expect(templates.send).toHaveBeenCalledWith(
         expect.objectContaining({
-          key: 'lodging_guest_pre_arrival',
+          flow_key: 'lodging_guest_pre_arrival',
           required_tokens: ['stay.precheckin_url'],
         }),
       );

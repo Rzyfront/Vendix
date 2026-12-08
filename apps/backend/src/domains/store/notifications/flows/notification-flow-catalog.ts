@@ -129,6 +129,7 @@ function admin(
     lock: options.lock ?? null,
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
+    templates: (options.email_sender ?? 'hub') === 'hub',
     module_keys: options.module_keys,
     variable_groups: ['notification', 'store'],
     defaults: {
@@ -152,6 +153,12 @@ interface CustomerFlowOptions {
   params?: readonly NotificationFlowParam[];
   module_keys?: readonly string[];
   variable_groups: readonly NotificationFlowVariableGroup[];
+  /**
+   * Default: a template is allowed unless the flow is locked (its content is
+   * an access link, a legal text or an attachment). A locked flow that
+   * already had templates (`template_binding`) keeps them.
+   */
+  templates?: boolean;
 }
 
 function customer(
@@ -182,6 +189,8 @@ function customer(
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
     template_binding: options.template_binding,
+    templates:
+      options.templates ?? (options.lock === undefined || options.template_binding !== undefined),
     module_keys: options.module_keys,
     variable_groups: options.variable_groups,
     defaults: {
@@ -1101,7 +1110,9 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando se crea un formulario de preconsulta, un correo al cliente con el enlace para llenarlo.',
     {
       keywords: ['formulario', 'preconsulta', 'enlace'],
-      channels: { email: true, whatsapp: true },
+      // The form link is not a template token: only the default email carries it.
+      channels: { email: true },
+      templates: false,
       module_keys: ['customers_data_collection'],
       variable_groups: BOOKING_VARS,
     },
@@ -1218,6 +1229,32 @@ export function findNotificationFlowByEmission(
     (variant ? FLOWS_BY_MATCH.get(matchId(type, variant)) : undefined) ??
     FLOWS_BY_MATCH.get(type)
   );
+}
+
+/**
+ * Where the templates of a customer flow live in `template_assignments`: the
+ * scope it already used before QUI-1196 (`order_event`, `automatic_email`)
+ * or `notification_flow:<key>`. `null` when the flow takes no template.
+ */
+export function customerFlowTemplateScope(
+  flow: NotificationFlowDefinition,
+): NotificationFlowTemplateBinding | null {
+  if (flow.audience !== 'customer' || !flow.templates) return null;
+  return flow.template_binding ?? { scope: 'notification_flow', scope_ref: flow.key };
+}
+
+const CUSTOMER_FLOWS_BY_TEMPLATE_SCOPE = new Map<string, NotificationFlowDefinition>();
+for (const flow of NOTIFICATION_FLOWS) {
+  const binding = customerFlowTemplateScope(flow);
+  if (binding) CUSTOMER_FLOWS_BY_TEMPLATE_SCOPE.set(`${binding.scope}:${binding.scope_ref}`, flow);
+}
+
+/** Customer flow that sends the templates assigned to `scope:scope_ref`. */
+export function findCustomerFlowByTemplateScope(
+  scope: string,
+  scope_ref: string,
+): NotificationFlowDefinition | undefined {
+  return CUSTOMER_FLOWS_BY_TEMPLATE_SCOPE.get(`${scope}:${scope_ref}`);
 }
 
 /** Variables a template of the flow may use, with their preview samples. */
