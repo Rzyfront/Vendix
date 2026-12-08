@@ -54,7 +54,7 @@ import { withBlockedRemoteImages, withLinksInNewTab } from '../crm-inbox.utils';
       ></app-empty-state>
     } @else if (loading() || !html()) {
       <div
-        class="flex h-64 items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] bg-background text-sm text-[var(--color-text-secondary)]"
+        class="flex h-64 items-center justify-center gap-2 rounded-xl border border-border bg-background text-sm text-text-secondary"
         role="status"
       >
         <app-icon name="loader-2" [size]="16" [spin]="true"></app-icon>
@@ -63,7 +63,7 @@ import { withBlockedRemoteImages, withLinksInNewTab } from '../crm-inbox.utils';
     } @else {
       @if (remoteBlocked()) {
         <div
-          class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-background px-3 py-2 text-xs text-[var(--color-text-secondary)]"
+          class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background px-3 py-2 text-xs text-text-secondary"
           role="note"
         >
           <span class="inline-flex min-w-0 items-center gap-1">
@@ -72,7 +72,7 @@ import { withBlockedRemoteImages, withLinksInNewTab } from '../crm-inbox.utils';
           </span>
           <button
             type="button"
-            class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-surface px-2 py-1 font-semibold text-primary hover:bg-primary/5"
+            class="inline-flex min-h-8 items-center gap-1 rounded-xl border border-border bg-surface px-2 py-1 font-semibold text-primary hover:bg-primary/5"
             data-testid="show-remote-images"
             (click)="showRemoteImages.set(true)"
           >
@@ -81,8 +81,9 @@ import { withBlockedRemoteImages, withLinksInNewTab } from '../crm-inbox.utils';
           </button>
         </div>
       }
+      <!-- bg-white on purpose: email HTML is designed for a white page, also in dark mode. -->
       <iframe
-        class="block h-[60vh] min-h-80 w-full rounded-xl border border-[var(--color-border)] bg-white"
+        class="block h-[60vh] min-h-80 w-full rounded-xl border border-border bg-white"
         sandbox="allow-popups allow-popups-to-escape-sandbox"
         referrerpolicy="no-referrer"
         loading="lazy"

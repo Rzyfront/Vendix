@@ -89,9 +89,9 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
       } @else if (loading() || !detail()) {
         <div class="flex flex-col gap-3" role="status" aria-label="Cargando correo">
           @for (row of skeletonRows; track row) {
-            <div class="h-4 animate-pulse rounded-full bg-[var(--color-surface-muted)]"></div>
+            <div class="h-4 animate-pulse rounded-full bg-surface-secondary"></div>
           }
-          <div class="h-64 animate-pulse rounded-xl bg-[var(--color-surface-muted)]"></div>
+          <div class="h-64 animate-pulse rounded-xl bg-surface-secondary"></div>
         </div>
       } @else {
         @let d = detail()!;
@@ -99,23 +99,23 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
           <!-- Summary -->
           <dl class="grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-2">
             <div class="min-w-0">
-              <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">Para</dt>
-              <dd class="break-all text-[var(--color-text-primary)]">
+              <dt class="text-xs font-semibold text-text-secondary">Para</dt>
+              <dd class="break-all text-text-primary">
                 {{ recipient() }}
               </dd>
             </div>
             <div>
-              <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">
+              <dt class="text-xs font-semibold text-text-secondary">
                 Fecha y hora
               </dt>
-              <dd class="text-[var(--color-text-primary)]">{{ date(d.sent_at || d.created_at) }}</dd>
+              <dd class="text-text-primary">{{ date(d.sent_at || d.created_at) }}</dd>
             </div>
             <div class="min-w-0">
-              <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">Origen</dt>
-              <dd class="flex flex-wrap items-center gap-1.5 text-[var(--color-text-primary)]">
+              <dt class="text-xs font-semibold text-text-secondary">Origen</dt>
+              <dd class="flex flex-wrap items-center gap-1.5 text-text-primary">
                 @if (d.is_automatic) {
                   <span
-                    class="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-2 py-0.5 text-xs font-semibold text-[var(--color-text-secondary)]"
+                    class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs font-semibold text-text-secondary"
                   >
                     <app-icon name="bot" [size]="12"></app-icon>
                     Automático
@@ -128,31 +128,31 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
               </dd>
             </div>
             <div class="min-w-0">
-              <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">Plantilla</dt>
-              <dd class="break-words text-[var(--color-text-primary)]">
+              <dt class="text-xs font-semibold text-text-secondary">Plantilla</dt>
+              <dd class="break-words text-text-primary">
                 {{ templateLabel() || 'Sin plantilla' }}
               </dd>
             </div>
             @if (d.sent_by) {
               <div class="min-w-0">
-                <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">
+                <dt class="text-xs font-semibold text-text-secondary">
                   Enviado por
                 </dt>
-                <dd class="text-[var(--color-text-primary)]">{{ sender() }}</dd>
+                <dd class="text-text-primary">{{ sender() }}</dd>
               </div>
             }
             @if (d.resent_from) {
               <div>
-                <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">
+                <dt class="text-xs font-semibold text-text-secondary">
                   Reenvío de
                 </dt>
-                <dd class="text-[var(--color-text-primary)]">
+                <dd class="text-text-primary">
                   Correo del {{ date(d.resent_from.created_at) }}
                 </dd>
               </div>
             }
             <div class="sm:col-span-2">
-              <dt class="text-xs font-semibold text-[var(--color-text-secondary)]">Estado</dt>
+              <dt class="text-xs font-semibold text-text-secondary">Estado</dt>
               <dd class="mt-1 flex flex-wrap items-center gap-2">
                 <span
                   class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold"
@@ -173,22 +173,22 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
             <section aria-labelledby="email-history-title">
               <h3
                 id="email-history-title"
-                class="mb-2 inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]"
+                class="mb-2 inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-text-secondary"
               >
                 <app-icon name="history" [size]="12"></app-icon>
                 Historial de entrega
               </h3>
-              <ol class="flex flex-col gap-1.5 border-l border-[var(--color-border)] pl-3">
+              <ol class="flex flex-col gap-1.5 border-l border-border pl-3">
                 @for (event of d.events; track event.id) {
                   <li class="text-sm">
-                    <span class="font-semibold text-[var(--color-text-primary)]">
+                    <span class="font-semibold text-text-primary">
                       {{ eventLabel(event.event_type) }}
                     </span>
-                    <span class="text-xs text-[var(--color-text-secondary)]">
+                    <span class="text-xs text-text-secondary">
                       · {{ date(event.occurred_at) }}
                     </span>
                     @if (event.reason_text) {
-                      <p class="text-xs text-[var(--color-text-secondary)]">
+                      <p class="text-xs text-text-secondary">
                         {{ event.reason_text }}
                       </p>
                     }
@@ -203,7 +203,7 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
             <section aria-labelledby="email-files-title">
               <h3
                 id="email-files-title"
-                class="mb-2 inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]"
+                class="mb-2 inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-text-secondary"
               >
                 <app-icon name="paperclip" [size]="12"></app-icon>
                 Adjuntos
@@ -211,14 +211,14 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
               <ul class="flex flex-col gap-2">
                 @for (file of files(); track file.id) {
                   <li
-                    class="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border)] px-3 py-2"
+                    class="flex flex-wrap items-center gap-2 rounded-xl border border-border px-3 py-2"
                   >
                     <app-icon name="file-text" [size]="16" class="shrink-0"></app-icon>
                     <span class="min-w-0 flex-1">
-                      <span class="block truncate text-sm font-semibold text-[var(--color-text-primary)]">
+                      <span class="block truncate text-sm font-semibold text-text-primary">
                         {{ file.filename }}
                       </span>
-                      <span class="text-xs text-[var(--color-text-secondary)]">
+                      <span class="text-xs text-text-secondary">
                         {{ file.available ? size(file) : 'No disponible' }}
                       </span>
                     </span>
@@ -242,18 +242,18 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
           <section aria-labelledby="email-preview-title">
             <h3
               id="email-preview-title"
-              class="mb-2 inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]"
+              class="mb-2 inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-text-secondary"
             >
               <app-icon name="eye" [size]="12"></app-icon>
               Vista previa
             </h3>
             @if (d.content_protected) {
               <div
-                class="flex items-start gap-2 rounded-xl border border-[var(--color-border)] bg-background p-4 text-sm text-[var(--color-text-secondary)]"
+                class="flex items-start gap-2 rounded-xl border border-border bg-background p-4 text-sm text-text-secondary"
               >
                 <app-icon name="lock" [size]="16" class="mt-0.5 shrink-0"></app-icon>
                 <p>
-                  <span class="font-semibold text-[var(--color-text-primary)]">Contenido protegido.</span>
+                  <span class="font-semibold text-text-primary">Contenido protegido.</span>
                   Este correo lleva códigos o enlaces de acceso privados, así que solo guardamos el
                   registro del envío.
                 </p>
@@ -265,7 +265,7 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
               ></app-crm-email-preview-frame>
             } @else {
               <div
-                class="flex items-start gap-2 rounded-xl border border-[var(--color-border)] bg-background p-4 text-sm text-[var(--color-text-secondary)]"
+                class="flex items-start gap-2 rounded-xl border border-border bg-background p-4 text-sm text-text-secondary"
               >
                 <app-icon name="circle-alert" [size]="16" class="mt-0.5 shrink-0"></app-icon>
                 <p>El contenido de este correo no quedó guardado, así que no hay vista previa.</p>
@@ -274,7 +274,7 @@ import { EmailPreviewFrameComponent } from './email-preview-frame.component';
           </section>
 
           @if (resendBlockedText()) {
-            <p class="flex items-start gap-1 text-xs text-[var(--color-text-secondary)]">
+            <p class="flex items-start gap-1 text-xs text-text-secondary">
               <app-icon name="circle-alert" [size]="12" class="mt-0.5 shrink-0"></app-icon>
               <span>{{ resendBlockedText() }}</span>
             </p>
