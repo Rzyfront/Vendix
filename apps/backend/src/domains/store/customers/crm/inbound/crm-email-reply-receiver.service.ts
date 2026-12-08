@@ -18,7 +18,7 @@ import type {
   CrmEmailReplyReceiver,
 } from './crm-email-reply.types';
 
-/** `crm_messages.provider` of a received reply; its id is the SES message id. */
+/** `crm_messages.provider` of a received reply; its id is `<SES message id>:<mailbox id>`. */
 export const CRM_EMAIL_INBOUND_PROVIDER = 'ses_email_inbound';
 /** Providers of the outbound email rows a reply can point to (`In-Reply-To`). */
 const OUTBOUND_EMAIL_PROVIDERS = ['ses_email', 'resend_email', 'sendgrid_email', 'console_email'];
@@ -85,6 +85,8 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     });
     if (!box) return { status: 'ignored' };
     const storeId = box.store_id;
+    // One SES mail can be addressed to the mailboxes of two stores: each one keeps its copy.
+    const providerMessageId = `${delivery.ses_message_id}:${box.id}`;
 
     if (delivery.facts.virus_status !== 'PASS' || delivery.facts.spam_status === 'FAIL') {
       this.logger.warn(`Inbox mailbox ${box.id}: reply dropped by the virus or spam verdict.`);
@@ -94,7 +96,7 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
       where: {
         provider_provider_message_id: {
           provider: CRM_EMAIL_INBOUND_PROVIDER,
-          provider_message_id: delivery.ses_message_id,
+          provider_message_id: providerMessageId,
         },
       },
       select: { id: true },
@@ -132,7 +134,7 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
           body: mail.text.slice(0, REPLY_BODY_MAX_LENGTH) || null,
           subject: mail.subject.slice(0, SUBJECT_MAX_LENGTH) || null,
           provider: CRM_EMAIL_INBOUND_PROVIDER,
-          provider_message_id: delivery.ses_message_id,
+          provider_message_id: providerMessageId,
           from_address: sender.slice(0, FROM_ADDRESS_MAX_LENGTH),
           sent_at: receivedAt,
           created_at: receivedAt,

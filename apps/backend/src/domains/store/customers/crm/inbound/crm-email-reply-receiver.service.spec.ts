@@ -158,7 +158,7 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
       body: 'Gracias, ¿cuándo llega?',
       subject: 'Re: Tu pedido',
       provider: CRM_EMAIL_INBOUND_PROVIDER,
-      provider_message_id: 'ses-inbound-1',
+      provider_message_id: 'ses-inbound-1:1',
       from_address: 'ana@correo.co',
     });
     expect(h.conversations[0]).toMatchObject({ status: 'open', closed_at: null, unread_count: 1 });
@@ -260,6 +260,16 @@ describe('CrmEmailReplyReceiverService (QUI-1198 P6)', () => {
     expect(d.openRaw).not.toHaveBeenCalled();
     expect(h.messages.filter((m) => m.provider === CRM_EMAIL_INBOUND_PROVIDER)).toHaveLength(1);
     expect(h.conversations[0].unread_count).toBe(1);
+  });
+
+  it('one SES mail addressed to the mailboxes of two stores: each store keeps its own copy', async () => {
+    const h = setup({ thread_message_ids: [] });
+    await expect(h.service.receive(delivery())).resolves.toMatchObject({ status: 'accepted', conversation_id: 100 });
+    await expect(h.service.receive(delivery({ recipient: `${BOX_B}@${DOMAIN}` }))).resolves.toMatchObject({ status: 'accepted', conversation_id: 200 });
+    expect(h.messages.filter((m) => m.provider === CRM_EMAIL_INBOUND_PROVIDER).map((m) => [m.store_id, m.provider_message_id])).toEqual([
+      [STORE_A, 'ses-inbound-1:1'],
+      [STORE_B, 'ses-inbound-1:2'],
+    ]);
   });
 
   it('a malformed mail is rejected (final); a technical read error is thrown for a retry', async () => {
