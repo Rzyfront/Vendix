@@ -1,4 +1,4 @@
-import { catalogSoundFor, noticeSoundId, parseNoticeSound } from './notification-sound-choice';
+import { catalogSoundFor, noticeSoundId, parseNoticeSound, playNoticeSound } from './notification-sound-choice';
 
 /** QUI-1196 r2 H11 · S1.4: the notice rings with its flow sound, or not at all. */
 describe('notice sound choice', () => {
@@ -47,5 +47,49 @@ describe('parseNoticeSound', () => {
     expect(parseNoticeSound({})).toBeUndefined();
     expect(parseNoticeSound(null)).toBeUndefined();
     expect(parseNoticeSound('abc')).toBeUndefined();
+  });
+});
+
+/** QUI-1196 r4 H13 · what the `playSound$` effect runs for each live notice. */
+describe('playNoticeSound', () => {
+  const settings = { sound_muted: false, sound_id: 'store-bell', sound_volume: 55 };
+  const catalog = [
+    { id: 'store-bell', url: '/s/bell.mp3' },
+    { id: 'chime', url: '/s/chime.mp3' },
+  ];
+
+  function deps() {
+    return {
+      loadCatalog: jest.fn(async () => catalog),
+      play: jest.fn(async () => undefined),
+    };
+  }
+
+  it('plays the sound of the flow the event carries, at the store volume', async () => {
+    const d = deps();
+    await playNoticeSound({ sound: { id: 'chime' } }, settings, d);
+    expect(d.play).toHaveBeenCalledWith('chime', '/s/chime.mp3', 55);
+  });
+
+  it('a silent flow ({ id: null }) plays nothing and never reads the catalog', async () => {
+    const d = deps();
+    await playNoticeSound({ sound: { id: null } }, settings, d);
+    expect(d.loadCatalog).not.toHaveBeenCalled();
+    expect(d.play).not.toHaveBeenCalled();
+  });
+
+  it('an event without sound plays the store default; the global mute plays nothing', async () => {
+    const d = deps();
+    await playNoticeSound({}, settings, d);
+    expect(d.play).toHaveBeenCalledWith('store-bell', '/s/bell.mp3', 55);
+    const muted = deps();
+    await playNoticeSound({ sound: { id: 'chime' } }, { ...settings, sound_muted: true }, muted);
+    expect(muted.play).not.toHaveBeenCalled();
+  });
+
+  it('never throws when the catalog or the player fails', async () => {
+    const d = deps();
+    d.play.mockRejectedValueOnce(new Error('autoplay blocked'));
+    await expect(playNoticeSound({ sound: { id: 'chime' } }, settings, d)).resolves.toBeUndefined();
   });
 });

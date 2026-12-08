@@ -46,3 +46,27 @@ export function parseNoticeSound(value: unknown): { id: string | null } | undefi
   if (id === null) return { id: null };
   return typeof id === 'string' && id ? { id } : undefined;
 }
+
+/**
+ * What the `playSound$` effect runs for each live notice (r4 H13): picks the
+ * sound, finds it in the catalog and plays it at the store volume. Audio
+ * never breaks the notice flow: any failure is swallowed.
+ */
+export async function playNoticeSound(
+  event: { sound?: { id: string | null } | null },
+  settings: (NoticeSoundSettings & { sound_volume?: number | null }) | null | undefined,
+  deps: {
+    loadCatalog: () => Promise<readonly CatalogSound[]>;
+    play: (id: string, url: string, volume: number) => Promise<unknown>;
+  },
+): Promise<void> {
+  const soundId = noticeSoundId(event, settings);
+  if (!settings || !soundId) return;
+  try {
+    const sound = catalogSoundFor(await deps.loadCatalog(), soundId, settings);
+    if (!sound) return;
+    await deps.play(sound.id, sound.url, settings.sound_volume ?? 70);
+  } catch {
+    // Silent fail: never break the notice flow because of audio.
+  }
+}

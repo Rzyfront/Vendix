@@ -30,7 +30,7 @@ import { StaffScanApprovalService } from '../../../private/modules/store/restaur
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import * as SubscriptionActions from '../subscription/subscription.actions';
 import { isBellNotificationEvent } from './notification-bell-event';
-import { catalogSoundFor, noticeSoundId, parseNoticeSound } from './notification-sound-choice';
+import { parseNoticeSound, playNoticeSound } from './notification-sound-choice';
 
 /**
  * Public single-purpose apps (booking, landing, store home, product and
@@ -384,21 +384,12 @@ export class NotificationsEffects {
     () =>
       this.actions$.pipe(
         ofType(NotificationsActions.receivedNotification),
-        tap(async ({ notification }) => {
-          const settings = this.storeSettingsFacade.notifications();
-          const soundId = noticeSoundId(notification, settings);
-          if (!settings || !soundId) return;
-
-          try {
-            const catalog = await firstValueFrom(this.soundsCatalog.getCatalog());
-            const sound = catalogSoundFor(catalog, soundId, settings);
-            if (!sound) return;
-
-            await this.soundPlayer.play(sound.id, sound.url, settings.sound_volume ?? 70);
-          } catch {
-            // Silent fail — never break notification flow because of audio
-          }
-        }),
+        tap(({ notification }) =>
+          playNoticeSound(notification, this.storeSettingsFacade.notifications(), {
+            loadCatalog: () => firstValueFrom(this.soundsCatalog.getCatalog()),
+            play: (id, url, volume) => this.soundPlayer.play(id, url, volume),
+          }),
+        ),
       ),
     { dispatch: false },
   );
