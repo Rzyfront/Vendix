@@ -34,6 +34,7 @@ function flow(overrides: Partial<NotificationFlow>): NotificationFlow {
     email_template: null,
     whatsapp_enabled: false,
     whatsapp_template: null,
+    whatsapp_variables: null,
     recipients: null,
     needs_attention: false,
     attention_reason: null,

@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
@@ -17,21 +17,24 @@ import { MultiSelectorOption } from '../../../../../../../shared/components/mult
 import { StoreUserMultiSelectComponent } from '../../../../../../../shared/components/store-user-multi-select/store-user-multi-select.component';
 import { NotificationSoundCatalogItem } from '../../../../../../../core/services/notification-sounds-catalog.service';
 import { NotificationSoundPlayerService } from '../../../../../../../core/services/notification-sound-player.service';
-import {
-  WA_TEMPLATE_STATUS_LABEL,
-  normalizeWaTemplateBindings,
-  waTemplateBindingTokens,
-} from '../../../../../../../shared/constants/whatsapp-templates';
+import { WA_TEMPLATE_STATUS_LABEL } from '../../../../../../../shared/constants/whatsapp-templates';
 import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
 import { NotificationFlowEmailPreviewComponent } from './notification-flow-email-preview.component';
 import { notificationFlowParamError } from './notification-flow-params';
 import { emailTestUnavailableReason } from './notification-flow-test';
+import {
+  savedParamsKey,
+  savedRecipientsKey,
+  savedWhatsappVariablesKey,
+  whatsappEnableBlocker,
+} from './notification-flow-state';
 import {
   FLOW_SOUND_DEFAULT,
   FLOW_SOUND_NONE,
   NotificationFlow,
   NotificationFlowPatch,
   NotificationFlowTestChannel,
+  NotificationFlowWhatsappVariablesPatch,
 } from './notification-flows.interface';
 
 export interface FlowTemplateOption {
@@ -52,7 +55,6 @@ const NO_TEMPLATE = 0;
 const ATTENTION_TEXT: Record<string, string> = {
   whatsapp_disconnected: 'Se desconectó el número de WhatsApp de la tienda.',
   template_not_approved: 'La plantilla de WhatsApp dejó de estar aprobada.',
-  template_missing_variables: 'La plantilla de WhatsApp tiene variables sin asignar.',
 };
 
 /**
@@ -85,6 +87,8 @@ export class NotificationFlowDetailComponent {
 
   readonly flow = input.required<NotificationFlow>();
   readonly busy = input(false);
+  /** A test of this flow is on its way: its buttons wait (r2 H16). */
+  readonly testing = input(false);
   readonly whatsappConnected = input(false);
   readonly sounds = input<NotificationSoundCatalogItem[]>([]);
   readonly defaultSoundId = input<string | null>(null);
@@ -96,6 +100,7 @@ export class NotificationFlowDetailComponent {
 
   readonly patch = output<NotificationFlowPatch>();
   readonly test = output<NotificationFlowTestChannel>();
+  readonly assignVariables = output<NotificationFlowWhatsappVariablesPatch>();
 
   readonly previewOpen = signal(false);
 
@@ -103,14 +108,36 @@ export class NotificationFlowDetailComponent {
   readonly roleDraft = signal<number[]>([]);
   readonly userDraft = signal<number[]>([]);
   readonly paramDraft = signal<Record<string, number>>({});
+  readonly variableDraft = signal<Record<string, string>>({});
+
+  // Saved values as comparable keys: a new copy of the flow (another field
+  // saved, a group reload) does not wipe what the person is choosing (r2 H7).
+  private readonly recipientsKey = computed(() => savedRecipientsKey(this.flow()));
+  private readonly paramsKey = computed(() => savedParamsKey(this.flow()));
+  private readonly variablesKey = computed(() => savedWhatsappVariablesKey(this.flow()));
 
   constructor() {
-    // Every new version of the flow from the server resets the drafts.
     effect(() => {
-      const flow = this.flow();
-      this.roleDraft.set([...(flow.recipients?.role_ids ?? [])]);
-      this.userDraft.set([...(flow.recipients?.user_ids ?? [])]);
-      this.paramDraft.set(Object.fromEntries(flow.params.map((p) => [p.key, p.value])));
+      this.recipientsKey();
+      untracked(() => {
+        const flow = this.flow();
+        this.roleDraft.set([...(flow.recipients?.role_ids ?? [])]);
+        this.userDraft.set([...(flow.recipients?.user_ids ?? [])]);
+      });
+    });
+    effect(() => {
+      this.paramsKey();
+      untracked(() =>
+        this.paramDraft.set(Object.fromEntries(this.flow().params.map((p) => [p.key, p.value]))),
+      );
+    });
+    effect(() => {
+      this.variablesKey();
+      untracked(() =>
+        this.variableDraft.set(
+          Object.fromEntries((this.flow().whatsapp_variables ?? []).map((v) => [v.key, v.token])),
+        ),
+      );
     });
   }
 
@@ -240,18 +267,46 @@ export class NotificationFlowDetailComponent {
     ];
   });
 
-  /** Data of the notice that fills each variable of the chosen template. */
+  /** Why WhatsApp cannot be switched on now (same rules as the server), or `null`. */
+  readonly whatsappBlocker = computed(() =>
+    whatsappEnableBlocker(this.flow(), new Set(this.usableWhatsappTemplates().map((t) => t.id))),
+  );
+
+  /** «Texto fijo» plus every data of the notice, for each variable of the template. */
+  readonly variableOptions = computed<SelectorOption[]>(() =>
+    this.flow().variables.map((v) => ({ value: v.token, label: v.label })),
+  );
+
+  /** Variables of the template with the data chosen in the draft. */
   readonly whatsappVariables = computed(() => {
-    const template = this.whatsappTemplates().find((t) => t.id === this.whatsappTemplateId());
-    if (!template) return [];
     const flow = this.flow();
-    return waTemplateBindingTokens(normalizeWaTemplateBindings(template.variable_bindings)).map(
-      (token) => {
-        const variable = flow.variables.find((v) => v.token === token);
-        return { token, label: variable?.label ?? token, available: !!variable };
-      },
-    );
+    const draft = this.variableDraft();
+    const tokens = new Set(flow.variables.map((v) => v.token));
+    return (flow.whatsapp_variables ?? []).map((slot, index) => {
+      const token = draft[slot.key] ?? slot.token;
+      return {
+        key: slot.key,
+        position: index + 1,
+        example: slot.example,
+        token,
+        assigned: tokens.has(token),
+        options: [
+          { value: '', label: slot.example ? `Texto fijo: «${slot.example}»` : 'Texto fijo' },
+          ...this.variableOptions(),
+          // A binding to data this notice lacks stays visible so it can be replaced.
+          ...(token && !tokens.has(token)
+            ? [{ value: token, label: `${token} (este aviso no tiene ese dato)`, disabled: true }]
+            : []),
+        ],
+      };
+    });
   });
+
+  readonly variablesDirty = computed(() =>
+    (this.flow().whatsapp_variables ?? []).some(
+      (slot) => (this.variableDraft()[slot.key] ?? slot.token) !== slot.token,
+    ),
+  );
 
   readonly attentionText = computed(() => {
     const reason = this.flow().attention_reason;
@@ -324,6 +379,20 @@ export class NotificationFlowDetailComponent {
 
   setWhatsapp(value: boolean): void {
     this.patch.emit({ whatsapp_enabled: value });
+  }
+
+  setVariable(key: string, value: string | number | null): void {
+    this.variableDraft.update((draft) => ({ ...draft, [key]: String(value ?? '') }));
+  }
+
+  saveVariables(): void {
+    const template_id = this.whatsappTemplateId();
+    if (template_id === null) return;
+    const saved = new Map((this.flow().whatsapp_variables ?? []).map((v) => [v.key, v.token]));
+    const variables = Object.fromEntries(
+      Object.entries(this.variableDraft()).filter(([key, token]) => saved.get(key) !== token),
+    );
+    this.assignVariables.emit({ template_id, variables });
   }
 
   setWhatsappTemplate(value: string | number | null): void {

@@ -55,8 +55,7 @@ export interface NotificationFlowRecipientsOverride {
 
 export type NotificationFlowAttentionReason =
   | 'whatsapp_disconnected'
-  | 'template_not_approved'
-  | 'template_missing_variables';
+  | 'template_not_approved';
 
 export interface NotificationFlow {
   key: string;
@@ -87,11 +86,32 @@ export interface NotificationFlow {
   email_template: NotificationFlowTemplate | null;
   whatsapp_enabled: boolean;
   whatsapp_template: NotificationFlowTemplate | null;
+  /** Variables of its WhatsApp template and the data in each; `null` = no template. */
+  whatsapp_variables: NotificationFlowWhatsappVariable[] | null;
   /** Only broadcast flows; `null` = today's recipients. */
   recipients: NotificationFlowRecipientsOverride | null;
   needs_attention: boolean;
   attention_reason: NotificationFlowAttentionReason | string | null;
   attention_since: string | null;
+}
+
+/** One variable of the WhatsApp template of a flow. */
+export interface NotificationFlowWhatsappVariable {
+  /** Where its binding lives: `header`, `body.0`, `button.1`, `card.0.body.0`… */
+  key: string;
+  /** Meta's example: what goes out as fixed text. */
+  example: string;
+  /** Data bound to it; `''` = fixed text. */
+  token: string;
+  /** Bound to data this notice has. */
+  assigned: boolean;
+}
+
+/** Body of `PATCH /store/notification-flows/:key/whatsapp-variables`. */
+export interface NotificationFlowWhatsappVariablesPatch {
+  template_id: number;
+  /** Variable key → data token, `''` = fixed text. */
+  variables: Record<string, string>;
 }
 
 export interface NotificationFlowModule {

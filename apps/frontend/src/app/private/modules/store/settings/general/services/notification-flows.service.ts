@@ -13,6 +13,7 @@ import {
   NotificationFlowsView,
   NotificationFlowTestChannel,
   NotificationFlowTestResult,
+  NotificationFlowWhatsappVariablesPatch,
 } from '../components/notification-flows/notification-flows.interface';
 
 /** QUI-1196 · HTTP client of Configuración → Notificaciones (`store/notification-flows`). */
@@ -30,6 +31,19 @@ export class NotificationFlowsService {
   update(key: string, patch: NotificationFlowPatch): Observable<NotificationFlow> {
     return this.http
       .patch<ApiResponse<NotificationFlow>>(`${this.url}/${encodeURIComponent(key)}`, patch)
+      .pipe(map((res) => res.data));
+  }
+
+  /** «Qué dato del aviso va en cada variable» of its WhatsApp template. */
+  assignWhatsappVariables(
+    key: string,
+    patch: NotificationFlowWhatsappVariablesPatch,
+  ): Observable<NotificationFlow> {
+    return this.http
+      .patch<ApiResponse<NotificationFlow>>(
+        `${this.url}/${encodeURIComponent(key)}/whatsapp-variables`,
+        patch,
+      )
       .pipe(map((res) => res.data));
   }
 

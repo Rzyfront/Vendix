@@ -1874,26 +1874,32 @@ export class MenuFilterService {
    * Pure verdict: it neither hides nor logs. `applyAccessGate` decides what a
    * surface does with it according to the mode.
    */
+  /**
+   * Whether the STORE has the module active: its panel ceiling and its
+   * industry, leaving out the person's own panel (QUI-1196 r2 H9). The
+   * notice flows of a module the store uses stay listed even when the person
+   * hid it from their own menu.
+   */
+  isKeyActiveForStore(key: string): boolean {
+    const app = this.accessGate.currentApp();
+    return this.storeAllowsKey(key, app) && industryAllowsKey(key, this.gateIndustries(app));
+  }
+
+  /** Store layer of `canSeeKey`: org ceiling in ORG_ADMIN, store ceiling otherwise. */
+  private storeAllowsKey(key: string, app: AccessGateApp): boolean {
+    if (app === 'ORG_ADMIN') return this.accessGate.orgPanelUi()?.[key] !== false;
+    const settings = this.authFacade.storeSettings();
+    const storePanel = settings?.panel_ui?.STORE_ADMIN as Record<string, boolean> | undefined;
+    return storePanel?.[key] !== false && !this.hiddenBySettings(settings).includes(key);
+  }
+
   canSeeKey(key: string, surface: AccessSurface = 'sidebar'): AccessVerdict {
     const app = this.accessGate.currentApp();
     const isOwner = this.authFacade.isOwner();
     const industries = this.gateIndustries(app);
 
     const user = isOwner || this.isUserModuleVisible(key);
-    let store: boolean;
-    if (app === 'ORG_ADMIN') {
-      store = this.accessGate.orgPanelUi()?.[key] !== false;
-    } else if (isOwner && surface === 'url') {
-      store = true;
-    } else {
-      const settings = this.authFacade.storeSettings();
-      const storePanel = settings?.panel_ui?.STORE_ADMIN as
-        | Record<string, boolean>
-        | undefined;
-      store =
-        storePanel?.[key] !== false &&
-        !this.hiddenBySettings(settings).includes(key);
-    }
+    const store = isOwner && surface === 'url' && app !== 'ORG_ADMIN' ? true : this.storeAllowsKey(key, app);
     const industry = industryAllowsKey(key, industries);
     // QUI-1092: no plan layer. Every module is open on every plan.
 

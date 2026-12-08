@@ -11,6 +11,16 @@
     (collapseAll)="collapseAll()"
   />
 
+  @if (stale()) {
+    <app-alert-banner variant="warning" icon="alert-triangle" heading="Puede que veas datos desactualizados">
+      No se pudo volver a leer la configuración después del último cambio.
+      <app-button bannerActions variant="outline" size="sm" (clicked)="reload()">
+        <app-icon name="rotate-ccw" [size]="14" slot="icon" />
+        Volver a cargar
+      </app-button>
+    </app-alert-banner>
+  }
+
   @if (loading()) {
     <div class="flex h-40 items-center justify-center text-text-secondary" aria-live="polite">
       <app-icon name="loader-2" [size]="22" [spin]="true" />
@@ -50,27 +60,29 @@
   @if (!loading() && !loadError()) {
     @for (group of groups(); track group.key) {
       <section class="rounded-xl border border-border" [attr.aria-label]="group.label">
-        <!-- Group header -->
-        <button
-          type="button"
-          class="flex w-full items-center gap-2 rounded-xl bg-[var(--color-surface-secondary)] px-3 py-2.5 text-left md:px-4"
-          [attr.aria-expanded]="isGroupOpen(group.key)"
-          [attr.aria-controls]="'flow-group-' + audience() + '-' + group.key"
-          (click)="toggleGroup(group.key)"
-        >
-          <app-icon
-            [name]="isGroupOpen(group.key) ? 'chevron-down' : 'chevron-right'"
-            [size]="14"
-            class="text-text-secondary"
-          />
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-            {{ group.label }}
-          </h3>
-          <span class="text-xs text-text-secondary">· {{ counter(group) }}</span>
-          @if (group.inactive) {
-            <app-badge variant="neutral" size="xs" badgeStyle="outline">Módulo no activo</app-badge>
-          }
-        </button>
+        <!-- Group header: the heading holds the button (a heading inside a button is not valid) -->
+        <h3 class="m-0">
+          <button
+            type="button"
+            class="flex w-full items-center gap-2 rounded-xl bg-[var(--color-surface-secondary)] px-3 py-2.5 text-left md:px-4"
+            [attr.aria-expanded]="isGroupOpen(group.key)"
+            [attr.aria-controls]="'flow-group-' + audience() + '-' + group.key"
+            (click)="toggleGroup(group.key)"
+          >
+            <app-icon
+              [name]="isGroupOpen(group.key) ? 'chevron-down' : 'chevron-right'"
+              [size]="14"
+              class="text-text-secondary"
+            />
+            <span class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+              {{ group.label }}
+            </span>
+            <span class="text-xs font-normal text-text-secondary">· {{ counter(group) }}</span>
+            @if (group.inactive) {
+              <app-badge variant="neutral" size="xs" badgeStyle="outline">Módulo no activo</app-badge>
+            }
+          </button>
+        </h3>
 
         @if (isGroupOpen(group.key)) {
           <div [id]="'flow-group-' + audience() + '-' + group.key">
@@ -100,7 +112,7 @@
                 <app-button
                   variant="outline"
                   size="sm"
-                  [disabled]="!bulkDraft(group.key).action || busyGroup() === group.key"
+                  [disabled]="!bulkDraft(group.key).action || !!busyGroup() || groupHasBusyFlow(group.key)"
                   [loading]="busyGroup() === group.key"
                   (clicked)="askBulk(group)"
                 >
@@ -221,7 +233,7 @@
                       }
                       <app-toggle
                         [checked]="flow.enabled"
-                        [disabled]="!active || !!flow.lock || isBusy(flow.key)"
+                        [disabled]="!active || !!flow.lock || isBusy(flow)"
                         [ariaLabel]="(flow.enabled ? 'Desactivar ' : 'Activar ') + flow.name"
                         (changed)="setEnabled(flow, $event)"
                       />
@@ -232,7 +244,8 @@
                     <div [id]="'flow-detail-' + flow.key">
                       <app-notification-flow-detail
                         [flow]="flow"
-                        [busy]="isBusy(flow.key)"
+                        [busy]="isBusy(flow)"
+                        [testing]="isTesting(flow)"
                         [whatsappConnected]="view()?.whatsapp_connected ?? false"
                         [sounds]="sounds()"
                         [defaultSoundId]="defaultSoundId()"
@@ -243,6 +256,7 @@
                         [roles]="roles()"
                         (patch)="save(flow, $event)"
                         (test)="sendTest(flow, $event)"
+                        (assignVariables)="assignWhatsappVariables(flow, $event)"
                       />
                     </div>
                   }

@@ -7,11 +7,14 @@ import { IconComponent, ModalComponent } from '../../../../../../../shared/compo
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
 import { EmailTemplatePreview } from '../../../../marketing/email-templates/email-templates.interface';
+import { NotificationFlowVariable } from './notification-flows.interface';
+import { withFlowSamples } from './notification-flow-state';
 
 /**
- * QUI-1196 · Preview of the store template chosen for a notice, rendered by
- * the template library with sample data (same preview as Marketing). The
- * parent mounts it only while open, so it loads once when created.
+ * QUI-1196 · Preview of the store template chosen for a notice: the samples
+ * of the notice variables first (r2 H16), then the template library fills the
+ * rest with its sample data (same preview as Marketing). The parent mounts it
+ * only while open, so it loads once when created.
  */
 @Component({
   selector: 'app-notification-flow-email-preview',
@@ -54,6 +57,8 @@ export class NotificationFlowEmailPreviewComponent implements OnInit {
 
   readonly isOpen = model(false);
   readonly templateId = input.required<number>();
+  /** Variables of the notice, with the sample each one shows. */
+  readonly variables = input<NotificationFlowVariable[]>([]);
 
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
@@ -71,7 +76,10 @@ export class NotificationFlowEmailPreviewComponent implements OnInit {
       .get(this.templateId())
       .pipe(
         switchMap((res) =>
-          this.templates.preview({ subject: res.data.subject, body_html: res.data.body_html }),
+          this.templates.preview({
+            subject: withFlowSamples(res.data.subject ?? '', this.variables(), false),
+            body_html: withFlowSamples(res.data.body_html ?? '', this.variables(), true),
+          }),
         ),
         map((res) => res.data),
         takeUntilDestroyed(this.destroyRef),

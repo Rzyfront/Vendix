@@ -10,7 +10,8 @@
   @if (f.needs_attention) {
     <app-alert-banner variant="warning" icon="alert-triangle" heading="Requiere atención">
       {{ attentionText() }} Este aviso dejó de enviarse por WhatsApp; el correo sigue saliendo.
-      Revisa la plantilla y vuelve a activar WhatsApp.
+      Vuelve solo cuando Meta apruebe de nuevo la plantilla o se reconecte el número; también puedes
+      elegir otra plantilla y volver a activar WhatsApp.
     </app-alert-banner>
   }
 
@@ -165,11 +166,17 @@
             <span class="text-sm text-text-secondary">Enviar por WhatsApp</span>
             <app-toggle
               [checked]="f.whatsapp_enabled"
-              [disabled]="busy() || !f.enabled || (!whatsappTemplateId() && !f.whatsapp_enabled)"
+              [disabled]="busy() || !f.enabled || (!f.whatsapp_enabled && !!whatsappBlocker())"
               ariaLabel="Enviar por WhatsApp"
               (changed)="setWhatsapp($event)"
             />
           </div>
+          @if (!f.whatsapp_enabled && whatsappBlocker(); as blocker) {
+            <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+              <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+              <span>{{ blocker }}</span>
+            </p>
+          }
           <app-selector
             label="Plantilla de WhatsApp"
             size="sm"
@@ -180,23 +187,42 @@
             (valueChange)="setWhatsappTemplate($event)"
           />
           @if (whatsappVariables().length) {
-            <div class="flex flex-col gap-1">
-              <span class="text-xs font-medium text-text-primary">Datos que llenan sus variables</span>
-              <ul class="flex flex-col gap-1">
-                @for (variable of whatsappVariables(); track variable.token) {
-                  <li class="flex items-center gap-2 text-xs text-text-secondary">
-                    <app-icon
-                      [name]="variable.available ? 'check' : 'alert-triangle'"
-                      [size]="12"
-                      [class]="variable.available ? 'text-success' : 'text-warning'"
-                    />
-                    {{ variable.label }}
-                    @if (!variable.available) {
-                      <span class="text-warning">(este aviso no tiene ese dato)</span>
-                    }
-                  </li>
-                }
-              </ul>
+            <div class="flex flex-col gap-2">
+              <span class="text-xs font-medium text-text-primary">Qué dato del aviso va en cada variable</span>
+              @for (variable of whatsappVariables(); track variable.key) {
+                <div class="flex items-end gap-2">
+                  <app-icon
+                    [name]="variable.assigned ? 'check' : 'alert-triangle'"
+                    [size]="14"
+                    class="mb-2.5 shrink-0"
+                    [class]="variable.assigned ? 'text-success' : 'text-warning'"
+                  />
+                  <app-selector
+                    class="min-w-0 flex-1"
+                    size="sm"
+                    [label]="'Variable ' + variable.position"
+                    [options]="variable.options"
+                    [value]="variable.token"
+                    [disabled]="busy()"
+                    (valueChange)="setVariable(variable.key, $event)"
+                  />
+                </div>
+              }
+              <p class="text-xs text-text-secondary">
+                La asignación se guarda en la plantilla: también la usan los demás avisos con esta plantilla.
+                Una variable con texto fijo no deja activar WhatsApp.
+              </p>
+              <div class="flex justify-end">
+                <app-button
+                  variant="primary"
+                  size="sm"
+                  [disabled]="busy() || !variablesDirty()"
+                  (clicked)="saveVariables()"
+                >
+                  <app-icon name="save" [size]="14" slot="icon" />
+                  Guardar variables
+                </app-button>
+              </div>
             </div>
           }
           @if (unusableWhatsappTemplates().length) {
@@ -220,7 +246,7 @@
             routerLink="/admin/customers/whatsapp-templates"
           >
             <app-icon name="external-link" [size]="12" />
-            Crear plantillas o asignar sus variables
+            Crear o editar plantillas de WhatsApp
           </a>
         }
       </section>
@@ -320,7 +346,7 @@
         <app-button
           variant="outline"
           size="sm"
-          [disabled]="busy() || !canTestEmail()"
+          [disabled]="busy() || testing() || !canTestEmail()"
           [title]="emailTestHint() ?? 'Enviar el correo de este aviso a tu correo'"
           (clicked)="test.emit('email')"
         >
@@ -332,7 +358,7 @@
         <app-button
           variant="outline"
           size="sm"
-          [disabled]="busy() || !whatsappTemplateId()"
+          [disabled]="busy() || testing() || !whatsappTemplateId()"
           [title]="whatsappTemplateId() ? 'Enviar el WhatsApp de este aviso a tu teléfono' : 'Elige una plantilla para probar WhatsApp'"
           (clicked)="test.emit('whatsapp')"
         >
@@ -354,5 +380,6 @@
   <app-notification-flow-email-preview
     [(isOpen)]="previewOpen"
     [templateId]="emailTemplateValue()"
+    [variables]="flow().variables"
   />
 }

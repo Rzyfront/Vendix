@@ -3,6 +3,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Observable, catchError, finalize, map, of } from 'rxjs';
 
 import {
+  AlertBannerComponent,
   BadgeComponent,
   ButtonComponent,
   ConfirmationModalComponent,
@@ -18,6 +19,7 @@ import { HighlightPart, highlightParts } from '../../../../../../../shared/utils
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
 import { NotificationSoundsCatalogService } from '../../../../../../../core/services/notification-sounds-catalog.service';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
 import { WhatsappTemplatesService } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
 import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
@@ -35,6 +37,7 @@ import {
   isFlowModuleActive,
 } from './notification-flow-finder';
 import { NotificationFlowFinderBarComponent } from './notification-flow-finder-bar.component';
+import { optimisticFlow } from './notification-flow-state';
 import {
   FlowRoleOption,
   FlowTemplateOption,
@@ -50,6 +53,7 @@ import {
   NotificationFlowsView,
   NotificationFlowTestChannel,
   NotificationFlowTestResult,
+  NotificationFlowWhatsappVariablesPatch,
 } from './notification-flows.interface';
 
 type BulkActionKey =
@@ -105,6 +109,7 @@ const TEST_STATUS_TEXT: Record<NotificationFlowTestResult['status'], string> = {
   selector: 'app-notification-flows',
   standalone: true,
   imports: [
+    AlertBannerComponent,
     BadgeComponent,
     ButtonComponent,
     ConfirmationModalComponent,
@@ -122,6 +127,7 @@ export class NotificationFlowsComponent implements OnInit {
   private readonly api = inject(NotificationFlowsService);
   private readonly settingsStore = inject(GeneralSettingsStore);
   private readonly menuFilter = inject(MenuFilterService);
+  private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly toast = inject(ToastService);
   private readonly emailTemplatesApi = inject(EmailTemplatesService);
   private readonly whatsappTemplatesApi = inject(WhatsappTemplatesService);
@@ -136,6 +142,14 @@ export class NotificationFlowsComponent implements OnInit {
   readonly criteria = signal<FlowCriteria>({});
   readonly showInactiveModules = signal(false);
   private readonly openGroups = signal<ReadonlySet<string>>(new Set());
+  /** Groups folded while searching, for the search they were folded in (r2 H16). */
+  private readonly foldedInSearch = signal<{ criteria: FlowCriteria; keys: ReadonlySet<string> }>({
+    criteria: {},
+    keys: new Set(),
+  });
+  private readonly testingFlows = signal<ReadonlySet<string>>(new Set());
+  /** The screen could not be read again after a change: what it shows may be old (r2 H8). */
+  readonly stale = signal(false);
   private readonly openFlows = signal<ReadonlySet<string>>(new Set());
   private readonly busyFlows = signal<ReadonlySet<string>>(new Set());
   readonly busyGroup = signal<string | null>(null);
@@ -154,16 +168,19 @@ export class NotificationFlowsComponent implements OnInit {
   private readonly notificationSettings = computed(
     () => this.settingsStore.settings().notifications,
   );
-  readonly defaultSoundId = computed(() => this.notificationSettings()?.sound_id ?? null);
+  /**
+   * Sound «Sonido por defecto» plays: the SAVED store sound, not a choice of
+   * Preferencias generales still unsaved (r2 H16).
+   */
+  readonly defaultSoundId = computed(
+    () => this.storeSettings.notifications()?.sound_id ?? this.view()?.default_sound_id ?? null,
+  );
   readonly soundVolume = computed(() => this.notificationSettings()?.sound_volume ?? 70);
   readonly soundsMuted = computed(() => !!this.notificationSettings()?.sound_muted);
 
   // ── Visible flows ──
-  /** Module of the store active like in the menu (store and industry; not the person's panel). */
-  private readonly isKeyActive = (key: string): boolean => {
-    const verdict = this.menuFilter.canSeeKey(key);
-    return verdict.allowed || verdict.layer === 'user';
-  };
+  /** Module the store has active (store panel and industry; never the person's own panel, r2 H9). */
+  private readonly isKeyActive = (key: string): boolean => this.menuFilter.isKeyActiveForStore(key);
 
   readonly isFlowActiveInStore = (flow: NotificationFlow): boolean =>
     isFlowModuleActive(flow, this.isKeyActive);
@@ -251,21 +268,35 @@ export class NotificationFlowsComponent implements OnInit {
   }
 
   // ── Groups and rows ──
+  /** While searching every group opens with its results, unless folded in this same search. */
   isGroupOpen(key: string): boolean {
-    return this.hasCriteria() || this.openGroups().has(key);
+    if (!this.hasCriteria()) return this.openGroups().has(key);
+    const folded = this.foldedInSearch();
+    return !(folded.criteria === this.criteria() && folded.keys.has(key));
   }
 
   toggleGroup(key: string): void {
-    this.openGroups.update((set) => toggled(set, key));
+    if (!this.hasCriteria()) {
+      this.openGroups.update((set) => toggled(set, key));
+      return;
+    }
+    const criteria = this.criteria();
+    const folded = this.foldedInSearch();
+    const keys = folded.criteria === criteria ? folded.keys : new Set<string>();
+    this.foldedInSearch.set({ criteria, keys: toggled(keys, key) });
   }
 
   expandAll(): void {
     this.openGroups.set(new Set(this.groups().map((g) => g.key)));
+    this.foldedInSearch.set({ criteria: {}, keys: new Set() });
   }
 
   collapseAll(): void {
     this.openGroups.set(new Set());
     this.openFlows.set(new Set());
+    if (this.hasCriteria()) {
+      this.foldedInSearch.set({ criteria: this.criteria(), keys: new Set(this.groups().map((g) => g.key)) });
+    }
   }
 
   isFlowOpen(key: string): boolean {
@@ -277,8 +308,18 @@ export class NotificationFlowsComponent implements OnInit {
     this.openFlows.update((set) => toggled(set, flow.key));
   }
 
-  isBusy(key: string): boolean {
-    return this.busyFlows().has(key);
+  /** Saving this flow, or a group action on its group is running (r2 H8). */
+  isBusy(flow: NotificationFlow): boolean {
+    return this.busyFlows().has(flow.key) || this.busyGroup() === flow.module;
+  }
+
+  isTesting(flow: NotificationFlow): boolean {
+    return this.testingFlows().has(flow.key);
+  }
+
+  /** A flow of the group is still saving: the group action waits for it. */
+  groupHasBusyFlow(module: string): boolean {
+    return (this.view()?.flows ?? []).some((f) => f.module === module && this.busyFlows().has(f.key));
   }
 
   highlight(text: string): HighlightPart[] {
@@ -312,12 +353,29 @@ export class NotificationFlowsComponent implements OnInit {
   }
 
   save(flow: NotificationFlow, patch: NotificationFlowPatch): void {
-    if (this.isBusy(flow.key)) return;
+    this.persist(flow, optimisticFlow(flow, patch), this.api.update(flow.key, patch), 'Aviso actualizado');
+  }
+
+  /** «Qué dato del aviso va en cada variable» of its WhatsApp template (r2 H6). */
+  assignWhatsappVariables(flow: NotificationFlow, patch: NotificationFlowWhatsappVariablesPatch): void {
+    this.persist(flow, flow, this.api.assignWhatsappVariables(flow.key, patch), 'Variables de WhatsApp guardadas');
+  }
+
+  /**
+   * Shows `shown` at once and saves. The server answer replaces it; on error
+   * the flow is read again from the server instead of restoring the copy
+   * taken before, which a group action may have made old (r2 H8).
+   */
+  private persist(
+    flow: NotificationFlow,
+    shown: NotificationFlow,
+    request: Observable<NotificationFlow>,
+    success: string,
+  ): void {
+    if (this.isBusy(flow)) return;
     this.busyFlows.update((set) => toggled(set, flow.key));
-    // Shown at once; the server answer (or the previous state on error) replaces it.
-    this.replaceFlow(optimistic(flow, patch));
-    this.api
-      .update(flow.key, patch)
+    this.replaceFlow(shown);
+    request
       .pipe(
         finalize(() => this.busyFlows.update((set) => toggled(set, flow.key))),
         takeUntilDestroyed(this.destroyRef),
@@ -326,19 +384,41 @@ export class NotificationFlowsComponent implements OnInit {
         next: (saved) => {
           this.replaceFlow(saved);
           this.syncBoundSettings(saved);
-          this.toast.success('Aviso actualizado');
+          this.toast.success(success);
         },
         error: (error) => {
-          this.replaceFlow(flow);
           this.toast.error(parseApiError(error).userMessage);
+          this.refreshFlow(flow);
+        },
+      });
+  }
+
+  /** The flow as the server has it; if it cannot be read, the screen says so. */
+  private refreshFlow(previous: NotificationFlow): void {
+    this.api
+      .list(this.audience())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (view) => {
+          const fresh = view.flows.find((f) => f.key === previous.key);
+          this.replaceFlow(fresh ?? previous);
+        },
+        error: () => {
+          this.replaceFlow(previous);
+          this.stale.set(true);
         },
       });
   }
 
   sendTest(flow: NotificationFlow, channel: NotificationFlowTestChannel): void {
+    if (this.isTesting(flow)) return;
+    this.testingFlows.update((set) => toggled(set, flow.key));
     this.api
       .test(flow.key, channel)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        finalize(() => this.testingFlows.update((set) => toggled(set, flow.key))),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result) => {
           const text = TEST_STATUS_TEXT[result.status];
@@ -386,6 +466,7 @@ export class NotificationFlowsComponent implements OnInit {
   }
 
   askBulk(group: FlowGroup): void {
+    if (this.busyGroup() || this.groupHasBusyFlow(group.key)) return;
     const draft = this.bulkDraft(group.key);
     const action = this.bulkActions().find((a) => a.key === draft.action);
     if (!action) return;
@@ -408,10 +489,7 @@ export class NotificationFlowsComponent implements OnInit {
     this.busyGroup.set(pending.module);
     this.api
       .bulk(this.audience(), pending.module, pending.patch)
-      .pipe(
-        finalize(() => this.busyGroup.set(null)),
-        takeUntilDestroyed(this.destroyRef),
-      )
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
           this.toast.success(
@@ -420,23 +498,38 @@ export class NotificationFlowsComponent implements OnInit {
               : `${result.updated.length} avisos actualizados`,
           );
           this.setBulkDraft(pending.module, { action: '' });
-          this.reloadAfterBulk(new Set(result.updated));
+          this.reloadAfterBulk(pending.module, new Set(result.updated));
         },
-        error: (error) => this.toast.error(parseApiError(error).userMessage),
+        error: (error) => {
+          this.busyGroup.set(null);
+          this.toast.error(parseApiError(error).userMessage);
+        },
       });
   }
 
-  private reloadAfterBulk(updated: ReadonlySet<string>): void {
+  /** The group rows stay disabled until the screen shows what the server saved (r2 H8). */
+  private reloadAfterBulk(module: string, updated: ReadonlySet<string>): void {
+    this.busyGroup.set(module);
     this.api
       .list(this.audience())
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        finalize(() => this.busyGroup.set(null)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (view) => {
           this.view.set(view);
+          this.stale.set(false);
           view.flows.filter((f) => updated.has(f.key)).forEach((f) => this.syncBoundSettings(f));
         },
-        error: (error) => this.toast.error(parseApiError(error).userMessage),
+        error: () => this.stale.set(true),
       });
+  }
+
+  /** «Volver a cargar» after a failed reload. */
+  reload(): void {
+    this.stale.set(false);
+    this.load();
   }
 }
 
@@ -463,25 +556,4 @@ function bulkPatch(action: BulkActionKey, sound: string): NotificationFlowBulkPa
     case 'sound':
       return { sound };
   }
-}
-
-/** The flow as it will look once `patch` is saved (switches and selectors). */
-function optimistic(flow: NotificationFlow, patch: NotificationFlowPatch): NotificationFlow {
-  const next: NotificationFlow = { ...flow };
-  if (patch.enabled !== undefined) next.enabled = patch.enabled;
-  if (patch.in_app !== undefined) next.in_app = patch.in_app;
-  if (patch.sound !== undefined) next.sound = patch.sound;
-  if (patch.email_enabled !== undefined) next.email_enabled = patch.email_enabled;
-  if (patch.whatsapp_enabled !== undefined) next.whatsapp_enabled = patch.whatsapp_enabled;
-  if (patch.email_template_id !== undefined) {
-    next.email_template =
-      patch.email_template_id === null ? null : { template_id: patch.email_template_id, enabled: true };
-  }
-  if (patch.whatsapp_template_id !== undefined) {
-    next.whatsapp_template =
-      patch.whatsapp_template_id === null
-        ? null
-        : { template_id: patch.whatsapp_template_id, enabled: next.whatsapp_enabled };
-  }
-  return next;
 }
