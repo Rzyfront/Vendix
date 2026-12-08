@@ -24,6 +24,8 @@ import { PaymentCenterRevertController } from './controllers/payment-center-reve
 import { PaymentValidationRevertService } from './services/payment-validation-revert.service';
 import { PaymentCenterLookupController } from './controllers/payment-center-lookup.controller';
 import { PaymentCenterLookupService } from './services/payment-center-lookup.service';
+import { PaymentAssistantTestController } from './controllers/payment-assistant-test.controller';
+import { PaymentAssistantTestService } from './services/payment-assistant-test.service';
 
 /**
  * QUI-1197 — módulo Pagos + asistente de validación de pagos.
@@ -42,6 +44,7 @@ import { PaymentCenterLookupService } from './services/payment-center-lookup.ser
     PaymentCenterActionsController,
     PaymentCenterRevertController,
     PaymentCenterLookupController,
+    PaymentAssistantTestController,
   ],
   providers: [
     EncryptionService,
@@ -52,6 +55,7 @@ import { PaymentCenterLookupService } from './services/payment-center-lookup.ser
     PaymentValidationActionsService,
     PaymentValidationRevertService,
     PaymentCenterLookupService,
+    PaymentAssistantTestService,
     PaymentCenterQueryService,
     PaymentNoticesQueryService,
     PaymentNoticeRawService,
