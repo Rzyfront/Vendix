@@ -438,6 +438,9 @@ export class StoresService {
         // pattern as SettingsService.updateSettings). Building the JSON from the
         // DTO alone wiped fiscal_data, invoicing, pos, general.timezone, etc.
         if (settings || storeData.industries?.length) {
+          // Lock the row like `updateStoreSettings` and the notice flows do
+          // (QUI-1196): a flow saved meanwhile is not lost under READ COMMITTED.
+          await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${id} FOR UPDATE`;
           const current = await tx.store_settings.findUnique({
             where: { store_id: id },
             select: { settings: true },
