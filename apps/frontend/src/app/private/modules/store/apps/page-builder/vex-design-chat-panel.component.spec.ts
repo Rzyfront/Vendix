@@ -1077,6 +1077,31 @@ describe('VexDesignChatPanelComponent · saldo de IA y vista previa (QUI-1199 P1
     expect((byTestId('vex-design-input') as HTMLTextAreaElement).disabled).toBeFalse();
   });
 
+  it('H17 · una pausa al abrir se levanta con Reintentar cuando el saldo volvio, y una lectura sin pausa tambien', async () => {
+    await setup(pool({ level: 'paused', paused_message: 'La IA de tu tienda está en pausa.' }));
+    expect(byTestId('vex-design-no-balance-retry')).toBeTruthy();
+
+    // Todavia en pausa: Reintentar vuelve a leer y el estado sigue.
+    fixture.componentInstance.retryWithoutBalance();
+    await settle();
+    expect(byTestId('vex-design-no-balance')).toBeTruthy();
+
+    // El saldo volvio: la siguiente lectura levanta el estado sin recargar ni pulsar nada.
+    usage.and.resolveTo({ ai_pool: pool() });
+    await fixture.componentInstance.refreshAiPool();
+    await settle();
+    expect(byTestId('vex-design-no-balance')).toBeNull();
+    expect((byTestId('vex-design-input') as HTMLTextAreaElement).disabled).toBeFalse();
+  });
+
+  it('H17 · Reintentar sin pedido previo lee el cupo y levanta la pausa si ya paso', async () => {
+    await setup(pool({ level: 'paused', paused_message: 'La IA de tu tienda está en pausa.' }));
+    usage.and.resolveTo({ ai_pool: pool() });
+    (byTestId('vex-design-no-balance-retry')!.querySelector('button') ?? byTestId('vex-design-no-balance-retry')!).click();
+    await settle();
+    expect(byTestId('vex-design-no-balance')).toBeNull();
+  });
+
   it('con la recarga pagando, no hay estado sin saldo y la cabecera lo dice', async () => {
     await setup(pool({ level: 'paused', source: 'topup', topup_tokens: 5000 }));
     expect(byTestId('vex-design-no-balance')).toBeNull();

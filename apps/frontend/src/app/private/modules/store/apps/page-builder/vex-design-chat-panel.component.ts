@@ -467,7 +467,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
         <app-vex-design-no-balance
           [message]="message"
           [canTopup]="canTopup()"
-          [canRetry]="!!lastPrompt()"
+          [canRetry]="true"
           (upgrade)="upgradePlan()"
           (topup)="topupOpen.set(true)"
           (retry)="retryWithoutBalance()"
@@ -714,6 +714,8 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   readonly aiPool = signal<AiPoolStatusView | null>(null);
   /** Message of the «sin saldo» state; `null` while Vex can answer. */
   readonly noBalance = signal<string | null>(null);
+  /** The «sin saldo» state came from reading the pool (not from a 429): a later reading can lift it. */
+  private noBalanceFromPool = false;
   readonly topupOpen = signal(false);
   private poolRequest = 0;
 
@@ -1445,6 +1447,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     this.activeStepLabel.set(null);
     this.errorMessage.set(null);
     this.noBalance.set(message);
+    this.noBalanceFromPool = false;
     this.updateMessage(messageId, (msg) => ({
       ...msg,
       streaming: false,
@@ -1468,17 +1471,26 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     if (request !== this.poolRequest) return;
     const pool = report.ai_pool ?? null;
     this.aiPool.set(pool);
-    // Only a pause sets the state here: a 429 from the backend wins over a
-    // reading that may lag, and «Recargar» or «Reintentar» lift it.
+    // A pause read from the pool sets the state; a later reading with the level back lifts it (H17).
+    // A 429 from the backend wins over a reading that may lag: only «Recargar» or «Reintentar» lift that one.
     if (pool?.level === 'paused' && pool.source !== 'topup') {
       this.noBalance.set(pool.paused_message || 'Tu tienda alcanzó el tope de IA de su plan.');
+      this.noBalanceFromPool = true;
+    } else if (this.noBalanceFromPool) {
+      this.noBalanceFromPool = false;
+      this.noBalance.set(null);
     }
   }
 
-  /** «Reintentar» after a pause: sends the last request again (the state returns if it is still exhausted). */
+  /**
+   * «Reintentar» after a pause: sends the last request again (the state returns if it is still
+   * exhausted). With nothing to resend (the pause was there on opening) it reads the pool again.
+   */
   retryWithoutBalance(): void {
     this.noBalance.set(null);
-    this.retryLast();
+    this.noBalanceFromPool = false;
+    if (this.lastPrompt()) this.retryLast();
+    else void this.refreshAiPool();
   }
 
   /** «Mejorar plan»: the plan catalog, like every other AI paywall. */
