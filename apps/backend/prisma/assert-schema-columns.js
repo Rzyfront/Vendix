@@ -690,6 +690,34 @@ function findInvalidIndexes(rows, required = REQUIRED_VALID_INDEXES) {
   };
 }
 
+/**
+ * Columnas ampliadas por una migración (QUI-1198 r7 N4): existir no basta.
+ * `crm_messages.subject` pasa de VARCHAR(200) a VARCHAR(998) en 20270304090400;
+ * si esa migración no corrió, el asunto de un correo largo se recorta al
+ * registrarlo como si la columna ya midiera 998.
+ */
+const REQUIRED_MIN_COLUMN_LENGTHS = {
+  'crm_messages.subject': 998,
+};
+
+/**
+ * Describe cada columna de REQUIRED_MIN_COLUMN_LENGTHS más corta de lo que
+ * espera el código. Una columna ausente la reporta REQUIRED_COLUMNS, no esta.
+ * `rows` son filas `{ table_name, column_name, character_maximum_length }`.
+ */
+function findShortColumns(rows, required = REQUIRED_MIN_COLUMN_LENGTHS) {
+  const lengths = new Map(
+    rows.map((r) => [`${r.table_name}.${r.column_name}`, r.character_maximum_length]),
+  );
+  return Object.entries(required).flatMap(([column, min]) => {
+    if (!lengths.has(column)) return [];
+    const length = lengths.get(column);
+    // NULL = sin límite (TEXT o VARCHAR sin largo): cabe cualquier valor.
+    if (length == null || Number(length) >= min) return [];
+    return [`columna ${column} mide ${length}, el código espera al menos ${min}`];
+  });
+}
+
 async function main() {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
@@ -705,7 +733,7 @@ async function main() {
     // One pg Client must not run concurrent query() calls (pg@9 removes that
     // deprecated behavior); this gate runs only once per deploy.
     const columns = await client.query(
-        `SELECT table_name, column_name
+        `SELECT table_name, column_name, character_maximum_length
            FROM information_schema.columns
           WHERE table_schema = current_schema()`,
       );
@@ -772,6 +800,7 @@ async function main() {
       ...REQUIRED_FOREIGN_KEYS.filter((f) => !haveForeignKeys.has(f)).map(
         (f) => `clave foránea ${f}`,
       ),
+      ...findShortColumns(columns.rows),
       ...findBrokenPartialIndexes(indexes.rows),
       ...invalidIndexes.failing,
     ];
@@ -815,6 +844,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  findShortColumns,
+  REQUIRED_MIN_COLUMN_LENGTHS,
   findBrokenPartialIndexes,
   findInvalidIndexes,
   REQUIRED_VALID_INDEXES,
