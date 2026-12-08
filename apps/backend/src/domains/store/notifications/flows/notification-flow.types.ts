@@ -73,8 +73,12 @@ export interface NotificationFlowChannels {
  * - `targeted`: today goes to specific people (owner of a task, assigned
  *   waiter, the customer); recipients are informative.
  * - `email_only`: no bell notice, only an email.
+ * - `live`: a live signal of the store stream with no bell row (QR table
+ *   items, guest count, service progress). It shows and rings on the panels
+ *   open at that moment; there is no email and no recipient choice because
+ *   nothing is stored to send later.
  */
-export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only';
+export type NotificationFlowDelivery = 'broadcast' | 'targeted' | 'email_only' | 'live';
 
 /**
  * Who sends the email of the flow:
@@ -161,6 +165,12 @@ export interface NotificationFlowDefinition {
   keywords: readonly string[];
   /** Emissions governed by the flow. Empty for flows without a bell notice. */
   match: readonly NotificationFlowMatch[];
+  /**
+   * Types of the live store-stream signals a `live` flow governs (`item_added`
+   * of a QR table). The staff bell stream asks the flow before showing one;
+   * the tables plan and the service screens keep receiving it as state.
+   */
+  stream_types?: readonly string[];
   channels: NotificationFlowChannels;
   delivery: NotificationFlowDelivery;
   email_sender: NotificationFlowEmailSender;
@@ -169,7 +179,7 @@ export interface NotificationFlowDefinition {
   /**
    * The bell notice travels through the staff stream, so the flow sound can
    * play (S1.4). False for emitters that write the bell row themselves
-   * (PQR, accounting failures): the screen offers no sound there (r3 H8).
+   * (PQR, accounting failures): the screen offers no sound there.
    */
   bell_sound: boolean;
   params: readonly NotificationFlowParam[];
@@ -186,13 +196,13 @@ export interface NotificationFlowDefinition {
    * Where its templates are chosen: `flow` (this screen, `template_binding`
    * or `notification_flow:<key>`) or `product` (each product sheet assigns
    * its own under `product:<id>`; the flow only switches the message and its
-   * channels on or off, r5 H1).
+   * channels on or off).
    */
   template_source: 'flow' | 'product';
   /**
    * Why the email of the flow is not configurable here, shown in its email
-   * section: an email Vendix sends to the organization (r4 H3) or a
-   * mandatory email without a store template (r4 H8). `null` otherwise.
+   * section: an email Vendix sends to the organization or a
+   * mandatory email without a store template. `null` otherwise.
    */
   email_note: string | null;
   /**

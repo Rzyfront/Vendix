@@ -10176,6 +10176,16 @@ export class OrderFlowService {
       remaining_balance: newRemainingBalance,
       is_fully_paid: newRemainingBalance <= 0.01,
     });
+    if (newRemainingBalance <= 0.01) {
+      // The credit is paid in full: staff notice and customer message.
+      this.eventEmitter.emit('credit.completed', {
+        store_id: order.store_id,
+        credit_id: orderId,
+        credit_number: order.order_number,
+        customer_id: order.customer_id,
+        order_id: orderId,
+      });
+    }
 
     // Emit for accounting auto-entry (installment payment)
     this.eventEmitter.emit('installment_payment.received', {

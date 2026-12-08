@@ -70,11 +70,19 @@ const CRITICAL_ACCOUNT_LOCK: NotificationFlowLock = {
 };
 
 /**
- * Subscription mail Vendix sends to the organization address (D83, r4 H3):
- * settings are per store, so the store gets no email channel on these flows.
+ * Subscription mail Vendix sends to the organization address (D83). That
+ * mail is not configured per store; the flow still offers the email of the
+ * store team, off by default (ticket §2.7: «Sí se puede elegir sonido y correo»).
  */
 export const VENDIX_ACCOUNT_EMAIL_NOTE =
-  'Este correo lo envía Vendix a la cuenta de la organización; no se configura por tienda.';
+  'Además, Vendix envía este aviso al correo de la cuenta de la organización.';
+
+/**
+ * Live store-stream signals (`delivery: 'live'`): nothing is stored, so
+ * there is no email to send later.
+ */
+export const LIVE_NOTICE_EMAIL_NOTE =
+  'Es una señal en vivo: aparece y suena en los paneles abiertos en ese momento. No se guarda ni se envía por correo.';
 
 const ATTENTION_LOCK: NotificationFlowLock = {
   kind: 'critical',
@@ -121,12 +129,19 @@ interface AdminFlowOptions {
   module_keys?: readonly string[];
   user_preference?: NotificationFlowUserPreference;
   /**
-   * Vendix mails the organization itself (r4 H3): the hub email is not
-   * offered, so the screen never shows a switch that does not govern it.
+   * Vendix also mails the organization itself (D83): the screen says so next
+   * to the email of the store team, which stays off by default.
    */
   vendix_email?: boolean;
   /** See `NotificationFlowDefinition.email_note`. */
   email_note?: string;
+  /** See `NotificationFlowDefinition.stream_types` (only `delivery: 'live'`). */
+  stream_types?: readonly string[];
+  /**
+   * The emitter is new with this module: no store received this notice
+   * before, so it starts off and the store turns it on (S1.15, D111).
+   */
+  new_notice?: boolean;
 }
 
 function admin(
@@ -138,6 +153,8 @@ function admin(
 ): NotificationFlowDefinition {
   const delivery = options.delivery ?? 'broadcast';
   const in_app = delivery !== 'email_only';
+  const live = delivery === 'live';
+  const email = !live;
   return {
     key,
     audience: 'admin',
@@ -145,24 +162,29 @@ function admin(
     name,
     description,
     keywords: options.keywords ?? [],
-    match: options.match ?? [{ type: key as notification_type_enum }],
-    channels: { in_app, email: !options.vendix_email, whatsapp: false },
+    match: live ? [] : (options.match ?? [{ type: key as notification_type_enum }]),
+    ...(live ? { stream_types: options.stream_types ?? [] } : {}),
+    channels: { in_app, email, whatsapp: false },
     delivery,
     email_sender: options.email_sender ?? 'hub',
     default_recipients:
-      options.default_recipients ?? (delivery === 'broadcast' ? 'all_staff' : 'flow_owner'),
+      options.default_recipients ?? (delivery === 'broadcast' || live ? 'all_staff' : 'flow_owner'),
     lock: options.lock ?? null,
     bell_sound: in_app && (options.bell_sound ?? true),
     params: options.params ?? [],
     enabled_binding: options.enabled_binding,
-    templates: !options.vendix_email && (options.email_sender ?? 'hub') === 'hub',
+    templates: email && (options.email_sender ?? 'hub') === 'hub',
     template_source: 'flow',
-    email_note: options.vendix_email ? VENDIX_ACCOUNT_EMAIL_NOTE : (options.email_note ?? null),
+    email_note: options.vendix_email
+      ? VENDIX_ACCOUNT_EMAIL_NOTE
+      : live
+        ? LIVE_NOTICE_EMAIL_NOTE
+        : (options.email_note ?? null),
     required_variables: [],
     module_keys: options.module_keys,
     variable_groups: ['notification', 'store'],
     defaults: {
-      enabled: true,
+      enabled: !options.new_notice,
       in_app,
       email: options.email_default ?? false,
       whatsapp: false,
@@ -195,6 +217,8 @@ interface CustomerFlowOptions {
   email_note?: string;
   /** See `NotificationFlowDefinition.template_source`. */
   template_source?: 'product';
+  /** See `AdminFlowOptions.new_notice`: a customer message Vendix never sent starts off (§7.2). */
+  new_notice?: boolean;
 }
 
 function customer(
@@ -239,7 +263,7 @@ function customer(
     module_keys: options.module_keys,
     variable_groups: options.variable_groups,
     defaults: {
-      enabled: true,
+      enabled: !options.new_notice,
       in_app: channels.in_app,
       email: channels.email,
       whatsapp: false,
@@ -350,6 +374,11 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  admin('payment_failed', 'payments', 'Pago rechazado', 'Cuando la pasarela rechaza o no completa el pago en línea de un pedido.', {
+    keywords: ['pago', 'rechazado', 'fallido', 'declinado', 'tarjeta', 'wompi', 'pasarela'],
+    new_notice: true,
+  }),
+
   // ── Restaurante ───────────────────────────────────────────────────────────
   admin('kitchen_ticket_ready', 'restaurant', 'Pedido listo en cocina', 'Cuando cocina marca un pedido como listo para llevar a la mesa.', {
     keywords: ['cocina', 'comanda', 'listo', 'mesa', 'kds'],
@@ -385,6 +414,22 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   admin('table_payment_confirmed', 'restaurant', 'Pago de mesa confirmado', 'Cuando se confirma el pago de una mesa, en línea o registrado por el personal.', {
     keywords: ['mesa', 'pago', 'confirmado', 'wompi'],
   }),
+  // Live signals of the QR table: they rang on the waiter panel before the
+  // module, so they start on. Off, the tables plan still updates.
+  admin(
+    'table_item_added',
+    'restaurant',
+    'Comensal agrega productos a la cuenta',
+    'Cuando un comensal agrega productos a la cuenta de su mesa desde el QR.',
+    { keywords: ['mesa', 'qr', 'comensal', 'cuenta', 'productos', 'ítems', 'pedido'], delivery: 'live', stream_types: ['item_added'] },
+  ),
+  admin(
+    'table_guest_count',
+    'restaurant',
+    'Comensales de la mesa actualizados',
+    'Cuando un comensal cambia desde el QR el número de personas de su mesa.',
+    { keywords: ['mesa', 'qr', 'comensales', 'personas', 'invitados'], delivery: 'live', stream_types: ['guest_count_changed'] },
+  ),
 
   // ── Cola de clientes ──────────────────────────────────────────────────────
   admin('customer_queue_new', 'customer_queue', 'Nuevo cliente en cola', 'Cuando un cliente se registra en la cola de la tienda.', {
@@ -428,6 +473,28 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  admin(
+    'out_of_stock',
+    'inventory',
+    'Producto agotado',
+    'Cuando el disponible de un producto llega a cero en una bodega. Llega además del aviso de stock bajo.',
+    { keywords: ['agotado', 'sin stock', 'existencias', 'inventario', 'cero'], new_notice: true },
+  ),
+  admin(
+    'batch_expiring',
+    'inventory',
+    'Lote por vencer',
+    'Una vez al día, cuando un lote con fecha de vencimiento entra en los próximos 30 días y todavía tiene unidades.',
+    { keywords: ['lote', 'vencimiento', 'caducidad', 'vence', 'fecha', 'perecedero'], new_notice: true },
+  ),
+  admin(
+    'stock_transfer_received',
+    'inventory',
+    'Traslado recibido',
+    'Cuando se completa la recepción de un traslado de mercancía entre bodegas o tiendas. Le llega a la tienda que recibe.',
+    { keywords: ['traslado', 'transferencia', 'bodega', 'recibido', 'mercancía'], new_notice: true },
+  ),
+
   // ── Compras y proveedores ─────────────────────────────────────────────────
   admin(
     'ap_installment_due_soon',
@@ -462,6 +529,21 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  admin(
+    'purchase_order_created',
+    'purchasing',
+    'Orden de compra creada',
+    'Cuando se crea una orden de compra. Si queda pendiente de aprobación, el aviso lo dice.',
+    { keywords: ['orden de compra', 'oc', 'proveedor', 'aprobación', 'pendiente', 'compra'], new_notice: true },
+  ),
+  admin(
+    'purchase_order_received',
+    'purchasing',
+    'Mercancía de orden de compra recibida',
+    'Cuando se registra la recepción, total o parcial, de la mercancía de una orden de compra.',
+    { keywords: ['orden de compra', 'oc', 'recepción', 'recibida', 'proveedor', 'mercancía'], new_notice: true },
+  ),
+
   // ── Créditos y cartera ────────────────────────────────────────────────────
   admin(
     'credit_installment_reminder',
@@ -476,6 +558,21 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   admin('installment_paid', 'receivables', 'Pago de cuota recibido', 'Cuando un cliente paga una cuota de una venta a crédito.', {
     keywords: ['crédito', 'cuota', 'cartera', 'pago', 'abono'],
   }),
+
+  admin(
+    'installment_overdue',
+    'receivables',
+    'Cuota de crédito vencida',
+    'Una vez al día, cuando una cuota de una venta a crédito pasa su fecha sin pagarse.',
+    { keywords: ['crédito', 'cuota', 'vencida', 'cartera', 'mora', 'cobro'], new_notice: true },
+  ),
+  admin(
+    'credit_completed',
+    'receivables',
+    'Crédito pagado por completo',
+    'Cuando un cliente termina de pagar una venta a crédito.',
+    { keywords: ['crédito', 'pagado', 'saldo', 'cartera', 'completado'], new_notice: true },
+  ),
 
   // ── Separados ─────────────────────────────────────────────────────────────
   admin('layaway_created', 'layaway', 'Nuevo separado', 'Cuando se crea un plan separado.', {
@@ -588,6 +685,18 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando no se pudo entregar al cliente el correo con el acceso a su sesión de servicio.',
     { keywords: ['sesión', 'servicio', 'correo', 'fallido'], module_keys: ['orders_service_stations', 'orders_reservations'] },
   ),
+  admin(
+    'service_session_progress',
+    'bookings',
+    'Avance de una sesión de servicio',
+    'Cuando una sesión de servicio abre, se pausa, se reanuda o cambia de estado, cambia de profesional, se extiende, suma o quita productos o recibe un anticipo.',
+    {
+      keywords: ['sesión', 'servicio', 'atención', 'avance', 'progreso', 'estación'],
+      delivery: 'live',
+      stream_types: ['service_session.progress'],
+      module_keys: ['orders_service_stations', 'orders_reservations'],
+    },
+  ),
 
   // ── Membresías ────────────────────────────────────────────────────────────
   admin(
@@ -616,13 +725,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     keywords: ['reseña', 'calificación', 'opinión', 'estrellas'],
     user_preference: { group: 'customers', kind: 'broadcast' },
   }),
+  admin('review_moderated', 'customers_crm', 'Reseña moderada', 'Cuando alguien del equipo aprueba o rechaza una reseña.', {
+    keywords: ['reseña', 'calificación', 'moderada', 'aprobada', 'rechazada'],
+    new_notice: true,
+  }),
   admin('pqr_new', 'customers_crm', 'Nueva PQR', 'Cuando un cliente radica una petición, queja o reclamo. Llega a los administradores de la tienda y al correo de la tienda.', {
     keywords: ['pqr', 'queja', 'reclamo', 'petición', 'soporte'],
     delivery: 'targeted',
-    // The PQR module mails the store address itself, as today (r2 H4).
+    // The PQR module mails the store address itself, as today.
     email_default: true,
     email_sender: 'emitter',
-    // It writes the bell rows itself, without the stream: no sound (r3 H8).
+    // It writes the bell rows itself, without the stream: no sound.
     bell_sound: false,
   }),
   admin('pqr_update', 'customers_crm', 'PQR actualizada', 'Cuando se responde una PQR. Llega a las personas que la siguen.', {
@@ -742,7 +855,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     {
       keywords: ['flujo', 'automatización', 'aprobación', 'paso', 'exportación'],
       match: [{ type: 'workflow_task' }],
-      // r4 H15: approvals and exports only reach the bell; their emitters send no email.
+      // Approvals and exports only reach the bell; their emitters send no email.
       email_note:
         'El correo sale cuando un flujo te asigna un paso; las aprobaciones y las exportaciones solo llegan a la campana.',
       delivery: 'targeted',
@@ -815,7 +928,18 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
       email_default: true,
       email_sender: 'emitter',
       module_keys: [],
+      // One e-mail per organization, while the switch is per store: say so (S8.7).
+      email_note:
+        'Es un solo correo para toda la organización: sale mientras al menos una de sus tiendas lo tenga encendido. Para no recibirlo, apágalo en todas las tiendas.',
     },
+  ),
+
+  admin(
+    'invoice_dian_rejected',
+    'fiscal',
+    'Factura rechazada por la DIAN',
+    'Cuando la DIAN rechaza una factura electrónica o una nota de la tienda.',
+    { keywords: ['factura', 'dian', 'rechazada', 'electrónica', 'error', 'nota crédito'], new_notice: true },
   ),
 
   // ── Caja ──────────────────────────────────────────────────────────────────
@@ -833,6 +957,22 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  admin('cash_session_opened', 'cash', 'Apertura de caja', 'Cuando alguien abre una caja.', {
+    keywords: ['caja', 'apertura', 'turno', 'cajero', 'base'],
+    new_notice: true,
+  }),
+  admin('cash_session_closed', 'cash', 'Cierre de caja', 'Cuando alguien cierra una caja.', {
+    keywords: ['caja', 'cierre', 'arqueo', 'turno', 'cajero'],
+    new_notice: true,
+  }),
+  admin(
+    'cash_session_discrepancy',
+    'cash',
+    'Cierre de caja con descuadre',
+    'Cuando una caja se cierra con diferencia entre lo esperado y lo contado.',
+    { keywords: ['caja', 'descuadre', 'diferencia', 'faltante', 'sobrante', 'cierre'], new_notice: true },
+  ),
+
   // ── Contabilidad ──────────────────────────────────────────────────────────
   admin(
     'accounting_entry_failures',
@@ -842,7 +982,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     {
       keywords: ['contabilidad', 'asiento', 'error', 'puc'],
       match: [{ type: 'weekly_report', variant: 'accounting_entry_failures' }],
-      // The weekly job writes the bell row itself, without the stream (r3 H8).
+      // The weekly job writes the bell row itself, without the stream.
       bell_sound: false,
     },
   ),
@@ -851,6 +991,14 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   admin('payroll_rules_update', 'payroll', 'Actualización de reglas de nómina', 'Cuando Vendix publica nuevos valores legales de nómina (salario mínimo, aportes, retenciones).', {
     keywords: ['nómina', 'salario', 'aportes', 'ley'],
   }),
+
+  admin(
+    'payroll_pending',
+    'payroll',
+    'Nómina pendiente',
+    'Cuando una nómina queda calculada y pendiente de aprobar, o aprobada y pendiente de pago.',
+    { keywords: ['nómina', 'liquidar', 'liquidación', 'pendiente', 'aprobar', 'pago', 'empleados'], new_notice: true },
+  ),
 
   // ── Hotelería ─────────────────────────────────────────────────────────────
   admin('lodging_rnt_renewal', 'lodging', 'Renovación del RNT', 'Cada marzo, para renovar el Registro Nacional de Turismo antes del 31.', {
@@ -897,8 +1045,8 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando la renovación automática de la suscripción vuelve a quedar activa.',
     { keywords: ['suscripción', 'renovación', 'reactivada'], lock: CRITICAL_ACCOUNT_LOCK, vendix_email: true },
   ),
-  // No bell: Vendix only mails the organization (r4 H3). Shown with its lock
-  // so the store sees the critical notice of the ticket (§2.7).
+  // No bell: Vendix mails the organization, and the store may also mail its
+  // team (off by default). Shown with its lock (§2.7).
   admin(
     'subscription_suspended',
     'vendix_account',
@@ -910,6 +1058,34 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
       lock: CRITICAL_ACCOUNT_LOCK,
       vendix_email: true,
     },
+  ),
+  admin(
+    'subscription_blocked',
+    'vendix_account',
+    'Tienda bloqueada',
+    'Cuando la suscripción a Vendix se bloquea por falta de pago y la tienda deja de operar.',
+    { keywords: ['suscripción', 'bloqueo', 'bloqueada', 'pago', 'vendix'], lock: CRITICAL_ACCOUNT_LOCK },
+  ),
+  admin(
+    'subscription_renewal_upcoming',
+    'vendix_account',
+    'Renovación próxima de la suscripción',
+    'Tres días antes de que termine el periodo de la suscripción a Vendix.',
+    { keywords: ['suscripción', 'renovación', 'próxima', 'plan', 'vence'], new_notice: true },
+  ),
+  admin(
+    'subscription_promo_applied',
+    'vendix_account',
+    'Promoción aplicada a la suscripción',
+    'Cuando se aplica una promoción a la suscripción de la tienda.',
+    { keywords: ['suscripción', 'promoción', 'descuento', 'plan'], new_notice: true },
+  ),
+  admin(
+    'ai_balance_low',
+    'vendix_account',
+    'Saldo de IA bajo o agotado',
+    'Cuando la tienda consume el 80 % o el 100 % del saldo de IA de su plan en el periodo.',
+    { keywords: ['ia', 'inteligencia artificial', 'saldo', 'créditos', 'agotado', 'vexi'], new_notice: true },
   ),
   admin(
     'crm_sms_spend_limit_reached',
@@ -935,7 +1111,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando un flujo deja de enviar por WhatsApp porque su plantilla dejó de estar aprobada, le faltan datos a sus variables o el canal se desconectó. Llega a los administradores de la tienda.',
     {
       keywords: ['whatsapp', 'plantilla', 'requiere atención', 'desconectado', 'variables'],
-      // Only an administrator can fix it, and it cannot be silenced (r3 H7).
+      // Only an administrator can fix it, and it cannot be silenced.
       delivery: 'targeted',
       default_recipients: 'store_admins',
       lock: ATTENTION_LOCK,
@@ -1045,6 +1221,24 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     template_binding: orderEvent('refunded'),
     variable_groups: ORDER_VARS,
   }),
+  customer('customer_payment_failed', 'customer_orders', 'Pago rechazado', 'Cuando la pasarela rechaza el pago en línea del pedido, para que el cliente lo intente de nuevo.', {
+    keywords: ['pago', 'rechazado', 'fallido', 'tarjeta', 'reintentar'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: ORDER_VARS,
+    new_notice: true,
+  }),
+  customer('order_processing', 'customer_orders', 'Pedido en preparación', 'Cuando la tienda empieza a preparar el pedido.', {
+    keywords: ['preparación', 'preparando', 'pedido', 'estado'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: ORDER_VARS,
+    new_notice: true,
+  }),
+  customer('order_ready_for_pickup', 'customer_orders', 'Pedido listo para recoger', 'Cuando un pedido para recoger en la tienda queda listo para entregar.', {
+    keywords: ['recoger', 'listo', 'retiro', 'tienda', 'pedido'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: ORDER_VARS,
+    new_notice: true,
+  }),
   customer(
     'order_status_in_app',
     'customer_orders',
@@ -1111,6 +1305,57 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  customer('credit_installment_overdue_customer', 'receivables', 'Cuota de crédito vencida', 'Cuando una cuota del crédito del cliente pasa su fecha sin pagarse.', {
+    keywords: ['crédito', 'cuota', 'vencida', 'mora', 'cartera'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+  customer('credit_payment_received_customer', 'receivables', 'Pago de cuota recibido', 'Cuando el cliente paga una cuota de su crédito.', {
+    keywords: ['crédito', 'cuota', 'pago', 'abono', 'recibido'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+  customer('credit_completed_customer', 'receivables', 'Crédito pagado', 'Cuando el cliente termina de pagar su crédito.', {
+    keywords: ['crédito', 'pagado', 'saldo', 'paz y salvo'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+
+  // ── Separados ─────────────────────────────────────────────────────────────
+  customer('layaway_payment_received_customer', 'layaway', 'Abono a separado recibido', 'Cuando el cliente abona a su plan separado.', {
+    keywords: ['separado', 'apartado', 'abono', 'pago'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+  customer('layaway_payment_reminder_customer', 'layaway', 'Recordatorio de cuota de separado', 'Antes de la fecha de una cuota del plan separado del cliente.', {
+    keywords: ['separado', 'apartado', 'recordatorio', 'cuota'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+  customer('layaway_overdue_customer', 'layaway', 'Cuota de separado vencida', 'Cuando una cuota del plan separado del cliente pasa su fecha sin pagarse.', {
+    keywords: ['separado', 'apartado', 'vencida', 'cuota'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+  customer('layaway_completed_customer', 'layaway', 'Separado completado', 'Cuando el cliente termina de pagar su plan separado y puede recoger su compra.', {
+    keywords: ['separado', 'apartado', 'completado', 'recoger'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+  customer('layaway_cancelled_customer', 'layaway', 'Separado cancelado', 'Cuando se cancela el plan separado del cliente.', {
+    keywords: ['separado', 'apartado', 'cancelado', 'cancelación'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+
   // ── Reservas y citas ──────────────────────────────────────────────────────
   customer(
     'service_reminder',
@@ -1125,6 +1370,24 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       variable_groups: BOOKING_VARS,
     },
   ),
+  customer('booking_confirmed_customer', 'bookings', 'Reserva confirmada', 'Cuando la reserva o cita del cliente queda confirmada.', {
+    keywords: ['reserva', 'cita', 'confirmada', 'confirmación'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: BOOKING_VARS,
+    new_notice: true,
+  }),
+  customer('booking_reminder_customer', 'bookings', 'Recordatorio de la reserva', 'Antes de la reserva o cita, según los recordatorios de reservas de la tienda.', {
+    keywords: ['reserva', 'cita', 'recordatorio', 'agenda'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: BOOKING_VARS,
+    new_notice: true,
+  }),
+  customer('booking_cancelled_customer', 'bookings', 'Reserva cancelada', 'Cuando se cancela la reserva o cita del cliente, también si se cancela automáticamente.', {
+    keywords: ['reserva', 'cita', 'cancelada', 'cancelación', 'automática'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: BOOKING_VARS,
+    new_notice: true,
+  }),
   customer(
     'booking_reschedule_approved',
     'bookings',
@@ -1268,7 +1531,7 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     {
       keywords: ['formulario', 'preconsulta', 'enlace'],
       channels: { email: true },
-      // The form link only the emitter knows: every template must carry it (r4 H8, D39).
+      // The form link only the emitter knows: every template must carry it (D39).
       required_variables: [
         {
           token: 'data_collection.form_url',
@@ -1278,6 +1541,37 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       ],
       module_keys: ['customers_data_collection'],
       variable_groups: BOOKING_VARS,
+    },
+  ),
+  customer(
+    'invoice_data_request_customer',
+    'customers_crm',
+    'Solicitud de datos para la factura',
+    'Cuando la tienda le pide al cliente sus datos para la factura electrónica, con el enlace del formulario.',
+    {
+      keywords: ['factura', 'datos', 'facturación', 'formulario', 'enlace', 'nit'],
+      channels: { email: true, whatsapp: true },
+      required_variables: [
+        { token: 'invoice_data.form_url', label: 'Enlace del formulario', sample: 'https://tiendademo.vendix.com/datos-factura/abc123' },
+      ],
+      module_keys: ['invoicing'],
+      variable_groups: ORDER_VARS,
+      new_notice: true,
+    },
+  ),
+  customer(
+    'review_request',
+    'customers_crm',
+    'Solicitud de reseña',
+    'Cuando un pedido se entrega, le pide al cliente su opinión con el enlace de su pedido. Solo lo reciben los pedidos con página de seguimiento (los de la tienda en línea y las ventas con solicitud de datos de facturación).',
+    {
+      keywords: ['reseña', 'opinión', 'calificación', 'encuesta', 'experiencia'],
+      channels: { email: true, whatsapp: true },
+      required_variables: [
+        { token: 'review.url', label: 'Enlace para opinar', sample: 'https://tiendademo.vendix.com/pedido/abc123' },
+      ],
+      variable_groups: CUSTOMER_STORE,
+      new_notice: true,
     },
   ),
   customer('pqr_received', 'customers_crm', 'Acuse de recibo de PQR', 'Cuando un cliente radica una PQR, el correo con su número de radicado.', {
@@ -1322,6 +1616,32 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       variable_groups: CUSTOMER_STORE,
     },
   ),
+  customer('membership_expiring_customer', 'memberships', 'Membresía por vencer', 'Cuando la membresía del cliente entra en los días de anticipación del aviso «Membresía por vencer».', {
+    keywords: ['membresía', 'plan', 'vencimiento', 'renovar', 'gimnasio'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+  customer('membership_expired_customer', 'memberships', 'Membresía vencida', 'Cuando la membresía del cliente vence.', {
+    keywords: ['membresía', 'plan', 'vencida', 'renovar', 'gimnasio'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+
+  // ── Cola de clientes ──────────────────────────────────────────────────────
+  customer('queue_turn_assigned', 'customer_queue', 'Turno asignado', 'Cuando el cliente se registra en la cola de la tienda: le confirma su turno.', {
+    keywords: ['cola', 'turno', 'fila', 'registro'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
+  customer('queue_your_turn', 'customer_queue', 'Es tu turno', 'Cuando alguien del equipo toma al cliente de la cola para atenderlo.', {
+    keywords: ['cola', 'turno', 'atender', 'llamado'],
+    channels: { email: true, whatsapp: true },
+    variable_groups: CUSTOMER_STORE,
+    new_notice: true,
+  }),
 ];
 
 /** Every flow of the catalog: staff notices first, then customer notices. */
@@ -1336,34 +1656,21 @@ export const NOTIFICATION_FLOWS: readonly NotificationFlowDefinition[] = [
  * gets an emitter, so it moves to a visible flow.
  */
 export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[] = [
-  { type: 'review_moderated', reason: 'Nadie emite el aviso de reseña moderada.' },
   { type: 'scheduled_order_rescheduled', reason: 'La reprogramación de pedidos programados no emite aviso.' },
   { type: 'booking_started', reason: 'El inicio de una reserva no emite aviso.' },
   { type: 'booking_check_in', reason: 'El check-in usa booking_arrival; este tipo no se emite.' },
   { type: 'booking_pending_attention', reason: 'Ningún proceso emite reservas pendientes de atención.' },
   { type: 'appointment_no_show', reason: 'La inasistencia usa booking_no_show; este tipo no se emite.' },
   {
-    type: 'subscription_blocked',
-    reason: 'El bloqueo de la suscripción no emite aviso a la tienda ni correo a la organización.',
+    type: 'partner_commission_available',
+    reason:
+      'La comisión de partner es de la organización partner, no de una tienda: no cabe en la configuración por tienda.',
   },
-  { type: 'subscription_promo_applied', reason: 'La promoción aplicada no emite aviso a la tienda.' },
-  { type: 'subscription_renewal_upcoming', reason: 'La renovación próxima no emite aviso a la tienda.' },
-  { type: 'partner_commission_available', reason: 'Las comisiones de partner no emiten aviso de tienda.' },
   { type: 'checkout_reconciliation_required', reason: 'La conciliación de checkout no emite aviso.' },
   {
     type: 'installment_reminder',
     reason: 'Hay listener, pero nadie emite el evento.',
     listener_event: 'installment.reminder',
-  },
-  {
-    type: 'installment_overdue',
-    reason: 'Hay listener, pero nadie emite el evento.',
-    listener_event: 'installment.overdue',
-  },
-  {
-    type: 'credit_completed',
-    reason: 'Hay listener, pero nadie emite el evento.',
-    listener_event: 'credit.completed',
   },
   {
     type: 'appointment_checked_in',
@@ -1437,7 +1744,7 @@ for (const flow of NOTIFICATION_FLOWS) {
   if (binding) CUSTOMER_FLOWS_BY_TEMPLATE_SCOPE.set(`${binding.scope}:${binding.scope_ref}`, flow);
 }
 
-/** Customer flow whose templates each product assigns (`product:<id>`, r5 H1). */
+/** Customer flow whose templates each product assigns (`product:<id>`). */
 export const PRODUCT_TEMPLATES_FLOW = NOTIFICATION_FLOWS.find(
   (flow) => flow.template_source === 'product',
 ) as NotificationFlowDefinition;

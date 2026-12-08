@@ -1,0 +1,125 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PAGE_SIZE = 500;
+const MAX_PAGES = 40;
+/** Days back a missed run can still catch an installment that went overdue. */
+export const OVERDUE_CATCH_UP_DAYS = 7;
+/** `credit_installment_reminder_logs` marker: rule key and channel of the overdue notice. */
+export const OVERDUE_RULE_KEY = 'overdue';
+export const OVERDUE_CHANNEL = 'bell';
+
+/**
+ * Daily cron (07:00 UTC) that announces credit-sale installments that went
+ * overdue: `pending`/`partial` installments of non-cancelled credit orders
+ * (`payment_form = '2'`) whose due date passed in the last week.
+ *
+ * Emits `installment.overdue` once per installment. The once-only marker is a
+ * row in `credit_installment_reminder_logs` (unique on installment, rule and
+ * channel) inserted with `skipDuplicates`, so two runs, or two workers, never
+ * announce the same installment twice and no migration is needed. The event is
+ * emitted whatever the staff flow says, because the customer message listens
+ * to it too; the staff flow gate sits in the notifications hub.
+ *
+ * Payload (credit = the credit-sale order): `credit_id` and `credit_number`
+ * are the order id and number; `amount` is the installment balance still owed.
+ */
+@Injectable()
+export class CreditInstallmentOverdueJob {
+  private readonly logger = new Logger(CreditInstallmentOverdueJob.name);
+  private isRunning = false;
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly eventEmitter: EventEmitter2,
+  ) {}
+
+  @Cron('0 7 * * *')
+  async handleOverdue(): Promise<void> {
+    if (this.isRunning) {
+      this.logger.warn('CreditInstallmentOverdueJob already running, skipping');
+      return;
+    }
+    this.isRunning = true;
+    try {
+      const emitted = await this.run(new Date());
+      this.logger.log(`CREDIT_INSTALLMENT_OVERDUE_BATCH emitted=${emitted}`);
+    } catch (err: any) {
+      this.logger.error(`Credit installment overdue job failed: ${err?.message ?? err}`, err?.stack);
+    } finally {
+      this.isRunning = false;
+    }
+  }
+
+  /** Returns how many `installment.overdue` events were emitted. Visible for tests. */
+  async run(now: Date): Promise<number> {
+    const client = this.prisma.withoutScope();
+    // `due_date` is a civil date stored at midnight UTC.
+    const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const oldest = new Date(today.getTime() - OVERDUE_CATCH_UP_DAYS * DAY_MS);
+    let emitted = 0;
+    let after: number | undefined;
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const installments = await client.order_installments.findMany({
+        where: {
+          state: { in: ['pending', 'partial'] },
+          due_date: { lt: today, gte: oldest },
+          orders: { payment_form: '2', state: { not: 'cancelled' } },
+        },
+        select: {
+          id: true,
+          installment_number: true,
+          due_date: true,
+          remaining_balance: true,
+          orders: { select: { id: true, store_id: true, order_number: true, customer_id: true } },
+        },
+        orderBy: { id: 'asc' },
+        take: PAGE_SIZE,
+        ...(after !== undefined && { cursor: { id: after }, skip: 1 }),
+      });
+
+      for (const inst of installments) {
+        try {
+          const claimed = await client.credit_installment_reminder_logs.createMany({
+            data: [
+              {
+                store_id: inst.orders.store_id,
+                installment_id: inst.id,
+                rule_key: OVERDUE_RULE_KEY,
+                channel: OVERDUE_CHANNEL,
+              },
+            ],
+            skipDuplicates: true,
+          });
+          if (claimed.count === 0) continue;
+
+          this.eventEmitter.emit('installment.overdue', {
+            store_id: inst.orders.store_id,
+            credit_id: inst.orders.id,
+            credit_number: inst.orders.order_number,
+            installment_id: inst.id,
+            installment_number: inst.installment_number,
+            customer_id: inst.orders.customer_id,
+            amount: Number(inst.remaining_balance),
+            due_date: inst.due_date,
+            order_id: inst.orders.id,
+          });
+          emitted++;
+        } catch (err: any) {
+          this.logger.error(
+            `Overdue notice failed for installment ${inst.id}: ${err?.message ?? err}`,
+            err?.stack,
+          );
+        }
+      }
+
+      if (installments.length < PAGE_SIZE) break;
+      after = installments[installments.length - 1].id;
+    }
+    return emitted;
+  }
+}

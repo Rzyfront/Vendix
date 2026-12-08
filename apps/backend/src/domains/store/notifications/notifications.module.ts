@@ -8,6 +8,7 @@ import { NotificationSoundsCatalogService } from './notification-sounds-catalog.
 import { NotificationsSseService } from './notifications-sse.service';
 import { NotificationsPushService } from './notifications-push.service';
 import { NotificationsEventsListener } from './notifications-events.listener';
+import { OperationalNoticesListener } from './operational-notices.listener';
 import { NotificationDispatcher } from './notification-dispatcher.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
 import { NotificationRecipientsService } from './notification-recipients.service';
@@ -66,6 +67,8 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     NotificationsSseService,
     NotificationsPushService,
     NotificationsEventsListener,
+    // QUI-1196 (S8.1): staff notices of the operational flows, behind the flow gate.
+    OperationalNoticesListener,
     NotificationSoundsCatalogService,
     // Avisos personales con preferencias por canal (plan recordatorios §3.1).
     NotificationDispatcher,

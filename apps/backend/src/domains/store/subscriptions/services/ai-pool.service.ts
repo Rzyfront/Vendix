@@ -5,6 +5,7 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -29,6 +30,9 @@ import {
 
 /** Extra life of a period counter after its window ends (cleanup only). */
 const PERIOD_GRACE_SECONDS = 7 * 24 * 60 * 60;
+
+/** Share of the monthly plan pool that raises the first balance notice (80 %). */
+const BALANCE_NOTICE_WARNING_RATIO = 0.8;
 
 /**
  * Atomic dedup + increment of the three windows.
@@ -127,6 +131,7 @@ export class AiPoolService {
   constructor(
     private readonly resolver: SubscriptionResolverService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly events: EventEmitter2,
     @Optional() private readonly topups?: AiTopupService,
   ) {}
 
@@ -275,7 +280,7 @@ export class AiPoolService {
         if (amount === 0) return;
       }
       const keys = this.keys(storeId, periods);
-      await this.redis.eval(
+      const applied = await this.redis.eval(
         CONSUME_LUA,
         4,
         keys.month,
@@ -290,9 +295,61 @@ export class AiPoolService {
         AI_POOL_WINDOW_MS,
         Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
       );
+      if (Number(applied) === 1) {
+        const month = status.windows.find((w) => w.key === 'month');
+        if (month) {
+          void this.announceBalanceThreshold(
+            storeId,
+            month,
+            amount,
+            periods.monthEndsAt,
+            now,
+          );
+        }
+      }
     } catch (err) {
       this.logger.warn(
         `AI pool consume failed store=${storeId} id=${dedupId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * Staff notice when the plan's monthly pool crosses 80 % or 100 %: one
+   * `ai_pool.threshold_reached` per store, threshold and month (Redis SET NX).
+   * Fire-and-forget: it never slows or breaks `consume`.
+   */
+  private async announceBalanceThreshold(
+    storeId: number,
+    month: AiPoolWindowStatus,
+    added: number,
+    monthEndsAt: Date,
+    now: Date,
+  ): Promise<void> {
+    try {
+      if (month.tokens_cap <= 0) return;
+      const used = month.tokens_used + added;
+      const ratio = used / month.tokens_cap;
+      const threshold =
+        ratio >= 1 ? 100 : ratio >= BALANCE_NOTICE_WARNING_RATIO ? 80 : 0;
+      if (threshold === 0) return;
+      const key = `ai:pool:alert:${storeId}:month:${monthEndsAt.getTime()}:${threshold}`;
+      const ttl =
+        Math.max(Math.ceil((monthEndsAt.getTime() - now.getTime()) / 1000), 0) +
+        PERIOD_GRACE_SECONDS;
+      const claimed = await this.redis.set(key, '1', 'EX', ttl, 'NX');
+      if (claimed !== 'OK') return;
+      this.events.emit('ai_pool.threshold_reached', {
+        store_id: storeId,
+        threshold,
+        window: 'month',
+        tokens_used: used,
+        tokens_cap: month.tokens_cap,
+        resets_at: monthEndsAt.toISOString(),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `AI pool balance notice failed store=${storeId}: ${(err as Error).message}`,
       );
     }
   }

@@ -5119,11 +5119,22 @@ export class InvoiceFlowService {
 
       // Señal para los webhooks de /v1 (post-piloto F4): solo avisa, no cambia
       // nada del documento. `emit` no espera a los listeners.
+      const signal_rejection = this.extractDianRejection(provider_response);
       this.event_emitter.emit('invoice.dian_rejected', {
         invoice_id: id,
         store_id: invoice.store_id,
         organization_id: invoice.organization_id,
         invoice_type: invoice.invoice_type,
+        // Extra fields for the staff notice: the document and the DIAN reason.
+        invoice_number: rejected.invoice_number,
+        reason:
+          signal_rejection.dian_errors
+            .slice(0, 3)
+            .map((r) => (r.code ? `${r.code}: ${r.message}` : r.message))
+            .join(' | ') ||
+          signal_rejection.dian_status_description ||
+          provider_response.message ||
+          null,
       });
 
       // EL MOTIVO REAL, NO SOLO EL HECHO. La DIAN nombra la regla que se violó

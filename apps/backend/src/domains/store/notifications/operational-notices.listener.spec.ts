@@ -1,0 +1,216 @@
+import { OperationalNoticesListener } from './operational-notices.listener';
+
+describe('OperationalNoticesListener', () => {
+  const make = () => {
+    const notifications = { createAndBroadcast: jest.fn().mockResolvedValue({ id: 1 }) };
+    const prisma: any = {
+      inventory_locations: { findFirst: jest.fn().mockResolvedValue({ name: 'Bodega Norte' }) },
+      cash_register_sessions: {
+        findFirst: jest.fn().mockResolvedValue({
+          register: { name: 'Caja 1' },
+          closed_by_user: { first_name: 'Ana', last_name: 'Pérez' },
+        }),
+      },
+      payroll_runs: {
+        findFirst: jest.fn().mockResolvedValue({ store_id: 5, payroll_number: 'NOM-001' }),
+      },
+      subscription_plans: { findFirst: jest.fn().mockResolvedValue({ name: 'Navidad' }) },
+    };
+    // Models GlobalPrismaService does not expose are read from its base client.
+    prisma.withoutScope = jest.fn(() => prisma);
+    const listener = new OperationalNoticesListener(notifications as any, prisma);
+    return { listener, notifications, prisma };
+  };
+
+  const call = (n: ReturnType<typeof make>, index = 0) => n.notifications.createAndBroadcast.mock.calls[index];
+
+  it('payment.failed -> payment_failed with the order, amount and gateway reason', async () => {
+    const n = make();
+    await n.listener.handlePaymentFailed({
+      store_id: 3,
+      order_id: 12,
+      order_number: 'ORD-12',
+      payment_id: 77,
+      amount: 11900,
+      reason: 'Fondos insuficientes',
+      customer_id: 5,
+    });
+    const [store, type, title, body, data] = call(n);
+    expect([store, type, title]).toEqual([3, 'payment_failed', 'Pago rechazado']);
+    expect(body).toContain('ORD-12');
+    expect(body).toContain('Fondos insuficientes');
+    expect(data).toEqual(expect.objectContaining({ order_id: 12, payment_id: 77, route: '/admin/orders/sales/12' }));
+  });
+
+  it('stock.out -> out_of_stock naming the product and the location of the same store', async () => {
+    const n = make();
+    await n.listener.handleStockOut({ store_id: 3, location_id: 9, product_id: 40, product_name: 'Cable HDMI' });
+    expect(n.prisma.inventory_locations.findFirst).toHaveBeenCalledWith({
+      where: { id: 9, store_id: 3 },
+      select: { name: true },
+    });
+    const [store, type, title, body] = call(n);
+    expect([store, type, title]).toEqual([3, 'out_of_stock', 'Producto agotado — Bodega Norte']);
+    expect(body).toContain('Cable HDMI');
+  });
+
+  it('stock_transfer.completed -> stock_transfer_received to the receiving store', async () => {
+    const n = make();
+    await n.listener.handleStockTransferReceived({
+      transfer_id: 8,
+      transfer_number: 'TR-8',
+      store_id: 1,
+      from_store_id: 1,
+      to_store_id: 2,
+      to_location_id: 9,
+    });
+    expect(call(n).slice(0, 2)).toEqual([2, 'stock_transfer_received']);
+    expect(call(n)[3]).toContain('TR-8');
+  });
+
+  it('stock_transfer.completed falls back to store_id and ignores transfers with no store', async () => {
+    const n = make();
+    await n.listener.handleStockTransferReceived({ transfer_id: 8, store_id: 4 });
+    expect(call(n)[0]).toBe(4);
+    const none = make();
+    await none.listener.handleStockTransferReceived({ transfer_id: 8 });
+    expect(none.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('purchase_order.created says "pendiente de aprobación" only when it waits for approval', async () => {
+    const n = make();
+    await n.listener.handlePurchaseOrderCreated({
+      store_id: 3, purchase_order_id: 6, order_number: 'OC-6', supplier_name: 'Proveedor SA', total_amount: 5000, pending_approval: true,
+    });
+    await n.listener.handlePurchaseOrderCreated({
+      store_id: 3, purchase_order_id: 7, order_number: 'OC-7', total_amount: 5000, pending_approval: false,
+    });
+    expect(call(n, 0)[1]).toBe('purchase_order_created');
+    expect(call(n, 0)[3]).toContain('pendiente de aprobación');
+    expect(call(n, 1)[3]).not.toContain('pendiente de aprobación');
+  });
+
+  it('purchase_order.received tells a partial reception from a total one', async () => {
+    const n = make();
+    await n.listener.handlePurchaseOrderReceived({ store_id: 3, purchase_order_id: 6, order_number: 'OC-6', all_items_received: false });
+    await n.listener.handlePurchaseOrderReceived({ store_id: 3, purchase_order_id: 6, order_number: 'OC-6', all_items_received: true });
+    expect(call(n, 0)[2]).toBe('Orden de compra recibida parcialmente');
+    expect(call(n, 0)[3]).toContain('parcial');
+    expect(call(n, 1)[2]).toBe('Orden de compra recibida');
+    expect(call(n, 1)[3]).toContain('completa');
+  });
+
+  it('review.moderated -> review_moderated approved or rejected', async () => {
+    const n = make();
+    await n.listener.handleReviewModerated({ store_id: 3, review_id: 4, product_name: 'Lámpara', new_state: 'approved' });
+    await n.listener.handleReviewModerated({ store_id: 3, review_id: 5, new_state: 'rejected' });
+    expect(call(n, 0).slice(1, 3)).toEqual(['review_moderated', 'Reseña aprobada']);
+    expect(call(n, 1)[2]).toBe('Reseña rechazada');
+  });
+
+  it('invoice.dian_rejected -> invoice_dian_rejected with the DIAN reason', async () => {
+    const n = make();
+    await n.listener.handleInvoiceDianRejected({
+      store_id: 3, invoice_id: 9, invoice_number: 'FV-9', reason: 'FAD06: NIT inválido',
+    });
+    const [, type, , body, data] = call(n);
+    expect(type).toBe('invoice_dian_rejected');
+    expect(body).toContain('FV-9');
+    expect(body).toContain('FAD06: NIT inválido');
+    expect(data.reason).toBe('FAD06: NIT inválido');
+  });
+
+  it('cash_register.session_opened -> cash_session_opened', async () => {
+    const n = make();
+    await n.listener.handleCashSessionOpened({ store_id: 3, session_id: 2, register_name: 'Caja 1', opening_amount: 0, user_name: 'Ana Pérez' });
+    expect(call(n).slice(0, 3)).toEqual([3, 'cash_session_opened', 'Apertura de caja']);
+    expect(call(n)[3]).toContain('Caja 1');
+  });
+
+  it('cash_register.closed always sends the closing notice and the discrepancy only when the difference is not 0', async () => {
+    const exact = make();
+    await exact.listener.handleCashSessionClosed({
+      session_id: 2, store_id: 3, expected_amount: 100, actual_amount: 100, difference: 0,
+    });
+    expect(exact.notifications.createAndBroadcast.mock.calls.map((c) => c[1])).toEqual(['cash_session_closed']);
+
+    const off = make();
+    await off.listener.handleCashSessionClosed({
+      session_id: 2, store_id: 3, expected_amount: 100, actual_amount: 80, difference: -20,
+    });
+    expect(off.notifications.createAndBroadcast.mock.calls.map((c) => c[1])).toEqual([
+      'cash_session_closed',
+      'cash_session_discrepancy',
+    ]);
+    expect(call(off, 1)[3]).toContain('Faltante');
+    expect(call(off, 1)[4].difference).toBe(-20);
+  });
+
+  it('a blind close discrepancy never carries the amounts', async () => {
+    const n = make();
+    await n.listener.handleCashSessionClosed({
+      session_id: 2, store_id: 3, expected_amount: 100, actual_amount: 80, difference: -20, blind_close: true,
+    });
+    const [, , , body, data] = call(n, 1);
+    expect(body).not.toMatch(/\$|esperado/);
+    expect(data).not.toHaveProperty('difference');
+  });
+
+  it('payroll.calculated and payroll.approved -> payroll_pending, resolving the store from the run when missing', async () => {
+    const n = make();
+    await n.listener.handlePayrollCalculated({ payroll_run_id: 31 });
+    await n.listener.handlePayrollApproved({ payroll_run_id: 31, store_id: 6 });
+    expect(call(n, 0)[0]).toBe(5);
+    expect(call(n, 0)[1]).toBe('payroll_pending');
+    expect(call(n, 0)[3]).toContain('pendiente de aprobar');
+    expect(call(n, 1)[0]).toBe(6);
+    expect(call(n, 1)[3]).toContain('pendiente de pago');
+  });
+
+  it('payroll notices with no resolvable store are skipped', async () => {
+    const n = make();
+    n.prisma.payroll_runs.findFirst.mockResolvedValue({ store_id: null, payroll_number: 'NOM-9' });
+    await n.listener.handlePayrollCalculated({ payroll_run_id: 31 });
+    expect(n.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('subscription.state.changed only notifies the move to blocked', async () => {
+    const n = make();
+    await n.listener.handleSubscriptionStateChanged({ storeId: 3, fromState: 'degraded', toState: 'grace_soft' });
+    expect(n.notifications.createAndBroadcast).not.toHaveBeenCalled();
+    await n.listener.handleSubscriptionStateChanged({ storeId: 3, fromState: 'degraded', toState: 'blocked', reason: 'no_pago' });
+    expect(call(n).slice(0, 3)).toEqual([3, 'subscription_blocked', 'Tienda bloqueada']);
+    expect(call(n)[4].reason).toBe('no_pago');
+  });
+
+  it('subscription.promotional.applied -> subscription_promo_applied with the promo name', async () => {
+    const n = make();
+    await n.listener.handleSubscriptionPromoApplied({ storeId: 3, promoPlanId: 12 });
+    expect(call(n).slice(0, 2)).toEqual([3, 'subscription_promo_applied']);
+    expect(call(n)[3]).toContain('Navidad');
+  });
+
+  it('ai_pool.threshold_reached -> ai_balance_low at 80 % and 100 %', async () => {
+    const n = make();
+    await n.listener.handleAiBalanceLow({ store_id: 3, threshold: 80, tokens_used: 40, tokens_cap: 50 });
+    await n.listener.handleAiBalanceLow({ store_id: 3, threshold: 100, tokens_used: 50, tokens_cap: 50 });
+    expect(call(n, 0).slice(1, 3)).toEqual(['ai_balance_low', 'Saldo de IA bajo']);
+    expect(call(n, 1)[2]).toBe('Saldo de IA agotado');
+  });
+
+  it('never throws when the hub or a lookup fails', async () => {
+    const n = make();
+    n.notifications.createAndBroadcast.mockRejectedValue(new Error('boom'));
+    n.prisma.inventory_locations.findFirst.mockRejectedValue(new Error('db'));
+    await expect(
+      n.listener.handlePaymentFailed({ store_id: 3, order_id: 1, order_number: null, payment_id: 1, amount: 1, reason: null, customer_id: null }),
+    ).resolves.toBeUndefined();
+    await expect(n.listener.handleStockOut({ store_id: 3, location_id: 1, product_id: 1, product_name: 'X' })).resolves.toBeUndefined();
+  });
+
+  it('skips an event that carries no store', async () => {
+    const n = make();
+    await n.listener.handleReviewModerated({ store_id: undefined, review_id: 1, new_state: 'approved' });
+    expect(n.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+});

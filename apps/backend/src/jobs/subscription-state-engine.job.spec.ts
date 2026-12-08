@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { NotificationsService } from '../domains/store/notifications/notifications.service';
 import { getQueueToken } from '@nestjs/bullmq';
 import {
   SubscriptionStateEngineJob,
@@ -25,6 +26,7 @@ describe('SubscriptionStateEngineJob', () => {
   let stateService: { evaluateAndTransitionForSubscription: jest.Mock };
   let gateConfig: { isCronDryRun: jest.Mock };
   let emailQueue: { add: jest.Mock };
+  let notifications: { createAndBroadcast: jest.Mock };
 
   /** Row shape returned by the batch query (state BEFORE the evaluation). */
   function candidate(state: string) {
@@ -56,6 +58,7 @@ describe('SubscriptionStateEngineJob', () => {
     };
     gateConfig = { isCronDryRun: jest.fn().mockReturnValue(false) };
     emailQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    notifications = { createAndBroadcast: jest.fn().mockResolvedValue(null) };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -67,6 +70,7 @@ describe('SubscriptionStateEngineJob', () => {
           provide: getQueueToken('email-notifications'),
           useValue: emailQueue,
         },
+        { provide: NotificationsService, useValue: notifications },
       ],
     }).compile();
 
@@ -290,5 +294,83 @@ describe('SubscriptionStateEngineJob', () => {
       stateService.evaluateAndTransitionForSubscription,
     ).not.toHaveBeenCalled();
     expect(emailQueue.add).not.toHaveBeenCalled();
+  });
+});
+
+describe('SubscriptionStateEngineJob · store team email on suspension (S8.5)', () => {
+  it('asks the subscription_suspended flow once per period, so the store may mail its team', async () => {
+    const prisma = {
+      store_subscriptions: {
+        findMany: jest.fn().mockResolvedValue([{ id: 42, state: 'grace_hard' }]),
+        findUnique: jest.fn().mockResolvedValue({
+          store_id: 9,
+          state: 'suspended',
+          lock_reason: null,
+          current_period_end: new Date('2026-06-01T00:00:00.000Z'),
+          plan: { id: 7, name: 'Plan Pro' },
+        }),
+      },
+    };
+    const notifications = { createAndBroadcast: jest.fn().mockResolvedValue(null) };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        SubscriptionStateEngineJob,
+        { provide: GlobalPrismaService, useValue: prisma },
+        { provide: SubscriptionStateService, useValue: { evaluateAndTransitionForSubscription: jest.fn() } },
+        { provide: SubscriptionGateConfig, useValue: { isCronDryRun: () => false } },
+        { provide: getQueueToken('email-notifications'), useValue: { add: jest.fn().mockResolvedValue(undefined) } },
+        { provide: NotificationsService, useValue: notifications },
+      ],
+    }).compile();
+
+    await module.get(SubscriptionStateEngineJob).handleStateTransitions();
+
+    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    const [store_id, type, title, , data, options] = notifications.createAndBroadcast.mock.calls[0];
+    expect([store_id, type, title]).toEqual([9, 'subscription_suspended', 'Suscripción suspendida']);
+    expect(data).toMatchObject({ subscription_id: 42 });
+    expect(options).toEqual({ dedupe_key: 'subscription_suspended:42:2026-06-01' });
+  });
+
+  it('other escalations do not ask it, and a failure never breaks the dunning email', async () => {
+    const prisma = {
+      store_subscriptions: {
+        findMany: jest.fn().mockResolvedValue([{ id: 42, state: 'grace_hard' }]),
+        findUnique: jest.fn().mockResolvedValue({
+          store_id: 9,
+          state: 'suspended',
+          lock_reason: null,
+          current_period_end: new Date('2026-06-01T00:00:00.000Z'),
+          plan: null,
+        }),
+      },
+    };
+    const queue = { add: jest.fn().mockResolvedValue(undefined) };
+    const notifications = { createAndBroadcast: jest.fn().mockRejectedValue(new Error('db down')) };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        SubscriptionStateEngineJob,
+        { provide: GlobalPrismaService, useValue: prisma },
+        { provide: SubscriptionStateService, useValue: { evaluateAndTransitionForSubscription: jest.fn() } },
+        { provide: SubscriptionGateConfig, useValue: { isCronDryRun: () => false } },
+        { provide: getQueueToken('email-notifications'), useValue: queue },
+        { provide: NotificationsService, useValue: notifications },
+      ],
+    }).compile();
+
+    await expect(module.get(SubscriptionStateEngineJob).handleStateTransitions()).resolves.toBeUndefined();
+    expect(queue.add).toHaveBeenCalledTimes(1);
+
+    prisma.store_subscriptions.findUnique.mockResolvedValue({
+      store_id: 9,
+      state: 'grace_soft',
+      lock_reason: null,
+      current_period_end: null,
+      plan: null,
+    });
+    prisma.store_subscriptions.findMany.mockResolvedValue([{ id: 42, state: 'active' }]);
+    notifications.createAndBroadcast.mockClear();
+    await module.get(SubscriptionStateEngineJob).handleStateTransitions();
+    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
   });
 });

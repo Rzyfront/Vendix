@@ -12,6 +12,7 @@ import {
   NOTIFICATION_FLOWS,
   NOTIFICATION_FLOW_MODULES,
   VENDIX_ACCOUNT_EMAIL_NOTE,
+  LIVE_NOTICE_EMAIL_NOTE,
   NO_EMITTER_NOTIFICATION_TYPES,
   customerFlowTemplateScope,
   notificationFlowTemplateScope,
@@ -90,7 +91,7 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts': 'platform (Vendix) fiscal delivery, not a store notice',
   'domains/superadmin/workflows-ops/workflows-ops-alerts.service.ts': 'platform operations alert, not a store notice',
   'domains/support/notifications/support-notifications.service.ts': 'platform support tickets, not a store notice',
-  // r3 H9: outside domains/ too. Vendix billing mail goes to the organization
+  // Outside domains/ too. Vendix billing mail goes to the organization
   // address and settings are per store, never per organization (D80).
   'jobs/email-notifications.processor.ts': 'Vendix subscription billing mail to the organization address (D80)',
   'jobs/payment-confirmed-email.job.ts': 'Vendix subscription payment receipt to the organization address (D80)',
@@ -102,7 +103,7 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
 
 /**
  * Sends inside a file that asks its flows, whose own method does not ask
- * one (r5 H5): `<path>#<method>#<callee>` with the reason.
+ * one: `<path>#<method>#<callee>` with the reason.
  */
 const SENDS_GATED_BY_CALLER: Record<string, string> = {
   'domains/auth/auth.service.ts#registerOwner#sendVerificationEmail':
@@ -121,7 +122,7 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
 };
 
 /**
- * Producers of the `email-notifications` queue (r4 H3, r4 H10): Vendix account
+ * Producers of the `email-notifications` queue: Vendix account
  * mail (subscription, billing, trial, plan) that goes to the organization
  * address. Settings are per store, never per organization (D83), so these
  * stay outside the flows; the flows they shadow show the note instead of a
@@ -144,7 +145,7 @@ const VENDIX_ACCOUNT_EMAIL_QUEUERS: Record<string, string> = {
 };
 const EMAIL_QUEUE_PRODUCER = /@InjectQueue\(\s*['"]email-notifications['"]|\b(emailQueue|email_queue)\.add\(/;
 
-/** Flows whose email Vendix sends to the organization (r4 H3). */
+/** Flows whose email Vendix sends to the organization. */
 const VENDIX_ACCOUNT_EMAIL_FLOWS = [
   'subscription_payment_reminder_soft',
   'subscription_payment_reminder_hard',
@@ -156,7 +157,7 @@ const VENDIX_ACCOUNT_EMAIL_FLOWS = [
 
 /**
  * Writers of bell rows (`notifications.create*`) besides the hub: each must
- * ask its flow (r4 H10).
+ * ask its flow.
  */
 const BELL_ROW_WRITERS = [
   'domains/store/notifications/notifications.service.ts',
@@ -167,15 +168,16 @@ const BELL_ROW_WRITERS = [
 
 /**
  * Events pushed with an id on the per-store stream that reach the staff bell
- * without a flow, as they did before the module (r4 H1, r4 H10, D85).
+ * without a flow, as they did before the module (D85).
  */
-const STORE_STREAM_NOTICES_OUTSIDE_FLOWS: Record<string, string> = {
-  item_added: 'diner added items to the table bill; reached the waiter bell before the module',
-  guest_count_changed: 'diner changed the guest count; reached the waiter bell before the module',
-  'service_session.progress': 'service session progress; reached the bell before the module',
-};
+/**
+ * Live store-stream signals with no flow of their own. Empty since every one became a live flow:
+ * `item_added`, `guest_count_changed` and `service_session.progress` are
+ * governed by their `live` flows (`stream_types`).
+ */
+const STORE_STREAM_NOTICES_OUTSIDE_FLOWS: Record<string, string> = {};
 
-/** Direct WhatsApp template senders, each sent by hand or configured by the store (r4 H10). */
+/** Direct WhatsApp template senders, each sent by hand or configured by the store. */
 const WHATSAPP_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/store/documents/signatures/signature-delivery.service.ts': 'signature link the store sends by hand',
   'domains/store/workflows/connectors/connectors.service.ts': 'workflow connector configured by the store',
@@ -208,7 +210,7 @@ function storeStreamNoticeTypes(text: string): string[] {
 
 const EMAIL_SEND_CALL = /(emailService|email_service|this\.email)\.send[A-Za-z]*\(/;
 const FLOW_GATE = /NotificationFlowPolicyService|flowPolicy|flow_policy|CustomerFlowSender|customerFlowSender|flow_key/;
-/** A WhatsApp template sent directly, or every template assigned to a scope (r5 H1). */
+/** A WhatsApp template sent directly, or every template assigned to a scope. */
 const WHATSAPP_TEMPLATE_CALL = /\.(sendTemplate|dispatchAssigned)\(/;
 /** Helpers of an emitter that ask the flow on behalf of the send that follows. */
 const FLOW_GATE_HELPERS = /sendsDefaultCustomerEmail|sentWithStoreTemplate|welcomeDefaultOnResend/;
@@ -217,7 +219,7 @@ const METHOD_START = /^(?: {2})?(?:export )?(?:(?:private|public|protected|stati
 
 /**
  * Sends matching `call` whose own method never asks a flow before the call
- * (r5 H5: per call, not per file): `<method>#<callee>` of each one, with
+ * (per call, not per file): `<method>#<callee>` of each one, with
  * its line. A send whose flow is asked by its caller is listed in
  * {@link SENDS_GATED_BY_CALLER} with the reason.
  */
@@ -254,7 +256,7 @@ describe('notification flow catalog', () => {
     it('reads the enum from the schema', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
-      expect(enumTypes.length).toBe(98);
+      expect(enumTypes.length).toBe(110);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -324,7 +326,7 @@ describe('notification flow catalog', () => {
       expect(stale).toEqual([]);
     });
 
-    it('every producer of the Vendix account email queue is documented (r4 H3)', () => {
+    it('every producer of the Vendix account email queue is documented', () => {
       const producers = sourceFiles(SRC_ROOT)
         .filter((path) => EMAIL_QUEUE_PRODUCER.test(readFileSync(path, 'utf8')))
         .map((path) => relative(SRC_ROOT, path).split('\\').join('/'));
@@ -332,7 +334,7 @@ describe('notification flow catalog', () => {
       expect(Object.keys(VENDIX_ACCOUNT_EMAIL_QUEUERS).filter((path) => !producers.includes(path))).toEqual([]);
     });
 
-    it('every direct writer of bell rows asks its flow (r4 H10)', () => {
+    it('every direct writer of bell rows asks its flow', () => {
       const writers = sourceFiles(SRC_ROOT)
         .map((path) => ({ path: relative(SRC_ROOT, path).split('\\').join('/'), text: readFileSync(path, 'utf8') }))
         .filter(({ text }) => /\bnotifications\.(create|createMany)\(/.test(text));
@@ -342,8 +344,10 @@ describe('notification flow catalog', () => {
       );
     });
 
-    it('every notice pushed with an id on the store stream is a flow, a diner echo or a documented exception (r4 H10)', () => {
-      const flowTypes = new Set<string>(NOTIFICATION_FLOWS.flatMap((f) => f.match.map((m) => m.type)));
+    it('every notice pushed with an id on the store stream is a flow, a diner echo or a documented exception', () => {
+      const flowTypes = new Set<string>(
+        NOTIFICATION_FLOWS.flatMap((f) => [...f.match.map((m) => m.type), ...(f.stream_types ?? [])]),
+      );
       const offenders = sourceFiles(SRC_ROOT)
         .map((path) => ({ path: relative(SRC_ROOT, path), text: readFileSync(path, 'utf8') }))
         .filter(({ text }) => /NotificationsSseService/.test(text))
@@ -355,7 +359,7 @@ describe('notification flow catalog', () => {
       expect(offenders).toEqual([]);
     });
 
-    it('the gate is looked for in the method of each send, not anywhere in the file (r5 H5)', () => {
+    it('the gate is looked for in the method of each send, not anywhere in the file', () => {
       const text = [
         'class A {',
         '  async gated() {',
@@ -380,7 +384,7 @@ describe('notification flow catalog', () => {
       expect(storeStreamNoticeTypes(`this.sse.push(storeId, { id: 0, type: 'session_paid' })`)).toEqual([]);
     });
 
-    it('every direct WhatsApp template sender asks its flow or is a documented exemption (r4 H10)', () => {
+    it('every direct WhatsApp template sender asks its flow or is a documented exemption', () => {
       const senders = sourceFiles(SRC_ROOT)
         .map((path) => ({ path: relative(SRC_ROOT, path).split('\\').join('/'), text: readFileSync(path, 'utf8') }))
         .filter(({ text }) => WHATSAPP_TEMPLATE_CALL.test(text));
@@ -393,7 +397,7 @@ describe('notification flow catalog', () => {
       expect(Object.keys(WHATSAPP_SENDERS_OUTSIDE_FLOWS).filter((path) => !known.has(path))).toEqual([]);
     });
 
-    it('every flow_variant an emitter writes belongs to a flow, so it never falls back silently (r4 H10)', () => {
+    it('every flow_variant an emitter writes belongs to a flow, so it never falls back silently', () => {
       const variants = new Set(NOTIFICATION_FLOWS.flatMap((f) => f.match.flatMap((m) => (m.variant ? [m.variant] : []))));
       const written = sourceFiles(SRC_ROOT).flatMap((path) =>
         [...readFileSync(path, 'utf8').matchAll(/flow_variant:\s*'([a-z_]+)'/g)].map((m) => `${m[1]} @ ${relative(SRC_ROOT, path)}`),
@@ -408,11 +412,12 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 88 staff flows and 31 customer flows', () => {
-      // 87 of the plan plus the suspension of the subscription (r4 H3); the
-      // product templates became «Producto o servicio adquirido» (r5 H1).
-      expect(adminFlows).toHaveLength(88);
-      expect(customerFlows).toHaveLength(31);
+    it('keeps the inventory size of the plan: 109 staff flows and 51 customer flows', () => {
+      // 87 of the plan plus the suspension of the subscription, the 18
+      // notices of the ticket minimum (S8.1) and the 3 live signals (S8.3);
+      // 31 customer flows plus the 20 messages of the ticket minimum (S8.2).
+      expect(adminFlows).toHaveLength(109);
+      expect(customerFlows).toHaveLength(51);
     });
   });
 
@@ -483,20 +488,28 @@ describe('notification flow catalog', () => {
       expect(customerFlows.every((f) => f.delivery === 'targeted' && f.default_recipients === 'customer')).toBe(true);
     });
 
-    it('Vendix account emails: no store email channel, the note and the lock (r4 H3)', () => {
+    it('Vendix account emails: Vendix keeps its email to the organization; the team email is an extra, off by default (S8.5)', () => {
       for (const key of VENDIX_ACCOUNT_EMAIL_FLOWS) {
         const flow = getNotificationFlow(key)!;
-        expect({ key, email: flow.channels.email, note: flow.email_note, lock: flow.lock?.kind }).toEqual({
+        expect({
           key,
-          email: false,
+          email: flow.channels.email,
+          email_default: flow.defaults.email,
+          sender: flow.email_sender,
+          note: flow.email_note,
+          lock: flow.lock?.kind,
+        }).toEqual({
+          key,
+          email: true,
+          email_default: false,
+          sender: 'hub',
           note: VENDIX_ACCOUNT_EMAIL_NOTE,
           lock: 'critical',
         });
       }
-      expect(NO_EMITTER_NOTIFICATION_TYPES.find((t) => t.type === 'subscription_blocked')?.reason).toMatch(/ni correo/);
     });
 
-    it('a mandatory customer email without template explains why; the form link is a required variable (r4 H8)', () => {
+    it('a mandatory customer email without template explains why; the form link is a required variable', () => {
       const verification = getNotificationFlow('account_email_verification')!;
       expect(verification.templates).toBe(false);
       expect(verification.email_note).toMatch(/plantilla/);
@@ -506,13 +519,45 @@ describe('notification flow catalog', () => {
       expect(NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer' && f.channels.email && !f.templates && !f.email_note).map((f) => f.key)).toEqual([]);
     });
 
-    it('only broadcast staff flows let the store choose recipients', () => {
+    it('broadcast notices and live signals reach the whole staff; targeted ones, their own people', () => {
       for (const flow of adminFlows) {
         expect({ key: flow.key, all: flow.default_recipients === 'all_staff' }).toEqual({
           key: flow.key,
-          all: flow.delivery === 'broadcast',
+          all: flow.delivery === 'broadcast' || flow.delivery === 'live',
         });
       }
+    });
+
+    it('live signals of the open panels: bell and sound only, no row, no email, no template (S8.3)', () => {
+      const live = adminFlows.filter((f) => f.delivery === 'live');
+      expect(live.map((f) => [f.key, f.stream_types])).toEqual([
+        ['table_item_added', ['item_added']],
+        ['table_guest_count', ['guest_count_changed']],
+        ['service_session_progress', ['service_session.progress']],
+      ]);
+      for (const flow of live) {
+        expect({
+          key: flow.key,
+          match: flow.match,
+          channels: flow.channels,
+          templates: flow.templates,
+          note: flow.email_note,
+          enabled: flow.defaults.enabled,
+          lock: flow.lock,
+        }).toEqual({
+          key: flow.key,
+          match: [],
+          channels: { in_app: true, email: false, whatsapp: false },
+          templates: false,
+          note: LIVE_NOTICE_EMAIL_NOTE,
+          enabled: true,
+          lock: null,
+        });
+      }
+      // Only live flows carry stream types, and no type belongs to two of them.
+      expect(adminFlows.filter((f) => f.stream_types && f.delivery !== 'live').map((f) => f.key)).toEqual([]);
+      const types = live.flatMap((f) => f.stream_types ?? []);
+      expect(new Set(types).size).toBe(types.length);
     });
   });
 
@@ -530,20 +575,40 @@ describe('notification flow catalog', () => {
       'dispatch_route_overdue',
       'fiscal_scope_changed',
       'cash_blind_close_email',
-      // The PQR module mails the store address on every new PQR (r2 H4).
+      // The PQR module mails the store address on every new PQR.
       'pqr_new',
     ];
 
-    it('every staff flow is on, in the bell (unless email only) and without WhatsApp', () => {
+    /**
+     * Staff notices Vendix did not write before the flows (§7.2, S8.1). They
+     * start off so an existing store receives exactly what it received
+     * before (D111); a staff notice added later starts off too.
+     */
+    const STAFF_NEW_NOTICES = [
+      'payment_failed', 'out_of_stock', 'batch_expiring', 'stock_transfer_received',
+      'purchase_order_created', 'purchase_order_received', 'installment_overdue', 'credit_completed',
+      'review_moderated', 'invoice_dian_rejected', 'cash_session_opened', 'cash_session_closed',
+      'cash_session_discrepancy', 'payroll_pending', 'subscription_renewal_upcoming',
+      'subscription_promo_applied', 'ai_balance_low',
+    ];
+
+    it('every staff flow of today is on, in the bell (unless email only) and without WhatsApp; the new ones start off', () => {
       for (const flow of adminFlows) {
         expect({ key: flow.key, ...flow.defaults }).toEqual({
           key: flow.key,
-          enabled: true,
+          enabled: !STAFF_NEW_NOTICES.includes(flow.key),
           in_app: flow.delivery !== 'email_only',
           email: EMAIL_TODAY.includes(flow.key),
           whatsapp: false,
         });
       }
+      expect(adminFlows.map((f) => f.key)).toEqual(expect.arrayContaining(STAFF_NEW_NOTICES));
+      // A new notice that cannot be switched off would reach every store: only
+      // «Tienda bloqueada», which the ticket locks (declared in the PR).
+      expect(adminFlows.filter((f) => f.lock && !STAFF_NEW_NOTICES.includes(f.key)).map((f) => f.key)).toContain(
+        'subscription_blocked',
+      );
+      expect(adminFlows.filter((f) => f.lock && STAFF_NEW_NOTICES.includes(f.key))).toEqual([]);
     });
 
     it('emitters that send their own email are marked, so the hub never sends it twice', () => {
@@ -577,7 +642,7 @@ describe('notification flow catalog', () => {
       'lodging_guest_confirmation', 'lodging_guest_pre_arrival', 'lodging_guest_post_stay',
       'data_collection_form', 'pqr_received', 'pqr_response', 'pqr_status',
       'membership_access_credentials',
-      // The templates each product assigns already went out (r5 H1).
+      // The templates each product assigns already went out.
       'product_acquired',
     ];
 
@@ -629,11 +694,12 @@ describe('notification flow catalog', () => {
         ['auto_renew_charge_failed', 'critical'],
         ['subscription_reactivated', 'critical'],
         ['subscription_suspended', 'critical'],
+        ['subscription_blocked', 'critical'],
         ['notification_flow_attention', 'critical'],
       ]);
     });
 
-    // r3 H7: only an administrator can fix it.
+    // Only an administrator can fix it.
     it('«Requiere atención» goes to the store administrators, not the whole staff', () => {
       const attention = getNotificationFlow('notification_flow_attention')!;
       expect(attention.default_recipients).toBe('store_admins');
@@ -641,7 +707,7 @@ describe('notification flow catalog', () => {
     });
   });
 
-  // r3 H8: a sound the bell never plays is not offered.
+  // A sound the bell never plays is not offered.
   describe('S1.4: bell sound', () => {
     it('flows whose emitter writes the bell row itself offer no sound', () => {
       for (const key of ['pqr_new', 'pqr_update', 'accounting_entry_failures']) {
@@ -679,7 +745,7 @@ describe('notification flow catalog', () => {
       for (const flow of adminFlows) {
         expect({ key: flow.key, templates: flow.templates }).toEqual({
           key: flow.key,
-          // Vendix account mail offers no store email channel (r4 H3).
+          // Vendix account mail offers no store email channel.
           templates: flow.email_sender === 'hub' && flow.channels.email,
         });
       }
@@ -695,7 +761,7 @@ describe('notification flow catalog', () => {
           'invoice_delivery',
           // QR image or PIN.
           'membership_access_credentials',
-          // Each product picks its templates in its sheet (r5 H1).
+          // Each product picks its templates in its sheet.
           'product_acquired',
         ].sort(),
       );
@@ -712,8 +778,11 @@ describe('notification flow catalog', () => {
         service_session_link: ['service_session.url'],
         pqr_received: ['pqr.ticket_number'],
         pqr_response: ['pqr.ticket_number', 'pqr.response'],
-        // r4 H8: the form link travels as a required variable.
+        // The form link travels as a required variable.
         data_collection_form: ['data_collection.form_url'],
+        // Without the link the message asks for nothing the customer can do.
+        invoice_data_request_customer: ['invoice_data.form_url'],
+        review_request: ['review.url'],
       });
       for (const flow of customerFlows.filter((f) => f.lock && f.templates)) {
         expect({
@@ -738,7 +807,7 @@ describe('notification flow catalog', () => {
     });
 
     it('WhatsApp is only offered where a template can be chosen (WhatsApp always needs one)', () => {
-      // Except the product templates: each product sheet picks its WhatsApp (r5 H1).
+      // Except the product templates: each product sheet picks its WhatsApp.
       expect(customerFlows.filter((f) => f.channels.whatsapp && !f.templates).map((f) => f.key)).toEqual([
         'product_acquired',
       ]);
@@ -798,7 +867,7 @@ describe('notification flow catalog', () => {
     });
 
     it('an unknown or no-emitter type has no flow (the gate applies the new-flow default)', () => {
-      expect(findNotificationFlowByEmission('review_moderated')).toBeUndefined();
+      expect(findNotificationFlowByEmission('booking_started')).toBeUndefined();
       expect(findNotificationFlowByEmission('not_a_type', 'x')).toBeUndefined();
     });
 
