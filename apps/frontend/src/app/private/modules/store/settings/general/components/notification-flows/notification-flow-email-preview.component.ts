@@ -1,20 +1,23 @@
 import { Component, DestroyRef, OnInit, computed, inject, input, model, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DomSanitizer } from '@angular/platform-browser';
-import { map, switchMap } from 'rxjs';
+import { Observable, map, switchMap } from 'rxjs';
 
 import { IconComponent, ModalComponent } from '../../../../../../../shared/components/index';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
 import { EmailTemplatePreview } from '../../../../marketing/email-templates/email-templates.interface';
+import { NotificationFlowsService } from '../../services/notification-flows.service';
 import { NotificationFlowVariable } from './notification-flows.interface';
 import { withFlowSamples } from './notification-flow-state';
 
 /**
  * QUI-1196 · Preview of the store template chosen for a notice: the samples
  * of the notice variables first (r2 H16), then the template library fills the
- * rest with its sample data (same preview as Marketing). The parent mounts it
- * only while open, so it loads once when created.
+ * rest with its sample data (same preview as Marketing). With `templateId`
+ * 0 (the default option) it shows the email Vendix sends by default for the
+ * notice, rendered by the server with sample data (r5 H9). The parent mounts
+ * it only while open, so it loads once when created.
  */
 @Component({
   selector: 'app-notification-flow-email-preview',
@@ -52,11 +55,14 @@ import { withFlowSamples } from './notification-flow-state';
 })
 export class NotificationFlowEmailPreviewComponent implements OnInit {
   private readonly templates = inject(EmailTemplatesService);
+  private readonly flows = inject(NotificationFlowsService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly isOpen = model(false);
+  /** Template to preview; 0 = the default email of `flowKey`. */
   readonly templateId = input.required<number>();
+  readonly flowKey = input<string | null>(null);
   /** Variables of the notice, with the sample each one shows. */
   readonly variables = input<NotificationFlowVariable[]>([]);
 
@@ -72,18 +78,8 @@ export class NotificationFlowEmailPreviewComponent implements OnInit {
   ngOnInit(): void {
     this.loading.set(true);
     this.error.set(null);
-    this.templates
-      .get(this.templateId())
-      .pipe(
-        switchMap((res) =>
-          this.templates.preview({
-            subject: withFlowSamples(res.data.subject ?? '', this.variables(), false),
-            body_html: withFlowSamples(res.data.body_html ?? '', this.variables(), true),
-          }),
-        ),
-        map((res) => res.data),
-        takeUntilDestroyed(this.destroyRef),
-      )
+    this.source()
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (preview) => {
           this.preview.set(preview);
@@ -94,5 +90,23 @@ export class NotificationFlowEmailPreviewComponent implements OnInit {
           this.loading.set(false);
         },
       });
+  }
+
+  private source(): Observable<EmailTemplatePreview> {
+    const flowKey = this.flowKey();
+    if (this.templateId() === 0 && flowKey) {
+      return this.flows
+        .defaultEmailPreview(flowKey)
+        .pipe(map(({ subject, html }) => ({ subject, body_html: html })));
+    }
+    return this.templates.get(this.templateId()).pipe(
+      switchMap((res) =>
+        this.templates.preview({
+          subject: withFlowSamples(res.data.subject ?? '', this.variables(), false),
+          body_html: withFlowSamples(res.data.body_html ?? '', this.variables(), true),
+        }),
+      ),
+      map((res) => res.data),
+    );
   }
 }

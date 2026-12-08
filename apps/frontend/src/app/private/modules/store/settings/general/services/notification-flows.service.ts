@@ -6,6 +6,7 @@ import { environment } from '../../../../../../../environments/environment';
 import { ApiResponse } from '../../../../../../core/models/store-settings.interface';
 import {
   NotificationFlow,
+  NotificationFlowDefaultEmailPreview,
   NotificationFlowAudience,
   NotificationFlowBulkPatch,
   NotificationFlowPatch,
@@ -72,6 +73,15 @@ export class NotificationFlowsService {
     const body = template_id === undefined ? { channel } : { channel, template_id };
     return this.http
       .post<ApiResponse<NotificationFlowTestResult>>(`${this.url}/${encodeURIComponent(key)}/test`, body)
+      .pipe(map((res) => res.data));
+  }
+
+  /** The email Vendix sends by default for the notice, rendered with sample data. */
+  defaultEmailPreview(key: string): Observable<NotificationFlowDefaultEmailPreview> {
+    return this.http
+      .get<ApiResponse<NotificationFlowDefaultEmailPreview>>(
+        `${this.url}/${encodeURIComponent(key)}/default-email-preview`,
+      )
       .pipe(map((res) => res.data));
   }
 }

@@ -125,6 +125,12 @@ export interface NotificationFlowModule {
   module_keys: string[];
 }
 
+/** `GET /store/notification-flows/:key/default-email-preview` */
+export interface NotificationFlowDefaultEmailPreview {
+  subject: string;
+  html: string;
+}
+
 export interface NotificationFlowsView {
   audience: NotificationFlowAudience;
   modules: NotificationFlowModule[];
