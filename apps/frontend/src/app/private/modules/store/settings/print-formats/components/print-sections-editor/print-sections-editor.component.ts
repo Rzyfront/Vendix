@@ -117,6 +117,8 @@ import {
                 <input
                   type="checkbox"
                   [checked]="section.enabled"
+                  [attr.aria-label]="'Mostrar el bloque ' + (section.title || sectionName(section.type))"
+                  [attr.data-testid]="'print-section-toggle-' + section.id"
                   (change)="toggleSection(section.id, $event)"
                   class="sr-only peer"
                 />
@@ -137,6 +139,7 @@ import {
                     [ngModel]="section.title"
                     (ngModelChange)="updateSectionTitle(section.id, $event)"
                     placeholder="Título visible"
+                    aria-label="Título visible del bloque"
                     class="w-full px-2.5 py-1.5 bg-surface-secondary border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none"
                   />
                 </div>
@@ -180,6 +183,7 @@ import {
                                 <input
                                   type="text"
                                   [ngModel]="field.custom_label ?? field.label"
+                                  [attr.aria-label]="'Texto o etiqueta de ' + (field.label || field.key)"
                                   (ngModelChange)="updateFieldLabel(section.id, field.id, $event)"
                                   [placeholder]="field.label || 'Etiqueta'"
                                   class="w-full px-2 py-1 bg-surface border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none"
@@ -193,6 +197,7 @@ import {
                                 </label>
                                 <select
                                   [ngModel]="field.format ?? 'text'"
+                                  [attr.aria-label]="'Formato de ' + (field.label || field.key)"
                                   (ngModelChange)="updateFieldFormat(section.id, field.id, $event)"
                                   class="w-full px-2 py-1 bg-surface border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none"
                                 >
@@ -207,13 +212,17 @@ import {
 
                             <!-- Alignment Buttons -->
                             <div>
-                              <label class="block text-[10px] font-medium text-text-secondary mb-0.5">
+                              <span class="block text-[10px] font-medium text-text-secondary mb-0.5" aria-hidden="true">
                                 Alineación
-                              </label>
-                              <div class="grid grid-cols-4 gap-1">
+                              </span>
+                              <div class="grid grid-cols-4 gap-1" role="group" [attr.aria-label]="'Alineación de ' + (field.label || field.key)">
                                 @for (pos of alignOptions; track pos.value) {
                                   <button
                                     type="button"
+                                    [attr.aria-label]="pos.ariaLabel"
+                                    [attr.aria-pressed]="(field.position || 'left') === pos.value"
+                                    [title]="pos.ariaLabel"
+                                    [attr.data-testid]="'print-field-align-' + field.id + '-' + pos.value"
                                     (click)="updateFieldAlign(section.id, field.id, pos.value)"
                                     [class.bg-primary-500]="(field.position || 'left') === pos.value"
                                     [class.text-white]="(field.position || 'left') === pos.value"
@@ -292,11 +301,16 @@ export class PrintSectionsEditorComponent {
   readonly facade = inject(PrintFormatsFacade);
   readonly expandedSections = signal<Set<string>>(new Set(['sec_header', 'header', 'sec_doc_info', 'document_info']));
 
-  readonly alignOptions: Array<{ value: 'left' | 'center' | 'right' | 'full'; label: string; icon: string }> = [
-    { value: 'left', label: 'Izq', icon: 'align-left' },
-    { value: 'center', label: 'Centro', icon: 'align-center' },
-    { value: 'right', label: 'Der', icon: 'align-right' },
-    { value: 'full', label: 'Ancho', icon: 'maximize' },
+  readonly alignOptions: Array<{
+    value: 'left' | 'center' | 'right' | 'full';
+    label: string;
+    ariaLabel: string;
+    icon: string;
+  }> = [
+    { value: 'left', label: 'Izq', ariaLabel: 'Alinear a la izquierda', icon: 'align-left' },
+    { value: 'center', label: 'Centro', ariaLabel: 'Centrar', icon: 'align-center' },
+    { value: 'right', label: 'Der', ariaLabel: 'Alinear a la derecha', icon: 'align-right' },
+    { value: 'full', label: 'Ancho', ariaLabel: 'Ocupar todo el ancho', icon: 'maximize' },
   ];
 
   readonly sections = computed<PrintSectionDefinition[]>(() => {

@@ -12,6 +12,8 @@ import { PrintTemplatesListPage } from './print/print-templates-list.page';
 import { EmailTemplatesListPage } from './email/email-templates-list.page';
 import { WhatsappTemplatesListPage } from './whatsapp/whatsapp-templates-list.page';
 import { WhatsappTemplateEditorPage } from './whatsapp/whatsapp-template-editor.page';
+import { PrintTemplateEditorPage } from './print/print-template-editor.page';
+import { unsavedChangesGuard } from './shared/unsaved-changes.guard';
 import {
   LEGACY_EMAIL_TEMPLATES_REDIRECTS,
   LEGACY_PRINT_FORMATS_REDIRECTS,
@@ -104,6 +106,22 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       const order = TEMPLATES_ROUTES.map((route) => route.path);
       expect(order.indexOf('whatsapp/new')).toBeLessThan(order.indexOf(''));
       expect(order.indexOf('whatsapp/:id')).toBeLessThan(order.indexOf(''));
+    });
+
+    it('P16 · el editor de impresión (formato y plantilla de biblioteca) vive fuera del shell con guard de pestaña y de cambios sin guardar', async () => {
+      for (const path of ['print/library/:id', 'print/:formatType']) {
+        const route = TEMPLATES_ROUTES.find((candidate) => candidate.path === path)!;
+        expect(route.component).withContext(path).toBeUndefined();
+        expect(route.canActivateChild).withContext(path).toEqual([moduleTabPermissionGuard]);
+        expect(route.data?.['moduleTabs']).withContext(path).toBe(TEMPLATES_TABS);
+        const page = route.children![0];
+        expect(page.canDeactivate).withContext(path).toEqual([unsavedChangesGuard]);
+        expect(await (page.loadComponent as () => Promise<unknown>)()).withContext(path).toBe(PrintTemplateEditorPage);
+      }
+      // `print/library/:id` must win over `print/:formatType`, and both over the shell.
+      const order = TEMPLATES_ROUTES.map((route) => route.path);
+      expect(order.indexOf('print/library/:id')).toBeLessThan(order.indexOf('print/:formatType'));
+      expect(order.indexOf('print/:formatType')).toBeLessThan(order.indexOf(''));
     });
 
     it('el editor de correo vive fuera del shell (una sola cabecera), con su guard y aviso de cambios sin guardar', () => {

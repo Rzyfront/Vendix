@@ -295,6 +295,38 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     expect(api.remove).not.toHaveBeenCalled();
   });
 
+  it('P16 · «Marcar como predeterminada» asigna la aprobada al envío elegido y recarga', async () => {
+    await setup();
+    const assignments = TestBed.inject(TemplateAssignmentService) as jasmine.SpyObj<TemplateAssignmentService>;
+    assignments.upsert.and.returnValue(of({}) as never);
+    await menuAction('9', 'default');
+    expect(document.body.textContent).toContain('Marcar como predeterminada');
+    const dialog = fixture.debugElement.query((element) => element.name === 'app-template-default-dialog')
+      .componentInstance;
+    dialog.onSelect('order_event:shipped');
+    await dialog.save();
+    expect(assignments.upsert).toHaveBeenCalledWith('order_event', 'shipped', {
+      channel: 'whatsapp',
+      template_id: 9,
+      enabled: true,
+    });
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('P16 · un borrador en uso no se elimina: muestra dónde se usa', async () => {
+    await setup();
+    api.usage.and.returnValue(
+      of({ in_use: true, uses: [{ kind: 'campaign', ref: '4', label: 'Campaña de bienvenida', active: true }] }) as never,
+    );
+    await menuAction('11', 'delete');
+    await settle();
+    expect(api.usage).toHaveBeenCalledWith('whatsapp', '11');
+    expect(document.body.textContent).toContain('Esta plantilla está en uso');
+    expect(document.body.textContent).toContain('Campaña de bienvenida');
+    expect(api.remove).not.toHaveBeenCalled();
+  });
+
   it('un borrador sin uso se elimina tras confirmar', async () => {
     await setup();
     api.usage.and.returnValue(of({ in_use: false, uses: [] }) as never);

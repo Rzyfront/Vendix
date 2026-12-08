@@ -50,7 +50,7 @@ interface PreviewCard {
     `,
   ],
   template: `
-    <div class="chat rounded-2xl p-3 sm:p-4" aria-label="Vista previa del mensaje">
+    <div class="chat rounded-2xl p-3 sm:p-4" role="group" aria-label="Vista previa del mensaje" data-testid="wa-preview">
       <div class="bubble max-w-[320px] rounded-2xl rounded-tl-sm px-3 py-2 shadow-sm">
         @if (media(); as media) {
           @if (media.format === 'IMAGE' && media.url) {
@@ -118,7 +118,7 @@ interface PreviewCard {
         </div>
       }
       @if (buttons().length) {
-        <div class="mt-1 flex max-w-[320px] flex-col gap-1">
+        <div class="mt-1 flex max-w-[320px] flex-col gap-1" data-testid="wa-preview-buttons">
           @for (button of buttons(); track $index) {
             <div
               class="bubble flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-primary shadow-sm"

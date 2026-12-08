@@ -1,0 +1,150 @@
+import { signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
+import type { PrintPreviewMode } from '../../../../../../core/models/print-formats.model';
+import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
+import { PrintPaperPreviewComponent } from './print-paper-preview.component';
+
+interface Paper {
+  format: string;
+  is_roll: boolean;
+  orientation?: 'portrait' | 'landscape';
+}
+
+/** The facade signals the paper reads, set by each test. */
+function fakeFacade() {
+  const facade = {
+    draftDefinition: signal<{ paper: Paper } | null>({ paper: { format: 'thermal_80', is_roll: true } }),
+    zoomLevel: signal(100),
+    previewMode: signal<PrintPreviewMode>('dummy'),
+    previewConfigError: signal<string | null>(null),
+    safePreviewHtml: signal<SafeHtml | null>(null),
+    isPreviewLoading: signal(false),
+    previewPrintableWidthMm: signal<number | null>(null),
+    previewIsRoll: signal(true),
+    previewWidthMm: signal(80),
+    setZoom: jasmine.createSpy('setZoom'),
+    setPreviewMode: jasmine.createSpy('setPreviewMode'),
+    selectElement: jasmine.createSpy('selectElement'),
+  };
+  facade.setZoom.and.callFake((level: number) => facade.zoomLevel.set(Math.min(200, Math.max(50, level))));
+  return facade;
+}
+
+/** QUI-1199 P16 · B6: the print paper at its real size, with zoom and margins. */
+describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
+  let fixture: ComponentFixture<PrintPaperPreviewComponent>;
+  let facade: ReturnType<typeof fakeFacade>;
+
+  beforeEach(async () => {
+    facade = fakeFacade();
+    await TestBed.configureTestingModule({
+      imports: [PrintPaperPreviewComponent],
+      providers: [{ provide: PrintFormatsFacade, useValue: facade }],
+    }).compileComponents();
+    fixture = TestBed.createComponent(PrintPaperPreviewComponent);
+    await settle();
+  });
+
+  async function settle(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  const root = () => fixture.nativeElement as HTMLElement;
+  const byTestId = (id: string) => root().querySelector(`[data-testid="${id}"]`) as HTMLElement;
+  const frame = () => root().querySelector('.paper-frame') as HTMLElement;
+  const paper = () => root().querySelector('.paper') as HTMLElement;
+
+  async function usePaper(value: Paper): Promise<void> {
+    facade.draftDefinition.set({ paper: value });
+    facade.previewWidthMm.set(value.format === 'thermal_58' ? 58 : 80);
+    await settle();
+  }
+
+  const cases: ReadonlyArray<{ paper: Paper; label: string; width: string; height: string; band: number }> = [
+    { paper: { format: 'thermal_80', is_roll: true }, label: 'Rollo de 80 mm', width: '80mm', height: '0mm', band: 4 },
+    { paper: { format: 'thermal_58', is_roll: true }, label: 'Rollo de 58 mm', width: '58mm', height: '0mm', band: 5 },
+    { paper: { format: 'letter', is_roll: false }, label: 'Hoja de 216 mm', width: '216mm', height: '279mm', band: 0 },
+    { paper: { format: 'half_letter', is_roll: false }, label: 'Hoja de 216 mm', width: '216mm', height: '140mm', band: 0 },
+  ];
+
+  for (const sample of cases) {
+    it(`${sample.paper.format}: el papel va a su tamaño real, con sus márgenes y la franja no imprimible del rollo`, async () => {
+      await usePaper(sample.paper);
+      expect(byTestId('print-preview-paper').textContent).toContain(sample.label);
+      expect(frame().style.width).toBe(sample.width);
+      expect(paper().style.minHeight).toBe(sample.height);
+      expect(paper().classList.contains('is-roll')).toBe(sample.paper.is_roll);
+
+      const margins = byTestId('print-preview-margins');
+      expect(parseFloat(margins.style.left)).toBeGreaterThan(0);
+      expect(parseFloat(margins.style.right)).toBeGreaterThan(0);
+      expect(root().textContent).toContain('Márgenes');
+
+      expect(root().querySelectorAll('.nonprintable').length).toBe(sample.band ? 2 : 0);
+      if (sample.band) {
+        expect(root().textContent).toContain(`No imprimible (${sample.band} mm por lado)`);
+      }
+    });
+  }
+
+  it('media carta en horizontal toma el ancho como alto', async () => {
+    await usePaper({ format: 'half_letter', is_roll: false, orientation: 'landscape' });
+    expect(paper().style.minHeight).toBe('216mm');
+  });
+
+  it('el zoom va de 50 % a 200 %: botones, barra y volver al 100 %', async () => {
+    const zoomIn = byTestId('print-preview-zoom-in').querySelector('button') as HTMLButtonElement;
+    const zoomOut = byTestId('print-preview-zoom-out').querySelector('button') as HTMLButtonElement;
+
+    zoomIn.click();
+    await settle();
+    expect(facade.setZoom).toHaveBeenCalledWith(110);
+    expect(frame().style.zoom).toBe('1.1');
+    expect(byTestId('print-preview-zoom-reset').textContent).toContain('110 %');
+
+    const range = byTestId('print-preview-zoom') as HTMLInputElement;
+    range.value = '200';
+    range.dispatchEvent(new Event('input'));
+    await settle();
+    expect(facade.zoomLevel()).toBe(200);
+    expect(zoomIn.disabled).toBeTrue();
+
+    facade.zoomLevel.set(50);
+    await settle();
+    expect(zoomOut.disabled).toBeTrue();
+
+    byTestId('print-preview-zoom-reset').click();
+    await settle();
+    expect(facade.zoomLevel()).toBe(100);
+  });
+
+  it('mientras genera muestra la carga y luego pinta el HTML del backend en un iframe aislado', async () => {
+    expect(root().textContent).toContain('Generando la vista previa…');
+    expect(byTestId('print-preview-iframe')).toBeNull();
+
+    const sanitizer = TestBed.inject(DomSanitizer);
+    facade.safePreviewHtml.set(sanitizer.bypassSecurityTrustHtml('<p>Ticket</p>'));
+    await settle();
+    const iframe = byTestId('print-preview-iframe') as HTMLIFrameElement;
+    expect(iframe.getAttribute('srcdoc')).toBe('<p>Ticket</p>');
+    expect(iframe.getAttribute('sandbox')).toBe('allow-same-origin');
+    expect(iframe.title).toBe('Vista previa del documento');
+  });
+
+  it('un error de configuración se avisa y se mantiene el último estado válido', async () => {
+    facade.previewConfigError.set('El margen supera el papel.');
+    await settle();
+    const alert = byTestId('print-preview-config-error');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('El margen supera el papel. La vista previa muestra el último estado válido.');
+  });
+
+  it('alterna «Ver impresión» y «Ver variables»', async () => {
+    (byTestId('print-preview-mode-tokenized').querySelector('button') as HTMLButtonElement).click();
+    await settle();
+    expect(facade.setPreviewMode).toHaveBeenCalledOnceWith('tokenized');
+  });
+});

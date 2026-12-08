@@ -68,6 +68,40 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     expect(toast.info).toHaveBeenCalled();
   });
 
+  // QUI-1199 P16 (B5): la vista previa sigue al borrador mientras se edita, sin pedir una por tecla.
+  it('cada cambio del borrador pide una vista previa nueva con el último borrador, agrupando los cambios seguidos', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    client.previewFormat.calls.reset();
+    client.previewFormat.and.returnValue(
+      of({ html: '<p>editado</p>', width_mm: 80, is_roll: true, definition: detail().definition }),
+    );
+
+    jasmine.clock().install();
+    try {
+      facade.updateDraftDefinition((def) => {
+        def.sections[0].title = 'Gracias';
+        return def;
+      });
+      facade.updateDraftDefinition((def) => {
+        def.sections[0].title = 'Gracias por tu compra';
+        return def;
+      });
+      jasmine.clock().tick(299);
+      expect(client.previewFormat).not.toHaveBeenCalled();
+      jasmine.clock().tick(1);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+    await Promise.resolve();
+
+    expect(client.previewFormat).toHaveBeenCalledTimes(1);
+    const [formatType, draft] = client.previewFormat.calls.mostRecent().args;
+    expect(formatType).toBe('pos_sale_ticket');
+    expect((draft as { sections: Array<{ title?: string }> }).sections[0].title).toBe('Gracias por tu compra');
+    expect(facade.previewHtml()).toBe('<p>editado</p>');
+  });
+
   // QUI-1199 E-P8: el ticket POS no deja ocultar la leyenda no fiscal y lo explica.
   it('bloquea ocultar la leyenda no fiscal del ticket POS con explicación y no cambia el borrador', async () => {
     client.getFormatDetail.and.returnValue(of(detail()));

@@ -226,6 +226,16 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
     expect(document.body.querySelector('[data-testid="template-preview"] iframe')).not.toBeNull();
   });
 
+  it('P16 · la miniatura de la tarjeta es el correo que renderiza el backend, a 600 px', async () => {
+    await setup();
+    const row = RESPONSE.email!.find((item) => item.ref === '7')!;
+    emails.get.calls.reset();
+    const thumbnail = await page()['thumbnailOf'](row)();
+    expect(emails.get).toHaveBeenCalledOnceWith(7);
+    expect(thumbnail).toEqual({ html: '<p>Ana</p>', widthPx: 600 });
+    expect(fixture.nativeElement.querySelector('[data-testid="template-card-7"] app-template-thumbnail')).not.toBeNull();
+  });
+
   it('duplica una plantilla', async () => {
     await setup();
     await menuAction('6', 'duplicate');
