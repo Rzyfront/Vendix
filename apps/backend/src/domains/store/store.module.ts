@@ -96,6 +96,7 @@ import { UomModule } from './uom/uom.module';
 import { BulkUploadsModule } from './bulk-uploads/bulk-uploads.module';
 import { ImportCleanupModule } from './imports/cleanup/import-cleanup.module';
 import { BulkImportModule } from './bulk-import/bulk-import.module';
+import { ImportsModule } from './imports/imports.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
 import { CrmModule } from './crm/crm.module';
@@ -207,6 +208,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     BulkUploadsModule,
     BulkImportModule,
     ImportCleanupModule,
+    ImportsModule,
     WeeklyReportModule,
     PrintFormatsModule,
     CrmModule,
