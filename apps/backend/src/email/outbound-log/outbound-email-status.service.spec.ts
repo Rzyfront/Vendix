@@ -46,6 +46,15 @@ describe('OutboundEmailStatusService (QUI-1198 S6)', () => {
     return { service, prisma, tx, events };
   }
 
+  it('an event with only the SES id (no RFC Message-ID header) matches a CRM row by provider_message_id', async () => {
+    // QUI-1198 r1 H2: CRM direct messages and campaigns store the SES id there.
+    const { service, prisma } = build();
+    await expect(service.apply(event({ rfc_message_id: null }))).resolves.toEqual(['applied']);
+    expect(prisma.crm_messages.findMany.mock.calls[0][0].where.OR).toEqual([
+      { provider_message_id: { in: ['ses-1'] } },
+    ]);
+  });
+
   it('marks a bounce with its reason, stores the event and publishes the change', async () => {
     const { service, prisma, tx, events } = build();
 

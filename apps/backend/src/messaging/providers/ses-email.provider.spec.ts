@@ -5,7 +5,7 @@ jest.mock('../../email/email.service', () => ({ EmailService: class {} }));
 import { SesEmailMessagingProvider } from './ses-email.provider';
 import { OutboundMessage, ResolvedChannel } from '../interfaces/messaging.interface';
 
-function setup(result: { success: boolean; messageId?: string; error?: string } = { success: true, messageId: '<m1@ses>' }) {
+function setup(result: { success: boolean; messageId?: string; providerMessageId?: string; error?: string } = { success: true, messageId: '<m1@ses>' }) {
   const email = { sendEmail: jest.fn().mockResolvedValue(result) };
   return { provider: new SesEmailMessagingProvider(email as never), email };
 }
@@ -56,6 +56,12 @@ describe('SesEmailMessagingProvider', () => {
       provider_message_id: '<m1@ses>',
       retryable: false,
     });
+  });
+
+  it('returns the SES id as provider_message_id when SES gave one (QUI-1198: delivery events match it)', async () => {
+    const { provider } = setup({ success: true, messageId: '<m1@vendix.online>', providerMessageId: '0100abc-ses' });
+    const result = await provider.send(message(), channel());
+    expect(result).toMatchObject({ status: 'sent', provider_message_id: '0100abc-ses' });
   });
 
   it('sends the ready-made HTML as is when the message carries one (library template)', async () => {

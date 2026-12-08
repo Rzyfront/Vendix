@@ -72,7 +72,10 @@ export class SesEmailMessagingProvider implements MessagingProvider {
       return {
         status: 'sent',
         provider: this.name,
-        provider_message_id: result.messageId,
+        // QUI-1198: the SES id is the one delivery events carry first
+        // (`mail.messageId`); the RFC Message-ID goes to
+        // `provider_message_id_alt` through the inbox capture.
+        provider_message_id: result.providerMessageId ?? result.messageId,
         retryable: false,
       };
     }
