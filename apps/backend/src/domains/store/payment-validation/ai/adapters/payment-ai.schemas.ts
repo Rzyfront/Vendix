@@ -245,12 +245,36 @@ export function traceFromResponse(appKey: string, response: AIResponse, models: 
   return {
     app_key: appKey,
     model: response.model ?? null,
-    engine_path: enginePathOf(response.model, models),
+    // H5 r3: el motor dice qué config sirvió; comparar modelos es solo el respaldo
+    // (mismo modelo en ambas configs o nombre con sufijo de versión lo confunden).
+    engine_path: response.engine_path ?? enginePathOf(response.model, models),
     ok: response.success === true,
     tokens: typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0 ? Math.floor(tokens) : 0,
     cost_usd: typeof cost === 'number' && Number.isFinite(cost) ? cost : null,
     error_code: response.success === true ? null : (response.error_code ?? 'provider_error'),
   };
+}
+
+/**
+ * Trazas de una respuesta de `run()` (H5 r3). Si sirvió el respaldo, antes va
+ * el intento primario fallido con su código, así `error_code` del análisis
+ * dice por qué no respondió el primario. Sin tokens: el motor ya lo registra.
+ */
+export function tracesFromResponse(appKey: string, response: AIResponse, models: AppModels): AiCallTrace[] {
+  const served = traceFromResponse(appKey, response, models);
+  if (response.engine_path !== 'fallback') return [served];
+  return [
+    {
+      app_key: appKey,
+      model: models.primary,
+      engine_path: 'primary',
+      ok: false,
+      tokens: 0,
+      cost_usd: null,
+      error_code: response.primary_error_code ?? 'primary_failed',
+    },
+    served,
+  ];
 }
 
 /** Camino del último intento exitoso (o `primary` si no hay traza). */

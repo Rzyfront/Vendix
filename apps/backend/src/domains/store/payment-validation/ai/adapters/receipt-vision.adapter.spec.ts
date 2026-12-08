@@ -120,6 +120,32 @@ describe('ReceiptVisionAdapter', () => {
     });
   });
 
+  it('H4 r3: asks the engine to accept a loaded fallback when the primary did not load', async () => {
+    const { adapter, aiEngine, extraction } = build();
+    extraction.extract.mockImplementation(async (o) => {
+      o.onResponse({ ...respond('vision-b'), engine_path: 'fallback', primary_error_code: 'AI_CONFIG_001' });
+      return { amount: 10 };
+    });
+    const res = await adapter.read({ store_id: 1, file: FILE, dedup_id: 'd' });
+    expect(aiEngine.assertVisionModelLinked).toHaveBeenCalledWith('payment_receipt_vision', { allowFallback: true });
+    expect(res).toMatchObject({ ok: true, path: 'fallback' });
+  });
+
+  it('H5 r3: the engine path wins over the model name, and the failed primary is traced with its code', async () => {
+    const { adapter, extraction } = build();
+    // Both configs on the same model: comparing names would say «primary».
+    extraction.extract.mockImplementation(async (o) => {
+      o.onResponse({ ...respond('vision-a'), engine_path: 'fallback', primary_error_code: 'provider_timeout' });
+      return { amount: 10 };
+    });
+    const res = await adapter.read({ store_id: 1, file: FILE, dedup_id: 'd' });
+    expect(res).toMatchObject({ ok: true, path: 'fallback' });
+    expect((res as { calls: unknown[] }).calls).toEqual([
+      expect.objectContaining({ engine_path: 'primary', ok: false, tokens: 0, error_code: 'provider_timeout' }),
+      expect.objectContaining({ engine_path: 'fallback', ok: true, tokens: 12 }),
+    ]);
+  });
+
   it('both fail: failed with short code and no content', async () => {
     const { adapter, extraction } = build();
     extraction.extract.mockRejectedValue(new AiExtractionError('ai_failed', 'secret receipt text'));

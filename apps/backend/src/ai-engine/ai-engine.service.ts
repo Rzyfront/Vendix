@@ -728,10 +728,18 @@ export class AIEngineService implements OnModuleInit {
    * Only callers that send an image should use this. Text apps legitimately run
    * on the default config.
    */
-  async assertVisionModelLinked(appKey: string): Promise<void> {
+  async assertVisionModelLinked(
+    appKey: string,
+    opts: { allowFallback?: boolean } = {},
+  ): Promise<void> {
     const app = await this.prisma.ai_engine_applications.findUnique({
       where: { key: appKey },
-      select: { config_id: true, is_active: true, name: true },
+      select: {
+        config_id: true,
+        fallback_config_id: true,
+        is_active: true,
+        name: true,
+      },
     });
 
     if (!app) {
@@ -747,6 +755,13 @@ export class AIEngineService implements OnModuleInit {
       );
     }
     if (!this.providers.get(app.config_id)) {
+      // `run()` serves a loaded fallback when the linked primary did not load.
+      if (
+        opts.allowFallback &&
+        this.resolveFallbackTarget(app, app.config_id)
+      ) {
+        return;
+      }
       throw new VendixHttpException(
         ErrorCodes.AI_CONFIG_001,
         `El modelo enlazado a "${app.name}" no está activo o no cargó. Revísalo en el panel de IA.`,
@@ -816,8 +831,12 @@ export class AIEngineService implements OnModuleInit {
       const provider = app.config_id
         ? this.providers.get(app.config_id)
         : this.getDefaultProvider();
+      const fallbackTarget = this.resolveFallbackTarget(app, resolvedConfigId);
+      // A linked primary that is inactive or failed to load is a failed
+      // primary: the configured fallback serves alone (no retries).
+      const primaryMissing = !provider && !!app.config_id && !!fallbackTarget;
 
-      if (!provider) {
+      if (!provider && !primaryMissing) {
         throw new VendixHttpException(
           app.config_id ? ErrorCodes.AI_CONFIG_001 : ErrorCodes.AI_PROVIDER_002,
         );
@@ -840,23 +859,31 @@ export class AIEngineService implements OnModuleInit {
       };
 
       // Primary first; one fallback attempt (no retries) when configured.
-      const fallbackTarget = this.resolveFallbackTarget(app, resolvedConfigId);
       const targets: Array<{ provider: AIProvider; configId: number | null }> =
-        [{ provider, configId: resolvedConfigId }];
+        [];
+      if (provider) targets.push({ provider, configId: resolvedConfigId });
       if (fallbackTarget) targets.push(fallbackTarget);
+      // Which config served and why the primary did not (callers audit it).
+      let primaryErrorCode: string | undefined = primaryMissing
+        ? ErrorCodes.AI_CONFIG_001.code
+        : undefined;
 
       for (let t = 0; t < targets.length; t++) {
         const target = targets[t];
-        if (t > 0) {
+        const isFallback = primaryMissing || t > 0;
+        if (isFallback) {
+          if (!primaryMissing) {
+            primaryErrorCode = lastResponse.error_code ?? 'provider_error';
+          }
           this.logFailedPrimaryAttempt(
             appKey,
             resolvedConfigId,
-            lastResponse.error,
+            primaryMissing ? 'primary config not loaded' : lastResponse.error,
             startTime,
           );
           resolvedConfigId = target.configId;
         }
-        const attempts = t === 0 ? maxRetries : 0;
+        const attempts = isFallback ? 0 : maxRetries;
         for (let attempt = 0; attempt <= attempts; attempt++) {
           try {
             lastResponse = await this.withProviderDeadline(options, (scoped) =>
@@ -870,7 +897,7 @@ export class AIEngineService implements OnModuleInit {
             );
           } catch (error: any) {
             // Without a fallback the failure surfaces exactly as before.
-            if (t > 0 || !fallbackTarget) throw error;
+            if (isFallback || !fallbackTarget) throw error;
             lastResponse = { success: false, error: error?.message };
           }
           // Cancellation is terminal even when the application's existing retry
@@ -897,6 +924,10 @@ export class AIEngineService implements OnModuleInit {
               lastResponse.content || '',
               app.output_format,
             );
+            lastResponse.engine_path = isFallback ? 'fallback' : 'primary';
+            if (isFallback && primaryErrorCode) {
+              lastResponse.primary_error_code = primaryErrorCode;
+            }
 
             // Subscription quota consumption (best-effort; never throws).
             await this.consumeSubscriptionQuota(

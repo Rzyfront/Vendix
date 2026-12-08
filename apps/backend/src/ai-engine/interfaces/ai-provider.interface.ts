@@ -181,6 +181,10 @@ export interface AIResponse {
   finish_reason?: 'stop' | 'tool_calls' | 'length';
   /** Real USD cost of this call on the config that served it; absent = unknown. */
   cost_usd?: number;
+  /** `run()` only: whether the app's primary or fallback config served. */
+  engine_path?: 'primary' | 'fallback';
+  /** `run()` only, when the fallback served: why the primary did not (code, never the message). */
+  primary_error_code?: string;
 }
 
 export interface AIStreamChunk {

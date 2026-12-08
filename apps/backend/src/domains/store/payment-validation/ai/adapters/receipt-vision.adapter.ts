@@ -20,7 +20,7 @@ import {
   classifyAiError,
   normalizeReceiptReading,
   successPath,
-  traceFromResponse,
+  tracesFromResponse,
   PROMPT_INJECTION_GUARD,
 } from './payment-ai.schemas';
 
@@ -89,7 +89,8 @@ export class ReceiptVisionAdapter implements ReceiptVisionPort {
     }
 
     try {
-      await this.aiEngine.assertVisionModelLinked(PAYMENT_AI_APP_KEYS.receipt_vision);
+      // H4 r3: un primario enlazado que no cargó no corta si el respaldo sí cargó.
+      await this.aiEngine.assertVisionModelLinked(PAYMENT_AI_APP_KEYS.receipt_vision, { allowFallback: true });
     } catch {
       return failed('not_configured');
     }
@@ -131,7 +132,7 @@ export class ReceiptVisionAdapter implements ReceiptVisionPort {
         messages: [{ role: 'user', content }],
         poolDedupId: dedup_id,
         onResponse: (response) =>
-          calls.push(traceFromResponse(PAYMENT_AI_APP_KEYS.receipt_vision, response, models)),
+          calls.push(...tracesFromResponse(PAYMENT_AI_APP_KEYS.receipt_vision, response, models)),
       });
       return { ok: true, data: normalizeReceiptReading(raw), path: successPath(calls), calls };
     } catch (error) {
