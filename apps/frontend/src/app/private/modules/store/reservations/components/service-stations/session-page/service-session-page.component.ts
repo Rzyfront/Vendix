@@ -1,6 +1,6 @@
 import { DecimalPipe, NgClass } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
-import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -830,7 +830,50 @@ export class ServiceSessionPageComponent {
     this.addPriceEdited.set(true);
   }
 
-  addItem(): void {
+  /** Backend code of an item refused because the consumption exceeds the received deposit. */
+  private static readonly DEPOSIT_EXHAUSTED_CODE = 'SERVICE_DEPOSIT_007';
+
+  private readonly depositPanel = viewChild(DepositPanelComponent);
+  /** What to retry, once, after the cashier recharges the deposit that refused it. */
+  private retryAfterRecharge: (() => void) | null = null;
+
+  private isDepositExhausted(error: unknown): boolean {
+    const wrapped = error as { errorCode?: string | null; cause?: unknown } | null;
+    const code = wrapped?.errorCode ?? parseApiError(wrapped?.cause ?? error).errorCode;
+    return code === ServiceSessionPageComponent.DEPOSIT_EXHAUSTED_CODE;
+  }
+
+  /**
+   * SERVICE_DEPOSIT_007: instead of a bare toast, explains why and opens the recharge modal
+   * with the shortfall; `retry` runs once after the recharge is saved. Returns false when the
+   * panel is not on screen (no deposit block), so the caller shows the plain error.
+   */
+  private promptRecharge(error: unknown, itemTotal: number | null, retry: () => void): boolean {
+    const panel = this.depositPanel();
+    if (!panel) return false;
+    const available = Math.max(0, Number(this.session()?.deposit?.remaining_for_consumption) || 0);
+    const shortfall = itemTotal != null ? Math.round((itemTotal - available) * 100) / 100 : 0;
+    this.retryAfterRecharge = retry;
+    this.toast.warning(
+      `${this.errorText(error, 'El consumo supera el anticipo recibido.')} Recarga el anticipo y el ítem se agregará de nuevo.`,
+    );
+    panel.openRecharge(shortfall > 0 ? shortfall : null);
+    return true;
+  }
+
+  /** The recharge was saved: resume the item that was refused, once. */
+  onDepositRecharged(): void {
+    const retry = this.retryAfterRecharge;
+    this.retryAfterRecharge = null;
+    retry?.();
+  }
+
+  /** The recharge dialog closed without saving: forget the pending item. */
+  onRechargeClosed(): void {
+    this.retryAfterRecharge = null;
+  }
+
+  addItem(retrying = false): void {
     const current = this.session();
     const productId = this.addProductId();
     if (!current || !productId) return;
@@ -862,6 +905,10 @@ export class ServiceSessionPageComponent {
         },
         error: (error: unknown) => {
           this.addingItem.set(false);
+          if (!retrying && this.isDepositExhausted(error)) {
+            const unit = price ?? this.addUnitPrice() ?? 0;
+            if (this.promptRecharge(error, unit * quantity, () => this.addItem(true))) return;
+          }
           this.toast.error(this.errorText(error, 'No fue posible agregar el ítem a la cuenta.'));
         },
       });
@@ -872,7 +919,7 @@ export class ServiceSessionPageComponent {
    * all-or-nothing call (same endpoint the walk-in uses). Catalog price; the note
    * of each line travels with it. The modal stays open on error so nothing is lost.
    */
-  onModalAddItems(items: TableSessionAddItem[]): void {
+  onModalAddItems(items: TableSessionAddItem[], retrying = false): void {
     const current = this.session();
     if (!current || !items.length || this.addingItem()) return;
     this.addingItem.set(true);
@@ -896,6 +943,10 @@ export class ServiceSessionPageComponent {
         },
         error: (error: unknown) => {
           this.addingItem.set(false);
+          if (!retrying && this.isDepositExhausted(error)) {
+            // The products modal stays open; the retry sends the same lines once the deposit is recharged.
+            if (this.promptRecharge(error, null, () => this.onModalAddItems(items, true))) return;
+          }
           this.toast.error(this.errorText(error, 'No fue posible agregar los ítems a la cuenta.'));
         },
       });

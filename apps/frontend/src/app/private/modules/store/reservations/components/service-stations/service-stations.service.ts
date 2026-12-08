@@ -167,6 +167,8 @@ export interface DepositPaymentInput {
   /** Canonical method type of the chosen store payment method (cash, card, bank_transfer...). */
   method: string;
   store_payment_method_id?: number;
+  /** `bank_accounts.id` the customer transferred to (transfer methods only). */
+  bank_account_id?: number;
   request_id: string;
 }
 

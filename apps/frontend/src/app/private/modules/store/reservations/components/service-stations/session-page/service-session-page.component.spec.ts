@@ -16,12 +16,12 @@ import { AddItemsModalComponent } from '../../../../restaurant-ops/tables/compon
 
 describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
   let fixture: ComponentFixture<ServiceSessionPageComponent>;
-  let api: jasmine.SpyObj<Pick<ServiceStationsService, 'addItemsBulk'>>;
-  let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error'>>;
+  let api: jasmine.SpyObj<Pick<ServiceStationsService, 'addItemsBulk' | 'addItem'>>;
+  let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'warning'>>;
 
   beforeEach(async () => {
-    api = jasmine.createSpyObj('ServiceStationsService', ['addItemsBulk']);
-    toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
+    api = jasmine.createSpyObj('ServiceStationsService', ['addItemsBulk', 'addItem']);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
     await TestBed.configureTestingModule({
       imports: [ServiceSessionPageComponent],
       providers: [
@@ -80,6 +80,78 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
     expect(c.showAddItemsModal()).toBeTrue();
     expect(c.addingItem()).toBeFalse();
     expect(toast.error).toHaveBeenCalled();
+  });
+
+  describe('QUI-1189 recharge when the deposit is exhausted (SERVICE_DEPOSIT_007)', () => {
+    const exhausted = () =>
+      throwError(() => ({
+        error: { error_code: 'SERVICE_DEPOSIT_007', message: 'El consumo supera el anticipo recibido por $20.000. Recarga el anticipo para continuar.' },
+      }));
+    let openRecharge: jasmine.Spy;
+
+    const withDepositPanel = (): ServiceSessionPageComponent => {
+      const c = fixture.componentInstance;
+      c.session.set({ id: 30, deposit: { remaining_for_consumption: 30000 } } as never);
+      c.addProductId.set(5);
+      c.addQuantity.set(2);
+      c.addUnitPrice.set(25000);
+      openRecharge = jasmine.createSpy('openRecharge');
+      spyOn(c as unknown as { depositPanel: () => unknown }, 'depositPanel').and.returnValue({ openRecharge });
+      spyOn(c, 'refreshSession');
+      return c;
+    };
+
+    it('opens the recharge modal with the shortfall and explains why, instead of only a toast', () => {
+      api.addItem.and.returnValue(exhausted());
+      const c = withDepositPanel();
+      c.addItem();
+      expect(openRecharge).toHaveBeenCalledOnceWith(20000);
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('Recarga el anticipo'));
+    });
+
+    it('after the recharge is saved, adds the same item once more', () => {
+      api.addItem.and.returnValues(exhausted(), of({}));
+      const c = withDepositPanel();
+      c.addItem();
+      expect(api.addItem).toHaveBeenCalledTimes(1);
+      c.onDepositRecharged();
+      expect(api.addItem).toHaveBeenCalledTimes(2);
+      expect(api.addItem.calls.argsFor(1)).toEqual(api.addItem.calls.argsFor(0));
+      // A second recharge event never replays it.
+      c.onDepositRecharged();
+      expect(api.addItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('forgets the item when the recharge dialog closes without a recharge', () => {
+      api.addItem.and.returnValue(exhausted());
+      const c = withDepositPanel();
+      c.addItem();
+      c.onRechargeClosed();
+      c.onDepositRecharged();
+      expect(api.addItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('other refusals keep the plain error toast and never open the recharge', () => {
+      api.addItem.and.returnValue(throwError(() => ({ error: { error_code: 'INV_STOCK_002', message: 'Sin stock' } })));
+      const c = withDepositPanel();
+      c.addItem();
+      expect(openRecharge).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalled();
+    });
+
+    it('the products modal gets the same recharge prompt and resends its lines once', () => {
+      api.addItemsBulk.and.returnValues(exhausted(), of({}));
+      const c = withDepositPanel();
+      c.showAddItemsModal.set(true);
+      const lines = [{ product_id: 5, quantity: 1 }];
+      c.onModalAddItems(lines);
+      expect(openRecharge).toHaveBeenCalledTimes(1);
+      expect(c.showAddItemsModal()).toBeTrue();
+      c.onDepositRecharged();
+      expect(api.addItemsBulk).toHaveBeenCalledTimes(2);
+      expect(c.showAddItemsModal()).toBeFalse();
+    });
   });
 
   it('the modal offers what the old selector offered: services limited to the station ones', () => {

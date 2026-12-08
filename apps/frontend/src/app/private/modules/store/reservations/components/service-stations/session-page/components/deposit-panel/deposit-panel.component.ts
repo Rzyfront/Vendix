@@ -5,7 +5,6 @@ import {
   BadgeComponent,
   ButtonComponent,
   IconComponent,
-  InputComponent,
   ModalComponent,
   SelectorComponent,
   SelectorOption,
@@ -16,7 +15,9 @@ import { CurrencyPipe } from '../../../../../../../../../shared/pipes/currency/c
 import { extractApiErrorMessage } from '../../../../../../../../../core/utils/api-error-handler';
 import { PaymentMethodsService } from '../../../../../../settings/payments/services/payment-methods.service';
 import { PaymentMethodState } from '../../../../../../settings/payments/interfaces/payment-methods.interface';
+import { DepositPaymentModalComponent } from '../../../deposit-payment-modal/deposit-payment-modal.component';
 import {
+  DepositPaymentInput,
   LeftoverAction,
   ServiceStationsService,
   SessionDeposit,
@@ -59,7 +60,7 @@ const LEFTOVER_LABELS: Record<StationLeftoverPolicy, string> = {
     BadgeComponent,
     ButtonComponent,
     IconComponent,
-    InputComponent,
+    DepositPaymentModalComponent,
     ModalComponent,
     SelectorComponent,
     SpinnerComponent,
@@ -80,6 +81,10 @@ export class DepositPanelComponent {
   readonly readOnly = input(false);
   /** Fires after a recharge or a settlement so the page reloads the session and its order. */
   readonly changed = output<void>();
+  /** Fires right after a recharge was saved (before `changed`), so the page can resume what it was doing. */
+  readonly recharged = output<void>();
+  /** Fires when the recharge dialog closes, whether or not a recharge was saved. */
+  readonly rechargeClosed = output<void>();
 
   protected readonly exhaustedLabels = EXHAUSTED_LABELS;
   protected readonly leftoverLabels = LEFTOVER_LABELS;
@@ -118,12 +123,10 @@ export class DepositPanelComponent {
   readonly methodOptions = computed<SelectorOption[]>(() => toDepositMethodOptions(this.choices()));
   readonly loadingMethods = signal(false);
 
-  // Recharge dialog
+  // Recharge dialog (shared deposit payment modal)
   readonly showRecharge = signal(false);
-  readonly rechargeAmount = signal<number | null>(null);
-  readonly rechargeMethodId = signal<number | null>(null);
+  readonly rechargeSuggested = signal(0);
   readonly recharging = signal(false);
-  private rechargeRequestId = newDepositRequestId();
 
   // Settlement dialog
   readonly showSettle = signal(false);
@@ -166,41 +169,28 @@ export class DepositPanelComponent {
 
   // ---------- Recharge ----------
 
-  openRecharge(): void {
-    this.rechargeRequestId = newDepositRequestId();
-    this.rechargeAmount.set(null);
-    this.loadMethods(() => this.rechargeMethodId.set(defaultDepositMethod(this.choices())?.id ?? null));
+  /** Opens the recharge modal; `suggested` (e.g. the shortfall of a refused item) prefills the amount. */
+  openRecharge(suggested?: number | null): void {
+    const amount = Number(suggested);
+    this.rechargeSuggested.set(Number.isFinite(amount) && amount > 0 ? amount : this.required());
     this.showRecharge.set(true);
   }
 
-  submitRecharge(): void {
-    const amount = Number(this.rechargeAmount());
-    const choice = this.choices().find((c) => c.id === this.rechargeMethodId());
-    if (!(amount > 0)) {
-      this.toast.error('Indica el monto de la recarga.');
-      return;
-    }
-    if (!choice) {
-      this.toast.error('Selecciona el medio de pago.');
-      return;
-    }
+  submitRecharge(input: DepositPaymentInput): void {
     this.recharging.set(true);
     this.api
-      .rechargeDeposit(this.sessionId(), {
-        amount,
-        method: choice.type,
-        store_payment_method_id: choice.id,
-        request_id: this.rechargeRequestId,
-      })
+      .rechargeDeposit(this.sessionId(), input)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.recharging.set(false);
           this.showRecharge.set(false);
           this.toast.success('Anticipo recargado.');
+          this.recharged.emit();
           this.changed.emit();
         },
         error: (error: unknown) => {
+          // The modal stays open and keeps its request_id: a retry never registers the recharge twice.
           this.recharging.set(false);
           this.toast.error(extractApiErrorMessage(error) || 'No fue posible recargar el anticipo.');
         },

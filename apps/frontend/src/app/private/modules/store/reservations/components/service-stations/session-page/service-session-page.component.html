@@ -108,7 +108,7 @@
                   <li class="flex items-center justify-between gap-2 text-xs">
                     <span class="flex items-center gap-1.5 min-w-0 text-[var(--color-text-primary)]">
                       <app-icon name="credit-card" [size]="12" class="text-[var(--color-text-secondary)] shrink-0" />
-                      <span class="truncate">{{ line.method }}</span>
+                      <span class="truncate">{{ line.method }}@if (line.bankAccount) { · {{ line.bankAccount }} }</span>
                       @if (line.inFlight) {
                         <app-tooltip content="El pago aún no se confirma" size="sm" position="top" color="default">
                           <span tabindex="0" class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--color-warning-light)] text-[var(--color-text-primary)]">En proceso</span>
@@ -147,7 +147,14 @@
           </div>
 
           @if (current.deposit; as deposit) {
-            <app-deposit-panel [sessionId]="current.id" [deposit]="deposit" [readOnly]="isClosed()" (changed)="refreshSession()" />
+            <app-deposit-panel
+              [sessionId]="current.id"
+              [deposit]="deposit"
+              [readOnly]="isClosed()"
+              (changed)="refreshSession()"
+              (recharged)="onDepositRecharged()"
+              (rechargeClosed)="onRechargeClosed()"
+            />
           }
 
           @if (intakeAnswers().length) {

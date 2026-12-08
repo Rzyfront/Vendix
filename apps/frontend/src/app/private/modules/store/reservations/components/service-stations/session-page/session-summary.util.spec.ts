@@ -27,10 +27,23 @@ describe('QUI-1170 session-summary.util', () => {
         { id: 4, amount: 5000, state: 'captured', store_payment_method: null },
       ]);
       expect(lines).toEqual([
-        { id: 1, method: 'Efectivo caja', amount: 50000, inFlight: false },
-        { id: 2, method: 'Transferencia', amount: 20000, inFlight: true },
-        { id: 4, method: 'Otro método', amount: 5000, inFlight: false },
+        { id: 1, method: 'Efectivo caja', amount: 50000, bankAccount: null, inFlight: false },
+        { id: 2, method: 'Transferencia', amount: 20000, bankAccount: null, inFlight: true },
+        { id: 4, method: 'Otro método', amount: 5000, bankAccount: null, inFlight: false },
       ]);
+    });
+
+    it('adds the bank account of a transfer so a deposit shows its method and account', () => {
+      const lines = sessionPaymentLines([
+        {
+          id: 9,
+          amount: 80000,
+          state: 'succeeded',
+          store_payment_method: { display_name: 'Transferencia' },
+          bank_account: { name: 'Cuenta caja', bank_name: 'Bancolombia', account_number: '1234' },
+        },
+      ]);
+      expect(lines).toEqual([{ id: 9, method: 'Transferencia', amount: 80000, bankAccount: 'Bancolombia · 1234 · Cuenta caja', inFlight: false }]);
     });
 
     it('returns an empty list without payments', () => {
