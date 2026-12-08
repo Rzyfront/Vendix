@@ -2,12 +2,12 @@ import { TemplateDispatchService } from './template-dispatch.service';
 import { TemplateSender } from './template-flows.types';
 
 describe('TemplateDispatchService (QUI-1131)', () => {
-  let assignments: { resolveAll: jest.Mock };
+  let assignments: Record<string, jest.Mock>;
   let service: TemplateDispatchService;
   let email: TemplateSender & { send: jest.Mock };
 
   beforeEach(() => {
-    assignments = { resolveAll: jest.fn().mockResolvedValue([]) };
+    assignments = {};
     service = new TemplateDispatchService(assignments as never);
     email = { channel: 'email', send: jest.fn().mockResolvedValue({ sent: true, channel: 'email' }) };
     service.registerSender(email);
@@ -33,41 +33,5 @@ describe('TemplateDispatchService (QUI-1131)', () => {
     await expect(
       service.dispatch({ storeId: 2, channel: 'email', templateId: 9, recipient: {} }),
     ).resolves.toEqual({ sent: false, channel: 'email', reason: 'smtp down' });
-  });
-
-  it('dispatchAssigned does nothing without an active assignment', async () => {
-    const results = await service.dispatchAssigned({
-      storeId: 2, scope: 'product', scopeRef: 15, recipient: { customer_id: 5 },
-    });
-    expect(results).toEqual([]);
-    expect(email.send).not.toHaveBeenCalled();
-  });
-
-  it('dispatchAssigned sends every active assignment with its template and context', async () => {
-    assignments.resolveAll.mockResolvedValue([
-      { channel: 'email', template_id: 9, enabled: true },
-    ]);
-    await service.dispatchAssigned({
-      storeId: 2,
-      scope: 'order_event',
-      scopeRef: 'paid',
-      recipient: { customer_id: 5 },
-      context: { order_id: 77 },
-    });
-    expect(email.send).toHaveBeenCalledWith({
-      storeId: 2,
-      channel: 'email',
-      templateId: 9,
-      recipient: { customer_id: 5 },
-      context: { order_id: 77 },
-      source: 'order_event:paid',
-    });
-  });
-
-  it('dispatchAssigned survives a resolver error', async () => {
-    assignments.resolveAll.mockRejectedValue(new Error('db'));
-    await expect(
-      service.dispatchAssigned({ storeId: 2, scope: 'product', scopeRef: 1, recipient: {} }),
-    ).resolves.toEqual([]);
   });
 });

@@ -3,10 +3,8 @@ import { TemplateAssignmentsService } from './template-assignments.service';
 import {
   TemplateAssignmentScope,
   TemplateChannel,
-  TemplateContextRefs,
   TemplateDispatchRequest,
   TemplateDispatchResult,
-  TemplateRecipient,
   TemplateSender,
 } from './template-flows.types';
 
@@ -62,41 +60,5 @@ export class TemplateDispatchService {
       );
       return { sent: false, channel: request.channel, reason };
     }
-  }
-
-  /**
-   * Trigger helper: resolves every enabled assignment of a flow (one per
-   * channel) and dispatches it. No assignment → nothing happens (today's
-   * behaviour).
-   */
-  async dispatchAssigned(params: {
-    storeId: number;
-    scope: TemplateAssignmentScope;
-    scopeRef: string | number;
-    recipient: TemplateRecipient;
-    context?: TemplateContextRefs;
-    required_tokens?: readonly string[];
-  }): Promise<TemplateDispatchResult[]> {
-    const rows = await this.assignments
-      .resolveAll(params.storeId, params.scope, params.scopeRef)
-      .catch((error) => {
-        this.logger.error(`Could not resolve template assignments: ${error?.message ?? error}`);
-        return [];
-      });
-    const results: TemplateDispatchResult[] = [];
-    for (const row of rows) {
-      results.push(
-        await this.dispatch({
-          storeId: params.storeId,
-          channel: row.channel,
-          templateId: row.template_id,
-          recipient: params.recipient,
-          context: params.context,
-          source: `${params.scope}:${params.scopeRef}`,
-          required_tokens: params.required_tokens,
-        }),
-      );
-    }
-    return results;
   }
 }
