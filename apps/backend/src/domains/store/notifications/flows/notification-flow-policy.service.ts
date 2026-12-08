@@ -166,7 +166,11 @@ export function computeEffectiveNotificationFlow(
       enabled && flow.channels.whatsapp && !needs_attention && override?.whatsapp_enabled !== false,
     needs_attention,
     whatsapp_switch: override?.whatsapp_enabled ?? null,
-    sound_id: in_app ? resolveSound(override?.sound ?? null, settings.sound_id) : null,
+    // A flow whose bell the screen offers no sound for stays silent on every path (D82, r6 H12).
+    sound_id:
+      in_app && !(flow.channels.in_app && !flow.bell_sound)
+        ? resolveSound(override?.sound ?? null, settings.sound_id)
+        : null,
     recipients:
       flow.delivery === 'broadcast' ? parseNotificationFlowRecipients(override?.recipients) : null,
   };

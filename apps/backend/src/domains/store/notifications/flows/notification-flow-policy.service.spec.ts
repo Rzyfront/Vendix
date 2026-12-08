@@ -96,7 +96,8 @@ describe('NotificationFlowPolicyService', () => {
           whatsapp_enabled: flow.channels.whatsapp,
           needs_attention: false,
           whatsapp_switch: null,
-          sound_id: SOUND,
+          // Bells written without the stream never sounded and offer no sound (D82, r6 H12).
+          sound_id: flow.channels.in_app && !flow.bell_sound ? null : SOUND,
           recipients: null,
         });
       },
@@ -404,6 +405,15 @@ describe('NotificationFlowPolicyService', () => {
       const { service } = build({ rows: [{ flow_key: 'new_order', whatsapp_enabled: true }] });
       expect((await service.resolveFlow(STORE_ID, 'new_order')).whatsapp_enabled).toBe(false);
     });
+  });
+
+  // r6 H12: «Asientos contables con error» offers no sound, so it never plays the store's.
+  it('un aviso sin sonido en la pantalla no lleva el sonido de la tienda', async () => {
+    const { service } = build({ settings: { notifications: { sound_id: SOUND } } });
+    const effective = await service.resolveFlow(STORE_ID, 'accounting_entry_failures');
+    expect(effective.in_app).toBe(true);
+    expect(effective.sound_id).toBeNull();
+    expect((await service.resolveFlow(STORE_ID, 'new_order')).sound_id).toBe(SOUND);
   });
 
   describe('lectura, caché y fallos', () => {
