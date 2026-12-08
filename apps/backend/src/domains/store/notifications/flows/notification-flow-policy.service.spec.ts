@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import {
   NOTIFICATION_FLOWS_CACHE_PREFIX,
   NOTIFICATION_FLOWS_CACHE_TTL_SECONDS,
+  NOTIFICATION_FLOWS_REINVALIDATE_MS,
   NotificationFlowPolicyService,
 } from './notification-flow-policy.service';
 import { NOTIFICATION_FLOWS, getNotificationFlow } from './notification-flow-catalog';
@@ -434,6 +435,29 @@ describe('NotificationFlowPolicyService', () => {
       });
       expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
       expect(findMany).toHaveBeenCalled();
+    });
+
+    // r2 H13: a read that raced the save cannot leave the old snapshot for 60 s.
+    it('invalidate vuelve a soltar la caché poco después', async () => {
+      jest.useFakeTimers();
+      try {
+        const { service, redis } = build();
+        await service.invalidate(STORE_ID);
+        expect(redis.del).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(NOTIFICATION_FLOWS_REINVALIDATE_MS);
+        expect(redis.del).toHaveBeenCalledTimes(2);
+        expect(redis.del).toHaveBeenLastCalledWith(`${NOTIFICATION_FLOWS_CACHE_PREFIX}${STORE_ID}`);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    // r2 H13: a database failure never switches back on what the store switched off.
+    it('base ilegible tras una lectura buena: sigue con la última configuración leída', async () => {
+      const { service, findMany } = build({ rows: [{ flow_key: 'new_order', enabled: false }] });
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
+      findMany.mockRejectedValueOnce(new Error('db down'));
+      expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
     });
 
     it('base ilegible: defaults del catálogo (nunca bloquea) y no cachea', async () => {

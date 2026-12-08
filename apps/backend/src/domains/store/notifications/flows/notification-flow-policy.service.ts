@@ -21,6 +21,14 @@ import type {
 /** Redis key of the per-store snapshot; dropped when the store saves a flow. */
 export const NOTIFICATION_FLOWS_CACHE_PREFIX = 'notif-flows:';
 export const NOTIFICATION_FLOWS_CACHE_TTL_SECONDS = 60;
+/**
+ * Second drop of the cache after a save (r2 H13): an emission that read the
+ * database just before the save committed may write the old snapshot back
+ * after the first drop. This one removes it.
+ */
+export const NOTIFICATION_FLOWS_REINVALIDATE_MS = 2000;
+/** Stores whose last good snapshot is kept in memory for a database failure. */
+const LAST_GOOD_SNAPSHOTS = 500;
 
 /** `sound` column value meaning "no sound for this flow". */
 export const NOTIFICATION_FLOW_SOUND_NONE = 'none';
@@ -279,6 +287,12 @@ export class NotificationFlowPolicyService {
   private readonly logger = new Logger(NotificationFlowPolicyService.name);
   /** Emissions without a flow already warned about in this process. */
   private readonly warned = new Set<string>();
+  /**
+   * Last snapshot read per store (r2 H13): when the database fails, the gate
+   * keeps what the store configured instead of switching back on what it
+   * switched off. Only without any previous read do the catalog defaults apply.
+   */
+  private readonly lastGood = new Map<number, StoreNotificationFlowsSnapshot>();
 
   constructor(
     private readonly global_prisma: GlobalPrismaService,
@@ -317,6 +331,13 @@ export class NotificationFlowPolicyService {
 
   /** Drops the cached snapshot of the store; call it after saving its flows or settings. */
   async invalidate(store_id: number): Promise<void> {
+    this.lastGood.delete(store_id);
+    await this.dropCache(store_id);
+    const again = setTimeout(() => void this.dropCache(store_id), NOTIFICATION_FLOWS_REINVALIDATE_MS);
+    again.unref?.();
+  }
+
+  private async dropCache(store_id: number): Promise<void> {
     try {
       await this.redis.del(this.cacheKey(store_id));
     } catch (error) {
@@ -344,7 +365,7 @@ export class NotificationFlowPolicyService {
     const key = this.cacheKey(store_id);
     try {
       const cached = await this.redis.get(key);
-      if (cached) return JSON.parse(cached) as StoreNotificationFlowsSnapshot;
+      if (cached) return this.remember(store_id, JSON.parse(cached) as StoreNotificationFlowsSnapshot);
     } catch (error) {
       this.logger.debug(
         `Notification flows cache unreadable for store ${store_id}: ${(error as Error)?.message}`,
@@ -355,16 +376,30 @@ export class NotificationFlowPolicyService {
     try {
       snapshot = await this.load(store_id);
     } catch (error) {
+      const last = this.lastGood.get(store_id);
       this.logger.warn(
-        `Notification flows of store ${store_id} unreadable; catalog defaults apply: ${(error as Error)?.message}`,
+        `Notification flows of store ${store_id} unreadable; ${last ? 'last read configuration' : 'catalog defaults'} apply: ${(error as Error)?.message}`,
       );
-      return EMPTY_SNAPSHOT;
+      return last ?? EMPTY_SNAPSHOT;
     }
+    this.remember(store_id, snapshot);
 
     try {
       await this.redis.set(key, JSON.stringify(snapshot), 'EX', NOTIFICATION_FLOWS_CACHE_TTL_SECONDS);
     } catch {
       // Without cache the next emission reads the database again.
+    }
+    return snapshot;
+  }
+
+  private remember(
+    store_id: number,
+    snapshot: StoreNotificationFlowsSnapshot,
+  ): StoreNotificationFlowsSnapshot {
+    this.lastGood.delete(store_id);
+    this.lastGood.set(store_id, snapshot);
+    if (this.lastGood.size > LAST_GOOD_SNAPSHOTS) {
+      this.lastGood.delete(this.lastGood.keys().next().value as number);
     }
     return snapshot;
   }
