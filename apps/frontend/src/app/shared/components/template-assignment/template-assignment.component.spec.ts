@@ -95,6 +95,10 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
     ) as HTMLAnchorElement | null;
     expect(link?.textContent?.trim()).toBe('Editar plantilla');
     expect(link?.getAttribute('href')).toBe('/admin/settings/templates/email/9');
+    // r8 H4 · it lives inside the campaign wizard, the product form and the
+    // flow editor: a new tab keeps the work in progress there.
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(link?.getAttribute('rel')).toBe('noopener');
   });
 
   it('H21: hides «Editar plantilla» and «Crear una plantilla» when the role cannot open the channel tab', async () => {

@@ -93,7 +93,16 @@ interface ChannelState {
               <app-icon name="info" [size]="14" />
               Aún no tienes plantillas.
               @if (canOpenTab(row.channel)) {
-                <a class="font-medium text-primary underline" [routerLink]="row.manageRoute">Crear una plantilla</a>
+                <a
+                  class="inline-flex items-center gap-1 font-medium text-primary underline"
+                  [routerLink]="row.manageRoute"
+                  target="_blank"
+                  rel="noopener"
+                  data-testid="template-assignment-create"
+                >
+                  Crear una plantilla
+                  <app-icon name="external-link" [size]="12" />
+                </a>
               }
             </p>
           }
@@ -101,10 +110,14 @@ interface ChannelState {
             <a
               class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary underline underline-offset-2"
               [routerLink]="[row.manageRoute, row.template_id]"
+              target="_blank"
+              rel="noopener"
+              aria-label="Editar plantilla (se abre en una pestaña nueva)"
               data-testid="template-assignment-edit"
             >
               <app-icon name="pencil" [size]="12" />
               Editar plantilla
+              <app-icon name="external-link" [size]="12" />
             </a>
           }
           @if (row.enabled && row.template_id) {
