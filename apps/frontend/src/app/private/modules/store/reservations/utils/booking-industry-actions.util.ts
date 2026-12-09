@@ -6,7 +6,10 @@ import { industryAllowsKey } from '../../../../../shared/constants/module-indust
  * «Check-in» (`PATCH /store/reservations/:id/check-in`) is a hospitality
  * action: a store without the `hospitality` industry never sees it, whatever
  * its other industries are. The backend applies the same rule with
- * `LodgingIndustryGuard` on that endpoint. Every other booking action
+ * `LodgingIndustryGuard` on that endpoint (`storeSupportsLodging`); keep both
+ * on the `hospitality` industry if either one changes. Customer self check-in
+ * from the online store («Ya llegué») is not an agenda action and is not
+ * gated here. Every other booking action
  * (confirmar, cancelar, no asistió, reagendar, iniciar, completar) is part of
  * the booking lifecycle of any industry that reaches the agenda.
  */
