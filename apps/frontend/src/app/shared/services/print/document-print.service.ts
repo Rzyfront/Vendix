@@ -60,6 +60,13 @@ const IMAGE_DECODE_TIMEOUT_MS = 15_000;
 const PRINT_CLEANUP_FALLBACK_MS = 60_000;
 
 /**
+ * QUI-1200 (r2 H1) — the sheet watermark layer the Print Gateway emits as the
+ * first child of `.print-container`. It holds a single `<img>`, so the first
+ * closing `</div>` ends it.
+ */
+const WATERMARK_LAYER = /<div class="vx-watermark-layer"[^>]*>[\s\S]*?<\/div>/;
+
+/**
  * Why the job is being sent to the printer. It is NOT a presentation decision:
  * it is what makes `copies: 0` mean two different, both-correct things.
  *
@@ -750,19 +757,43 @@ export class DocumentPrintService {
    * batch.
    */
   private composeBlocks(bodies: readonly string[], copies: number): string {
-    const blocks: string[] = [];
-
+    const repeated: string[] = [];
     for (const body of bodies) {
-      for (let copy = 0; copy < copies; copy++) {
-        blocks.push(
-          blocks.length === 0
-            ? body
-            : `<div style="break-before: page; page-break-before: always;">${body}</div>`,
-        );
-      }
+      for (let copy = 0; copy < copies; copy++) repeated.push(body);
     }
 
-    return blocks.join('');
+    return this.withOneSheetWatermark(repeated)
+      .map((body, index) =>
+        index === 0 ? body : `<div style="break-before: page; page-break-before: always;">${body}</div>`,
+      )
+      .join('');
+  }
+
+  /**
+   * QUI-1200 (r2 H1) — on a sheet the watermark layer is `position: fixed`
+   * when printing, so the browser paints it on EVERY page of the job. Copies
+   * and batches put several bodies in one job, and each body brings its own
+   * layer: they would stack (opacity `1 - (1 - o)^N`) until the text is
+   * unreadable. The combined job therefore keeps one fixed layer when every
+   * body carries the same one; when the layers differ (or some body has none)
+   * each layer stays inside its own document as `absolute`, so it never
+   * reaches another document's pages. A roll layer is already `absolute`
+   * inside its ticket and is left alone.
+   */
+  private withOneSheetWatermark(bodies: readonly string[]): string[] {
+    if (bodies.length < 2 || !bodies.some((body) => body.includes('print-container is-sheet'))) {
+      return [...bodies];
+    }
+    const layers = bodies.map((body) => body.match(WATERMARK_LAYER)?.[0] ?? null);
+    if (layers.every((layer) => layer === null)) return [...bodies];
+    if (layers.every((layer) => layer === layers[0])) {
+      return bodies.map((body, index) => (index === 0 ? body : body.replace(WATERMARK_LAYER, '')));
+    }
+    return bodies.map((body) =>
+      body.replace(WATERMARK_LAYER, (layer) =>
+        layer.replace('<div class="vx-watermark-layer"', '<div class="vx-watermark-layer" style="position: absolute;"'),
+      ),
+    );
   }
 
   /**
