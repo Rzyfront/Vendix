@@ -69,10 +69,12 @@ function toLocalDateString(d: Date): string {
  * Holds the scheduled-order choice made in the POS checkout (one per sale) and
  * reads availability. The picker lives in the Pedido step (toggle, day and
  * slot) and other sections read its summary (Pedido row, Envío), so the picker
- * state lives here and every section reads the same signals. The state survives closing the checkout modal: it is only
- * dropped by `reset()` (toggle off, charge completed, cart emptied or store
- * switch). With the setting off (default) `enabled()` is false, the UI never
- * renders and the sale payload never carries `schedule` (see
+ * state lives here and every section reads the same signals. Scheduling never
+ * picks the delivery lane: the cashier keeps choosing it in the same step (R1).
+ * The state survives closing the checkout modal: it is only dropped by
+ * `reset()` (toggle off, charge completed, cart emptied or store switch).
+ * With the setting off (default) `enabled()` is false, the UI never renders
+ * and the sale payload never carries `schedule` (see
  * `PosPaymentService.withSchedule`).
  */
 @Injectable({ providedIn: 'root' })
@@ -96,16 +98,6 @@ export class PosScheduledOrderService {
   readonly days = signal<FulfillmentDay[]>([]);
   readonly selectedDate = signal<string | null>(null);
   readonly selectedStart = signal<string | null>(null);
-  /**
-   * Delivery lane ('mesa' | 'llevar' | 'enviar') the cashier had before the
-   * scheduled order forced the delivery lane; kept so "Quitar" can give it back.
-   */
-  readonly previousDelivery = signal<string | null>(null);
-  /**
-   * Set by `reset({ revertDelivery: true })`: the lane the checkout must restore.
-   * The checkout consumes it (and clears it) because it owns the lane.
-   */
-  readonly revertDelivery = signal<string | null>(null);
   /** Set by the checkout when it refuses to advance; shows the missing field. */
   readonly showValidation = signal(false);
   readonly selectedDay = computed(
@@ -154,9 +146,7 @@ export class PosScheduledOrderService {
    * toggle off ("Quitar programación"), charge completed or cart emptied.
    * Closing the checkout modal must NOT call it.
    */
-  reset(opts: { revertDelivery?: boolean } = {}): void {
-    this.revertDelivery.set(opts.revertDelivery ? this.previousDelivery() : null);
-    this.previousDelivery.set(null);
+  reset(): void {
     this.active.set(false);
     this.days.set([]);
     this.selectedDate.set(null);
@@ -164,11 +154,6 @@ export class PosScheduledOrderService {
     this.loadError.set(null);
     this.showValidation.set(false);
     this.clear();
-  }
-
-  /** Remembers the lane that scheduling is about to override (only the first time per schedule). */
-  rememberDelivery(choice: string): void {
-    if (this.previousDelivery() === null) this.previousDelivery.set(choice);
   }
 
   selectDay(date: string): void {
