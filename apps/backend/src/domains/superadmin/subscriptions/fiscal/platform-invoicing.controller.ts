@@ -37,6 +37,7 @@ import { enrichAcquirerForStandard } from './acquirer-standard';
 import { PlatformCreditNotesService } from './platform-credit-notes.service';
 import { PlatformDeliveryService } from './platform-delivery.service';
 import { PlatformDianEventsService } from './platform-dian-events.service';
+import { RegisterPlatformDianEventDto } from './dto/platform-dian-event.dto';
 import { PlatformInvoicePdfService } from './platform-invoice-pdf.service';
 import {
   PlatformCreateCreditNoteDto,
@@ -752,9 +753,9 @@ export class PlatformInvoicingController {
   })
   async registerDianEvent(
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: { event_code?: string; description?: string },
+    @Body() body: RegisterPlatformDianEventDto,
   ): Promise<any> {
-    const result = await this.dianEvents.registerEvent(id, body ?? {});
+    const result = await this.dianEvents.registerEvent(id, body);
     return this.responseService.success(
       result,
       result.status === 'accepted'
