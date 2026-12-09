@@ -8,4 +8,10 @@ export const STORE_SETTINGS_UPDATED_EVENT = 'store_settings.updated';
 
 export interface StoreSettingsUpdatedEvent {
   store_id: number;
+  /**
+   * Bulk writers (the settings migration of every store): caches only drop
+   * their copy and read it again on the next use, instead of re-reading the
+   * database right away for each store.
+   */
+  lazy?: boolean;
 }

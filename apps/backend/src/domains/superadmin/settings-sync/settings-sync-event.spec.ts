@@ -28,13 +28,13 @@ describe('SettingsSyncService · announces each migrated store', () => {
     return { service: new SettingsSyncService(prisma, migrator, eventEmitter as any), prisma };
   }
 
-  it('emits store_settings.updated only for the stores it changed', async () => {
+  it('emits store_settings.updated (lazy: no re-read per store) only for the stores it changed', async () => {
     const emit = jest.fn();
     const { service, prisma } = build({ emit });
     await service.syncAllStores();
     expect(prisma.store_settings.update).toHaveBeenCalledTimes(1);
     expect(emit).toHaveBeenCalledTimes(1);
-    expect(emit).toHaveBeenCalledWith('store_settings.updated', { store_id: 4 });
+    expect(emit).toHaveBeenCalledWith('store_settings.updated', { store_id: 4, lazy: true });
   });
 
   it('without an event bus it migrates the same', async () => {

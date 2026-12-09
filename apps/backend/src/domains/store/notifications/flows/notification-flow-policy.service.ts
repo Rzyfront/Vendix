@@ -211,9 +211,11 @@ export function computeEffectiveNotificationFlow(
       in_app && !offersNoSound(flow)
         ? resolveSound(override?.sound ?? null, settings.sound_id)
         : null,
+    // A locked notice reaches its whole audience: recipients saved before
+    // the lock never narrow it (the API refuses to save them on a locked flow).
     recipients:
-      flow.delivery === 'broadcast' ? parseNotificationFlowRecipients(override?.recipients) : null,
-    copies: takesCopies(flow) ? parseNotificationFlowRecipients(override?.recipients) : null,
+      flow.delivery === 'broadcast' && !locked ? parseNotificationFlowRecipients(override?.recipients) : null,
+    copies: takesCopies(flow) && !locked ? parseNotificationFlowRecipients(override?.recipients) : null,
   };
 }
 
@@ -365,6 +367,12 @@ export class NotificationFlowPolicyService {
    * switched off. Only without any previous read do the catalog defaults apply.
    */
   private readonly lastGood = new Map<number, StoreNotificationFlowsSnapshot>();
+  /**
+   * Read of each store in progress: a burst of notices of one store (a bulk
+   * stock adjustment) with the cache empty or expired shares one read
+   * instead of one database round trip per notice.
+   */
+  private readonly inflight = new Map<number, Promise<StoreNotificationFlowsSnapshot>>();
 
   constructor(
     private readonly global_prisma: GlobalPrismaService,
@@ -434,6 +442,8 @@ export class NotificationFlowPolicyService {
    * instead of falling back to the catalog defaults.
    */
   async invalidate(store_id: number): Promise<void> {
+    // A read that started before the save must not be shared after it.
+    this.inflight.delete(store_id);
     try {
       const snapshot = this.remember(store_id, await this.load(store_id));
       await this.shareLastGood(store_id, snapshot);
@@ -464,14 +474,28 @@ export class NotificationFlowPolicyService {
    */
   @OnEvent(STORE_SETTINGS_UPDATED_EVENT)
   async onStoreSettingsUpdated(event: StoreSettingsUpdatedEvent): Promise<void> {
-    if (event?.store_id) await this.invalidate(event.store_id);
+    if (!event?.store_id) return;
+    if (!event.lazy) return this.invalidate(event.store_id);
+    // A bulk write: the next notice reads the store again, no read now.
+    this.inflight.delete(event.store_id);
+    await this.dropCache(event.store_id);
   }
 
   private cacheKey(store_id: number): string {
     return `${NOTIFICATION_FLOWS_CACHE_PREFIX}${store_id}`;
   }
 
-  private async snapshot(store_id: number): Promise<StoreNotificationFlowsSnapshot> {
+  private snapshot(store_id: number): Promise<StoreNotificationFlowsSnapshot> {
+    const running = this.inflight.get(store_id);
+    if (running) return running;
+    const read = this.readSnapshot(store_id).finally(() => {
+      if (this.inflight.get(store_id) === read) this.inflight.delete(store_id);
+    });
+    this.inflight.set(store_id, read);
+    return read;
+  }
+
+  private async readSnapshot(store_id: number): Promise<StoreNotificationFlowsSnapshot> {
     const key = this.cacheKey(store_id);
     try {
       const cached = await this.redis.get(key);

@@ -461,6 +461,7 @@ export class SettingsService {
             where: { store_id },
             data: { settings: migratedSettings, updated_at: new Date() },
           });
+          this.emitSettingsUpdated(store_id);
           this.logger.log(
             `[Settings] migrated store ${store_id}: v${result.fromVersion}->v${result.toVersion}`,
           );
@@ -1586,6 +1587,7 @@ export class SettingsService {
         },
       });
 
+      this.emitSettingsUpdated(storeId);
       this.logger.log(`Favicon updated in store_settings for store ${storeId}`);
 
       // Corre fuera de la petición que subió el logo (se dispara con
@@ -1661,6 +1663,7 @@ export class SettingsService {
       },
     });
 
+    this.emitSettingsUpdated(storeId);
     this.logger.log(`Branding updated in store_settings for store ${storeId}`);
 
     // QUI-1072: store branding never renames the organization.
@@ -1696,10 +1699,12 @@ export class SettingsService {
 
   async update(id: number, data: any) {
     await this.findOne(id);
-    return this.prisma.store_settings.update({
+    const updated = await this.prisma.store_settings.update({
       where: { id },
       data,
     });
+    this.emitSettingsUpdated(updated.store_id);
+    return updated;
   }
 
   async remove(id: number) {
@@ -2066,6 +2071,7 @@ export class SettingsService {
         });
       }
     });
+    this.emitSettingsUpdated(store_id);
 
     try {
       await this.auditService.logUpdate(

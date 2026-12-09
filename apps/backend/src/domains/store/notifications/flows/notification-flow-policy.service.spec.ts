@@ -84,7 +84,11 @@ describe('NotificationFlowPolicyService', () => {
       NOTIFICATION_FLOWS.filter((flow) => !flow.defaults.enabled && flow.match.length).map((flow) => [flow.key, flow]),
     )('%s: aviso nuevo, apagado sin configuración: sin campana, sonido ni correo (D111)', async (_key, flow) => {
       const { service } = build({ settings: { notifications: { sound_id: SOUND } } });
-      const effective = await service.resolveEmission(STORE_ID, flow.match[0].type, { any: 'data' });
+      const [m] = flow.match;
+      const effective = await service.resolveEmission(STORE_ID, m.type, {
+        any: 'data',
+        ...(m.variant ? { flow_variant: m.variant } : {}),
+      });
       expect(effective).toMatchObject({
         flow_key: flow.key,
         enabled: false,
@@ -256,6 +260,14 @@ describe('NotificationFlowPolicyService', () => {
       });
       const effective = await service.resolveEmission(STORE_ID, 'auto_renew_charge_failed');
       expect(effective).toMatchObject({ locked: true, enabled: true, in_app: true });
+    });
+
+    it('un flujo con candado llega a toda su audiencia aunque tenga destinatarios guardados de antes', async () => {
+      const { service } = build({
+        rows: [{ flow_key: 'auto_renew_charge_failed', recipients: { role_ids: [3], user_ids: [9] } }],
+      });
+      const effective = await service.resolveEmission(STORE_ID, 'auto_renew_charge_failed');
+      expect(effective).toMatchObject({ locked: true, recipients: null, copies: null });
     });
 
     it('destinatarios elegidos en un flujo difundido, limpios y sin repetidos', async () => {
@@ -504,6 +516,41 @@ describe('NotificationFlowPolicyService', () => {
       expect(Reflect.getMetadata('EVENT_LISTENER_METADATA', service.onStoreSettingsUpdated)).toEqual([
         expect.objectContaining({ event: 'store_settings.updated' }),
       ]);
+    });
+
+    it('avisos simultáneos de una tienda con la caché vacía comparten una sola lectura', async () => {
+      const { service, findMany, findFirst, redis } = build({ rows: [{ flow_key: 'new_order', enabled: false }] });
+      const results = await Promise.all(
+        Array.from({ length: 20 }, () => service.resolveEmission(STORE_ID, 'new_order')),
+      );
+      expect(results.every((r) => r.enabled === false)).toBe(true);
+      expect(findMany).toHaveBeenCalledTimes(1);
+      expect(findFirst).toHaveBeenCalledTimes(1);
+      expect(redis.get).toHaveBeenCalledTimes(1);
+      // Once finished, the next notice reads again (cache first).
+      await service.resolveEmission(STORE_ID, 'new_order');
+      expect(redis.get).toHaveBeenCalledTimes(2);
+    });
+
+    it('un guardado durante una lectura en curso no deja compartir esa lectura vieja', async () => {
+      const { service, findMany } = build();
+      let release!: () => void;
+      findMany.mockImplementationOnce(() => new Promise((resolve) => (release = () => resolve([]))));
+      const stale = service.resolveEmission(STORE_ID, 'new_order');
+      await new Promise((resolve) => setImmediate(resolve));
+      await service.invalidate(STORE_ID);
+      const fresh = service.resolveEmission(STORE_ID, 'new_order');
+      release();
+      await Promise.all([stale, fresh]);
+      // The first read, the re-read of invalidate and a new read after it.
+      expect(findMany).toHaveBeenCalledTimes(3);
+    });
+
+    it('una escritura masiva de ajustes (lazy) solo suelta la caché, sin leer la base en ese momento', async () => {
+      const { service, redis, findMany } = build();
+      await service.onStoreSettingsUpdated({ store_id: STORE_ID, lazy: true });
+      expect(redis.del).toHaveBeenCalledWith(`${NOTIFICATION_FLOWS_CACHE_PREFIX}${STORE_ID}`);
+      expect(findMany).not.toHaveBeenCalled();
     });
 
     it('Redis caído: lee la base y sigue', async () => {

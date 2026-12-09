@@ -73,6 +73,7 @@ export class SettingsSyncService {
             totalMigrated += 1;
             this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
               store_id: row.store_id,
+              lazy: true,
             } satisfies StoreSettingsUpdatedEvent);
             this.logger.log(
               `[SettingsSync] migrated store ${row.store_id}: v${result.fromVersion}->v${result.toVersion}`,

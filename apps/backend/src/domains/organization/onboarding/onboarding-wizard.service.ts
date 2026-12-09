@@ -757,6 +757,7 @@ export class OnboardingWizardService {
       where: { store_id: storeId },
       data: { settings, updated_at: new Date() },
     });
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, { store_id: storeId });
   }
 
   /**
@@ -1092,6 +1093,7 @@ export class OnboardingWizardService {
         where: { store_id },
         data: { settings: nextSettings as any, updated_at: new Date() },
       });
+      this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, { store_id });
     } else {
       const existing = await this.prismaService.organization_settings.findFirst({
         where: { organization_id: organizationId },
