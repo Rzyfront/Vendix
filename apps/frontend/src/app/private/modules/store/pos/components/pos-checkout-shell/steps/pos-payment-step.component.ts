@@ -1240,6 +1240,11 @@ export class PosPaymentStepComponent implements OnInit {
     // Business-hours / cash-register gates are intentionally skipped — the
     // legacy shipping flow (confirmShipping) never enforced them.
     if (!this.autoExecute()) {
+      // A station schedule whose deposit quote was never read cannot tell whether it needs the deposit.
+      if (this.cartState()?.linkedOrderId == null && linesMissingStationCharge(this.cartState()).length > 0) {
+        this.refreshStationQuotesThenResume(submit);
+        return;
+      }
       const blocker = consumableDepositOffCounterBlocker(this.cartState(), this.formatMoney);
       if (blocker) {
         this.toastService.error(blocker);

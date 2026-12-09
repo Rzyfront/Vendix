@@ -3345,9 +3345,16 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         });
 
         it('r2: una venta pagada que espera cocina (processing) no se vuelve la cuenta: la atención abre la suya', async () => {
-          await expect(openSold({ state: 'processing', grand_total: 30000 })).resolves.toMatchObject({ order_id: 200, rental_order_id: null });
+          await expect(
+            openSold({ state: 'processing', grand_total: 30000, payments: [{ amount: 30000, withheld_amount: 0, state: 'succeeded' }] }),
+          ).resolves.toMatchObject({ order_id: 200, rental_order_id: null });
           expect(touchedSale()).toBe(false);
           expect(deposits.moveToOrderInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ booking_id: 7, session_id: 30, order_id: 200 }));
+        });
+
+        it('r3 regresión: una venta en processing con saldo pendiente sigue la regla anterior (la atención la toma como su cuenta)', async () => {
+          await expect(openSold({ state: 'processing', grand_total: 30000, payments: [] })).resolves.toMatchObject({ order_id: 55 });
+          expect(orderCreate).not.toHaveBeenCalled();
         });
 
         it('regresión: una venta cancelada sigue rechazando con STATION_006', async () => {

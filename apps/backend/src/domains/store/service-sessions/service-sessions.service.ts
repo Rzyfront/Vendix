@@ -1918,16 +1918,20 @@ export class ServiceSessionsService {
   /**
    * Whether the booking order is a presential POS sale that sold the booked service as one of its lines
    * (`cart_item_id = cart-<line>`, line still live) and that «Iniciar» cannot take as the account: closed
-   * (`finished`/`delivered`), paid and in the kitchen (`processing`) or open on credit with other lines (`created`). That sale is
+   * (`finished`/`delivered`), paid and in the kitchen (`processing` with nothing owed) or open on credit with other
+   * lines (`created`). That sale is
    * never reopened nor re-linked: the attention opens its own account. A sale taken by another attention, voided,
    * refunded or with its charge still pending (`pending_payment`) keeps STATION_006.
    */
   private async isKeptPosSaleOrder(
     tx: Prisma.TransactionClient,
-    order: { id: number; state: string; service_session_id: number | null; channel: string | null; delivery_type: string | null },
+    order: Parameters<typeof rentalOrderBalance>[0] & { id: number; service_session_id: number | null; channel: string | null; delivery_type: string | null },
     cartItemId: string | null | undefined,
   ): Promise<boolean> {
     if (order.service_session_id || !(KEPT_POS_SALE_STATES as readonly string[]).includes(order.state) || !isPresentialPosSale(order)) return false;
+    // `processing` is kept only once the sale is paid (kitchen or later handover); with a balance it keeps the
+    // previous rule (the attention takes it as its account).
+    if (order.state === 'processing' && rentalOrderBalance(order).owedCents > 0) return false;
     if (!isOrderLineCartItemId(cartItemId)) return false;
     const soldLine = await tx.order_items.findFirst({
       where: { id: Number(cartItemId!.slice('cart-'.length)), order_id: order.id, cancelled_at: null },
