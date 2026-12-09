@@ -11,7 +11,16 @@ const MAX_PAGES = 40;
 export const OVERDUE_CATCH_UP_DAYS = 7;
 /** `credit_installment_reminder_logs` marker: rule key and channel of the overdue notice. */
 export const OVERDUE_RULE_KEY = 'overdue';
+/** Claim of the staff notice (bell and e-mail of the hub). */
 export const OVERDUE_CHANNEL = 'bell';
+/** Claim of the customer message: its own, so turning it on later still sends it. */
+export const OVERDUE_CUSTOMER_CHANNEL = 'customer';
+
+/** Who an `installment.overdue` is for: each listener acts only on its own audience. */
+export interface InstallmentOverdueAudiences {
+  staff: boolean;
+  customer: boolean;
+}
 /** The flows that listen to `installment.overdue`: the staff notice and the customer message. */
 export const OVERDUE_FLOW_KEYS = ['installment_overdue', 'credit_installment_overdue_customer'] as const;
 
@@ -75,7 +84,7 @@ export class CreditInstallmentOverdueJob {
     const oldest = new Date(today.getTime() - OVERDUE_CATCH_UP_DAYS * DAY_MS);
     let emitted = 0;
     let after: number | undefined;
-    const listened = new Map<number, boolean>();
+    const listened = new Map<number, InstallmentOverdueAudiences>();
     // Both flows start off: only the stores that turned one on are read, so
     // the page limit is never spent on stores that announce nothing.
     const stores = await this.flowPolicy.storesWithFlowsOn(OVERDUE_FLOW_KEYS);
@@ -106,31 +115,43 @@ export class CreditInstallmentOverdueJob {
 
       for (const inst of installments) {
         try {
-          if (!(await this.anyFlowOn(listened, inst.orders.store_id))) continue;
-          const claimed = await client.credit_installment_reminder_logs.createMany({
-            data: [
-              {
-                store_id: inst.orders.store_id,
-                installment_id: inst.id,
-                rule_key: OVERDUE_RULE_KEY,
-                channel: OVERDUE_CHANNEL,
-              },
-            ],
-            skipDuplicates: true,
-          });
-          if (claimed.count === 0) continue;
+          const on = await this.audiencesOn(listened, inst.orders.store_id);
+          if (!on.staff && !on.customer) continue;
+          // One claim per audience: a flow turned on after the other already
+          // announced the installment still gets it.
+          const audiences: InstallmentOverdueAudiences = {
+            staff: on.staff && (await this.claim(client, inst.orders.store_id, inst.id, OVERDUE_CHANNEL)),
+            customer:
+              on.customer && (await this.claim(client, inst.orders.store_id, inst.id, OVERDUE_CUSTOMER_CHANNEL)),
+          };
+          if (!audiences.staff && !audiences.customer) continue;
 
-          this.eventEmitter.emit('installment.overdue', {
-            store_id: inst.orders.store_id,
-            credit_id: inst.orders.id,
-            credit_number: inst.orders.order_number,
-            installment_id: inst.id,
-            installment_number: inst.installment_number,
-            customer_id: inst.orders.customer_id,
-            amount: Number(inst.remaining_balance),
-            due_date: inst.due_date,
-            order_id: inst.orders.id,
-          });
+          try {
+            await this.eventEmitter.emitAsync('installment.overdue', {
+              store_id: inst.orders.store_id,
+              credit_id: inst.orders.id,
+              credit_number: inst.orders.order_number,
+              installment_id: inst.id,
+              installment_number: inst.installment_number,
+              customer_id: inst.orders.customer_id,
+              amount: Number(inst.remaining_balance),
+              due_date: inst.due_date,
+              order_id: inst.orders.id,
+              audiences,
+            });
+          } catch (err) {
+            // Nothing was announced: give the claims back so the next run
+            // retries. The customer listener keeps its own claim, so a retry
+            // never sends that message twice.
+            const channels = [
+              ...(audiences.staff ? [OVERDUE_CHANNEL] : []),
+              ...(audiences.customer ? [OVERDUE_CUSTOMER_CHANNEL] : []),
+            ];
+            await client.credit_installment_reminder_logs.deleteMany({
+              where: { installment_id: inst.id, rule_key: OVERDUE_RULE_KEY, channel: { in: channels } },
+            });
+            throw err;
+          }
           emitted++;
         } catch (err: any) {
           this.logger.error(
@@ -149,20 +170,37 @@ export class CreditInstallmentOverdueJob {
     return emitted;
   }
 
+  /** Takes the claim of one audience; false when a previous run already took it. */
+  private async claim(
+    client: ReturnType<GlobalPrismaService['withoutScope']>,
+    store_id: number,
+    installment_id: number,
+    channel: string,
+  ): Promise<boolean> {
+    const claimed = await client.credit_installment_reminder_logs.createMany({
+      data: [{ store_id, installment_id, rule_key: OVERDUE_RULE_KEY, channel }],
+      skipDuplicates: true,
+    });
+    return claimed.count > 0;
+  }
+
   /**
-   * Whether the store has the staff or the customer flow on, read once per
-   * store and run. If the flows cannot be read the installment is announced,
-   * as before the flows: each listener still applies its own gate.
+   * Which of the staff and customer flows the store has on, read once per
+   * store and run. If the flows cannot be read both are announced, as before
+   * the flows: each listener still applies its own gate.
    */
-  private async anyFlowOn(cache: Map<number, boolean>, store_id: number): Promise<boolean> {
+  private async audiencesOn(
+    cache: Map<number, InstallmentOverdueAudiences>,
+    store_id: number,
+  ): Promise<InstallmentOverdueAudiences> {
     const cached = cache.get(store_id);
-    if (cached !== undefined) return cached;
-    let on = true;
+    if (cached) return cached;
+    let on: InstallmentOverdueAudiences = { staff: true, customer: true };
     try {
-      const flows = await Promise.all(
+      const [staff, customer] = await Promise.all(
         OVERDUE_FLOW_KEYS.map((key) => this.flowPolicy.resolveFlow(store_id, key)),
       );
-      on = flows.some((flow) => flow.enabled);
+      on = { staff: staff.enabled, customer: customer.enabled };
     } catch (err: any) {
       this.logger.warn(`Overdue flows of store ${store_id} not resolved: ${err?.message ?? err}`);
     }

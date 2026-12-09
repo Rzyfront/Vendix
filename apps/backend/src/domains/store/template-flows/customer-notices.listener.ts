@@ -262,10 +262,21 @@ export class CustomerNoticesListener {
 
   @OnEvent('installment.overdue', { async: true })
   async onInstallmentOverdue(
-    event: CustomerEvent & { credit_id?: number; credit_number: string; installment_id: number; installment_number: number; amount: number; due_date: unknown; order_id?: number },
+    event: CustomerEvent & {
+      credit_id?: number;
+      credit_number: string;
+      installment_id: number;
+      installment_number: number;
+      amount: number;
+      due_date: unknown;
+      order_id?: number;
+      /** Set by the overdue job: the message goes only when its claim was taken. */
+      audiences?: { staff: boolean; customer: boolean };
+    },
   ) {
     await this.guard('installment.overdue', async () => {
       if (!event.store_id || !event.customer_id) return;
+      if (event.audiences && !event.audiences.customer) return;
       if (await this.flowOff(event.store_id, NOTICE_FLOW.installment_overdue)) return;
       if (!(await this.claim(`installment_overdue:${event.store_id}:${event.installment_id}`))) return;
       await this.notify(event.store_id, NOTICE_FLOW.installment_overdue, { customer_id: event.customer_id }, {

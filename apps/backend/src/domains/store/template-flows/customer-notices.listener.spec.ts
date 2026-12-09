@@ -219,6 +219,15 @@ describe('CustomerNoticesListener · crédito y separados', () => {
     expect(call.notice.lines.join(' ')).toContain('ORD-31');
   });
 
+  it('installment.overdue no avisa al cliente cuando el job lo emitió solo para el personal', async () => {
+    const { listener, notices } = build();
+    await listener.onInstallmentOverdue({
+      store_id: STORE, credit_id: 31, credit_number: 'ORD-31', installment_id: 4, installment_number: 2, customer_id: 5, amount: 120000, due_date: '2027-03-01', order_id: 31,
+      audiences: { staff: true, customer: false },
+    });
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
   it('installment_payment.received avisa el pago recibido, uno por pago', async () => {
     const { listener, notices, redis } = build();
     await listener.onInstallmentPaid({

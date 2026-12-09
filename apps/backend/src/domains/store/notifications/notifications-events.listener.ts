@@ -836,7 +836,10 @@ export class NotificationsEventsListener {
     customer_id: number;
     amount: number;
     due_date: Date;
+    /** Set by the overdue job: the staff notice goes only when its claim was taken. */
+    audiences?: { staff: boolean; customer: boolean };
   }) {
+    if (event.audiences && !event.audiences.staff) return;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'installment_overdue',
