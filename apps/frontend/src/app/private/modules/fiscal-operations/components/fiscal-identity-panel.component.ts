@@ -253,9 +253,12 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             @if (saving()) {
               <app-icon name="loader-2" [size]="14" class="animate-spin text-text-secondary"></app-icon>
               <span class="text-text-secondary">Guardando…</span>
-            } @else if (dirty()) {
+            } @else if (hasEdits()) {
               <span class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
               <span class="text-text-primary">Tienes cambios sin guardar</span>
+            } @else if (ciiuUnificationPending()) {
+              <span class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
+              <span class="text-text-primary">Guarda para unificar el CIIU</span>
             } @else {
               <app-icon name="check-circle" [size]="14" class="text-success"></app-icon>
               <span class="text-text-secondary">Todo está guardado</span>
@@ -266,7 +269,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
               class="flex-1 sm:flex-none"
               variant="outline"
               size="sm"
-              [disabled]="!dirty() || saving()"
+              [disabled]="!hasEdits() || saving()"
               (clicked)="discard()"
             >
               Descartar
@@ -371,15 +374,24 @@ export class FiscalIdentityPanelComponent {
   private readonly legalJson = signal('');
   private readonly baselineLegalJson = signal('');
 
+  /** Edits made on screen since the last load: what «Descartar» undoes. */
+  readonly hasEdits = computed(
+    () => this.legalJson() !== this.baselineLegalJson(),
+  );
+
   /**
    * A saved RUT `ciiu` that differs from the ICA `ciiu_code` is shown unified
-   * (one field): saving it is a change the person has to confirm, so it counts
-   * as unsaved until the next save writes the same code in both.
+   * (one field). It is not an edit, so «Descartar» cannot undo it, but saving
+   * it is a change the person has to confirm: it stays pending until the next
+   * save writes the same code in both.
    */
+  readonly ciiuUnificationPending = computed(
+    () => !!this.legalForm()?.ciiuConflict(),
+  );
+
+  /** Something to save: edits or the pending CIIU unification. */
   readonly dirty = computed(
-    () =>
-      this.legalJson() !== this.baselineLegalJson() ||
-      !!this.legalForm()?.ciiuConflict(),
+    () => this.hasEdits() || this.ciiuUnificationPending(),
   );
 
   // ── Re-escaneo de RUT ─────────────────────────────────────

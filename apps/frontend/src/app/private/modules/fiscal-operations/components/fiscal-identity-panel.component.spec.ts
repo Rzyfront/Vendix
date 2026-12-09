@@ -477,7 +477,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
       el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent;
     expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).not.toBeNull();
     expect(panel.dirty()).toBe(true);
-    expect(saveState()).toContain('Tienes cambios sin guardar');
+    expect(saveState()).toContain('Guarda para unificar el CIIU');
 
     expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
     panel.save();
@@ -490,6 +490,38 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).toBeNull();
     expect(panel.dirty()).toBe(false);
     expect(saveState()).toContain('Todo está guardado');
+  });
+
+  it('con los CIIU en conflicto y sin ediciones, «Descartar» está deshabilitado y «Guardar» habilitado', async () => {
+    configure('store', () =>
+      of({ success: true, data: { fiscal_data: { ...SAVED, ciiu: '4711', ciiu_code: '4719' } } }),
+    );
+    const { fixture, el, form } = await mount();
+    const button = (label: string) =>
+      Array.from(el.querySelectorAll('[data-testid="fiscal-identity-savebar"] button')).find((b) =>
+        (b.textContent ?? '').includes(label),
+      ) as HTMLButtonElement;
+    const saveState = () =>
+      el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent!.trim();
+
+    expect(button('Descartar').disabled).toBe(true);
+    expect(button('Guardar cambios').disabled).toBe(false);
+    expect(saveState()).toBe('Guarda para unificar el CIIU');
+
+    // A real edit can be discarded; afterwards only the CIIU unification remains.
+    form!.form.controls.legal_name.setValue('Otro nombre');
+    fixture.detectChanges();
+    expect(button('Descartar').disabled).toBe(false);
+    expect(saveState()).toBe('Tienes cambios sin guardar');
+
+    button('Descartar').click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(form!.getValue().legal_name).toBe(SAVED.legal_name);
+    expect(button('Descartar').disabled).toBe(true);
+    expect(button('Guardar cambios').disabled).toBe(false);
+    expect(saveState()).toBe('Guarda para unificar el CIIU');
   });
 
   it('sin identidad guardada muestra el estado vacío con «Escanear RUT»', async () => {
