@@ -147,6 +147,7 @@
       "properties": {
         "fields": {
           "type": "array",
+          "maxItems": 20,
           "description": "Lista de campos a incluir. Cada uno se renderiza en una línea del bloque.",
           "items": {
             "type": "object",
@@ -178,6 +179,7 @@
     },
     "sections": {
       "type": "array",
+      "maxItems": 60,
       "description": "Lista ordenada de secciones que componen el documento.",
       "items": {
         "type": "object",
@@ -213,6 +215,7 @@
           },
           "fields": {
             "type": "array",
+            "maxItems": 100,
             "description": "Campos internos de la sección. Cada sección define su shape según type.",
             "items": {
               "type": "object",
@@ -267,6 +270,7 @@
     },
     "columns": {
       "type": "array",
+      "maxItems": 20,
       "description": "Definición de columnas para tablas (sections de tipo `items_table`).",
       "items": {
         "type": "object",
@@ -353,6 +357,7 @@
     },
     "tokens": {
       "type": "array",
+      "maxItems": 500,
       "description": "Tokens disponibles para `custom_template` (Handlebars-style `{{ path }}`).",
       "items": {
         "type": "object",

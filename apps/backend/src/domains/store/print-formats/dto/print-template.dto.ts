@@ -7,6 +7,7 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
+import { MaxSerializedLength } from '@common/decorators/max-serialized-length.decorator';
 import { PrintFormatTypeEnum } from '../enums/print-format.enum';
 
 // QUI-1199 (E-P12): mismos topes que las columnas (`print_templates.name`
@@ -14,6 +15,13 @@ import { PrintFormatTypeEnum } from '../enums/print-format.enum';
 // P2000 y la API respondía 500 en vez de un 400 legible.
 export const PRINT_TEMPLATE_NAME_MAX = 120;
 export const PRINT_TEMPLATE_DESCRIPTION_MAX = 255;
+
+/**
+ * QUI-1199 r7 H12 · Whole definition (or overrides) as JSON. The schema caps
+ * each text and list; this caps the sum (the global body admits 50 MB). A
+ * real format is a few KB; the free template alone admits 100 000 characters.
+ */
+export const PRINT_DEFINITION_MAX_SERIALIZED_LENGTH = 400_000;
 
 export class CreatePrintTemplateDto {
   @IsEnum(PrintFormatTypeEnum)
@@ -34,6 +42,7 @@ export class CreatePrintTemplateDto {
   description?: string;
 
   @IsObject()
+  @MaxSerializedLength(PRINT_DEFINITION_MAX_SERIALIZED_LENGTH)
   definition: Record<string, any>;
 
   @IsOptional()
@@ -59,6 +68,7 @@ export class UpdatePrintTemplateDto {
 
   @IsOptional()
   @IsObject()
+  @MaxSerializedLength(PRINT_DEFINITION_MAX_SERIALIZED_LENGTH)
   definition?: Record<string, any>;
 
   @IsOptional()

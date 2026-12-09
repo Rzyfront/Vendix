@@ -1,5 +1,12 @@
 import { RequestContextService } from '@common/context/request-context.service';
-import { TemplateVersionsService, sameTemplateSnapshot } from './template-versions.service';
+import {
+  TEMPLATE_VERSIONS_BYTES_BUDGET,
+  TEMPLATE_VERSIONS_KEPT,
+  TEMPLATE_VERSIONS_MIN_KEPT,
+  TemplateVersionsService,
+  sameTemplateSnapshot,
+  templateVersionsKept,
+} from './template-versions.service';
 
 /**
  * QUI-1199 P5 (D9) · Historial de versiones.
@@ -230,6 +237,21 @@ describe('TemplateVersionsService (QUI-1199 D9)', () => {
 
       expect(rows[0]).toMatchObject({ version: 1, label: 'Creada' });
       expect(rows).toHaveLength(51);
+    });
+
+    it('r7 H12 · una plantilla pesada conserva menos versiones (por tamaño, mínimo 10); una liviana, 50', async () => {
+      expect(templateVersionsKept(2_000)).toBe(TEMPLATE_VERSIONS_KEPT);
+      expect(templateVersionsKept(TEMPLATE_VERSIONS_BYTES_BUDGET / 20)).toBe(20);
+      expect(templateVersionsKept(1_500_000)).toBe(TEMPLATE_VERSIONS_MIN_KEPT);
+
+      const { prisma, rows } = fakePrisma();
+      const service = new TemplateVersionsService(prisma as never);
+      const heavy = 'x'.repeat(1_500_000);
+      for (let n = 1; n <= 15; n++) {
+        await service.record({ channel: 'email', ref: '7', before: { n: n - 1, heavy }, after: { n, heavy } });
+      }
+      // original + 15 saves = 16 written; the original and the last 10 stay.
+      expect(rows.map((r) => r.version)).toEqual([1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     });
 
     it('no toca las versiones de otras plantillas', async () => {

@@ -28,6 +28,13 @@ function describeOne(raw: unknown): string {
       return `el ancho imprimible debe estar entre ${Number(params.min)} y ${Number(params.max)} mm para un rollo de ${Number(params.width)} mm`;
   }
 
+  if (err.keyword === 'maxItems') {
+    // r7 H12 · each list of the definition has a ceiling.
+    const limit = Number(params.limit);
+    if (path === '/sections') return `el formato admite como máximo ${limit} secciones`;
+    if (path === '/columns') return `la tabla admite como máximo ${limit} columnas`;
+    return `una lista de la definición supera su máximo de ${limit} elementos`;
+  }
   if (err.keyword === 'pattern' && /\/id$/.test(path)) {
     return 'el identificador de una sección o columna solo admite letras, números, «_» y «-»';
   }

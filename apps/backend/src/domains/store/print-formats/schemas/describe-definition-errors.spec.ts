@@ -1,5 +1,9 @@
 import { describeDefinitionErrors } from './describe-definition-errors';
 import { validatePrintFormatDefinition } from './ajv-instance';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { CreatePrintTemplateDto, PRINT_DEFINITION_MAX_SERIALIZED_LENGTH } from '../dto/print-template.dto';
+import { UpdatePrintFormatConfigDto } from '../dto/print-format-config.dto';
 
 // QUI-1199 E-P3/E-P4/E-P6: el 422 de la definición decía «schema validation
 // failed …» en inglés. Cada causa real del editor tiene su frase en español.
@@ -15,6 +19,28 @@ describe('describeDefinitionErrors', () => {
     expect(describeDefinitionErrors(errors)).toBe(
       'No se puede guardar el formato: el orden de las secciones debe ser un número entero.',
     );
+  });
+
+  it('r7 H12: una definición con cientos de secciones o columnas se rechaza con su motivo', () => {
+    const section = (i: number) => ({ id: `s${i}`, type: 'custom_text', title: 'X', enabled: true, order: i });
+    const { valid, errors } = validatePrintFormatDefinition({ v: 2, paper, sections: Array.from({ length: 61 }, (_, i) => section(i)) });
+    expect(valid).toBe(false);
+    expect(describeDefinitionErrors(errors)).toBe('No se puede guardar el formato: el formato admite como máximo 60 secciones.');
+    expect(validatePrintFormatDefinition({ v: 2, paper, sections: Array.from({ length: 60 }, (_, i) => section(i)) }).valid).toBe(true);
+
+    const columns = Array.from({ length: 21 }, (_, i) => ({ id: `c${i}`, width_percent: 1 }));
+    expect(describeDefinitionErrors(validatePrintFormatDefinition({ v: 2, paper, columns }).errors)).toContain(
+      'la tabla admite como máximo 20 columnas',
+    );
+  });
+
+  it('r7 H12: la definición y los overrides tienen tope de tamaño total, aunque cada texto quepa', () => {
+    const big = { v: 2, paper, sections: [{ id: 's', type: 'custom_text', title: 'X', enabled: true, order: 1, custom_content: 'x'.repeat(PRINT_DEFINITION_MAX_SERIALIZED_LENGTH) }] };
+    const create = plainToInstance(CreatePrintTemplateDto, { format_type: 'pos_sale_ticket', name: 'Grande', definition: big });
+    expect(validateSync(create).map((error) => error.property)).toEqual(['definition']);
+    expect(validateSync(plainToInstance(UpdatePrintFormatConfigDto, { overrides: big })).map((error) => error.property)).toEqual(['overrides']);
+    const normal = plainToInstance(CreatePrintTemplateDto, { format_type: 'pos_sale_ticket', name: 'Normal', definition: { v: 2, paper } });
+    expect(validateSync(normal)).toEqual([]);
   });
 
   it('E-P4: llaves desbalanceadas en la plantilla personalizada', () => {

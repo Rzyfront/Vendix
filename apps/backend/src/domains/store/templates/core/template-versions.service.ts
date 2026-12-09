@@ -42,6 +42,22 @@ const MAX_INSERT_ATTEMPTS = 3;
 /** Versions kept per template besides its first one (D110). */
 export const TEMPLATE_VERSIONS_KEPT = 50;
 
+/**
+ * r7 H12 · Approximate storage one template's history may take. An email
+ * version holds its HTML, its plain text and its MJML (up to ~1.5 MB): fifty
+ * of them would be ~75 MB per template. Heavy templates keep fewer versions,
+ * as many as fit in this budget at the size of the newest, never under
+ * `TEMPLATE_VERSIONS_MIN_KEPT`. Small ones (every print format) keep 50.
+ */
+export const TEMPLATE_VERSIONS_BYTES_BUDGET = 16_000_000;
+export const TEMPLATE_VERSIONS_MIN_KEPT = 10;
+
+/** Versions kept for a template whose newest snapshot serializes to `size` characters. */
+export function templateVersionsKept(size: number): number {
+  const fit = Math.floor(TEMPLATE_VERSIONS_BYTES_BUDGET / Math.max(1, size));
+  return Math.max(TEMPLATE_VERSIONS_MIN_KEPT, Math.min(TEMPLATE_VERSIONS_KEPT, fit));
+}
+
 /** Page size of `list`: the whole retained history fits in one page. */
 export const TEMPLATE_VERSIONS_PAGE_DEFAULT = 100;
 
@@ -83,7 +99,8 @@ export function sameTemplateSnapshot(a: unknown, b: unknown): boolean {
  * never makes it fail: the save already happened and the store must keep
  * printing and sending as always (regla de oro). A failure is logged and the
  * save is kept; the next save writes the next number. After each insert it
- * prunes: the last 50 versions plus the first one (the `original`) stay (D110).
+ * prunes: the last 50 versions plus the first one (the `original`) stay (D110);
+ * a heavy template keeps fewer, down to 10, by size (r7 H12).
  *
  * Rows are scoped to the store of the request (`store_id`): the history of a
  * template shared by several stores (an organization print template, `lib:<id>`)
@@ -150,7 +167,7 @@ export class TemplateVersionsService {
     for (let attempt = 1; attempt <= MAX_INSERT_ATTEMPTS; attempt++) {
       try {
         await this.insert(storeId, context?.user_id ?? null, input);
-        await this.prune(input.channel, input.ref);
+        await this.prune(input.channel, input.ref, templateVersionsKept(JSON.stringify(input.after ?? null).length));
         return;
       } catch (error) {
         // Two saves at the same time took the same number: read it again.
@@ -238,13 +255,13 @@ export class TemplateVersionsService {
    * is what «Volver a la primera versión» goes back to). Runs after every
    * insert; a failure is logged and only leaves old rows.
    */
-  private async prune(channel: TemplateChannelKey, ref: string): Promise<void> {
+  private async prune(channel: TemplateChannelKey, ref: string, kept = TEMPLATE_VERSIONS_KEPT): Promise<void> {
     try {
       const where = { channel, template_ref: ref };
       const boundary = await this.prisma.template_versions.findFirst({
         where,
         orderBy: { version: 'desc' },
-        skip: TEMPLATE_VERSIONS_KEPT,
+        skip: kept,
         select: { version: true },
       });
       if (!boundary) return;

@@ -1,6 +1,8 @@
 import { IsBoolean, IsEnum, IsInt, IsOptional, IsObject, ValidateNested, IsNumber, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { print_format_type_enum } from '@prisma/client';
+import { MaxSerializedLength } from '@common/decorators/max-serialized-length.decorator';
+import { PRINT_DEFINITION_MAX_SERIALIZED_LENGTH } from './print-template.dto';
 
 export class UpdatePrintFormatConfigDto {
   @IsOptional()
@@ -17,12 +19,14 @@ export class UpdatePrintFormatConfigDto {
 
   @IsOptional()
   @IsObject()
+  @MaxSerializedLength(PRINT_DEFINITION_MAX_SERIALIZED_LENGTH)
   overrides?: Record<string, any>;
 }
 
 export class PrintPreviewRequestDto {
   @IsOptional()
   @IsObject()
+  @MaxSerializedLength(PRINT_DEFINITION_MAX_SERIALIZED_LENGTH)
   overrides?: Record<string, any>;
 
   @IsOptional()
