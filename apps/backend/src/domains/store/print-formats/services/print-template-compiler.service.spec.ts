@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { PrintTemplateCompilerService } from './print-template-compiler.service';
+import { PrintTemplateCompilerService, removeClosedElements } from './print-template-compiler.service';
 import { VendixHttpException } from 'src/common/errors';
 import { formatTicketLineAddOns } from '../providers/pos-sale-ticket.provider';
 
@@ -160,6 +160,32 @@ describe('PrintTemplateCompilerService', () => {
       const compact = service.compile('{{store.name}}-{{money totals.grand_total}}', data);
       const spaced = service.compile('{{ store.name }}-{{ money totals.grand_total }}', data);
       expect(spaced.compiled).toBe(compact.compiled);
+    });
+  });
+
+  describe('r8 H15 · iframe/object removal is linear and removes the same as the lazy regex', () => {
+    const lazy = (html: string) => html.replace(/<(iframe|object)\b[\s\S]*?<\/\1\s*>/gi, '');
+
+    it.each([
+      '<p>a</p><iframe src="x">inside</iframe><p>b</p>',
+      '<IFRAME>x</iframe ><object>y</OBJECT>z',
+      '<iframe>a<iframe>b</iframe>c</iframe>d',
+      '<iframe>a<object>b</iframe>c</object>d',
+      '<object>a<iframe>b</object>c</iframe>d',
+      '<iframe>open only',
+      '<iframe>x</iframe><iframe>never closed',
+      '<iframes>not an iframe</iframe>',
+      '</iframe><iframe>a</iframe>',
+      'no tags at all',
+    ])('%s', (html) => {
+      expect(removeClosedElements(html)).toBe(lazy(html));
+    });
+
+    it('a large template full of unclosed <iframe does not block', () => {
+      const html = `${'<iframe a>'.repeat(40_000)}</object>`;
+      const started = Date.now();
+      expect(removeClosedElements(html)).toBe(html);
+      expect(Date.now() - started).toBeLessThan(1000);
     });
   });
 

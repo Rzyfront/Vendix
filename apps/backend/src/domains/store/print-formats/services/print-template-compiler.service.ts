@@ -195,11 +195,10 @@ export class PrintTemplateCompilerService {
     // Repeat until stable: `<scr<script>ipt>` must not rebuild a tag after one pass.
     for (let pass = 0; pass < 5; pass++) {
       const before = out;
-      out = out
+      out = removeClosedElements(
         // Script-like elements go with their content (an unclosed one drops the rest).
-        .replace(/<(script|noembed|applet|frameset)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
-        // iframe/object go with their content only when they are really closed.
-        .replace(/<(iframe|object)\b[\s\S]*?<\/\1\s*>/gi, '')
+        out.replace(/<(script|noembed|applet|frameset)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, ''),
+      )
         // Stray opening or closing tags (void or unclosed elements, `form` keeps its
         // children): only the tag itself goes, never the rest of the document.
         .replace(/<\/?(?:script|iframe|object|embed|noembed|applet|frameset|frame|param|base|form)\b[^>]*>?/gi, '')
@@ -400,4 +399,38 @@ export class PrintTemplateCompilerService {
       .map((item) => (item.note ? `${String(item.name)} — ${String(item.note)}` : String(item.name)))
       .join(', ');
   }
+}
+
+/**
+ * `iframe` and `object` go with their content only when they are really
+ * closed: each one up to the first closing tag of its kind after it, as the
+ * lazy `/<(iframe|object)\b[\s\S]*?<\/\1\s*>/gi` did. That regex rescanned
+ * to the end of the text for every unclosed opener (quadratic: a large
+ * template full of `<iframe` blocked the event loop). Here every opener and
+ * closer is found once and the closers are walked with one pointer per kind,
+ * so the work is linear. An unclosed opener stays; the stray-tag pass that
+ * runs next removes the tag itself.
+ */
+export function removeClosedElements(html: string): string {
+  const closers: Record<string, Array<{ start: number; end: number }>> = { iframe: [], object: [] };
+  for (const match of html.matchAll(/<\/(iframe|object)\s*>/gi)) {
+    closers[match[1].toLowerCase()].push({ start: match.index!, end: match.index! + match[0].length });
+  }
+  if (!closers.iframe.length && !closers.object.length) return html;
+
+  const next: Record<string, number> = { iframe: 0, object: 0 };
+  let out = '';
+  let cursor = 0;
+  for (const match of html.matchAll(/<(iframe|object)\b/gi)) {
+    const start = match.index!;
+    if (start < cursor) continue;
+    const kind = match[1].toLowerCase();
+    const list = closers[kind];
+    while (next[kind] < list.length && list[next[kind]].start <= start) next[kind]++;
+    if (next[kind] >= list.length) continue;
+    out += html.slice(cursor, start);
+    cursor = list[next[kind]].end;
+    next[kind]++;
+  }
+  return out + html.slice(cursor);
 }
