@@ -25,6 +25,8 @@ import { ModuleShellActionsService } from '../../../../../../shared/components/m
 import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { TemplatesApiService } from '../shared/templates-api.service';
+import { hashText } from '../shared/template-cache-key';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import type { TemplateEmailPreview, TemplatesEmailRow } from '../shared/templates.model';
 import {
   TemplateCardComponent,
@@ -216,7 +218,7 @@ const FILTERS: FilterConfig[] = [
                   <app-template-thumbnail
                     cardThumbnail
                     fallbackIcon="mail"
-                    [cacheKey]="'email:' + row.ref + ':' + row.updated_at"
+                    [cacheKey]="thumbnailKey(row)"
                     [render]="thumbnailOf(row)"
                   />
                 </app-template-card>
@@ -245,6 +247,12 @@ const FILTERS: FilterConfig[] = [
 export class EmailTemplatesListPage {
   private readonly api = inject(TemplatesApiService);
   private readonly timezone = injectTemplateTimezone();
+  private readonly storeSettings = inject(StoreSettingsFacade);
+  /** The rendered email prints the store branding (logo, colors, name): a change must refresh the thumbnails. */
+  private readonly brandingVersion = computed(() => {
+    const settings = this.storeSettings.settings() as Record<string, unknown> | null;
+    return hashText(JSON.stringify(settings?.['branding'] ?? null));
+  });
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly shellActions = inject(ModuleShellActionsService);
@@ -346,7 +354,7 @@ export class EmailTemplatesListPage {
     return [
       row.is_active ? { label: 'Activa', variant: 'success' } : { label: 'Inactiva', variant: 'neutral' },
       row.in_use ? { label: 'En uso', variant: 'primary' } : { label: 'Sin asignar', variant: 'neutral' },
-      row.has_design ? { label: 'Diseño visual', variant: 'service' } : { label: 'HTML', variant: 'neutral' },
+      row.has_design ? { label: 'Diseño visual', variant: 'info' } : { label: 'HTML', variant: 'neutral' },
     ];
   }
 
@@ -413,6 +421,10 @@ export class EmailTemplatesListPage {
   /** The saved template rendered by the backend with the sample data (same renderer that sends). */
   private renderEmail(row: TemplatesEmailRow): Promise<TemplateEmailPreview> {
     return firstValueFrom(this.api.emailPreview(row.id));
+  }
+
+  protected thumbnailKey(row: TemplatesEmailRow): string {
+    return `email:${row.ref}:${row.updated_at}:${this.brandingVersion()}`;
   }
 
   protected thumbnailOf(row: TemplatesEmailRow): () => Promise<TemplateThumbnailContent> {

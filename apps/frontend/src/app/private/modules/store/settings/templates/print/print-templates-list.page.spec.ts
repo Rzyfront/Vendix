@@ -326,7 +326,28 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
     await settle();
     expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/print/pos_sale_ticket');
     expect(fixture.nativeElement.querySelector('[aria-label="Editar: Certificado de retención"]')).toBeNull();
-    expect(menuIds('withholding_practiced')).toEqual(['deactivate', 'gateway']);
+    expect(menuIds('withholding_practiced')).toEqual(['module', 'deactivate', 'gateway']);
+  });
+
+  it('un formato que se imprime desde otro módulo no dice «Así se imprime hoy» y ofrece «Ir al módulo»', async () => {
+    await setup();
+    (fixture.nativeElement.querySelector('[aria-label="Vista previa: Certificado de retención"]') as HTMLElement).click();
+    await settle();
+    const subtitle = page()['previewRequest']()!.subtitle;
+    expect(subtitle).not.toContain('Así se imprime hoy');
+    expect(subtitle).toContain('desde su propio módulo');
+
+    await menuAction('withholding_practiced', 'module');
+    expect(navigate).toHaveBeenCalledWith('/admin/accounting/taxes/withholding/certificates');
+  });
+
+  it('las insignias usan solo variantes sobrias y el género del filtro y de la insignia coincide', async () => {
+    await setup();
+    const organization = { kind: 'template', ref: 'lib:4', row: RESPONSE.print!.templates[1] } as never;
+    expect(page()['badgesOf'](organization).map((badge: { variant: string }) => badge.variant)).not.toContain('service');
+    const labels = page()['filterConfigs']().find((filter) => filter.key === 'origin')!.options!.map((option) => option.label);
+    expect(labels).toContain('Personalizado');
+    expect(labels).not.toContain('Personalizada');
   });
 
   it('una plantilla editable de la biblioteca se edita en su ruta; la de la organización ajena solo se previsualiza', async () => {

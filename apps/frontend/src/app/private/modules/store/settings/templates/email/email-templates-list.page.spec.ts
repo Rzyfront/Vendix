@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { Router, provideRouter } from '@angular/router';
@@ -43,6 +44,7 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
   let assignments: jasmine.SpyObj<TemplateAssignmentService>;
   let toast: jasmine.SpyObj<ToastService>;
   let permissions: string[];
+  const storeSettings = signal<Record<string, unknown> | null>(null);
 
   async function setup(listResult: unknown = of(RESPONSE)) {
     api = jasmine.createSpyObj<TemplatesApiService>('TemplatesApiService', [
@@ -70,7 +72,7 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
       imports: [EmailTemplatesListPage],
       providers: [
         provideRouter([]),
-        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota', settings: storeSettings } },
         { provide: TemplatesApiService, useValue: api },
         { provide: TemplateAssignmentService, useValue: assignments },
         { provide: ToastService, useValue: toast },
@@ -241,6 +243,16 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
     expect(api.emailPreview).toHaveBeenCalledOnceWith(7);
     expect(thumbnail).toEqual({ html: '<p>Ana</p>', widthPx: 600 });
     expect(fixture.nativeElement.querySelector('[data-testid="template-card-7"] app-template-thumbnail')).not.toBeNull();
+  });
+
+  it('la clave de la miniatura cambia con la marca de la tienda y la insignia de diseño no usa un color fijo', async () => {
+    storeSettings.set({ branding: { logo_url: 'a.png' } });
+    await setup();
+    const row = RESPONSE.email!.find((item) => item.ref === '7')!;
+    const before = page()['thumbnailKey'](row);
+    storeSettings.set({ branding: { logo_url: 'b.png' } });
+    expect(page()['thumbnailKey'](row)).not.toBe(before);
+    expect(page()['badgesOf']({ ...row, has_design: true }).map((badge: { variant: string }) => badge.variant)).not.toContain('service');
   });
 
   it('duplica una plantilla', async () => {

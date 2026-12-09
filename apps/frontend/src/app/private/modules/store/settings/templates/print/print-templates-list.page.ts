@@ -37,6 +37,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { PrintFormatType } from '../../../../../../core/models/print-formats.model';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
 import { TemplatesApiService } from '../shared/templates-api.service';
+import { hashText } from '../shared/template-cache-key';
 import type { TemplatesPrintFormatRow, TemplatesPrintTemplateRow } from '../shared/templates.model';
 import {
   TemplateCardComponent,
@@ -91,7 +92,7 @@ const ORIGIN_FILTER: FilterConfig = {
   placeholder: 'Todos',
   options: [
     { value: 'factory', label: 'De fábrica' },
-    { value: 'custom', label: 'Personalizada' },
+    { value: 'custom', label: 'Personalizado' },
     { value: 'organization', label: 'De la organización' },
   ],
 };
@@ -99,19 +100,27 @@ const ORIGIN_FILTER: FilterConfig = {
 /** Store settings that change what a rendered document prints (logo, legal and fiscal data). */
 const PRINT_CONFIG_KEYS = ['branding', 'receipts', 'general', 'fiscal', 'fiscal_data'] as const;
 
-/** Small non-cryptographic hash (djb2) for cache keys. */
-function hashText(text: string): string {
-  let hash = 5381;
-  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
-  return (hash >>> 0).toString(36);
-}
-
 /** D17: why a format is listed but not edited here. */
 const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string> = {
   editable: '',
   not_editable_here:
     'Este documento se imprime desde su propio módulo; cambiar esta plantilla no cambia lo que sale impreso.',
   no_current_use: 'Ningún documento de la tienda imprime este formato todavía.',
+};
+
+/** Subtitle of the preview of a format, by what the store really prints with it. */
+const PREVIEW_SUBTITLE: Record<TemplatesPrintFormatRow['availability'], string> = {
+  editable: 'Así se imprime hoy, con datos de ejemplo de tu tienda.',
+  not_editable_here: 'Ejemplo del documento con datos de muestra. Sale impreso desde su propio módulo, no con esta plantilla.',
+  no_current_use: 'Ejemplo con datos de muestra. Ningún documento de la tienda imprime este formato todavía.',
+};
+
+/** Module that prints each format the editor does not drive (D17). */
+const FORMAT_MODULE_ROUTE: Partial<Record<string, string>> = {
+  dispatch_route: '/admin/orders/rutas',
+  withholding_practiced: '/admin/accounting/taxes/withholding/certificates',
+  withholding_suffered: '/admin/accounting/taxes/withholding/received-certificates',
+  withholding_employee_certificate: '/admin/accounting/taxes/withholding/certificates',
 };
 
 /**
@@ -583,7 +592,7 @@ export class PrintTemplatesListPage {
         row.in_use ? { label: 'En uso', variant: 'success' } : { label: 'Sin asignar', variant: 'neutral' },
         row.origin === 'store'
           ? { label: 'De la tienda', variant: 'primary' }
-          : { label: 'De la organización', variant: 'service' },
+          : { label: 'De la organización', variant: 'neutral' },
         ...(row.origin === 'organization' && row.is_shared
           ? [{ label: 'Compartida', variant: 'info' as const }]
           : []),
@@ -618,6 +627,9 @@ export class PrintTemplatesListPage {
   protected menuOf(card: PrintCard): TemplateCardAction[] {
     const actions: TemplateCardAction[] = [];
     if (this.primaryOf(card).id !== 'preview') actions.push({ id: 'preview', label: 'Vista previa', icon: 'eye' });
+    if (card.kind === 'format' && card.row.availability === 'not_editable_here' && FORMAT_MODULE_ROUTE[card.row.format_type]) {
+      actions.push({ id: 'module', label: 'Ir al módulo', icon: 'external-link' });
+    }
     if (!this.canManage()) return actions;
 
     if (card.kind === 'format') {
@@ -655,6 +667,11 @@ export class PrintTemplatesListPage {
         return;
       case 'preview':
         return this.openPreview(card);
+      case 'module': {
+        const route = card.kind === 'format' ? FORMAT_MODULE_ROUTE[card.row.format_type] : undefined;
+        if (route) void this.router.navigateByUrl(route);
+        return;
+      }
       case 'duplicate':
         void this.duplicate(card);
         return;
@@ -712,7 +729,7 @@ export class PrintTemplatesListPage {
       title: card.row.name,
       subtitle:
         card.kind === 'format'
-          ? 'Así se imprime hoy, con datos de ejemplo de tu tienda.'
+          ? PREVIEW_SUBTITLE[card.row.availability]
           : `Así se imprimiría ${card.row.format_name} con esta plantilla.`,
       load: async () => ({
         kind: 'html',
