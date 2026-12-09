@@ -609,12 +609,16 @@ describe('TemplateVariablesCatalogService y su controlador', () => {
     ).toBe(false);
   });
 
-  it('D3: se lee con el permiso nuevo o con el permiso de cualquier canal (nadie pierde acceso)', () => {
+  it('D3: se lee con el permiso nuevo o con el permiso de cualquier canal (nadie pierde acceso); gestionar también da lectura (r6 H10)', () => {
     const expected = [
       'store:templates:read',
+      'store:templates:manage',
       'store:settings:read',
       'store:email_templates:read',
       'store:social_sales:read',
+      'store:settings:update',
+      'store:email_templates:write',
+      'store:social_sales:manage',
       'invoicing:read',
       'store:crm_campaigns:send',
     ];

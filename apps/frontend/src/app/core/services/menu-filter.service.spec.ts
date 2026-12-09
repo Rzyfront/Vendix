@@ -1842,10 +1842,18 @@ describe('MenuFilterService — Configuración → Plantillas (QUI-1199)', () =>
     expect(item.label).toBe('Plantillas');
     expect(item.icon).toBe('file-text');
     expect(item.panelUiKey).toBe('settings_templates');
+    // Read of any tab opens the entry: module or channel read, the extra reads
+    // the old APIs accepted (r1 H7) and managing, which also reads (r6 H10).
     expect([...(item.permissionAnyOf ?? [])].sort()).toEqual([
+      'invoicing:read',
+      'store:crm_campaigns:send',
       'store:email_templates:read',
+      'store:email_templates:write',
       'store:settings:read',
+      'store:settings:update',
+      'store:social_sales:manage',
       'store:social_sales:read',
+      'store:templates:manage',
       'store:templates:read',
     ]);
     const routes: string[] = [];
