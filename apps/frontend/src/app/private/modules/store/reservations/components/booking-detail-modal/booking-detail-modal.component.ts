@@ -25,6 +25,7 @@ import { Product } from '../../../products/interfaces/product.interface';
 import { ServicePlansService, PlanBookingItinerary, PlanBookingTask } from '../../../products/services/service-plans.service';
 import { isPlanBooking } from '../../utils/plan-receipt.util';
 import { isHybridBooking } from '../../utils/service-duration.util';
+import { industryAllowsCheckIn } from '../../utils/booking-industry-actions.util';
 import {
   planTaskOwnerLabel,
   planTaskStatusClass,
@@ -281,11 +282,13 @@ export class BookingDetailModalComponent {
 
   /**
    * Check-in button is enabled for `confirmed` (will transition to arriving)
-   * and for `arriving` (idempotent re-mark by staff).
+   * and for `arriving` (idempotent re-mark by staff), only in stores with the
+   * hospitality industry: check-in is a hospitality action.
    */
   canCheckIn = computed(() => {
     const status = this.booking()?.status;
-    return status === 'confirmed' || status === 'arriving';
+    if (status !== 'confirmed' && status !== 'arriving') return false;
+    return industryAllowsCheckIn(this.injector.get(AuthFacade).storeIndustries());
   });
 
   /**
@@ -863,7 +866,7 @@ export class BookingDetailModalComponent {
    */
   checkIn(): void {
     const b = this.booking();
-    if (!b || this.checkingIn()) return;
+    if (!b || this.checkingIn() || !this.canCheckIn()) return;
     this.checkingIn.set(true);
     this.reservationsService.checkInReservation(b.id)
       .pipe(finalize(() => this.checkingIn.set(false)))

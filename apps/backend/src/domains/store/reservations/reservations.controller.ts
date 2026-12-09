@@ -53,6 +53,7 @@ import {
   DEFAULT_STORE_TIMEZONE,
 } from '@common/utils/store-timezone.util';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
+import { LodgingIndustryGuard } from '@common/guards/lodging-industry.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { Public } from '@common/decorators/public.decorator';
 import { ResponseService } from '@common/responses/response.service';
@@ -707,8 +708,11 @@ export class ReservationsController {
     );
   }
 
+  // Check-in es una acción de hotelería: sin esa industria la tienda recibe
+  // 403 LODGING_INDUSTRY_001, igual que la agenda que ya no muestra el botón.
   @Patch(':id/check-in')
   @Permissions('store:reservations:write')
+  @UseGuards(LodgingIndustryGuard)
   async checkIn(@Param('id', ParseIntPipe) id: number) {
     const result = await this.reservationsService.checkIn(id, 'staff');
     return this.responseService.success(

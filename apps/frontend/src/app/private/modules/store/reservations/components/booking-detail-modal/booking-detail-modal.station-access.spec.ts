@@ -48,7 +48,7 @@ describe('BookingDetailModalComponent — Ir a la estación (QUI-1190)', () => {
         { provide: ToastService, useValue: { success: () => undefined, error: () => undefined, warning: () => undefined } },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v), loadCurrency: () => Promise.resolve() } },
         { provide: MenuFilterService, useValue: { canSeeKey: (key: string) => ({ allowed: key === 'orders_service_stations' && stationsVisible }) } },
-        { provide: AuthFacade, useValue: { userPermissions: signal(permissions), userRoles: signal(roles) } },
+        { provide: AuthFacade, useValue: { userPermissions: signal(permissions), userRoles: signal(roles), storeIndustries: signal(['service']) } },
       ],
     });
     if (realTemplate) {

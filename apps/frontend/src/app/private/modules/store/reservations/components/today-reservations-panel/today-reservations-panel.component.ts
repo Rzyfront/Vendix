@@ -21,6 +21,8 @@ import {
   isBookingOfCancelledOrder,
 } from '../../utils/booking-order-cancelled.util';
 import { ReservationsService } from '../../services/reservations.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { industryAllowsCheckIn } from '../../utils/booking-industry-actions.util';
 
 const SPANISH_MONTHS = [
   'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
@@ -37,6 +39,11 @@ const SPANISH_MONTHS = [
 export class TodayReservationsPanelComponent {
   private readonly reservations = inject(ReservationsService);
   private readonly toastService = inject(ToastService);
+  private readonly auth = inject(AuthFacade);
+  /** «Registrar» (check-in) is a hospitality action: hidden without that industry. */
+  private readonly checkInAllowed = computed(() =>
+    industryAllowsCheckIn(this.auth.storeIndustries()),
+  );
 
   /**
    * Time (ms) a `completed` booking stays visible in the panel before
@@ -214,7 +221,7 @@ export class TodayReservationsPanelComponent {
   }
 
   canCheckIn(booking: Booking): boolean {
-    return booking.status === 'confirmed';
+    return booking.status === 'confirmed' && this.checkInAllowed();
   }
 
   canStart(booking: Booking): boolean {
