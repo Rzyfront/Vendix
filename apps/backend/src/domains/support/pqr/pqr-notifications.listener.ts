@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import { notification_severity_enum, notification_type_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { PlatformNotificationsService } from '../../superadmin/platform-notifications/platform-notifications.service';
 import { PLATFORM_SUPER_ADMIN_ROLE_NAMES } from '../../superadmin/platform-notifications/platform-notification-catalog';
@@ -214,8 +215,8 @@ export class PqrNotificationsListener {
         await this.globalPrisma.notifications.createMany({
           data: recipients.map((user_id) => ({
             store_id: ticket.store_id,
-            type: 'pqr_new' as any,
-            severity: 'info' as any,
+            type: notification_type_enum.pqr_new,
+            severity: notification_severity_enum.info,
             title,
             body,
             data: {
@@ -327,8 +328,8 @@ export class PqrNotificationsListener {
         await this.globalPrisma.notifications.createMany({
           data: recipients.map((user_id) => ({
             store_id: ticket.store_id,
-            type: 'pqr_update' as any,
-            severity: 'info' as any,
+            type: notification_type_enum.pqr_update,
+            severity: notification_severity_enum.info,
             title,
             body,
             data: {

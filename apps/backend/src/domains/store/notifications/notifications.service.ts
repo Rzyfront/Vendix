@@ -32,6 +32,9 @@ export const FLOOR_PLAN_SIGNAL_TYPES: ReadonlySet<string> = new Set([
   'table_payment_confirmed',
 ]);
 
+/** Payload of a notice (`notifications.data`), the shape the dispatcher takes. */
+type NotificationData = Record<string, unknown> | null;
+
 @Injectable()
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
@@ -168,7 +171,7 @@ export class NotificationsService {
    * Floor plan state without a bell notice: no row, no sound, no push. The
    * staff bell stream drops it (`isStaffBellEvent`), the tables stream keeps it.
    */
-  private pushFloorSignal(store_id: number, type: string, title: string, body: string, data: any) {
+  private pushFloorSignal(store_id: number, type: string, title: string, body: string, data: NotificationData) {
     this.sse_service.push(store_id, {
       id: 0,
       type,
@@ -189,7 +192,7 @@ export class NotificationsService {
     type: string | notification_type_enum,
     title: string,
     body: string,
-    data: any,
+    data: NotificationData,
     sound_id: string | null | undefined,
   ) {
     const notification = await this.global_prisma.notifications.create({
@@ -198,7 +201,7 @@ export class NotificationsService {
         type: type as notification_type_enum,
         title,
         body,
-        data,
+        data: (data ?? undefined) as Prisma.InputJsonValue | undefined,
       },
     });
 
@@ -231,7 +234,7 @@ export class NotificationsService {
     type: string | notification_type_enum,
     title: string,
     body: string,
-    data: any,
+    data: NotificationData,
     chosen: { role_ids: number[]; user_ids: number[] },
     dedupe_key: string | undefined,
     flow: EffectiveNotificationFlow,
@@ -246,7 +249,7 @@ export class NotificationsService {
     type: string | notification_type_enum,
     title: string,
     body: string,
-    data: any,
+    data: NotificationData | undefined,
     dedupe_key?: string,
     flow?: EffectiveNotificationFlow,
   ): Promise<{ delivered: boolean; notification: notifications | null }> {
@@ -278,7 +281,7 @@ export class NotificationsService {
     type: string | notification_type_enum,
     title: string,
     body: string,
-    data?: any,
+    data?: NotificationData,
   ) {
     // Read once: the store-wide fallback reuses it.
     let flow: EffectiveNotificationFlow | undefined;
@@ -353,7 +356,7 @@ export class NotificationsService {
     type: string | notification_type_enum,
     title: string,
     body: string,
-    data?: any,
+    data?: NotificationData,
   ): Promise<NotifyRecipientResult[]> {
     if (user_ids.length === 0) return [];
     return this.dispatcher.notify({
