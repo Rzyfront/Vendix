@@ -1516,6 +1516,31 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(redis.decr).not.toHaveBeenCalled();
     });
 
+    it('a WhatsApp send that throws gives its daily quota back', async () => {
+      dispatch.dispatch.mockRejectedValue(new Error('meta down'));
+      await expect(
+        service.test(WA_FLOW.key, { channel: 'whatsapp', template_id: 30 }, 1_000),
+      ).rejects.toThrow('meta down');
+      expect(redis.decr).toHaveBeenCalledWith(`notification-flows:test-whatsapp:${STORE}:1970-01-01`);
+    });
+
+    it('a WhatsApp test asks store:social_sales:manage; an email test does not', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: STORE,
+        organization_id: ORG,
+        user_id: USER,
+        permissions: ['store:settings:update'],
+      } as never);
+      await expect(
+        service.test(WA_FLOW.key, { channel: 'whatsapp', template_id: 30 }, 1_000),
+      ).rejects.toEqual(reject('AUTH_PERM_001'));
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+      expect(redis.set).not.toHaveBeenCalled();
+
+      const result = await service.test(NEW_ORDER.key, { channel: 'email' }, 1_000);
+      expect(result.status).not.toBe('failed');
+    });
+
     it('caps the WhatsApp tests of a store per day', async () => {
       redis.incr.mockResolvedValue(11);
       await expect(

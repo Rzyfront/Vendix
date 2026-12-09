@@ -930,6 +930,11 @@ export class NotificationFlowsService {
   ): Promise<NotificationFlowTestResult> {
     const { store_id, user_id } = this.context();
     const flow = this.flowOrFail(flow_key);
+    // A WhatsApp test spends a message of the store's number on Meta: it asks
+    // the same template permission as choosing or switching on that template.
+    if (dto.channel === 'whatsapp') {
+      this.requirePermission(WHATSAPP_TEMPLATES_PERMISSION, 'Enviar una prueba de WhatsApp de un aviso');
+    }
     const plan = await this.testPlan(store_id, flow, dto);
     // Nothing would go out (no template, no default email): no slot is spent.
     if (plan.kind === 'no_default_email') {
@@ -964,22 +969,26 @@ export class NotificationFlowsService {
         await releaseNotificationTestSlot(this.redis, this.lastTest, this.logger, slotKey);
         throw new VendixHttpException(ErrorCodes.NOTIFICATION_TEST_DAILY_LIMIT);
       }
-      const sent = await this.dispatch.dispatch({
-        storeId: store_id,
-        channel: 'whatsapp',
-        templateId: plan.template_id,
-        recipient: { phone, name },
-        context: { extra },
-        // Each test is its own send: the 24 h duplicate guard must not swallow it.
-        source: `notification_flow_test:${flow.key}:${now}`,
-        test: true,
-        // A test goes to the person asking (store staff): never to the inbox.
-        outbound_log: false,
-      });
-      // Nothing went out (e.g. a MARKETING template without the opt-in of that
-      // number): the test does not use the daily quota.
-      if (!sent.sent) {
-        await releaseDailyWhatsappTest(this.redis, this.whatsappTestsToday, this.logger, store_id, now);
+      let sent: Awaited<ReturnType<TemplateDispatchService['dispatch']>> | null = null;
+      try {
+        sent = await this.dispatch.dispatch({
+          storeId: store_id,
+          channel: 'whatsapp',
+          templateId: plan.template_id,
+          recipient: { phone, name },
+          context: { extra },
+          // Each test is its own send: the 24 h duplicate guard must not swallow it.
+          source: `notification_flow_test:${flow.key}:${now}`,
+          test: true,
+          // A test goes to the person asking (store staff): never to the inbox.
+          outbound_log: false,
+        });
+      } finally {
+        // Nothing went out (e.g. a MARKETING template without the opt-in of
+        // that number, or the send threw): the test does not use the daily quota.
+        if (!sent?.sent) {
+          await releaseDailyWhatsappTest(this.redis, this.whatsappTestsToday, this.logger, store_id, now);
+        }
       }
       // The number is whatever the profile says: the audit log keeps who sent
       // a test, billed to the store (S8.7), with the number masked as the
