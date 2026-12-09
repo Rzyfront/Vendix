@@ -6345,11 +6345,11 @@ model store_notification_flows {
   whatsapp_enabled   Boolean?
   /// `{ role_ids: number[], user_ids: number[] }`; solo flujos que hoy van a toda la tienda.
   recipients         Json?
-  /// Parámetros del flujo sin setting propio.
+  /// Reservada: hoy todo parámetro de un flujo vive en su setting (`params[].binding`) y nadie la lee ni la escribe.
   params             Json?
   /// Lo escribe el sistema cuando el flujo deja de poder enviar por WhatsApp.
   needs_attention    Boolean   @default(false)
-  /// whatsapp_disconnected | template_not_approved
+  /// whatsapp_disconnected | template_not_approved | template_not_sendable | template_variables_unassigned
   attention_reason   String?   @db.VarChar(60)
   attention_since    DateTime? @db.Timestamp(6)
   updated_by_user_id Int?
